@@ -10,10 +10,9 @@ import (
 	"shioji/internal/tailnet"
 )
 
-// The three dock symbols share 2…18 ink extents in a 20-unit viewBox,
-// the common 1.5 stroke, and a fixed 16 DIP slot inside a 28 DIP target.
+// The outline dock symbols share 2…18 ink extents in a 20-unit viewBox
+// and the common 1.5 stroke.
 var quickDeviceIcon = svg("M2 2h16v12H2zM6 18h8M10 14v4")
-var quickNetworkIcon = svg("M7 2h6v6H7zM2 14h4v4H2zM14 14h4v4h-4zM10 8v3M4 14v-3h12v3")
 var quickForwardIcon = svg("M2 6h16m-4-4 4 4-4 4M18 14H2m4-4-4 4 4 4")
 var quickExternalIcon = svg("M3 17 17 3M3 3h14v14")
 
@@ -81,7 +80,7 @@ func (v *View) quickFooter(c *n.Context, t *n.Theme) {
 		for _, item := range []struct {
 			kind, label string
 			icon        *n.SVG
-		}{{"devices", "设备", quickDeviceIcon}, {"tailnet", "Tailnet", quickNetworkIcon}, {"ports", "端口转发", quickForwardIcon}, {"quota", "额度", quickQuotaIcon}} {
+		}{{"devices", "设备", quickDeviceIcon}, {"tailnet", "Tailnet", tailscaleMark}, {"ports", "端口转发", quickForwardIcon}, {"quota", "额度", quickQuotaIcon}} {
 			button := control(c.Key(item.kind)).Size(targetSize, targetSize).Label(item.label).Selected(s.selected == item.kind).TextColor(t.TextMuted)
 			if s.selected == item.kind {
 				button.Background(t.SurfacePressed).TextColor(t.Text)

@@ -181,7 +181,7 @@ func TestQuickPanelClosedReopenHasNoResidualHorizontalMotion(t *testing.T) {
 func TestGlobalDockIconsHaveEqualVisibleExtentAndOpticalCenter(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, scale := range []float32{1, 2} {
-			icons := []*n.SVG{quickDeviceIcon, quickNetworkIcon, quickForwardIcon, quickQuotaIcon, settingsIcon}
+			icons := []*n.SVG{quickDeviceIcon, tailscaleMark, quickForwardIcon, quickQuotaIcon, settingsIcon}
 			ui := n.NewTester(func(c *n.Context) {
 				n.Row(c).Fill().Padding(12).Gap(8).Background(c.Theme().Surface).AlignItems(n.Start).Children(func() {
 					for i, icon := range icons {
