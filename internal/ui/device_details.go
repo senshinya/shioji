@@ -253,11 +253,7 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 			})
 			configurationTabPanel(c.Key("device-tab-panel"), v.deviceTab, configurationTabIndex(tabs, v.deviceTab), configurationPanelFill, func() {
 				n.Scroll(c.Key("device-body:" + v.deviceTab)).FillWidth().Grow(1).Children(func() {
-					top := float32(configurationHeadingGap)
-					if v.deviceTab == "agents" {
-						top = configurationHoverInset
-					}
-					n.Column(c).FillWidth().Padding(top, configurationInset, configurationSectionGap).AlignItems(n.Start).Children(func() {
+					n.Column(c).FillWidth().Padding(deviceTabContentInset, configurationInset, configurationSectionGap).AlignItems(n.Start).Children(func() {
 						n.Column(c).FillWidth().Gap(configurationSectionGap).Children(func() {
 							if v.deviceTab == "agents" {
 								v.deviceAgents(c.Key("agents:"+key), t, key, state, agentState)
@@ -299,7 +295,7 @@ func (v *View) deviceWorkspaces(c *n.Context, t *n.Theme, key, deviceID string) 
 				continue
 			}
 			count++
-			entry := configurationRowControl(c.Key(w.ID), 6).Height(40).Label("打开工作区：" + w.Name).ContextMenu(func(menu *n.Menu) { v.workspaceMenu(menu, w) }).Children(func() {
+			entry := configurationRowControl(c.Key(w.ID), 6).Height(configurationRowHeight).Label("打开工作区：" + w.Name).ContextMenu(func(menu *n.Menu) { v.workspaceMenu(menu, w) }).Children(func() {
 				n.Row(c).FillWidth().Gap(10).AlignItems(n.Baseline).Children(func() {
 
 					n.Text(c, w.Name).SingleLine().FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1)
@@ -316,7 +312,9 @@ func (v *View) deviceWorkspaces(c *n.Context, t *n.Theme, key, deviceID string) 
 			}
 		}
 		if count == 0 {
-			n.Row(c).FillWidth().Height(40).AlignItems(n.Center).Children(func() { n.Text(c, "暂无工作区").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted) })
+			n.Row(c).FillWidth().Height(configurationRowHeight).AlignItems(n.Center).Children(func() {
+				n.Text(c, "暂无工作区").FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+			})
 		}
 	})
 }

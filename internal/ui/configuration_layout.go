@@ -7,6 +7,7 @@ const (
 	deviceSceneMaxWidth           = 820
 	deviceSceneDetailsWidth       = 480
 	deviceSceneContentGap         = 12
+	deviceTabContentInset         = 4
 	configurationDialogInset      = 16
 	configurationFieldRadius      = 5
 	configurationFieldInset       = 8

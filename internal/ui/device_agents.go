@@ -77,7 +77,8 @@ func (v *View) deviceAgents(c *n.Context, t *n.Theme, key string, state *app.Dev
 				if editor.loading {
 					label = "正在检测…"
 				}
-				n.Text(c, label).FontSize(12).TextColor(t.TextMuted).PaddingY(8)
+				n.Text(c, label).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).
+					PaddingY((configurationRowHeight - configurationTextLine) / 2)
 			}
 			if state.WorkerMinor < 16 && state.Connected {
 				n.Text(c, "更新执行服务后可管理 Agent").FontSize(11).TextColor(t.TextMuted)
@@ -178,7 +179,7 @@ func deviceProfileEmpty(c *n.Context, t *n.Theme, connected bool, e *deviceAgent
 	case len(deviceProfileProviders(e)) == 0:
 		hint = "在这台设备安装支持的 Agent 后，前往设备设置重新检测。"
 	}
-	n.Column(c).FillWidth().Padding(2*configurationSectionGap, configurationHoverInset, configurationSectionGap).
+	n.Column(c).FillWidth().Padding(configurationSubpageHeaderGap, configurationHoverInset, configurationSectionGap).
 		AlignItems(n.Center).Gap(4).Children(func() {
 		n.Icon(c, toolLockIcon).Size(28, 28).Margin(0, 0, 4).TextColor(t.TextMuted).IgnoreInput(true).Role(n.RoleNone)
 		n.Text(c, title).FontSize(configurationSectionSize).FontWeight(500).FixedLineHeight(configurationTextLine)

@@ -207,7 +207,7 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 		icon = v.deviceDefaultIcon(key)
 	}
 	root.Children(func() {
-		n.Row(c).FillWidth().Height(configurationControlHeight).Gap(8).AlignItems(n.Center).Children(func() {
+		n.Row(c).FillWidth().Height(configurationRowHeight).Gap(8).AlignItems(n.Center).Children(func() {
 			font := n.Font{Family: t.Font, Size: 14, Weight: 500}
 			color := t.TextMuted
 			if projection.WorkerReady && projection.AgentReady && !projection.Busy {

@@ -396,6 +396,53 @@ func TestDeviceSceneSectionsShareEdgesAndVerticalRhythm(t *testing.T) {
 	}
 }
 
+func TestDeviceTabsAlignFirstContentRow(t *testing.T) {
+	for _, width := range []int{600, 1240} {
+		for _, tab := range []string{"Agent", "Profile"} {
+			t.Run(fmt.Sprintf("%d-%s", width, tab), func(t *testing.T) {
+				v := readyDeviceSceneView()
+				state := v.Model.DeviceStates["air"]
+				state.WorkerMinor = protocol.AgentProfileMinor - 1
+				if tab == "Profile" {
+					state.WorkerMinor = protocol.AgentProfileMinor
+				}
+				ui := n.NewTester(v.View, width, 860)
+				ui.SetDark(width == 600)
+				find := func(label string) n.Rect {
+					t.Helper()
+					rect, ok := ui.Find(label)
+					if !ok {
+						t.Fatal("missing", label, ui.Texts())
+					}
+					return rect
+				}
+				var firstGap float32
+				for i, item := range []struct{ tab, text, capture string }{
+					{"设备设置", "设备已就绪", "settings"},
+					{tab, "Custom Agent", tab},
+					{"工作区", "Remote", "workspaces-" + tab},
+				} {
+					if i > 0 {
+						if err := ui.Click(item.tab); err != nil {
+							t.Fatal(err)
+						}
+					}
+					ui.Advance(time.Second)
+					saveNativeSkillImage(t, ui, fmt.Sprintf("%d-%s.png", width, item.capture))
+					header, text := find(item.tab), find(item.text)
+					gap := text.Y - (header.Y + header.H)
+					if i == 0 {
+						firstGap = gap
+					}
+					if gap < 0 || gap > 16 || math.Abs(float64(gap-firstGap)) > 1 {
+						t.Errorf("%s first line starts %.1f DIP below the tabs (settings: %.1f DIP), want aligned within 1 DIP and at most 16 DIP below", item.tab, gap, firstGap)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestDeviceTabActionsShareProfilePosition(t *testing.T) {
 	for _, width := range []int{600, 850, 1240} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
