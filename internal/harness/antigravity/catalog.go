@@ -22,17 +22,27 @@ func (r *runtime) discover(ctx context.Context) error {
 	dir := r.options.CatalogDirectory
 	path := filepath.Join(dir, "model-catalog.json")
 	if !r.options.RefreshCatalog {
-		if dir != "" {
-			if saved := readCatalog(path); saved.Version == r.version && saved.Profile == r.profile && saved.Models.HarnessID == r.ready.HarnessID {
-				r.ready = saved.Models
-				addYOLOPermission(&r.ready)
-				normalizeCachedAccount(&r.ready)
-				r.ready.Capabilities = r.capabilities()
-				r.ready.Capabilities.Compact = saved.Models.Capabilities.Compact
-				r.ready.Capabilities.CompactNeedsCheck = !r.ready.Capabilities.Compact && r.ready.Capabilities.CompactNeedsCheck
-			}
+		if dir == "" {
+			return nil
 		}
-		return nil
+		saved := readCatalog(path)
+		if saved.Version == "" || saved.Profile != r.profile || saved.Models.HarnessID != r.ready.HarnessID {
+			return nil
+		}
+		normalizeCachedAccount(&saved.Models)
+		if saved.Version == r.version {
+			r.ready = saved.Models
+			addYOLOPermission(&r.ready)
+			r.ready.Capabilities = r.capabilities()
+			r.ready.Capabilities.Compact = saved.Models.Capabilities.Compact
+			r.ready.Capabilities.CompactNeedsCheck = !r.ready.Capabilities.Compact && r.ready.Capabilities.CompactNeedsCheck
+			return nil
+		}
+		// Revalidate an already confirmed profile when agy was replaced. An
+		// empty catalog or a different profile still needs explicit discovery.
+		if saved.Models.State != domain.RuntimeReady || saved.Models.Account == nil || saved.Models.Account.State != "authenticated" {
+			return nil
+		}
 	}
 	cwd, err := os.MkdirTemp("", "shioji-agy-catalog-")
 	if err != nil {
