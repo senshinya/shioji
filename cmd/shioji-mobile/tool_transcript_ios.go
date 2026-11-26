@@ -560,7 +560,7 @@ func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain
 	}
 	if keepTrailingOutside {
 		row := c.Key("morph-progress")
-		status := ui.Row(row).MarginTop(transcriptItemGap).MinHeight(transcriptMetadataHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+		status := ui.Row(row).Margin(transcriptItemGap, 0, 0).MinHeight(transcriptMetadataHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
 		sweep := newMobileToolSweep(row, status, sweepStart)
 		status.Children(func() {
 			mobileToolStatusDot(row, trailing.phase, font, sweep)
