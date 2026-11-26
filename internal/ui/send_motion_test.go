@@ -309,15 +309,24 @@ func TestSentMessageStartsGentlyAndRemainsInMotionAfter300ms(t *testing.T) {
 
 func TestUncertainSendKeepsHomeDraftAndPendingPresentation(t *testing.T) {
 	v, ui, job := sendFixture(t, true)
-	before, _ := ui.Find("消息编辑器")
-	job.Apply(v.Model, nil, errors.New("not accepted"))
+	before, beforeVisible := ui.Find("消息编辑器")
+	input := job.Input.(domain.Submission)
+	job.Apply(v.Model, nil, errors.New("connection lost before receipt"))
 	ui.Frame()
-	ui.Advance(500 * time.Millisecond)
-	after, _ := ui.Find("消息编辑器")
+	ui.Advance(1500 * time.Millisecond)
+	after, afterVisible := ui.Find("消息编辑器")
 	// Unknown delivery stays visible and never replays the input. Its ordinary
 	// draft remains intact until the worker confirms or rejects the operation.
-	if v.Model.SessionID != "" || v.Model.Drafts["home"] != "Explain a tree rotation." || after.Y <= before.Y || !ui.HasText("发送结果待核实") {
-		t.Fatalf("failed send moves the composer or loses its draft: session=%q draft=%q before=%+v after=%+v", v.Model.SessionID, v.Model.Drafts["home"], before, after)
+	if v.Model.SessionID != "" || v.Model.Drafts["home"] != input.Text || !beforeVisible || !afterVisible || after.Y <= before.Y {
+		t.Fatalf("uncertain send lost its draft or composer: session=%q draft=%q before=%+v after=%+v", v.Model.SessionID, v.Model.Drafts["home"], before, after)
+	}
+	if pending, ok := v.Model.Pending[input.OperationID]; !ok || pending.Text != input.Text || !v.Model.UncertainSubmissions[input.OperationID] || !ui.HasText("消息是否送达仍待确认") {
+		t.Fatal("missing pending input or verification notice", ui.Texts())
+	}
+	for len(v.Controller.Jobs) > 0 {
+		if (<-v.Controller.Jobs).Method == "session.submit" {
+			t.Fatal("uncertain input was submitted again")
+		}
 	}
 }
 

@@ -76,7 +76,7 @@ func TestDeviceStatusSceneNeverTreatsCachedReadinessAsLive(t *testing.T) {
 		want       string
 	}{
 		{"ready", true, domain.RuntimeReady, true, "设备已就绪"},
-		{"offline", false, domain.RuntimeReady, true, "连接已断开"},
+		{"offline", false, domain.RuntimeReady, true, "连接不可用"},
 		{"unavailable", true, domain.RuntimeUnavailable, true, "Agent 不可用"},
 		{"refreshing", true, domain.RuntimeRefreshing, true, "正在确认 Agent"},
 		{"disabled", true, domain.RuntimeReady, false, "配置 Agent"},
@@ -85,6 +85,12 @@ func TestDeviceStatusSceneNeverTreatsCachedReadinessAsLive(t *testing.T) {
 			v := readyDeviceSceneView()
 			s := v.Model.DeviceStates["air"]
 			s.Connected = tc.connected
+			if !s.Connected {
+				s.ConnectionPhase = app.ConnectionUnavailable
+				for i := range s.Paths {
+					s.Paths[i].Phase = app.PathUnavailable
+				}
+			}
 			s.Readiness.Harnesses[0].State = tc.agent
 			s.Readiness.Harnesses[0].Configured = tc.configured
 			ui := n.NewTester(v.View, 1240, 900)

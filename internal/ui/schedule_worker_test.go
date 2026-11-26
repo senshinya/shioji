@@ -90,8 +90,10 @@ func TestScheduleNativeWorkerFlow(t *testing.T) {
 		if err = ui.Click("关闭消息"); err != nil {
 			t.Fatal(err)
 		}
-		ui.Advance(time.Second)
 	}
+	// The inspector is still entering when its data arrives. Let the virtual
+	// animation clock settle before clicking an action in the moving column.
+	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "schedules-worker-created.png")
 	if err = ui.Click("立即运行"); err != nil {
 		t.Fatal(err)

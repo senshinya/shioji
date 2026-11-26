@@ -17,13 +17,21 @@ var quickNetworkIcon = svg("M7 2h6v6H7zM2 14h4v4H2zM14 14h4v4h-4zM10 8v3M4 14v-3
 var quickForwardIcon = svg("M2 6h16m-4-4 4 4-4 4M18 14H2m4-4-4 4 4 4")
 var quickExternalIcon = svg("M3 17 17 3M3 3h14v14")
 
-const quickFooterHeight float32 = 34
+const (
+	quickFooterHeight       float32 = 34
+	quickHeadingControlSize float32 = 28
+	quickHeadingInset       float32 = 2
+	quickHeadingHeight              = quickHeadingControlSize + 2*quickHeadingInset
+	quickPanelBorderWidth   float32 = 1
+	quickPanelHeaderHeight          = quickPanelBorderWidth + quickHeadingHeight
+)
 
 type quickSidebar struct {
 	selected, last, focus string
 	reset                 bool
 	devices, peers, ports n.ListState
 	quotaPickerOpen       bool
+	quotaHeight           float32
 	quotaTabs             n.ScrollState
 	quotaScroll           n.ScrollState
 	quotaPickerList       n.ScrollState
@@ -118,16 +126,19 @@ func (v *View) quickFooter(c *n.Context, t *n.Theme) {
 func (v *View) quickPanelHeight(kind string) float32 {
 	switch kind {
 	case "devices":
-		return 41 + 44*float32(1+len(v.Model.Connections))
+		return quickPanelHeaderHeight + 44*float32(1+len(v.Model.Connections))
 	case "tailnet":
 		if v.Model.Tailnet.State != "Running" {
-			return 97
+			return quickPanelHeaderHeight + 56
 		}
-		return 113 + max(32, 44*float32(len(v.Model.Tailnet.Peers)))
+		return quickPanelHeaderHeight + 72 + max(32, 44*float32(len(v.Model.Tailnet.Peers)))
 	case "ports":
-		return 41 + max(32, 44*float32(len(v.persistenceModel().PortForwards)))
+		return quickPanelHeaderHeight + max(32, 44*float32(len(v.persistenceModel().PortForwards)))
 	case "quota":
-		return v.quickQuotaHeight()
+		if height := v.quickUI().quotaHeight; height > 0 {
+			return height
+		}
+		return 128
 	}
 	return 0
 }
@@ -159,7 +170,7 @@ func (v *View) quickPanel(c *n.Context, t *n.Theme, color n.Color, available flo
 		return
 	}
 	host.Children(func() {
-		n.Column(c).Fill().Background(color).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Transform(n.Translation(0, height*(1-reveal))).Children(func() {
+		n.Column(c).Fill().Background(color).BorderWidth(quickPanelBorderWidth, 0, 0, 0).BorderColor(t.Border).Transform(n.Translation(0, height*(1-reveal))).Children(func() {
 			width := host.LayoutBounds().W
 			if width == 0 {
 				width = host.Bounds().W
@@ -195,9 +206,9 @@ func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
 	if kind == "quota" {
 		title = "额度"
 	}
-	n.Row(c).Height(40).Shrink(0).FillWidth().Padding(6, 10, 6, 12).Gap(2).AlignItems(n.Baseline).Children(func() {
+	n.Row(c).Height(quickHeadingHeight).Shrink(0).FillWidth().Padding(quickHeadingInset, 10, quickHeadingInset, 12).Gap(2).AlignItems(n.Baseline).Children(func() {
 		font := n.Font{Family: t.Font, Size: 13, Weight: 500}
-		n.Text(c, title).FontSize(13).FontWeight(500).FixedLineHeight(28).Label(title + " 概览标题")
+		n.Text(c, title).FontSize(13).FontWeight(500).FixedLineHeight(quickHeadingControlSize).Label(title + " 概览标题")
 		if kind == "devices" || kind == "tailnet" {
 			label := "打开设备页"
 			if kind == "tailnet" {
@@ -225,7 +236,7 @@ func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
 			s := v.quickUI()
 			if !s.quotaPickerOpen {
 				if status := v.quickQuotaHeadingStatus(c.Now()); status != "" {
-					n.Text(c, status).FontSize(11).FixedLineHeight(28).TextColor(t.TextMuted).Padding(0, 4).Shrink(0)
+					n.Text(c, status).FontSize(11).FixedLineHeight(quickHeadingControlSize).TextColor(t.TextMuted).Padding(0, 4).Shrink(0)
 				}
 			}
 			pickLabel := "管理展示的 Profile"
@@ -258,8 +269,8 @@ func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
 func quickHeadingAction(c *n.Context, t *n.Theme, icon *n.SVG, label, title string, font n.Font) n.Element {
 	// A quiet 10 DIP glyph sits inside the standard 16 DIP slot and 28 DIP
 	// hit target. Every action uses the title's actual text baseline.
-	return control(c).Size(28, 28).Label(label).Tooltip(label).Children(func() {
-		inlineSymbol(c, icon, title, font, 10, t.TextMuted).Padding(0, 3).FixedLineHeight(28)
+	return control(c).Size(quickHeadingControlSize, quickHeadingControlSize).Label(label).Tooltip(label).Children(func() {
+		inlineSymbol(c, icon, title, font, 10, t.TextMuted).Padding(0, 3).FixedLineHeight(quickHeadingControlSize)
 	})
 }
 func quickRow(c *n.Context, t *n.Theme, label, name, secondary, value string, online bool) {

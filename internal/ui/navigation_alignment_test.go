@@ -86,7 +86,9 @@ func TestSidebarNavigationColumnsShareVisibleAxes(t *testing.T) {
 				left, _ := ink(title)
 				near(label+" title", left, workspaceLeft)
 			}
-			near("device dock icon", center(find("设备图标")), center(disclosure))
+			deviceButton := find("设备")
+			near("device dock button leading edge", float64(deviceButton.X), float64(find("新建会话").X))
+			near("device dock icon", center(find("设备图标")), float64(deviceButton.X+deviceButton.W/2))
 			for _, label := range []string{"搜索", "设置"} {
 				near(label, center(find(label)), center(find("创建工作区")))
 			}

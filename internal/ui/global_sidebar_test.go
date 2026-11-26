@@ -214,7 +214,10 @@ func TestQuickHeadingActionsStayCompactAndAlignToTitleInk(t *testing.T) {
 				t.Run(fmt.Sprintf("%v/%g/%s", dark, scale, kind), func(t *testing.T) {
 					v := New(deviceUIModel(), nil, "")
 					ui := n.NewTester(func(c *n.Context) {
-						n.Column(c).Fill().Background(c.Theme().Surface).Children(func() { v.quickHeading(c, c.Theme(), kind) })
+						n.Column(c).Fill().Background(c.Theme().Surface).Children(func() {
+							v.quickHeading(c, c.Theme(), kind)
+							n.Box(c).FillWidth().Height(8).Label("面板内容起点")
+						})
 					}, 260, 50)
 					ui.SetDark(dark)
 					ui.SetScale(scale)
@@ -229,6 +232,10 @@ func TestQuickHeadingActionsStayCompactAndAlignToTitleInk(t *testing.T) {
 						title, actions = "额度", []string{"管理展示的 Profile", "刷新额度", "收起额度面板"}
 					}
 					caption, _ := ui.Find(title + " 概览标题")
+					body, ok := ui.Find("面板内容起点")
+					if top, bottom := caption.Y, body.Y-caption.Y-caption.H; !ok || math.Abs(float64(top-2)) > .5 || math.Abs(float64(bottom-2)) > .5 {
+						t.Errorf("heading insets are not 2 DIP: top=%g bottom=%g", top, bottom)
+					}
 					a, b := nativeQuickInkY(t, ui, caption, scale)
 					for _, label := range actions {
 						box, ok := ui.Find(label)

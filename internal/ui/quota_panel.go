@@ -16,12 +16,13 @@ import (
 
 // quickQuotaIcon shares the 2…18 ink extent, 1.5 stroke, and optical center of
 // the left-sidebar dock icons in a 20-unit viewBox.
-var quickQuotaIcon = svg("M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0M10 10l3.5-3.5M10 5v1M6 10h1")
+var quickQuotaIcon = svg("M2 18h16M4 14V8M10 14V2M16 14V6")
 var quickQuotaPickIcon = svg("M3 6h14M3 14h14M6 4v4M14 12v4")
 
 const (
-	quickQuotaMaxHeight       float32 = 310
-	quickQuotaPickerMaxHeight float32 = 360
+	quickQuotaMaxHeight   float32 = 310
+	quickQuotaTabHeight   float32 = 28
+	quickQuotaBottomInset float32 = 14
 )
 
 func (v *View) saveQuotaState() {
@@ -213,76 +214,18 @@ func nearReset(snap *domain.QuotaSnapshot, now time.Time) bool {
 	return false
 }
 
-func (v *View) quickQuotaHeight() float32 {
+func (v *View) trackQuickQuotaHeight(c *n.Context, content n.Element, precedingHeight float32) {
 	s := v.quickUI()
-	pm := v.persistenceModel()
-	if s.quotaPickerOpen {
-		catalog := pm.QuotaCatalog()
-		rows := float32(72) // heading + local-only note
-		for _, dev := range catalog {
-			rows += 28
-			if len(dev.Profiles) == 0 {
-				rows += 28
-			} else {
-				rows += float32(len(dev.Profiles)) * 34
-			}
+	invalidate := c.Services().Invalidate
+	// Measure the natural content inside the scrollport. The quick panel owns
+	// the height animation and caps the viewport when the content is taller.
+	content.Shrink(0).DrawOver(func(_ *n.Painter, bounds n.Rect) {
+		height := quickPanelHeaderHeight + precedingHeight + bounds.H
+		if s.selected == "quota" && s.quotaHeight != height {
+			s.quotaHeight = height
+			invalidate()
 		}
-		return min(quickQuotaPickerMaxHeight, max(168, rows))
-	}
-	prefs := pm.QuotaPanel.Normalized()
-	if len(prefs.Targets) == 0 {
-		return 164
-	}
-	tabBarH := float32(0)
-	if len(prefs.Targets) >= 2 {
-		tabBarH = 30
-	}
-	activeTab := prefs.ActiveTab
-	if len(prefs.Targets) == 1 {
-		activeTab = prefs.Targets[0].Key()
-	} else if activeTab == "" {
-		activeTab = "all"
-	}
-	if activeTab == "all" && len(prefs.Targets) >= 2 {
-		return min(quickQuotaMaxHeight, 44+tabBarH+float32(len(prefs.Targets))*48+10)
-	}
-	var selectedTarget app.QuotaTarget
-	for _, t := range prefs.Targets {
-		if t.Key() == activeTab {
-			selectedTarget = t
-			break
-		}
-	}
-	if selectedTarget.ProfileID == "" {
-		selectedTarget = prefs.Targets[0]
-	}
-	h := float32(44) + tabBarH + 34 // heading + optional tab bar + profile context header
-	st := pm.QuotaState(selectedTarget)
-	if st == nil || st.Snapshot == nil {
-		return min(quickQuotaMaxHeight, h+64)
-	}
-	snap := st.Snapshot
-	if st.Error != "" {
-		h += 38
-	}
-	if snap.SpendControlReached || (snap.OrdinaryUsageAllowed != nil && !*snap.OrdinaryUsageAllowed) {
-		h += 24
-	}
-	if snap.Balance != nil {
-		entries := max(1, len(snap.Balance.Entries))
-		h += float32(entries)*42 + 8
-	}
-	h += float32(len(snap.Windows)) * 38
-	for _, g := range snap.Groups {
-		h += 20 + float32(len(g.Windows))*36
-	}
-	if snap.SpendLimit != nil {
-		h += 38
-	}
-	if snap.Credits != nil && (snap.Credits.Unlimited || snap.Credits.HasCredits || snap.Credits.Balance != "") {
-		h += 26
-	}
-	return min(quickQuotaMaxHeight, max(136, h+14))
+	})
 }
 
 func (v *View) quickQuotaHeadingStatus(now time.Time) string {
@@ -387,10 +330,12 @@ func (v *View) quickQuota(c *n.Context, t *n.Theme) {
 	s.quotaLastTab = activeTab
 
 	body.Children(func() {
+		tabHeight := float32(0)
 		if len(tabs) >= 2 {
+			tabHeight = quickQuotaTabHeight
 			// Tight bottom spacing (4px) keeps tabs visually anchored to the content below,
 			// with zero divider lines for a calm borderless sidebar aesthetic.
-			scroller := n.ScrollHorizontal(c.Key("quota-tab-scroll")).TrackScroll(&s.quotaTabs).Scrollbars(false).FillWidth().Shrink(0).Height(28).Label("额度 Profile 切换栏")
+			scroller := n.ScrollHorizontal(c.Key("quota-tab-scroll")).TrackScroll(&s.quotaTabs).Scrollbars(false).FillWidth().Shrink(0).Height(tabHeight).Label("额度 Profile 切换栏")
 			scroller.Children(func() {
 				idx := activeIdx
 				parts := n.TabsBase(c.Key("quota-tabs"), &idx, len(tabs))
@@ -437,7 +382,7 @@ func (v *View) quickQuota(c *n.Context, t *n.Theme) {
 		configurationTabPanel(c.Key("quota-tab-panel"), activeTab, activeIdx, configurationPanelFill, func() {
 			n.Scroll(c.Key("quota-content-scroll")).TrackScroll(&s.quotaScroll).Grow(1).FillWidth().MinHeight(0).Children(func() {
 				if activeTab == "all" && len(profiles) >= 2 {
-					v.quickQuotaAllTab(c, t, pm, profiles, tabLabels)
+					v.quickQuotaAllTab(c, t, pm, profiles, tabLabels, tabHeight)
 					return
 				}
 				var current app.QuotaProfileDescriptor
@@ -446,14 +391,16 @@ func (v *View) quickQuota(c *n.Context, t *n.Theme) {
 				} else {
 					current = profiles[0]
 				}
-				v.quickQuotaProfileDetail(c, t, pm, current, len(profiles) >= 2)
+				v.quickQuotaProfileDetail(c, t, pm, current, tabHeight)
 			})
 		}, false)
 	})
 }
 
 func (v *View) quickQuotaEmpty(c *n.Context, t *n.Theme) {
-	n.Column(c.Key("quota-empty")).Grow(1).FillWidth().Padding(16, 12, 22, 12).Gap(10).AlignItems(n.Center).Justify(n.Center).Children(func() {
+	content := n.Column(c.Key("quota-empty")).FillWidth().Padding(12, 12, quickQuotaBottomInset, 12).Gap(10).AlignItems(n.Center)
+	v.trackQuickQuotaHeight(c, content, 0)
+	content.Children(func() {
 		n.Icon(c, quickQuotaIcon).Size(24, 24).TextColor(t.TextMuted).IgnoreInput(true).Role(n.RoleNone)
 		btn := control(c.Key("quota-open-picker"), 6).Height(28).Padding(0, 12).Radius(6).Background(t.SurfacePressed).Label("选择 Profile")
 		btn.Children(func() {
@@ -468,12 +415,15 @@ func (v *View) quickQuotaEmpty(c *n.Context, t *n.Theme) {
 func (v *View) quickQuotaPicker(c *n.Context, t *n.Theme, pm *app.Model, prefs app.QuotaPanelPreferences) {
 	s := v.quickUI()
 	catalog := pm.QuotaCatalog()
+	const noteLineHeight, noteBottomInset = 16, 6
 	n.Column(c.Key("quota-picker")).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		n.Text(c, "配置仅保存在本机，不同步到其他设备").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Padding(0, 12, 6, 12).Shrink(0)
+		n.Text(c, "配置仅保存在本机，不同步到其他设备").FontSize(11).FixedLineHeight(noteLineHeight).TextColor(t.TextMuted).Padding(0, 12, noteBottomInset, 12).Shrink(0)
 		n.Scroll(c.Key("quota-picker-scroll")).TrackScroll(&s.quotaPickerList).Grow(1).FillWidth().MinHeight(0).Label("可选择的额度 Profile 列表").Children(func() {
-			n.Column(c).FillWidth().Padding(0, 8, 10, 8).Gap(6).Children(func() {
+			content := n.Column(c).FillWidth().Padding(0, 8, quickQuotaBottomInset, 8).Gap(6)
+			v.trackQuickQuotaHeight(c, content, noteLineHeight+noteBottomInset)
+			content.Children(func() {
 				for _, dev := range catalog {
-					n.Column(c.Key("dev:"+dev.ConnectionID)).FillWidth().Gap(2).Children(func() {
+					n.Column(c.Key("dev:" + dev.ConnectionID)).FillWidth().Gap(2).Children(func() {
 						n.Row(c).Height(22).FillWidth().Padding(0, 4).Gap(6).AlignItems(n.Center).Children(func() {
 							dotColor := t.TextMuted
 							if dev.Connected {
@@ -534,9 +484,11 @@ func (v *View) quickQuotaPicker(c *n.Context, t *n.Theme, pm *app.Model, prefs a
 	})
 }
 
-func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profiles []app.QuotaProfileDescriptor, tabLabels []string) {
+func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profiles []app.QuotaProfileDescriptor, tabLabels []string, tabHeight float32) {
 	now := c.Now()
-	n.Column(c.Key("quota-all-list")).FillWidth().Padding(2, 8, 10, 8).Gap(2).Children(func() {
+	content := n.Column(c.Key("quota-all-list")).FillWidth().Padding(2, 8, quickQuotaBottomInset, 8).Gap(2)
+	v.trackQuickQuotaHeight(c, content, tabHeight)
+	content.Children(func() {
 		for i, desc := range profiles {
 			st := pm.QuotaState(desc.Target)
 			sev := pm.TargetSeverity(desc)
@@ -568,15 +520,17 @@ func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profile
 	})
 }
 
-func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, desc app.QuotaProfileDescriptor, hasTabs bool) {
+func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, desc app.QuotaProfileDescriptor, tabHeight float32) {
 	st := pm.QuotaState(desc.Target)
 	now := c.Now()
 	topPad := float32(2)
-	if !hasTabs {
+	if tabHeight == 0 {
 		topPad = 0
 	}
 
-	n.Column(c.Key("detail:"+desc.Target.Key())).FillWidth().Padding(topPad, 12, 12, 12).Gap(8).Children(func() {
+	content := n.Column(c.Key("detail:"+desc.Target.Key())).FillWidth().Padding(topPad, 12, quickQuotaBottomInset, 12).Gap(8)
+	v.trackQuickQuotaHeight(c, content, tabHeight)
+	content.Children(func() {
 		// Compact profile context line directly anchored to the tab bar (no heavy header gap).
 		n.Row(c).FillWidth().Height(20).Gap(6).AlignItems(n.Center).Children(func() {
 			n.Icon(c, harnessIcon(quotaHarnessDescriptor(desc))).Size(14, 14).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
