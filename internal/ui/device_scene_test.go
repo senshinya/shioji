@@ -106,6 +106,40 @@ func TestDeviceStatusSceneNeverTreatsCachedReadinessAsLive(t *testing.T) {
 	}
 }
 
+func TestOfflineDevicePageShowsUnknownRuntimeAndBackgroundStatus(t *testing.T) {
+	v := readyDeviceSceneView()
+	state := v.Model.DeviceStates["air"]
+	state.Connected, state.ConnectionPhase = false, app.ConnectionReconnecting
+	for i := range state.Paths {
+		state.Paths[i].Phase = app.PathUnavailable
+	}
+	state.WorkerService = &app.WorkerService{
+		OperationID: "completed", OperationPhase: "applied",
+		Background: &domain.BackgroundService{State: "failed", Message: "Connection timed out during banner exchange"},
+	}
+	ui := n.NewTester(v.View, 1240, 900)
+	ui.Advance(time.Second)
+	projection := v.deviceSceneProjection("air", state, time.Now())
+	if projection.Title != "连接不可用" || projection.AgentReady || projection.WorkerReady || projection.AgentBusy || projection.Busy {
+		t.Errorf("unreachable routes misrepresented in the status scene: %+v", projection)
+	}
+	if _, visible := ui.Find("登录后启动服务开关"); visible || !ui.HasText("状态未知") || ui.HasText("banner exchange") {
+		t.Fatalf("offline background status looks like an observed setting: %v", ui.Texts())
+	}
+	saveNativeSkillImage(t, ui, "offline-device-status.png")
+	state.WorkerService.Background = &domain.BackgroundService{State: "enabled"}
+	ui.Frame()
+	if !ui.HasText("上次已开启") {
+		t.Fatal("offline registration lost its last confirmed value")
+	}
+	state.Connected, state.ConnectionPhase = true, app.ConnectionIdle
+	ui.Frame()
+	ui.Advance(time.Second)
+	if _, visible := ui.Find("登录后启动服务开关"); !visible || ui.HasText("上次已开启") {
+		t.Fatal("background switch did not return after reconnecting")
+	}
+}
+
 func TestDeviceStatusSceneEdgesAndTargetFollowSelectedIcon(t *testing.T) {
 	for _, width := range []int{600, 850, 1240} {
 		for _, dark := range []bool{false, true} {

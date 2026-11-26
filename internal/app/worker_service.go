@@ -18,14 +18,15 @@ type AuthenticatedWorkerConfirmation struct {
 }
 
 const (
-	WorkerCurrent      WorkerUpdatePhase = "current"
-	WorkerAvailable    WorkerUpdatePhase = "available"
-	WorkerNewer        WorkerUpdatePhase = "newer"
-	WorkerLegacy       WorkerUpdatePhase = "legacy"
-	WorkerWaiting      WorkerUpdatePhase = "waiting"
-	WorkerPreparing    WorkerUpdatePhase = "preparing"
-	WorkerUpdating     WorkerUpdatePhase = "updating"
-	WorkerUpdateFailed WorkerUpdatePhase = "failed"
+	WorkerCurrent           WorkerUpdatePhase = "current"
+	WorkerAvailable         WorkerUpdatePhase = "available"
+	WorkerNewer             WorkerUpdatePhase = "newer"
+	WorkerLegacy            WorkerUpdatePhase = "legacy"
+	WorkerWaiting           WorkerUpdatePhase = "waiting"
+	WorkerPreparing         WorkerUpdatePhase = "preparing"
+	WorkerUpdating          WorkerUpdatePhase = "updating"
+	WorkerUpdateFailed      WorkerUpdatePhase = "failed"
+	WorkerUpdateUnconfirmed WorkerUpdatePhase = "unconfirmed"
 )
 
 type WorkerService struct {
@@ -93,6 +94,8 @@ func (s *WorkerService) Label() string {
 		return "正在更新"
 	case WorkerUpdateFailed:
 		return "更新失败"
+	case WorkerUpdateUnconfirmed:
+		return "更新结果待核对"
 	}
 	return "已就绪"
 }

@@ -329,7 +329,7 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 	if state.Connected {
 		label = "已就绪"
 	}
-	if service != nil && (state.Connected || service.Phase == app.WorkerUpdating || service.Phase == app.WorkerUpdateFailed) {
+	if service != nil && (state.Connected || service.Phase == app.WorkerUpdating || service.Phase == app.WorkerUpdateFailed || service.Phase == app.WorkerUpdateUnconfirmed) {
 		label = service.Label()
 	}
 	action := "检查更新"
@@ -430,7 +430,11 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 	owner.Children(func() {
 		deviceDisclosure(c.Key("service"), "服务详情", open, func() {
 			if service != nil {
-				deviceMeta(c, "构建", app.WorkerBuildLabel(service.Build))
+				if state.Connected {
+					deviceMeta(c, "构建", app.WorkerBuildLabel(service.Build))
+				} else if service.Build != nil {
+					deviceMeta(c, "上次连接的构建", app.WorkerBuildLabel(service.Build))
+				}
 				if service.Available != nil && service.Phase != app.WorkerCurrent {
 					deviceMeta(c, "可用构建", app.WorkerBuildLabel(service.Available))
 				}
@@ -441,7 +445,7 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 					}
 					deviceMeta(c, "当前进程", managed)
 				}
-				if service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
+				if state.Connected && service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
 					deviceMeta(c, "后台服务", "不可用")
 					if service.Background.Message != "" {
 						n.Text(c, service.Background.Message).FillWidth().FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)

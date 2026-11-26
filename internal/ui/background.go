@@ -39,13 +39,28 @@ func (v *View) backgroundSwitch(c *n.Context, t *n.Theme, key string, state *app
 	if len(setup) > 0 && setup[0] {
 		row = setupRow
 	}
+	if !state.Connected {
+		label := "状态未知"
+		switch phase {
+		case "enabled":
+			label = "上次已开启"
+		case "notRegistered", "notInstalled":
+			label = "上次未开启"
+		case "requiresApproval":
+			label = "上次等待系统批准"
+		}
+		row(c, "登录后启动服务", func() {
+			n.Text(c, label).FillWidth().TextAlign(n.End).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+		})
+		return
+	}
 	row(c, "登录后启动服务", func() {
 		n.Row(c).FillWidth().Justify(n.End).Children(func() {
 			tooltip := ""
 			if unavailable && service != nil {
 				tooltip = service.Message
 			}
-			if confirmedConfigurationSwitch(c, &enabled, enabled).Tooltip(tooltip).Label("登录后启动服务开关").Disabled(v.Controller == nil || !state.Connected || pending || busy || unavailable).Changed() {
+			if confirmedConfigurationSwitch(c, &enabled, enabled).Tooltip(tooltip).Label("登录后启动服务开关").Disabled(v.Controller == nil || pending || busy || unavailable).Changed() {
 				method := "$background.disable"
 				if enabled {
 					method = "$background.enable"

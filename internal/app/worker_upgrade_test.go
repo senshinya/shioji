@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -102,6 +103,49 @@ func TestOlderAppliedReceiptDoesNotMaskAvailableWorker(t *testing.T) {
 	state = upgradeService(current, candidate, &workerUpgradeRecord{Input: receipt.Input, Operation: &receipt})
 	if state.Phase != WorkerAvailable {
 		t.Fatal("live build still relies on a historical operation", state)
+	}
+}
+
+func TestDisconnectedControllerProjectsSavedUpgradeAsHistorical(t *testing.T) {
+	for _, tc := range []struct {
+		receipt string
+		phase   WorkerUpdatePhase
+		message string
+	}{
+		{receipt: "applied"},
+		{receipt: "waiting", phase: WorkerUpdateUnconfirmed, message: "重新连接后继续核对更新结果"},
+	} {
+		t.Run(tc.receipt, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			c := NewController(t.TempDir())
+			c.ExpectedDeviceID = "device"
+			c.Dial = func(context.Context) (net.Conn, error) { return nil, errors.New("device offline") }
+			in := domain.WorkerReplacement{ID: "saved-upgrade", ExpectedBuildID: "old", BuildID: "next", Policy: "when-idle"}
+			observer := c.upgradeObserver(c.ExpectedDeviceID, nil)
+			receipt := &supervisor.Operation{DeviceID: "device", Input: in, Phase: tc.receipt}
+			if err := observer.save(&workerUpgradeRecord{DeviceID: "device", Input: in, Operation: receipt}); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { c.Run(ctx); close(done) }()
+			defer func() { cancel(); <-done }()
+			m := NewModel()
+			for {
+				select {
+				case apply := <-c.Updates:
+					apply(m)
+					if state := m.WorkerService; state != nil && state.OperationID == in.ID {
+						if state.Phase != tc.phase || state.Message != tc.message || state.OperationPhase != tc.receipt {
+							t.Fatalf("lost connection turned a saved receipt into live status: %+v", state)
+						}
+						return
+					}
+				case <-ctx.Done():
+					t.Fatal("controller did not publish the saved receipt")
+				}
+			}
+		})
 	}
 }
 

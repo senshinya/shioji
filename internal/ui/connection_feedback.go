@@ -10,6 +10,9 @@ import (
 )
 
 func connectionPhase(connected bool, phase app.ConnectionPhase, paths []app.DevicePathStatus) app.ConnectionPhase {
+	if !connected && len(paths) != 0 && !slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase != app.PathUnavailable }) {
+		return app.ConnectionUnavailable
+	}
 	hasActive := slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase == app.PathActive })
 	if (!connected || !hasActive) && slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase == app.PathSwitching }) {
 		return app.ConnectionSwitching
