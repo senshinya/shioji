@@ -24,7 +24,7 @@ var nativeUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 
 type historyRecord struct {
 	UUID, Type, Digest string
-	User               bool
+	User, Continuation bool
 	Timestamp          string
 	ToolUseResult      json.RawMessage
 	Message            struct {
@@ -129,14 +129,20 @@ func (r *runtime) PrepareHistory(ctx context.Context, s domain.Session, boundary
 	if prior := mapping.IDs[selected]; prior != "" {
 		selected = prior
 	}
+	isBoundary := func(candidate historyRecord) bool {
+		return (candidate.User || candidate.Continuation) && !steers[candidate.UUID]
+	}
 	start := slices.IndexFunc(records, func(candidate historyRecord) bool {
-		return candidate.User && candidate.UUID == selected && !steers[candidate.UUID]
+		if boundary.Restart {
+			return candidate.User && candidate.UUID == selected && !steers[candidate.UUID]
+		}
+		return isBoundary(candidate) && candidate.UUID == selected
 	})
 	if start < 0 {
 		return "", errors.New("Claude Code 原生历史中找不到所选轮次")
 	}
 	end := start + 1
-	for end < len(records) && (!records[end].User || steers[records[end].UUID]) {
+	for end < len(records) && !isBoundary(records[end]) {
 		end++
 	}
 	if boundary.Restart {
@@ -186,10 +192,10 @@ func (r *runtime) PrepareHistory(ctx context.Context, s domain.Session, boundary
 	var copiedSteers []string
 	for i, saved := range copied {
 		entry := prefix[i]
-		if entry.Digest != saved.Digest || entry.Type != saved.Type || entry.User != saved.User {
+		if entry.Digest != saved.Digest || entry.Type != saved.Type || entry.User != saved.User || entry.Continuation != saved.Continuation {
 			return "", errors.New("Claude Code 分叉中的历史内容与源历史不符")
 		}
-		if entry.User {
+		if entry.User || entry.Continuation {
 			if steers[entry.UUID] {
 				copiedSteers = append(copiedSteers, saved.UUID)
 				continue

@@ -67,6 +67,19 @@ type GoalRequest struct {
 const MaxGoalRunes = 4000
 
 const GoalContinuationPresentation = "goal-continuation"
+const WorkContinuationPresentation = "work-continuation"
+
+// ContinuationPresentation reports whether a presentation belongs to an
+// automatic continuation turn marker that starts a turn without a user bubble.
+func ContinuationPresentation(presentation string) bool {
+	return presentation == GoalContinuationPresentation || presentation == WorkContinuationPresentation
+}
+
+// ContinuationMarker reports whether an item is the leading marker activity of
+// an automatic continuation turn.
+func ContinuationMarker(item Item) bool {
+	return item.Kind == "activity" && ContinuationPresentation(item.Presentation)
+}
 
 func GoalCommand(text string) (objective string, command bool) {
 	text = strings.TrimLeftFunc(text, unicode.IsSpace)

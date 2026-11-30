@@ -43,7 +43,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 	// of its own turn, without changing the history window's persisted order.
 	var markers map[string]domain.Item
 	for _, item := range items {
-		if item.Presentation == domain.GoalContinuationPresentation && item.TurnID != "" {
+		if domain.ContinuationPresentation(item.Presentation) && item.TurnID != "" {
 			if markers == nil {
 				markers = make(map[string]domain.Item)
 			}
@@ -59,7 +59,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 			ordered = append(ordered, marker)
 			delete(markers, item.TurnID)
 		}
-		if item.Presentation != domain.GoalContinuationPresentation || item.TurnID == "" {
+		if !domain.ContinuationPresentation(item.Presentation) || item.TurnID == "" {
 			ordered = append(ordered, item)
 		}
 	}

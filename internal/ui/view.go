@@ -1544,7 +1544,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		if entry.footer != "" || entry.restarting || entry.preparing != "" {
 			bottom = 32
 		}
-		if entry.footer != "" && row < len(rows) && rows[row].item.Presentation == domain.GoalContinuationPresentation {
+		if entry.footer != "" && row < len(rows) && domain.ContinuationPresentation(rows[row].item.Presentation) {
 			bottom = 8
 		}
 		// A standalone compaction at the end of the transcript has no reply footer to

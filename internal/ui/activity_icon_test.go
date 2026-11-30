@@ -29,6 +29,7 @@ func TestActivityIconSemanticMapping(t *testing.T) {
 		"result":                             transcriptWrenchIcon,
 		"":                                   transcriptWrenchIcon,
 		domain.GoalContinuationPresentation:  transcriptGoalIcon,
+		domain.WorkContinuationPresentation:  transcriptAgentIcon,
 		domain.AutomaticApprovalPresentation: transcriptShieldIcon,
 	}
 	for presentation, want := range cases {

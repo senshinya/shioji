@@ -210,3 +210,73 @@ func TestHistoryRoundBodiesContinueByBytesWithoutAnItemLimit(t *testing.T) {
 		t.Fatal("single round was cut at a message count", len(seen))
 	}
 }
+
+func TestHistoryRoundsAndForkSupportWorkContinuationTurns(t *testing.T) {
+	s := open(t)
+	w := workspace(t, s)
+	op, err := s.Accept(domain.Submission{OperationID: "work-cont-root", WorkspaceID: w.ID, Text: "start", Config: domain.RunConfig{Model: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(op.SessionID, domain.Event{Type: "session", Session: &domain.Session{ID: op.SessionID, WorkspaceID: w.ID, ThreadID: "thread-1", HarnessID: "claudecode", Status: "completed", Config: domain.RunConfig{Model: "test"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteInput(op.ID, domain.DeliveryOutcome(false, false), "", "initial"); err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []domain.Turn{
+		{ID: "initial", Status: domain.ExecutionCompleted},
+		{ID: "cont-1", Status: domain.ExecutionCompleted, Presentation: domain.WorkContinuationPresentation},
+	} {
+		if _, err := s.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &turn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, item := range []domain.Item{
+		{ID: "initial-reply", TurnID: "initial", Kind: "assistant", Text: "Dispatched subagent", Final: true},
+		{ID: "cont-compaction", TurnID: "cont-1", Kind: "activity", Presentation: "compaction", Final: true},
+		{ID: "cont-mark", TurnID: "cont-1", Kind: "activity", Presentation: domain.WorkContinuationPresentation, Name: "子代理已完成，自动继续", Final: true},
+		{ID: "cont-reply", TurnID: "cont-1", Kind: "assistant", Text: "Synthesized report", Final: true},
+	} {
+		if _, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	latest, err := s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, Rounds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range latest.Items {
+		got = append(got, item.ID)
+	}
+	want := []string{"cont-compaction", "cont-mark", "cont-reply"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("latest 1 round for work continuation = %v, want %v", got, want)
+	}
+
+	detail, err := s.Session(op.SessionID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forkOp, err := s.PrepareHistory(domain.HistoryChange{
+		OperationID: "fork-work-cont",
+		SessionID:   op.SessionID,
+		Revision:    detail.Session.Revision,
+		TurnID:      "cont-1",
+	})
+	if err != nil || forkOp.TurnID != "cont-1" {
+		t.Fatalf("expected Fork on completed work-continuation turn to succeed: op=%+v err=%v", forkOp, err)
+	}
+	if _, err := s.PrepareHistory(domain.HistoryChange{
+		OperationID: "restart-work-cont",
+		SessionID:   op.SessionID,
+		Revision:    detail.Session.Revision,
+		ItemID:      "cont-mark",
+		Restart:     true,
+		Text:        "edited",
+	}); err == nil {
+		t.Fatal("Restart must still reject non-user continuation markers")
+	}
+}

@@ -123,8 +123,7 @@ func historyOpeningTail(d domain.SessionDetail, rounds int) domain.SessionDetail
 	h := &domain.HistoryWindow{Invalidated: true}
 	var starts []int
 	for i, item := range d.Items {
-		goalContinuation := item.Kind == "activity" && item.Presentation == domain.GoalContinuationPresentation
-		if item.WorkID == "" && (item.Kind == "user" || goalContinuation) {
+		if item.WorkID == "" && (item.Kind == "user" || domain.ContinuationMarker(item)) {
 			starts = append(starts, i)
 		}
 	}
@@ -133,7 +132,7 @@ func historyOpeningTail(d domain.SessionDetail, rounds int) domain.SessionDetail
 		boundary := len(starts) - rounds
 		start = starts[boundary]
 		marker := d.Items[start]
-		if marker.Kind == "activity" && marker.Presentation == domain.GoalContinuationPresentation && marker.TurnID != "" {
+		if domain.ContinuationMarker(marker) && marker.TurnID != "" {
 			for i := starts[boundary-1] + 1; i < start; i++ {
 				item := d.Items[i]
 				if item.TurnID == marker.TurnID && item.WorkID == "" && item.Kind != "queued" {

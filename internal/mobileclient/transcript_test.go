@@ -438,3 +438,18 @@ func TestToolGroupAbsorbsCompactionAndKeepsLiveStatus(t *testing.T) {
 	}
 }
 
+func TestWorkContinuationPrecedesCompactionAndStaysVisible(t *testing.T) {
+	detail := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted, Presentation: domain.WorkContinuationPresentation}},
+		Items: []domain.Item{
+			{ID: "lead-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+			{ID: "work-mark", TurnID: "t", Kind: "activity", Presentation: domain.WorkContinuationPresentation, Name: "子代理已完成，自动继续", Final: true},
+			{ID: "reply", TurnID: "t", Kind: "assistant", Text: "已汇总完成。", Final: true},
+		},
+	}
+	items := ConversationItems(detail)
+	if len(items) != 3 || items[0].ID != "work-mark" || items[1].ID != "lead-compact" || items[2].ID != "reply" {
+		t.Fatalf("work continuation must stay visible and precede leading compaction: %+v", items)
+	}
+}
+

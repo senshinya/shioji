@@ -123,6 +123,7 @@ func TestActivityIconPathSemantics(t *testing.T) {
 		"result":                             ToolWrenchIconPath,
 		"":                                   ToolWrenchIconPath,
 		domain.GoalContinuationPresentation:  GoalIconPath,
+		domain.WorkContinuationPresentation:  AgentsIconPath,
 		domain.AutomaticApprovalPresentation: ShieldIconPath,
 	}
 	for presentation, want := range cases {

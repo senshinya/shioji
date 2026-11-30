@@ -15,6 +15,9 @@ type steerInput struct {
 }
 
 func (t *activeTurn) ownsFrame(in frame) bool {
+	if t.workContinuation && in.Origin.Kind == "task-notification" {
+		return in.Type == "result"
+	}
 	return in.matchesInput(func(id string) bool {
 		_, pending := t.pendingSteer[id]
 		return id != "" && (id == t.uuid || pending || t.acceptedSteer[id] != "")
@@ -58,7 +61,8 @@ func (r *runtime) SteerWithHandoff(ctx context.Context, s domain.Session, turnID
 func (r *runtime) steerTarget(s domain.Session, id string) *activeTurn {
 	t := r.turn
 	if r.closing || r.Stopped() || r.session.ID != s.ID || r.session.ThreadID != s.ThreadID ||
-		t == nil || t.turn.ID != id || t.stopping || t.heldResult != nil || t.turn.Presentation != "" {
+		t == nil || t.turn.ID != id || t.stopping || t.heldResult != nil ||
+		t.turn.Presentation != "" && t.turn.Presentation != domain.WorkContinuationPresentation {
 		return nil
 	}
 	return t

@@ -152,6 +152,8 @@ func ActivityIconPath(presentation string) string {
 		return CompactIconPath
 	case domain.GoalContinuationPresentation:
 		return GoalIconPath
+	case domain.WorkContinuationPresentation:
+		return AgentsIconPath
 	case domain.AutomaticApprovalPresentation:
 		return ShieldIconPath
 	case "result":

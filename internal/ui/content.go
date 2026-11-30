@@ -58,6 +58,8 @@ func activityIcon(kind string) *n.SVG {
 		return transcriptCompactIcon
 	case domain.GoalContinuationPresentation:
 		return transcriptGoalIcon
+	case domain.WorkContinuationPresentation:
+		return transcriptAgentIcon
 	case domain.AutomaticApprovalPresentation:
 		return transcriptShieldIcon
 	default:
@@ -110,11 +112,19 @@ func toolIssueLabel(item domain.Item) string {
 }
 
 func (v *View) activityItem(c *n.Context, t *n.Theme, item domain.Item, transcriptAnchor ...bool) {
-	if item.Presentation == domain.GoalContinuationPresentation {
+	if domain.ContinuationPresentation(item.Presentation) {
+		icon := transcriptGoalIcon
+		label := item.Name
+		if item.Presentation == domain.WorkContinuationPresentation {
+			icon = transcriptAgentIcon
+			if label == "" {
+				label = "后台任务已完成，自动继续"
+			}
+		}
 		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 		n.Row(c).Gap(5).AlignItems(n.Baseline).Children(func() {
-			transcriptSymbol(c, transcriptGoalIcon, item.Name, font, t.TextMuted)
-			n.Text(c, item.Name).FontSize(font.Size).FixedLineHeight(20).SingleLine().TextColor(t.TextMuted)
+			transcriptSymbol(c, icon, label, font, t.TextMuted)
+			n.Text(c, label).FontSize(font.Size).FixedLineHeight(20).SingleLine().TextColor(t.TextMuted)
 		})
 		return
 	}

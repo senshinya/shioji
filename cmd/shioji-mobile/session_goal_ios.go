@@ -63,6 +63,18 @@ func goalContinuation(c *ui.Context, name string) {
 	})
 }
 
+func workContinuation(c *ui.Context, name string) {
+	if name == "" {
+		name = "后台任务已完成，自动继续"
+	}
+	p := palette(c)
+	font := mobileStatusFont(c, captionTextSize)
+	ui.Row(c).AlignItems(ui.Baseline).MinHeight(24).Gap(6).Children(func() {
+		transcriptSymbol(c, toolAgentsSymbol, name, font, 14, p.secondary)
+		label(c, name, captionTextSize, p.secondary).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).Selectable()
+	})
+}
+
 func (a *mobileApp) canControlGoal(parent *mygo.Window, s domain.Session) bool {
 	m := a.model
 	return s.ThreadID != "" && a.visibleLinkSource(parent, s) && !s.Archived && !s.ReadOnlyHistory() && !a.workspace(s.WorkspaceID).Archived && m.Connected &&

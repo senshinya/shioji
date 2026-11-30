@@ -1002,6 +1002,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					goalContinuation(row, item.Name)
 					return
 				}
+				if item.Presentation == domain.WorkContinuationPresentation {
+					workContinuation(row, item.Name)
+					return
+				}
 				if item.Presentation == "compaction" {
 					live := liveCompaction != "" && item.ID == liveCompaction
 					if action := compaction.action(session); a.model.Connected && action != nil && action.State.Active() && !item.Final &&

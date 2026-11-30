@@ -126,7 +126,7 @@ func (v *View) leadingReasoningMorphProgress(group, itemID string) float32 {
 func withOrderedGoalContinuationItems(items []domain.Item) []domain.Item {
 	var markers map[string]int
 	for i, item := range items {
-		if item.Presentation == domain.GoalContinuationPresentation && item.TurnID != "" {
+		if domain.ContinuationPresentation(item.Presentation) && item.TurnID != "" {
 			if markers == nil {
 				markers = make(map[string]int)
 			}
@@ -151,7 +151,7 @@ func withOrderedGoalContinuationItems(items []domain.Item) []domain.Item {
 				ordered = append(ordered, items[at])
 				delete(markers, entry.TurnID)
 			}
-			if entry.Presentation != domain.GoalContinuationPresentation || entry.TurnID == "" {
+			if !domain.ContinuationPresentation(entry.Presentation) || entry.TurnID == "" {
 				ordered = append(ordered, entry)
 			}
 		}

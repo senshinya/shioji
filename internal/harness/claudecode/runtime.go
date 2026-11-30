@@ -65,16 +65,19 @@ type runtime struct {
 	workPermission     map[string]string
 	workTools          map[string]map[string]domain.Item
 	workReplies        map[string]chan bool
+	settledWork        map[string]settledWorkInfo
+	settledWorkOrder   []string
 	lateToolTurns      []lateToolTurn
 }
 
 var _ harness.LivePermissionRuntime = (*runtime)(nil)
 
 type activeTurn struct {
-	turn          domain.Turn
-	uuid          string
-	operation     string
-	plan          bool
+	turn             domain.Turn
+	uuid             string
+	operation        string
+	workContinuation bool
+	plan             bool
 	permission    string
 	stopping      bool
 	interrupted   bool
@@ -545,6 +548,8 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	if t.goal != nil && strings.HasPrefix(operation, domain.GoalContinuationPrefix) {
 		t.turn.Presentation = domain.GoalContinuationPresentation
 	}
+	r.settledWork = nil
+	r.settledWorkOrder = nil
 	r.turn = t
 	event := map[string]any{"type": "prompt", "thread": r.session.ThreadID, "uuid": t.uuid, "content": input.Blocks, "configuration": claudeTurnConfig(config)}
 	addSkillCommand(event, input)
@@ -864,7 +869,15 @@ func (r *runtime) processFrame(in frame) error {
 		return r.observeWorkItem(in)
 	}
 	if in.Origin.Kind == "task-notification" {
-		return nil
+		if in.Type == "user" {
+			if t == nil && !r.title {
+				return r.beginWorkContinuation(in)
+			}
+			return nil
+		}
+		if in.Type != "result" || t == nil || !t.workContinuation {
+			return nil
+		}
 	}
 	if in.Type == "mcp_status" {
 		r.mcp = make(map[string]mcpObservation)

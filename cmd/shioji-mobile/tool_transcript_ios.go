@@ -96,6 +96,8 @@ func mobileToolTimelineIcon(presentation string) *ui.SVG {
 		return toolCompactSymbol
 	case domain.GoalContinuationPresentation:
 		return toolGoalSymbol
+	case domain.WorkContinuationPresentation:
+		return toolAgentsSymbol
 	case domain.AutomaticApprovalPresentation:
 		return toolShieldSymbol
 	default:

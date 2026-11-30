@@ -151,3 +151,19 @@ func TestHistoryOpeningCacheKeepsGoalContinuationPrefix(t *testing.T) {
 		t.Fatalf("continuation prefix crossed an intervening user message: %+v (%+v)", trimmed.Items, trimmed.History)
 	}
 }
+
+func TestHistoryOpeningCacheTrimsAtWorkContinuationBoundaries(t *testing.T) {
+	d := domain.SessionDetail{Items: []domain.Item{
+		{ID: "prompt", TurnID: "t1", Kind: "user", Order: 1},
+		{ID: "first-reply", TurnID: "t1", Kind: "assistant", Order: 2},
+		{ID: "work-1", TurnID: "t2", Kind: "activity", Presentation: domain.WorkContinuationPresentation, Order: 3},
+		{ID: "reply-1", TurnID: "t2", Kind: "assistant", Order: 4},
+		{ID: "compact-2", TurnID: "t3", Kind: "activity", Presentation: "compaction", Order: 5},
+		{ID: "work-2", TurnID: "t3", Kind: "activity", Presentation: domain.WorkContinuationPresentation, Order: 6},
+		{ID: "reply-2", TurnID: "t3", Kind: "assistant", Order: 7},
+	}}
+	trimmed := historyOpeningTail(d, 1)
+	if len(trimmed.Items) != 3 || trimmed.Items[0].ID != "compact-2" || trimmed.History.First != 5 || !trimmed.History.Older {
+		t.Fatalf("cache did not keep work continuation round intact: %+v (%+v)", trimmed.Items, trimmed.History)
+	}
+}

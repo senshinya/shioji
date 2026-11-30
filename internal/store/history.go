@@ -74,7 +74,7 @@ func (s *Store) PrepareHistory(in domain.HistoryChange) (domain.HistoryOperation
 	var first int64
 	turn := in.TurnID
 	if !in.Restart && turn == "" {
-		if err = s.db.QueryRow(`SELECT t.id FROM turns t WHERE t.session_id=? AND json_extract(t.body,'$.status')='completed' ORDER BY (SELECT MIN(position) FROM items i WHERE i.session_id=t.session_id AND json_extract(i.body,'$.turnId')=t.id AND json_extract(i.body,'$.kind')='user') DESC LIMIT 1`, source.ID).Scan(&turn); err != nil {
+		if err = s.db.QueryRow(`SELECT t.id FROM turns t WHERE t.session_id=? AND json_extract(t.body,'$.status')='completed' ORDER BY (SELECT MIN(position) FROM items i WHERE i.session_id=t.session_id AND json_extract(i.body,'$.turnId')=t.id AND `+historyRoundMarkerSQL+`) DESC LIMIT 1`, source.ID).Scan(&turn); err != nil {
 			return zero, errors.New("没有可分叉的已完成轮次")
 		}
 	}
@@ -89,7 +89,11 @@ func (s *Store) PrepareHistory(in domain.HistoryChange) (domain.HistoryOperation
 		}
 		turn = selected.TurnID
 	}
-	if err = s.db.QueryRow(`SELECT MIN(position) FROM items WHERE session_id=? AND json_extract(body,'$.turnId')=? AND json_extract(body,'$.kind')='user'`, source.ID, turn).Scan(&first); err != nil {
+	startFilter := `json_extract(body,'$.kind')='user'`
+	if !in.Restart {
+		startFilter = historyRoundMarkerSQL
+	}
+	if err = s.db.QueryRow(`SELECT MIN(position) FROM items WHERE session_id=? AND json_extract(body,'$.turnId')=? AND `+startFilter, source.ID, turn).Scan(&first); err != nil {
 		return zero, errors.New("找不到完整的轮次起点")
 	}
 	if in.Restart && first != selected.Order {

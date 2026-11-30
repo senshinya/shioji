@@ -13,8 +13,9 @@ import (
 const historyVisibleSQL = "session_id=? AND json_extract(body,'$.kind')!='queued'"
 const historyMainItemSQL = "COALESCE(json_extract(body,'$.workId'),'')=''"
 const historyPromptSQL = historyMainItemSQL + " AND json_extract(body,'$.kind')='user'"
-const historyRoundMarkerSQL = historyMainItemSQL + ` AND (json_extract(body,'$.kind')='user' OR
- (json_extract(body,'$.kind')='activity' AND json_extract(body,'$.presentation')='` + domain.GoalContinuationPresentation + `'))`
+const historyContinuationSQL = "json_extract(body,'$.kind')='activity' AND json_extract(body,'$.presentation') IN ('" +
+	domain.GoalContinuationPresentation + "','" + domain.WorkContinuationPresentation + "')"
+const historyRoundMarkerSQL = historyMainItemSQL + ` AND (json_extract(body,'$.kind')='user' OR (` + historyContinuationSQL + `))`
 
 // HistorySnapshot keeps transport-sized chunks on one read-only WAL snapshot.
 // It never takes the execution store's writer lock.
@@ -51,7 +52,7 @@ func (s *Store) historyRoundStartPosition(sid string, marker int64) (int64, erro
 	var start int64
 	err := s.historyQueries().QueryRow(`
 		SELECT CASE WHEN json_extract(mark.body,'$.kind')='activity'
-			AND json_extract(mark.body,'$.presentation')='`+domain.GoalContinuationPresentation+`'
+			AND json_extract(mark.body,'$.presentation') IN ('`+domain.GoalContinuationPresentation+`','`+domain.WorkContinuationPresentation+`')
 			AND COALESCE(json_extract(mark.body,'$.turnId'),'')!=''
 		THEN COALESCE((
 			SELECT MIN(prefix.position) FROM items AS prefix

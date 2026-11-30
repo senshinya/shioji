@@ -114,9 +114,17 @@ func visibleSessionWorks(d domain.SessionDetail, all []domain.WorkActivity) []do
 	}
 	positions := map[string]int{}
 	referenced := map[string]bool{}
+	scopeTurns := map[string]bool{scope.turn: true}
 	for i, item := range d.Items {
 		positions[item.ID] = i
-		if i > scope.position && item.TurnID == scope.turn && item.WorkID == "" {
+		if scope.position >= 0 && i > scope.position && item.WorkID == "" {
+			if item.TurnID != "" {
+				scopeTurns[item.TurnID] = true
+			}
+			for _, agent := range item.Agents {
+				referenced[agent.ID] = true
+			}
+		} else if scope.position < 0 && item.TurnID == scope.turn && item.WorkID == "" {
 			for _, agent := range item.Agents {
 				referenced[agent.ID] = true
 			}
@@ -125,7 +133,7 @@ func visibleSessionWorks(d domain.SessionDetail, all []domain.WorkActivity) []do
 	works := make([]domain.WorkActivity, 0, len(all))
 	order := map[string]int{}
 	for i, w := range all {
-		if w.TurnID != scope.turn {
+		if !scopeTurns[w.TurnID] {
 			continue
 		}
 		source, known := positions[w.SourceItemID]

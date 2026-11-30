@@ -180,15 +180,18 @@ async function run() {
     try {
       for await (const message of session) {
         if (closed || active !== connection) return;
+        observeWorkContinuation(connection, message);
         observeSteers(connection, message);
-        if (message.type === "result" && ownsResult(connection, message)) {
+        const ownedResult = message.type === "result" && ownsResult(connection, message);
+        if (ownedResult) {
           connection.goalKey = undefined;
           connection.acceptsSteers = false;
           connection.running = false;
+          connection.workContinuation = false;
           if (connection.interruption) await connection.interruption;
         }
         await emit(message);
-        if (start.title || message.type !== "result" || !ownsResult(connection, message) || message.is_error || !message.uuid || observingContext) continue;
+        if (start.title || !ownedResult || message.is_error || !message.uuid || observingContext) continue;
         observingContext = true;
         // Summary is local. A slow observation must never hold a turn open.
         void session.getContextUsage({ detail: "summary" }).then((usage) => {
@@ -213,8 +216,20 @@ async function run() {
     }
   }
 
+  function observeWorkContinuation(connection, message) {
+    if (start.title || connection.running || message.type !== "user" || message.origin?.kind !== "task-notification") return;
+    connection.turn = message.uuid || "";
+    connection.inputIDs = new Set(message.uuid ? [message.uuid] : []);
+    connection.pendingSteers.clear();
+    connection.running = true;
+    connection.workContinuation = true;
+    connection.acceptsSteers = true;
+  }
+
   function ownsResult(connection, message) {
-    if (message.origin?.kind === "task-notification") return false;
+    if (message.origin?.kind === "task-notification") {
+      return Boolean(connection.workContinuation);
+    }
     const ids = message.user_message_uuids?.length ? message.user_message_uuids : [message.user_message_uuid].filter(Boolean);
     if (ids.length) return ids.some((id) => connection.inputIDs.has(id));
     return !message.origin?.kind || message.origin.kind === "human";
@@ -269,6 +284,7 @@ async function run() {
           active.inputIDs = new Set([message.uuid]);
           active.pendingSteers.clear();
           active.running = true;
+          active.workContinuation = false;
           active.goalKey = message.goal_key;
           active.acceptsSteers = true;
           active.prompts.push({

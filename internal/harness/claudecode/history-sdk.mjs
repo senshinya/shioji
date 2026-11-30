@@ -10,6 +10,7 @@ const isUserInput = (record) => {
     (!record.origin?.kind || record.origin.kind === "human") &&
     (typeof body === "string" || Array.isArray(body) && !body.some(({ type }) => type === "tool_result"));
 };
+const isTaskContinuation = (record) => record.type === "user" && record.origin?.kind === "task-notification";
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 try {
@@ -42,6 +43,7 @@ try {
       uuid: record.uuid,
       type: record.type,
       user: isUserInput(record),
+      continuation: isTaskContinuation(record),
       ...(request.action === "read" ? { message: record.message, timestamp: record.timestamp, toolUseResult: record.toolUseResult ?? record.tool_use_result } : {}),
       digest: createHash("sha256").update(JSON.stringify(record.message ?? null)).digest("hex"),
     }));

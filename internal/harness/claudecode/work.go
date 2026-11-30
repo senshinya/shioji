@@ -3,12 +3,19 @@ package claudecode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 )
+
+type settledWorkInfo struct {
+	kind, title, state string
+}
 
 func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 	work, exists := r.work[in.TaskID]
@@ -112,6 +119,7 @@ func (r *runtime) settleWork(taskID string, work domain.WorkActivity) error {
 	if err := r.emit(domain.Event{Type: "work.upsert", Work: &work}); err != nil {
 		return err
 	}
+	r.rememberSettledWork(taskID, work)
 	delete(r.work, taskID)
 	delete(r.workTools, taskID)
 	delete(r.workPlan, taskID)
@@ -242,3 +250,201 @@ func (r *runtime) StopWork(ctx context.Context, s domain.Session, id string) err
 }
 
 var _ harness.WorkController = (*runtime)(nil)
+
+func (r *runtime) rememberSettledWork(taskID string, work domain.WorkActivity) {
+	if taskID == "" {
+		return
+	}
+	if r.settledWork == nil {
+		r.settledWork = make(map[string]settledWorkInfo)
+	}
+	if _, exists := r.settledWork[taskID]; !exists {
+		r.settledWorkOrder = append(r.settledWorkOrder, taskID)
+		if len(r.settledWorkOrder) > 32 {
+			evict := r.settledWorkOrder[0]
+			r.settledWorkOrder = r.settledWorkOrder[1:]
+			delete(r.settledWork, evict)
+		}
+	}
+	r.settledWork[taskID] = settledWorkInfo{kind: work.Kind, title: work.Title, state: work.State}
+}
+
+type taskNotificationSummary struct {
+	taskID  string
+	status  string
+	summary string
+}
+
+func parseTaskNotifications(blocks contentBlocks) []taskNotificationSummary {
+	var text strings.Builder
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			if text.Len() > 0 {
+				text.WriteByte('\n')
+			}
+			text.WriteString(block.Text)
+		}
+	}
+	raw := text.String()
+	if raw == "" {
+		return nil
+	}
+	const openTag = "<task-notification>"
+	const closeTag = "</task-notification>"
+	var out []taskNotificationSummary
+	for len(raw) > 0 {
+		start := strings.Index(raw, openTag)
+		if start < 0 {
+			break
+		}
+		rest := raw[start+len(openTag):]
+		end := strings.Index(rest, closeTag)
+		var chunk string
+		if end < 0 {
+			chunk = rest
+			raw = ""
+		} else {
+			chunk = rest[:end]
+			raw = rest[end+len(closeTag):]
+		}
+		out = append(out, taskNotificationSummary{
+			taskID:  xmlTagText(chunk, "task-id"),
+			status:  strings.ToLower(xmlTagText(chunk, "status")),
+			summary: xmlTagText(chunk, "summary"),
+		})
+	}
+	return out
+}
+
+func xmlTagText(body, tag string) string {
+	open := "<" + tag + ">"
+	close := "</" + tag + ">"
+	start := strings.Index(body, open)
+	if start < 0 {
+		return ""
+	}
+	rest := body[start+len(open):]
+	end := strings.Index(rest, close)
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
+}
+
+func clipContinuationTitle(text string, limit int) string {
+	clean := strings.Join(strings.Fields(text), " ")
+	if clean == "" || limit <= 0 || utf8.RuneCountInString(clean) <= limit {
+		return clean
+	}
+	runes := []rune(clean)
+	return strings.TrimSpace(string(runes[:limit-1])) + "…"
+}
+
+func (r *runtime) workContinuationLabel(in frame) string {
+	notifications := parseTaskNotifications(in.Message.Content)
+	allDone := len(r.work) == 0
+
+	if len(notifications) > 1 {
+		allAgents := true
+		for _, n := range notifications {
+			info, ok := r.settledWork[n.taskID]
+			isAgent := ok && info.kind == "agent" || !ok && strings.HasPrefix(n.summary, "Agent ")
+			if !isAgent {
+				allAgents = false
+				break
+			}
+		}
+		if allAgents {
+			if allDone {
+				return "全部子代理已完成，自动继续"
+			}
+			return fmt.Sprintf("%d 个子代理已完成，自动继续", len(notifications))
+		}
+		return fmt.Sprintf("%d 个后台任务已完成，自动继续", len(notifications))
+	}
+
+	var info settledWorkInfo
+	var matched bool
+	var status, summary string
+	if len(notifications) == 1 {
+		n := notifications[0]
+		status, summary = n.status, n.summary
+		info, matched = r.settledWork[n.taskID]
+		if matched && info.state != "" {
+			status = info.state
+		}
+	} else if len(r.settledWorkOrder) > 0 {
+		lastID := r.settledWorkOrder[len(r.settledWorkOrder)-1]
+		info, matched = r.settledWork[lastID]
+		if matched {
+			status = info.state
+		}
+	}
+
+	isAgent := matched && info.kind == "agent" || !matched && strings.HasPrefix(summary, "Agent ")
+	var base string
+	if isAgent {
+		switch status {
+		case "failed":
+			base = "子代理执行失败，自动继续"
+		case "stopped", "cancelled", "interrupted":
+			base = "子代理已停止，自动继续"
+		default:
+			if allDone && len(r.settledWork) > 1 {
+				base = "全部子代理已完成，自动继续"
+			} else {
+				base = "子代理已完成，自动继续"
+			}
+		}
+	} else {
+		switch status {
+		case "failed":
+			base = "后台任务执行失败，自动继续"
+		case "stopped", "cancelled", "interrupted":
+			base = "后台任务已停止，自动继续"
+		default:
+			base = "后台任务已完成，自动继续"
+		}
+	}
+
+	title := clipContinuationTitle(r.redact(info.title), 32)
+	if title != "" {
+		return base + " · " + title
+	}
+	return base
+}
+
+func (r *runtime) beginWorkContinuation(in frame) error {
+	turnID := in.UUID
+	if turnID == "" {
+		turnID = domain.NewID()
+	}
+	now := time.Now().UTC()
+	t := &activeTurn{
+		turn: domain.Turn{
+			ID:           turnID,
+			Status:       domain.ExecutionRunning,
+			StartedAt:    &now,
+			Presentation: domain.WorkContinuationPresentation,
+		},
+		uuid:             in.UUID,
+		workContinuation: true,
+		permission:       r.launchedPermission,
+		items:            map[string]domain.Item{},
+		tools:            map[string]string{},
+	}
+	r.turn = t
+	if err := r.emit(domain.Event{Type: "turn", Turn: &t.turn}); err != nil {
+		return err
+	}
+	marker := domain.Item{
+		ID:           "work-continuation:" + t.turn.ID,
+		TurnID:       t.turn.ID,
+		Kind:         "activity",
+		Presentation: domain.WorkContinuationPresentation,
+		Name:         r.workContinuationLabel(in),
+		Status:       "completed",
+		Final:        true,
+	}
+	return r.item(t, marker, false)
+}
