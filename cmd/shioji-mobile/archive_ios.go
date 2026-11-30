@@ -67,7 +67,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 		deletion := a.archiveDeletion
 		busy := req.busy || opening != nil || deletion != nil && deletion.running
 		frame := contextMenuFrame{zoom: c.Zoom()}
-		mobilePageBody(c, func() {
+		scroll := mobilePageBody(c, func() {
 			if scope.WorkspaceID == "" {
 				mobileSegments(c, []mobileSegment{{title: "会话"}, {title: "工作区"}}, tab, func(title string) { tab = title })
 			} else {
@@ -107,7 +107,11 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 			}
 			p := palette(c)
 			ui.Row(c.Key("archive-heading")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Children(func() {
-				oneLine(c.Key("count"), fmt.Sprintf("%d 个%s", filtered, kind), captionTextSize, p.secondary).
+				countText := fmt.Sprintf("%d 个%s", filtered, kind)
+				if *query != "" && filtered != total {
+					countText = fmt.Sprintf("筛选 %d / 共 %d 个%s", filtered, total, kind)
+				}
+				oneLine(c.Key("count"), countText, captionTextSize, p.secondary).
 					FontFeatures("tnum").Grow(1)
 				if deletion != nil && deletion.running {
 					status := "删除中"
@@ -118,7 +122,11 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 						FontFeatures("tnum").Role(ui.RoleStatus).PaddingX(3).MaxWidthPercent(60).Shrink(0)
 					return
 				}
-				action(c.Key("delete-all"), "删除全部", func() {
+				deleteTitle := "删除全部"
+				if *query != "" && filtered != total {
+					deleteTitle = fmt.Sprintf("删除全部 (%d)", total)
+				}
+				action(c.Key("delete-all"), deleteTitle, func() {
 					var targets []mobileArchiveTarget
 					if workspaceList {
 						for _, row := range rows.Workspaces {
@@ -134,7 +142,7 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 						scopeName = title
 					}
 					a.confirmArchiveDeletion(w, targets, true, scopeName)
-				}).PaddingX(3).Disabled(total == 0 || busy)
+				}).Label("删除全部").PaddingX(3).Disabled(total == 0 || busy)
 			})
 			a.archiveDeletionStatus(c, deletion)
 			if opening != nil {
@@ -201,6 +209,10 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 			}
 			req.status(c)
 		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) { menu.publish(a, w, frame, viewport) })
+		mobilePullToRefresh(c, scroll, "archive", busy, func() {
+			a.refreshSessionCatalogs()
+			a.refresh()
+		})
 	})
 	menu.listen(a, w)
 	if a.archivePages == nil {
@@ -229,7 +241,7 @@ func (a *mobileApp) openArchivedConversation(w *mygo.Window, row mobileclient.Ar
 
 func (a *mobileApp) archiveRow(c *ui.Context, frame *contextMenuFrame, key, title, subtitle, restoreTitle string, icon *ui.SVG,
 	target contextMenuTarget, open, restore, remove func()) {
-	row := mobileDetailRow(c, title, subtitle, title, icon, open, nil).FillWidth().MinWidth(0).Value(subtitle)
+	p := palette(c)
 	target.open = open
 	if restore != nil {
 		target.commands = append(target.commands, contextMenuCommand{ID: "restore", Title: restoreTitle, Symbol: "arrow.uturn.backward", run: restore})
@@ -241,5 +253,36 @@ func (a *mobileApp) archiveRow(c *ui.Context, frame *contextMenuFrame, key, titl
 	if target.session.ID != "" {
 		hint = "长按预览会话"
 	}
-	frame.add(row.Description(hint), key, target)
+	if len(target.commands) == 0 {
+		row := mobileDetailRow(c, title, subtitle, title, icon, open, nil).FillWidth().MinWidth(0).Value(subtitle)
+		frame.add(row.Description(hint), key, target)
+		return
+	}
+	container := rowDivider(ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4), p.line)
+	container.Children(func() {
+		btn := mobileButton(c.Key("open"), title, open).Grow(1).MinWidth(0).Padding(8, 3).Gap(10).AlignItems(ui.Center).
+			Value(subtitle).Description(hint)
+		btn.Children(func() {
+			if icon != nil {
+				ui.Icon(c, icon).Size(17, 17).Shrink(0).TextColor(p.secondary).PassThrough()
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).PassThrough().Children(func() {
+				oneLine(c, title, controlTextSize, p.ink).PassThrough()
+				if subtitle != "" {
+					oneLine(c, subtitle, captionTextSize, p.secondary).PassThrough()
+				}
+			})
+		})
+		frame.add(btn, key, target)
+		menuBtn := iconButton(c.Key("actions"), title+" 操作", moreSymbol, 16, nil).
+			Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).Menu(func(m *ui.Menu) {
+			if restore != nil && m.Item(restoreTitle).Chosen() {
+				restore()
+			}
+			if remove != nil && m.Item("彻底删除").Chosen() {
+				remove()
+			}
+		})
+		frame.exclude(menuBtn)
+	})
 }

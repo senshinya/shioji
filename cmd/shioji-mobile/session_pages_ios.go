@@ -429,6 +429,19 @@ func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s d
 		mobileInlinePanel(c).Padding(4, panelInset).Children(func() {
 			ui.Row(c).Wrap().Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
 				label(c, "修改稿已保留", captionTextSize, palette(c).secondary).Role(ui.RoleStatus).Grow(1)
+				action(c.Key("locate"), "定位原消息", func() {
+					if !current() {
+						return
+					}
+					detail := m.Details[s.ID]
+					detail.Session = s
+					a.requestTranscriptHistory(s.ID, detail, domain.HistoryQuery{AroundID: edit.ItemID}, parent, func(err error) {
+						if err == nil {
+							a.historyJump = transcriptJump{session: s.ID, thread: s.ThreadID, item: edit.ItemID, center: true}
+							a.refresh()
+						}
+					})
+				}).PaddingX(4).KeepFocus().Disabled(!m.Connected)
 				action(c.Key("copy"), "复制修改稿", func() {
 					if !current() {
 						return
@@ -800,6 +813,7 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 					}
 					a.openReview(a.detail, s, a.detail, reviewDraft)
 				})
+				mobileHeaderButton(c, "右栏会话活动", moreSymbol, func() { a.openActivity(a.detail, s.ID) })
 			}
 			iconButton(c, "关闭并排会话", closeSymbol, 17, closePane).Size(mobileHeaderSize(c), mobileHeaderSize(c))
 		})
@@ -873,8 +887,27 @@ func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.S
 		})
 		a.draftReferences(c, parent, editor)
 		editor.referencePanel(a, c, parent)
+		if req != nil && req.err != "" {
+			label(c.Key("history-edit-err"), req.err, captionTextSize, p.warning).Padding(2, 8, 0)
+		}
 		if edit.OperationID == "" {
-			ui.Row(c).Justify(ui.End).Gap(4).Children(func() {
+			downstream := 0
+			foundTurn := false
+			for _, turn := range m.Details[s.ID].Turns {
+				if turn.ID == item.TurnID {
+					foundTurn = true
+					continue
+				}
+				if foundTurn {
+					downstream++
+				}
+			}
+			hint := "将重新生成此轮回复"
+			if downstream > 0 {
+				hint = fmt.Sprintf("将清除后续 %d 轮并重新生成", downstream)
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(0, 4, 0, 8).Children(func() {
+				label(c.Key("history-impact"), hint, captionTextSize, p.warning).Grow(1).MinWidth(0)
 				action(c, "取消", func() {
 					delete(a.historyRequests, m.WorkKey(s.ID, ""))
 					m.CancelSessionHistoryEdit(s.ID)
@@ -920,6 +953,7 @@ func (a *mobileApp) submitHistoryEdit(parent *mygo.Window, s domain.Session, edi
 		if edit.ItemID == "" || a.stateWriter == nil || !a.historyActionAvailable(s) || !m.SessionReadiness(s).Capabilities.Restart ||
 			in.OperationID != "" || !editor.current(a, parent) || editor.pending() || editor.Doc.Composing() {
 			req.err = "当前会话无法修改这条历史消息"
+			a.refresh()
 			return
 		}
 		key := editor.target.key
@@ -930,6 +964,7 @@ func (a *mobileApp) submitHistoryEdit(parent *mygo.Window, s domain.Session, edi
 		refs, err := m.SessionHistoryReferences(s)
 		if err != nil {
 			req.err = err.Error()
+			a.refresh()
 			return
 		}
 		req.completedUntil = time.Time{}

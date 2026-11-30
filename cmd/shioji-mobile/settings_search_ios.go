@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	settingsAppearance = "输入与外观"
-	settingsNotices    = "通知"
-	settingsArchive    = "已归档"
-	settingsAbout      = "关于"
+	settingsAppearance   = "输入与外观"
+	settingsNotices      = "通知"
+	settingsLocalStorage = "本机缓存"
+	settingsArchive      = "已归档"
+	settingsAbout        = "关于"
 )
 
 type mobileSetting struct{ group, key, title string }
@@ -39,6 +40,7 @@ var mobileSettings = []mobileSetting{
 	{settingsNotices, "failed", "执行失败"},
 	{settingsNotices, "test-notice", "发送测试通知"},
 	{settingsNotices, "system-settings", "打开系统通知设置"},
+	{settingsLocalStorage, "local-storage", "清理本机显示缓存"},
 	{settingsArchive, "retention", "归档保留期"},
 	{settingsAbout, "version", "版本"},
 	{settingsAbout, "licenses", "第三方许可"},
@@ -68,7 +70,7 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 			icon = appearanceSymbol
 		case settingsShortcuts:
 			icon = keyboardSymbol
-		case settingsArchive, settingsAbout:
+		case settingsArchive, settingsAbout, settingsLocalStorage:
 			icon = filesSymbol
 		}
 		mobileRow(row, setting.title, setting.group, value, icon, func() {
@@ -79,6 +81,8 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 				a.openNotificationSettings(a.settings, setting.key)
 			case settingsShortcuts:
 				a.openKeyboardSettings(a.settings, setting.key)
+			case settingsLocalStorage:
+				a.openLocalStorage(a.settings)
 			case settingsArchive:
 				a.openArchivePage(a.settings, true)
 			case settingsAbout:

@@ -88,7 +88,11 @@ type mobileApp struct {
 	settingsQuery             string
 	detail                    *mygo.Window
 	chat                      *mygo.Window
+	chatPending               bool
 	chatTitle, chatScope      string
+	homeComposeBounds         ui.Rect
+	ipadEmptyShownSidebar     bool
+	inlineSearchScope         string // "" = all, "workspace" = current workspace, "active" = exclude archive
 	newSessionSend            *mobileFirstSubmission
 	promotedDraftSession      string
 	promotedDraftOperation    string
@@ -420,7 +424,7 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 		// explicit navigation target comes from a newly connected device.
 		a.pageDevice[a.chat] = a.deviceSelection
 		a.updateChatHeader()
-		if a.sessionLoadingTarget != id {
+		if !a.chatPending && a.sessionLoadingTarget != id {
 			a.callUIKit("showPage", map[string]uintptr{"window": a.chat.NativeHandle()}, nil)
 		}
 		return
@@ -461,12 +465,17 @@ func (a *mobileApp) pushConversation(parent *mygo.Window) {
 		a.conversation(c, a.chat, false)
 	})
 	menu.listen(a, w)
+	a.chatPending = true
 	a.mountConversationPage(w, title, scope, opening)
 	a.configureNativePage(w, nativePageOptions{Title: title, Subtitle: scope, InlineScope: isTablet()}, func(err error) {
-		if err != nil || (a.wide && parent == a.home) {
+		if a.chat == w {
+			a.chatPending = false
+		}
+		if err != nil || a.chat != w || (a.wide && parent == a.home) {
 			w.Close()
 		} else {
 			parent.Push(w)
+			a.updateChatHeader()
 			if isTablet() {
 				a.callUIKit("tabsHidden", map[string]bool{"hidden": true, "reduceMotion": a.model.Preferences.ReduceMotion}, nil)
 			}
@@ -480,7 +489,9 @@ func (a *mobileApp) mountConversationPage(w *mygo.Window, title, scope string, o
 		if a.find != nil && a.find.owner == w {
 			a.closeConversationFind()
 		}
-		a.chat, a.chatTitle, a.chatScope = nil, "", ""
+		if a.chat == w {
+			a.chat, a.chatPending, a.chatTitle, a.chatScope = nil, false, "", ""
+		}
 		a.promotedDraftSession, a.promotedDraftOperation = "", ""
 		a.sessionLoadingTarget = ""
 		if opening != nil && a.sessionOpening == opening {

@@ -51,7 +51,7 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 		cache := a.imageCache()
 		routed := app.RemoteAttachmentTarget(a.model.Snapshot.DeviceID, source.WorkspaceID, dial)
 		directory := filepath.Join(a.directory, "cache", "linked-files")
-		entry, state := a.requestImage(c, cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile) {
+		entry, state := a.requestImage(c, cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			file, err := routed.FetchFile(ctx, directory, source.ID, target, func(meta domain.FileResource, _ int64) {
@@ -60,13 +60,16 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 				}
 			})
 			if err != nil || ctx.Err() != nil {
-				return nil, app.LinkedFile{}
+				if err == nil {
+					err = ctx.Err()
+				}
+				return nil, app.LinkedFile{}, err
 			}
 			image, err := readMobileThumbnail(file.Path)
 			if err != nil {
-				return nil, app.LinkedFile{}
+				return nil, app.LinkedFile{}, err
 			}
-			return image, file
+			return image, file, nil
 		})
 		var image *ui.Bitmap
 		if entry != nil {

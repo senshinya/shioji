@@ -55,7 +55,11 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 					label(row.Key("status"), "答案待核对", captionTextSize, p.secondary).Role(ui.RoleStatus)
 					return
 				}
-				if !editable || question.Secret {
+				if question.Secret {
+					label(row.Key("secret-notice"), "此问题包含敏感信息，请前往桌面端回复", captionTextSize, p.secondary).Role(ui.RoleStatus)
+					return
+				}
+				if !editable {
 					for i, option := range question.Options {
 						label(row.Key(i), option.Label, controlTextSize, p.secondary)
 					}
@@ -65,9 +69,6 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 				sourceKey := "source:" + answerKey
 				customKey := "custom:" + answerKey
 				answer, source := m.Answers[answerKey], m.Answers[sourceKey]
-				if source == "" && len(question.Options) > 0 {
-					answer, source = question.Options[0].Label, "preset"
-				}
 				update := func(value, source string) {
 					if a.model != m || !a.visibleLinkSource(parent, session) {
 						return

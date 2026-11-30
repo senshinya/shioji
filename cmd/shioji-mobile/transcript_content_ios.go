@@ -220,6 +220,7 @@ type mobileReasoningState struct {
 	partStreams     map[int]*conversationui.ReasoningTextStream
 	wasLive         bool
 	collapsedByUser bool
+	expandedByUser  bool
 }
 
 const mobileReasoningMorph = 260 * time.Millisecond
@@ -272,14 +273,20 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	} else if rs.wasLive {
 		rs.wasLive = false
 		rs.collapsedByUser = false
-		*open = false
+		if !rs.expandedByUser {
+			*open = false
+		}
 	}
 	visible := hasBody && *open
 	if streaming {
 		visible = !rs.collapsedByUser
 	}
 	header := c.Key("disclosure")
-	heading := transcriptDisclosure(ui.ButtonBase(header)).MinHeight(transcriptMetadataHeight).AlignItems(ui.Start)
+	minHeight := float32(transcriptMetadataHeight)
+	if hasBody && !liveStatus {
+		minHeight = max(mobileTapSize(c), transcriptMetadataHeight)
+	}
+	heading := transcriptDisclosure(ui.ButtonBase(header)).MinHeight(minHeight).AlignItems(ui.Center)
 	liveState := ui.Local(heading, "reasoning-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
 	if liveStatus {
 		if liveState.phase.IsZero() {
@@ -339,8 +346,14 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		heading.Role(ui.RoleButton).Label(summaryName).Value(value).OnClick(func() {
 			if streaming {
 				rs.collapsedByUser = !rs.collapsedByUser
+				if !rs.collapsedByUser {
+					rs.expandedByUser = true
+				} else {
+					rs.expandedByUser = false
+				}
 			} else {
 				*open = !*open
+				rs.expandedByUser = *open
 			}
 		})
 	} else {
@@ -591,7 +604,11 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 		disclosureProgress = mobileToolReveal(c, heading, *open, mark != nil)
 	}
 	if grouped {
-		heading.MinHeight(lineHeight).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Baseline).Justify(ui.Start)
+		if hasBody {
+			heading.MinHeight(max(mobileTapSize(c), lineHeight)).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Center).Justify(ui.Start)
+		} else {
+			heading.MinHeight(lineHeight).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Baseline).Justify(ui.Start)
+		}
 		mobileToolGlyph(c.Key("timeline-icon"), symbol, name, font).Absolute().Left(mobileToolTimelineInset).Top(0)
 	}
 	var command *mobileCommandOutput
@@ -600,7 +617,7 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 		if item.Name != "" {
 			heading.ContextMenu(func(menu *ui.Menu) {
 				if menu.Item("复制命令").Chosen() {
-					mygo.Clipboard.WriteText(item.Name)
+					copyTextWithFeedback(c, "copy-command", item.Name, "已复制命令")
 				}
 			})
 		}
@@ -810,12 +827,14 @@ func (a *mobileApp) transcriptPatch(c *ui.Context, file domain.FileChange) {
 			source, kind string
 			diff         editor.DiffState
 			height       float32
+			measured     bool
+			expanded     bool
 		}
 		patch := ui.Local(section, "patch", func() patchView { return patchView{} })
 		if patch.source != file.Patch || patch.kind != file.Kind {
 			patch.source, patch.kind = file.Patch, file.Kind
 			patch.diff = editor.DiffState{Layout: editor.DiffUnified, Wrap: true, TextSelection: true}
-			patch.height = 0
+			patch.height, patch.measured, patch.expanded = 0, false, false
 			switch file.Kind {
 			case "add":
 				patch.diff.Old, patch.diff.New = editor.NewBuffer(""), editor.NewBuffer(file.Patch)
@@ -838,21 +857,41 @@ func (a *mobileApp) transcriptPatch(c *ui.Context, file domain.FileChange) {
 		diff.Theme.Added, diff.Theme.Deleted = p.active, p.diffRemoved
 		diff.Theme.AddedBackground, diff.Theme.DeletedBackground = p.diffAddedFill, p.diffRemovedFill
 		diff.Font = ui.Font{Family: a.codeFont(), Size: captionTextSize * c.Preferences().TextScale}
-		const maxHeight = 200
+		const maxCollapsedHeight = 200
+		const maxExpandedHeight = 640
 		if patch.height == 0 {
 			_, deleted := diff.Stats()
-			patch.height = min(maxHeight, float32(diff.New.LineCount()+deleted+1)*20)
+			patch.height = max(24, float32(diff.New.LineCount()+deleted+1)*20)
 		}
+		limit := float32(maxCollapsedHeight)
+		if patch.expanded {
+			limit = maxExpandedHeight
+		}
+		displayHeight := min(limit, patch.height)
 		invalidate := c.Services().Invalidate
-		editor.DiffView(c, diff).FillWidth().Height(patch.height).Label("文件补丁：" + file.Path).
+		editor.DiffView(c, diff).FillWidth().Height(displayHeight).Label("文件补丁：" + file.Path).
 			DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+				if patch.measured {
+					return
+				}
 				if measured := diff.ContentHeight(); measured > 0 {
-					next := min(maxHeight, max(24, measured))
-					if math.Abs(float64(next-patch.height)) > .5 {
+					patch.measured = true
+					next := max(24, measured)
+					if math.Abs(float64(next-patch.height)) > 2 {
 						patch.height = next
 						invalidate()
 					}
 				}
 			})
+		if patch.height > maxCollapsedHeight+4 {
+			toggle := "展开完整补丁"
+			if patch.expanded {
+				toggle = "收起补丁"
+			}
+			action(c.Key("toggle-patch"), toggle, func() {
+				patch.expanded = !patch.expanded
+				invalidate()
+			}).AlignSelf(ui.Start).PaddingX(0)
+		}
 	})
 }

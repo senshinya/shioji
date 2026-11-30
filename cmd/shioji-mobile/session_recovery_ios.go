@@ -87,6 +87,8 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 				title = "上次回复已中断"
 			}
 			ready := m.SessionReadiness(s)
+			continueDisabled := !connected || busy || !historyReady || ready.State != domain.RuntimeReady ||
+				!ready.Capabilities.Continue || m.HasPendingInputForSession(s.ID) || s.ContextChanged
 			ui.Row(c).Wrap().MinHeight(mobileTapSize(c)).Gap(2).AlignItems(ui.Center).Children(func() {
 				recoveryHeading(c, title, false)
 				action(c.Key("continue"), "继续原会话", func() {
@@ -99,8 +101,7 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 						return
 					}
 					a.deliverSubmission(in, "session.submit", "")
-				}).PaddingX(4).KeepFocus().Disabled(!connected || busy || !historyReady || ready.State != domain.RuntimeReady ||
-					!ready.Capabilities.Continue || m.HasPendingInputForSession(s.ID) || s.ContextChanged)
+				}).PaddingX(4).KeepFocus().Disabled(continueDisabled)
 				iconButton(c.Key("recovery-more"), "更多恢复操作", moreSymbol, 17, nil).KeepFocus().
 					Menu(func(menu *ui.Menu) {
 						if menu.Item("在新会话接续").Disabled(!draftReady).Chosen() {
@@ -108,6 +109,31 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 						}
 					})
 			})
+			if continueDisabled && !busy {
+				reason := ""
+				switch {
+				case !connected:
+					reason = "当前离线，连接设备后可继续原会话"
+				case !historyReady:
+					reason = "正在同步会话历史，稍后可继续"
+				case s.ContextChanged:
+					reason = "工作区上下文已变更，建议在新会话中接续"
+				case m.HasPendingInputForSession(s.ID):
+					reason = "存在待核对发送，请先处理"
+				case ready.State != domain.RuntimeReady:
+					reason = "当前 Agent 尚未就绪，请先检查配置"
+				case !ready.Capabilities.Continue:
+					reason = "当前 Agent 不支持直接续跑，可在新会话接续"
+				}
+				if reason != "" {
+					ui.Row(c.Key("continue-hint")).Wrap().Gap(6).Padding(0, 0, 4, 21).AlignItems(ui.Center).Children(func() {
+						label(c, reason, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+						if draftReady {
+							action(c.Key("fallback-draft"), "新会话接续", openDraft).PaddingX(4)
+						}
+					})
+				}
+			}
 		} else if checking && state.request.err == "" {
 			title := "正在恢复会话…"
 			if !connected {

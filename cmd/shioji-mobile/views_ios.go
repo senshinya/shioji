@@ -40,9 +40,19 @@ func (a *mobileApp) homeView(c *ui.Context) {
 			IgnoreInput(a.searching).AccessHidden(a.searching).Children(func() {
 			a.sessionList(c)
 			if !a.prominentCompose {
+				noDevice := a.endpoint.Address == "" && !a.preview
 				size := mobileTapSize(c)
-				button := iconButton(c, "新建会话", composeSymbol, toolbarIconSize, func() { a.openDraft(a.home) })
-				floatingSurface(c, button.Size(size, size).Absolute().Right(16).Bottom(12), size/2)
+				button := iconButton(c, "新建会话", composeSymbol, toolbarIconSize, func() {
+					if noDevice {
+						a.openPair(a.home, mobileclient.Endpoint{})
+						return
+					}
+					a.openDraft(a.home)
+				}).Disabled(noDevice)
+				fab := floatingSurface(c, button.Size(size, size).Absolute().Right(16).Bottom(12), size/2)
+				fab.DrawOver(func(_ *ui.Painter, bounds ui.Rect) { a.homeComposeBounds = bounds })
+			} else {
+				a.homeComposeBounds = ui.Rect{}
 			}
 		})
 		if a.searching || progress > 0 {
@@ -62,6 +72,7 @@ func (a *mobileApp) detailView(c *ui.Context) {
 	}
 	findShortcut := a.takeFindShortcut(a.detail)
 	if a.wide && a.model.SessionID != "" {
+		a.ipadEmptyShownSidebar = false
 		c.Root().Background(p.canvas)
 		width, _ := c.Size()
 		inspectorWidth := min(315, width*.42)
@@ -115,8 +126,19 @@ func (a *mobileApp) detailView(c *ui.Context) {
 		})
 		return
 	}
-	ui.Column(c).Fill().Background(p.canvas).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		label(c, "选择会话", 16, p.secondary)
+	if a.wide && !a.ipadEmptyShownSidebar {
+		a.ipadEmptyShownSidebar = true
+		a.callUIKit("showSidebar", nil, nil)
+	}
+	ui.Column(c).Fill().Background(p.canvas).Children(func() {
+		if a.wide {
+			ui.Row(c).MinHeight(mobileHeaderSize(c)).PaddingX(16).AlignItems(ui.Center).Children(func() {
+				mobileHeaderButton(c, "显示侧栏", panelSymbol, func() { a.callUIKit("toggleSidebar", nil, nil) })
+			})
+		}
+		ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
+			label(c, "选择会话", 16, p.secondary)
+		})
 	})
 }
 
@@ -188,9 +210,38 @@ func (a *mobileApp) conversationHeader(c *ui.Context, title, scope string, devic
 			})
 		})
 		if activity != nil {
-			mobileHeaderButton(c, "会话活动", moreSymbol, activity)
+			sid := a.model.SessionID
+			activeWorks, pendingCount := a.sessionActivityCounts(sid)
+			slot := ui.Box(c.Key("activity-slot")).Shrink(0)
+			slot.Children(func() {
+				mobileHeaderButton(c, "会话活动", moreSymbol, activity)
+				if pendingCount > 0 || activeWorks > 0 {
+					dotColor := p.active
+					if pendingCount > 0 {
+						dotColor = p.warning
+					}
+					ui.Box(c.Key("activity-badge")).Absolute().Top(6).Right(6).Size(8, 8).Radius(4).Background(dotColor).PassThrough()
+				}
+			})
 		}
 	})
+}
+
+func (a *mobileApp) sessionActivityCounts(sid string) (activeWorks, pendingRequests int) {
+	if sid == "" {
+		return 0, 0
+	}
+	for _, req := range a.model.Snapshot.PendingRequests {
+		if req.SessionID == sid && req.WorkID != "" && pendingRequest(req) {
+			pendingRequests++
+		}
+	}
+	for _, work := range a.model.Details[sid].Works {
+		if work.Active() {
+			activeWorks++
+		}
+	}
+	return activeWorks, pendingRequests
 }
 
 func (a *mobileApp) conversationBody(c *ui.Context, parent *mygo.Window, session domain.Session, detail domain.SessionDetail,
@@ -1249,6 +1300,8 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 	if dismissed {
 		root.composerKeyboardDismissed = 0
 		editor.keyboardVisible = false
+	} else if !keyboard && root.composerKeyboardDismissed == parent.NativeHandle() {
+		root.composerKeyboardDismissed = 0
 	}
 	motion := root.keyboardMotion
 	moving := !home && motion.Moving
@@ -1289,13 +1342,32 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 		if stop != nil && stop.err != "" {
 			label(c, stop.err, captionTextSize, p.warning).Role(ui.RoleStatus)
 		} else if stopping && stop.turn == "" {
-			mobileProgressRow(c, "已停止", nil, false, nil)
+			mobileProgressRow(c, "正在停止…", nil, true, nil)
 		}
 		if len(uncertain) == 0 {
 			a.composerOperationError(c.Key("operation-error"), parent, editor, !right || a.parallelOwner != nil)
 		}
+		if editor.preparingAttachment {
+			mobileProgressRow(c.Key("preparing-attachment"), "正在处理附件…", nil, true, nil)
+		}
 		if editor.attachmentError != "" {
-			label(c.Key("attachment-error"), editor.attachmentError, captionTextSize, p.warning).Role(ui.RoleStatus)
+			mobileInlinePanel(c.Key("attachment-error-bar")).Padding(2, panelInset).Shrink(0).Children(func() {
+				ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
+					label(c.Key("attachment-error"), editor.attachmentError, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
+					iconButton(c.Key("dismiss-attachment-error"), "关闭附件提示", closeSymbol, 13, func() {
+						editor.attachmentError = ""
+						a.refresh()
+					}).KeepFocus()
+				})
+			})
+		}
+		if queueEdit.ID != "" {
+			mobileInlinePanel(c.Key("queue-edit-banner")).Padding(6, panelInset).Shrink(0).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Icon(c, pencilSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
+					oneLine(c, "正在编辑待发消息", captionTextSize, p.secondary).Grow(1).MinWidth(0)
+				})
+			})
 		}
 		if saveFailed {
 			a.draftSaveRecovery(c.Key("draft-save"), parent, editor)
@@ -1332,7 +1404,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 		a.draftReferences(c, parent, editor)
 		editor.referencePanel(a, c, parent)
 		needsSpace := editor.Doc.Text().Len() != 0 || len(editor.VisibleAttachments(m, key)) != 0 || queueEdit.ID != "" || modelUnavailable
-		expanded := needsSpace || editor.focused && (home || keyboard)
+		expanded := needsSpace || editor.focused
 		usingKeyboardMotion := editor.trackingKeyboard && motion.Morphing && motion.Peak > motion.Bottom
 		if !usingKeyboardMotion || needsSpace {
 			editor.keyboardTransition = mobileclient.ComposerKeyboardTransition{}
@@ -1351,13 +1423,13 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 		send := &editor.sendScroll
 		releasing := send.operation != "" && send.steer && !send.queued && send.started
 		surface, geometry := mobileComposerSurface(c, key, home, expanded, send, keyboardProgress, queueEdit.ID != "")
+		growth := mobileComposerExtraHeight(c, surface, editor, draftText, geometry.EditorHeight,
+			geometry.ControlsProgress, queueEdit.ID != "")
+		geometry.Height += growth
+		geometry.EditorHeight += growth
+		geometry.ControlsY += growth
+		surface.Height(geometry.Height)
 		if !home {
-			growth := mobileComposerExtraHeight(c, surface, editor, draftText, geometry.EditorHeight,
-				geometry.ControlsProgress, queueEdit.ID != "")
-			geometry.Height += growth
-			geometry.EditorHeight += growth
-			geometry.ControlsY += growth
-			surface.Height(geometry.Height)
 			if list := a.history[sid]; releasing && list != nil {
 				// Aim the inserted message past the parts of the dock closing with it.
 				if !expanded {
@@ -1445,12 +1517,25 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 					}
 					sendButton(c, title, stopSymbol, home, !canStop, stopTurn)
 				case active && !stopping && (canStop || ready.Capabilities.Steer):
+					if canStop {
+						stopTitle := "停止"
+						if right {
+							stopTitle = "停止右侧回复"
+						}
+						sendButton(c.Key("quick-stop"), stopTitle, stopSymbol, home, false, stopTurn)
+					}
 					title := "发送选项"
 					if right {
 						title = "右侧发送选项"
 					}
-					sendButton(c, title, sendSymbol, home, !canSubmit() && !canSteer() && !canStop, nil).Menu(func(menu *ui.Menu) {
-						if menu.Item("加入待发队列").Disabled(!canSubmit()).Chosen() {
+					isCompact := mobileCompactCommand(m.Drafts[key])
+					canQueueDraft := canSubmit() && !isCompact
+					sendButton(c, title, sendSymbol, home, !canQueueDraft && !canSteer() && !canStop, nil).Menu(func(menu *ui.Menu) {
+						queueItem := menu.Item("加入待发队列").Disabled(!canQueueDraft)
+						if isCompact {
+							queueItem.Subtitle("等待当前轮完成后再执行 /compact")
+						}
+						if queueItem.Chosen() {
 							submit(false)
 						}
 						if ready.Capabilities.Steer && menu.Item("介入当前轮").Disabled(!canSteer()).Chosen() {
@@ -1520,11 +1605,13 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		return
 	}
 	status := ""
+	failed := false
 	switch turn.Status {
 	case domain.ExecutionCompleted:
 	case domain.ExecutionInterrupted:
 		status = "已停止"
 	case domain.ExecutionFailed:
+		failed = true
 		status = "本轮失败"
 		if turn.UsageLimit != nil {
 			status = "用量耗尽"
@@ -1535,10 +1622,11 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		status = "执行状态待核实"
 	}
 	if turn.Status == domain.ExecutionFailed && len(receipt.Reply) == 0 {
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Baseline).Children(func() {
-			footerLabel(c, status)
+		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, infoSymbol).Size(13, 13).TextColor(p.warning).PassThrough()
+			oneLine(c, status, captionTextSize, p.warning)
 			if turn.Error != "" && turn.UsageLimit == nil {
-				label(c, turn.Error, captionTextSize, p.secondary).MinWidth(0).Shrink(1).Selectable()
+				label(c, turn.Error, captionTextSize, p.warning).MinWidth(0).Shrink(1).Selectable()
 			}
 			if turn.DurationMS != nil {
 				footerLabel(c, mobileElapsed(*turn.DurationMS))
@@ -1547,8 +1635,8 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		return
 	}
 	a.replyFooter(c, parent, sid, turn, receipt, historyActions, status, previewTail, atEnd)
-	if turn.Status == domain.ExecutionFailed && turn.Error != "" && turn.UsageLimit == nil {
-		label(c, turn.Error, captionTextSize, p.secondary).Selectable()
+	if failed && turn.Error != "" && turn.UsageLimit == nil {
+		label(c, turn.Error, captionTextSize, p.warning).Selectable()
 	}
 }
 
@@ -1647,8 +1735,14 @@ func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bo
 }
 
 func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []domain.PendingRequest, items []domain.Item) (string, *time.Time, bool) {
-	if !a.model.Connected || a.model.ConnectionPhase == app.ConnectionSyncing || a.model.ConnectionPhase == app.ConnectionSyncFailed {
+	if !a.model.Connected {
 		return "执行状态待核对", nil, false
+	}
+	if a.model.ConnectionPhase == app.ConnectionSyncing {
+		return "正在同步会话", nil, false
+	}
+	if a.model.ConnectionPhase == app.ConnectionSyncFailed {
+		return "会话同步受阻", nil, false
 	}
 	waiting := func(r domain.PendingRequest) bool {
 		return r.SessionID == sid && r.WorkID == "" && (r.TurnID == "" || r.TurnID == turn.ID) && pendingRequest(r)
@@ -1727,7 +1821,7 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 					if tokens == nil {
 						return "—"
 					}
-					return fmt.Sprint(*tokens)
+					return formatTokenCount(*tokens)
 				}
 				detail := fmt.Sprintf("输入 %s\n输出 %s\n缓存 %s", value(timing.InputTokens), value(timing.OutputTokens), value(timing.CachedInputTokens))
 				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: detail, Buttons: []string{"好"}})
@@ -1736,10 +1830,45 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 		footerActions(c, previewTail, atEnd, actions...)
 		footerClock(c, timing.CompletedAt, "完成时间未知")
 		if status != "" {
-			footerLabel(c, status)
+			if timing.Status == domain.ExecutionFailed {
+				footerMetadata(c).Children(func() {
+					oneLine(c, status, captionTextSize, palette(c).warning).PassThrough()
+				})
+			} else {
+				footerLabel(c, status)
+			}
 		}
 		footerLabel(c, elapsed)
 	})
+}
+
+func formatTokenCount(n int64) string {
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	s := fmt.Sprint(n)
+	if len(s) <= 3 {
+		if neg {
+			return "-" + s
+		}
+		return s
+	}
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
 }
 
 func footerMetadataHeight(c *ui.Context) float32 {
@@ -1788,12 +1917,9 @@ type footerAction struct {
 }
 
 func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerAction) {
-	// Keep 44-point targets contiguous. Adjust the painted glyphs around
-	// their midpoint to share the same spacing as the metadata.
-	step := float32(footerIconSize + footerElementGap)
-	compression := mobileTapSize(c) - step
-	middle := float32(len(actions)-1) / 2
-	inset := (mobileTapSize(c)-footerIconSize)/2 + middle*compression
+	// Keep every footer glyph centered inside its own 44-point touch target
+	// so adjacent actions never bleed into neighboring hit boxes.
+	edgeInset := (mobileTapSize(c) - footerIconSize) / 2
 	lineHeight := footerMetadataHeight(c)
 	targetHeight := max(mobileTapSize(c), lineHeight)
 	if previewTail {
@@ -1807,11 +1933,9 @@ func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerActi
 	if atEnd {
 		touchOverflow = padding / 2
 	}
-	ui.Row(c).Shrink(0).Margin(-touchOverflow, -inset).Children(func() {
-		for i, action := range actions {
+	ui.Row(c).Shrink(0).Margin(-touchOverflow, -edgeInset).Children(func() {
+		for _, action := range actions {
 			key := c.Key(action.title)
-			offset := (middle - float32(i)) * compression
-			// The painted glyph shares the metadata line inside the full touch target.
 			activate := action.click
 			var copied *mobileCopyFeedback
 			button := mobileButton(key, action.title, nil).MinHeight(targetHeight).Size(mobileTapSize(c), targetHeight).Shrink(0).
@@ -1824,6 +1948,7 @@ func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerActi
 				}
 				activate = func() {
 					action.click()
+					mygo.Haptics.Light()
 					copied.pending = true
 				}
 			}
@@ -1837,7 +1962,7 @@ func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerActi
 					c.After(copied.until.Sub(c.Now()))
 				}
 				alignedSymbol(key.Key(copiedNow), glyph, "00:00", mobileStatusFont(key, captionTextSize), footerIconSize, palette(key).secondary).
-					Margin(0, -offset, 0, offset).Transition(mobileFeedbackFade(120 * time.Millisecond))
+					Transition(mobileFeedbackFade(120 * time.Millisecond))
 			})
 			button.Padding(touchOverflow, 0, padding-touchOverflow)
 		}

@@ -299,7 +299,13 @@ func agentAuthorizationURL(target string) bool {
 
 func agentMobileSignInMethods(agent domain.HarnessInfo, minor int) []domain.SignInMethod {
 	install := agent.Installation
-	if minor < 19 || install == nil || agent.Account != nil && agent.Account.Mode == "api" {
+	if minor < 19 || install == nil {
+		return nil
+	}
+	if agent.Account != nil && agent.Account.Mode == "api" {
+		if minor >= 21 && install.APISetup {
+			return []domain.SignInMethod{domain.SignInAPI}
+		}
 		return nil
 	}
 	var methods []domain.SignInMethod
@@ -370,13 +376,19 @@ func (a *mobileApp) agentSignInProgress(c *ui.Context, w *mygo.Window, p *mobile
 			p := palette(c)
 			rowDivider(ui.Row(c).MinHeight(max(contentRowHeight, mobileTapSize(c))).AlignItems(ui.Center).Gap(10), p.line).Children(func() {
 				oneLine(c, challenge.Code, bodyTextSize, p.ink).Font("monospace").Grow(1).Selectable()
-				secondaryAction(c, "复制验证码", func() { mygo.Clipboard.WriteText(challenge.Code) }).PaddingX(14)
+				secondaryAction(c, "复制验证码", func() { copyTextWithFeedback(c, "copy-signin-code", challenge.Code, "已复制验证码") }).PaddingX(14)
 			})
 		}
 		input := protocol.SignInInput{ID: p.status.ID, HarnessID: p.status.HarnessID}
 		if challenge.ManualCode {
 			formRow(c, "授权码", func() {
-				formInput(c, "Google 授权码", "粘贴授权码或回调地址", &p.manualCode).Password().Disabled(p.pending || !a.model.Connected)
+				formInput(c, "授权码", "粘贴授权码或回调地址", &p.manualCode).Autocorrect(false).Capitalize(ui.CapitalizeNone).Disabled(p.pending || !a.model.Connected)
+			})
+		}
+		if p.opening {
+			ui.Row(c.Key("signin-opening")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Padding(4, 0).Children(func() {
+				ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
+				label(c, "正在建立授权回调通道…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
 			})
 		}
 		ui.Row(c).Wrap().Gap(8).Padding(12, 0, 4).Children(func() {
@@ -427,6 +439,11 @@ func (a *mobileApp) connectAgentAPI(agent domain.HarnessInfo, draft *mobileAgent
 	}
 	if a.startAgentSignIn(agent, domain.SignInAPI, &input) {
 		draft.credential = ""
+		if draft.reauthorize {
+			if attempt := a.agentSignIns[agent.ID]; attempt != nil {
+				draft.reauthorizeAttempt = attempt.status.ID
+			}
+		}
 	}
 }
 
@@ -496,7 +513,7 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 	} else if agent.Account != nil || len(methods) != 0 {
 		agentInfoRow(c, "接入方式", accountMode)
 	}
-	if agent.Account != nil && agent.Account.Mode == "api" {
+	if agent.Account != nil && agent.Account.Mode == "api" && !draft.reauthorize {
 		account := agent.Account
 		agentInfoRow(c, "账号", agentAccountName(account))
 		if account.Endpoint != "" && (agent.Installation == nil || !agent.Installation.APIKeyOnly) {
@@ -508,8 +525,17 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 		if value := map[string]string{"configured": "已配置", "managed": "由系统管理", "missing": "缺少凭据", "notRequired": "无需凭据"}[account.Credential]; value != "" {
 			agentInfoRow(c, "API Key", value)
 		}
-		ui.Row(c.Key("account-actions")).Padding(14, 0, 4).Children(func() {
+		ui.Row(c.Key("account-actions")).Wrap().Gap(10).Padding(14, 0, 4).Children(func() {
 			secondaryAction(c, "重新检测", refresh).PaddingX(16).Disabled(blocked || active)
+			if apiAvailable {
+				secondaryAction(c, "更新凭据", func() {
+					draft.reauthorize = true
+					draft.method = domain.SignInAPI
+					if draft.endpoint == "" && account.Endpoint != "" {
+						draft.endpoint = account.Endpoint
+					}
+				}).PaddingX(16).Disabled(blocked || active)
+			}
 		})
 	} else if apiAvailable && selected == domain.SignInAPI {
 		placeholder := "可选"
@@ -525,6 +551,12 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 			formInput(c, "API Key", placeholder, &draft.credential).Password().ReturnKey(ui.ReturnGo).
 				OnSubmit(func() { a.connectAgentAPI(agent, draft) }).Disabled(blocked || active)
 		})
+		if draft.reauthorize && agent.Account != nil && agent.Account.Mode == "api" {
+			action(c, "取消更新凭据", func() {
+				draft.reauthorize = false
+				draft.credential = ""
+			}).AlignSelf(ui.Start).PaddingX(0).Disabled(active)
+		}
 	} else {
 		title := agentAccountName(agent.Account)
 		if slices.Contains(methods, domain.SignInDeviceCode) && slices.Contains(methods, domain.SignInBrowser) {

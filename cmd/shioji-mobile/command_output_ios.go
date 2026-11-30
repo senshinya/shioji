@@ -21,9 +21,12 @@ type outputTextAppend struct {
 type mobileCommandOutput struct {
 	codeViewport
 	mobileOutputText
-	open bool
-	live bool
-	tail bool
+	open       bool
+	live       bool
+	tail       bool
+	following  bool
+	expanded   bool
+	lastScroll float32
 }
 
 type mobileOutputText struct {
@@ -47,12 +50,18 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 	follow := live || previouslyLive
 	if !previouslyOpen {
 		s.appends = nil
+		s.following = true
 		if follow && mark == nil {
 			// Seed the first layout even before it has a measured MaxY.
 			s.scroll.Y = math.MaxFloat32
 		}
-	} else if display != s.text {
-		s.tail = follow && mark == nil
+	} else {
+		if !s.scroll.Scrolling() && s.scroll.Y != s.lastScroll {
+			s.following = s.scroll.MaxY-s.scroll.Y <= 24
+		}
+		if display != s.text {
+			s.tail = follow && s.following && mark == nil
+		}
 	}
 	s.update(c, display, previouslyOpen && follow)
 	if mark != nil {
@@ -61,9 +70,14 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 
 	p := palette(c)
 	spans := s.spans(c, display, p.secondary)
-	view := codeViewportSurface(c, "命令输出："+name, display, commandOutputHeight, spans, mark, &s.codeViewport,
+	maxH := commandOutputHeight
+	if s.expanded {
+		maxH = 420
+	}
+	view := codeViewportSurface(c, "命令输出："+name, display, maxH, spans, mark, &s.codeViewport,
 		p.panel, p.secondary, font, captionTextSize).Radius(6)
 	view.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+		s.lastScroll = s.scroll.Y
 		if !s.tail || bounds.H <= 0 {
 			return
 		}
@@ -73,6 +87,24 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 			c.Services().Invalidate()
 		}
 	})
+	if display != "" {
+		ui.Row(c.Key("command-output-actions")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			if strings.Count(display, "\n") >= 6 {
+				toggle := "展开输出"
+				if s.expanded {
+					toggle = "收起输出"
+				}
+				action(c.Key("toggle"), toggle, func() {
+					s.expanded = !s.expanded
+					c.Services().Invalidate()
+				}).PaddingX(0)
+			}
+			ui.Spacer(c)
+			action(c.Key("copy"), "复制输出", func() {
+				copyTextWithFeedback(c, "cmd-output-copied", display, "已复制命令输出")
+			}).PaddingX(0)
+		})
+	}
 }
 
 func (s *mobileOutputText) update(c *ui.Context, text string, animate bool) {

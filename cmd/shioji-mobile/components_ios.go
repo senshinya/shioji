@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/conversationui"
@@ -100,6 +101,29 @@ func mobileComposerFrame(c *ui.Context, home bool) ui.Element {
 	return floatingSurface(c, ui.Column(c).Shrink(0), radius)
 }
 
+type mobilePullRefreshState struct {
+	state ui.RefreshState
+	until time.Time
+}
+
+func mobilePullToRefresh(c *ui.Context, scroll ui.Element, key string, loading bool, onRefresh func()) {
+	if onRefresh == nil {
+		return
+	}
+	st := ui.Local(scroll, "pull-refresh:"+key, func() mobilePullRefreshState { return mobilePullRefreshState{} })
+	if scroll.PullToRefresh(&st.state) {
+		st.until = c.Now().Add(450 * time.Millisecond)
+		onRefresh()
+	}
+	if st.state.Refreshing {
+		if !loading && !c.Now().Before(st.until) {
+			st.state.Refreshing = false
+		} else if c.Now().Before(st.until) {
+			c.After(st.until.Sub(c.Now()))
+		}
+	}
+}
+
 func mobilePageBody(c *ui.Context, content func()) ui.Element {
 	return ui.Scroll(c).Fill().Background(palette(c).canvas).Children(func() {
 		mobilePageContent(c, 34).Children(content)
@@ -144,6 +168,21 @@ type mobileCopyFeedback struct {
 	until   time.Time
 }
 
+func copyTextWithFeedback(c *ui.Context, id, value, toastTitle string) {
+	if value == "" {
+		return
+	}
+	mygo.Clipboard.WriteText(value)
+	mygo.Haptics.Light()
+	if toastTitle == "" {
+		toastTitle = "已复制"
+	}
+	if id == "" {
+		id = "copied-feedback"
+	}
+	c.AddToast(ui.Toast{ID: id, Title: toastTitle, Timeout: 1600 * time.Millisecond})
+}
+
 func mobileCopyButton(c *ui.Context, title, value string) {
 	slot := ui.Box(c).Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0)
 	copied := ui.Local(slot, "copied-until", func() mobileCopyFeedback { return mobileCopyFeedback{} })
@@ -159,6 +198,7 @@ func mobileCopyButton(c *ui.Context, title, value string) {
 		copy := func() {
 			c.WriteClipboardThen(value, func(err error) {
 				if err == nil {
+					mygo.Haptics.Light()
 					copied.pending = true
 				}
 			})
@@ -266,7 +306,12 @@ func mobileSegments(c *ui.Context, segments []mobileSegment, selection string, c
 					Width(marker.AnimateTo("segment-width", selectedWidth, animation))
 				for i, segment := range segments {
 					title := segment.title
-					tab := action(c.Key(title), title, func() { change(title) }).Role(ui.RoleTab).
+					tab := action(c.Key(title), title, func() {
+						if title != selection {
+							mygo.Haptics.Selection()
+						}
+						change(title)
+					}).Role(ui.RoleTab).
 						Width(widths[i]).AccessSelected(title == selection).Disabled(segment.disabled).Shrink(0)
 					if reveal && title == selection {
 						tab.ScrollIntoView()
@@ -291,11 +336,17 @@ func mobileSegments(c *ui.Context, segments []mobileSegment, selection string, c
 				if title == selection {
 					ink, weight = p.ink, 620
 				}
-				ui.ButtonBase(c.Key(title)).Grow(1).Basis(0).MinWidth(0).MinHeight(mobileTapSize(c)).PaddingX(2).
+				tab := ui.ButtonBase(c.Key(title)).Grow(1).Basis(0).MinWidth(0).MinHeight(mobileTapSize(c)).PaddingX(2).
 					Radius(21).AlignItems(ui.Center).Justify(ui.Center).
 					Role(ui.RoleTab).Label(title).AccessSelected(title == selection).Disabled(segment.disabled).
-					OnClick(func() { change(title) }).
-					Children(func() { oneLine(c, title, 13, ink).FontWeight(weight).PassThrough() })
+					OnClick(func() {
+						if title != selection {
+							mygo.Haptics.Selection()
+						}
+						change(title)
+					})
+				applyButtonPress(tab)
+				tab.Children(func() { oneLine(c, title, 13, ink).FontWeight(weight).PassThrough() })
 			}
 		})
 	})
@@ -374,8 +425,13 @@ func mobileSearchField(c *ui.Context, row ui.Element, query *string, title, hint
 			Label(title).Placeholder(hint)
 		if trailing != nil {
 			trailing()
+		} else if query != nil && *query != "" {
+			iconButton(c.Key("clear-search"), "清除搜索", closeSymbol, 14, func() { *query = "" }).KeepFocus()
 		}
 	})
+	if input.Focused() {
+		row.Border(1, p.secondary)
+	}
 	return input
 }
 
@@ -403,12 +459,30 @@ func mobileRow(c *ui.Context, title, subtitle, value string, icon *ui.SVG, open 
 	})
 }
 
+func applyButtonPress(el ui.Element) ui.Element {
+	if el.Pressed() {
+		el.Opacity(0.68)
+	}
+	return el
+}
+
+func applyRowPress(c *ui.Context, el ui.Element) ui.Element {
+	if el.Pressed() {
+		el.Background(palette(c).selected).Radius(8)
+	}
+	return el
+}
+
 func mobileDetailRow(c *ui.Context, title, subtitle, accessibilityName string, icon *ui.SVG, open, tail func()) ui.Element {
 	var row ui.Element
 	if open == nil {
 		row = ui.Row(c)
 	} else {
-		row = ui.ButtonBase(c).Role(ui.RoleButton).Label(accessibilityName).OnClick(open)
+		row = ui.ButtonBase(c).Role(ui.RoleButton).Label(accessibilityName).OnClick(func() {
+			mygo.Haptics.Selection()
+			open()
+		})
+		applyRowPress(c, row)
 	}
 	return mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), title, subtitle, icon, open != nil, tail)
 }
@@ -454,7 +528,15 @@ func mobileMessage(c *ui.Context, message string) {
 }
 
 func mobileButton(c *ui.Context, title string, onClick func()) ui.Element {
-	return ui.ButtonBase(c).MinHeight(mobileTapSize(c)).MinWidth(mobileTapSize(c)).Role(ui.RoleButton).Label(title).OnClick(onClick)
+	click := onClick
+	if onClick != nil {
+		click = func() {
+			mygo.Haptics.Light()
+			onClick()
+		}
+	}
+	btn := ui.ButtonBase(c).MinHeight(mobileTapSize(c)).MinWidth(mobileTapSize(c)).Role(ui.RoleButton).Label(title).OnClick(click)
+	return applyButtonPress(btn)
 }
 
 func transcriptDisclosure(button ui.Element) ui.Element {
@@ -487,9 +569,14 @@ func formField(c *ui.Context, title, placeholder string, value *string) ui.Eleme
 
 func formInput(c *ui.Context, title, placeholder string, value *string) ui.Element {
 	p := palette(c)
-	return ui.TextInputBase(c, value).WidthPercent(58).MaxWidth(245).MinWidth(0).MinHeight(mobileTapSize(c)).
+	input := ui.TextInputBase(c, value).WidthPercent(58).MaxWidth(245).MinWidth(0).MinHeight(mobileTapSize(c)).
+		PaddingX(10).Radius(8).Background(p.inset).
 		Label(title).Placeholder(placeholder).TextColor(p.ink).PlaceholderColor(p.secondary).
 		FontSize(bodyTextSize * c.Preferences().TextScale).TextAlign(ui.End)
+	if input.Focused() {
+		input.Border(1, p.secondary)
+	}
+	return input
 }
 
 func formRow(c *ui.Context, title string, control func()) ui.Element {
@@ -519,10 +606,22 @@ func formChoiceControl(c *ui.Context, title, value string, items func(*ui.Menu))
 		MaxWidthPercent(62).Value(value).Menu(items)
 }
 func mobileChoiceRow(c *ui.Context, title, subtitle string, selected bool, choose func()) {
+	mobileChoiceRowKind(c, title, subtitle, selected, false, choose)
+}
+
+func mobileMultiChoiceRow(c *ui.Context, title, subtitle string, selected bool, choose func()) {
+	mobileChoiceRowKind(c, title, subtitle, selected, true, choose)
+}
+
+func mobileChoiceRowKind(c *ui.Context, title, subtitle string, selected, multi bool, choose func()) {
 	p := palette(c)
 	fill := p.canvas
 	if selected {
 		fill = p.selected
+	}
+	radius := float32(9)
+	if multi {
+		radius = 5
 	}
 	mobileButton(c, title, choose).Padding(6, 10).Gap(10).Radius(9).Background(fill).
 		AlignItems(ui.Center).AccessSelected(selected).Children(func() {
@@ -532,12 +631,18 @@ func mobileChoiceRow(c *ui.Context, title, subtitle string, selected bool, choos
 				label(c, subtitle, captionTextSize, p.secondary).PassThrough()
 			}
 		})
-		ui.Box(c).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Radius(9).
-			Border(1, p.secondary).PassThrough().Children(func() {
-			if selected {
-				ui.Icon(c, checkSymbol).Size(12, 12).TextColor(p.ink).PassThrough()
-			}
-		})
+		mark := ui.Box(c).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Radius(radius).PassThrough()
+		if selected && multi {
+			mark.Background(p.ink).Children(func() {
+				ui.Icon(c, checkSymbol).Size(12, 12).TextColor(p.canvas).PassThrough()
+			})
+		} else {
+			mark.Border(1, p.secondary).Children(func() {
+				if selected {
+					ui.Icon(c, checkSymbol).Size(12, 12).TextColor(p.ink).PassThrough()
+				}
+			})
+		}
 	})
 }
 
@@ -549,7 +654,18 @@ func mobileToggle(c *ui.Context, title string, value *bool, changed func()) ui.E
 
 func mobileSwitch(c *ui.Context, title string, value *bool, changed func()) ui.Element {
 	p := palette(c)
-	return ui.SwitchBase(c, value).Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).AlignItems(ui.Center).Justify(ui.End).Label(title).OnChange(changed).
+	onChange := changed
+	if changed != nil {
+		onChange = func() {
+			mygo.Haptics.Light()
+			changed()
+		}
+	} else {
+		onChange = func() {
+			mygo.Haptics.Light()
+		}
+	}
+	return ui.SwitchBase(c, value).Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).AlignItems(ui.Center).Justify(ui.End).Label(title).OnChange(onChange).
 		Children(func() {
 			fill, thumb := p.inset, p.secondary
 			offset := float32(0)

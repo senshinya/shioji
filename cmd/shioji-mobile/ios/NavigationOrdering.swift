@@ -64,6 +64,7 @@ final class NavigationOrdering: UITableViewController, UIAdaptivePresentationCon
         content.secondaryText = row.detail
         content.secondaryTextProperties.color = .secondaryLabel
         cell.contentConfiguration = content
+        cell.selectionStyle = .none
         cell.showsReorderControl = true
         return cell
     }

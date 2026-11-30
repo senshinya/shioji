@@ -49,6 +49,7 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
     private let window: Int
     private var sequence = 0
     private var rows: [Row] = []
+    private var excluded: [CGRect] = []
     private var active: Row?
     private var picked: (key: String, action: String)?
     private var conversationPreview: ConversationContextPreview?
@@ -59,10 +60,14 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
         view.addInteraction(UIContextMenuInteraction(delegate: self))
     }
 
-    func update(sequence: Int, rows: [[String: Any]]) {
+    func update(sequence: Int, rows: [[String: Any]], excluded: [[Double]] = []) {
         guard sequence > self.sequence else { return }
         self.sequence = sequence
         self.rows = rows.compactMap(Row.init)
+        self.excluded = excluded.compactMap { rect in
+            guard rect.count == 4 else { return nil }
+            return CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
+        }
     }
 
     func accessibilityActions(node: UInt64) -> [UIAccessibilityCustomAction]? {
@@ -91,7 +96,8 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         guard let view = interaction.view, view.safeAreaLayoutGuide.layoutFrame.contains(location),
-              let row = rows.first(where: { $0.rect.contains(location) }) else { return nil }
+              !excluded.contains(where: { $0.contains(location) }),
+              let row = rows.last(where: { $0.rect.contains(location) }) else { return nil }
         active = row
         picked = nil
         let provider: UIContextMenuContentPreviewProvider?

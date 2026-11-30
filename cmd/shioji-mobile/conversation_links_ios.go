@@ -77,6 +77,7 @@ func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, sou
 	}
 	if menu.Item("复制链接").Chosen() {
 		mygo.Clipboard.WriteText(dest)
+		mygo.Haptics.Light()
 	}
 	menu.EditItems()
 }

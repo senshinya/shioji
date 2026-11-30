@@ -71,11 +71,33 @@ func drawMobileScheduleRow(c *ui.Context, row mobileScheduleTableRow, withWorksp
 	next, cadence := mobileScheduleTiming(row)
 	result, glyph, ink := mobileScheduleOutcome(c, task.Latest)
 	p := palette(c)
-	button := mobileButton(c, task.Name, open).FillWidth().MinHeight(max(56, mobileTapSize(c))).
-		Padding(8, 6).Radius(6).AlignItems(ui.Center).Disabled(disabled).
+	button := mobileButton(c, task.Name, open).FillWidth().MinHeight(max(64, mobileTapSize(c))).
+		Padding(9, 6).Radius(6).AlignItems(ui.Center).Disabled(disabled).
 		Value(strings.Join([]string{row.Workspace.Name, row.device, next, cadence, result}, "，"))
 	if selected {
 		button.Background(p.selected)
+	}
+	if !withWorkspace {
+		rowDivider(button, p.line).Children(func() {
+			ui.Column(c.Key("card")).Grow(1).MinWidth(0).Gap(5).PassThrough().Children(func() {
+				ui.Row(c.Key("top")).FillWidth().AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
+					oneLine(c, task.Name, bodyTextSize, p.ink).Grow(1).MinWidth(0)
+					ui.Row(c.Key("outcome")).Shrink(0).Gap(4).AlignItems(ui.Baseline).PassThrough().Children(func() {
+						alignedSymbol(c, glyph, result, mobileStatusFont(c, captionTextSize), 11, ink)
+						oneLine(c, result, captionTextSize, ink).Shrink(0)
+					})
+				})
+				ui.Row(c.Key("meta")).FillWidth().AlignItems(ui.Center).Gap(8).PassThrough().Children(func() {
+					oneLine(c, row.Workspace.Name+" · "+row.device, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+					timing := next
+					if cadence != "" && cadence != "—" {
+						timing += " · " + cadence
+					}
+					oneLine(c, timing, captionTextSize, p.secondary).Shrink(0)
+				})
+			})
+		})
+		return
 	}
 	button.Children(func() {
 		text := func(c *ui.Context, title, subtitle string) {

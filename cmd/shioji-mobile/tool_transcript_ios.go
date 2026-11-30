@@ -742,7 +742,7 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	lineHeight := mobileStatusLineHeight(font)
 	progress := d.reveal
 	button := transcriptDisclosure(mobileButton(header, title, nil)).
-		MinHeight(transcriptMetadataHeight).AlignItems(ui.Start).Expanded(group.Open)
+		MinHeight(max(mobileTapSize(c), transcriptMetadataHeight)).AlignItems(ui.Center).Expanded(group.Open)
 	showInline := live && progress < 1 && !suppressInline
 	closingMorph := morph != nil && morph.wasOpen && !group.Open
 	inlineWeight := float32(0)
@@ -824,7 +824,12 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 				}
 			})
 			if outcome != "" {
-				sweep.caption(line.Key("outcome"), outcome, numeric)
+				if group.Outcome == mobileclient.ToolGroupEnded && !live {
+					oneLine(line.Key("outcome"), outcome, captionTextSize, palette(c).warning).Shrink(0).FixedLineHeight(lineHeight).
+						ContentTransition(numeric)
+				} else {
+					sweep.caption(line.Key("outcome"), outcome, numeric)
+				}
 			}
 			inlineExtent := inlineWeight * inlineFactor
 			if inlineExtent > 0 {
@@ -1067,7 +1072,7 @@ func (a *mobileApp) transcriptLatest(c *ui.Context, dock ui.Element, sid string,
 		AttachTo(dock, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 4, 0).ZIndex(2).
 		Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Ease: ui.EaseOut, Colors: true,
 			Enter: &ui.Motion{Y: 6, Opacity: 0}, Exit: &ui.Motion{Y: 6, Opacity: 0}}).
-		Disabled(load && (!a.model.Connected || detail.History.Invalidated || read != nil && read.Pending && prefetch.cancel == nil))
+		Disabled(load && (!a.model.Connected || read != nil && read.Pending && prefetch.cancel == nil))
 	const padding, gap, border = 10, 5, 1
 	font := mobileStatusFont(c, captionTextSize)
 	textWidth, _ := ui.ShapeText(caption, font, 0).Size()

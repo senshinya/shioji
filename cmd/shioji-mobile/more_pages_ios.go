@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,9 +23,43 @@ type mobileRequest struct {
 	err  string
 }
 
+// friendlyMobileError redacts sensitive diagnostics and maps raw Go/SSH/network
+// error strings into concise, actionable Chinese messages for mobile UI.
+func friendlyMobileError(text string) string {
+	cleaned := mobileclient.RedactOperationDiagnostics(text)
+	if cleaned == "" {
+		return ""
+	}
+	lower := strings.ToLower(cleaned)
+	switch {
+	case strings.Contains(lower, "context deadline exceeded"), strings.Contains(lower, "i/o timeout"):
+		return "连接超时，请检查网络或设备状态后重试"
+	case strings.Contains(lower, "connection refused"):
+		return "无法连接到设备，请确认 SSH 或执行服务已运行"
+	case strings.Contains(lower, "no route to host"), strings.Contains(lower, "network is unreachable"):
+		return "无法到达目标主机，请检查网络或 Tailnet 连接"
+	case strings.Contains(lower, "no such host"), strings.Contains(lower, "lookup "):
+		return "无法解析主机地址，请检查主机名或网络设置"
+	case strings.Contains(lower, "ssh: unable to authenticate"), strings.Contains(lower, "ssh: handshake failed"):
+		return "SSH 验证失败，请检查登录凭据或主机配置"
+	case strings.Contains(lower, "broken pipe"), strings.Contains(lower, "connection reset by peer"):
+		return "与设备的连接已中断，请重试"
+	case lower == "eof", strings.HasSuffix(lower, ": eof"), strings.Contains(lower, "unexpected eof"):
+		return "与设备的连接已断开，请重试"
+	case strings.Contains(lower, "x509:"), strings.Contains(lower, "tls:"):
+		return "安全连接校验失败，请检查网络环境"
+	case strings.Contains(lower, "permission denied"):
+		return "没有操作权限，请检查设备权限设置"
+	case strings.Contains(lower, "no such file or directory"):
+		return "找不到对应的文件或目录"
+	default:
+		return cleaned
+	}
+}
+
 func (r *mobileRequest) status(c *ui.Context) {
 	if r.err != "" {
-		label(c, r.err, 13, palette(c).warning).Padding(8, 0)
+		label(c, friendlyMobileError(r.err), 13, palette(c).warning).Padding(8, 0)
 	} else if r.busy {
 		mobileMessage(c, "正在处理…")
 	}
@@ -357,6 +392,26 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 			current = work
 		}
 		header := func(c *ui.Context) {
+			var siblings []domain.WorkActivity
+			for _, candidate := range a.model.Details[sid].Works {
+				if candidate.Kind == current.Kind {
+					siblings = append(siblings, candidate)
+				}
+			}
+			if len(siblings) > 1 {
+				pos := slices.IndexFunc(siblings, func(item domain.WorkActivity) bool { return item.ID == current.ID })
+				if pos >= 0 {
+					ui.Row(c.Key("work-nav")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 4).Children(func() {
+						oneLine(c, fmt.Sprintf("第 %d / %d 项", pos+1, len(siblings)), captionTextSize, palette(c).secondary).Grow(1)
+						action(c.Key("prev-work"), "上一项", func() {
+							a.openWork(parent, sid, siblings[pos-1])
+						}).PaddingX(4).Disabled(pos == 0)
+						action(c.Key("next-work"), "下一项", func() {
+							a.openWork(parent, sid, siblings[pos+1])
+						}).PaddingX(4).Disabled(pos+1 >= len(siblings))
+					})
+				}
+			}
 			if current.State != "" {
 				live := a.model.Connected && (current.State == "running" || current.State == "starting")
 				mobileProgressRow(c, workStateName(current.State), current.StartedAt, live, func(sweep *mobileToolSweep) {

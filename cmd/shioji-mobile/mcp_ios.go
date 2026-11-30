@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -15,6 +16,7 @@ import (
 
 type mobileToolServices struct {
 	harness, epoch            string
+	search                    string
 	catalog                   domain.ToolServiceCatalog
 	read, write, authRequest  mobileRequest
 	draft                     *mobileToolEditor
@@ -159,12 +161,36 @@ func (s *mobileToolServices) list(a *mobileApp, c *ui.Context, w *mygo.Window) {
 					}).Margin(0, -13, 0, 0).Disabled(!s.authorizedWrite(a, w))
 				}
 			})
+			if len(s.catalog.Services) > 0 || s.search != "" {
+				key := c.Key("mcp-search")
+				ui.Row(key).Margin(2, 0, 6).Children(func() {
+					mobileSearchField(key, ui.Row(key).Grow(1), &s.search, "搜索 MCP", "搜索 MCP", func() {
+						if s.search != "" {
+							iconButton(key.Key("clear"), "清除 MCP 搜索", closeSymbol, 13, func() { s.search = "" }).KeepFocus().Margin(0, -9, 0, 0)
+						}
+					})
+				})
+			}
 			ui.Scroll(c.Key("service-scroll")).Grow(1).Basis(0).MinHeight(0).Label("MCP 服务列表").Children(func() {
+				query := strings.ToLower(strings.TrimSpace(s.search))
+				shown := 0
 				for _, service := range s.catalog.Services {
+					if query != "" {
+						haystack := strings.ToLower(service.Name + " " + service.Transport + " " + mobileToolLabel(service))
+						if service.Configuration != nil {
+							haystack += " " + strings.ToLower(service.Configuration.Command+" "+service.Configuration.URL)
+						}
+						if !strings.Contains(haystack, query) {
+							continue
+						}
+					}
+					shown++
 					s.serviceRow(a, c.Key(service.ID), w, service)
 				}
 				if s.loaded && len(s.catalog.Services) == 0 {
 					mobileMessage(c, "暂无 MCP 服务")
+				} else if s.loaded && shown == 0 && query != "" {
+					mobileMessage(c, "没有匹配的 MCP 服务")
 				}
 			})
 			s.feedback(c, a.model.Connected)

@@ -178,8 +178,15 @@ func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Ses
 						Value(status + "，" + goal.Objective).MinHeight(mobileTapSize(c)).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6)
 					chip.Children(func() {
 						font := ui.Font{Size: captionTextSize * c.Preferences().TextScale}
-						alignedSymbol(scope, goalSymbol, status, font, 15, p.secondary).Shrink(0).PassThrough()
-						oneLine(scope, status, captionTextSize, p.secondary).Shrink(0).PassThrough()
+						tint := p.secondary
+						switch goal.State {
+						case domain.GoalActive:
+							tint = p.active
+						case domain.GoalBlocked, domain.GoalUsageLimited, domain.GoalBudgetLimited:
+							tint = p.warning
+						}
+						alignedSymbol(scope, goalSymbol, status, font, 15, tint).Shrink(0).PassThrough()
+						oneLine(scope, status, captionTextSize, tint).Shrink(0).PassThrough()
 						oneLine(scope, goal.Objective, controlTextSize, p.ink).Grow(1).MinWidth(0).Ellipsis("…").PassThrough()
 					})
 					oneLine(scope.Key("elapsed"), goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).Shrink(0)

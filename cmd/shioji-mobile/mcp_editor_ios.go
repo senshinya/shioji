@@ -61,6 +61,64 @@ func newMobileToolEditor(catalog domain.ToolServiceCatalog, service *domain.Tool
 	return d
 }
 
+func (d *mobileToolEditor) hasTypedSecrets() bool {
+	for _, rows := range [][]*mobileToolValue{d.env, d.headers} {
+		for _, row := range rows {
+			if row.Value != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *mobileToolEditor) dirty() bool {
+	if d.readOnly {
+		return false
+	}
+	if d.hasTypedSecrets() {
+		return true
+	}
+	if d.id == "" {
+		return strings.TrimSpace(d.config.Name) != "" || strings.TrimSpace(d.config.Command) != "" ||
+			strings.TrimSpace(d.config.URL) != "" || len(d.args) > 0 || len(d.env) > 0 || len(d.headers) > 0 ||
+			strings.TrimSpace(d.inherited) != "" || strings.TrimSpace(d.config.Directory) != "" || strings.TrimSpace(d.timeout) != ""
+	}
+	change, err := d.change()
+	return err != nil || !reflect.DeepEqual(change.Configuration, d.original)
+}
+
+func (s *mobileToolServices) requestDiscard(w *mygo.Window) {
+	if s.draft == nil {
+		return
+	}
+	if !s.draft.dirty() {
+		s.discardDraft()
+		w.Invalidate()
+		return
+	}
+	detail := "尚未保存的 MCP 配置更改将会丢失。"
+	if s.draft.hasTypedSecrets() {
+		detail = "尚未保存的 MCP 配置和已输入的私密值将会丢失。"
+	}
+	go func() {
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:             w,
+			Type:               mygo.MessageWarning,
+			Message:            "放弃未保存的 MCP 更改？",
+			Detail:             detail,
+			Buttons:            []string{"继续编辑", "放弃更改"},
+			DestructiveButtons: []int{1},
+		})
+		if err == nil && res.Button == 1 {
+			mygo.RunOnMain(func() {
+				s.discardDraft()
+				w.Invalidate()
+			})
+		}
+	}()
+}
+
 func (s *mobileToolServices) discardDraft() {
 	if s.draft != nil {
 		s.draft.clearSecrets()
@@ -141,7 +199,7 @@ func (s *mobileToolServices) editor(a *mobileApp, c *ui.Context, w *mygo.Window)
 		Transition(mobileHorizontalTransition(100)).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				iconButton(c, "返回 MCP 列表", backSymbol, 16, s.discardDraft).KeepFocus().Disabled(s.write.busy)
+				iconButton(c, "返回 MCP 列表", backSymbol, 16, func() { s.requestDiscard(w) }).KeepFocus().Disabled(s.write.busy)
 				label(c, title, 15, p.ink).FontWeight(620).Grow(1)
 				if d.id != "" && !d.readOnly {
 					action(c, "删除 MCP 服务", func() { d.confirmDrop = true }).KeepFocus().Disabled(!writable)
@@ -221,7 +279,7 @@ func (s *mobileToolServices) editor(a *mobileApp, c *ui.Context, w *mygo.Window)
 					action(c, "刷新核对", func() { s.load(a, w, false) }).Disabled(!s.available(a, w) || s.write.busy || s.read.busy)
 				}
 				ui.Spacer(c).Grow(1)
-				action(c, "取消编辑 MCP", s.discardDraft).KeepFocus().Disabled(s.write.busy)
+				action(c, "取消编辑 MCP", func() { s.requestDiscard(w) }).KeepFocus().Disabled(s.write.busy)
 				if !d.readOnly {
 					primaryAction(c, "保存 MCP 服务", func() {
 						change, err := d.change()
@@ -290,27 +348,31 @@ func toolValueRows(c *ui.Context, title string, rows *[]*mobileToolValue, editab
 	}
 	for i, item := range *rows {
 		row := c.Key(item)
-		ui.Row(row).Wrap().MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
-			name := fmt.Sprintf("%s %d", title, i+1)
-			if item.Retained {
-				oneLine(row, item.Name, 14, p.ink).Grow(1)
-			} else {
-				toolRowField(row, name+" 名称", "名称", &item.Name, editable).MinWidth(130)
-			}
-			if item.Retained && !item.replace {
-				oneLine(row, "已保留", 12, p.secondary)
-				action(row, "替换", func() { item.replace = true }).KeepFocus().PaddingX(6).Disabled(!editable)
-			} else {
-				placeholder := "私密值"
+		name := fmt.Sprintf("%s %d", title, i+1)
+		rowDivider(ui.Column(row).FillWidth().Padding(6, 0).Gap(6), p.line).Children(func() {
+			ui.Row(row.Key("name-row")).FillWidth().MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
 				if item.Retained {
-					placeholder = "留空保留"
+					oneLine(row, item.Name, 14, p.ink).Grow(1).MinWidth(0)
+				} else {
+					toolRowField(row, name+" 名称", "名称", &item.Name, editable)
 				}
-				toolRowField(row, name+" 私密值", placeholder, &item.Value, editable).MinWidth(130).Password()
-			}
-			iconButton(row, "移除 "+name, closeSymbol, 14, func() {
-				item.Value = ""
-				*rows = slices.Delete(*rows, i, i+1)
-			}).KeepFocus().Disabled(!editable)
+				iconButton(row, "移除 "+name, closeSymbol, 14, func() {
+					item.Value = ""
+					*rows = slices.Delete(*rows, i, i+1)
+				}).KeepFocus().Disabled(!editable)
+			})
+			ui.Row(row.Key("value-row")).FillWidth().MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
+				if item.Retained && !item.replace {
+					oneLine(row, "已保留", 12, p.secondary).Grow(1)
+					action(row, "替换", func() { item.replace = true }).KeepFocus().PaddingX(6).Disabled(!editable)
+				} else {
+					placeholder := "私密值"
+					if item.Retained {
+						placeholder = "留空保留"
+					}
+					toolRowField(row, name+" 私密值", placeholder, &item.Value, editable).Password()
+				}
+			})
 		})
 	}
 	action(c, "添加"+title, func() { *rows = append(*rows, &mobileToolValue{}) }).AlignSelf(ui.Start).PaddingX(0).KeepFocus().Disabled(!editable)

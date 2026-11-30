@@ -236,13 +236,22 @@ func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source 
 				TextColor(p.ink).OnTextKey(func(key ui.TextKey) bool {
 				switch key.Key {
 				case ui.KeyEnter:
-					if strings.TrimSpace(key.Text()) == r.term {
-						step := 1
-						if key.Mods&ui.Shift != 0 {
-							step = -1
+					typed := strings.TrimSpace(key.Text())
+					if typed != r.term || !r.ready.IsZero() {
+						f.query = key.Text()
+						r.ready = time.Time{}
+						f.refresh(c, a, source.Revision, detail)
+						if f.run != nil && !f.run.ready.IsZero() {
+							f.run.ready = time.Time{}
+							f.refresh(c, a, source.Revision, detail)
 						}
-						f.step(a, step)
+						return true
 					}
+					step := 1
+					if key.Mods&ui.Shift != 0 {
+						step = -1
+					}
+					f.step(a, step)
 					return true
 				case ui.KeyEscape:
 					closePanel()
@@ -253,6 +262,13 @@ func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source 
 			if f.focus {
 				field.Focus(ui.FocusOptions{PreventScroll: true})
 				f.focus = false
+			}
+			if f.query != "" {
+				iconButton(c.Key("clear-find"), "清除查找内容", closeSymbol, 13, func() {
+					f.query = ""
+					f.focus = true
+					a.refresh()
+				}).Size(34, 34).MinWidth(34).MinHeight(34).KeepFocus()
 			}
 			if showCount {
 				total := fmt.Sprint(r.total)
@@ -297,6 +313,10 @@ func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source 
 					action(c, "重试查找", func() {
 						if r.readError != "" {
 							f.selectMatch(a, r.current)
+						} else if r.remote && len(r.matches) > 0 {
+							r.message = ""
+							r.more = true
+							f.readMatches(a, r)
 						} else {
 							f.stop()
 							f.run = nil
@@ -367,7 +387,19 @@ func findLoadedMessages(detail domain.SessionDetail, term string) ([]domain.Hist
 	for _, item := range mobileclient.ConversationItems(detail) {
 		switch item.Kind {
 		case "user", "assistant", "tool", "activity", "reasoning":
-			if count := strings.Count(strings.ToLower(item.Text), needle); count > 0 {
+			count := strings.Count(strings.ToLower(item.Text), needle)
+			if count == 0 && (item.Kind == "tool" || item.Kind == "activity") {
+				var meta strings.Builder
+				meta.WriteString(item.Name)
+				for _, file := range item.Files {
+					meta.WriteByte(' ')
+					meta.WriteString(file.Path)
+				}
+				if strings.Contains(strings.ToLower(meta.String()), needle) {
+					count = 1
+				}
+			}
+			if count > 0 {
 				matches = append(matches, domain.HistoryMatch{ID: item.ID, Order: item.Order, Count: count})
 				total += count
 			}
@@ -518,6 +550,10 @@ func (f *mobileConversationFind) locateMatch(a *mobileApp, r *transcriptFindRun,
 		items := mobileclient.ConversationItems(a.model.Details[f.source.ID])
 		if i := slices.IndexFunc(items, func(item domain.Item) bool { return item.ID == entry.ID }); i >= 0 {
 			start, end := domain.FindLiteral(items[i].Text, r.term, occurrence)
+			if start < 0 && (items[i].Kind == "tool" || items[i].Kind == "activity") {
+				r.mark = &transcriptFindMark{item: entry.ID, text: items[i].Text, start: -1, end: -1, reveal: true}
+				return
+			}
 			if r.mark == nil || r.mark.item != entry.ID || r.mark.text != items[i].Text || r.mark.start != start {
 				r.mark = &transcriptFindMark{item: entry.ID, text: items[i].Text, start: start, end: end, reveal: true}
 			}

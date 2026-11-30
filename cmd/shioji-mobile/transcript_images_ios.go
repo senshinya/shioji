@@ -28,6 +28,7 @@ type mobileImageKey struct {
 type mobileImageEntry struct {
 	image  *ui.Bitmap
 	file   app.LinkedFile
+	err    string
 	epoch  string
 	cancel context.CancelFunc
 	used   time.Time
@@ -94,7 +95,7 @@ func (a *mobileApp) displayAttachmentCache(directory string) *app.AttachmentCach
 }
 
 func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mobileImageKey,
-	load func(context.Context) (*ui.Bitmap, app.LinkedFile)) (*mobileImageEntry, string) {
+	load func(context.Context) (*ui.Bitmap, app.LinkedFile, error)) (*mobileImageEntry, string) {
 	now := c.Now()
 	if cache.frame != now {
 		cache.previous, cache.frame = cache.frame, now
@@ -109,7 +110,10 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 			return entry, "正在读取图片"
 		}
 		if entry.epoch == a.model.ConnectionEpoch {
-			return entry, "图片暂不可用"
+			if entry.err != "" {
+				return entry, entry.err
+			}
+			return entry, "图片加载失败，点按重试"
 		}
 	}
 	if cache.inFlight >= 2 {
@@ -145,11 +149,14 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 	cache.inFlight++
 	go func() {
 		defer cancel()
-		image, file := load(ctx)
+		image, file, err := load(ctx)
 		mygo.RunOnMain(func() {
 			cache.inFlight--
 			if cache.entries[key] == entry {
 				entry.cancel, entry.image, entry.file = nil, image, file
+				if err != nil {
+					entry.err = "图片加载失败，点按重试"
+				}
 			}
 			if a.transcriptImages == cache && a.directory == cache.directory && a.deviceSelection == cache.selection {
 				a.refresh()
@@ -159,9 +166,9 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 	return entry, "正在读取图片"
 }
 
-func (a *mobileApp) loadTranscriptImage(c *ui.Context, session domain.Session, item domain.Attachment) (*ui.Bitmap, string) {
+func (a *mobileApp) loadTranscriptImage(c *ui.Context, session domain.Session, item domain.Attachment) (*mobileImageEntry, *mobileImageCache, mobileImageKey, string) {
 	if a.directory == "" || session.WorkspaceID == "" || item.Size <= 0 {
-		return nil, "图片暂不可用"
+		return nil, nil, mobileImageKey{}, "图片暂不可用"
 	}
 	cache := a.imageCache()
 	dial, device := a.transcriptAssetDial(), a.model.Snapshot.DeviceID
@@ -172,19 +179,16 @@ func (a *mobileApp) loadTranscriptImage(c *ui.Context, session domain.Session, i
 		return dial(ctx)
 	})
 	key := mobileImageKey{workspace: session.WorkspaceID, attachment: item}
-	entry, state := a.requestImage(c, cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile) {
+	entry, state := a.requestImage(c, cache, key, func(ctx context.Context) (*ui.Bitmap, app.LinkedFile, error) {
 		var image *ui.Bitmap
-		_ = cache.files.Read(ctx, target, cache.originals, item, func(path string) error {
+		err := cache.files.Read(ctx, target, cache.originals, item, func(path string) error {
 			var err error
 			image, err = readMobileThumbnail(path)
 			return err
 		})
-		return image, app.LinkedFile{}
+		return image, app.LinkedFile{}, err
 	})
-	if entry == nil {
-		return nil, state
-	}
-	return entry.image, state
+	return entry, cache, key, state
 }
 
 func imageAttachment(item domain.Attachment) bool {
@@ -192,12 +196,21 @@ func imageAttachment(item domain.Attachment) bool {
 }
 
 func (a *mobileApp) transcriptImageAttachment(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Attachment, compact bool) {
-	image, state := a.loadTranscriptImage(c, session, item)
+	entry, cache, key, state := a.loadTranscriptImage(c, session, item)
+	var image *ui.Bitmap
+	if entry != nil {
+		image = entry.image
+	}
 	name := item.Name
 	if name == "" {
 		name = "图片"
 	}
 	mobileImageCard(c, name, state, image, compact, func() {
+		if entry != nil && entry.image == nil && entry.cancel == nil && cache != nil && cache == a.transcriptImages {
+			delete(cache.entries, key)
+			a.refresh()
+			return
+		}
 		if parent != nil && a.pageCurrent(parent) {
 			a.attachmentPage(parent, session, item, false)
 		}

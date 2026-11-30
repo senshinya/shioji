@@ -102,6 +102,47 @@ func (p *ClientPreferences) SetMobileShortcut(action, binding string) error {
 	return nil
 }
 
+// SwapMobileShortcut assigns binding to action, swapping with any conflicting action instead of rejecting.
+func (p *ClientPreferences) SwapMobileShortcut(action, binding string) (string, error) {
+	if !slices.Contains(ComposerBindings, binding) {
+		return "", fmt.Errorf("不支持的按键组合")
+	}
+	s := p.MobileShortcuts()
+	var current *string
+	switch action {
+	case "send":
+		current = &s.Send
+	case "newline":
+		current = &s.Newline
+	case "steer":
+		current = &s.Steer
+	default:
+		return "", fmt.Errorf("未知的消息动作")
+	}
+	if *current == binding {
+		return "", nil
+	}
+	previous := *current
+	swappedWith := ""
+	for _, entry := range []struct {
+		id, label string
+		slot      *string
+	}{
+		{"send", "发送或加入队列", &s.Send},
+		{"newline", "换行", &s.Newline},
+		{"steer", "立即介入当前轮", &s.Steer},
+	} {
+		if entry.id != action && *entry.slot == binding {
+			*entry.slot = previous
+			swappedWith = entry.label
+			break
+		}
+	}
+	*current = binding
+	p.MobileComposerShortcuts = &s
+	return swappedWith, nil
+}
+
 func (p *ClientPreferences) ResetMobileShortcuts() {
 	p.MobileComposerShortcuts = nil
 	p.MobileReturnSends = false

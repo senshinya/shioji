@@ -21,6 +21,7 @@ type requestPanelState struct {
 	mobileRequest
 	expanded, accepted bool
 	file               string
+	focusCustom        string
 	values             map[string][]string
 	text               map[string]string
 	custom             map[string]bool
@@ -311,10 +312,21 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 			toggle.Children(func() {
 				font := mobileStatusFont(row, 13)
 				font.Weight = 630
+				symbolColor := p.ink
+				if !state.expanded {
+					symbolColor = p.warning
+				}
 				ui.Row(row.Key("title-line")).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Baseline).PassThrough().Children(func() {
-					transcriptSymbol(row, permissionSymbol, title, font, 16, p.ink)
+					transcriptSymbol(row, permissionSymbol, title, font, 16, symbolColor)
 					label(row, title, 13, p.ink).Font(font.Family).FontWeight(font.Weight).
 						FixedLineHeight(mobileStatusLineHeight(font)).Grow(1).MinWidth(0).PassThrough()
+					if !state.expanded {
+						badge := "待处理"
+						if len(requests) > 1 {
+							badge = fmt.Sprintf("待处理 %d", len(requests))
+						}
+						oneLine(row.Key("collapsed-badge"), badge, 11, p.warning).FontWeight(600).PassThrough()
+					}
 					transcriptSymbol(row, downSymbol, title, font, 14, p.ink).Transform(ui.Rotation(arrowAngle))
 				})
 			})
@@ -339,90 +351,106 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 				ui.Column(content).FillWidth().Transition(ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: ui.EaseOut,
 					Enter: &ui.Motion{XPercent: distance, Opacity: 1}, Exit: &ui.Motion{XPercent: -distance, Opacity: 1}}).Children(func() {
 					disabled := state.busy || state.accepted || !a.model.Connected || request.State == domain.RequestSubmitting
-					body := ui.Column(content)
-					if workID == "" {
-						_, height := c.Size()
-						top, _, bottom, _ := c.SafeArea()
-						available := max(0, height-top-bottom)
-						body = ui.Scroll(content).MaxHeight(max(mobileTapSize(c), min(380, available*.42)))
-					}
-					body.Children(func() {
-						ui.Column(content).Padding(0, panelInset, panelInset).Gap(panelContentGap).Children(func() {
-							fileApproval := request.Title == "允许修改这些文件？" || request.Kind == "file-approval"
-							if fileApproval {
-								label(content, "文件变更", captionTextSize, p.secondary)
-								a.requestFiles(content, parent, request, state)
-							}
-							if request.Kind == "permissions" {
-								label(content, "权限请求", captionTextSize, p.secondary)
-							}
-							if request.Text != "" {
-								command, context, _ := strings.Cut(request.Text, "\n")
-								ui.Scroll(content).MaxHeight(144).Radius(10).Background(p.canvas).Children(func() {
-									ui.Column(content).Padding(8, 10).Gap(3).Children(func() {
-										label(content, command, 13, p.ink).Font(a.codeFont()).Selectable()
-										if context != "" {
-											label(content, context, 13, p.ink).Font("monospace").Selectable()
-										}
+					fileApproval := request.Title == "允许修改这些文件？" || request.Kind == "file-approval"
+					hasScrollableContent := fileApproval || request.Kind == "permissions" || request.Text != "" ||
+						request.Notice != "" || len(request.Questions) != 0 || len(request.Fields) != 0
+					if hasScrollableContent {
+						var scrollBody ui.Element
+						if workID == "" {
+							_, height := c.Size()
+							top, _, bottom, _ := c.SafeArea()
+							available := max(0, height-top-bottom)
+							scrollBody = ui.Scroll(content.Key("request-scroll-body")).MaxHeight(max(mobileTapSize(c), min(320, available*.36)))
+						} else {
+							scrollBody = ui.Column(content.Key("request-scroll-body"))
+						}
+						scrollBody.Children(func() {
+							ui.Column(content).Padding(0, panelInset, panelContentGap).Gap(panelContentGap).Children(func() {
+								if fileApproval {
+									label(content, "文件变更", captionTextSize, p.secondary)
+									a.requestFiles(content, parent, request, state)
+								}
+								if request.Kind == "permissions" {
+									label(content, "权限请求", captionTextSize, p.secondary)
+								}
+								if request.Text != "" {
+									command, context, _ := strings.Cut(request.Text, "\n")
+									ui.Scroll(content).MaxHeight(144).Radius(10).Background(p.canvas).Children(func() {
+										ui.Column(content).Padding(8, 10).Gap(3).Children(func() {
+											label(content, command, 13, p.ink).Font(a.codeFont()).Selectable()
+											if context != "" {
+												label(content, context, 13, p.ink).Font("monospace").Selectable()
+											}
+										})
 									})
-								})
-							}
-							if request.Notice != "" {
-								label(content, request.Notice, 12, p.secondary)
-							}
-							if len(request.Questions) != 0 || len(request.Fields) != 0 {
-								ui.Scroll(content.Key("fields")).MaxHeight(228).Children(func() {
-									ui.Column(content).Gap(8).Children(func() { requestFields(content, request, state) })
-								})
-							}
-							if request.Kind == "form" {
-								_, err := domain.FormContent(request.Fields, answers())
-								if err != nil {
-									label(content, err.Error(), captionTextSize, p.diffRemoved).Role(ui.RoleStatus)
 								}
-								ui.Row(content.Key("form-actions")).Gap(panelContentGap).Children(func() {
-									action(content.Key("cancel"), "取消", func() { respond("cancel") }).Disabled(disabled).KeepFocus()
-									action(content.Key("decline"), "拒绝", func() { respond("decline") }).Disabled(disabled).KeepFocus()
-									primaryAction(content.Key("confirm"), "确认表单", func() { respond("accept") }).
-										Grow(1).MinWidth(0).KeepFocus().Disabled(disabled || err != nil)
-								})
-							} else if len(request.Questions) != 0 {
-								unanswered := false
-								for _, question := range request.Questions {
-									if len(state.values[question.ID]) == 0 && strings.TrimSpace(state.text[question.ID]) == "" {
-										unanswered = true
-									}
+								if request.Notice != "" {
+									label(content, request.Notice, 12, p.secondary)
 								}
-								if unanswered {
-									label(content, "请回答全部问题", captionTextSize, p.secondary).Role(ui.RoleStatus)
+								if len(request.Questions) != 0 || len(request.Fields) != 0 {
+									ui.Column(content.Key("fields")).Gap(8).Children(func() { requestFields(content, request, state) })
 								}
-								ui.Row(content.Key("question-actions")).Gap(panelContentGap).Children(func() {
-									action(content.Key("defer"), "暂不选择", func() { state.expanded = false }).KeepFocus()
-									primaryAction(content.Key("submit"), "提交答案", func() { respond("") }).
-										Grow(1).Basis(0).Radius(8).KeepFocus().Disabled(disabled || unanswered)
-								})
-							}
-							for first := 0; request.Kind != "form" && first < len(request.Choices); {
-								columns := 4
-								width := c.Root().LayoutBounds().W
-								if width > 0 && width < 460 || c.Preferences().TextScale > 1.2 {
-									columns = 2
-								}
-								end := min(first+columns, len(request.Choices))
-								ui.Row(content.Key(first)).Gap(6).Children(func() {
-									for i, choice := range request.Choices[first:end] {
-										fill, ink := p.canvas, p.ink
-										if first+i == 0 && !fileApproval && request.Kind != "permissions" || choice.ID == "accept" || choice.ID == "turn" {
-											fill, ink = p.ink, p.canvas
-										}
-										filledAction(content.Key(choice.ID), choice.Label, fill, ink, func() { respond(choice.ID) }).
-											Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled)
-									}
-								})
-								first = end
-							}
-							ui.Column(content.Key("request-submit-status")).Transition(mobilePanelTransition).Children(func() { state.status(content) })
+							})
 						})
+					}
+					// Pin validation feedback and action buttons outside the scroll viewport so
+					// primary actions are never clipped or scrolled out of reach on compact screens.
+					footerTop := float32(0)
+					if hasScrollableContent {
+						footerTop = panelContentGap
+					}
+					footer := ui.Column(content.Key("request-footer")).Padding(footerTop, panelInset, panelInset).Gap(panelContentGap)
+					if hasScrollableContent && workID == "" {
+						footer.BorderWidth(1, 0, 0, 0).BorderColor(p.line)
+					}
+					footer.Children(func() {
+						if request.Kind == "form" {
+							_, err := domain.FormContent(request.Fields, answers())
+							if err != nil {
+								label(content, err.Error(), captionTextSize, p.diffRemoved).Role(ui.RoleStatus)
+							}
+							ui.Row(content.Key("form-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
+								action(content.Key("cancel"), "取消", func() { respond("cancel") }).Disabled(disabled).KeepFocus()
+								action(content.Key("decline"), "拒绝", func() { respond("decline") }).Disabled(disabled).KeepFocus()
+								primaryAction(content.Key("confirm"), "确认表单", func() { respond("accept") }).
+									Grow(1).MinWidth(0).Radius(8).KeepFocus().Disabled(disabled || err != nil)
+							})
+						} else if len(request.Questions) != 0 {
+							unanswered := false
+							for _, question := range request.Questions {
+								if len(state.values[question.ID]) == 0 && strings.TrimSpace(state.text[question.ID]) == "" {
+									unanswered = true
+								}
+							}
+							if unanswered {
+								label(content, "请回答全部问题", captionTextSize, p.secondary).Role(ui.RoleStatus)
+							}
+							ui.Row(content.Key("question-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
+								action(content.Key("defer"), "暂不选择", func() { state.expanded = false }).KeepFocus()
+								primaryAction(content.Key("submit"), "提交答案", func() { respond("") }).
+									Grow(1).Basis(0).Radius(8).KeepFocus().Disabled(disabled || unanswered)
+							})
+						}
+						for first := 0; request.Kind != "form" && first < len(request.Choices); {
+							columns := 4
+							width := c.Root().LayoutBounds().W
+							if width > 0 && width < 460 || c.Preferences().TextScale > 1.2 {
+								columns = 2
+							}
+							end := min(first+columns, len(request.Choices))
+							ui.Row(content.Key(first)).Gap(6).Children(func() {
+								for i, choice := range request.Choices[first:end] {
+									fill, ink := p.canvas, p.ink
+									if first+i == 0 && !fileApproval && request.Kind != "permissions" || choice.ID == "accept" || choice.ID == "turn" {
+										fill, ink = p.ink, p.canvas
+									}
+									filledAction(content.Key(choice.ID), choice.Label, fill, ink, func() { respond(choice.ID) }).
+										Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled)
+								}
+							})
+							first = end
+						}
+						ui.Column(content.Key("request-submit-status")).Transition(mobilePanelTransition).Children(func() { state.status(content) })
 					})
 				})
 			})
@@ -499,9 +527,13 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 		if question.Text != "" {
 			label(row, question.Text, 12, p.secondary)
 		}
+		if question.MultiSelect {
+			label(row.Key("multi-hint"), "可多选", 11, p.secondary)
+		}
 		for _, option := range question.Options {
 			choice := row.Key(option.Label)
-			mobileChoiceRow(choice, option.Label, option.Description, slices.Contains(state.values[question.ID], option.Label), func() {
+			selected := slices.Contains(state.values[question.ID], option.Label)
+			onToggle := func() {
 				if question.MultiSelect {
 					values := state.values[question.ID]
 					if index := slices.Index(values, option.Label); index >= 0 {
@@ -514,20 +546,33 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 				state.values[question.ID] = []string{option.Label}
 				delete(state.text, question.ID)
 				delete(state.custom, question.ID)
-			})
+			}
+			if question.MultiSelect {
+				mobileMultiChoiceRow(choice, option.Label, option.Description, selected, onToggle)
+			} else {
+				mobileChoiceRow(choice, option.Label, option.Description, selected, onToggle)
+			}
 		}
 		if question.Custom && len(question.Options) != 0 {
-			mobileChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], func() {
+			onCustom := func() {
 				if question.MultiSelect {
 					state.custom[question.ID] = !state.custom[question.ID]
-					if !state.custom[question.ID] {
+					if state.custom[question.ID] {
+						state.focusCustom = question.ID
+					} else {
 						delete(state.text, question.ID)
 					}
 					return
 				}
 				state.custom[question.ID] = true
+				state.focusCustom = question.ID
 				delete(state.values, question.ID)
-			})
+			}
+			if question.MultiSelect {
+				mobileMultiChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
+			} else {
+				mobileChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
+			}
 		}
 		if state.custom[question.ID] || len(question.Options) == 0 {
 			text := state.text[question.ID]
@@ -538,12 +583,18 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 					delete(state.values, question.ID)
 				}
 			}
+			var input ui.Element
 			if question.Secret {
-				ui.TextInputBase(row, &text).Label("自定义答案内容").Height(mobileTapSize(c)).Placeholder("输入你的答案").PaddingX(10).
+				input = ui.TextInputBase(row, &text).Label("自定义答案内容").Height(mobileTapSize(c)).Placeholder("输入你的答案").PaddingX(10).
 					Password().Radius(9).Background(p.canvas).OnChange(change)
 			} else {
-				mobileTextArea(row, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").
+				input = mobileTextArea(row, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").
 					Padding(8, 10).Radius(9).Background(p.canvas).OnChange(change)
+			}
+			if state.focusCustom == question.ID {
+				state.focusCustom = ""
+				input.Focus(ui.FocusOptions{})
+				input.ScrollIntoView(ui.ScrollIntoViewOptions{Animation: &ui.Smooth})
 			}
 		}
 	}
@@ -586,8 +637,12 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 			continue
 		}
 		label(row, field.Title, 13, p.ink).FontWeight(600)
+		if field.Type == "array" {
+			label(row.Key("multi-hint"), "可多选", 11, p.secondary)
+		}
 		for _, option := range field.Options {
-			mobileChoiceRow(row.Key(option.Value), option.Label, "", slices.Contains(state.values[field.ID], option.Value), func() {
+			selected := slices.Contains(state.values[field.ID], option.Value)
+			onToggle := func() {
 				values := state.values[field.ID]
 				if field.Type != "array" {
 					state.values[field.ID] = []string{option.Value}
@@ -596,7 +651,12 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 				} else {
 					state.values[field.ID] = append(values, option.Value)
 				}
-			})
+			}
+			if field.Type == "array" {
+				mobileMultiChoiceRow(row.Key(option.Value), option.Label, "", selected, onToggle)
+			} else {
+				mobileChoiceRow(row.Key(option.Value), option.Label, "", selected, onToggle)
+			}
 		}
 	}
 }

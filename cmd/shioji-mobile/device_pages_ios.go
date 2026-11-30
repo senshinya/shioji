@@ -130,7 +130,7 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 					}
 				}
 				if err != nil {
-					problem = err.Error()
+					problem = friendlyMobileError(err.Error())
 				}
 				w.Invalidate()
 			})
@@ -162,6 +162,7 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 					}
 				}
 				accessibilityName := method + "，" + endpoint.Address + "，" + state
+				canRemove := !confirming && a.controller != nil && a.controller.CanRemoveAuthenticatedDevicePath(route)
 				row := mobileDetailRow(c.Key(route), method, endpoint.User+" · "+endpoint.Address, accessibilityName, linkSymbol, func() {
 					page := a.page(method, func(c *ui.Context) {
 						mobilePageBody(c, func() {
@@ -178,10 +179,17 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 						})
 					})
 					a.pushNative(w, page)
-				}, func() { label(c, state, captionTextSize, palette(c).secondary) })
+				}, func() {
+					label(c, state, captionTextSize, palette(c).secondary)
+					if canRemove {
+						frame.exclude(iconButton(c.Key("remove-"+route), "移除连接："+endpoint.Address, trashSymbol, 16, func() {
+							remove(endpoint)
+						}))
+					}
+				})
 				frame.add(row, route, contextMenuTarget{commands: []contextMenuCommand{{
 					ID: "remove-path", Title: "移除此连接", Symbol: "trash", Destructive: true,
-					Disabled: confirming || a.controller == nil || !a.controller.CanRemoveAuthenticatedDevicePath(route),
+					Disabled: !canRemove,
 					run:      func() { remove(endpoint) },
 				}}})
 			}
@@ -280,10 +288,14 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 			if a.model.Connected && !requiresPreparation {
 				primaryAction(c, "配置远程 Agent", func() { a.openRemoteAgents(w) })
 			} else {
-				primaryAction(c, "检查连接", func() {
+				actionTitle := "检查连接"
+				if requiresPreparation {
+					actionTitle = "更新执行服务"
+				}
+				primaryAction(c, actionTitle, func() {
 					stop = a.runWorkerSetup(w, a.activeEndpoint(), nil, "", &req, func(verified mobileclient.Endpoint, _ *transport.WorkerInfo) {
 						if err := a.switchSavedDevice(verified); err != nil {
-							req.err = err.Error()
+							req.err = friendlyMobileError(err.Error())
 						}
 					})
 				}).Disabled(a.preview || a.endpoint.Address == "" || req.busy)
@@ -411,7 +423,12 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 			}
 			a.deviceStorageView(c, w, storage)
 			mobileGroupHeading(c, "服务")
-			workerDetail, workerStatus := "", readinessName(a.model.Readiness.State)
+			workerDetail, workerStatus := "", "未连接"
+			if a.model.Connected {
+				workerStatus = "已连接"
+			} else if label := mobileConnectionLabel(a.connectionPhase()); label != "" {
+				workerStatus = label
+			}
 			if a.preview {
 				workerDetail, workerStatus = "当前 v0.6.1", "可更新"
 			} else if service := a.model.WorkerService; service != nil {
@@ -420,6 +437,9 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 				workerDetail = fmt.Sprintf("协议 2.%d", a.model.WorkerMinor)
 			}
 			mobileRow(c, "执行服务", workerDetail, workerStatus, serverSymbol, nil)
+			if a.model.Connected || a.preview {
+				mobileRow(c, "Agent 就绪状态", "", readinessName(a.model.Readiness.State), infoSymbol, nil)
+			}
 			workerAction := "查看执行服务"
 			if a.preview || a.model.WorkerService != nil && a.model.WorkerService.Phase == app.WorkerAvailable {
 				workerAction = "准备执行服务升级"
@@ -502,7 +522,7 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 				}
 				if !result.Ready {
 					if result.Error != "" {
-						return fmt.Errorf("%s", result.Error)
+						return fmt.Errorf("%s", friendlyMobileError(result.Error))
 					}
 					return fmt.Errorf("设备尚未确认 Agent 设置")
 				}
@@ -524,7 +544,7 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 		if w != nil && !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" && requestedEpoch != m.ConnectionEpoch {
 			load()
 		}
-		mobilePageBody(c, func() {
+		scroll := mobilePageBody(c, func() {
 			ready := m.Readiness
 			if refreshed != nil && catalogEpoch == m.ConnectionEpoch {
 				ready = *refreshed
@@ -669,6 +689,11 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 			action(c, "刷新 Agent", load).Disabled(req.busy || !a.model.Connected)
 			req.status(c)
 		})
+		mobilePullToRefresh(c, scroll, "remote-agents", req.busy, func() {
+			if !a.preview && m.Connected {
+				load()
+			}
+		})
 	})
 	a.pushNative(parent, w)
 }
@@ -806,7 +831,8 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 		unsaved := configured && settings.changed()
 		blocked := req.busy || !a.model.Connected || a.model.WorkerMinor < 16
 		settingsBlocked := blocked || authBusy || modern && (settings.base.Revision == "" || settings.stale)
-		apiSetup := tab == "常规" && account.selected(agentMobileSignInMethods(current, a.model.WorkerMinor)) == domain.SignInAPI
+		apiSetup := tab == "常规" && account.selected(agentMobileSignInMethods(current, a.model.WorkerMinor)) == domain.SignInAPI &&
+			(current.Account == nil || current.Account.Mode != "api" || account.reauthorize)
 		tools.visible = tab == "MCP"
 		settingsContent := func() {
 			switch tab {
@@ -903,6 +929,13 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 					primaryAction(c, "连接 API", func() { a.connectAgentAPI(current, &account) }).
 						Disabled(blocked || authBusy || !mobileAPICanConnect(current, &account))
 				} else if canShowSave {
+					if unsaved && (tab == "Skills" || tab == "MCP" || tab == "Hooks") {
+						action(c, "放弃未保存修改", func() {
+							settings.accept(settings.base)
+							req.err = ""
+							w.Invalidate()
+						}).AlignSelf(ui.Start).Disabled(blocked || authBusy)
+					}
 					primaryAction(c, "保存", save).Disabled(settingsBlocked)
 				}
 			}
@@ -1016,30 +1049,45 @@ func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspac
 					title = "主目录"
 				}
 				row := c.Key(path)
-				folder := mobileRow(row, title, path, "", folderSymbol, func() {
+				promoteFolder := func() {
+					if i := slices.Index(workspace.Folders, path); i > 0 && editFolders() {
+						copy(workspace.Folders[1:i+1], workspace.Folders[:i])
+						workspace.Folders[0] = path
+						w.Invalidate()
+					}
+				}
+				removeFolder := func() {
+					if i := slices.Index(workspace.Folders, path); i >= 0 && len(workspace.Folders) > 1 && editFolders() {
+						workspace.Folders = slices.Delete(workspace.Folders, i, i+1)
+						w.Invalidate()
+					}
+				}
+				var trailing func()
+				if !req.busy && len(workspace.Folders) > 1 {
+					trailing = func() {
+						menus.exclude(iconButton(row.Key("folder-actions"), "更多目录操作", moreSymbol, 16, nil).Menu(func(m *ui.Menu) {
+							if index > 0 && m.Item("设为主目录").Chosen() {
+								promoteFolder()
+							}
+							if m.Item("移除目录").Chosen() {
+								removeFolder()
+							}
+						}))
+					}
+				}
+				folder := mobileDetailRow(row, title, path, title, folderSymbol, func() {
 					a.openDirectory(w, path, func(value string) {
 						if i := slices.Index(workspace.Folders, path); i >= 0 && editFolders() && !slices.Contains(workspace.Folders, value) {
 							workspace.Folders[i] = value
 						}
 					})
-				}).Value(path).Disabled(req.busy).Transition(mobilePanelTransition)
+				}, trailing).Value(path).Disabled(req.busy).Transition(mobilePanelTransition)
 				if !req.busy && len(workspace.Folders) > 1 {
 					var commands []contextMenuCommand
 					if index > 0 {
-						commands = append(commands, contextMenuCommand{ID: "primary", Title: "设为主目录", Symbol: "checkmark.circle", run: func() {
-							if i := slices.Index(workspace.Folders, path); i > 0 && editFolders() {
-								copy(workspace.Folders[1:i+1], workspace.Folders[:i])
-								workspace.Folders[0] = path
-								w.Invalidate()
-							}
-						}})
+						commands = append(commands, contextMenuCommand{ID: "primary", Title: "设为主目录", Symbol: "checkmark.circle", run: promoteFolder})
 					}
-					commands = append(commands, contextMenuCommand{ID: "remove", Title: "移除目录", Symbol: "minus.circle", Destructive: true, run: func() {
-						if i := slices.Index(workspace.Folders, path); i >= 0 && len(workspace.Folders) > 1 && editFolders() {
-							workspace.Folders = slices.Delete(workspace.Folders, i, i+1)
-							w.Invalidate()
-						}
-					}})
+					commands = append(commands, contextMenuCommand{ID: "remove", Title: "移除目录", Symbol: "minus.circle", Destructive: true, run: removeFolder})
 					menus.add(folder, path, contextMenuTarget{commands: commands})
 				}
 			}

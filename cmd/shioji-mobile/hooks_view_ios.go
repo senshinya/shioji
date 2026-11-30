@@ -351,7 +351,28 @@ func (s *mobileHooks) showReview(a *mobileApp, c *ui.Context, w *mygo.Window, ag
 			selectedTitle = fmt.Sprintf("信任所选（%d）", len(selected))
 		}
 		action(c.Key("all"), allTitle, func() {
-			s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinitions, Definitions: all})
+			if len(all) <= 1 {
+				s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinitions, Definitions: all})
+				return
+			}
+			defs := slices.Clone(all)
+			go func() {
+				res, err := mygo.Dialog.Message(mygo.MessageOptions{
+					Parent:             w,
+					Type:               mygo.MessageWarning,
+					Message:            fmt.Sprintf("信任全部 %d 个待审核 Hook？", len(defs)),
+					Detail:             "受信任的 Hook 将在对应事件触发时自动执行。请确认已检查命令内容。",
+					Buttons:            []string{"取消", "信任全部"},
+					DestructiveButtons: []int{1},
+				})
+				if err == nil && res.Button == 1 {
+					mygo.RunOnMain(func() {
+						if a.pageCurrent(w) {
+							s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinitions, Definitions: defs})
+						}
+					})
+				}
+			}()
 		}).Label("信任全部").Disabled(!writable || len(all) == 0)
 		action(c.Key("selected"), selectedTitle, func() {
 			s.change(a, w, agent, revision, domain.HookChange{Action: domain.HookTrustDefinitions, Definitions: selected})

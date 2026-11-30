@@ -44,9 +44,26 @@ type contextMenuTarget struct {
 }
 
 type contextMenuFrame struct {
-	rows    []contextMenuRow
-	targets map[string]contextMenuTarget
-	zoom    float32
+	rows     []contextMenuRow
+	excluded [][4]float32
+	targets  map[string]contextMenuTarget
+	zoom     float32
+}
+
+func (f *contextMenuFrame) excludeRect(r ui.Rect) {
+	if r.W <= 0 || r.H <= 0 {
+		return
+	}
+	f.excluded = append(f.excluded, [4]float32{r.X, r.Y, r.W, r.H})
+}
+
+func (f *contextMenuFrame) exclude(el ui.Element) {
+	el.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+		if !el.Valid() {
+			return
+		}
+		f.excludeRect(el.Bounds())
+	})
 }
 
 func (f *contextMenuFrame) add(row ui.Element, key string, target contextMenuTarget, clips ...ui.Element) {
@@ -70,7 +87,7 @@ func (f *contextMenuFrame) add(row ui.Element, key string, target contextMenuTar
 			return
 		}
 		node := ""
-		if target.message != nil {
+		if len(target.commands) > 0 || target.message != nil {
 			node = strconv.FormatUint(row.ID(), 10)
 		}
 		f.rows = append(f.rows, contextMenuRow{Node: node, Key: key, Rect: [4]float32{r.X, r.Y, r.W, r.H},
@@ -102,13 +119,32 @@ func (m *mobileContextMenu) publish(a *mobileApp, w *mygo.Window, f contextMenuF
 			visible = append(visible, row)
 		}
 	}
-	data, _ := json.Marshal(visible)
+	excluded := make([][4]float32, 0, len(f.excluded))
+	for _, rect := range f.excluded {
+		r := intersectMenuRect(ui.Rect{X: rect[0], Y: rect[1], W: rect[2], H: rect[3]}, viewport)
+		if r.W > 0 && r.H > 0 {
+			scaled := mobileWindowRect(r, f.zoom)
+			excluded = append(excluded, [4]float32{scaled.X, scaled.Y, scaled.W, scaled.H})
+		}
+	}
+	payload := struct {
+		Rows     []contextMenuRow `json:"rows"`
+		Excluded [][4]float32     `json:"excluded,omitempty"`
+	}{Rows: visible, Excluded: excluded}
+	data, _ := json.Marshal(payload)
 	if string(data) == m.payload {
 		return
 	}
 	m.payload = string(data)
 	m.sequence++
-	a.callUIKit("rowContextMenus", map[string]any{"window": w.NativeHandle(), "sequence": m.sequence, "rows": json.RawMessage(data)}, nil)
+	rowsData, _ := json.Marshal(visible)
+	excludedData, _ := json.Marshal(excluded)
+	a.callUIKit("rowContextMenus", map[string]any{
+		"window":   w.NativeHandle(),
+		"sequence": m.sequence,
+		"rows":     json.RawMessage(rowsData),
+		"excluded": json.RawMessage(excludedData),
+	}, nil)
 }
 
 func queueContextMenuFrame(c *ui.Context) *contextMenuFrame {

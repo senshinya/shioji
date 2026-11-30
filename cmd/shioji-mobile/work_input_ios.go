@@ -109,9 +109,17 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 			}
 			label(c, message, captionTextSize, p.secondary)
 			label(c, s.pending.Text, controlTextSize, p.ink).Selectable()
-			action(c, "核对子 Agent 输入回执", func() {
-				s.submit(a, w, source, "")
-			}).AlignSelf(ui.Start).PaddingX(0).Disabled(s.busy || !a.model.Connected)
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				action(c, "核对子 Agent 输入回执", func() {
+					s.submit(a, w, source, "")
+				}).PaddingX(0).Disabled(s.busy || !a.model.Connected)
+				if !s.busy && s.local {
+					action(c.Key("discard-pending"), "放弃重发", func() {
+						s.finish(a, false)
+						w.Invalidate()
+					}).PaddingX(0)
+				}
+			})
 		})
 		return
 	}
@@ -122,7 +130,26 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 	case (work.State == "completed" || work.State == "stopped") && work.CanContinue:
 		mode, title = "continue", "接续子 Agent"
 	}
-	if mode != "" || s.draft != "" {
+	if mode == "" && s.draft != "" {
+		p := palette(c)
+		mobileInlinePanel(c.Key("inactive-draft")).Padding(panelInset, panelInset, panelInset).Gap(panelContentGap).Children(func() {
+			label(c, "此子 Agent 当前无法接收新输入，草稿已保留：", captionTextSize, p.secondary)
+			label(c, s.draft, controlTextSize, p.ink).Selectable()
+			ui.Row(c).Gap(12).Children(func() {
+				action(c.Key("copy-draft"), "复制草稿", func() {
+					copyTextWithFeedback(c, "child-draft-copied", s.draft, "已复制草稿")
+				}).PaddingX(0)
+				action(c.Key("clear-draft"), "清除草稿", func() {
+					s.draft = ""
+					delete(a.model.Drafts, s.draftKey)
+					a.save()
+					w.Invalidate()
+				}).PaddingX(0)
+			})
+		})
+		return
+	}
+	if mode != "" {
 		p := palette(c)
 		surface, geometry := mobileComposerSurface(c, s.draftKey, false, s.focused || s.draft != "", nil, nil)
 		surface.Children(func() {

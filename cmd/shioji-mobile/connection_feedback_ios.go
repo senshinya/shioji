@@ -66,18 +66,30 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 				tint = p.warning
 			}
 			label(c, message, captionTextSize, tint).Role(ui.RoleStatus)
+			reason := friendlyMobileError(a.model.ConnectionError)
 			if phase == app.ConnectionUnavailable {
 				detail := "草稿已保留"
 				if observed := a.model.Snapshot.ObservedAt; !observed.IsZero() {
 					detail = "历史保留至 " + observed.Local().Format("15:04")
 				}
-				label(c, detail, captionTextSize, p.secondary)
+				if reason != "" {
+					detail += " · " + reason
+				}
+				label(c, detail, captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+			} else if phase == app.ConnectionSyncFailed && reason != "" {
+				label(c, reason, captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
 			}
 		})
 		if phase == app.ConnectionUnavailable {
 			action(c, "重连", a.retryConnection).PaddingX(2)
-		} else if phase == app.ConnectionSyncFailed && parent != nil {
-			action(c, "设备详情", func() { a.openDevice(parent) }).PaddingX(2)
+			if parent != nil {
+				action(c.Key("device"), "设备详情", func() { a.openDevice(parent) }).PaddingX(2)
+			}
+		} else if phase == app.ConnectionSyncFailed {
+			action(c.Key("retry-sync"), "重试同步", a.retryConnection).PaddingX(2)
+			if parent != nil {
+				action(c.Key("device"), "设备详情", func() { a.openDevice(parent) }).PaddingX(2)
+			}
 		}
 	})
 }
@@ -133,7 +145,7 @@ func (a *mobileApp) openRecentOperations(parent *mygo.Window) {
 		}
 		if a.endpoint.DeviceID != target.DeviceID {
 			if err := a.openDeviceFromResults(w, target.DeviceID); err != nil {
-				problem = err.Error()
+				problem = friendlyMobileError(err.Error())
 				w.Invalidate()
 				return
 			}

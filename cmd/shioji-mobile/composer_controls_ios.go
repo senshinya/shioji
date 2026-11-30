@@ -30,6 +30,25 @@ func (a *mobileApp) composerRuntimeStatus(c *ui.Context, parent *mygo.Window, ed
 		row.Children(func() {
 			label(c, title, captionTextSize, ink).Grow(1).Role(ui.RoleStatus)
 			if !refreshing {
+				if a.model.Connected {
+					action(c.Key("configure-agent"), "配置 Agent", func() {
+						if !editor.current(a, parent) {
+							return
+						}
+						targetID := ""
+						if detail, ok := a.model.Details[editor.target.session]; ok && detail.Session.HarnessID != "" {
+							targetID = detail.Session.HarnessID
+						}
+						if targetID == "" {
+							targetID = a.model.HarnessID()
+						}
+						if idx := slices.IndexFunc(a.model.Readiness.Harnesses, func(h domain.HarnessInfo) bool { return h.ID == targetID }); idx >= 0 {
+							a.openAgentSettings(parent, a.model.Readiness.Harnesses[idx])
+							return
+						}
+						a.openRemoteAgents(parent)
+					}).PaddingX(4)
+				}
 				action(c.Key("device"), "设备详情", func() {
 					if editor.current(a, parent) {
 						a.openDevice(parent)
@@ -169,6 +188,10 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 			}
 			menu.Separator()
 		}
+		if unavailable {
+			menu.Item(domain.ModelUnavailableMessage).Disabled(true)
+			menu.Separator()
+		}
 		models := m.ModelsForMenu(target.device, ready.HarnessID, ready.Models)
 		if len(models) == 0 {
 			menu.Item("没有显示的模型").Disabled(true)
@@ -213,11 +236,17 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 			})
 		}
 		if ready.Plan {
-			menuChoice(menu, "Plan", config.Plan, func() {
+			planItem := menu.Item("Plan").Checked(config.Plan)
+			if config.Plan {
+				planItem.Subtitle("开启后先规划方案，再次点按可退出 Plan 模式")
+			} else {
+				planItem.Subtitle("先制定计划，确认后再执行改动")
+			}
+			if planItem.Chosen() {
 				next := config
 				next.Plan = !next.Plan
 				setConfig(next)
-			})
+			}
 		}
 	}).Disabled(len(ready.Models) == 0 && !canChooseAgent && !unavailable)
 }
@@ -252,7 +281,11 @@ func composerPermissionControl(c *ui.Context, choices []domain.OptionChoice, con
 	p := palette(c)
 	control := mobileButton(c, title, nil).MaxWidth(84).Shrink(1).Gap(3).AlignItems(ui.Center).Justify(ui.Center)
 	control.Children(func() {
-		ui.Icon(c, permissionSymbol).Size(inlineIconSize, inlineIconSize).Shrink(0).TextColor(p.secondary).PassThrough()
+		if changing {
+			ui.Spinner(c).Size(inlineIconSize, inlineIconSize).Shrink(0).TextColor(p.secondary).PassThrough()
+		} else {
+			ui.Icon(c, permissionSymbol).Size(inlineIconSize, inlineIconSize).Shrink(0).TextColor(p.secondary).PassThrough()
+		}
 		oneLine(c, name, captionTextSize, p.secondary).MinWidth(0).Shrink(1).PassThrough()
 	})
 	control.Value(name).KeepFocus().Menu(func(menu *ui.Menu) {

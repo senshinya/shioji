@@ -164,3 +164,38 @@ func TestLatestToolsDefaultCollapsedAndPreserveSavedChoice(t *testing.T) {
 		})
 	}
 }
+
+func TestSwapMobileShortcutResolvesConflictsAutomatically(t *testing.T) {
+	p := (ClientPreferences{}).Normalized()
+	// Default mobile shortcuts: Send=Cmd+Enter, Newline=Enter, Steer=Cmd+Shift+Enter
+	swapped, err := p.SwapMobileShortcut("send", "Enter")
+	if err != nil {
+		t.Fatalf("SwapMobileShortcut returned unexpected error: %v", err)
+	}
+	if swapped != "换行" {
+		t.Fatalf("swapped = %q, want %q", swapped, "换行")
+	}
+	got := p.MobileShortcuts()
+	if got.Send != "Enter" || got.Newline != "Cmd+Enter" || got.Steer != "Cmd+Shift+Enter" {
+		t.Fatalf("unexpected swapped shortcuts: %+v", got)
+	}
+	// Assigning a non-conflicting key does not report a swap.
+	swapped, err = p.SwapMobileShortcut("steer", "Alt+Enter")
+	if err != nil || swapped != "" {
+		t.Fatalf("non-conflicting swap: swapped=%q err=%v", swapped, err)
+	}
+	if p.MobileShortcuts().Steer != "Alt+Enter" {
+		t.Fatalf("steer was not updated: %+v", p.MobileShortcuts())
+	}
+	// Invalid binding or unknown action must fail without mutating state.
+	before := p.MobileShortcuts()
+	if _, err := p.SwapMobileShortcut("send", "Space"); err == nil {
+		t.Fatal("expected error for unsupported binding")
+	}
+	if _, err := p.SwapMobileShortcut("unknown", "Enter"); err == nil {
+		t.Fatal("expected error for unknown action")
+	}
+	if p.MobileShortcuts() != before {
+		t.Fatalf("failed swap mutated shortcuts: got %+v want %+v", p.MobileShortcuts(), before)
+	}
+}

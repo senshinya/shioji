@@ -132,7 +132,9 @@ func (a *mobileApp) arrangeWorkspaces() {
 		if err := a.saveNavigationOrder(order); err != nil {
 			return err
 		}
-		a.setSessionGrouping(groupByWorkspace, true)
+		if !slices.Equal(before, after) {
+			a.setSessionGrouping(groupByWorkspace, true)
+		}
 		return nil
 	})
 }
@@ -175,7 +177,7 @@ func (a *mobileApp) arrangeSessions(scope mobileclient.WorkspaceLocation) {
 		if err := a.saveNavigationOrder(order); err != nil {
 			return err
 		}
-		if a.filter == scope {
+		if a.filter == scope && !slices.Equal(before, after) {
 			a.setSessionGrouping(groupByManual, false)
 		}
 		return nil

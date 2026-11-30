@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -43,6 +44,7 @@ func (a *mobileApp) settingsView(c *ui.Context) {
 			mobileRow(c.Key("appearance"), settingsAppearance, "", "", appearanceSymbol, func() { a.openInputSettings(a.settings, "") })
 			mobileRow(c.Key("notifications"), "通知偏好", "", "", infoSymbol, func() { a.openNotificationSettings(a.settings, "") })
 			mobileRow(c.Key("shortcuts"), settingsShortcuts, "", "", keyboardSymbol, func() { a.openKeyboardSettings(a.settings, "") })
+			mobileRow(c.Key("local-storage"), settingsLocalStorage, "预览与缩略图缓存", "", filesSymbol, func() { a.openLocalStorage(a.settings) })
 			mobileGroupHeading(c, settingsAbout)
 			mobileRow(c.Key("version"), "版本", "", version, infoSymbol, nil)
 			mobileRow(c.Key("licenses"), "第三方许可", "", "", filesSymbol, func() { a.openThirdPartyLicenses(a.settings) })
@@ -158,12 +160,16 @@ func (a *mobileApp) openInputSettings(parent *mygo.Window, target string) {
 				revealSetting(&target, item.id, formChoice(c.Key(item.id), item.title, mobileBindingLabel(item.binding), func(menu *ui.Menu) {
 					for _, binding := range app.ComposerBindings {
 						menuChoice(menu, mobileBindingLabel(binding), item.binding == binding, func() {
-							if err := a.model.Preferences.SetMobileShortcut(item.id, binding); err != nil {
+							swapped, err := a.model.Preferences.SwapMobileShortcut(item.id, binding)
+							if err != nil {
 								shortcutError = err.Error()
 								w.Invalidate()
 								return
 							}
 							shortcutError = ""
+							if swapped != "" {
+								c.AddToast(ui.Toast{ID: "shortcut-swapped", Title: "已与“" + swapped + "”互换按键", Timeout: 1800 * time.Millisecond})
+							}
 							a.save()
 							a.refresh()
 						})
@@ -308,7 +314,7 @@ func (a *mobileApp) openNotificationSettings(parent *mygo.Window, target string)
 					}
 				}).Disabled(authorizing || sending)
 			}))
-			revealSetting(&target, "foreground", mobileToggle(c.Key("foreground"), "前台也通知", &prefs.Foreground, update))
+			revealSetting(&target, "foreground", mobileToggle(c.Key("foreground"), "前台也通知", &prefs.Foreground, update).Disabled(!prefs.Enabled))
 			revealSetting(&target, "sound", mobileToggle(c.Key("sound"), "提示音", &prefs.Sound, update).Disabled(!prefs.Enabled))
 			mobileGroupHeading(c, "事件")
 			revealSetting(&target, "completed", mobileToggle(c.Key("completed"), "回复完成", &prefs.Completed, update).Disabled(!prefs.Enabled))

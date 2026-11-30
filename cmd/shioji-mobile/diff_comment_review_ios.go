@@ -211,7 +211,7 @@ func (a *mobileApp) savedDiffCommentView(c *ui.Context, r *reviewState, close fu
 				secondaryAction(c, title, func() { pick(0) }).Label("评论选区").Value(title).AlignSelf(ui.Start).
 					ContextMenu(func(m *ui.Menu) {
 						if m.Item("复制当前选区").Chosen() {
-							mygo.Clipboard.WriteText(first.Text)
+							copyTextWithFeedback(c, "copy-diff-selection", first.Text, "已复制当前选区")
 						}
 					})
 			} else {
@@ -222,12 +222,12 @@ func (a *mobileApp) savedDiffCommentView(c *ui.Context, r *reviewState, close fu
 					}
 					m.Separator()
 					if m.Item("复制当前选区").Chosen() {
-						mygo.Clipboard.WriteText(first.Text)
+						copyTextWithFeedback(c, "copy-diff-selection", first.Text, "已复制当前选区")
 					}
 				})
 			}
 		})
-		a.styleMobileDiff(c, r.diff)
+		a.styleMobileDiff(c, r.diff, true)
 		r.diff.Theme.Modified = p.secondary
 		if saved.rendered == nil && !r.diff.Comparing() {
 			saved.rendered = make([][]editor.DiffTextFragment, len(saved.fragments))

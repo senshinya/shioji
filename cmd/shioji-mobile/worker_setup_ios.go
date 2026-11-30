@@ -130,7 +130,7 @@ func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclien
 					req.err = err.Error()
 					return
 				}
-				mygo.Clipboard.WriteText(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))) + " Shioji-Mobile")
+				copyTextWithFeedback(c, "copy-ssh-pubkey", strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey())))+" Shioji-Mobile", "已复制 SSH 公钥")
 			})
 			if usePassword {
 				formRow(c, "SSH 帐户密码", func() {

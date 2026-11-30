@@ -144,7 +144,7 @@ func (a *mobileApp) pathAttachmentRow(c *ui.Context, parent *mygo.Window, editor
 				func() { a.removeDraftAttachment(parent, editor, entry) }).KeepFocus()
 		})
 		if sending {
-			ui.Progress(c.Key("progress"), float64(entry.Transferred)/float64(item.Size)).
+			ui.Progress(c.Key("progress"), float64(entry.Transferred)/float64(max(int64(1), item.Size))).
 				FillWidth().Height(3).TextColor(p.secondary).Label("上传 " + item.Name)
 		}
 	})

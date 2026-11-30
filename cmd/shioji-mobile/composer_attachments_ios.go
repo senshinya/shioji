@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
@@ -39,8 +40,8 @@ func (a *mobileApp) composerAttachmentMenu(c *ui.Context, parent *mygo.Window, e
 		editor.attachmentMenuOpen = true
 		go func() {
 			var choice struct {
-				Action, Text, Path string
-				Photos             []struct{ Path, Name string }
+				Action, Text, Path, Warning string
+				Photos                      []struct{ Path, Name string }
 			}
 			err := uikit.Call(context.Background(), "composerAttachments", args, &choice)
 			cleanPhotos := func() {
@@ -72,7 +73,11 @@ func (a *mobileApp) composerAttachmentMenu(c *ui.Context, parent *mygo.Window, e
 					if !a.stageLocalAttachment(parent, editor.target, editor, func() (string, []byte, error) {
 						defer os.Remove(choice.Path)
 						data, err := os.ReadFile(choice.Path)
-						return "粘贴图片.png", data, err
+						ext := filepath.Ext(choice.Path)
+						if ext == "" {
+							ext = ".png"
+						}
+						return "粘贴图片" + ext, data, err
 					}) {
 						os.Remove(choice.Path)
 					}
@@ -94,6 +99,9 @@ func (a *mobileApp) composerAttachmentMenu(c *ui.Context, parent *mygo.Window, e
 						return items, nil
 					}) {
 						cleanPhotos()
+					} else if choice.Warning != "" {
+						editor.attachmentError = choice.Warning
+						a.refresh()
 					}
 				case "text":
 					if editor.Doc.Version() != version {

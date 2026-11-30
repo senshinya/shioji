@@ -90,6 +90,12 @@ func (s *mobileToolServices) authorizationView(a *mobileApp, c *ui.Context, w *m
 				message = "等待浏览器授权"
 			}
 			mobileMessage(c, message)
+			if s.opening {
+				ui.Row(c.Key("mcp-auth-opening")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Padding(2, 0).Children(func() {
+					ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
+					label(c, "正在建立授权回调通道…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+				})
+			}
 			ui.Row(c).Wrap().Gap(8).Children(func() {
 				if status.Phase == domain.SignInWaiting && domain.ValidAuthorizationURL(status.Challenge.URL) {
 					secondaryAction(c, "打开 MCP 授权页", func() { s.openAuthorization(a, w, *status) }).

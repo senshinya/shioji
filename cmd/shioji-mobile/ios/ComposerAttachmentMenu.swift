@@ -65,11 +65,18 @@ final class ComposerAttachmentMenu: UIViewController, UIPopoverPresentationContr
         let pasteButton = UIPasteControl(configuration: configuration)
         pasteButton.accessibilityIdentifier = "composerClipboardPaste"
         pasteButton.target = self
-        pasteButton.setContentHuggingPriority(.required, for: .horizontal)
-        pasteButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        pasteButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let pasteRow = UIStackView(arrangedSubviews: [pasteButton, UIView()])
-        stack.addArrangedSubview(pasteRow)
+        pasteButton.translatesAutoresizingMaskIntoConstraints = false
+        let pasteContainer = UIView()
+        pasteContainer.translatesAutoresizingMaskIntoConstraints = false
+        pasteContainer.addSubview(pasteButton)
+        NSLayoutConstraint.activate([
+            pasteContainer.heightAnchor.constraint(equalToConstant: 44),
+            pasteButton.leadingAnchor.constraint(equalTo: pasteContainer.leadingAnchor, constant: 6),
+            pasteButton.trailingAnchor.constraint(lessThanOrEqualTo: pasteContainer.trailingAnchor, constant: -6),
+            pasteButton.centerYAnchor.constraint(equalTo: pasteContainer.centerYAnchor),
+            pasteButton.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        stack.addArrangedSubview(pasteContainer)
         view.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
@@ -90,27 +97,18 @@ final class ComposerAttachmentMenu: UIViewController, UIPopoverPresentationContr
     override func paste(itemProviders: [NSItemProvider]) {
         guard !loading, reply != nil else { return }
         loading = true
-        if let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
-            _ = provider.loadObject(ofClass: NSString.self) { [weak self] value, _ in
-                DispatchQueue.main.async {
-                    if let text = value as? String, !text.isEmpty {
-                        self?.finish(.success(["action": "text", "text": text]))
-                    } else {
-                        self?.finish(.failure(PluginFailure("PasteFailed", "无法读取剪贴板文字")))
-                    }
-                }
-            }
-        } else if let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: UIImage.self) }) {
+        if let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: UIImage.self) }) {
             _ = provider.loadObject(ofClass: UIImage.self) { [weak self] value, _ in
-                guard let image = value as? UIImage, let png = image.pngData(), png.count <= 8 * 1024 * 1024 else {
+                guard let image = value as? UIImage,
+                      let encoded = ComposerPhotoPicker.encode(image, preferPNG: true) else {
                     DispatchQueue.main.async {
                         self?.finish(.failure(PluginFailure("PasteFailed", "无法读取图片，或图片超过 8 MiB")))
                     }
                     return
                 }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("shioji-paste-" + UUID().uuidString)
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("shioji-paste-" + UUID().uuidString + encoded.suffix)
                 do {
-                    try png.write(to: file, options: [.atomic, .completeFileProtection])
+                    try encoded.data.write(to: file, options: [.atomic, .completeFileProtection])
                 } catch {
                     DispatchQueue.main.async {
                         self?.finish(.failure(PluginFailure("PasteFailed", "无法暂存粘贴的图片")))
@@ -123,6 +121,16 @@ final class ComposerAttachmentMenu: UIViewController, UIPopoverPresentationContr
                         return
                     }
                     self.finish(.success(["action": "image", "path": file.path]))
+                }
+            }
+        } else if let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+            _ = provider.loadObject(ofClass: NSString.self) { [weak self] value, _ in
+                DispatchQueue.main.async {
+                    if let text = value as? String, !text.isEmpty {
+                        self?.finish(.success(["action": "text", "text": text]))
+                    } else {
+                        self?.finish(.failure(PluginFailure("PasteFailed", "无法读取剪贴板文字")))
+                    }
                 }
             }
         } else {

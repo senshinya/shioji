@@ -163,6 +163,30 @@ func (a *mobileApp) openReferences(parent *mygo.Window, target mobileDraftTarget
 				}
 				if !showSkills {
 					mobileRow(c, "选择本机附件", "", "", plusSymbol, func() { a.localAttachment(w, target, nil) })
+					if a.model.Error != "" {
+						label(c.Key("local-attachment-err"), a.model.Error, captionTextSize, p.warning).Padding(6, 0).Role(ui.RoleStatus)
+					}
+					var staged []app.DraftAttachment
+					for _, entry := range a.model.Attachments[target.key] {
+						if !entry.Attachment.InlineReference() && draftAttachmentOwner(entry, target) {
+							staged = append(staged, entry)
+						}
+					}
+					if len(staged) > 0 {
+						mobileGroupHeading(c, fmt.Sprintf("已添加的本机附件（%d）", len(staged)))
+						for _, entry := range staged {
+							status := "已上传"
+							switch {
+							case a.draftAttachmentUploads[draftUploadKey(target, entry.Attachment.ID)] != nil:
+								status = "上传中…"
+							case entry.Error != "":
+								status = "上传失败：" + entry.Error
+							case !entry.Ready:
+								status = "等待上传"
+							}
+							mobileRow(c.Key("staged:"+entry.Attachment.ID), entry.Attachment.Name, status, "", filesSymbol, nil)
+						}
+					}
 				}
 				req.status(c)
 			})
@@ -350,7 +374,17 @@ func (a *mobileApp) attachmentDetailsPage(parent *mygo.Window, session domain.Se
 			footer = func() {
 				ui.Row(c).Gap(8).Children(func() {
 					secondaryAction(c, "另存为…", func() {
-						go func() { _, _ = mygo.Dialog.SaveCopy(localPath, item.Name) }()
+						go func() {
+							saved, err := mygo.Dialog.SaveCopy(localPath, item.Name)
+							mygo.RunOnMain(func() {
+								if err != nil {
+									req.err = "另存为失败：" + err.Error()
+									w.Invalidate()
+								} else if saved != "" {
+									c.AddToast(ui.Toast{ID: "attachment-saved", Title: "已保存文件", Timeout: 1800 * time.Millisecond})
+								}
+							})
+						}()
 					}).Grow(1).Basis(0)
 					if !isMarkdown {
 						primaryAction(c, "原生预览", func() {

@@ -114,7 +114,7 @@ func (a *mobileApp) openPortForwards(parent *mygo.Window) {
 				}
 				pending = ""
 				if err != nil {
-					problem = err.Error()
+					problem = friendlyMobileError(err.Error())
 				}
 				w.Invalidate()
 			})
@@ -213,23 +213,39 @@ func (a *mobileApp) mobileForwardRow(c *ui.Context, w *mygo.Window, mapping port
 			}
 			iconButton(c.Key("actions"), "转发操作："+address, moreSymbol, 17, nil).Menu(func(menu *ui.Menu) {
 				if menu.Item("复制本机地址").Disabled(mapping.LocalPort == 0).Chosen() {
-					mygo.Clipboard.WriteText(mapping.LocalAddress())
+					copyTextWithFeedback(c, "copy-pf-local", mapping.LocalAddress(), "已复制本机地址")
 				}
 				if menu.Item("复制目标地址").Chosen() {
-					mygo.Clipboard.WriteText(mapping.Target.Address())
+					copyTextWithFeedback(c, "copy-pf-target", mapping.Target.Address(), "已复制目标地址")
 				}
 			})
 			iconButton(c.Key("stop"), "关闭转发："+address, closeSymbol, 16, func() {
 				manager := a.forwards
-				manager.CancelID(mapping.ID)
-				go manager.CloseID(mapping.ID)
+				target := mapping.Target.Address()
+				id := mapping.ID
+				go func() {
+					res, err := mygo.Dialog.Message(mygo.MessageOptions{
+						Parent:             w,
+						Type:               mygo.MessageWarning,
+						Message:            "停止端口转发？",
+						Detail:             "将断开 " + address + " → " + target + " 的转发连接。",
+						Buttons:            []string{"取消", "停止转发"},
+						DestructiveButtons: []int{1},
+					})
+					if err == nil && res.Button == 1 {
+						mygo.RunOnMain(func() {
+							manager.CancelID(id)
+							go manager.CloseID(id)
+						})
+					}
+				}()
 			}).Disabled(mapping.State == "closing")
 		})
 		if state != "" {
 			label(c, state, captionTextSize, palette(c).secondary).Role(ui.RoleStatus).Padding(0, 0, 6)
 		}
 		if mapping.Error != "" && !retrying {
-			mobileMessage(c, mapping.Error)
+			mobileMessage(c, friendlyMobileError(mapping.Error))
 		}
 	})
 }

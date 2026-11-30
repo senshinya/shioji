@@ -214,17 +214,32 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 					}).Value(scope).Disabled(chosen != nil)
 			}
 			found := len(items.requests)+len(items.replies) != 0
-			for id, pending := range a.model.Pending {
-				session := a.sessionByID(pending.SessionID)
-				if session.ID != "" {
-					found = true
-					var open func()
-					if chosen == nil {
-						open = func() { a.openSessionFrom(w, session.ID) }
-					}
-					mobileRow(c.Key(id), session.Title, a.workspace(session.WorkspaceID).Name+" · "+a.deviceName(),
-						"待核对", clockSymbol, open)
+			hasPendingSends := false
+			for _, pending := range a.model.Pending {
+				if a.sessionByID(pending.SessionID).ID != "" {
+					hasPendingSends = true
+					break
 				}
+			}
+			if hasPendingSends {
+				if len(a.savedDevices.Devices) > 1 {
+					mobileGroupHeading(c, "当前设备待核对发送")
+				}
+				for id, pending := range a.model.Pending {
+					session := a.sessionByID(pending.SessionID)
+					if session.ID != "" {
+						found = true
+						var open func()
+						if chosen == nil {
+							open = func() { a.openSessionFrom(w, session.ID) }
+						}
+						mobileRow(c.Key(id), session.Title, a.workspace(session.WorkspaceID).Name+" · "+a.deviceName(),
+							"待核对", clockSymbol, open)
+					}
+				}
+			}
+			if len(items.replies) > 0 && (len(items.requests) > 0 || hasPendingSends) {
+				mobileGroupHeading(c, "未读回复")
 			}
 			for _, reply := range items.replies {
 				session := reply.Session

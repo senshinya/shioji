@@ -154,7 +154,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 ((page as? WindowController)?.window as? SurfaceWindow)?.rowAccessibilityActions = { [weak menus] node in
                     menus?.accessibilityActions(node: node)
                 }
-                menus.update(sequence: sequence, rows: args["rows"] as? [[String: Any]] ?? [])
+                menus.update(sequence: sequence,
+                             rows: args["rows"] as? [[String: Any]] ?? [],
+                             excluded: args["excluded"] as? [[Double]] ?? [])
             }
             reply(.success(nil))
         case "mountContextPreview":
@@ -170,9 +172,10 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 rowMenus.object(forKey: view)?.fitPreview(height: height, request: request)
             }
             reply(.success(nil))
-        case "confirmArchiveDeletion", "confirmStorageCleanup", "confirmWorkspaceArchive", "confirmDevicePathRemoval":
+        case "confirmArchiveDeletion", "confirmStorageCleanup", "confirmWorkspaceArchive", "confirmDevicePathRemoval", "confirmAction":
             guard let id = args["window"] as? Int, let page = controller(id),
-                  page.viewIfLoaded?.window != nil, page.navigationController?.topViewController === page,
+                  page.viewIfLoaded?.window != nil,
+                  (page.navigationController == nil || page.navigationController?.topViewController === page),
                   let title = args["title"] as? String, let detail = args["detail"] as? String else {
                 if method == "confirmStorageCleanup" {
                     reply(.failure(PluginFailure("StoragePageInactive", "当前设备诊断页未处于前台")))
@@ -185,13 +188,25 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             let cancel = UIAlertAction(title: "取消", style: .cancel) { _ in reply(.success(false)) }
             alert.addAction(cancel)
             let action: String
+            let style: UIAlertAction.Style
             switch method {
-            case "confirmStorageCleanup": action = "清理缓存"
-            case "confirmWorkspaceArchive": action = "归档工作区"
-            case "confirmDevicePathRemoval": action = "移除连接"
-            default: action = "彻底删除"
+            case "confirmStorageCleanup":
+                action = "清理缓存"
+                style = .destructive
+            case "confirmWorkspaceArchive":
+                action = "归档工作区"
+                style = .default
+            case "confirmDevicePathRemoval":
+                action = "移除连接"
+                style = .destructive
+            case "confirmAction":
+                action = args["confirmTitle"] as? String ?? "确认"
+                style = (args["destructive"] as? Bool == true) ? .destructive : .default
+            default:
+                action = "彻底删除"
+                style = .destructive
             }
-            alert.addAction(UIAlertAction(title: action, style: method == "confirmWorkspaceArchive" ? .default : .destructive) { _ in
+            alert.addAction(UIAlertAction(title: action, style: style) { _ in
                 reply(.success(true))
             })
             alert.preferredAction = cancel
@@ -210,6 +225,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 } else {
                     split.hide(.primary)
                 }
+            }
+            reply(.success(nil))
+        case "showSidebar":
+            if let split, !split.isCollapsed, split.displayMode == .secondaryOnly {
+                split.show(.primary)
             }
             reply(.success(nil))
         case "selectTab":
@@ -231,6 +251,12 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             }
             reply(.success(true))
         case "resetDeviceNavigation":
+            for (formID, form) in forms {
+                if !form.isBeingDismissed {
+                    form.dismiss(animated: false)
+                }
+                formDismissed(formID)
+            }
             for id in args["roots"] as? [Int] ?? [] {
                 if let root = controller(id) {
                     root.navigationController?.popToViewController(root, animated: false)
@@ -499,8 +525,13 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private func openSearch(home id: Int, toggle: Bool, anchor: CGRect?, reduceMotion: Bool) {
         guard let page = controller(id) as? WindowController else { return }
         if let search = sessionSearch {
-            if toggle { search.close() }
-            return
+            if search.isClosing {
+                search.cancelImmediately()
+                sessionSearch = nil
+            } else {
+                if toggle { search.close() }
+                return
+            }
         }
         if toggle {
             selectTab(0)
@@ -517,7 +548,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         }
         page.loadViewIfNeeded()
         let fallback = CGRect(x: page.view.bounds.width - 112,
-                              y: page.view.safeAreaInsets.top, width: 44, height: 44)
+                              y: page.window.contentSafeTop ?? page.view.safeAreaInsets.top, width: 44, height: 44)
         let frame = anchor.map { page.window.convert($0, to: page.view) } ?? fallback
         let safeArea = page.view.safeAreaLayoutGuide
         let safeFrame = safeArea.layoutFrame
@@ -533,10 +564,16 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         }
         search.translatesAutoresizingMaskIntoConstraints = false
         page.view.addSubview(search)
+        let topConstraint: NSLayoutConstraint
+        if let customTop = page.window.contentSafeTop {
+            topConstraint = search.topAnchor.constraint(equalTo: page.view.topAnchor, constant: customTop)
+        } else {
+            topConstraint = search.topAnchor.constraint(equalTo: safeArea.topAnchor)
+        }
         NSLayoutConstraint.activate([
             search.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor),
             search.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor),
-            search.topAnchor.constraint(equalTo: safeArea.topAnchor),
+            topConstraint,
             search.heightAnchor.constraint(equalToConstant: max(44, frame.height)),
         ])
         page.view.layoutIfNeeded()
@@ -644,8 +681,16 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private var shouldHideSplitTabs: Bool {
         guard let tabs else { return false }
-        if tabs.traitCollection.userInterfaceIdiom == .pad, let nav = tabs.selectedViewController as? UINavigationController {
-            return nav.viewControllers.count > 1 && nav.topViewController?.hidesBottomBarWhenPushed == true
+        if tabs.traitCollection.userInterfaceIdiom == .pad {
+            if let nav = tabs.selectedViewController as? UINavigationController {
+                return nav.viewControllers.count > 1 && nav.topViewController?.hidesBottomBarWhenPushed == true
+            }
+            if let split, tabs.selectedViewController === split {
+                let column: UISplitViewController.Column = split.isCollapsed ? .primary : .secondary
+                if let nav = split.viewController(for: column) as? UINavigationController {
+                    return nav.viewControllers.count > 1 && nav.topViewController?.hidesBottomBarWhenPushed == true
+                }
+            }
         }
         return false
     }
@@ -684,7 +729,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         var body = tabs.view.bounds
         if !tabs.tabBar.isHidden && tabs.tabBar.window != nil {
             let bar = tabs.tabBar.convert(tabs.tabBar.bounds, to: tabs.view)
-            if bar.minY > 0 && bar.minY < body.height { body.size.height = bar.minY }
+            if bar.minY > body.height * 0.5 && bar.minY < body.height { body.size.height = bar.minY }
         }
         let source = content.convert(body, from: tabs.view)
         guard let snapshot = content.resizableSnapshotView(from: source, afterScreenUpdates: false, withCapInsets: .zero) else { return }
@@ -829,7 +874,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         split.minimumPrimaryColumnWidth = 280
         split.maximumPrimaryColumnWidth = 320
         split.preferredPrimaryColumnWidth = 320
-        split.presentsWithGesture = false
+        split.presentsWithGesture = true
         split.displayModeButtonVisibility = .never
         split.delegate = split
         let secondary = UINavigationController(rootViewController: detail)
@@ -978,6 +1023,15 @@ private final class SessionSearchBar: UIView {
     private let reduceMotion: Bool
     private var expanded = false
     private var closing = false
+    var isClosing: Bool { closing }
+
+    func cancelImmediately() {
+        animationGeneration += 1
+        animating = false
+        layer.removeAllAnimations()
+        capsule.layer.removeAllAnimations()
+        removeFromSuperview()
+    }
 
     init(anchorSize: CGSize, trailingOffset: CGFloat, reduceMotion: Bool) {
         self.reduceMotion = reduceMotion
@@ -1024,7 +1078,8 @@ private final class SessionSearchBar: UIView {
 
     private var collapsedFrame: CGRect {
         let width = max(44, anchorSize.width)
-        return CGRect(x: max(0, bounds.width - trailingOffset - width), y: 0, width: width, height: bounds.height)
+        let clampedTrailing = min(trailingOffset, max(0, bounds.width - width))
+        return CGRect(x: max(0, bounds.width - clampedTrailing - width), y: 0, width: width, height: bounds.height)
     }
 
     private var animating = false
@@ -1032,6 +1087,7 @@ private final class SessionSearchBar: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        capsule.layer.cornerRadius = bounds.height / 2
         glyph.frame = CGRect(x: (collapsedFrame.width - 18) / 2, y: (bounds.height - 18) / 2, width: 18, height: 18)
         closeButton.frame = CGRect(x: bounds.width - 60, y: 0, width: 44, height: bounds.height)
         if !animating {

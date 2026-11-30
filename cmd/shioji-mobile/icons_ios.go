@@ -71,6 +71,7 @@ var (
 	layersSymbol        = mobileSymbol(`<path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 12 10 5 10-5M2 17l10 5 10-5"/>`)
 	filesSymbol         = mobileSymbol(`<path d="M15 2H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"/><path d="M14 2v6h6M4 6v14a2 2 0 0 0 2 2h10"/>`)
 	closeSymbol         = mobileSymbol(`<path d="m18 6-12 12M6 6l12 12"/>`)
+	trashSymbol         = mobileSymbol(`<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>`)
 	wifiOffSymbol       = mobileSymbol(`<path d="M12 20h.01"></path><path d="M8.5 16.429a5 5 0 0 1 7 0"></path><path d="M5 12.859a10 10 0 0 1 5.17-2.69"></path><path d="M19 12.859a10 10 0 0 0-2.007-1.523"></path><path d="M2 8.82a15 15 0 0 1 4.177-2.643"></path><path d="M22 8.82a15 15 0 0 0-11.288-3.764"></path><path d="m2 2 20 20"></path>`)
 	upSymbol            = mobileSymbol(`<path d="m6 15 6-6 6 6"/>`)
 	checkedSymbol       = mobileSymbol(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m8 12 3 3 5-6"/>`)

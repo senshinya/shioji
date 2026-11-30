@@ -136,9 +136,10 @@ func (s *mobileManagedSkills) writable(entry domain.ManagedSkill) bool {
 
 func (s *mobileManagedSkills) change(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo, entry domain.ManagedSkill, enabled bool) {
 	req := s.requests
-	if !s.ready(a, w, agent) || !s.writable(entry) || !s.loaded || s.catalog.Revision == "" || req.change.busy || req.change.err != "" {
+	if !s.ready(a, w, agent) || !s.writable(entry) || !s.loaded || s.catalog.Revision == "" || req.change.busy {
 		return
 	}
+	req.change.err = ""
 	in := protocol.SkillManagementInput{WorkspaceID: s.workspace, HarnessID: agent.ID,
 		SkillChange: domain.SkillChange{ID: entry.ID, Revision: s.catalog.Revision, Enabled: enabled}}
 	receive := func(result domain.SkillChangeResult) error {
@@ -153,7 +154,7 @@ func (s *mobileManagedSkills) change(a *mobileApp, w *mygo.Window, agent domain.
 	}
 	if a.preview {
 		if err := receive(a.previewChangeSkill(in)); err != nil {
-			req.change.err = err.Error()
+			req.change.err = friendlyMobileError(err.Error())
 			w.Invalidate()
 		}
 		return
@@ -235,6 +236,7 @@ func (s *mobileManagedSkills) refreshButton(a *mobileApp, c *ui.Context, w *mygo
 func (s *mobileManagedSkills) notice(a *mobileApp, c *ui.Context) {
 	req := s.requests
 	message := ""
+	warning := false
 	switch {
 	case !a.model.Connected:
 		message = "设备未连接，显示上次结果"
@@ -243,25 +245,34 @@ func (s *mobileManagedSkills) notice(a *mobileApp, c *ui.Context) {
 	case req.list.busy:
 		message = "正在读取 Skills…"
 	case req.change.err != "":
-		message = "保存未确认，显示上次状态。请刷新核对"
+		message, warning = "切换未生效："+friendlyMobileError(req.change.err), true
 	case req.list.err != "":
-		message = "无法读取 Skills，显示上次结果。请刷新重试"
+		message, warning = "无法读取 Skills："+friendlyMobileError(req.list.err), true
 	case s.detail != "" && req.detail.busy:
 		message = "正在读取 Skill 内容…"
 	case s.detail != "" && req.detail.err != "":
-		message = req.detail.err
+		message, warning = friendlyMobileError(req.detail.err), true
 	}
 	if message != "" {
-		ui.Column(c.Key("skill-notice")).Transition(mobilePanelTransition).Children(func() { mobileMessage(c, message) })
+		ui.Column(c.Key("skill-notice")).Transition(mobilePanelTransition).Children(func() {
+			if warning {
+				label(c, message, captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(6, 0)
+			} else {
+				mobileMessage(c, message)
+			}
+		})
 	}
 }
 
 func (s *mobileManagedSkills) list(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, agents []domain.HarnessInfo) {
 	p := palette(c)
 	ui.Row(c).AlignItems(ui.Center).Gap(6).Margin(0, 0, 8).Children(func() {
-		ui.TextInputBase(c.Key("search"), &s.search).Label("搜索 Skills").Placeholder("搜索 Skills").
-			TextColor(p.ink).PlaceholderColor(p.secondary).FontSize(controlTextSize * c.Preferences().TextScale).
-			MinHeight(mobileTapSize(c)).Grow(1).MinWidth(0).PaddingX(10).Radius(10).Background(p.inset)
+		searchKey := c.Key("search")
+		mobileSearchField(searchKey, ui.Row(searchKey).Grow(1).MinWidth(0), &s.search, "搜索 Skills", "搜索 Skills", func() {
+			if s.search != "" {
+				iconButton(searchKey.Key("clear"), "清除 Skills 搜索", closeSymbol, 13, func() { s.search = "" }).KeepFocus().Margin(0, -9, 0, 0)
+			}
+		})
 		if len(agents) > 1 {
 			iconAction(c.Key("agent"), agent.Name, "Skills Agent", nil, 0, pickerSymbol, 12, 13, 400, nil).
 				PaddingX(3).MaxWidthPercent(30).Menu(func(m *ui.Menu) {
@@ -338,7 +349,7 @@ func (s *mobileManagedSkills) list(a *mobileApp, c *ui.Context, w *mygo.Window, 
 func (s *mobileManagedSkills) toggle(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo, entry domain.ManagedSkill) {
 	enabled := entry.Enabled
 	mobileSwitch(c, "启停 Skill："+entry.Name, &enabled, func() { s.change(a, w, agent, entry, enabled) }).
-		Disabled(!a.model.Connected || !s.loaded || s.catalog.Revision == "" || s.requests.change.busy || s.requests.change.err != "")
+		Disabled(!a.model.Connected || !s.loaded || s.catalog.Revision == "" || s.requests.change.busy)
 }
 
 func (s *mobileManagedSkills) showDetail(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {

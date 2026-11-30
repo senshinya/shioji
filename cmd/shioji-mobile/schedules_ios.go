@@ -628,6 +628,9 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 	}
 	w = a.page(title, func(c *ui.Context) {
 		mobilePageBody(c, func() {
+			if req.err != "" {
+				req.status(c)
+			}
 			mobileSection(c, "任务")
 			formField(c, "名称", "", &task.Name)
 			if newTask {
@@ -668,7 +671,23 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 				}
 			}
 			if task.Rule.Kind == "interval" {
-				formField(c, "间隔", "", &amount)
+				formRow(c, "间隔", func() {
+					ui.Row(c.Key("interval-row")).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
+						formInput(c, "间隔", "", &amount)
+						presets := []int{5, 10, 15, 30, 60}
+						unitLabel := "分钟"
+						if hours {
+							presets = []int{1, 2, 4, 6, 12, 24}
+							unitLabel = "小时"
+						}
+						iconButton(c.Key("interval-presets"), "选择预设间隔", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
+							for _, preset := range presets {
+								val := strconv.Itoa(preset)
+								menuChoice(m, fmt.Sprintf("每 %d %s", preset, unitLabel), amount == val, func() { amount = val })
+							}
+						})
+					})
+				})
 				unit := "分钟"
 				if hours {
 					unit = "小时"
@@ -678,9 +697,38 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 					menuChoice(m, "小时", hours, func() { hours = true })
 				})
 			} else {
-				formField(c, "时间", "09:00", &task.Rule.Time)
+				formRow(c, "时间", func() {
+					ui.Row(c.Key("time-row")).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
+						formInput(c, "时间", "09:00", &task.Rule.Time)
+						iconButton(c.Key("time-presets"), "选择预设时间", clockSymbol, 14, nil).Menu(func(m *ui.Menu) {
+							for _, preset := range []string{"00:00", "06:00", "08:00", "08:30", "09:00", "09:30", "10:00", "12:00", "14:00", "16:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"} {
+								menuChoice(m, preset, task.Rule.Time == preset, func() { task.Rule.Time = preset })
+							}
+						})
+					})
+				})
 				if task.Rule.Kind == "once" {
-					formField(c, "日期", "2026-11-30", &task.Rule.Date)
+					formRow(c, "日期", func() {
+						ui.Row(c.Key("date-row")).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
+							formInput(c, "日期", "2026-11-30", &task.Rule.Date)
+							iconButton(c.Key("date-presets"), "选择预设日期", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
+								base := c.Now()
+								if loc := mobileScheduleLocation(task.Zone); loc != nil {
+									base = base.In(loc)
+								}
+								dayNames := []string{"今天", "明天", "后天"}
+								for offset := 0; offset < 7; offset++ {
+									day := base.AddDate(0, 0, offset)
+									iso := day.Format("2006-01-02")
+									label := iso
+									if offset < len(dayNames) {
+										label = dayNames[offset] + "（" + iso + "）"
+									}
+									menuChoice(m, label, task.Rule.Date == iso, func() { task.Rule.Date = iso })
+								}
+							})
+						})
+					})
 				}
 				if task.Rule.Kind == "weekly" {
 					ui.Row(c).Wrap().Children(func() {

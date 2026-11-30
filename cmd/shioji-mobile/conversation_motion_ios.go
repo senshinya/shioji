@@ -128,10 +128,10 @@ func mobileComposerExtraHeight(c *ui.Context, surface ui.Element, draft *mobileD
 	metric := ui.Local(surface, "draft-height", func() mobileDraftHeight { return mobileDraftHeight{} })
 	if metric.text != text || metric.width != width || metric.size != font.Size {
 		metric.text, metric.width, metric.size = text, width, font.Size
-		lines := min(5, len(ui.ShapeText(text, font, width).Lines()))
+		lines := min(6, len(ui.ShapeText(text, font, width).Lines()))
 		metric.height = float32(lines)*composerLineHeight(c) + 2*mobileclient.ComposerEditorPadding
 	}
-	extra := max(0, min(26, metric.height-baseHeight))
+	extra := max(0, min(96, metric.height-baseHeight))
 	var shown float32
 	if c.Preferences().ReduceMotion {
 		shown = surface.Jump("draft-extra-height", extra)

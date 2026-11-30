@@ -95,6 +95,19 @@ func (a *mobileApp) transcriptHistoryControl(c *ui.Context, parent *mygo.Window,
 	} else if !detail.History.Newer {
 		failedEdge = transcriptOlder
 	}
+	if read != nil && read.Pending && edge == p.edge {
+		mobileContent(c.Key(edge), contentMaxWidth).Padding(6, pageInset).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c).Size(14, 14).TextColor(palette(c).secondary).PassThrough()
+				text := "正在加载更早历史…"
+				if edge == transcriptNewer {
+					text = "正在加载更新历史…"
+				}
+				label(c, text, captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+			})
+		})
+		return
+	}
 	if read == nil || read.Pending || read.Error == "" || edge != failedEdge {
 		ui.Spacer(c.Key(edge)).Height(0)
 		return

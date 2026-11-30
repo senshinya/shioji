@@ -382,6 +382,7 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 	}
 	message := ""
 	refreshID := ""
+	autoOpenOp := ""
 	var w *mygo.Window
 	send := func(kind string) {
 		if a.tailnetPending != "" || a.tailnetNode == nil && (!a.preview || kind != "refresh") {
@@ -399,6 +400,11 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 			return
 		}
 		a.tailnetPending = id
+		if kind == "join" {
+			autoOpenOp = id
+		} else {
+			autoOpenOp = ""
+		}
 		if kind == "refresh" {
 			refreshID = id
 			time.AfterFunc(10*time.Second, func() {
@@ -428,6 +434,20 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 		n := a.tailnetStatus
 		busy := a.tailnetPending != ""
 		refreshing := busy && a.tailnetPending == refreshID
+		if autoOpenOp != "" && n.Authorizing && n.AuthURL != "" && n.State != "NeedsMachineAuth" &&
+			(n.OperationID == autoOpenOp || a.tailnetPending == "") {
+			authURL := n.AuthURL
+			autoOpenOp = ""
+			mygo.RunOnMain(func() {
+				if !a.pageCurrent(w) {
+					return
+				}
+				if err := mygo.Shell.OpenExternal(authURL); err != nil {
+					message = "无法自动打开浏览器，请点击下方按钮手动授权"
+					w.Invalidate()
+				}
+			})
+		}
 		mobilePageWithFooter(c, func() {
 			deviceLabel := "Shioji iPhone"
 			if isTablet() {
@@ -462,10 +482,10 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 				})
 			}
 			if n.Error != "" {
-				mobileMessage(c, n.Error)
+				mobileMessage(c, friendlyMobileError(n.Error))
 			}
 			if message != "" {
-				mobileMessage(c, message)
+				mobileMessage(c, friendlyMobileError(message))
 			}
 			if n.State == "Running" {
 				ui.Row(c.Key("network-peers-heading")).MinHeight(mobileTapSize(c)).Margin(10, 0, 0).AlignItems(ui.Center).Children(func() {
@@ -512,9 +532,17 @@ func (a *mobileApp) openTailnetPage(parent *mygo.Window, selectPeer func(tailnet
 		}, func() {
 			switch {
 			case busy && !refreshing:
-				mobileMessage(c, "正在处理…")
+				ui.Row(c.Key("tailnet-busy")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
+					label(c, "正在准备授权…", controlTextSize, palette(c).secondary).Role(ui.RoleStatus)
+				})
 			case n.Authorizing:
-				if n.AuthURL != "" && n.State != "NeedsMachineAuth" {
+				if n.AuthURL == "" && n.State != "NeedsMachineAuth" {
+					ui.Row(c.Key("tailnet-auth-loading")).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Spinner(c).Size(15, 15).TextColor(palette(c).secondary)
+						label(c, "正在获取授权链接…", controlTextSize, palette(c).secondary).Role(ui.RoleStatus)
+					})
+				} else if n.AuthURL != "" && n.State != "NeedsMachineAuth" {
 					primaryAction(c, "在浏览器授权", func() {
 						current := a.tailnetStatus
 						if current.OperationID != n.OperationID || !current.Authorizing || current.AuthURL == "" || a.tailnetPending != "" {
@@ -734,7 +762,7 @@ func (a *mobileApp) openHostVerification(parent *mygo.Window, draft mobileclient
 				label(c, key.Fingerprint, 13, p.ink).Font("monospace").Selectable().
 					Padding(10, 12).Radius(10).Background(p.inset)
 				action(c, "复制核对命令", func() {
-					mygo.Clipboard.WriteText(`for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`)
+					copyTextWithFeedback(c, "copy-host-verify-cmd", `for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`, "已复制核对命令")
 				})
 			}
 			if busy {

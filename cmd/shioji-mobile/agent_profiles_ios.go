@@ -283,11 +283,30 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 					a.sendAgentSignIn(attempt, "cancel", protocol.SignInInput{ID: attempt.status.ID, HarnessID: saved.ID})
 				}).Disabled(attempt.pending)
 			} else if custom && attempt != nil {
-				if attempt.message != "" {
-					mobileMessage(c, attempt.message)
-				} else if attempt.status.Message != "" {
-					mobileMessage(c, attempt.status.Message)
+				errMsg := attempt.message
+				if errMsg == "" {
+					errMsg = attempt.status.Message
 				}
+				if errMsg != "" {
+					label(c, friendlyMobileError(errMsg), captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(4, 0)
+				}
+			}
+			if custom && saved.ID != "" && !authBusy && !repair && a.model.WorkerMinor >= protocol.RuntimeAgentSelectionMinor {
+				action(c, "停用此 Profile", func() {
+					disabled := false
+					a.pageJob(w, &request, "runtime.agent.selection", protocol.RuntimeAgentSelection{HarnessID: saved.ID, Enabled: &disabled},
+						decodePage(func(result protocol.AgentSetupResult) error {
+							if !result.Ready {
+								if result.Error != "" {
+									return errors.New(friendlyMobileError(result.Error))
+								}
+								return errors.New("设备未确认停用此 Profile")
+							}
+							apply(result)
+							w.Pop()
+							return nil
+						}))
+				}).AlignSelf(ui.Start).Disabled(busy || !a.model.Connected)
 			}
 			primaryAction(c, caption, func() {
 				if repair {

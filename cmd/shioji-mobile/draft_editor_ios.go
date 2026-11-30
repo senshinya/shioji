@@ -171,7 +171,7 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 	p, chip := palette(c), b.chipMaker(c)
 	size := bodyTextSize * c.Preferences().TextScale
 	e := richtext.EditorBase(c.Key("native-draft"), b.Doc, richtext.EditorOptions{
-		PlainText: true, NoMarkdown: true, NoScrollbar: true, ReadOnly: disabled, MaxLines: maxLines,
+		PlainText: true, NoMarkdown: true, ReadOnly: disabled, MaxLines: maxLines,
 		CaretScrollDuration: 140 * time.Millisecond,
 		Label:               title, Placeholder: placeholder, Font: ui.Font{Family: c.Theme().Font, Size: size}, LineHeight: composerLineHeight(c),
 		Theme: &richtext.Theme{Text: p.ink, Muted: p.secondary},
@@ -189,7 +189,7 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 			return true
 		},
 		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
-			if !b.current(a, parent) {
+			if !b.current(a, parent) || b.Doc.Composing() {
 				return false
 			}
 			if !disabled && b.referenceKey(a, parent, key, mods, chip) {
@@ -211,7 +211,8 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 				parent.Invalidate()
 			case "send", "steer":
 				if mods == 0 {
-					if query := b.referenceQuery(); query.Marker != 0 && query != b.dismissed {
+					if query := b.referenceQuery(); query.Marker != 0 && query != b.dismissed &&
+						(len(b.slashCommands(query)) > 0 || b.search != nil && !b.search.busy && len(b.choices) > 0) {
 						return true
 					}
 				}
@@ -269,7 +270,7 @@ func (a *mobileApp) draftSaveRecovery(c *ui.Context, parent *mygo.Window, editor
 						clipboard.WriteString(run.Text)
 					}
 				}
-				mygo.Clipboard.WriteText(clipboard.String())
+				copyTextWithFeedback(c, "copy-draft", clipboard.String(), "已复制草稿")
 			}).PaddingX(6).KeepFocus().Disabled(composing || editor.Doc.Text().Len() == 0)
 		})
 	})
@@ -451,6 +452,9 @@ func (b *mobileDraftEditor) referenceKey(a *mobileApp, parent *mygo.Window, key 
 		return true
 	}
 	if query != b.query {
+		if key == ui.KeyEnter {
+			return false
+		}
 		return true
 	}
 	commands := b.slashCommands(b.query)
@@ -474,6 +478,11 @@ func (b *mobileDraftEditor) referenceKey(a *mobileApp, parent *mygo.Window, key 
 		}
 		if b.active-offset < len(b.choices) && b.search != nil && !b.search.busy && b.search.err == "" {
 			b.chooseReference(a, parent, b.choices[b.active-offset], chip)
+			parent.Invalidate()
+			return true
+		}
+		if key == ui.KeyEnter {
+			return false
 		}
 	}
 	parent.Invalidate()
@@ -522,8 +531,23 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 	offset := len(commands)
 	count := len(choices) + offset
 	conversationui.AnimatedContentHeight(key, panel, present, false, mobileReplyFade, func() float32 {
+		ui.Row(c.Key("ref-header")).FillWidth().Padding(2, 4, 2, 12).AlignItems(ui.Center).Gap(6).Children(func() {
+			heading := "文件引用"
+			if b.query.Marker == '/' {
+				heading = "命令与 Skill"
+			}
+			oneLine(c, heading, captionTextSize, p.secondary)
+			if searching {
+				ui.Spinner(c).Size(12, 12).TextColor(p.secondary).PassThrough()
+			}
+			ui.Spacer(c)
+			iconButton(c.Key("dismiss-ref"), "关闭引用列表", closeSymbol, 13, func() {
+				b.dismissed, b.insertion = b.query, nil
+				parent.Invalidate()
+			}).KeepFocus()
+		})
 		if err != "" {
-			label(c, err, 13, p.warning).Padding(9, 12)
+			label(c, err, 13, p.warning).Padding(0, 12, 9)
 		}
 		if count == 0 {
 			status := "没有找到引用"
@@ -531,7 +555,7 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 				status = "正在查找…"
 			}
 			if err == "" {
-				label(c, status, 13, p.secondary).Padding(9, 12)
+				label(c, status, 13, p.secondary).Padding(0, 12, 9)
 			}
 			return 0
 		}

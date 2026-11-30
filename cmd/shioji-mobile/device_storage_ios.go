@@ -226,7 +226,7 @@ func (s *mobileStorageReport) cleanupRow(c *ui.Context, title, unavailable strin
 
 	var failures []domain.StorageFailure
 	if s.err != nil {
-		failures = []domain.StorageFailure{{Reason: s.err.Error()}}
+		failures = []domain.StorageFailure{{Reason: friendlyMobileError(s.err.Error())}}
 	} else if s.report != nil {
 		failures = s.report.Failures
 	}
@@ -270,6 +270,38 @@ func mobileStorageCapacity(count int64) string {
 type mobileDisplayStorage struct {
 	attachments *app.AttachmentCache
 	linkedFiles string
+}
+
+func (a *mobileApp) openLocalStorage(parent *mygo.Window) {
+	storage := a.deviceStorage()
+	var w *mygo.Window
+	w = a.page(settingsLocalStorage, func(c *ui.Context) {
+		local := func(clean bool) {
+			if !a.pageCurrent(w) || storage.local.busy {
+				return
+			}
+			if a.preview {
+				storage.local.preview(clean)
+				w.Invalidate()
+				return
+			}
+			targets := a.displayStorageTargets()
+			storage.local.run(w, clean, func() bool { return a.pageCurrent(w) }, func() (domain.StorageReport, error) {
+				return readMobileDisplayStorage(targets, clean)
+			})
+		}
+		if !a.preview && !storage.localStarted {
+			storage.localStarted = true
+			local(false)
+		}
+		mobilePageBody(c, func() {
+			storage.local.heading(c, "本机显示缓存", true, false, func() { local(false) })
+			storage.local.usageRow(c, "预览与缩略图", func(u domain.StorageUsage) int64 { return u.PreviewBytes })
+			storage.local.cleanupRow(c, "清理本机显示缓存", "", local)
+			mobileMessage(c, "清理本机缓存不会删除远程设备上的会话或文件，需要时会重新加载。")
+		})
+	})
+	a.pushNative(parent, w)
 }
 
 func (a *mobileApp) displayStorageTargets() []mobileDisplayStorage {

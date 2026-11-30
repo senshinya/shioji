@@ -22,6 +22,9 @@ type mobileHistoryVisual struct {
 }
 
 func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Session, req *mobileHistoryRequest, in domain.HistoryChange, send func()) {
+	if req.visual != nil && !req.visual.sent {
+		return
+	}
 	detail := a.model.Details[session.ID]
 	visual := &mobileHistoryVisual{input: in, suffix: make(map[string]bool)}
 	target := in.TurnID

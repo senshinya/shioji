@@ -82,6 +82,7 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 	var request mobileRequest
 	readErr := ""
 	older, located := false, false
+	var anchorPromptID string
 	var list ui.ListState
 	current := func() bool {
 		s := a.sessionByID(sid)
@@ -90,6 +91,11 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 	}
 	load := func() {
 		readErr = ""
+		prevRows := outlinePrompts(index, model.Details[sid])
+		var firstPrevID string
+		if before > 0 && len(prevRows) > 0 {
+			firstPrevID = prevRows[0].ID
+		}
 		q := domain.HistoryQuery{SessionID: sid, ThreadID: source.ThreadID, Generation: model.Snapshot.Generation, Before: before, Limit: 100}
 		a.pageJob(page, &request, "session.outline", q, decodePage(func(out domain.HistoryOutline) error {
 			if !current() || out.SessionID != sid || out.ThreadID != source.ThreadID || model.Snapshot.Generation != q.Generation {
@@ -107,6 +113,9 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 			}
 			index = append(index, out.Prompts...)
 			older = out.Older
+			if firstPrevID != "" {
+				anchorPromptID = firstPrevID
+			}
 			return nil
 		}))
 	}
@@ -165,6 +174,8 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 				case request.err != "":
 					request.status(c)
 					action(c, "重试读取提问", load).AlignSelf(ui.Start).Disabled(!model.Connected)
+				case !model.Connected && len(index) == 0:
+					label(c, "当前已离线，仅显示本地已加载的提问", captionTextSize, p.warning).Padding(6, 0)
 				case readErr != "":
 					label(c, readErr, captionTextSize, p.warning).Padding(6, 0)
 				case len(rows) == 0:
@@ -181,7 +192,12 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 				}
 				return rows[i-offset].ID
 			}
-			if !located && len(rows) != 0 && !request.busy {
+			if anchorPromptID != "" {
+				if i := slices.IndexFunc(rows, func(p domain.HistoryPrompt) bool { return p.ID == anchorPromptID }); i >= 0 {
+					list.ScrollTo(i+offset, ui.Start)
+				}
+				anchorPromptID = ""
+			} else if !located && len(rows) != 0 && !request.busy {
 				if i := slices.IndexFunc(rows, func(p domain.HistoryPrompt) bool { return p.ID == selected }); i >= 0 {
 					list.ScrollTo(i+offset, ui.Center)
 				}

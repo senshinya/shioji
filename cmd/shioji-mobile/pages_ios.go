@@ -52,7 +52,7 @@ func (a *mobileApp) deviceName() string {
 func (a *mobileApp) devicesView(c *ui.Context) {
 	a.maintainSessionCatalogs(c)
 	p := palette(c)
-	mobilePageBody(c, func() {
+	scroll := mobilePageBody(c, func() {
 		mobileSection(c, "远程设备")
 		devices := a.savedDevices.Devices
 		if a.savedDevice(a.endpoint.DeviceID).Endpoint.DeviceID == "" && a.deviceName() != "" {
@@ -99,35 +99,19 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 				}
 			}
 			_, glyph := mobileDeviceIcon(saved.Icon)
+			badge := status
+			if active && len(devices) > 1 {
+				badge = "当前 · " + status
+			}
 			mobileDetailRow(c.Key(ep.DeviceID), name, subtitle, name, glyph, func() {
 				if active {
 					a.openDevice(a.devices)
 					return
 				}
-				if a.preview {
-					a.cacheSessionCatalog()
-					a.endpoint, a.previewDeviceName, a.model.Connected = saved.Endpoint, name, online
-					if catalog.Snapshot.DeviceID != "" {
-						a.model.Snapshot = catalog.Snapshot
-						a.model.DevicePaths = []app.DevicePathStatus{{ID: ep.RouteID(), Phase: app.PathActive, Timing: timing}}
-					}
-					a.devices.Invalidate()
-					a.openDevice(a.devices)
-					return
-				}
-				if e := a.switchSavedDevice(saved.Endpoint); e != nil {
-					a.setupError = e.Error()
-					a.refresh()
-					return
-				}
-				a.resetDeviceNavigation(func(err error) {
-					if err == nil {
-						a.openDevice(a.devices)
-					}
-				})
+				a.openInactiveSavedDevice(a.devices, saved, name, subtitle, status, online, catalog)
 			}, func() {
-				oneLine(c, status, 13, statusInk).PassThrough()
-			}).Value(status + "，" + subtitle)
+				oneLine(c, badge, 13, statusInk).PassThrough()
+			}).Value(badge + "，" + subtitle)
 		}
 		a.legacyMigrationRows(c)
 		a.servicePreparationRows(c)
@@ -136,12 +120,67 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 			a.openSchedules(a.devices, "")
 		})
 		mobileGroupHeading(c, "网络")
-		mobileRow(c.Key("tailnet"), "Tailnet", "设备发现与连接", "", deviceSymbol, func() { a.openTailnet(a.devices) })
-		mobileRow(c.Key("forwards"), "端口转发", "", "", deviceSymbol, func() { a.openPortForwards(a.devices) })
+		mobileRow(c.Key("tailnet"), "Tailnet", "设备发现与连接", "", networkSymbol, func() { a.openTailnet(a.devices) })
+		mobileRow(c.Key("forwards"), "端口转发", "", "", linkSymbol, func() { a.openPortForwards(a.devices) })
 		if a.setupError != "" {
 			label(c, a.setupError, 13, p.warning).Padding(6, 12)
 		}
 	})
+	mobilePullToRefresh(c, scroll, "devices", false, func() {
+		a.refreshSessionCatalogs()
+		if !a.model.Connected && a.endpoint.Address != "" {
+			a.retryConnection()
+		}
+		a.refresh()
+	})
+}
+
+func (a *mobileApp) openInactiveSavedDevice(parent *mygo.Window, saved savedMobileDevice, name, subtitle, status string, online bool, catalog mobileclient.DeviceCatalog) {
+	var errText string
+	var w *mygo.Window
+	w = a.page(name, func(c *ui.Context) {
+		p := palette(c)
+		mobilePageBody(c, func() {
+			mobileSection(c, "设备信息")
+			mobileRow(c.Key("status"), "状态", "", status, nil, nil)
+			if subtitle != "" {
+				mobileRow(c.Key("route"), "连接", "", subtitle, nil, nil)
+			}
+			if saved.Endpoint.Address != "" {
+				mobileRow(c.Key("addr"), "地址", "", saved.Endpoint.Address, nil, nil)
+			}
+			mobileMessage(c, "切换到此设备将断开当前设备的会话页面并连接所选设备。")
+			if errText != "" {
+				label(c, errText, captionTextSize, p.warning).Padding(4, 0)
+			}
+			ui.Row(c).Gap(10).Padding(8, 0).Children(func() {
+				primaryAction(c, "切换为此设备", func() {
+					if a.preview {
+						a.cacheSessionCatalog()
+						a.endpoint, a.previewDeviceName, a.model.Connected = saved.Endpoint, name, online
+						if catalog.Snapshot.DeviceID != "" {
+							a.model.Snapshot = catalog.Snapshot
+							a.model.DevicePaths = []app.DevicePathStatus{{ID: saved.Endpoint.RouteID(), Phase: app.PathActive, Timing: catalog.Timing}}
+						}
+						a.devices.Invalidate()
+						a.openDevice(a.devices)
+						return
+					}
+					if e := a.switchSavedDevice(saved.Endpoint); e != nil {
+						errText = e.Error()
+						w.Invalidate()
+						return
+					}
+					a.resetDeviceNavigation(func(err error) {
+						if err == nil {
+							a.openDevice(a.devices)
+						}
+					})
+				})
+			})
+		})
+	})
+	a.pushNative(parent, w)
 }
 
 func deviceHost(endpoint mobileclient.Endpoint) string {
@@ -199,11 +238,15 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 			if title == "" {
 				title = "选择工作区"
 			}
+			displayTitle := title
+			if len(a.savedDevices.Devices) > 1 && a.deviceName() != "" && ws.Name != "" {
+				displayTitle = ws.Name + " · " + a.deviceName()
+			}
 			ui.ButtonBase(c).MinHeight(mobileTapSize(c)).PaddingX(4).AlignItems(ui.Center).Gap(12).
 				Disabled(editor.pending() || m.HasPendingInputForSession("")).
 				Label("选择工作区，" + title).Role(ui.RoleButton).Children(func() {
 				ui.Icon(c, folderSymbol).Size(16, 16).TextColor(p.secondary).PassThrough()
-				oneLine(c, title, 15, p.ink).Grow(1).PassThrough()
+				oneLine(c, displayTitle, 15, p.ink).Grow(1).PassThrough()
 				ui.Icon(c, pickerSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
 			}).Menu(func(menu *ui.Menu) {
 				for _, item := range m.Snapshot.Workspaces {
@@ -229,55 +272,75 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 			status := m.GitStatuses[gitKey]
 			if status.Applicable {
 				config := m.GitDrafts[ws.ID]
-				ui.Row(c).AlignItems(ui.Center).Gap(18).Children(func() {
-					ui.SwitchBase(c, &config.NewWorktree).MinHeight(mobileTapSize(c)).PaddingX(4).Label("新建 worktree").
-						AlignItems(ui.Center).Gap(12).OnChange(func() {
-						latest := m.GitDrafts[ws.ID]
-						latest.NewWorktree = config.NewWorktree
-						m.GitDrafts[ws.ID] = latest
-						a.save()
-					}).Children(func() {
-						fill, stroke := p.canvas, p.secondary
-						if config.NewWorktree {
-							fill, stroke = p.ink, p.ink
-						}
-						ui.Row(c).Size(16, 16).Radius(3).Background(fill).Border(1, stroke).AlignItems(ui.Center).Justify(ui.Center).
-							PassThrough().Children(func() {
+				epoch := m.ConnectionEpoch
+				applyBranch := func(branch string) bool {
+					latest := m.GitStatuses[gitKey]
+					if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
+						!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
+						return false
+					}
+					updated := m.GitDrafts[ws.ID]
+					updated.Branch = branch
+					m.GitDrafts[ws.ID] = updated
+					a.save()
+					a.refresh()
+					return true
+				}
+				ui.Column(c.Key("git-options")).Gap(4).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(18).Children(func() {
+						ui.SwitchBase(c, &config.NewWorktree).MinHeight(mobileTapSize(c)).PaddingX(4).Label("新建 worktree").
+							AlignItems(ui.Center).Gap(12).OnChange(func() {
+							latest := m.GitDrafts[ws.ID]
+							latest.NewWorktree = config.NewWorktree
+							m.GitDrafts[ws.ID] = latest
+							a.save()
+						}).Children(func() {
+							fill, stroke := p.canvas, p.secondary
 							if config.NewWorktree {
-								ui.Icon(c, checkSymbol).Size(13, 13).TextColor(p.canvas).PassThrough()
+								fill, stroke = p.ink, p.ink
 							}
+							ui.Row(c).Size(16, 16).Radius(3).Background(fill).Border(1, stroke).AlignItems(ui.Center).Justify(ui.Center).
+								PassThrough().Children(func() {
+								if config.NewWorktree {
+									ui.Icon(c, checkSymbol).Size(13, 13).TextColor(p.canvas).PassThrough()
+								}
+							})
+							oneLine(c, "新建 worktree", 15, p.secondary).PassThrough()
 						})
-						oneLine(c, "新建 worktree", 15, p.secondary).PassThrough()
+						ui.Spacer(c)
+						title := config.Branch
+						if title == "" {
+							title = "选择分支"
+						}
+						if len(status.Branches) > 0 && len(status.Branches) <= 12 {
+							iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, nil).
+								Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).
+								Disabled(editor.pending() || m.HasPendingInputForSession("")).Menu(func(menu *ui.Menu) {
+								for _, branch := range status.Branches {
+									menuChoice(menu, branch, branch == config.Branch, func() {
+										applyBranch(branch)
+									})
+								}
+							})
+						} else {
+							open := func() {
+								if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
+									return
+								}
+								if editor.Publish(m, editor.target.key) {
+									a.save()
+								}
+								a.openBranchPicker(parent, status.Branches, config.Branch, applyBranch)
+							}
+							iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, open).
+								Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).Disabled(len(status.Branches) == 0)
+						}
 					})
-					ui.Spacer(c)
-					open := func() {
-						if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
-							return
-						}
-						if editor.Publish(m, editor.target.key) {
-							a.save()
-						}
-						epoch := m.ConnectionEpoch
-						a.openBranchPicker(parent, status.Branches, config.Branch, func(branch string) bool {
-							latest := m.GitStatuses[gitKey]
-							if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
-								!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
-								return false
-							}
-							updated := m.GitDrafts[ws.ID]
-							updated.Branch = branch
-							m.GitDrafts[ws.ID] = updated
-							a.save()
-							a.refresh()
-							return true
-						})
+					if config.NewWorktree {
+						label(c.Key("worktree-hint"), "在独立分支与目录中运行，不影响当前工作区。", captionTextSize, p.secondary).PaddingX(4)
+					} else if status.Dirty {
+						label(c.Key("dirty-hint"), "当前工作区有未提交改动；勾选“新建 worktree”可在独立目录中隔离运行。", captionTextSize, p.secondary).PaddingX(4)
 					}
-					title := config.Branch
-					if title == "" {
-						title = "选择分支"
-					}
-					iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, open).
-						Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).Disabled(len(status.Branches) == 0)
 				})
 			}
 		})
@@ -359,13 +422,17 @@ func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {
 				}
 			}
 			summary := func(kind string) string {
-				var active, attention int
+				var active, attention, failed, done int
 				for _, work := range a.model.Details[sid].Works {
 					if work.Kind == kind {
 						if pending[work.ID] {
 							attention++
 						} else if work.Active() {
 							active++
+						} else if work.State == string(domain.ExecutionFailed) {
+							failed++
+						} else {
+							done++
 						}
 					}
 				}
@@ -375,6 +442,12 @@ func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {
 				}
 				if attention > 0 {
 					labels = append(labels, fmt.Sprintf("%d 待处理", attention))
+				}
+				if failed > 0 {
+					labels = append(labels, fmt.Sprintf("%d 失败", failed))
+				}
+				if done > 0 && len(labels) == 0 {
+					labels = append(labels, fmt.Sprintf("%d 项", done))
 				}
 				return strings.Join(labels, " · ")
 			}

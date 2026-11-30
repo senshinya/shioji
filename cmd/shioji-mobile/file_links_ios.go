@@ -279,7 +279,15 @@ func (a *mobileApp) linkedFileView(c *ui.Context, r *reviewState, close func()) 
 					p.mode, func(title string) { p.mode = title; a.refresh() })
 			}
 			if p.req.busy {
-				mobileMessage(c, "正在读取文件…")
+				ui.Row(c.Key("loading-file")).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c).Size(14, 14).TextColor(ink.secondary).PassThrough()
+					oneLine(c, "正在读取文件…", captionTextSize, ink.secondary).Grow(1)
+					action(c.Key("cancel-file"), "取消", func() {
+						p.stop()
+						p.req.err = "已取消读取"
+						a.refresh()
+					}).PaddingX(4)
+				})
 			} else if p.req.err != "" {
 				p.req.status(c)
 				action(c, "重新读取", func() { a.loadLinkedFile(r, nil) }).AlignSelf(ui.Start)
@@ -308,7 +316,20 @@ func (a *mobileApp) linkedFileView(c *ui.Context, r *reviewState, close func()) 
 			}
 			editor.View(c, p.reader).Grow(1).Basis(0).MinHeight(0)
 		default:
-			ui.Spacer(c)
+			if p.file.Path != "" {
+				reason := "当前文件不支持内联文本预览"
+				if p.file.Resource.Size > 2<<20 {
+					reason = fmt.Sprintf("文件大小 %s（超过 2 MB），不支持内联预览", snapshotSize(p.file.Resource.Size))
+				}
+				ui.Column(c.Key("fallback-preview")).Grow(1).Basis(0).MinHeight(0).Padding(24, pageInset).
+					AlignItems(ui.Center).Justify(ui.Center).Gap(10).Children(func() {
+					ui.Icon(c, filesSymbol).Size(28, 28).TextColor(ink.secondary).PassThrough()
+					oneLine(c, p.file.Resource.Name, bodyTextSize, ink.ink).FontWeight(600)
+					label(c, reason, captionTextSize, ink.secondary)
+				})
+			} else {
+				ui.Spacer(c)
+			}
 		}
 		if p.file.Path != "" {
 			mobileContent(c, contentMaxWidth).Padding(4, pageInset, 8).Children(func() {
@@ -319,7 +340,17 @@ func (a *mobileApp) linkedFileView(c *ui.Context, r *reviewState, close func()) 
 						})
 					}
 					action(c, "另存为…", func() {
-						go func() { _, _ = mygo.Dialog.SaveCopy(p.file.Path, p.file.Resource.Name) }()
+						go func() {
+							saved, err := mygo.Dialog.SaveCopy(p.file.Path, p.file.Resource.Name)
+							mygo.RunOnMain(func() {
+								if err != nil {
+									p.req.err = "另存为失败：" + err.Error()
+									a.refresh()
+								} else if saved != "" {
+									c.AddToast(ui.Toast{ID: "file-saved", Title: "已保存文件", Timeout: 1800 * time.Millisecond})
+								}
+							})
+						}()
 					})
 				})
 			})
