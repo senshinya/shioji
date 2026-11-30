@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.10.5`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.10.6`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.10.6 统一桌面端与移动端会话图标光学尺寸并扩展工具调用图标分类，将自动上下文压缩归入相邻工具组并保持单进度归属，优化桌面端与移动端长工具组虚拟化展开折叠性能及桌面端底部工具组展开时的贴底续流与限幅露出滚动，并统一 Claude Code、Antigravity 与 Codex 的单轮 Token 用量口径。单轮 Token 用量口径统一、扩展工具图标分类及历史窗口自动压缩分组需要更新所属设备的执行服务。本版沿用协议 2.65 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 
 v0.10.5 在左边栏底部新增跨设备「额度」上拉面板，支持 Codex 订阅账号、Antigravity 系统默认 Profile 与 DeepSeek 余额（选择配置仅保存在本机），工具组自动合并紧邻的上方思考摘要并平滑过渡，Claude Code 多问题改为左右分页切换并支持多选。额度查询与实时推送、Claude Code 多问题交互需要更新所属设备的执行服务。本版使用协议 2.65 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 
