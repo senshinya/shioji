@@ -71,8 +71,8 @@ func TestActivityTooltipOnlyWhenHeadingIsClipped(t *testing.T) {
 		}, 500, 300)
 		ui.Advance(time.Second)
 		heading, ok := ui.Find(name)
-		if !ok || !ui.HasText("已完成") {
-			t.Fatal("tool heading or its status is missing", ui.Texts())
+		if !ok || ui.HasText("已完成") {
+			t.Fatal("tool heading is missing or completed status was not silenced", ui.Texts())
 		}
 		// Hover the first line of the static label. The center of a two-line
 		// label lies between the lines and need not hit the text itself.

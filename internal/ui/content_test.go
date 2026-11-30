@@ -564,7 +564,7 @@ func TestFileAndMCPToolsKeepTheExpandedRowsConcise(t *testing.T) {
 			}
 		})
 	}, 620, 540)
-	if err := ui.Click("Edit main.go"); err != nil {
+	if err := ui.Click("编辑 main.go"); err != nil {
 		t.Fatal(err, ui.Texts())
 	}
 	ui.Advance(time.Second)

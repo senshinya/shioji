@@ -41,7 +41,7 @@ func sdkToolPresentation(name string) string {
 		return "file-read"
 	case name == "Edit" || name == "Write" || name == "MultiEdit" || name == "NotebookEdit":
 		return "file-edit"
-	case name == "Grep" || name == "Glob":
+	case name == "Grep" || name == "Glob" || name == "ToolSearch":
 		return "search"
 	case name == "WebSearch" || name == "WebFetch":
 		return "web"
@@ -49,6 +49,10 @@ func sdkToolPresentation(name string) string {
 		return "agents"
 	case name == "Skill":
 		return "skill"
+	case name == "Monitor":
+		return "wait"
+	case name == "EnterPlanMode" || name == "ExitPlanMode":
+		return "review"
 	case name == "TodoWrite" || name == "TaskCreate" || name == "TaskUpdate" || name == "TaskList" || name == "TaskGet" || name == "TaskOutput" || name == "TaskStop":
 		return "tasks"
 	case strings.HasPrefix(name, "mcp__"):

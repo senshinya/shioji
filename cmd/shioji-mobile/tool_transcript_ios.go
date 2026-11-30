@@ -107,11 +107,18 @@ func mobileToolTimelineIcon(presentation string) *ui.SVG {
 }
 
 func mobileToolItemIcon(item domain.Item) *ui.SVG {
+	return mobileToolItemIconWithTitle(item, conversationui.ParseToolTitle(item))
+}
+
+func mobileToolItemIconWithTitle(item domain.Item, info conversationui.ToolTitleInfo) *ui.SVG {
 	if domain.ReasoningSummary(item) {
 		return toolThinkingSymbol
 	}
+	if info.IconPresentation != "" {
+		return mobileToolTimelineIcon(info.IconPresentation)
+	}
 	if commandTool(item) {
-		if conversationui.IsGitCommand(item.Name) {
+		if conversationui.IsGitCommand(conversationui.ToolCommand(item)) {
 			return toolGitSymbol
 		}
 		return toolTerminalSymbol
@@ -199,6 +206,7 @@ type mobileTranscriptDisplayRow struct {
 	outside    bool
 	trailing   mobileToolTrailingProgress
 	sweepStart time.Time
+	titleInfo  *conversationui.ToolTitleInfo
 }
 
 type transcriptToolItemKey string
@@ -567,6 +575,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 		}
 		firstBody := len(display)
 		// Collect non-spacer visible tool items for this group.
+		groupTitles := conversationui.DisambiguateToolTitles(items[row.First:row.End])
 		itemStart := len(display)
 		for j := row.First; j < row.End; j++ {
 			tool := items[j]
@@ -579,6 +588,11 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 			if closingMorph && !morph.openIDs[tool.ID] {
 				continue
 			}
+			var titleInfo *conversationui.ToolTitleInfo
+			if info, ok := groupTitles[tool.ID]; ok {
+				copyInfo := info
+				titleInfo = &copyInfo
+			}
 			display = append(display, mobileTranscriptDisplayRow{
 				kind:       mobileRowToolItem,
 				row:        row,
@@ -589,6 +603,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 				morphP:     morphP,
 				morph:      morph,
 				sweepStart: sweepStart,
+				titleInfo:  titleInfo,
 			})
 		}
 		groupLen := len(display) - itemStart
@@ -955,7 +970,7 @@ func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session do
 				body = new(bool)
 				timeline.bodies[tool.ID] = body
 			}
-			heading = a.toolItem(row, parent, session, tool, body, mark, true, list, keepItemPosition)
+			heading = a.toolItemWithTitle(row, parent, session, tool, d.titleInfo, body, mark, true, list, keepItemPosition)
 		})
 	})
 }

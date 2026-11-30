@@ -6,6 +6,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"slices"
@@ -641,20 +642,40 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 				}
 				wrapper.Children(func() {
 					key := v.commandOutputKey(item.ID, w.ID)
-					hasOutput := item.Text != ""
+					outputText := conversationui.CommandOutputText(item)
+					hasOutput := outputText != ""
 					for _, part := range item.Parts {
 						hasOutput = hasOutput || part.Text != ""
 					}
 					if kind != "background" || w.Brief == "" {
-						label := item.Name
+						info := conversationui.ParseToolTitle(item)
+						label := info.Full()
 						if label == "" {
 							label = "命令"
 						}
-						heading := n.ButtonBase(c.Key("command-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start).Label(label).Tooltip(label).ContextMenu(commandCopyMenu(c, item.Name))
+						cmd := conversationui.ToolCommand(item)
+						accessibleLabel := label
+						if cmd != "" && info.Verb == "" && info.CodeTarget {
+							accessibleLabel = cmd
+						}
+						tooltip := info.Tooltip
+						if tooltip == "" {
+							tooltip = label
+						}
+						heading := n.ButtonBase(c.Key("command-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start).Label(accessibleLabel).Tooltip(tooltip).ContextMenu(commandCopyMenu(c, cmd))
 						heading.Children(func() {
 							n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
-								transcriptSymbol(c, commandActivityIcon(item.Name), label, n.Font{Family: t.Font, Size: transcriptCaptionSize}, t.TextMuted)
-								n.Text(c, commandPreview(label)).Font(t.Font).FontSize(transcriptCaptionSize).FixedLineHeight(20).MinWidth(0).MaxLines(2).Ellipsis("…").TextColor(t.TextMuted)
+								cmdIcon := commandActivityIcon(cmd)
+								if info.IconPresentation != "" {
+									cmdIcon = activityIcon(info.IconPresentation)
+								}
+								transcriptSymbol(c, cmdIcon, label, n.Font{Family: t.Font, Size: transcriptCaptionSize}, t.TextMuted)
+								title := n.Text(c, commandPreview(label)).Font(t.Font).FontSize(transcriptCaptionSize).FixedLineHeight(20).MinWidth(0).TextColor(toolTargetColor(t))
+								if info.Verb == "" && info.CodeTarget {
+									title.MaxLines(2).Ellipsis("…")
+								} else {
+									title.SingleLine().Ellipsis("…")
+								}
 								if hasOutput && kind != "background" {
 									angle := float32(0)
 									if v.Model.Collapsed[key] {
@@ -670,12 +691,12 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 					}
 					drawOutput := func(item domain.Item) {
 						n.Column(c).FillWidth().Gap(6).Children(func() {
-
-							if item.Text != "" {
-								resultText(c.Key("output"), strings.TrimRight(item.Text, "\r\n"), outputColor, func(e n.Element) { e.Font(outputFont).FontSize(11).FixedLineHeight(18).Selectable() })
+							text := conversationui.CommandOutputText(item)
+							if text != "" {
+								resultText(c.Key("output"), text, outputColor, func(e n.Element) { e.Font(outputFont).FontSize(11).FixedLineHeight(18).Selectable() })
 							}
 							for i, part := range item.Parts {
-								if part.Text != "" && part.Text != item.Text {
+								if part.Text != "" && part.Text != text {
 									resultText(c.Key(fmt.Sprint("part", i)), part.Text, t.TextMuted, func(e n.Element) { e.FontSize(12).Selectable() })
 								}
 							}

@@ -162,3 +162,47 @@ func TestToolPresentationsDistinguishFileEditAndWeb(t *testing.T) {
 		t.Fatalf("webSearch presentation = %q, want web", webItem.Presentation)
 	}
 }
+
+func TestCommandExecutionExtractsStructuredCommandActions(t *testing.T) {
+	n := NewNormalizer()
+	n.Bind("t", "s", true)
+
+	// Pure read action preserved across item/started -> outputDelta -> item/completed.
+	started, _, err := n.Feed([]byte(`{"method":"item/started","params":{"threadId":"t","turnId":"u","item":{"id":"r1","type":"commandExecution","command":"sed -n \"1,80p\" device/registry.go","commandActions":[{"type":"read","command":"sed -n \"1,80p\" device/registry.go","name":"registry.go","path":"/fixture/shioji/device/registry.go"}],"status":"inProgress"}}}`))
+	if err != nil || len(started) != 1 || started[0].Item == nil {
+		t.Fatalf("unexpected start events: %+v %v", started, err)
+	}
+	if len(started[0].Item.CommandActions) != 1 || started[0].Item.CommandActions[0].Type != "read" || started[0].Item.CommandActions[0].Path != "/fixture/shioji/device/registry.go" {
+		t.Fatalf("started commandActions = %+v", started[0].Item.CommandActions)
+	}
+
+	delta, _, err := n.Feed([]byte(`{"method":"item/commandExecution/outputDelta","params":{"threadId":"t","turnId":"u","itemId":"r1","delta":"package device\n"}}`))
+	if err != nil || len(delta) != 1 || delta[0].Item == nil || len(delta[0].Item.CommandActions) != 1 {
+		t.Fatalf("delta lost commandActions: %+v %v", delta, err)
+	}
+
+	completed, _, err := n.Feed([]byte(`{"method":"item/completed","params":{"threadId":"t","turnId":"u","item":{"id":"r1","type":"commandExecution","command":"sed -n \"1,80p\" device/registry.go","commandActions":[{"type":"read","command":"sed -n \"1,80p\" device/registry.go","name":"registry.go","path":"/fixture/shioji/device/registry.go"}],"aggregatedOutput":"package device\n","exitCode":0,"status":"completed"}}}`))
+	if err != nil || len(completed) != 1 || completed[0].Item == nil || len(completed[0].Item.CommandActions) != 1 {
+		t.Fatalf("completed commandActions = %+v %v", completed, err)
+	}
+
+	// Unknown or mixed unknown actions are dropped so generic commands stay raw.
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"unknown", `[{"type":"unknown","command":"go test ./..."}]`},
+		{"mixed with unknown", `[{"type":"read","name":"a.go","path":"/repo/a.go"},{"type":"unknown","command":"go test ./..."}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := normalizeItem(wire.Item{
+				Type:    "commandExecution",
+				Command: "go test ./...",
+				Fields:  map[string]json.RawMessage{"commandActions": json.RawMessage(tc.raw)},
+			}, true)
+			if len(item.CommandActions) != 0 {
+				t.Fatalf("expected nil CommandActions for %s, got %+v", tc.name, item.CommandActions)
+			}
+		})
+	}
+}

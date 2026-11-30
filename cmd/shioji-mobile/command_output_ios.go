@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -39,7 +40,7 @@ func commandTool(item domain.Item) bool {
 }
 
 func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool, mark *markdown.RangeDecoration, name, font string) {
-	display := strings.TrimRight(item.Text, "\r\n")
+	display := conversationui.CommandOutputText(item)
 	live := !item.Final && (item.Status == "running" || item.Status == "starting")
 	previouslyLive, previouslyOpen := s.live, s.open
 	s.live, s.open = live, open && display != ""

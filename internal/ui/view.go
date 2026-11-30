@@ -1699,6 +1699,10 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 }
 
 func (v *View) item(c *n.Context, t *n.Theme, item domain.Item) {
+	v.itemWithTitle(c, t, item, nil)
+}
+
+func (v *View) itemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo) {
 	switch item.Kind {
 	case "user", "command":
 		v.historyUserMessage(c, t, item)
@@ -1706,7 +1710,7 @@ func (v *View) item(c *n.Context, t *n.Theme, item domain.Item) {
 		v.assistantReply(c, item)
 	case "tool":
 		if !commandItem(item) {
-			v.activityItem(c, t, item)
+			v.activityItemWithTitle(c, t, item, titleInfo)
 			return
 		}
 		item.Presentation = "command"
@@ -1714,7 +1718,7 @@ func (v *View) item(c *n.Context, t *n.Theme, item domain.Item) {
 		n.Column(c).FillWidth().Children(func() {
 			key := v.commandOutputKey(item.ID, "")
 			hasBody := commandHasBody(item)
-			heading := v.activityHeading(c, t, item, key, hasBody)
+			heading := v.activityHeading(c, t, item, key, hasBody, titleInfo)
 			if heading.Clicked() && hasBody {
 				if list := v.lists[v.Model.SessionID]; len(item.Parts)+len(item.Files) > 0 && list != nil {
 					list.KeepRowWithinContent(v.currentTranscriptRow, heading.Bounds().Y-list.Bounds(c).Y)
@@ -1724,7 +1728,7 @@ func (v *View) item(c *n.Context, t *n.Theme, item domain.Item) {
 			v.commandOutput(c, t, item, heading)
 		})
 	case "activity", "reasoning":
-		v.activityItem(c, t, item)
+		v.activityItemWithTitle(c, t, item, titleInfo)
 	case "request_result":
 		v.requestResult(c, t, item)
 	case "request":

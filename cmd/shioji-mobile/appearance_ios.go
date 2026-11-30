@@ -57,15 +57,17 @@ func mobileHorizontalTransition(percent float32) ui.ElementTransition {
 }
 
 type colors struct {
-	canvas, panel, inset, selected, ink, secondary, line, active, warning ui.Color
-	floating, floatingEdge, floatingShadow, floatingContactShadow         ui.Color
-	diffRemoved, diffAddedFill, diffRemovedFill                           ui.Color
+	canvas, panel, inset, selected, ink, secondary, line, active, warning, danger ui.Color
+	toolVerb, toolTarget                                                          ui.Color
+	floating, floatingEdge, floatingShadow, floatingContactShadow                 ui.Color
+	diffRemoved, diffAddedFill, diffRemovedFill                                   ui.Color
 }
 
 var lightColors = colors{
 	canvas: ui.Hex("#ffffff"), panel: ui.Hex("#f7f7f9"), inset: ui.Hex("#f1f1f3"), selected: ui.Hex("#ececef"),
 	ink: ui.Hex("#18181b"), secondary: ui.Hex("#66666e"), line: ui.RGBA(24, 24, 27, .09),
-	active: ui.Hex("#157141"), warning: ui.Hex("#8f4c00"),
+	active: ui.Hex("#157141"), warning: ui.Hex("#8f4c00"), danger: ui.Hex("#b32d36"),
+	toolVerb: ui.Hex("#74747d"), toolTarget: ui.Hex("#2e2e32"),
 	floating: ui.Hex("#ffffff"), floatingEdge: ui.RGBA(24, 24, 27, .09).Alpha(.55),
 	floatingShadow: ui.Hex("#17171b").Alpha(.08), floatingContactShadow: ui.Hex("#17171b").Alpha(.045),
 	diffRemoved: ui.Hex("#b32d36"), diffAddedFill: ui.Hex("#e9f6ee"), diffRemovedFill: ui.Hex("#fbecee"),
@@ -74,7 +76,8 @@ var lightColors = colors{
 var darkColors = colors{
 	canvas: ui.Hex("#111113"), panel: ui.Hex("#18181b"), inset: ui.Hex("#222225"), selected: ui.Hex("#36363b"),
 	ink: ui.Hex("#f2f2f4"), secondary: ui.Hex("#a3a3ad"), line: ui.RGBA(255, 255, 255, .09),
-	active: ui.Hex("#79d39b"), warning: ui.Hex("#ff9f0a"),
+	active: ui.Hex("#79d39b"), warning: ui.Hex("#ff9f0a"), danger: ui.Hex("#ff8086"),
+	toolVerb: ui.Hex("#8a8a94"), toolTarget: ui.Hex("#d4d4d8"),
 	floating: ui.Hex("#232326"), floatingEdge: ui.Hex("#ffffff").Alpha(.13),
 	floatingShadow: ui.Hex("#000000").Alpha(.27), floatingContactShadow: ui.Hex("#000000").Alpha(.33),
 	diffRemoved: ui.Hex("#ff9498"), diffAddedFill: ui.Hex("#182b20"), diffRemovedFill: ui.Hex("#322025"),

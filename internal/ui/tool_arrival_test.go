@@ -58,9 +58,9 @@ func toolLabelContrast(im *image.RGBA, r n.Rect, dark bool) int {
 	for y := int(r.Y); y < int(r.Y+r.H); y++ {
 		for x := int(r.X); x < int(r.X+150) && x < int(r.X+r.W); x++ {
 			p := im.RGBAAt(x, y)
-			value := int(p.R)
+			value := max(int(p.R), int(p.G), int(p.B))
 			if !dark {
-				value = 255 - value
+				value = max(255-int(p.R), 255-int(p.G), 255-int(p.B))
 			}
 			contrast = max(contrast, value)
 		}

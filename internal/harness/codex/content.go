@@ -248,6 +248,7 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 		item.Name = bounded(source.Command)
 		item.Text = bounded(source.AggregatedOutput)
 		item.ExitCode = source.ExitCode
+		item.CommandActions = normalizeCommandActions(source.Fields["commandActions"])
 	case "fileChange":
 		item.Presentation = "file-edit"
 		var files []struct {
@@ -431,6 +432,44 @@ func textualResource(mime string) bool {
 	return strings.HasPrefix(mime, "text/") || mime == "application/json" || mime == "application/xml" || mime == "application/javascript" || mime == "application/x-sh" || strings.HasSuffix(mime, "+json") || strings.HasSuffix(mime, "+xml")
 }
 
+func normalizeCommandActions(raw json.RawMessage) []domain.CommandAction {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var actions []struct {
+		Type  string `json:"type"`
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		Query string `json:"query"`
+	}
+	if json.Unmarshal(raw, &actions) != nil || len(actions) == 0 {
+		return nil
+	}
+	out := make([]domain.CommandAction, 0, min(len(actions), 32))
+	for _, action := range actions {
+		switch action.Type {
+		case "read", "listFiles", "search":
+		default:
+			// Any unknown or unrecognized action means the command performs arbitrary
+			// shell work beyond pure read/list/search; fall back to the raw command.
+			return nil
+		}
+		if len(out) >= 32 {
+			continue
+		}
+		out = append(out, domain.CommandAction{
+			Type:  action.Type,
+			Name:  boundedTo(strings.TrimSpace(action.Name), 512),
+			Path:  boundedTo(strings.TrimSpace(action.Path), 512),
+			Query: boundedTo(strings.TrimSpace(action.Query), 512),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func limitItem(item *domain.Item) {
 	for {
 		encoded, _ := json.Marshal(item)
@@ -445,6 +484,11 @@ func limitItem(item *domain.Item) {
 		}
 		shrink(&item.Name)
 		shrink(&item.Text)
+		for i := range item.CommandActions {
+			shrink(&item.CommandActions[i].Name)
+			shrink(&item.CommandActions[i].Path)
+			shrink(&item.CommandActions[i].Query)
+		}
 		for i := range item.Parts {
 			shrink(&item.Parts[i].Text)
 			shrink(&item.Parts[i].Label)

@@ -19,11 +19,12 @@ func TestActivityStatusStaysBesideItsTitle(t *testing.T) {
 			for _, kind := range []string{"agents", "reasoning", "files", "search", "mcp", "wait"} {
 				t.Run(fmt.Sprintf("%s/dark=%v/width=%d", kind, dark, width), func(t *testing.T) {
 					v := New(layoutModel(), nil, "")
-					item := domain.Item{ID: "activity", Kind: "tool", Presentation: kind, Name: "检查边界条件", Text: "结果", Status: "completed", Final: true}
-					wantStatus := "已完成"
+					item := domain.Item{ID: "activity", Kind: "tool", Presentation: kind, Name: "检查边界条件", Text: "结果", Status: "running", Final: false}
+					wantStatus := "进行中"
 					if kind == "reasoning" {
 						item.Kind = "activity"
 						item.Status = "interrupted"
+						item.Final = true
 						wantStatus = "已中断"
 					}
 					ui := n.NewTester(func(c *n.Context) {

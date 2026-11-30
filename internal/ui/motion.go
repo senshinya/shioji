@@ -76,11 +76,15 @@ func controlFeedback(c *n.Context, e n.Element, radius float32, primary ...bool)
 }
 
 func textHoverColor(c *n.Context, e n.Element, rest n.Color) n.Color {
+	return namedTextHoverColor(c, e, "text-hover", rest)
+}
+
+func namedTextHoverColor(c *n.Context, e n.Element, key string, rest n.Color) n.Color {
 	target := rest
 	if e.Hovered() || e.FocusVisible() || e.Pressed() {
 		target = c.Theme().Text
 	}
-	return e.AnimateColor("text-hover", target, motionAnimation(c, 120*time.Millisecond))
+	return e.AnimateColor(key, target, motionAnimation(c, 120*time.Millisecond))
 }
 
 func motionAnimation(c *n.Context, duration time.Duration) n.Animation {

@@ -107,14 +107,20 @@ func TestWaitTimelineUsesAlignedUniformTypography(t *testing.T) {
 						ui.SetScale(scale)
 						ui.Advance(time.Second)
 						saveNativeSkillImage(t, ui, fmt.Sprintf("wait-alignment-dark-%v-scale-%g-name-%s-final-%v.png", dark, scale, name, final))
-						caption, ok := ui.Find(activityStatus(status))
-						if !ok {
-							t.Fatal("missing wait status")
-						}
 						font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: transcriptCaptionSize}
-						width, _ := n.ShapeText(activityStatus(status), font, 0).Size()
-						if math.Abs(float64(caption.W-width)) > .5 {
-							t.Errorf("status does not share the heading's font size: width=%g want=%g", caption.W, width)
+						if final {
+							if ui.HasText(activityStatus(status)) {
+								t.Fatal("settled completed wait status should be silenced")
+							}
+						} else {
+							caption, ok := ui.Find(activityStatus(status))
+							if !ok {
+								t.Fatal("missing wait status")
+							}
+							width, _ := n.ShapeText(activityStatus(status), font, 0).Size()
+							if math.Abs(float64(caption.W-width)) > .5 {
+								t.Errorf("status does not share the heading's font size: width=%g want=%g", caption.W, width)
+							}
 						}
 						im := ui.Image()
 						bg := im.RGBAAt(0, 0)

@@ -17,9 +17,10 @@ type transcriptRow struct {
 	end         int // original event index; -1 for an expanded group heading
 	group       string
 	count       int
-	toolParent  string
-	toolTitle   bool
-	toolStatus  bool
+	toolParent    string
+	toolTitle     bool
+	toolTitleInfo *conversationui.ToolTitleInfo
+	toolStatus    bool
 	toolReveal  float32
 	toolGap     bool
 	opacity     float32
@@ -641,6 +642,10 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		rows = append(rows, heading)
 		morph, morphP := v.activeToolGroupMorph(key)
 		closingMorph := morph != nil && morph.wasOpen && disclosure.Closed()
+		var disambiguated map[string]conversationui.ToolTitleInfo
+		if show {
+			disambiguated = conversationui.DisambiguateToolTitles(items[i:end])
+		}
 		for j := i; show && j < end; j++ {
 			if domain.HistorySpacer(items[j]) || (liveTail && liveCompactionID != "" && items[j].ID == liveCompactionID) {
 				if !rows[len(rows)-1].toolTitle {
@@ -653,7 +658,12 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				continue
 			}
 			progress := min(opacity, arrival(items[j].ID))
-			rows = append(rows, transcriptRow{key: items[j].ID, item: items[j], end: j, toolParent: key, opacity: progress})
+			var titleInfo *conversationui.ToolTitleInfo
+			if info, ok := disambiguated[items[j].ID]; ok {
+				infoCopy := info
+				titleInfo = &infoCopy
+			}
+			rows = append(rows, transcriptRow{key: items[j].ID, item: items[j], end: j, toolParent: key, toolTitleInfo: titleInfo, opacity: progress})
 		}
 		// Keep the outgoing status slot in the same height reveal when
 		// another item takes over. The status renderer checks the current owner.
@@ -1104,10 +1114,18 @@ func toolGroupResult(items []domain.Item) string {
 
 func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, inset float32) {
 	icon := activityIcon(row.item.Presentation)
-	label, _ := conversationui.ToolTitle(row.item)
+	var info conversationui.ToolTitleInfo
+	if row.toolTitleInfo != nil {
+		info = *row.toolTitleInfo
+	} else {
+		info = conversationui.ParseToolTitle(row.item)
+	}
+	label := info.Full()
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-	if commandItem(row.item) {
-		icon = commandActivityIcon(row.item.Name)
+	if info.IconPresentation != "" {
+		icon = activityIcon(info.IconPresentation)
+	} else if commandItem(row.item) {
+		icon = commandActivityIcon(conversationui.ToolCommand(row.item))
 	}
 	morphP := float32(0)
 	if domain.ReasoningSummary(row.item) {
@@ -1137,7 +1155,7 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 			ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
 		v.decoratePlainFind(c, text, row.item, nil)
 	} else {
-		v.item(c, t, row.item)
+		v.itemWithTitle(c, t, row.item, row.toolTitleInfo)
 	}
 	// The rail starts below the 20 DIP glyph slot, so the icon paints flat
 	// without an opaque mask or offscreen compositing layer during disclosure.

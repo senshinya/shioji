@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -492,47 +491,72 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	}
 }
 
+func isMobileInlineWait(item domain.Item) bool {
+	return item.Presentation == "wait" && item.Name != "Monitor"
+}
+
+func mobileToolStatus(item domain.Item, p colors) (string, ui.Color, bool) {
+	if item.Final && item.ExitCode != nil && *item.ExitCode != 0 {
+		return fmt.Sprintf("退出码 %d", *item.ExitCode), p.danger, true
+	}
+	switch item.Status {
+	case "", "completed":
+		return "", ui.Color{}, false
+	case "starting":
+		return "正在启动", p.secondary, false
+	case "running":
+		return "进行中", p.secondary, false
+	case "failed":
+		return "调用失败", p.danger, true
+	case "declined":
+		return "已拒绝", p.warning, true
+	case "interrupted":
+		return "已中断", p.warning, true
+	case "stopped":
+		return "已停止", p.warning, true
+	case "unknown":
+		return "状态未知", p.secondary, false
+	default:
+		return "", ui.Color{}, false
+	}
+}
+
 func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, open *bool, mark *markdown.RangeDecoration, grouped bool, list *ui.ListState, anchors ...func()) ui.Element {
+	return a.toolItemWithTitle(c, parent, session, item, nil, open, mark, grouped, list, anchors...)
+}
+
+func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, titleInfo *conversationui.ToolTitleInfo, open *bool, mark *markdown.RangeDecoration, grouped bool, list *ui.ListState, anchors ...func()) ui.Element {
 	item = conversationui.ToolForDisplay(conversationui.ReasoningForDisplay(item))
 	p := palette(c)
-	name, inlineFile := conversationui.ToolTitle(item)
+	var info conversationui.ToolTitleInfo
+	if titleInfo != nil {
+		info = *titleInfo
+	} else {
+		info = conversationui.ParseToolTitle(item)
+	}
+	name, inlineFile := info.Full(), info.InlinePath
 	presentation := item.Presentation
 	if domain.ReasoningSummary(item) {
 		presentation = "reasoning"
 	}
 	if presentation == "reasoning" && name == "" {
 		name = "思考摘要"
+		info.Target = name
 	}
 	if name == "" {
 		name = "工具活动"
+		info.Target = name
 	}
 	isCommand := commandTool(item)
-	symbol := mobileToolItemIcon(item)
-	size, ink := float32(captionTextSize), p.ink
+	cmd := conversationui.ToolCommand(item)
+	symbol := mobileToolItemIconWithTitle(item, info)
+	size := float32(captionTextSize)
 	font := mobileStatusFont(c, size)
-	if grouped {
-		ink = p.secondary
-	}
 	lineHeight := mobileStatusLineHeight(font)
-	titleName := name
-	if isCommand {
-		titleName = strings.Join(strings.Fields(name), " ")
-	}
-	status := map[string]string{
-		"starting": "正在启动", "running": "进行中", "completed": "已完成",
-		"failed": "调用失败", "declined": "已拒绝", "interrupted": "已中断",
-		"stopped": "已停止", "unknown": "状态未知",
-	}[item.Status]
-	if domain.ReasoningSummary(item) && item.Status == "completed" {
-		status = ""
-	}
-	issue := item.Status == "failed" || item.Status == "interrupted" || item.Status == "declined"
-	if item.Final && item.ExitCode != nil && *item.ExitCode != 0 {
-		status = fmt.Sprintf("退出码 %d", *item.ExitCode)
-		issue = true
-	}
+	inlineWait := isMobileInlineWait(item)
+	status, statusColor, issue := mobileToolStatus(item, p)
 	duration := ""
-	if item.Presentation == "wait" {
+	if inlineWait {
 		for _, part := range item.Parts {
 			if part.Kind == "text" && part.Label == "时长" && part.Text != "" {
 				duration = part.Text
@@ -540,30 +564,84 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 			}
 		}
 	}
-	hasText := item.Text != "" && (!isCommand || strings.TrimRight(item.Text, "\r\n") != "")
-	hasBody := item.Presentation != "wait" && (hasText || len(item.Parts) != 0 || len(item.Files) != 0 || item.Truncated)
+	text, parts, raw := conversationui.ToolResult(item)
+	hasText := text != ""
+	if isCommand {
+		hasText = conversationui.CommandOutputText(item) != ""
+	}
+	hasBody := !inlineWait && (hasText || len(parts) != 0 || len(raw) != 0 || len(item.Files) != 0 || item.Truncated)
 	if open == nil {
 		open = ui.Local(c.Root(), "tool:"+session.ID+":"+item.ID, func() bool {
 			return !item.Final && !a.model.Preferences.CollapseLatestTools
 		})
+	}
+	compactWidth, _ := c.Size()
+	omitMeta := compactWidth > 0 && compactWidth < 430 && info.Target != ""
+	twoTone := item.Kind == "tool" && !inlineWait
+	verbColor := p.secondary
+	targetColor := p.ink
+	if grouped {
+		targetColor = p.secondary
+	}
+	if twoTone {
+		verbColor = p.toolVerb
+		targetColor = p.toolTarget
 	}
 	var disclosureProgress float32
 	children := func() {
 		if !grouped {
 			mobileToolGlyph(c, symbol, name, font)
 		}
-		title := label(c, titleName, size, ink).Font(font.Family).FixedLineHeight(lineHeight).
-			MinWidth(0).MaxLines(2).Ellipsis("…").Shrink(1)
+		var spans []ui.Span
+		if info.Verb != "" {
+			vColor := verbColor
+			if info.Target == "" {
+				vColor = targetColor
+			}
+			spans = append(spans, ui.Span{Text: info.Verb, Color: vColor})
+		}
+		if info.Verb != "" && info.Target != "" {
+			sep := info.Separator
+			if sep == "" {
+				sep = " "
+			}
+			spans = append(spans, ui.Span{Text: sep, Color: verbColor})
+		}
+		if info.Target != "" {
+			targetSpan := ui.Span{Text: info.Target, Color: targetColor}
+			if twoTone && info.CodeTarget {
+				if cf := a.codeFont(); cf != "" {
+					targetSpan.Font = cf
+				}
+			}
+			spans = append(spans, targetSpan)
+		}
+		if info.Meta != "" && !omitMeta {
+			prefix := " · "
+			if len(spans) == 0 {
+				prefix = ""
+			}
+			spans = append(spans, ui.Span{Text: prefix + info.Meta, Color: verbColor})
+		}
+		if len(spans) == 0 {
+			spans = []ui.Span{{Text: name, Color: targetColor}}
+		}
+		var title ui.Element
+		if len(spans) == 1 && spans[0].Font == "" {
+			title = label(c, spans[0].Text, size, spans[0].Color).Font(font.Family).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1)
+		} else {
+			title = ui.RichText(c, spans...).Font(font.Family).FontSize(size).FixedLineHeight(lineHeight).TextColor(targetColor).MinWidth(0).Shrink(1)
+		}
 		if duration != "" {
-			title.SingleLine()
+			title.SingleLine().Ellipsis("…")
 			oneLine(c, duration, size, p.secondary).Shrink(0).FixedLineHeight(lineHeight)
+		} else if isCommand && info.Verb == "" && info.CodeTarget {
+			title.MaxLines(2).Ellipsis("…")
+		} else {
+			title.SingleLine().Ellipsis("…")
 		}
 		if status != "" && !(grouped && isCommand && !issue) {
-			color := p.secondary
-			if issue {
-				color = p.warning
-			}
-			oneLine(c.Key("tool-outcome"), status, size, color).Shrink(0).FixedLineHeight(lineHeight).
+			oneLine(c.Key("tool-outcome"), status, size, statusColor).Shrink(0).FixedLineHeight(lineHeight).
 				Transition(mobileFeedbackFade(mobileReplyFade)).
 				ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
 		}
@@ -614,10 +692,10 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 	var command *mobileCommandOutput
 	if isCommand {
 		command = ui.Local(heading, "command-output", func() mobileCommandOutput { return mobileCommandOutput{} })
-		if item.Name != "" {
+		if cmd != "" {
 			heading.ContextMenu(func(menu *ui.Menu) {
 				if menu.Item("复制命令").Chosen() {
-					copyTextWithFeedback(c, "copy-command", item.Name, "已复制命令")
+					copyTextWithFeedback(c, "copy-command", cmd, "已复制命令")
 				}
 			})
 		}
@@ -627,7 +705,6 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 	}
 	heading.Children(children)
 	visible := hasBody && *open
-	text, parts, raw := conversationui.ToolResult(item)
 	var rawHeightDelta float32
 	build := func(c *ui.Context) {
 		rawHeightDelta = 0

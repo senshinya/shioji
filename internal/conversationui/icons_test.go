@@ -170,11 +170,12 @@ func TestActivityIconPathSemantics(t *testing.T) {
 func TestToolTitleSupportsFileEditAndFileRead(t *testing.T) {
 	for _, presentation := range []string{"files", "file-edit", "file-read"} {
 		title, inline := ToolTitle(domain.Item{
+			Kind:         "tool",
 			Presentation: presentation,
 			Name:         "Edit",
 			Files:        []domain.FileChange{{Path: "/repo/internal/ui/typography.go", Kind: "update"}},
 		})
-		if title != "Edit typography.go" || inline != "/repo/internal/ui/typography.go" {
+		if title != "编辑 typography.go" || inline != "/repo/internal/ui/typography.go" {
 			t.Fatalf("presentation=%q: got (%q, %q)", presentation, title, inline)
 		}
 	}

@@ -111,7 +111,59 @@ func toolIssueLabel(item domain.Item) string {
 	return ""
 }
 
+func isInlineWaitItem(item domain.Item) bool {
+	return item.Presentation == "wait" && item.Name != "Monitor"
+}
+
+func toolRowStatus(item domain.Item, t *n.Theme) (string, n.Color) {
+	if item.Final {
+		if item.ExitCode != nil && *item.ExitCode != 0 {
+			return fmt.Sprintf("退出码 %d", *item.ExitCode), t.Danger
+		}
+		switch item.Status {
+		case "failed":
+			return "调用失败", t.Danger
+		case "declined":
+			return "已拒绝", t.Warning
+		case "interrupted":
+			return "已中断", t.Warning
+		case "stopped":
+			return "已停止", t.Warning
+		}
+	}
+	switch item.Status {
+	case "", "completed":
+		return "", n.Color{}
+	case "starting":
+		if item.Presentation == "command" {
+			return "", n.Color{}
+		}
+		return "正在启动", subtle(t)
+	case "running":
+		if item.Presentation == "command" {
+			return "", n.Color{}
+		}
+		return "进行中", t.TextMuted
+	case "failed":
+		return "调用失败", t.Danger
+	case "declined":
+		return "已拒绝", t.Warning
+	case "interrupted":
+		return "已中断", t.Warning
+	case "stopped":
+		return "已停止", t.Warning
+	case "unknown":
+		return "状态未知", subtle(t)
+	default:
+		return activityStatus(item.Status), subtle(t)
+	}
+}
+
 func (v *View) activityItem(c *n.Context, t *n.Theme, item domain.Item, transcriptAnchor ...bool) {
+	v.activityItemWithTitle(c, t, item, nil, transcriptAnchor...)
+}
+
+func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo, transcriptAnchor ...bool) {
 	if domain.ContinuationPresentation(item.Presentation) {
 		icon := transcriptGoalIcon
 		label := item.Name
@@ -144,30 +196,32 @@ func (v *View) activityItem(c *n.Context, t *n.Theme, item domain.Item, transcri
 	}
 	item = conversationui.ReasoningForDisplay(item)
 	key := "activity:" + v.Model.SessionID + "/" + item.ID
-	if _, seen := v.Model.Collapsed[key]; !seen && item.Presentation != "wait" {
+	inlineWait := isInlineWaitItem(item)
+	if _, seen := v.Model.Collapsed[key]; !seen && !inlineWait {
 		v.Model.Collapsed[key] = true
 	}
-	hasBody := item.Presentation != "wait" && activityHasBody(item)
+	hasBody := !inlineWait && activityHasBody(item)
 	if domain.ReasoningSummary(item) {
 		v.reasoningActivityItem(c, t, item, key, hasBody, transcriptAnchor...)
 		return
 	}
-	button := v.activityHeading(c, t, item, key, hasBody)
+	button := v.activityHeading(c, t, item, key, hasBody, titleInfo)
 	if button.Clicked() && hasBody {
 		if list := v.lists[v.Model.SessionID]; list != nil && (len(transcriptAnchor) == 0 || transcriptAnchor[0]) {
 			list.KeepRowWithinContent(v.currentTranscriptRow, button.Bounds().Y-list.Bounds(c).Y)
 		}
 		v.Model.Collapsed[key] = !v.Model.Collapsed[key]
 	}
-	if item.Presentation == "wait" {
+	if inlineWait {
 		return
 	}
 	v.activityBodyDisclosure(c, t, item, key, hasBody && !v.Model.Collapsed[key], false, false, transcriptAnchor...)
 }
 
-func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key string, hasBody bool) n.Element {
+func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key string, hasBody bool, titleInfo ...*conversationui.ToolTitleInfo) n.Element {
 	duration := ""
-	if item.Presentation == "wait" {
+	inlineWait := isInlineWaitItem(item)
+	if inlineWait {
 		for _, part := range item.Parts {
 			if part.Kind == "text" && part.Label == "时长" {
 				duration = part.Text
@@ -175,15 +229,19 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key s
 			}
 		}
 	}
-	label, filename := conversationui.ToolTitle(item)
+	var info conversationui.ToolTitleInfo
+	if len(titleInfo) > 0 && titleInfo[0] != nil {
+		info = *titleInfo[0]
+	} else {
+		info = conversationui.ParseToolTitle(item)
+	}
+	label := info.Full()
 	if label == "" {
 		label = "工具活动"
+		info.Target = label
 	}
 	command := item.Presentation == "command"
-	titleText := label
-	if command {
-		titleText = commandPreview(label)
-	}
+	cmd := conversationui.ToolCommand(item)
 	heading := c.Key("activity-heading")
 	var button n.Element
 	if hasBody {
@@ -191,37 +249,94 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key s
 	} else {
 		button = n.Row(heading)
 	}
-	color := textHoverColor(c, button, t.TextMuted)
+	twoTone := item.Kind == "tool" && !inlineWait
+	verbColor := textHoverColor(c, button, t.TextMuted)
+	targetColor := verbColor
+	if twoTone {
+		verbColor = namedTextHoverColor(c, button, "tool-verb-hover", toolVerbColor(t))
+		targetColor = namedTextHoverColor(c, button, "tool-target-hover", toolTargetColor(t))
+	}
 	button.AlignSelf(n.Start).MinHeight(20).Justify(n.Start)
+	accessibleLabel := label
+	if command && cmd != "" && info.Verb == "" && info.CodeTarget {
+		accessibleLabel = cmd
+	}
 	if hasBody || command {
-		button.Label(label)
+		button.Label(accessibleLabel)
 	}
 	if command {
-		button.Tooltip(label).ContextMenu(commandCopyMenu(c, item.Name))
+		button.ContextMenu(commandCopyMenu(c, cmd))
 	}
-	if filename != "" {
-		button.Tooltip(filename)
+	tooltipText := info.Tooltip
+	if tooltipText == "" {
+		tooltipText = label
+	}
+	hasDistinctTooltip := info.Tooltip != "" && info.Tooltip != label && !(command && info.Verb == "" && info.CodeTarget && info.Tooltip == cmd)
+	if hasDistinctTooltip {
+		button.Tooltip(info.Tooltip)
 	}
 	button.Children(func() {
 		n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
 			font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
 			metadataMotion := resultBlockMotion(c)
 			if item.Kind == "activity" {
-				transcriptSymbol(c, activityIcon(item.Presentation), label, font, color)
+				transcriptSymbol(c, activityIcon(item.Presentation), label, font, verbColor)
 			}
-			title := n.Text(c, titleText).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)}).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).MinWidth(0).MaxLines(2).Ellipsis("…")
-			if duration != "" {
-				title.SingleLine()
-				n.Text(c.Key("wait-duration"), duration).SingleLine().Shrink(0).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color)
-			}
-			title.TooltipWhenTruncated(label)
-			if issue := toolIssueLabel(item); issue != "" || !command && item.Status != "" {
-				status := activityStatus(item.Status)
-				if issue != "" {
-					status = issue
+			var spans []n.Span
+			if info.Verb != "" {
+				vColor := verbColor
+				if info.Target == "" {
+					vColor = targetColor
 				}
+				spans = append(spans, n.Span{Text: info.Verb, Color: vColor})
+			}
+			if info.Verb != "" && info.Target != "" {
+				sep := info.Separator
+				if sep == "" {
+					sep = " "
+				}
+				spans = append(spans, n.Span{Text: sep, Color: verbColor})
+			}
+			if info.Target != "" {
+				targetSpan := n.Span{Text: info.Target, Color: targetColor}
+				if twoTone && info.CodeTarget && v.Model.Preferences.CodeFont != "" {
+					targetSpan.Font = v.Model.Preferences.CodeFont
+				}
+				spans = append(spans, targetSpan)
+			}
+			if info.Meta != "" {
+				prefix := " · "
+				if len(spans) == 0 {
+					prefix = ""
+				}
+				spans = append(spans, n.Span{Text: prefix + info.Meta, Color: verbColor})
+			}
+			if len(spans) == 0 {
+				spans = []n.Span{{Text: label, Color: targetColor}}
+			}
+			var title n.Element
+			if len(spans) == 1 {
+				title = n.Text(c, spans[0].Text).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)}).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(spans[0].Color).MinWidth(0)
+				if spans[0].Font != "" {
+					title.Font(spans[0].Font)
+				}
+			} else {
+				title = n.RichText(c, spans...).ContentTransition(n.ContentTransition{Morph: true, Animation: animationPointer(c, 180*time.Millisecond)}).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(targetColor).MinWidth(0)
+			}
+			if command && info.Verb == "" && info.CodeTarget {
+				title.MaxLines(2).Ellipsis("…")
+			} else {
+				title.SingleLine().Ellipsis("…")
+			}
+			if duration != "" {
+				n.Text(c.Key("wait-duration"), duration).SingleLine().Shrink(0).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(verbColor)
+			}
+			if !hasDistinctTooltip {
+				title.TooltipWhenTruncated(tooltipText)
+			}
+			if status, statusColor := toolRowStatus(item, t); status != "" {
 				animation := motionAnimation(c, 160*time.Millisecond)
-				n.Text(c.Key("activity-status"), status).SingleLine().Shrink(0).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).
+				n.Text(c.Key("activity-status"), status).SingleLine().Shrink(0).FontSize(font.Size).FixedLineHeight(20).TextColor(statusColor).
 					ContentTransition(n.ContentTransition{Animation: &animation}).Transition(metadataMotion)
 			}
 			if hasBody {
@@ -229,7 +344,7 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key s
 				if v.Model.Collapsed[key] {
 					angle = -90
 				}
-				inlineSymbol(c.Key("activity-chevron"), transcriptChevron, label, font, 14, color, angle).Shrink(0).Transition(metadataMotion)
+				inlineSymbol(c.Key("activity-chevron"), transcriptChevron, label, font, 14, verbColor, angle).Shrink(0).Transition(metadataMotion)
 			}
 		})
 	})

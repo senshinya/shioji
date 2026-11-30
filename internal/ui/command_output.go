@@ -7,6 +7,7 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -61,12 +62,12 @@ type commandOutputState struct {
 }
 
 func commandHasBody(item domain.Item) bool {
-	return activityHasBody(item) || item.Truncated
+	return conversationui.CommandOutputText(item) != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0 || item.Truncated
 }
 
 func (v *View) commandOutput(c *n.Context, t *n.Theme, item domain.Item, heading n.Element) {
 	const height = 160
-	display := strings.TrimRight(item.Text, "\r\n")
+	display := conversationui.CommandOutputText(item)
 	key := v.commandOutputKey(item.ID, "")
 	// The heading exists before stdout does. Preserve the running state there,
 	// including a short command whose start/completion share one UI frame.

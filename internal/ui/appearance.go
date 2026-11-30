@@ -13,6 +13,18 @@ func subtle(t *n.Theme) n.Color {
 	}
 	return n.Hex("#707070")
 }
+
+// Two-tone neutral gray hierarchy for single-line tool call headings:
+// verb and secondary metadata stay muted while the primary target steps up.
+func toolVerbColor(t *n.Theme) n.Color {
+	return subtle(t)
+}
+func toolTargetColor(t *n.Theme) n.Color {
+	if t.Dark {
+		return n.Hex("#d4d4d4")
+	}
+	return n.Hex("#2e2e2e")
+}
 func codeSurface(t *n.Theme) n.Color {
 	if t.Dark {
 		return n.Hex("#1b1b1b")

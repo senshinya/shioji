@@ -141,6 +141,7 @@ type Item struct {
 	SentAt             *time.Time          `json:"sentAt,omitempty"`
 	Attachments        []Attachment        `json:"attachments,omitempty"`
 	Presentation       string              `json:"presentation,omitempty"`
+	CommandActions     []CommandAction     `json:"commandActions,omitempty"`
 	Parts              []ContentPart       `json:"parts,omitempty"`
 	Files              []FileChange        `json:"files,omitempty"`
 	Agents             []AgentActivity     `json:"agents,omitempty"`
@@ -164,6 +165,12 @@ type ContentPart struct {
 	Kind       string      `json:"kind"`
 	Label      string      `json:"label,omitempty"`
 	Text       string      `json:"text"`
+}
+type CommandAction struct {
+	Type  string `json:"type"`
+	Name  string `json:"name,omitempty"`
+	Path  string `json:"path,omitempty"`
+	Query string `json:"query,omitempty"`
 }
 type FileChange struct {
 	Path        string `json:"path"`
