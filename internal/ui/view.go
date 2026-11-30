@@ -1348,6 +1348,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	}
 	var heldSteer *domain.Item
 	detail.Items, heldSteer = v.holdSteerMessage(c, detail)
+	detail.Items = withOrderedGoalContinuationItems(detail.Items)
 	rows := v.transcriptRows(detail.Items)
 	rows = v.revealFindTarget(rows, reopening)
 	rows = v.contextRows(rows)
@@ -1543,9 +1544,9 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		if entry.footer != "" && row < len(rows) && rows[row].item.Presentation == domain.GoalContinuationPresentation {
 			bottom = 8
 		}
-		// A compaction at the end of the transcript has no reply footer to
+		// A standalone compaction at the end of the transcript has no reply footer to
 		// provide reading clearance above the dock.
-		if row == len(rows) && item.Presentation == "compaction" {
+		if row == len(rows) && item.Presentation == "compaction" && entry.toolParent == "" && !entry.toolTitle {
 			bottom = 32
 		}
 		// Inline and trailing live status use the same 24 DIP reading slot.
@@ -1559,7 +1560,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 				bottom = 4 + 4*entry.toolReveal
 			}
 		}
-		if item.Presentation == "compaction" && row < len(rows) && rows[row].footer == item.TurnID && rows[row].replyBefore == nil && v.Model.Connected {
+		if entry.toolParent == "" && !entry.toolTitle && item.Presentation == "compaction" && row < len(rows) && rows[row].footer == item.TurnID && rows[row].replyBefore == nil && v.Model.Connected {
 			turn := turns[item.TurnID]
 			if turn.Status.Active() && v.runningActivity(turn).compaction == item.ID {
 				bottom = 24 - 20
@@ -1752,8 +1753,9 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		state = "disconnected"
 	}
 	activity := v.runningActivity(turn)
+	standaloneCompaction := activity.compaction != "" && !v.compactionInToolSpan(v.Model.Details[v.Model.SessionID], activity.compaction)
 	liveEmptyReasoning := v.runningReasoning != "" && activity.hiddenReasoning && v.activityTurn == turn.ID
-	delegated := activity.sending == "" && turn.Status.Active() && ((v.runningGroup != "" && v.activityTurn == turn.ID) || liveEmptyReasoning || v.Model.Connected && activity.compaction != "")
+	delegated := activity.sending == "" && turn.Status.Active() && ((v.runningGroup != "" && v.activityTurn == turn.ID) || liveEmptyReasoning || v.Model.Connected && standaloneCompaction)
 	waiting := activity.sending == "" && turn.Status.Active() && v.Model.Connected && activity.waiting
 	if preparing != "" || turn.Status == "running" || turn.Status == "starting" {
 		frame.MinHeight(0)
@@ -1763,7 +1765,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	}
 	// A tool-to-prose handoff already has its final footer height. A second
 	// entrance/height animation would clip the new dot and move it on screen.
-	if p := v.runningProgress; activity.compaction == "" && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
+	if p := v.runningProgress; !standaloneCompaction && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
 		frame.Height(24).Children(func() {
 			n.Column(c.Key("natural-content")).FillWidth().Children(func() {
 				// Retain the running row's exit for a later insertion, with no
@@ -1790,14 +1792,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		}
 	}
 	if delegated && !waiting {
-		if activity.compaction != "" {
-			replacement = activity.compaction
-			if key := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, replacement)]; key != "" {
-				replacement = key
-			}
-		} else if liveEmptyReasoning {
-			replacement = v.runningReasoning
-		} else if v.runningGroup != "" && v.activityTurn == turn.ID {
+		if v.runningGroup != "" && v.activityTurn == turn.ID {
 			morph, _ := v.activeToolGroupMorph(v.runningGroup)
 			closedIdle := v.Model.ToolDisclosure(v.runningGroup).Closed() && v.toolMotions[v.runningGroup] == nil
 			if morph != nil && morph.keepStatus {
@@ -1805,6 +1800,13 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 			} else if closedIdle && (morph == nil || morph.origin.wasLive) {
 				replacement = v.runningGroup
 			}
+		} else if standaloneCompaction {
+			replacement = activity.compaction
+			if key := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, replacement)]; key != "" {
+				replacement = key
+			}
+		} else if liveEmptyReasoning {
+			replacement = v.runningReasoning
 		}
 	}
 	wasDelegated := n.Local(frame, "was-delegated", func() bool { return false })

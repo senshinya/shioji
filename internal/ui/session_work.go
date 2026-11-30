@@ -852,7 +852,7 @@ func (v *View) positionWorkSource(c *n.Context, state *n.ListState, rows []trans
 			return
 		}
 	}
-	items := v.Model.Details[v.Model.SessionID].Items
+	items := withOrderedGoalContinuationItems(v.Model.Details[v.Model.SessionID].Items)
 	target := slices.IndexFunc(items, func(item domain.Item) bool { return item.ID == source.ID })
 	if target < 0 {
 		return

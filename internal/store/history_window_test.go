@@ -247,3 +247,59 @@ func TestHistoryToolGroupSpansReasoningAndAutomaticApproval(t *testing.T) {
 		t.Fatal("SummaryOnly on standalone reasoning without tools should fail")
 	}
 }
+
+func TestHistoryToolGroupSpansCompactionAndKeepsStandaloneCompactionOut(t *testing.T) {
+	s := open(t)
+	w := workspace(t, s)
+	op, err := s.Accept(domain.Submission{OperationID: "compaction-group", WorkspaceID: w.ID, Text: "check", Config: domain.RunConfig{Model: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upsert := func(turnID, id, kind, presentation string) domain.Item {
+		t.Helper()
+		ev, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{
+			ID: id, TurnID: turnID, Kind: kind, Presentation: presentation,
+			Name: id, Status: "completed", Final: true,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *ev.Item
+	}
+	lead := upsert("t", "lead-compact", "activity", "compaction")
+	firstCall := upsert("t", "first-call", "tool", "files")
+	mid := upsert("t", "mid-compact", "activity", "compaction")
+	secondCall := upsert("t", "second-call", "tool", "command")
+	tail := upsert("t", "tail-compact", "activity", "compaction")
+	wantGroup := domain.HistoryToolGroup{ID: firstCall.ID, TurnID: "t", First: lead.Order, Last: tail.Order, Count: 2}
+	for _, around := range []string{lead.ID, firstCall.ID, mid.ID, secondCall.ID, tail.ID} {
+		page, err := s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, AroundID: around, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := page.History.Groups; len(got) != 1 || got[0] != wantGroup {
+			t.Fatalf("page at %s lost its group: got=%+v want=%+v", around, got, wantGroup)
+		}
+	}
+	summary, err := s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, AroundID: lead.ID, SummaryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summary.History.Groups; len(got) != 1 || got[0] != wantGroup {
+		t.Fatalf("SummaryOnly on leading compaction = %+v, want %+v", got, wantGroup)
+	}
+
+	// Standalone compaction in a tool-free turn stays outside tool groups.
+	solo := upsert("t-solo", "solo-compact", "activity", "compaction")
+	alonePage, err := s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, AroundID: solo.ID, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alonePage.History.Groups) != 0 {
+		t.Fatalf("standalone compaction without tools must not form a group: %+v", alonePage.History.Groups)
+	}
+	if _, err := s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, AroundID: solo.ID, SummaryOnly: true}); err == nil {
+		t.Fatal("SummaryOnly on standalone compaction without tools should fail")
+	}
+}
+

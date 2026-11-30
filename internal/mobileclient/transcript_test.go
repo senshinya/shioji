@@ -396,3 +396,45 @@ func TestReasoningMergesLeadingAndFollowingIntoToolGroup(t *testing.T) {
 		t.Fatalf("standalone reasoning in next turn did not seal previous tool group: rows=%+v group=%+v", crossRows, g)
 	}
 }
+
+func TestToolGroupAbsorbsCompactionAndKeepsLiveStatus(t *testing.T) {
+	var timeline ToolTimeline
+	detail := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "lead-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+			{ID: "goal-mark", TurnID: "t", Kind: "activity", Presentation: domain.GoalContinuationPresentation, Name: "目标自动续跑", Final: true},
+			{ID: "read", TurnID: "t", Kind: "tool", Presentation: "files", Name: "读取 transcript.go", Status: "completed", Final: true},
+			{ID: "tail-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"},
+		},
+	}
+	items := ConversationItems(detail)
+	if len(items) != 4 || items[0].ID != "goal-mark" || items[1].ID != "lead-compact" {
+		t.Fatalf("goal continuation must precede leading compaction before grouping: %+v", items)
+	}
+	rows := TranscriptRows(items, detail.Turns, true, nil)
+	groups := timeline.Groups(items, rows, detail, true, false)
+	group, ok := groups[1]
+	if !ok || len(rows) < 2 || rows[1].First != 1 || rows[1].End != 4 || group.Count != 1 || !group.Live || !group.Open {
+		t.Fatalf("compaction was not absorbed into live tool group: rows=%+v groups=%+v", rows, groups)
+	}
+	if got := LiveCompaction(items, detail.Turns); got != "tail-compact" {
+		t.Fatalf("LiveCompaction must remain active while grouped so context ring spins: got=%q", got)
+	}
+	// Standalone compaction in a tool-free turn stays outside tool groups.
+	soloDetail := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "solo", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "manual-cmd", TurnID: "solo", Kind: "command", Presentation: "compact", Final: true},
+			{ID: "manual-compact", TurnID: "solo", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"},
+		},
+	}
+	var soloTimeline ToolTimeline
+	soloItems := ConversationItems(soloDetail)
+	soloRows := TranscriptRows(soloItems, soloDetail.Turns, true, nil)
+	soloGroups := soloTimeline.Groups(soloItems, soloRows, soloDetail, true, false)
+	if len(soloGroups) != 0 {
+		t.Fatalf("manual compaction without tools formed a tool group: %+v", soloGroups)
+	}
+}
+

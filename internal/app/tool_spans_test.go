@@ -85,3 +85,63 @@ func TestToolSpansContinueUnloadedGroupOnLeadingReasoning(t *testing.T) {
 		t.Fatalf("tool span with leading reasoning = %+v", spans)
 	}
 }
+
+func TestToolSpansMergeLeadingMiddleAndTrailingCompactions(t *testing.T) {
+	items := []domain.Item{
+		{ID: "lead-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+		{ID: "read", TurnID: "t", Kind: "tool", Presentation: "files", Final: true},
+		{ID: "mid-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+		{ID: "test", TurnID: "t", Kind: "tool", Presentation: "command", Final: true},
+		{ID: "tail-compact", TurnID: "t", Kind: "activity", Presentation: "compaction", Name: "正在压缩上下文", Status: "running"},
+		{ID: "reply", TurnID: "t", Kind: "assistant", Text: "完成", Final: true},
+		{ID: "manual-cmd", TurnID: "t-manual", Kind: "command", Presentation: "compact", Final: true},
+		{ID: "manual-compact", TurnID: "t-manual", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+		{ID: "solo-compact", TurnID: "t-solo", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+	}
+	spans := ToolSpans(items, nil, domain.HistorySpacer)
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1: %+v", len(spans), spans)
+	}
+	span := spans[0]
+	if span.ID != "read" || span.End != 5 || span.Count != 2 || span.Loaded != 2 || !span.Unfinished {
+		t.Fatalf("span = %+v, want ID=read End=5 Count=2 Loaded=2 Unfinished=true", span)
+	}
+	if _, merged := spans[7]; merged {
+		t.Fatalf("manual compaction without tools was merged: %+v", spans)
+	}
+	if _, merged := spans[8]; merged {
+		t.Fatalf("standalone automatic compaction without tools was merged: %+v", spans)
+	}
+
+	// Paginated continuation starting at a compaction item preserves the group.
+	partial := []domain.Item{
+		{ID: "mid-compact", TurnID: "t", Order: 4, Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+		{ID: "test", TurnID: "t", Order: 5, Kind: "tool", Final: true},
+	}
+	history := &domain.HistoryWindow{
+		First:  4,
+		Last:   5,
+		Older:  true,
+		Groups: []domain.HistoryToolGroup{{ID: "read", TurnID: "t", First: 3, Last: 5, Count: 2}},
+	}
+	spans = ToolSpans(partial, history, domain.HistorySpacer)
+	if got := spans[0]; len(spans) != 1 || got.ID != "read" || got.End != 2 || got.Count != 2 || got.Loaded != 1 {
+		t.Fatalf("paginated compaction continuation lost its group: %+v", spans)
+	}
+
+	// Compaction-only tail page at the end of a tool group still belongs to that group.
+	tailOnly := []domain.Item{
+		{ID: "tail-compact", TurnID: "t", Order: 6, Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true},
+	}
+	tailHistory := &domain.HistoryWindow{
+		First:  6,
+		Last:   6,
+		Older:  true,
+		Groups: []domain.HistoryToolGroup{{ID: "read", TurnID: "t", First: 3, Last: 6, Count: 2}},
+	}
+	spans = ToolSpans(tailOnly, tailHistory, domain.HistorySpacer)
+	if got := spans[0]; len(spans) != 1 || got.ID != "read" || got.End != 1 || got.Count != 2 || got.Loaded != 0 {
+		t.Fatalf("trailing compaction page lost its group: %+v", spans)
+	}
+}
+

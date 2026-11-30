@@ -59,14 +59,15 @@ type toolArrivalState struct {
 }
 
 type standaloneReasoningSnapshot struct {
-	itemID  string
-	label   string
-	wasLive bool
-	wasOpen bool
-	hasBody bool
-	phase   time.Time
-	started *time.Time
-	turnID  string
+	itemID      string
+	label       string
+	wasLive     bool
+	wasOpen     bool
+	hasBody     bool
+	phase       time.Time
+	started     *time.Time
+	turnID      string
+	settledIcon *n.SVG
 }
 
 type toolGroupMorph struct {
@@ -120,42 +121,43 @@ func (v *View) leadingReasoningMorphProgress(group, itemID string) float32 {
 }
 
 // An automatic compaction or hook can arrive before the adapter can confirm
-// the continuation. Keep the marker at the start of its turn in the view.
-func withGoalContinuationMarkers(rows []transcriptRow) []transcriptRow {
+// the continuation. Keep the marker at the start of its turn before grouping
+// tools, matching mobileclient.ConversationItems without changing persisted order.
+func withOrderedGoalContinuationItems(items []domain.Item) []domain.Item {
 	var markers map[string]int
-	for i, row := range rows {
-		if row.item.Presentation == domain.GoalContinuationPresentation {
+	for i, item := range items {
+		if item.Presentation == domain.GoalContinuationPresentation && item.TurnID != "" {
 			if markers == nil {
 				markers = make(map[string]int)
 			}
-			markers[row.item.TurnID] = i
+			markers[item.TurnID] = i
 		}
 	}
-	for i, row := range rows {
+	for i, item := range items {
 		if len(markers) == 0 {
-			return rows
+			return items
 		}
-		index, ok := markers[row.item.TurnID]
+		index, ok := markers[item.TurnID]
 		if !ok {
 			continue
 		}
 		if index == i {
-			delete(markers, row.item.TurnID)
+			delete(markers, item.TurnID)
 			continue
 		}
-		ordered := append(make([]transcriptRow, 0, len(rows)), rows[:i]...)
-		for _, entry := range rows[i:] {
-			if at, pending := markers[entry.item.TurnID]; pending {
-				ordered = append(ordered, rows[at])
-				delete(markers, entry.item.TurnID)
+		ordered := append(make([]domain.Item, 0, len(items)), items[:i]...)
+		for _, entry := range items[i:] {
+			if at, pending := markers[entry.TurnID]; pending {
+				ordered = append(ordered, items[at])
+				delete(markers, entry.TurnID)
 			}
-			if entry.item.Presentation != domain.GoalContinuationPresentation {
+			if entry.Presentation != domain.GoalContinuationPresentation || entry.TurnID == "" {
 				ordered = append(ordered, entry)
 			}
 		}
 		return ordered
 	}
-	return rows
+	return items
 }
 
 // A turn receipt is its own stable row below a disclosure, so it follows the
@@ -266,6 +268,7 @@ func withToolUserGaps(rows []transcriptRow) []transcriptRow {
 // unmounts normally. A same-turn user insertion preserves the preceding
 // group's disclosure when it becomes a separate reading block.
 func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
+	items = withOrderedGoalContinuationItems(items)
 	receipts := requestReceipts(v.Model.Details[v.Model.SessionID].Requests)
 	baseline := v.historyBaseline
 	defer func() { v.historyBaseline = false }()
@@ -385,9 +388,14 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		}
 	}
 	liveReasoningID := ""
+	liveCompactionID := ""
 	if v.Model.Connected && activeTurn != "" {
-		if activity := v.runningActivity(liveTurn); activity.sending == "" && !activity.waiting && activity.compaction == "" && activity.reasoning != "" {
-			liveReasoningID = activity.reasoning
+		if activity := v.runningActivity(liveTurn); activity.sending == "" && !activity.waiting {
+			if activity.compaction != "" {
+				liveCompactionID = activity.compaction
+			} else if activity.reasoning != "" {
+				liveReasoningID = activity.reasoning
+			}
 		}
 	}
 	// Each tool run adds a title, optional trailing summary and gap.
@@ -437,6 +445,33 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 					wasOpen: wasOpen,
 					hasBody: hasBody,
 					turnID:  item.TurnID,
+				}
+				if prev, ok := arrivals.standalone[item.ID]; ok {
+					snap.phase = prev.phase
+					snap.started = prev.started
+					if prev.wasLive == wasLive && prev.label != "" {
+						snap.label = prev.label
+					}
+				}
+				if nextStandalone == nil {
+					nextStandalone = map[string]standaloneReasoningSnapshot{}
+				}
+				nextStandalone[item.ID] = snap
+			} else if domain.ContextCompaction(item) {
+				wasLive := !item.Final && item.WorkID == "" && liveCompactionID == item.ID
+				label := v.compactionItemLabel(item, wasLive)
+				settledIcon := transcriptCompactIcon
+				if item.Status == "completed" {
+					settledIcon = transcriptCheckIcon
+				}
+				snap := standaloneReasoningSnapshot{
+					itemID:      item.ID,
+					label:       label,
+					wasLive:     wasLive,
+					wasOpen:     false,
+					hasBody:     false,
+					turnID:      item.TurnID,
+					settledIcon: settledIcon,
 				}
 				if prev, ok := arrivals.standalone[item.ID]; ok {
 					snap.phase = prev.phase
@@ -499,9 +534,10 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		if arrivals.seen != nil && !arrivals.seen[key] && !baseline && !collapseHistory && len(arrivals.standalone) > 0 {
 			var origin standaloneReasoningSnapshot
 			foundOrigin := false
-			if domain.ReasoningSummary(item) {
+			if domain.ReasoningSummary(item) || domain.ContextCompaction(item) {
 				origin, foundOrigin = arrivals.standalone[item.ID]
-			} else {
+			}
+			if !foundOrigin {
 				for k := i - 1; k >= 0 && items[k].TurnID == item.TurnID && domain.HistorySpacer(items[k]); k-- {
 					if domain.ReasoningSummary(items[k]) {
 						if prev, ok := arrivals.standalone[items[k].ID]; ok {
@@ -606,16 +642,18 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		morph, morphP := v.activeToolGroupMorph(key)
 		closingMorph := morph != nil && morph.wasOpen && disclosure.Closed()
 		for j := i; show && j < end; j++ {
-			if !domain.HistorySpacer(items[j]) {
-				if closingMorph && !morph.openIDs[items[j].ID] {
-					seen[items[j].ID] = true
-					continue
+			if domain.HistorySpacer(items[j]) || (liveTail && liveCompactionID != "" && items[j].ID == liveCompactionID) {
+				if !rows[len(rows)-1].toolTitle {
+					rows[len(rows)-1].end = j
 				}
-				progress := min(opacity, arrival(items[j].ID))
-				rows = append(rows, transcriptRow{key: items[j].ID, item: items[j], end: j, toolParent: key, opacity: progress})
-			} else {
-				rows[len(rows)-1].end = j
+				continue
 			}
+			if closingMorph && !morph.openIDs[items[j].ID] {
+				seen[items[j].ID] = true
+				continue
+			}
+			progress := min(opacity, arrival(items[j].ID))
+			rows = append(rows, transcriptRow{key: items[j].ID, item: items[j], end: j, toolParent: key, opacity: progress})
 		}
 		// Keep the outgoing status slot in the same height reveal when
 		// another item takes over. The status renderer checks the current owner.
@@ -647,7 +685,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		}
 		arrival(key)
 	}
-	return withGoalContinuationMarkers(rows)
+	return rows
 }
 
 const (
@@ -735,7 +773,11 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 			transcriptMarkerSlot(c.Key("icon")).MarginEnd(toolSummaryGap).Children(func() {
 				transcriptSymbol(c.Key("terminal"), transcriptCommandIcon, label, font, color).Opacity(terminalWeight)
 				if thinkingWeight > 0 {
-					transcriptSymbol(c.Key("summary-icon"), activityIcon("reasoning"), label, font, color).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
+					originIcon := morph.origin.settledIcon
+					if originIcon == nil {
+						originIcon = activityIcon("reasoning")
+					}
+					transcriptSymbol(c.Key("summary-icon"), originIcon, label, font, color).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
 				}
 				if dotWeight > 0 {
 					transcriptStatusDot(c.Key("dot"), label, font, t.Success, live || originLive, titleShimmerAt).Absolute().Left(0).Top(0).Opacity(dotWeight)
@@ -985,6 +1027,12 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 				v.decoratePlainFind(c, text, row.item, nil)
 			})
 		})
+	} else if domain.ContextCompaction(row.item) {
+		live := !row.item.Final && row.item.WorkID == "" && v.currentCompaction() == row.item.ID
+		label = v.compactionItemLabel(row.item, live)
+		text := n.Text(c.Key("compaction"), label).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Selectable().
+			ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+		v.decoratePlainFind(c, text, row.item, nil)
 	} else {
 		v.item(c, t, row.item)
 	}

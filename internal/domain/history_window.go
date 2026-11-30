@@ -85,13 +85,18 @@ func ReasoningSummary(item Item) bool {
 	return item.Kind == "reasoning" || item.Kind == "activity" && item.Presentation == "reasoning"
 }
 
+// ContextCompaction identifies context-compaction status items in conversation history.
+func ContextCompaction(item Item) bool {
+	return item.Kind == "activity" && item.Presentation == "compaction"
+}
+
 // ToolGroupMember identifies items that can appear inside an active tool group:
-// tool calls and contiguous public reasoning summaries from the same turn,
-// including leading summaries immediately before the first tool call.
-// Spacers can occur between members without becoming visible rows or adding to
-// the call count.
+// tool calls, contiguous public reasoning summaries, and automatic context
+// compaction items from the same turn (including leading items immediately
+// before the first tool call). Spacers can occur between members without
+// becoming visible rows or adding to the call count.
 func ToolGroupMember(item Item) bool {
-	return item.Kind == "tool" || ReasoningSummary(item)
+	return item.Kind == "tool" || ReasoningSummary(item) || ContextCompaction(item)
 }
 
 const AutomaticApprovalPresentation = "automatic-approval"

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
@@ -39,15 +40,16 @@ func (v *View) runningActivity(turn domain.Turn) runningActivity {
 		a.waiting = true
 		return a
 	}
+	items := withOrderedGoalContinuationItems(d.Items)
 	var latest *domain.Item
-	for i := len(d.Items) - 1; i >= 0; i-- {
-		item := d.Items[i]
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
 		if item.TurnID != turn.ID || item.WorkID != "" {
 			continue
 		}
 		eligible := item.Kind == "tool" || item.Kind == "assistant" && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") || item.Kind == "activity" && item.Presentation == "compaction" || domain.ReasoningSummary(item)
 		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
-			latest = &d.Items[i]
+			latest = &items[i]
 			a.index = i
 		}
 	}
@@ -74,6 +76,7 @@ func (v *View) runningActivity(turn domain.Turn) runningActivity {
 		case "activity", "reasoning":
 			if item.Presentation == "compaction" {
 				if !item.Final {
+					a.label = "正在压缩上下文"
 					a.compaction = item.ID
 				}
 				return a
@@ -226,6 +229,22 @@ func (v *View) progressFor(c *n.Context, turn domain.Turn) *runningProgress {
 	return p
 }
 
+func (v *View) compactionInToolSpan(detail domain.SessionDetail, compactionID string) bool {
+	if compactionID == "" {
+		return false
+	}
+	ordered := withOrderedGoalContinuationItems(detail.Items)
+	spans := app.ToolSpans(ordered, detail.History, domain.HistorySpacer)
+	for start, span := range spans {
+		for i := start; i < span.End; i++ {
+			if ordered[i].ID == compactionID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // The live bottom tool group owns progress in both disclosure states. On first
 // prose, use the actual disclosure deadline (no delay for an already folded
 // group), then continue crossfade and slot reclamation on the same timeline.
@@ -244,17 +263,13 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		}
 	}
 	activity := v.runningActivity(turn)
-	if turn.ID == "" || v.stoppingTurn(turn.ID) || activity.sending == "" && (activity.waiting || activity.compaction != "") {
+	if turn.ID == "" || v.stoppingTurn(turn.ID) || activity.sending == "" && activity.waiting {
 		v.runningProgress = nil
 		return
 	}
-	oldProgress := v.runningProgress
-	p := v.progressFor(c, turn)
 	if activity.sending != "" {
+		v.progressFor(c, turn)
 		return
-	}
-	if p != oldProgress {
-		previousGroup, previousTurn = "", ""
 	}
 	row := rows[len(rows)-1]
 	group := row.group
@@ -265,9 +280,10 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		group = ""
 	}
 	if group != "" {
+		ordered := withOrderedGoalContinuationItems(detail.Items)
 		// The tail group's source span includes invisible records. They can
 		// update the phase without creating a separate progress row.
-		for first, item := range detail.Items {
+		for first, item := range ordered {
 			if item.ID == row.item.ID {
 				if activity.index < first || activity.index > row.end {
 					group = ""
@@ -275,6 +291,15 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 				break
 			}
 		}
+	}
+	if group == "" && activity.compaction != "" && !v.compactionInToolSpan(detail, activity.compaction) {
+		v.runningProgress = nil
+		return
+	}
+	oldProgress := v.runningProgress
+	p := v.progressFor(c, turn)
+	if p != oldProgress {
+		previousGroup, previousTurn = "", ""
 	}
 	reasoning := ""
 	if group == "" && activity.reasoning != "" && row.toolParent == "" && row.group == "" && row.item.ID == activity.reasoning && row.item.TurnID == turn.ID {

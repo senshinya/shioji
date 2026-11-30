@@ -273,7 +273,7 @@ func (v *View) revealFindTarget(rows []transcriptRow, reopening bool) []transcri
 	if s.mode == findClosed || s.target.id == "" || s.placement != findNeedsReveal && !reopening {
 		return rows
 	}
-	items := v.Model.Details[v.Model.SessionID].Items
+	items := withOrderedGoalContinuationItems(v.Model.Details[v.Model.SessionID].Items)
 	target := -1
 	for i, item := range items {
 		if item.ID == s.target.id {

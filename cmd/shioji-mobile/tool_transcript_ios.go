@@ -117,13 +117,14 @@ func mobileToolItemIcon(item domain.Item) *ui.SVG {
 }
 
 type mobileStandaloneReasoning struct {
-	itemID  string
-	label   string
-	wasLive bool
-	wasOpen bool
-	hasBody bool
-	phase   time.Time
-	started *time.Time
+	itemID      string
+	label       string
+	wasLive     bool
+	wasOpen     bool
+	hasBody     bool
+	phase       time.Time
+	started     *time.Time
+	settledIcon *ui.SVG
 }
 
 type mobileToolGroupMorph struct {
@@ -215,7 +216,7 @@ func (t *mobileToolTimeline) activeMorph(c *ui.Context, groupKey string) (*mobil
 	return m, p
 }
 
-func (t *mobileToolTimeline) observeTranscript(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning, canAnimate bool) {
+func (t *mobileToolTimeline) observeTranscript(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate bool) {
 	now := c.Now()
 	reduce := c.Preferences().ReduceMotion
 	presentGroups := make(map[string]bool, len(groups))
@@ -252,6 +253,28 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, transcript []mobil
 						hasBody: hasBody,
 					}
 				}
+			} else if domain.ContextCompaction(item) {
+				if nextStandalone == nil {
+					nextStandalone = make(map[string]mobileStandaloneReasoning)
+				}
+				wasLive := liveCompaction != "" && item.ID == liveCompaction
+				settledIcon := toolCompactSymbol
+				if item.Status == string(domain.ExecutionCompleted) {
+					settledIcon = toolCheckSymbol
+				}
+				if prev, exists := t.standalone[item.ID]; exists {
+					prev.wasLive = wasLive
+					prev.label = mobileCompactionTitle(item, wasLive)
+					prev.settledIcon = settledIcon
+					nextStandalone[item.ID] = prev
+				} else {
+					nextStandalone[item.ID] = mobileStandaloneReasoning{
+						itemID:      item.ID,
+						label:       mobileCompactionTitle(item, wasLive),
+						wasLive:     wasLive,
+						settledIcon: settledIcon,
+					}
+				}
 			}
 			continue
 		}
@@ -259,9 +282,10 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, transcript []mobil
 		if t.seenGroups != nil && !t.seenGroups[group.Key] && len(t.standalone) > 0 {
 			var origin mobileStandaloneReasoning
 			found := false
-			if domain.ReasoningSummary(item) {
+			if domain.ReasoningSummary(item) || domain.ContextCompaction(item) {
 				origin, found = t.standalone[item.ID]
-			} else {
+			}
+			if !found {
 				for k := row.First - 1; k >= 0 && items[k].TurnID == item.TurnID && domain.HistorySpacer(items[k]); k-- {
 					if domain.ReasoningSummary(items[k]) {
 						if prev, exists := t.standalone[items[k].ID]; exists {
@@ -475,7 +499,7 @@ func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclie
 
 func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item,
 	groups map[int]mobileclient.ToolGroup, list *ui.ListState, dock ui.Element, phase string, started *time.Time,
-	observed, immediate bool, offset int) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
+	observed bool, liveCompaction string, immediate bool, offset int) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
 	display := make([]mobileTranscriptDisplayRow, 0, len(transcript))
 	baseToDisplay := make([]int, len(transcript))
 	var reveals []ui.ListReveal
@@ -544,6 +568,9 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 		for j := row.First; j < row.End; j++ {
 			tool := items[j]
 			if domain.HistorySpacer(tool) {
+				continue
+			}
+			if live && liveCompaction != "" && tool.ID == liveCompaction {
 				continue
 			}
 			if closingMorph && !morph.openIDs[tool.ID] {
@@ -765,7 +792,11 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 				icon.Children(func() {
 					mobileToolGlyph(glyph.Key("terminal"), toolTerminalSymbol, title, font).Opacity(terminalWeight)
 					if thinkingWeight > 0 {
-						mobileToolGlyph(glyph.Key("summary"), toolThinkingSymbol, title, font).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
+						originIcon := morph.origin.settledIcon
+						if originIcon == nil {
+							originIcon = toolThinkingSymbol
+						}
+						mobileToolGlyph(glyph.Key("summary"), originIcon, title, font).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
 					}
 					if dotWeight > 0 {
 						mobileToolStatusDot(glyph.Key("live"), title, font, sweep).Absolute().Left(0).Top(0).Opacity(dotWeight)
@@ -845,7 +876,7 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 
 func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session domain.Session, tool domain.Item,
 	d mobileTranscriptDisplayRow, timeline *mobileToolTimeline, list *ui.ListState, rowIndex int, topPad float32,
-	target string, reveal bool, freshReasoning func(string) bool, decorate func(domain.Item) *markdown.RangeDecoration) {
+	liveCompaction string, target string, reveal bool, freshReasoning func(string) bool, decorate func(domain.Item) *markdown.RangeDecoration) {
 	p := palette(c)
 	font := mobileStatusFont(c, captionTextSize)
 	lineHeight := mobileStatusLineHeight(font)
@@ -905,6 +936,10 @@ func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session do
 			if domain.ReasoningSummary(tool) {
 				fresh := freshReasoning != nil && freshReasoning(tool.ID)
 				heading = mobileToolReasoning(row, session.ID, tool, font, mark, fresh, leadMorphP)
+				return
+			}
+			if domain.ContextCompaction(tool) {
+				heading = mobileToolCompaction(row, tool, liveCompaction == tool.ID, font)
 				return
 			}
 			body := timeline.bodies[tool.ID]
@@ -970,6 +1005,16 @@ func mobileToolReasoning(c *ui.Context, sessionID string, item domain.Item, font
 			glyph.Opacity(max(0, (.55-p)/.55))
 		}
 	}
+	return text
+}
+
+func mobileToolCompaction(c *ui.Context, item domain.Item, live bool, font ui.Font) ui.Element {
+	title := mobileCompactionTitle(item, live)
+	text := ui.Text(c.Key("compaction"), title).Font(font.Family).FontSize(font.Size).
+		FixedLineHeight(mobileStatusLineHeight(font)).TextColor(palette(c).secondary).
+		MaxLines(2).FillWidth().MinWidth(0).MarginStart(mobileToolTextColumn).
+		ContentTransition(ui.ContentTransition{Animation: &ui.Animation{Duration: mobileReplyFade}})
+	mobileToolGlyph(c.Key("timeline-icon"), toolCompactSymbol, title, font).Absolute().Left(mobileToolTimelineInset).Top(0)
 	return text
 }
 

@@ -350,9 +350,7 @@ func (s *mobileCompaction) rowKey(id string) string {
 	return id
 }
 
-func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item domain.Item,
-	live bool, turn domain.Turn, interactive bool, s *mobileCompaction) {
-	p := palette(c)
+func mobileCompactionTitle(item domain.Item, live bool) string {
 	title := item.Name
 	if !item.Final && !live {
 		title = "压缩状态待确认"
@@ -362,13 +360,42 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 			title = "上下文压缩"
 		}
 	}
-	if live {
-		mobileReplyProgress(c, title, turn.StartedAt, nil, true)
-		return
-	}
+	return title
+}
+
+func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item domain.Item,
+	live bool, turn domain.Turn, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline) {
+	p := palette(c)
+	title := mobileCompactionTitle(item, live)
 	glyph := toolCompactSymbol
 	if item.Status == string(domain.ExecutionCompleted) {
 		glyph = toolCheckSymbol
+	}
+	phase := c.Now()
+	if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
+		phase = *turn.StartedAt
+	}
+	if timeline != nil {
+		if timeline.standalone == nil {
+			timeline.standalone = make(map[string]mobileStandaloneReasoning)
+		}
+		if prev, ok := timeline.standalone[item.ID]; ok && !prev.phase.IsZero() && (turn.StartedAt == nil || turn.StartedAt.IsZero()) {
+			phase = prev.phase
+		}
+		timeline.standalone[item.ID] = mobileStandaloneReasoning{
+			itemID:      item.ID,
+			label:       title,
+			wasLive:     live,
+			wasOpen:     false,
+			hasBody:     false,
+			phase:       phase,
+			started:     turn.StartedAt,
+			settledIcon: glyph,
+		}
+	}
+	if live {
+		mobileReplyProgress(c, title, turn.StartedAt, nil, true)
+		return
 	}
 	font := mobileStatusFont(c, captionTextSize)
 	ui.Row(c).MinHeight(transcriptMetadataHeight).Gap(6).AlignItems(ui.Baseline).Children(func() {

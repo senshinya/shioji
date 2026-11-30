@@ -460,7 +460,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	var toolsShowProgress bool
 	localSteer := submission != nil && submission.operation != "" && draft.sendScroll.steer && !draft.sendScroll.queued
-	if workLive && liveCompaction == "" && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
+	if workLive && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
 		for first, group := range groups {
 			if group.Live && items[first].TurnID == workTurn.ID {
 				toolsShowProgress = true
@@ -468,8 +468,29 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 	}
+	compactionGrouped := false
+	if liveCompaction != "" {
+		for _, row := range transcript {
+			if row.Footer != "" {
+				continue
+			}
+			if _, ok := groups[row.First]; !ok {
+				continue
+			}
+			for idx := row.First; idx < row.End; idx++ {
+				if items[idx].ID == liveCompaction {
+					compactionGrouped = true
+					break
+				}
+			}
+			if compactionGrouped {
+				break
+			}
+		}
+	}
+	standaloneLiveCompaction := liveCompaction != "" && !compactionGrouped
 	var liveReasoning string
-	if workLive && liveCompaction == "" && !toolsShowProgress && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
+	if workLive && !standaloneLiveCompaction && !toolsShowProgress && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
 		lastIdx := len(transcript) - 1
 		if lastIdx >= 0 && transcript[lastIdx].Footer == workTurn.ID && transcript[lastIdx].Receipt.BeforeInput == "" {
 			lastIdx--
@@ -518,7 +539,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	// The local receipt can arrive before the Worker has published the turn.
 	// Reserve its eventual footer row while the journal catches up.
 	progressRow := -1
-	if !newer && !toolsShowProgress && !liveEmptyReasoning && liveCompaction == "" && !stop.pending() {
+	if !newer && !toolsShowProgress && !liveEmptyReasoning && !standaloneLiveCompaction && !stop.pending() {
 		if last := len(transcript) - 1; last >= 0 && transcript[last].Footer != "" &&
 			transcript[last].Footer == workTurn.ID && transcript[last].Receipt.BeforeInput == "" {
 			progressRow = last
@@ -528,7 +549,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			transcript = append(slices.Clone(transcript), mobileclient.TranscriptRow{Footer: viewKey})
 		}
 	}
-	timeline.observeTranscript(c, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, canAnimate)
+	timeline.observeTranscript(c, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 
 	offset := 0
@@ -583,7 +604,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		}
 	}
 	displayRows, baseToDisplay, toolReveals := timeline.buildDisplayRows(
-		c, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, target != "", offset,
+		c, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, liveCompaction, target != "", offset,
 	)
 	rows := len(displayRows) + offset
 	if newer {
@@ -868,7 +889,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					case mobileRowToolHeading:
 						a.toolGroupHeading(row, d, timeline, state, dock, index, workCaption, workStart, toolsShowProgress)
 					case mobileRowToolItem:
-						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, timeline, state, index, topPad, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
+						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
 					case mobileRowToolStatus:
 						a.toolGroupStatus(row, d)
 					}
@@ -991,7 +1012,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					if turn.StartedAt == nil && live && !compaction.started.IsZero() {
 						turn.StartedAt = &compaction.started
 					}
-					a.compactionRow(row, session, item, live, turn, interactive, compaction)
+					a.compactionRow(row, session, item, live, turn, interactive, compaction, timeline)
 					return
 				}
 				var mark *markdown.RangeDecoration
@@ -1657,6 +1678,8 @@ func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []doma
 		case "reasoning", "activity":
 			if domain.ReasoningSummary(*latest) {
 				status = "正在思考"
+			} else if domain.ContextCompaction(*latest) {
+				status = "正在压缩上下文"
 			}
 		}
 	}

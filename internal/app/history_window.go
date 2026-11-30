@@ -290,7 +290,7 @@ func historyAcceptsItem(d domain.SessionDetail, item domain.Item) bool {
 				}
 				continues := true
 				for _, old := range d.Items {
-					if old.Order > g.Last && (old.TurnID != item.TurnID || !domain.HistorySpacer(old) && !domain.ReasoningSummary(old)) {
+					if old.Order > g.Last && (old.TurnID != item.TurnID || !domain.HistorySpacer(old) && !domain.ToolGroupMember(old)) {
 						continues = false
 						break
 					}

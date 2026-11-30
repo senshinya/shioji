@@ -119,7 +119,7 @@ func (v *View) activityItem(c *n.Context, t *n.Theme, item domain.Item, transcri
 		return
 	}
 	if item.Presentation == "compaction" {
-		v.contextCompactionItem(c, t, item)
+		v.contextCompactionItem(c, t, item, transcriptAnchor...)
 		return
 	}
 	if item.Kind == "activity" && item.Presentation == "agents" {

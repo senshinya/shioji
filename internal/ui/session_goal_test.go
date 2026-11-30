@@ -616,22 +616,32 @@ func TestGoalContinuationPrecedesAutomaticCompactionInItsTurn(t *testing.T) {
 	m.FoldToolHistory[m.SessionID] = true
 	tester.Frame()
 	tester.Advance(time.Second)
-	assertOrder := func() {
+	assertOrder := func(expectExpanded bool) {
 		t.Helper()
 		marker, shown := tester.Find("目标自动续跑")
+		group, groupShown := tester.Find("1 次工具调用")
+		if !shown || !groupShown || marker.Y+marker.H > group.Y {
+			t.Fatalf("the marker must introduce the continuation before its tool group: %v, %v (%v)", marker, group, tester.Texts())
+		}
 		compaction, compactionShown := tester.Find("上下文已压缩")
-		if !shown || !compactionShown || marker.Y+marker.H > compaction.Y {
-			t.Fatalf("the marker must introduce the continuation before its compaction: %v, %v (%v)", marker, compaction, tester.Texts())
+		if !expectExpanded {
+			if compactionShown {
+				t.Fatalf("folded tool group should absorb automatic compaction instead of rendering it standalone: %v", tester.Texts())
+			}
+			return
+		}
+		if !compactionShown || marker.Y+marker.H > compaction.Y || group.Y+group.H > compaction.Y {
+			t.Fatalf("expanded tool group must show compaction below the continuation marker and group header: marker=%v group=%v compaction=%v (%v)", marker, group, compaction, tester.Texts())
 		}
 	}
-	assertOrder()
+	assertOrder(false)
 	tester.Key(n.Cmd, n.KeyF)
 	tester.Type("needle")
 	tester.Advance(time.Second)
 	if !tester.HasText("Tool output needle") {
 		t.Fatal("search did not reveal the continuation's tool output")
 	}
-	assertOrder()
+	assertOrder(true)
 }
 
 func TestGoalActiveActionsSlideInOnHover(t *testing.T) {

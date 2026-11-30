@@ -329,8 +329,10 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 		v.contextRowKeys = map[app.WorkKey]string{}
 	}
 	for i, row := range rows {
-		if key := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, row.item.ID)]; key != "" {
-			rows[i].key = key
+		if !row.toolTitle && row.toolParent == "" {
+			if key := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, row.item.ID)]; key != "" {
+				rows[i].key = key
+			}
 		}
 	}
 	a := v.contextAction()
@@ -375,8 +377,11 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 		commandAt = at
 	}
 	for i, row := range rows {
-		if row.item.Presentation == "compaction" && row.item.TurnID == a.TurnID && a.TurnID != "" {
-			rows[i].key = key
+		if !row.toolTitle && row.item.Presentation == "compaction" && row.item.TurnID == a.TurnID && a.TurnID != "" {
+			if row.toolParent == "" {
+				rows[i].key = key
+				v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, row.item.ID)] = key
+			}
 			if !a.State.Active() {
 				rows[i].item.Status = string(a.State)
 				rows[i].item.Final = true
@@ -384,8 +389,7 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 					rows[i].item.Name = contextActionLabel(a.State)
 				}
 			}
-			v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, row.item.ID)] = key
-			if local {
+			if local && row.toolParent == "" {
 				rows[i].opacity = progress
 			}
 			return rows
@@ -450,8 +454,7 @@ func (v *View) currentCompaction() string {
 	return ""
 }
 
-func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item) {
-	live := !item.Final && item.WorkID == "" && v.currentCompaction() == item.ID
+func (v *View) compactionItemLabel(item domain.Item, live bool) string {
 	label := item.Name
 	if label == "" {
 		label = "正在压缩上下文"
@@ -462,37 +465,101 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item)
 			label = contextActionLabel(domain.ExecutionInterrupted)
 		}
 	}
-	row := n.Row(c.Key("compaction-status")).FillWidth().Gap(6).AlignItems(n.Baseline)
-	row.Children(func() {
-		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-		if live {
-			transcriptStatusDot(c, label, font, t.Success, true)
-		} else if item.Status == "completed" {
-			transcriptSymbol(c, transcriptCheckIcon, label, font, t.TextMuted)
-		} else {
-			transcriptSymbol(c, transcriptCompactIcon, label, font, t.TextMuted)
-		}
-		metadata := n.Row(c.Key("metadata")).Gap(6).AlignItems(n.Baseline)
-		if live {
-			shimmer(c, metadata, t.TextMuted, t.Text)
-		}
-		metadata.Children(func() {
-			n.Text(c.Key("label"), label).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
-			if live && item.TurnID != "" {
-				for _, turn := range v.Model.Details[v.Model.SessionID].Turns {
-					if turn.ID == item.TurnID && turn.Status.Active() {
-						runningElapsed(c.Key("elapsed"), v.runningElapsedStart(turn), t.TextMuted, false)
-						break
+	return label
+}
+
+func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item, transcriptAnchor ...bool) {
+	live := !item.Final && item.WorkID == "" && v.currentCompaction() == item.ID
+	label := v.compactionItemLabel(item, live)
+	var started *time.Time
+	var phase time.Time
+	if live {
+		phase = c.Now()
+		if item.TurnID != "" {
+			for _, turn := range v.Model.Details[v.Model.SessionID].Turns {
+				if turn.ID == item.TurnID && turn.Status.Active() {
+					started = v.runningElapsedStart(turn)
+					if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
+						phase = *turn.StartedAt
 					}
+					break
 				}
 			}
+		}
+		if p := v.runningProgress; p != nil && p.turn == item.TurnID {
+			phase = p.started
+		}
+	}
+	settledIcon := transcriptCompactIcon
+	if item.Status == "completed" {
+		settledIcon = transcriptCheckIcon
+	}
+	renderHeading := func(hc *n.Context) {
+		heading := n.Row(hc.Key("activity-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start)
+		liveState := n.Local(heading, "compaction-live-state", func() reasoningLiveState { return reasoningLiveState{} })
+		if live {
+			if liveState.phase.IsZero() {
+				liveState.phase = phase
+			}
+			if p := v.runningProgress; p != nil && p.turn == item.TurnID {
+				liveState.phase = p.started
+			}
+			liveState.caption = label
+			liveState.started = started
+		}
+		if (len(transcriptAnchor) == 0 || transcriptAnchor[0]) && v.toolArrivals != nil {
+			if v.toolArrivals.standalone == nil {
+				v.toolArrivals.standalone = map[string]standaloneReasoningSnapshot{}
+			}
+			v.toolArrivals.standalone[item.ID] = standaloneReasoningSnapshot{
+				itemID:      item.ID,
+				label:       label,
+				wasLive:     live,
+				wasOpen:     false,
+				hasBody:     false,
+				phase:       liveState.phase,
+				started:     liveState.started,
+				turnID:      item.TurnID,
+				settledIcon: settledIcon,
+			}
+		}
+		heading.Children(func() {
+			line := n.Row(hc.Key("heading-line")).Height(20).AlignItems(n.Baseline)
+			if live {
+				shimmerToolStatus(hc, line, liveState.phase, t.Text, 1)
+			}
+			line.Children(func() {
+				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+				transcriptMarkerSlot(hc.Key("icon")).MarginEnd(6).Children(func() {
+					if live {
+						transcriptStatusDot(hc.Key("dot"), label, font, t.Success, true, liveState.phase)
+					} else {
+						transcriptSymbol(hc.Key("summary-icon"), settledIcon, label, font, t.TextMuted)
+					}
+				})
+				n.Column(hc.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(1).Children(func() {
+					n.Text(hc.Key("heading-label"), label).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().
+						ContentTransition(n.ContentTransition{Animation: animationPointer(hc, 180*time.Millisecond)})
+				})
+				if live && started != nil && !started.IsZero() {
+					clockSlot := n.Row(hc.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline)
+					clockSlot.Children(func() {
+						runningElapsed(hc.Key("elapsed"), started, t.TextMuted, true)
+					})
+				}
+			})
 		})
-		if item.Status == "failed" || item.Status == "interrupted" {
+	}
+	if item.Status == "failed" || item.Status == "interrupted" {
+		n.Row(c.Key("compaction-status")).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+			renderHeading(c)
 			if control(c.Key("retry-compact")).Height(26).PaddingX(4).Disabled(v.compactReason() != "").Label("重试压缩").Children(func() {
 				n.Text(c, "重试").FontSize(transcriptCaptionSize).TextColor(t.TextMuted)
 			}).Clicked() {
 				v.beginContextCompaction(false)
 			}
-		}
-	})
+		})
+		return
+	}
+	renderHeading(c)
 }

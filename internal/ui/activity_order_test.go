@@ -32,23 +32,24 @@ func TestLatestStartedActivityOwnsProgress(t *testing.T) {
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("activity-order-dark-%v-final-%v.png", dark, toolFinal))
-				if _, ok := ui.Find("工具组运行状态"); ok {
-					t.Error("older tool result reclaimed live progress")
+				status, ok := ui.Find("工具组运行状态")
+				if !ok {
+					t.Fatal("merged live tool group missing status row")
 				}
-				if _, ok := v.historyRowBounds["tool-group:s/tool:status"]; ok {
-					t.Error("an older tool group reserved an empty status row")
+				if ui.HasText("正在执行命令") {
+					t.Error("older tool result reclaimed live progress", ui.Texts())
 				}
 				compact, ok := ui.Find("正在压缩上下文")
 				if !ok {
 					t.Fatal("current compression missing")
 				}
 				clock, ok := ui.Find("运行时长")
-				if !ok || clock.Y != compact.Y {
-					t.Error("latest-started compression does not own elapsed time", compact, clock)
+				if !ok || clock.Y != compact.Y || status.Y != compact.Y {
+					t.Error("latest-started compression does not own elapsed time in tool group status", compact, clock, status)
 				}
 				tools, ok := ui.Find("1 次工具调用")
-				if !ok || tools.Y < compact.Y+compact.H {
-					t.Error("live compaction moved from its recorded transcript position", compact, tools)
+				if !ok || tools.Y+tools.H > compact.Y {
+					t.Error("merged tool group header must precede its live status row", tools, compact)
 				}
 				count := 0
 				for _, label := range ui.Texts() {
@@ -68,8 +69,8 @@ func TestLatestStartedActivityOwnsProgress(t *testing.T) {
 				v.Model.Details["s"] = d
 				ui.Frame()
 				ui.Advance(time.Second)
-				if _, ok := ui.Find("工具组运行状态"); !ok {
-					t.Error("new start did not take over progress")
+				if _, ok := ui.Find("工具组运行状态"); !ok || !ui.HasText("正在执行命令") {
+					t.Error("new start did not take over progress", ui.Texts())
 				}
 				count = 0
 				for _, label := range ui.Texts() {
@@ -128,16 +129,9 @@ func TestActivityOwnershipAcrossPhasesAndLifecycle(t *testing.T) {
 			if !found {
 				t.Fatal("missing tail progress")
 			}
-			if tc.name == "compaction" {
-				group, ok := ui.Find("1 次工具调用")
-				if !ok || group.Y < dot.Y+dot.H {
-					t.Fatalf("the active compression moved below later transcript content: %v %v", dot, group)
-				}
-			} else {
-				for key, bounds := range v.historyRowBounds {
-					if key != "turn-footer:t" && bounds.H > 0 && bounds.Y > dot.Y+1 {
-						t.Fatalf("content %s remains below progress: %v %v", key, bounds, dot)
-					}
+			for key, bounds := range v.historyRowBounds {
+				if key != "turn-footer:t" && bounds.H > 0 && bounds.Y > dot.Y+1 {
+					t.Fatalf("content %s remains below progress: %v %v", key, bounds, dot)
 				}
 			}
 			if a := v.runningActivity(d.Turns[0]); a.item != "current" {
