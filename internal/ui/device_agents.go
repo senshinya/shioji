@@ -82,6 +82,8 @@ func (v *View) deviceAgents(c *n.Context, t *n.Theme, key string, state *app.Dev
 			}
 			if state.WorkerMinor < 16 && state.Connected {
 				n.Text(c, "更新执行服务后可管理 Agent").FontSize(11).TextColor(t.TextMuted)
+			} else if state.Connected && state.WorkerMinor >= 16 && state.WorkerMinor < protocol.AgentProfileMinor {
+				n.Text(c, "更新此设备的执行服务后，可按 Profile 管理多套 Agent 账号与 API 配置。").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
 			}
 		})
 	})
@@ -163,7 +165,9 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 		return
 	}
 	if e.error != "" {
-		n.Text(c, e.error).FontSize(12).TextColor(t.TextMuted).Padding(configurationHoverInset)
+		n.Column(c.Key("profiles-error")).FillWidth().Padding(8, configurationHoverInset, 0).Children(func() {
+			configurationInlineError(c, "", e.error, "", nil)
+		})
 	}
 }
 
@@ -315,7 +319,9 @@ func (v *View) deviceAgentPage(c *n.Context, t *n.Theme, key, deviceName string,
 				*message = e.error
 			}
 			animatedContentHeight(c, frame, e.error != "", 180*time.Millisecond, func() float32 {
-				n.Text(c, *message).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+				n.Column(c).FillWidth().Padding(10, 0, 0).Children(func() {
+					configurationInlineError(c, "", *message, "", nil)
+				})
 				return 0
 			})
 		})

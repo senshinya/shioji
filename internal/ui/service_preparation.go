@@ -280,25 +280,31 @@ func (v *View) sshServiceContent(c *n.Context, t *n.Theme) {
 	// Keep the row alive while height closes, without replaying its entrance
 	// when another loading phase follows the current one.
 	retained := n.Local(frame, "caption", func() string { return caption })
+	retainedMessage := n.Local(frame, "message", func() string { return message })
+	retainedFailed := n.Local(frame, "failed", func() bool { return failed })
 	if caption != "" {
 		*retained = caption
+		*retainedMessage = message
+		*retainedFailed = failed
 	}
 	animatedContentHeight(c, frame, caption != "", 240*time.Millisecond, func() float32 {
-		color := t.TextMuted
-		if failed {
-			color = n.Hex("#b4433b")
-			if t.Dark {
-				color = n.Hex("#ed938a")
-			}
+		if *retainedFailed {
+			n.Column(c).FillWidth().Padding(12, 0, 0).Children(func() {
+				configurationInlineError(c.Key("progress-error"), *retained, *retainedMessage, "", nil)
+			})
+			return 0
 		}
-		n.Column(c).FillWidth().Padding(12, 0, 0).Children(func() {
+		n.Column(c).FillWidth().Padding(12, 0, 0).Gap(4).Children(func() {
 			n.Row(c.Key("progress-line")).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
 				font := n.Font{Family: t.Font, Size: 13, Weight: 400}
 				if loading {
-					serviceSpinner(c.Key("spinner"), *retained, font, color).Label("服务准备进度图标")
+					serviceSpinner(c.Key("spinner"), *retained, font, t.TextMuted).Label("服务准备进度图标")
 				}
-				n.Text(c.Key("progress-caption"), *retained).FontSize(13).FixedLineHeight(20).TextColor(color).MinWidth(0).Grow(1).Tooltip(message).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+				n.Text(c.Key("progress-caption"), *retained).FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted).MinWidth(0).Grow(1).Tooltip(*retainedMessage).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
 			})
+			if *retainedMessage != "" && *retainedMessage != *retained {
+				n.Text(c.Key("progress-detail"), *retainedMessage).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).Selectable().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			}
 		})
 		return 0
 	})

@@ -13,21 +13,40 @@ import (
 func (v *View) sshDeviceForm(c *n.Context, t *n.Theme) {
 	f := v.setupFlow()
 	width, height := c.Size()
-	f.width = min(432, max(0, width-2*(compactDialogWindowInset+configurationDialogInset)))
+	f.width = min(488, max(0, width-2*(compactDialogWindowInset+configurationDialogInset)))
 	if f.step == welcomeDevice {
 		f.step = welcomeSSH
 		f.key = ""
 		f.route = welcomeRouteSSH
 	}
+	addingPath := v.sshExpectedDevice != ""
+	title := "添加设备"
+	if addingPath {
+		title = "新增连接路径"
+		if name := v.Model.DeviceName(v.sshExpectedDevice); name != "" {
+			title = "新增连接路径 · " + name
+		}
+	}
 	n.Column(c).FillWidth().Children(func() {
 		n.Row(c).FillWidth().Height(configurationTitleLine).AlignItems(n.Center).Margin(0, 0, configurationHeadingGap).Children(func() {
-			n.Text(c, "添加设备").FontSize(14).FontWeight(400).FixedLineHeight(configurationTitleLine).Grow(1)
-			v.welcomeDeviceIcon(c, t, f.key, "添加设备图标", false)
-			if iconButton(c, closeIcon, "取消添加设备").Clicked() {
+			n.Text(c, title).FontSize(14).FontWeight(400).FixedLineHeight(configurationTitleLine).Grow(1).SingleLine().Ellipsis("…")
+			if !addingPath {
+				v.welcomeDeviceIcon(c, t, f.key, "添加设备图标", false)
+			}
+			if iconButton(c.Key("close-setup"), closeIcon, "取消添加设备").Clicked() {
 				v.dismissDeviceSetup()
 			}
 		})
-		n.Scroll(c.Key("ssh-body")).Width(f.width + 16).MarginX(-8).PaddingX(8).MaxHeight(max(160, height-144)).Label("SSH 设置内容").Children(func() { v.welcomeSteps(c, t, f, true); v.welcomeStage(c, t, f, true) })
+		n.Scroll(c.Key("ssh-body")).Width(f.width + 16).MarginX(-8).PaddingX(8).MaxHeight(max(160, height-144)).Label("SSH 设置内容").Children(func() {
+			if addingPath {
+				n.Row(c).FillWidth().Height(20).AlignItems(n.Baseline).Margin(0, 0, 20).Children(func() {
+					n.Text(c, "为已有设备新增连接路径，完成后不会重新配置 Agent").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+				})
+			} else {
+				v.welcomeSteps(c, t, f, true)
+			}
+			v.welcomeStage(c, t, f, true)
+		})
 	})
 }
 func (v *View) completeSSHDevice() {

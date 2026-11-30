@@ -289,3 +289,60 @@ func TestDevicePathAddActionStaysAboveConnectionDiagram(t *testing.T) {
 		t.Fatal("the add path action must stay between the toolbar and the connection diagram", recheck, add, diagram)
 	}
 }
+
+func TestDeviceSceneShowsPersistentIdentityExplicitRemoveAndLocalOnlyDisplayCache(t *testing.T) {
+	v := readyDeviceSceneView()
+	ui := n.NewTester(v.View, 1240, 1100)
+	ui.Advance(time.Second)
+	if _, ok := ui.Find("设备身份"); !ok {
+		t.Fatal("device identity disclosure should be visible without expanding a route")
+	}
+	if ui.HasText("本机显示缓存") {
+		t.Fatal("remote device settings should not display local display cache")
+	}
+	if !ui.HasText("原件保留") {
+		t.Fatal("retained storage row should visibly state 原件保留")
+	}
+	route := v.Model.Connections[0].Routes[1]
+	if err := ui.Click("展开连接路径:" + route.ID); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if _, ok := ui.Find("移除连接路径:" + route.ID); !ok {
+		t.Fatal("expanded route details should expose explicit remove button")
+	}
+	v.deviceSelected = "local"
+	ui.Frame()
+	ui.Advance(time.Second)
+	if !ui.HasText("本机显示缓存") {
+		t.Fatal("local device settings should display 本机显示缓存")
+	}
+}
+
+func TestCreatingWorkspaceFromDevicesPageKeepsUserOnDevicesWithOpenAction(t *testing.T) {
+	m := deviceUIModel()
+	c := app.NewController("")
+	v := New(m, c, "")
+	v.devices = true
+	v.deviceSelected = "air"
+	v.deviceTab = "workspaces"
+	v.beginWorkspace("air")
+	v.remoteWorkspacePath = "/Users/remote/demo"
+	v.submitRemoteWorkspace()
+	job := welcomeJob(t, c, "workspace.create")
+	job.Apply(m, []byte(`{"id":"ws-demo","deviceId":"B","name":"Demo","folders":["/Users/remote/demo"]}`), nil)
+	if !v.devices || v.remoteWorkspaceOpen {
+		t.Fatal("creating workspace from Devices page should keep user on Devices page", v.devices, v.remoteWorkspaceOpen)
+	}
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+	if !ui.HasText("已创建工作区「Demo」") {
+		t.Fatal("missing created workspace confirmation banner", ui.Texts())
+	}
+	if err := ui.Click("打开新建工作区"); err != nil {
+		t.Fatal(err)
+	}
+	if v.devices || m.WorkspaceID != "ws-demo" {
+		t.Fatal("clicking open action did not navigate to new workspace", v.devices, m.WorkspaceID)
+	}
+}

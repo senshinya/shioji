@@ -28,25 +28,77 @@ func configurationFormRow(c *n.Context, label string, style configurationFormSty
 		if alignTop {
 			labelView.PaddingY(4)
 		}
+		if style == configurationSetupForm && label != "" {
+			labelView.MinWidth(104)
+		}
 		if style == configurationSettingsForm {
 			build()
 			return
 		}
-		width := float32(320)
-		if style == configurationDeviceForm {
-			available, _ := c.Size()
-			width = min(320, (available-296)*.55)
-			if available < 900 {
-				width = min(320, (available-64)*.55)
-			}
-		}
+		width := configurationControlWidth(c, style)
 		control := n.Column(c).Width(width)
-		if style == configurationProfileForm {
+		if style == configurationProfileForm || style == configurationSetupForm {
 			control.MinWidth(0).Shrink(1)
 		}
 		control.Children(build)
 	})
 	return row
+}
+
+func configurationControlWidth(c *n.Context, style configurationFormStyle) float32 {
+	width := float32(320)
+	if style == configurationDeviceForm {
+		available, _ := c.Size()
+		width = min(320, (available-296)*.55)
+		if available < 900 {
+			width = min(320, (available-64)*.55)
+		}
+	}
+	return width
+}
+
+func configurationFormControlBlock(c *n.Context, style configurationFormStyle, build func()) n.Element {
+	width := configurationControlWidth(c, style)
+	return n.Row(c).FillWidth().Justify(n.End).Children(func() {
+		control := n.Column(c).Width(width)
+		if style == configurationProfileForm || style == configurationSetupForm {
+			control.MinWidth(0).Shrink(1)
+		}
+		control.Children(build)
+	})
+}
+
+func configurationInlineError(c *n.Context, title, detail, hint string, trailing func()) n.Element {
+	t := c.Theme()
+	return n.Row(c).FillWidth().Padding(8, 10).Radius(6).Background(t.Danger.Alpha(0.08)).Border(1, t.Danger.Alpha(0.22)).Gap(8).AlignItems(n.Start).Role(n.RoleStatus).Children(func() {
+		n.Icon(c, attention).Size(14, 14).Margin(2, 0, 0, 0).TextColor(t.Danger).Shrink(0).IgnoreInput(true).Role(n.RoleNone)
+		n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			if title != "" && detail != "" && detail != title {
+				n.Text(c, title).FillWidth().FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Danger).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+				n.Text(c, detail).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Danger).Selectable().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			} else {
+				message := title
+				if message == "" {
+					message = detail
+				}
+				n.Text(c, message).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Danger).Selectable().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			}
+			if hint != "" {
+				n.Text(c, hint).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+			}
+		})
+		if trailing != nil {
+			trailing()
+		}
+	})
+}
+
+func configurationFieldError(c *n.Context, message string) n.Element {
+	t := c.Theme()
+	return n.Row(c).FillWidth().Padding(5, 0, 0).Gap(5).AlignItems(n.Start).Role(n.RoleStatus).Children(func() {
+		n.Icon(c, attention).Size(12, 12).Margin(3, 0, 0, 0).TextColor(t.Danger).Shrink(0).IgnoreInput(true).Role(n.RoleNone)
+		n.Text(c, message).Grow(1).MinWidth(0).FontSize(12).FixedLineHeight(18).TextColor(t.Danger).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+	})
 }
 
 func configurationTextField(c *n.Context, value *string) n.Element {

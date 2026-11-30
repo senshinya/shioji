@@ -35,8 +35,10 @@ func (s *Settings) finishNotificationTest(enable bool, err error) {
 	if enable {
 		s.owner.Model.Preferences.Notifications.Enabled = true
 		s.changed()
+		s.notificationMessage = "已开启系统通知"
+	} else {
+		s.notificationMessage = "测试通知已发送"
 	}
-	s.notificationMessage = "测试通知已发送"
 	s.services.Invalidate()
 }
 
@@ -61,6 +63,7 @@ func (s *Settings) notifications(c *n.Context, t *n.Theme) {
 					s.testNotification(c, true)
 				} else {
 					p.Enabled = false
+					s.notificationMessage = ""
 					s.changed()
 				}
 			}
@@ -85,7 +88,7 @@ func (s *Settings) notifications(c *n.Context, t *n.Theme) {
 		settingsHeading(c, t, "显示与声音")
 		settingsGroup(c, t, func() {
 			s.row(c, "前台也通知", func() {
-				if configurationSwitch(c, &p.Foreground).Label("通知：前台也通知").Tooltip("包含正在前台查看的会话").Changed() {
+				if configurationSwitch(c, &p.Foreground).Disabled(!p.Enabled).Label("通知：前台也通知").Tooltip("包含正在前台查看的会话").Changed() {
 					s.changed()
 				}
 			})

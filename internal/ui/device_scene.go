@@ -184,14 +184,14 @@ func deviceSceneGeometry(count int) (float32, []deviceSceneRouteGeometry) {
 }
 
 func (v *View) deviceRecheckAction(c *n.Context, key string, state *app.DeviceState, ui *deviceSceneUI) {
-	action := "重新检测"
+	action, label := "重新检测", "重新检测设备"
 	if !state.Connected {
-		action = "重新连接"
+		action, label = "重新连接", "重新连接设备"
 	}
 	if ui.pending {
 		action = "正在检测…"
 	}
-	if deviceTabAction(c, action).Label("重新检测设备").Disabled(v.Controller == nil || ui.pending).Clicked() {
+	if deviceTabAction(c, action).Label(label).Disabled(v.Controller == nil || ui.pending).Clicked() {
 		v.refreshDeviceScene(key, state, ui)
 	}
 }
@@ -245,7 +245,7 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 							ui.open[r.Route.ID] = !ui.open[r.Route.ID]
 						}
 					})
-					deviceSceneRouteCaption(c, r, g, height)
+					deviceSceneRouteCaption(c, r, g, height, ui.open[r.Route.ID])
 					if r.Relay != "" {
 						deviceSceneText(c, r.Relay, 201, g.Lane, 42, height, 10, t.TextMuted, "中继节点:"+r.Route.ID, n.Center)
 					}
@@ -271,10 +271,8 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 			}
 			v.deviceSceneScreen(c, t, icon, projection, height, extra, local)
 		})
-		anyOpen := false
 		for _, r := range projection.Routes {
 			opened := ui.open[r.Route.ID]
-			anyOpen = anyOpen || opened
 			details := n.Column(c.Key("details:" + r.Route.ID)).FillWidth().MaxWidth(deviceSceneDetailsWidth).AlignSelf(n.Center).Clip()
 			animatedContentHeight(c, details, opened, 200*time.Millisecond, func() float32 {
 				n.Column(c).FillWidth().Padding(12, 0, 0).Children(func() {
@@ -283,11 +281,13 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 				return 0
 			})
 		}
-		if anyOpen {
+		if projection.Connection.DeviceID != "" {
 			deviceDisclosure(c.Key("identity"), "设备身份", &ui.identity, func() { deviceMeta(c, "设备 ID", projection.Connection.DeviceID) })
 		}
 		if ui.error != "" {
-			n.Text(c, ui.error).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+			n.Column(c.Key("scene-error")).FillWidth().Padding(8, 0, 0).Children(func() {
+				configurationInlineError(c, "", ui.error, "", nil)
+			})
 		}
 	})
 }
@@ -337,17 +337,22 @@ func deviceSceneText(c *n.Context, text string, x, y, width, height, size float3
 	})
 }
 
-func deviceSceneRouteCaption(c *n.Context, r deviceSceneRoute, g deviceSceneRouteGeometry, height float32) {
+func deviceSceneRouteCaption(c *n.Context, r deviceSceneRoute, g deviceSceneRouteGeometry, height float32, opened bool) {
 	t := c.Theme()
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 	color := t.TextMuted
 	if r.Active {
 		color = t.Text
 	}
+	angle := float32(-90)
+	if opened {
+		angle = 0
+	}
 	n.Row(c).Absolute().LeftPercent(18).TopPercent(g.Caption/height*100).WidthPercent(38).Height(20).Margin(-10, 0, 0).Gap(4).Justify(n.Center).AlignItems(n.Baseline).IgnoreInput(true).Transform(n.Translation(0, inlineCenterOffset(r.Name, font))).Children(func() {
 		n.Text(c, r.Name).FontSize(12).FixedLineHeight(20).SingleLine().Shrink(1).MinWidth(0).TextColor(color).Label("路径名称:" + r.Route.ID)
 		n.Text(c, r.Timing).FontSize(12).FixedLineHeight(20).FontFeatures("tnum").TextColor(color).Label("路径延迟:" + r.Route.ID).ContentTransition(n.ContentTransition{Numeric: true, Animation: animationPointer(c, 160*time.Millisecond)})
 		n.Text(c, r.Phase).FontSize(11).FixedLineHeight(20).TextColor(color).Label("路径状态:" + r.Route.ID)
+		inlineSymbol(c, chevron, r.Name, font, 10, t.TextMuted, angle)
 	})
 }
 

@@ -109,6 +109,8 @@ func TestWelcomeAgentConfigurationAndAdmissionStayDeviceScoped(t *testing.T) {
 
 func TestWelcomeWorkspaceWaitsForOwningWorkerAndPreservesDraft(t *testing.T) {
 	m := welcomeModel()
+	m.DeviceStates["air"].WorkerMinor = 32
+	m.DeviceStates["air"].Readiness.Harnesses = []domain.HarnessInfo{{ID: "codex", Name: "Codex", Configured: true, Capabilities: domain.HarnessCapabilities{ConversationImport: true}}}
 	c := app.NewController("")
 	v := New(m, c, "")
 	f := v.setupFlow()
@@ -369,5 +371,96 @@ func TestWelcomeLongModelCatalogKeepsActionsVisibleWhileListScrolls(t *testing.T
 		if math.Abs(float64(after.Y-save.Y)) > 1 || last.Y < content.Y || last.Y+last.H > content.Y+content.H+1 {
 			t.Fatal("scroll moved actions or last model is unreachable", size, save, after, last, content)
 		}
+	}
+}
+
+func TestWelcomeWorkspaceDefaultsBlankNameAndValidatesInline(t *testing.T) {
+	m := welcomeModel()
+	c := app.NewController("")
+	v := New(m, c, "")
+	f := v.setupFlow()
+	f.step = welcomeWorkspace
+	f.key = "local"
+	f.name = ""
+	f.directory = "relative/path"
+	ui := n.NewTester(v.View, 1100, 800)
+	ui.Advance(time.Second)
+	if err := ui.Click("下一步"); err != nil {
+		t.Fatal("submit button should remain clickable to show validation", err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("请填写所属设备上的绝对路径") {
+		t.Fatal("missing inline path validation error", ui.Texts())
+	}
+	f.directory = "/Users/local/my-repo"
+	f.error = ""
+	ui.Frame()
+	ui.Advance(time.Second)
+	if err := ui.Click("下一步"); err != nil {
+		t.Fatal(err)
+	}
+	job := welcomeJob(t, c, "workspace.create")
+	in := job.Input.(protocol.WorkspaceInput)
+	if in.Name != "my-repo" {
+		t.Fatal("blank workspace name did not default to directory basename", in)
+	}
+}
+
+func TestWelcomeWorkspaceSkipsImportWhenUnsupported(t *testing.T) {
+	m := welcomeModel()
+	m.DeviceStates["air"].WorkerMinor = 18
+	m.DeviceStates["air"].Readiness.Harnesses = setupCatalog()
+	c := app.NewController("")
+	v := New(m, c, "")
+	f := v.setupFlow()
+	f.step = welcomeWorkspace
+	f.key = "air"
+	f.name = "Project"
+	f.directory = "/Users/remote/project"
+	ui := n.NewTester(v.View, 1100, 800)
+	ui.Advance(time.Second)
+	if ui.HasText("导入") {
+		t.Fatal("unsupported import step should not appear in breadcrumb", ui.Texts())
+	}
+	if err := ui.Click("下一步"); err != nil {
+		t.Fatal(err)
+	}
+	job := welcomeJob(t, c, "workspace.create")
+	body, _ := json.Marshal(domain.Workspace{ID: "w-new", DeviceID: "B", Name: "Project", Folders: []string{"/Users/remote/project"}})
+	job.Apply(m, body, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	if m.FirstRun || m.WorkspaceID != "w-new" {
+		t.Fatal("welcome did not finish directly when import is unsupported", m.FirstRun, m.WorkspaceID)
+	}
+}
+
+func TestWelcomeCompletedBreadcrumbStepJumpsBackAndNoAgentShowsError(t *testing.T) {
+	m := welcomeModel()
+	c := app.NewController("")
+	v := New(m, c, "")
+	f := v.setupFlow()
+	f.step = welcomeWorkspace
+	f.key = "local"
+	catalog := setupCatalog()
+	catalog[0].Configured = false
+	f.agents = agentEditor(catalog)
+	f.agents.epoch = m.DeviceStates["local"].ConnectionEpoch
+	f.localAgents = f.agents
+	ui := n.NewTester(v.View, 1100, 800)
+	ui.Advance(time.Second)
+	if err := ui.Click("返回Agent"); err != nil {
+		t.Fatal("completed breadcrumb step not clickable", err)
+	}
+	ui.Advance(time.Second)
+	if f.step != welcomeAgents {
+		t.Fatal("breadcrumb did not return to agents step", f.step)
+	}
+	if err := ui.Click("继续"); err != nil {
+		t.Fatal("continue should remain clickable to explain requirement", err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("请至少启用一个 Agent") {
+		t.Fatal("missing no-agent validation feedback", ui.Texts())
 	}
 }

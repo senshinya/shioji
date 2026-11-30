@@ -23,6 +23,7 @@ func TestRoundHistoryNativeRecording(t *testing.T) {
 	m.WorkerMinor = 37
 	v := New(m, app.NewController(""), "")
 	settings := NewSettings(v)
+	settings.selectPage("conversation")
 	ui := n.NewTester(settings.View, 1240, 820)
 	ui.SetDark(false)
 	ui.Advance(time.Second)

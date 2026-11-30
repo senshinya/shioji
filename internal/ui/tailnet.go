@@ -50,6 +50,7 @@ func (v *View) tailnetAction(kind string) {
 		return
 	}
 	if kind == "join" {
+		v.sshError = ""
 		u.joining = true
 		u.autoOpen = true
 		u.lastURL = ""
@@ -160,10 +161,14 @@ func (v *View) tailnetJoinBody(c *n.Context, t *n.Theme) {
 	s := v.Model.Tailnet
 	pending := u.pending(s)
 	tailnetValue(c, "网络服务", "Tailscale")
-	setupRow(c, "Tailnet 名称", func() { setupField(c, "Tailnet 节点名称", &u.hostname, "shioji-mac", pending) })
+	setupRow(c, "Tailnet 名称", func() {
+		if setupField(c, "Tailnet 节点名称", &u.hostname, "shioji-mac", pending).Changed() {
+			v.sshError = ""
+		}
+	})
 	n.Row(c.Key("授权方式")).FillWidth().MinHeight(configurationRowHeight).PaddingY(6).Gap(configurationSectionGap).AlignItems(n.Baseline).Children(func() {
-		n.Text(c, "授权方式").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1)
-		n.Row(c.Key("authorization-status")).Width(320).Height(configurationControlHeight).PaddingY(4).Gap(8).AlignItems(n.Baseline).Children(func() {
+		n.Text(c, "授权方式").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).MinWidth(104).Grow(1)
+		n.Row(c.Key("authorization-status")).Width(320).MinWidth(0).Shrink(1).Height(configurationControlHeight).PaddingY(4).Gap(8).AlignItems(n.Baseline).Children(func() {
 			label := "浏览器授权"
 			if pending {
 				label = "正在连接网络"
@@ -178,7 +183,11 @@ func (v *View) tailnetJoinBody(c *n.Context, t *n.Theme) {
 			n.Text(c.Key("caption"), label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
 		})
 	})
-	v.welcomeError(c, s.Error)
+	errText := s.Error
+	if errText == "" {
+		errText = v.sshError
+	}
+	v.welcomeError(c, errText)
 }
 func (v *View) tailnetJoinPage(c *n.Context, t *n.Theme) {
 	v.tailnetHeading(c, t, "连接 Tailnet", !v.Model.FirstRun)
@@ -190,14 +199,19 @@ func (v *View) tailnetJoinPage(c *n.Context, t *n.Theme) {
 		label = "重新打开浏览器"
 	}
 	back := "返回"
+	canReturnToPeers := !v.Model.FirstRun && v.Model.Tailnet.State == "Running"
 	if waiting {
 		back = "取消授权"
+	} else if !v.Model.FirstRun && !canReturnToPeers {
+		back = "取消"
 	}
 	v.welcomeFooter(c, back, label, v.Controller == nil || strings.TrimSpace(u.hostname) == "" || waiting && u.authorizationURL(v.Model.Tailnet) == "", func() {
 		if waiting {
 			v.tailnetAction("cancel")
 		} else if v.Model.FirstRun {
 			v.welcomeStep(welcomeDevice, -1)
+		} else if canReturnToPeers {
+			v.welcomeStep(welcomeTailnetPeers, -1)
 		} else {
 			v.dismissDeviceSetup()
 		}
@@ -214,16 +228,44 @@ func (v *View) tailnetJoinPage(c *n.Context, t *n.Theme) {
 func (v *View) tailnetPeerPage(c *n.Context, t *n.Theme) {
 	u := v.networkUI()
 	s := v.Model.Tailnet
+	if u.refreshID == s.OperationID || s.State != "Running" || s.Error != "" || !c.Now().Before(u.refreshUntil) {
+		u.refreshID = ""
+	}
+	refreshing := u.refreshID != "" && u.refreshID != s.OperationID && c.Now().Before(u.refreshUntil) && s.State == "Running" && s.Error == ""
+	if refreshing {
+		c.After(u.refreshUntil.Sub(c.Now()))
+	}
 	v.tailnetHeading(c, t, "选择网络设备", !v.Model.FirstRun)
-	n.Row(c).FillWidth().Height(28).Gap(8).AlignItems(n.Baseline).Margin(0, 0, 12).Children(func() {
+	n.Row(c).FillWidth().Height(28).Gap(6).AlignItems(n.Center).Margin(0, 0, 12).Children(func() {
 		inlineIconText(c, tailscaleMark, s.Network, n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 8, t.TextMuted)
 		n.Spacer(c).Grow(1)
+		refreshBtn := control(c.Key("peer-refresh")).Size(28, 28).Label("刷新 Tailnet 设备").Tooltip("刷新设备列表").Disabled(v.Controller == nil || s.State != "Running" || refreshing)
+		refreshBtn.Children(func() {
+			if refreshing {
+				serviceSpinner(c.Key("spinner"), "刷新", n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
+			} else {
+				n.Icon(c, refreshIcon).Size(15, 15).TextColor(t.TextMuted)
+			}
+		})
+		if refreshBtn.Clicked() {
+			id := domain.NewID()
+			if v.Controller.Do(app.Job{Method: "$tailnet", Input: tailnet.Action{Kind: "refresh", ID: id}}) {
+				u.refreshID, u.refreshUntil = id, c.Now().Add(10*time.Second)
+			}
+		}
 		if configurationAction(c, "更换网络").MarginEnd(-8).Clicked() {
 			v.welcomeStep(welcomeTailnetJoin, -1)
 		}
 	})
-	textField(c.Key("peer-search"), &u.query).FillWidth().Height(32).Padding(6, 10).FontSize(12).Label("搜索 Tailnet 设备").Placeholder("搜索设备名称或地址")
-	n.Scroll(c.Key("peers")).Width(v.setupFlow().width+16).MarginX(-8).PaddingX(8).MaxHeight(196).Margin(12, 0, 0).Label("Tailnet 设备列表").Children(func() {
+	n.Row(c).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
+		textField(c.Key("peer-search"), &u.query).Grow(1).MinWidth(0).Height(32).Padding(6, 10).FontSize(12).Label("搜索 Tailnet 设备").Placeholder("搜索设备名称或地址")
+		if strings.TrimSpace(u.query) != "" {
+			if iconButton(c, closeIcon, "清除搜索").Tooltip("清除搜索").Clicked() {
+				u.query = ""
+			}
+		}
+	})
+	n.Scroll(c.Key("peers")).Width(v.setupFlow().width+16).MarginX(-8).PaddingX(8).MaxHeight(240).Margin(12, 0, 0).Label("Tailnet 设备列表").Children(func() {
 		count := 0
 		for _, p := range s.Peers {
 			name := v.tailnetPeerName(p)
@@ -274,12 +316,19 @@ func (v *View) tailnetPeerPage(c *n.Context, t *n.Theme) {
 			chosen = &copy
 		}
 	}
-	v.welcomeError(c, s.Error)
+	errText := s.Error
+	if errText == "" {
+		errText = v.sshError
+	}
+	v.welcomeError(c, errText)
+	back := "返回"
 	next := "连接设备"
 	if v.Model.FirstRun {
 		next = "继续"
+	} else {
+		back = "取消"
 	}
-	v.welcomeFooter(c, "返回", next, chosen == nil || s.State != "Running", func() {
+	v.welcomeFooter(c, back, next, chosen == nil || s.State != "Running", func() {
 		if v.Model.FirstRun {
 			v.welcomeStep(welcomeDevice, -1)
 		} else {
@@ -602,6 +651,18 @@ func (v *View) tailnetNetworkPeers(c *n.Context, t *n.Theme, s tailnet.Snapshot)
 								n.Text(c, meta[1]).FontSize(12).FixedLineHeight(20).Selectable().Transform(n.Translation(0, inlineCenterOffset(meta[1], n.Font{Family: t.Font, Size: 12, Weight: 400})))
 							})
 						}
+						if s.State == "Running" && p.Online && strings.EqualFold(p.OS, "macOS") && !v.tailnetPeerManaged(p.ID) {
+							n.Row(c).FillWidth().Padding(6, 0, 0).Children(func() {
+								if configurationAction(c.Key("add:"+p.ID), "添加到设备").Label("将 " + name + " 添加到设备").MarginStart(-8).Clicked() {
+									v.dismissDeviceSetup()
+									v.sshTarget = p.Address
+									v.sshName = name
+									v.sshTailnetPeer = p.ID
+									v.sshCheck = sshEditing
+									v.welcome = &welcomeFlow{step: welcomeSSH}
+								}
+							})
+						}
 					})
 					return 0
 				})
@@ -609,6 +670,20 @@ func (v *View) tailnetNetworkPeers(c *n.Context, t *n.Theme, s tailnet.Snapshot)
 			})
 		}
 	})
+}
+
+func (v *View) tailnetPeerManaged(peerID string) bool {
+	if peerID == "" {
+		return false
+	}
+	for _, connection := range v.Model.Connections {
+		for _, route := range connection.Normalized().Routes {
+			if route.SSH.TailnetPeer == peerID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func tailnetPeerDetail(c *n.Context, label string, value func()) {

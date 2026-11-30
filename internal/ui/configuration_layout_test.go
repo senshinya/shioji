@@ -160,3 +160,89 @@ func TestWideWorkspaceSettingsUsesAvailableWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorPlacementAlignsWithContext(t *testing.T) {
+	t.Run("welcome workspace directory error sits under directory field", func(t *testing.T) {
+		m := welcomeModel()
+		v := New(m, app.NewController(""), "")
+		v.welcome = &welcomeFlow{key: "local", step: welcomeWorkspace, error: "请选择或填写工作区主目录"}
+		ui := n.NewTester(v.View, 1280, 800)
+		ui.Advance(time.Second)
+		field, ok := ui.Find("工作区主目录")
+		if !ok {
+			t.Fatal("missing workspace directory field")
+		}
+		errBox, ok := ui.Find("请选择或填写工作区主目录")
+		if !ok {
+			t.Fatal("missing directory error text")
+		}
+		extra, ok := ui.Find("附加目录")
+		if !ok {
+			t.Fatal("missing extra directory label")
+		}
+		if errBox.X < field.X-2 || errBox.Y < field.Y+field.H || errBox.Y >= extra.Y {
+			t.Fatalf("directory validation error must sit beneath directory field and above 附加目录: field=%+v err=%+v extra=%+v", field, errBox, extra)
+		}
+	})
+
+	t.Run("profile validation error aligns with right control column", func(t *testing.T) {
+		m := deviceUIModel()
+		m.DeviceStates["air"].WorkerMinor = 25
+		m.DeviceStates["air"].Readiness.Harnesses = []domain.HarnessInfo{{
+			ID:           "claude",
+			Name:         "Claude Code",
+			State:        domain.RuntimeReady,
+			ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount, domain.AgentProfileAPI},
+		}}
+		ctrl := app.NewController("")
+		v := New(m, ctrl, "")
+		v.devices = true
+		v.deviceSelected = "air"
+		v.deviceTab = "agents"
+		v.openDeviceProfile("air", nil)
+		v.deviceProfile.agentChoice = "claude"
+		v.deviceProfile.draft = domain.AgentProfile{HarnessID: "claude", Name: "Staging", Mode: domain.AgentProfileAPI}
+		v.deviceProfile.request = domain.AgentProfile{ID: "req-1", HarnessID: "claude", Name: "Staging", Mode: domain.AgentProfileAPI}
+		v.deviceProfile.error = "请填写服务地址或 API Key 后重试。"
+		ui := n.NewTester(v.View, 1240, 860)
+		ui.Frame()
+		for len(ctrl.Jobs) > 0 {
+			job := <-ctrl.Jobs
+			if job.Method == "harness.list" && job.Apply != nil {
+				job.Apply(m, []byte(`{"catalog":[{"id":"claude","name":"Claude Code","state":"ready","profileModes":["account","api"]}]}`), nil)
+			}
+		}
+		ui.Frame()
+		ui.Advance(time.Second)
+		apiField, ok := ui.Find("API 地址")
+		if !ok {
+			t.Fatalf("missing API endpoint field; texts=%v", ui.Texts())
+		}
+		errBox, ok := ui.Find("请填写服务地址或 API Key 后重试。")
+		if !ok {
+			t.Fatalf("missing profile validation error; texts=%v", ui.Texts())
+		}
+		if errBox.X < apiField.X-4 {
+			t.Fatalf("profile error must align with right control column, not far left: apiField=%+v err=%+v", apiField, errBox)
+		}
+	})
+
+	t.Run("device error banner appears above connection diagram", func(t *testing.T) {
+		v := devicePathsView()
+		v.Model.DeviceStates["air"].Connected = false
+		v.Model.DeviceStates["air"].Error = "连接超时：无法访问 192.168.7.119:22"
+		ui := n.NewTester(v.View, 1240, 960)
+		ui.Advance(time.Second)
+		errBox, ok := ui.Find("连接超时：无法访问 192.168.7.119:22")
+		if !ok {
+			t.Fatal("missing device error banner")
+		}
+		diagram, ok := ui.Find("设备连接图")
+		if !ok {
+			t.Fatal("missing connection diagram")
+		}
+		if errBox.Y+errBox.H > diagram.Y {
+			t.Fatalf("device-level error must appear above connection diagram instead of buried below storage: err=%+v diagram=%+v", errBox, diagram)
+		}
+	})
+}

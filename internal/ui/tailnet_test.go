@@ -176,3 +176,74 @@ func TestAddingRouteRetainsPendingOperationQueries(t *testing.T) {
 		t.Fatal("adding a route lost pending-operation queries", in.Pending)
 	}
 }
+
+func TestTailnetJoinDisplaysSSHErrorAndModalStepBackNavigatesToPeers(t *testing.T) {
+	m := deviceUIModel()
+	m.Tailnet = tailnet.Snapshot{State: "Running", Network: "example", Peers: []tailnet.Peer{{ID: "peer-air", Name: "MacBook Air", Address: "100.64.0.1", OS: "macOS", Online: true}}}
+	c := app.NewController("")
+	v := New(m, c, "")
+	v.devices = true
+	v.beginTailnet()
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+	if err := ui.Click("选择 Tailnet 设备：MacBook Air"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.Click("连接设备"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("用户名@100.64.0.1") {
+		t.Fatal("missing Tailnet username hint", ui.Texts())
+	}
+	if err := ui.Click("返回选择网络设备"); err != nil {
+		t.Fatal("missing step-back action from Tailnet SSH modal", err)
+	}
+	ui.Advance(time.Second)
+	if v.welcome.step != welcomeTailnetPeers {
+		t.Fatal("step-back did not return to Tailnet peers", v.welcome.step)
+	}
+	v.welcomeStep(welcomeTailnetJoin, -1)
+	v.sshError = "无法打开授权页面，请重新打开浏览器"
+	ui.Frame()
+	ui.Advance(time.Second)
+	if !ui.HasText("无法打开授权页面，请重新打开浏览器") {
+		t.Fatal("tailnetJoinBody swallowed v.sshError", ui.Texts())
+	}
+}
+
+func TestAddPathDialogUsesContextualTitleWithoutAgentSteps(t *testing.T) {
+	m := deviceUIModel()
+	v := New(m, app.NewController(""), "")
+	v.devices = true
+	v.sshCheck = sshEditing
+	v.sshExpectedDevice = "B"
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+	if !ui.HasText("新增连接路径 · MacBook Air") || !ui.HasText("为已有设备新增连接路径，完成后不会重新配置 Agent") {
+		t.Fatal("expected contextual add-path title and hint", ui.Texts())
+	}
+}
+
+func TestTailnetManagementExposesAddActionForOnlineUnmanagedMacPeer(t *testing.T) {
+	m := deviceUIModel()
+	m.Tailnet = tailnet.Snapshot{State: "Running", Network: "example", Peers: []tailnet.Peer{
+		{ID: "peer-new", Name: "Mac Studio", Address: "100.64.0.9", OS: "macOS", Online: true},
+	}}
+	v := New(m, app.NewController(""), "")
+	v.devices = true
+	v.deviceSelected = "tailnet"
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+	if err := ui.Click("查看 Tailnet 设备：Mac Studio"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if err := ui.Click("将 Mac Studio 添加到设备"); err != nil {
+		t.Fatal("expected add-to-device action on online unmanaged macOS peer", err)
+	}
+	ui.Advance(time.Second)
+	if v.sshCheck != sshEditing || v.sshTailnetPeer != "peer-new" || v.sshTarget != "100.64.0.9" {
+		t.Fatal("tailnet quick add did not prefill SSH dialog", v.sshCheck, v.sshTailnetPeer, v.sshTarget)
+	}
+}

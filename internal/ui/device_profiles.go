@@ -194,12 +194,20 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 		p.error = "请输入 API Key"
 		return
 	}
+	if p.draft.Mode == domain.AgentProfileAPI && !keyOnly && !domain.IsCustomAgent(p.draft.HarnessID) && strings.TrimSpace(p.auth.apiEndpoint) == "" {
+		p.error = "请输入 API 地址"
+		return
+	}
 	if domain.IsCustomAgent(p.draft.HarnessID) {
 		if strings.TrimSpace(p.auth.apiModel) == "" || strings.TrimSpace(p.auth.apiCredential) == "" {
 			p.error = "请输入模型 ID 和 API Key"
 			return
 		}
 		p.installRequested = p.needsRuntime(e)
+	}
+	if p.info.ID == "" && strings.TrimSpace(p.draft.HarnessID) == "" {
+		p.error = "请先选择 Agent"
+		return
 	}
 	if p.info.ID != "" {
 		v.connectDeviceProfile(p)
@@ -350,6 +358,7 @@ func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEdit
 		}
 	}
 	if state.Connected && p.info.Profile.Authorized && p.info.State == domain.RuntimeReady {
+		v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: v.frameTime}
 		v.returnFromDeviceProfile(e, p)
 	}
 	if op := v.agentSignIn(p.key, p.info.ID); op != nil && op.status.Setup != nil && op.status.Setup.Phase == "verifying" && p.info.Installation != nil && !p.info.Profile.Authorized {
@@ -387,6 +396,7 @@ func (v *View) refreshDeviceProfileModels(key string, state *app.DeviceState, e 
 		e.refresh([]domain.HarnessInfo{p.info})
 		m.RefreshDevices()
 		if v.deviceProfile == p && p.info.State == domain.RuntimeReady {
+			v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: v.frameTime}
 			v.returnFromDeviceProfile(e, p)
 		}
 	}}) {

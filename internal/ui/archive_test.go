@@ -201,6 +201,10 @@ func TestArchiveSettingUsesFourChoicesAndPersistsNever(t *testing.T) {
 	m.Snapshot.ArchivePolicy = &domain.ArchivePolicy{DeviceID: "local-mac", Days: 30, Revision: 1}
 	s := NewSettings(v)
 	ui := n.NewTester(s.View, 968, 756)
+	if err := ui.Click("对话"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(200 * time.Millisecond)
 	if err := ui.Click("设置归档保留期 · 这台 Mac"); err != nil {
 		t.Fatal(err)
 	}

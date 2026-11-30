@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	n "github.com/egoist/mygo/ui"
@@ -14,7 +15,7 @@ import (
 
 var settingsSun = svg("M10 1v2M10 17v2M1 10h2M17 10h2M4 4l1 1M15 15l1 1M4 16l1-1M15 5l1-1M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
 var settingsMoon = svg("M17 12A8 8 0 0 1 8 3a7.5 7.5 0 1 0 9 9z")
-var settingsInput = svg("M7 3H3v14h4M13 3h4v14h-4M10 2v16M8 2h4M8 18h4")
+var settingsConversation = svg("M3 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8l-4 3v-3H5a2 2 0 0 1-2-2z")
 var settingsKeyboard = svg("M2 4h16v12H2zM5 7h.1M8 7h.1M11 7h.1M14 7h.1M5 10h.1M8 10h.1M11 10h.1M14 10h.1M6 13h8")
 var settingsInfo = svg("M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0M10 9v5M10 6h.1")
 var settingsBell = svg("M4 14h12l-2-3V7a4 4 0 0 0-8 0v4l-2 3zM8 17h4")
@@ -24,7 +25,7 @@ type settingsCategory struct {
 	icon      *n.SVG
 }
 
-var settingsCategories = []settingsCategory{{"appearance", "外观", settingsSun}, {"input", "消息输入", settingsInput}, {"notifications", "通知", settingsBell}, {"shortcuts", "快捷键", settingsKeyboard}, {"about", "关于", settingsInfo}}
+var settingsCategories = []settingsCategory{{"appearance", "外观", settingsSun}, {"conversation", "对话", settingsConversation}, {"notifications", "通知", settingsBell}, {"shortcuts", "快捷键", settingsKeyboard}, {"about", "关于", settingsInfo}}
 
 const archiveRetentionTitle = "归档保留期"
 
@@ -42,6 +43,11 @@ type Settings struct {
 	window                     *mygo.Window
 	page, query, error         string
 	settingToReveal            string
+	highlightedSetting         string
+	highlightUntil             time.Time
+	shortcutNotice             string
+	shortcutNoticeUntil        time.Time
+	updateCheckedAt            time.Time
 	menus                      View
 	fonts                      []n.FontFamily
 	fontResults                chan []n.FontFamily
@@ -118,18 +124,26 @@ func (s *Settings) changed() {
 }
 
 func (s *Settings) selectPage(id string) {
+	if id == "input" {
+		id = "shortcuts"
+	}
 	if id == "about" {
 		s.refreshSystemPermissions()
 	}
+	if s.page != id {
+		s.notificationMessage = ""
+		s.shortcutNotice = ""
+	}
 	s.page, s.query, s.error = id, "", ""
 	s.settingToReveal = ""
+	s.highlightedSetting = ""
 	s.licenses = false
 	s.license = -1
 	clear(s.menus.menuOpen)
 }
 
 func (s *Settings) selectArchiveRetention() {
-	s.selectPage("appearance")
+	s.selectPage("conversation")
 	s.settingToReveal = archiveRetentionTitle
 }
 
@@ -232,11 +246,11 @@ func (s *Settings) View(c *n.Context) {
 						switch s.page {
 						case "appearance":
 							s.appearance(c, &t)
-						case "input":
-							s.input(c, &t)
+						case "conversation":
+							s.conversation(c, &t)
 						case "notifications":
 							s.notifications(c, &t)
-						case "shortcuts":
+						case "shortcuts", "input":
 							s.shortcuts(c, &t)
 						case "about":
 							s.about(c, &t)
@@ -305,19 +319,24 @@ func settingsRow(c *n.Context, t *n.Theme, label string, build func()) n.Element
 	return configurationFormRow(c, label, configurationSettingsForm, build)
 }
 func (s *Settings) row(c *n.Context, label string, build func()) {
-	s.revealSetting(label, settingsRow(c, c.Theme(), label, build))
+	s.revealSetting(c, label, settingsRow(c, c.Theme(), label, build))
 }
 
-func (s *Settings) revealSetting(label string, target n.Element) {
-	if s.settingToReveal == "" || s.settingToReveal != label {
-		return
+func (s *Settings) revealSetting(c *n.Context, label string, target n.Element) {
+	if s.settingToReveal != "" && s.settingToReveal == label {
+		align := n.ScrollCenter
+		if label == archiveRetentionTitle {
+			align = n.ScrollStart
+		}
+		target.ScrollIntoView(n.ScrollIntoViewOptions{Block: align})
+		s.settingToReveal = ""
+		s.highlightedSetting = label
+		s.highlightUntil = c.Now().Add(1200 * time.Millisecond)
 	}
-	align := n.ScrollCenter
-	if label == archiveRetentionTitle {
-		align = n.ScrollStart
+	if s.highlightedSetting == label && c.Now().Before(s.highlightUntil) {
+		c.After(s.highlightUntil.Sub(c.Now()))
+		target.Background(c.Theme().Selection.Alpha(.55)).Radius(6).MarginX(-6).PaddingX(6)
 	}
-	target.ScrollIntoView(n.ScrollIntoViewOptions{Block: align})
-	s.settingToReveal = ""
 }
 
 func (s *Settings) picker(c *n.Context, t *n.Theme, label, value string, choices []menuChoice) {
@@ -394,7 +413,7 @@ func (s *Settings) archiveRetention(c *n.Context, t *n.Theme) {
 
 func (s *Settings) appearance(c *n.Context, t *n.Theme) {
 	p := &s.owner.Model.Preferences
-	s.revealSetting("主题", settingsHeading(c, t, "主题"))
+	s.revealSetting(c, "主题", settingsHeading(c, t, "主题"))
 	n.Row(c).FillWidth().Gap(12).Children(func() {
 		for _, item := range []struct {
 			id, label string
@@ -423,28 +442,6 @@ func (s *Settings) appearance(c *n.Context, t *n.Theme) {
 		}
 	})
 	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		settingsHeading(c, t, "对话")
-		s.row(c, "每次加载轮次", func() {
-			choices := []menuChoice{}
-			for _, count := range []int{5, 10, 20, 50, 100} {
-				choices = append(choices, menuChoice{id: fmt.Sprint(count), name: fmt.Sprintf("%d 轮", count), checked: p.HistoryPageRounds == count, choose: func() { p.HistoryPageRounds = count; s.changed() }})
-			}
-			s.picker(c, t, "每次加载轮次", fmt.Sprintf("%d 轮", p.HistoryPageRounds), choices)
-		})
-		s.row(c, "自动展开最新工具调用", func() {
-			expand := !p.CollapseLatestTools
-			if configurationSwitch(c, &expand).Label("自动展开最新工具调用开关").Changed() {
-				p.CollapseLatestTools = !expand
-				s.changed()
-			}
-		})
-	})
-	retention := n.Column(c.Key("archive-retention-settings")).FillWidth().Margin(configurationSectionGap, 0, 0, 0)
-	s.revealSetting(archiveRetentionTitle, retention)
-	retention.Children(func() {
-		s.archiveRetention(c, t)
-	})
-	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
 		settingsHeading(c, t, "文字")
 		settingsGroup(c, t, func() {
 			s.row(c, "界面字体", func() { s.fontPicker(c, t, false) })
@@ -456,6 +453,18 @@ func (s *Settings) appearance(c *n.Context, t *n.Theme) {
 				s.picker(c, t, "回复字号", fmt.Sprintf("%d px", p.ReplySize), choices)
 			})
 			s.row(c, "代码字体", func() { s.fontPicker(c, t, true) })
+		})
+	})
+	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Radius(8).Background(t.Surface).Border(1, t.Border).Clip().Children(func() {
+		theme := replyTheme(*p)
+		s.preview.Theme = theme
+		codeSize := int(theme.CodeSize*theme.FontSize + .5)
+		n.Row(c).Height(32).PaddingX(14).FillWidth().AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+			n.Text(c, "对话预览").FontSize(11).TextColor(t.TextMuted).Grow(1)
+			n.Text(c, fmt.Sprintf("%d px · %s %d px", p.ReplySize, p.CodeFont, codeSize)).FontSize(11).TextColor(t.TextMuted)
+		})
+		n.Column(c).FillWidth().Padding(14, 16, 16, 16).Children(func() {
+			markdown.View(c, "旋转只改变局部结构，节点的大小顺序保持不变。\n\n```go\nfunc rotateLeft(root *Node) *Node { /* … */ }\n```", &s.preview).FillWidth()
 		})
 	})
 	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
@@ -470,15 +479,33 @@ func (s *Settings) appearance(c *n.Context, t *n.Theme) {
 			})
 		})
 	})
-	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Radius(8).Background(t.Surface).Border(1, t.Border).Clip().Children(func() {
-		n.Row(c).Height(32).PaddingX(14).FillWidth().AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			n.Text(c, "对话预览").FontSize(11).TextColor(t.TextMuted).Grow(1)
-			n.Text(c, fmt.Sprintf("%d px · %s 12 px", p.ReplySize, p.CodeFont)).FontSize(11).TextColor(t.TextMuted)
+}
+
+func (s *Settings) conversation(c *n.Context, t *n.Theme) {
+	p := &s.owner.Model.Preferences
+	n.Column(c).FillWidth().Children(func() {
+		settingsHeading(c, t, "历史与显示")
+		settingsGroup(c, t, func() {
+			s.row(c, "每次加载轮次", func() {
+				choices := []menuChoice{}
+				for _, count := range []int{5, 10, 20, 50, 100} {
+					choices = append(choices, menuChoice{id: fmt.Sprint(count), name: fmt.Sprintf("%d 轮", count), checked: p.HistoryPageRounds == count, choose: func() { p.HistoryPageRounds = count; s.changed() }})
+				}
+				s.picker(c, t, "每次加载轮次", fmt.Sprintf("%d 轮", p.HistoryPageRounds), choices)
+			})
+			s.row(c, "自动展开最新工具调用", func() {
+				expand := !p.CollapseLatestTools
+				if configurationSwitch(c, &expand).Label("自动展开最新工具调用开关").Changed() {
+					p.CollapseLatestTools = !expand
+					s.changed()
+				}
+			})
 		})
-		s.preview.Theme = replyTheme(*p)
-		n.Column(c).FillWidth().Padding(14, 16, 16, 16).Children(func() {
-			markdown.View(c, "旋转只改变局部结构，节点的大小顺序保持不变。\n\n```go\nfunc rotateLeft(root *Node) *Node { /* … */ }\n```", &s.preview).FillWidth()
-		})
+	})
+	retention := n.Column(c.Key("archive-retention-settings")).FillWidth().Margin(configurationSectionGap, 0, 0, 0)
+	s.revealSetting(c, archiveRetentionTitle, retention)
+	retention.Children(func() {
+		s.archiveRetention(c, t)
 	})
 }
 
@@ -568,27 +595,58 @@ func bindingLabel(binding string) string {
 	return strings.NewReplacer("Cmd+", "⌘ ", "Shift+", "⇧ ", "Ctrl+", "⌃ ", "Alt+", "⌥ ", "Enter", "↩").Replace(binding)
 }
 
-func (s *Settings) input(c *n.Context, t *n.Theme) {
+func (s *Settings) shortcuts(c *n.Context, t *n.Theme) {
 	p := &s.owner.Model.Preferences
 	n.Row(c).FillWidth().Height(configurationSectionHeader).AlignItems(n.Start).Children(func() {
-		n.Text(c, "按键").FontSize(configurationSectionSize).FontWeight(500).FixedLineHeight(configurationTitleLine).Grow(1)
+		n.Text(c, "消息输入").FontSize(configurationSectionSize).FontWeight(500).FixedLineHeight(configurationTitleLine).Grow(1)
 		if configurationAction(c, "恢复默认按键").MarginEnd(-8).Clicked() {
 			p.Shortcuts = app.DefaultShortcuts()
+			s.shortcutNotice = ""
 			s.changed()
 		}
 	})
+	items := []struct {
+		id, label string
+		value     *string
+	}{
+		{"send", "发送或加入队列", &p.Shortcuts.Send},
+		{"newline", "换行", &p.Shortcuts.Newline},
+		{"steer", "立即介入当前轮", &p.Shortcuts.Steer},
+	}
 	settingsGroup(c, t, func() {
-		for _, item := range []struct{ id, label, value string }{{"send", "发送或加入队列", p.Shortcuts.Send}, {"newline", "换行", p.Shortcuts.Newline}, {"steer", "立即介入当前轮", p.Shortcuts.Steer}} {
+		for _, item := range items {
+			current := *item.value
 			s.row(c, item.label, func() {
-				button := control(c.Key(item.id)).Width(160).Height(28).PaddingX(0).Justify(n.End).Label("修改" + item.label + "按键").Children(func() {
-					n.Text(c, bindingLabel(item.value)).FontSize(12).FixedLineHeight(20).PaddingX(7).Background(codeSurface(t)).Border(1, t.Border).Radius(5)
+				button := control(c.Key(item.id), configurationFieldRadius).Height(configurationControlHeight).PaddingX(configurationFieldInset).
+					Background(codeSurface(t)).Border(1, t.Border).Radius(configurationFieldRadius).Label("修改" + item.label + "按键").Children(func() {
+					label := bindingLabel(current)
+					font := n.Font{Family: t.Font, Size: configurationValueSize, Weight: 400}
+					n.Row(c).Gap(6).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset(label, font))).Children(func() {
+						n.Text(c, label).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine)
+						inlineSymbol(c, chevron, label, font, 12, t.TextMuted)
+					})
 				})
 				choices := []menuChoice{}
 				for _, binding := range app.ComposerBindings {
-					choices = append(choices, menuChoice{id: binding, name: bindingLabel(binding), checked: item.value == binding, choose: func() {
-						if err := p.SetShortcut(item.id, binding); err != nil {
-							s.error = err.Error()
+					chosen := binding
+					choices = append(choices, menuChoice{id: chosen, name: bindingLabel(chosen), checked: current == chosen, choose: func() {
+						if current == chosen {
 							return
+						}
+						swappedWith := ""
+						for _, other := range items {
+							if other.id != item.id && *other.value == chosen {
+								*other.value = current
+								swappedWith = other.label
+								break
+							}
+						}
+						*item.value = chosen
+						if swappedWith != "" {
+							s.shortcutNotice = fmt.Sprintf("已与「%s」互换按键", swappedWith)
+							s.shortcutNoticeUntil = c.Now().Add(3 * time.Second)
+						} else {
+							s.shortcutNotice = ""
 						}
 						s.changed()
 					}})
@@ -597,27 +655,20 @@ func (s *Settings) input(c *n.Context, t *n.Theme) {
 			})
 		}
 	})
-	n.Text(c, "同一按键组合只能分配给一个动作").FontSize(11).TextColor(t.TextMuted).Margin(12, 0, 0, 0)
-}
+	note := "选择已被占用的按键时将自动与原动作互换"
+	if s.shortcutNotice != "" && c.Now().Before(s.shortcutNoticeUntil) {
+		c.After(s.shortcutNoticeUntil.Sub(c.Now()))
+		note = s.shortcutNotice
+	}
+	n.Text(c, note).FontSize(11).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
 
-func (s *Settings) shortcuts(c *n.Context, t *n.Theme) {
-	settingsHeading(c, t, "会话导航")
-	settingsGroup(c, t, func() {
-		for _, item := range []struct{ label, key string }{{"新建会话", "⌘ N"}, {"搜索会话", "⌘ K"}, {"下一个待处理", "⌘ ⇧ J"}, {"返回上一个会话", "⌘ ⇧ H"}} {
-			s.row(c, item.label, func() {
-				n.Text(c, item.key).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).Padding(2, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(5)
-			})
-		}
-	})
 	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		settingsHeading(c, t, "消息")
+		settingsHeading(c, t, "会话导航")
 		settingsGroup(c, t, func() {
-			button := configurationRowControl(c, 6).Height(configurationRowHeight).Label("前往消息输入").Children(func() {
-				settingsLinkContent(c, t, "发送、换行与立即介入", "消息输入")
-			})
-			n.Column(c).FillWidth().Height(.5).Background(t.Border)
-			if button.Clicked() {
-				s.selectPage("input")
+			for _, item := range []struct{ label, key string }{{"新建会话", "⌘ N"}, {"搜索会话", "⌘ K"}, {"下一个待处理", "⌘ ⇧ J"}, {"返回上一个会话", "⌘ ⇧ H"}} {
+				s.row(c, item.label, func() {
+					n.Text(c, item.key).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).Padding(2, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(5)
+				})
 			}
 		})
 	})
@@ -643,9 +694,13 @@ func (s *Settings) about(c *n.Context, t *n.Theme) {
 	if version == "" {
 		version = "开发版"
 	}
-	s.revealSetting("版本", n.Text(c, "版本 "+version).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Margin(16, 0, 0, 0))
+	s.revealSetting(c, "版本", n.Text(c, "版本 "+version).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Margin(16, 0, 0, 0))
 	s.appUpdateSettings(c, t)
+	n.Column(c.Key("full-disk-access")).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
+		s.fullDiskAccessSetting(c, t)
+	})
 	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
+		settingsHeading(c, t, "信息")
 		settingsGroup(c, t, func() {
 			platform := "macOS · Apple Silicon"
 			if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
@@ -655,24 +710,50 @@ func (s *Settings) about(c *n.Context, t *n.Theme) {
 			button := configurationRowControl(c, 6).Height(configurationRowHeight).Label("查看第三方许可").Children(func() {
 				settingsLinkContent(c, t, "第三方许可", "查看")
 			})
-			s.revealSetting("第三方许可", button)
+			s.revealSetting(c, "第三方许可", button)
 			n.Column(c).FillWidth().Height(.5).Background(t.Border)
 			if button.Clicked() {
 				s.licenses = true
 			}
 		})
 	})
-	n.Column(c.Key("full-disk-access")).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		s.fullDiskAccessSetting(c, t)
-	})
 }
 
 func (s *Settings) search(c *n.Context, t *n.Theme) {
 	query := strings.ToLower(strings.TrimSpace(s.query))
 	found := false
-	for _, entry := range []struct{ page, label string }{{"appearance", "主题"}, {"appearance", "界面字体"}, {"appearance", "回复字号"}, {"appearance", "代码字体"}, {"appearance", "减少动态效果"}, {"appearance", "自动展开最新工具调用"}, {"appearance", "每次加载轮次"}, {"appearance", archiveRetentionTitle}, {"input", "发送或加入队列"}, {"input", "换行"}, {"input", "立即介入当前轮"}, {"notifications", "通知"}, {"notifications", "回复完成"}, {"notifications", "需要回答或授权"}, {"notifications", "执行失败"}, {"notifications", "提示音"}, {"notifications", "前台也通知"}, {"shortcuts", "新建会话"}, {"shortcuts", "搜索会话"}, {"shortcuts", "下一个待处理"}, {"shortcuts", "返回上一个会话"}, {"about", "版本"}, {"about", "检查更新"}, {"about", "自动检查更新"}, {"about", "第三方许可"}, {"about", "授予完全磁盘访问权限"}} {
+	entries := []struct{ page, label, keywords string }{
+		{"appearance", "主题", "theme dark light system 深色 浅色 跟随系统 皮肤"},
+		{"appearance", "界面字体", "font ui typography 字体"},
+		{"appearance", "回复字号", "font size text 字号 大小"},
+		{"appearance", "代码字体", "code mono monospace 等宽 字体"},
+		{"appearance", "减少动态效果", "motion animation reduce 动画 动效"},
+		{"conversation", "每次加载轮次", "history rounds page 历史 对话 轮次"},
+		{"conversation", "自动展开最新工具调用", "tool expand collapse 工具 调用 展开"},
+		{"conversation", archiveRetentionTitle, "archive retention cleanup delete 归档 保留 清理"},
+		{"shortcuts", "发送或加入队列", "send submit enter keybind shortcut 按键 消息输入"},
+		{"shortcuts", "换行", "newline shift enter keybind shortcut 按键 消息输入"},
+		{"shortcuts", "立即介入当前轮", "steer interrupt cmd enter keybind shortcut 按键 消息输入"},
+		{"shortcuts", "新建会话", "new session shortcut keybind"},
+		{"shortcuts", "搜索会话", "search find session shortcut"},
+		{"shortcuts", "下一个待处理", "pending attention next shortcut"},
+		{"shortcuts", "返回上一个会话", "back previous session shortcut"},
+		{"notifications", "通知", "notification alert system 系统通知 提醒"},
+		{"notifications", "回复完成", "completed done notification"},
+		{"notifications", "需要回答或授权", "attention question permission notification"},
+		{"notifications", "执行失败", "failed error notification"},
+		{"notifications", "前台也通知", "foreground active window notification"},
+		{"notifications", "提示音", "sound audio mute notification 声音"},
+		{"about", "版本", "version build about"},
+		{"about", "检查更新", "update upgrade check 更新"},
+		{"about", "自动检查更新", "auto update 更新"},
+		{"about", "授予完全磁盘访问权限", "full disk access fda permission privacy 权限 磁盘"},
+		{"about", "为 Shioji Runtime 授权", "runtime worker background full disk access fda permission 后台 权限"},
+		{"about", "第三方许可", "license open source 开源 许可"},
+	}
+	for _, entry := range entries {
 		category := settingsCategories[slices.IndexFunc(settingsCategories, func(x settingsCategory) bool { return x.id == entry.page })]
-		if !strings.Contains(strings.ToLower(entry.label+" "+category.title), query) {
+		if !strings.Contains(strings.ToLower(entry.label+" "+category.title+" "+entry.keywords), query) {
 			continue
 		}
 		found = true

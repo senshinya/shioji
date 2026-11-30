@@ -116,7 +116,11 @@ func (v *View) customProfileFields(c *n.Context, t *n.Theme, state *app.DeviceSt
 		})
 	})
 	if p.modelError != "" && p.modelEndpoint == p.auth.apiEndpoint && p.modelCredential == p.auth.apiCredential {
-		n.Text(c, p.modelError).FontSize(configurationValueSize).TextColor(t.TextMuted).Padding(4, 0, 4)
+		configurationFormControlBlock(c.Key("model-error"), configurationProfileForm, func() {
+			n.Column(c).FillWidth().Padding(0, 0, 6).Children(func() {
+				configurationFieldError(c, p.modelError)
+			})
+		})
 	}
 	deviceProfileRow(c, "运行环境", func() {
 		status := " · 已就绪"

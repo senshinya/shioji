@@ -54,6 +54,10 @@ func TestToolDefaultPreferenceSettingAndSearch(t *testing.T) {
 	s := NewSettings(v)
 	ui := n.NewTester(s.View, 968, 756)
 	ui.Advance(time.Second)
+	if err := ui.Click("对话"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
 	if err := ui.Click("自动展开最新工具调用开关"); err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +73,11 @@ func TestToolDefaultPreferenceSettingAndSearch(t *testing.T) {
 	ui.Click("搜索设置")
 	ui.Type("工具调用")
 	ui.Advance(time.Second)
-	if err := ui.Click("外观 · 自动展开最新工具调用"); err != nil {
+	if err := ui.Click("对话 · 自动展开最新工具调用"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if s.page != "appearance" || s.query != "" || !ui.HasText("自动展开最新工具调用") {
+	if s.page != "conversation" || s.query != "" || !ui.HasText("自动展开最新工具调用") {
 		t.Fatal("search did not reveal the preference")
 	}
 	saveNativeSkillImage(t, ui, "tool-default-preference-light.png")

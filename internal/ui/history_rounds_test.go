@@ -17,6 +17,10 @@ func TestHistoryRoundCountCanBeConfiguredInConversationSettings(t *testing.T) {
 	if v.Model.Preferences.HistoryPageRounds != 20 {
 		t.Fatal("initial history count", v.Model.Preferences.HistoryPageRounds)
 	}
+	if err := ui.Click("对话"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
 	if err := ui.Click("设置每次加载轮次"); err != nil {
 		t.Fatal(err)
 	}

@@ -63,7 +63,7 @@ func TestSettingsChangesReachMainWindowAndRejectConflictingShortcuts(t *testing.
 	if main.Image().RGBAAt(1190, 400).R > 30 {
 		t.Fatal("theme did not reach main view")
 	}
-	ui.Click("消息输入")
+	ui.Click("快捷键")
 	ui.Advance(250 * time.Millisecond)
 	ui.Click("修改发送或加入队列按键")
 	ui.Advance(150 * time.Millisecond)
@@ -71,8 +71,8 @@ func TestSettingsChangesReachMainWindowAndRejectConflictingShortcuts(t *testing.
 		t.Fatal(err)
 	}
 	ui.Advance(150 * time.Millisecond)
-	if v.Model.Preferences.Shortcuts.Send != "Enter" || !ui.HasText("此按键已用于") {
-		t.Fatal("conflicting shortcut was accepted or has no feedback")
+	if v.Model.Preferences.Shortcuts.Send != "Cmd+Enter" || v.Model.Preferences.Shortcuts.Steer != "Enter" || !ui.HasText("已与「立即介入当前轮」互换按键") {
+		t.Fatal("conflicting shortcut did not swap with feedback", v.Model.Preferences.Shortcuts, ui.Texts())
 	}
 	ui.Click("修改发送或加入队列按键")
 	ui.Advance(150 * time.Millisecond)
@@ -82,8 +82,8 @@ func TestSettingsChangesReachMainWindowAndRejectConflictingShortcuts(t *testing.
 		t.Fatal("valid shortcut change not applied")
 	}
 	ui.Click("恢复默认按键")
-	if v.Model.Preferences.Shortcuts.Send != "Enter" {
-		t.Fatal("reset did not restore send binding")
+	if v.Model.Preferences.Shortcuts.Send != "Enter" || v.Model.Preferences.Shortcuts.Steer != "Cmd+Enter" {
+		t.Fatal("reset did not restore send and steer bindings")
 	}
 }
 
@@ -95,12 +95,30 @@ func TestSettingsSearchFindsAnotherCategoryWithoutTouchingDraft(t *testing.T) {
 	ui.Click("搜索设置")
 	ui.Type("换行")
 	ui.Advance(250 * time.Millisecond)
-	if err := ui.Click("消息输入 · 换行"); err != nil {
+	if err := ui.Click("快捷键 · 换行"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("立即介入当前轮") || m.Drafts["session:s"] != "unsent draft" {
 		t.Fatal("search did not navigate independently from conversation")
+	}
+}
+
+func TestSettingsSearchSupportsEnglishAliasesAndHighlightsTarget(t *testing.T) {
+	s := NewSettings(New(layoutModel(), nil, ""))
+	ui := n.NewTester(s.View, 968, 756)
+	ui.Click("搜索设置")
+	ui.Type("fda")
+	ui.Advance(250 * time.Millisecond)
+	if !ui.HasText("关于 · 授予完全磁盘访问权限") || !ui.HasText("关于 · 为 Shioji Runtime 授权") {
+		t.Fatal("english/runtime aliases missing from settings search", ui.Texts())
+	}
+	if err := ui.Click("关于 · 授予完全磁盘访问权限"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	if s.page != "about" || s.highlightedSetting != "授予完全磁盘访问权限" {
+		t.Fatal("search navigation did not highlight revealed target", s.page, s.highlightedSetting)
 	}
 }
 
@@ -155,8 +173,26 @@ func TestSettingsCanDisableDefaultForegroundNotifications(t *testing.T) {
 	if err := ui.Click("通知：前台也通知"); err != nil {
 		t.Fatal(err)
 	}
+	if !v.Model.Preferences.Notifications.Foreground {
+		t.Fatal("disabled foreground switch changed while system notifications were off")
+	}
+	s.finishNotificationTest(true, nil)
+	ui.Frame()
+	if !ui.HasText("已开启系统通知") {
+		t.Fatal("enabling notifications did not show clear enabled status", ui.Texts())
+	}
+	if err := ui.Click("通知：前台也通知"); err != nil {
+		t.Fatal(err)
+	}
 	if v.Model.Preferences.Notifications.Foreground {
 		t.Fatal("custom switch failed to update its bound preference")
+	}
+	if err := ui.Click("启用系统通知"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	if s.notificationMessage != "" {
+		t.Fatal("disabling notifications left stale notification message", s.notificationMessage)
 	}
 }
 

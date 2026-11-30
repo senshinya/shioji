@@ -14,7 +14,7 @@ import (
 func deviceDivider(c *n.Context) { n.Column(c).FillWidth().Height(1).Background(c.Theme().Border) }
 
 func deviceTabAction(c *n.Context, label string) n.Element {
-	return control(c, configurationFieldRadius).Absolute().Right(0).Top((configurationTabHeight-configurationControlHeight)/2).
+	return control(c, configurationFieldRadius).Shrink(0).
 		Height(configurationControlHeight).Padding(0, deviceTabActionTrailingInset, 0, configurationHoverInset).AlignItems(n.Center).
 		Label(label).Children(func() {
 		n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).SingleLine()
@@ -228,7 +228,7 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 					*retained = errorText
 				}
 				animatedContentHeight(c, errorFrame, errorText != "", 180*time.Millisecond, func() float32 {
-					n.Text(c, *retained).FillWidth().Padding(4, 0, 0, 38).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Transition(fadeMotion(c, 140*time.Millisecond))
+					configurationFieldError(c, *retained).Transition(fadeMotion(c, 140*time.Millisecond))
 					return 0
 				})
 			})
@@ -237,8 +237,10 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 				tabs[1].Label = "Profile"
 			}
 			n.Column(c).FillWidth().PaddingX(configurationInset).Children(func() {
-				n.Row(c).FillWidth().Children(func() {
-					v.deviceTab = configurationTabs(c, v.deviceTab, tabs, configurationUnderline, false)
+				n.Row(c).FillWidth().Height(configurationTabHeight).Gap(8).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+					n.Column(c).MinWidth(0).Grow(1).Shrink(1).Children(func() {
+						v.deviceTab = configurationTabs(c, v.deviceTab, tabs, configurationUnderline, false)
+					})
 					switch v.deviceTab {
 					case "agents":
 						v.deviceProfileEntry(c.Key("new-profile"), key, state, *agentState)
@@ -255,6 +257,12 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 				n.Scroll(c.Key("device-body:" + v.deviceTab)).FillWidth().Grow(1).Children(func() {
 					n.Column(c).FillWidth().Padding(deviceTabContentInset, configurationInset, configurationSectionGap).AlignItems(n.Start).Children(func() {
 						n.Column(c).FillWidth().Gap(configurationSectionGap).Children(func() {
+							if m.Error != "" && m.Error != state.Error && !strings.HasPrefix(m.Error, "无法保存草稿：") {
+								configurationInlineError(c.Key("model-error"), "", m.Error, "", nil)
+							}
+							if state.Error != "" && v.migrationForConnection(key) == nil {
+								configurationInlineError(c.Key("device-error"), "", state.Error, "", nil)
+							}
 							if v.deviceTab == "agents" {
 								v.deviceAgents(c.Key("agents:"+key), t, key, state, agentState)
 								return
@@ -272,12 +280,6 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 								})
 								v.deviceStorage(c.Key("storage:"+key), t, key, state)
 							}
-							if m.Error != "" && m.Error != state.Error {
-								n.Text(c, m.Error).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Danger)
-							}
-							if state.Error != "" && v.migrationForConnection(key) == nil {
-								n.Text(c, state.Error).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Danger).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-							}
 						})
 					})
 				})
@@ -289,6 +291,23 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 func (v *View) deviceWorkspaces(c *n.Context, t *n.Theme, key, deviceID string) {
 	m := v.Model
 	n.Column(c).FillWidth().Gap(0).Label("设备工作区区域").Children(func() {
+		if v.createdWorkspaceID != "" && v.createdWorkspaceKey == key {
+			n.Row(c.Key("created-workspace-banner")).FillWidth().MinHeight(configurationRowHeight).Padding(6, 12).Margin(0, 0, 8).Radius(8).Background(t.Surface).Border(1, t.Border).Gap(8).AlignItems(n.Center).Children(func() {
+				inlineSymbol(c, check, v.createdWorkspaceName, n.Font{Family: t.Font, Size: 12, Weight: 400}, 13, t.Success)
+				n.Text(c, "已创建工作区「"+v.createdWorkspaceName+"」").FontSize(12).FixedLineHeight(20).Grow(1).SingleLine().TooltipWhenTruncated(v.createdWorkspaceName)
+				if configurationAction(c.Key("open-created"), "打开会话").Label("打开新建工作区").Clicked() {
+					m.WorkspaceID = v.createdWorkspaceID
+					m.SessionID = ""
+					m.ActiveConnection = key
+					v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = "", "", ""
+					v.home()
+					v.focusComposer = true
+				}
+				if iconButton(c.Key("dismiss-created"), closeIcon, "关闭新建工作区提示").MarginEnd(-6).Clicked() {
+					v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = "", "", ""
+				}
+			})
+		}
 		count := 0
 		for _, w := range m.Snapshot.Workspaces {
 			if w.DeviceID != deviceID && !(key == "local" && w.DeviceID == "") {

@@ -188,8 +188,10 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 								}
 								v.profileAuthorizationMethod(c, t, key, p, agent, disabled || busy)
 								if !busy && p.info.ID == "" && len(profileSignInMethods(agent)) != 0 {
-									n.Text(c, "将在浏览器中打开授权页。").Padding(8, 0, 0).FontSize(configurationValueSize).
-										FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+									configurationFormControlBlock(c.Key("auth-hint"), configurationProfileForm, func() {
+										n.Text(c, "将在浏览器中打开授权页。").Padding(4, 0, 0).FontSize(configurationValueSize).
+											FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+									})
 								}
 							}
 							v.profileSignInStatus(c, t, p, op, disabled, state.Connected)
@@ -212,6 +214,12 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 					label = "连接"
 				}
 				n.Row(c.Key("actions")).FillWidth().Padding(16, 0, 0).Gap(8).Justify(n.End).AlignItems(n.Center).Children(func() {
+					if p.info.ID == "" && p.request.ID != "" && !busy {
+						if configurationAction(c.Key("reset-draft"), "重新填写").Clicked() {
+							p.request = domain.AgentProfile{}
+							p.error = ""
+						}
+					}
 					cancel := "取消"
 					cancelDisabled := leaveDisabled
 					cancelingAuth := (waiting || active && domain.IsCustomAgent(p.draft.HarnessID)) && state.Connected
@@ -236,12 +244,7 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 						}
 						return
 					}
-					cannotSubmit := disabled || p.working || active && (!waiting || op.status.Challenge.URL == "") ||
-						p.info.ID == "" && (index < 0 || !keyOnly && strings.TrimSpace(p.draft.Name) == "") ||
-						api && !models && (keyOnly && strings.TrimSpace(p.auth.apiCredential) == "" || !keyOnly && strings.TrimSpace(p.auth.apiEndpoint) == "")
-					if domain.IsCustomAgent(p.draft.HarnessID) && !models {
-						cannotSubmit = cannotSubmit || strings.TrimSpace(p.auth.apiModel) == "" || strings.TrimSpace(p.auth.apiCredential) == ""
-					}
+					cannotSubmit := disabled || p.working || active && (!waiting || op.status.Challenge.URL == "")
 					fill, ink := t.Text, t.Background
 					if cannotSubmit {
 						fill, ink = t.SurfacePressed, t.TextMuted
@@ -379,19 +382,27 @@ func (v *View) profileSignInStatus(c *n.Context, t *n.Theme, p *deviceProfileEdi
 		message = strings.ReplaceAll(message, p.auth.apiCredential, "••••")
 	}
 	if hint == "" && message != "" && color == t.Danger && p.info.Profile != nil && !p.info.Profile.Authorized {
-		hint = "Profile 已创建，可重试或稍后从 Agent 列表继续。"
+		hint = "Profile 已创建，可重试或稍后从 Profile 列表继续。"
 	}
 	if message != "" {
-		n.Column(c.Key("profile-status")).FillWidth().Padding(12, 0, 0).Children(func() {
-			n.Text(c, message).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(color)
-			if hint != "" {
-				n.Text(c, hint).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
-			}
+		configurationFormControlBlock(c.Key("profile-status"), configurationProfileForm, func() {
+			n.Column(c).FillWidth().Padding(10, 0, 0).Children(func() {
+				if color == t.Danger {
+					configurationInlineError(c, "", message, hint, nil)
+					return
+				}
+				n.Text(c, message).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(color)
+				if hint != "" {
+					n.Text(c, hint).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+				}
+			})
 		})
 	}
 	if op != nil && op.status.Phase.Active() && op.status.Setup != nil && op.status.Setup.Phase == "downloading" && op.status.Setup.Total > 0 {
 		setup := op.status.Setup
-		n.Progress(c, float64(setup.Downloaded)/float64(setup.Total)).FillWidth().Height(4).Margin(8, 0)
+		configurationFormControlBlock(c.Key("profile-download"), configurationProfileForm, func() {
+			n.Progress(c, float64(setup.Downloaded)/float64(setup.Total)).FillWidth().Height(4).Margin(8, 0)
+		})
 	}
 	if op != nil && op.status.Phase == domain.SignInWaiting {
 		if p.info.Profile != nil && p.info.Profile.Authorized {

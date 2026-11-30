@@ -210,6 +210,7 @@ type View struct {
 	remoteWorkspaceConnection, remoteWorkspaceName, remoteWorkspacePath, remoteWorkspaceExtra, remoteWorkspaceError string
 	remoteWorkspaceRequest                                                                                          string
 	remoteWorkspaceBusy                                                                                             bool
+	createdWorkspaceID, createdWorkspaceName, createdWorkspaceKey                                                   string
 	workspaceCreation                                                                                               *workspaceCreation
 	importCompletion                                                                                                *conversationImportCompletion
 	collapsedWorkspaces                                                                                             map[string]bool

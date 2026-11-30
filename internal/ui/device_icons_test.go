@@ -84,24 +84,22 @@ func TestAddingDevicePreselectsConcreteIconFromPeerSystem(t *testing.T) {
 	}
 }
 
-func TestCollectionDeviceIconOpensMenuWithoutNavigating(t *testing.T) {
+func TestCollectionDeviceRowSelectsDeviceWithoutNestedIconMenu(t *testing.T) {
 	m := deviceUIModel()
 	v := New(m, nil, "")
 	v.devices = true
 	v.deviceSelected = "local"
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Advance(time.Second)
-	if err := ui.Click("设备图标：MacBook Air"); err != nil {
+	if _, ok := ui.Find("设备图标：MacBook Air"); ok {
+		t.Fatal("sidebar row still exposes nested icon picker button")
+	}
+	if err := ui.Click("选择设备：MacBook Air"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if v.deviceSelected != "local" {
-		t.Fatal("icon click navigated instead of editing icon")
-	}
-	ui.Click("笔记本")
-	ui.Advance(time.Second)
-	if m.DeviceIconChoice("air") != app.DeviceIconLaptop || v.deviceSelected != "local" {
-		t.Fatal("icon selection changed navigation or wrong device")
+	if v.deviceSelected != "air" || ui.HasText("笔记本") {
+		t.Fatal("clicking sidebar device row did not cleanly select device", v.deviceSelected)
 	}
 }
 

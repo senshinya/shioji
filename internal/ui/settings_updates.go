@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -27,14 +29,20 @@ func (s *Settings) appUpdateSettings(c *n.Context, t *n.Theme) {
 	}
 	n.Column(c.Key("app-updates")).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
 		settingsHeading(c, t, "App 更新")
-		button := configurationRowControl(c, 6).Height(configurationRowHeight).Label("检查 App 更新").Children(func() { settingsLinkContent(c, t, "检查更新", "检查") })
-		s.revealSetting("检查更新", button)
+		actionLabel := "检查"
+		if !s.updateCheckedAt.IsZero() && c.Now().Sub(s.updateCheckedAt) < 3*time.Second {
+			c.After(3*time.Second - c.Now().Sub(s.updateCheckedAt))
+			actionLabel = "已发起检查"
+		}
+		button := configurationRowControl(c, 6).Height(configurationRowHeight).Label("检查 App 更新").Children(func() { settingsLinkContent(c, t, "检查更新", actionLabel) })
+		s.revealSetting(c, "检查更新", button)
 		n.Column(c).FillWidth().Height(.5).Background(t.Border)
 		if button.Clicked() {
+			s.updateCheckedAt = c.Now()
 			u.Check()
 		}
+		enabled := u.Enabled()
 		s.row(c, "自动检查更新", func() {
-			enabled := u.Enabled()
 			on := enabled && u.AutomaticChecks()
 			if configurationSwitch(c, &on).Label("自动检查 App 更新").Disabled(!enabled).Changed() {
 				s.error = ""
@@ -43,5 +51,8 @@ func (s *Settings) appUpdateSettings(c *n.Context, t *n.Theme) {
 				}
 			}
 		})
+		if !enabled {
+			n.Text(c, "当前构建未启用自动更新（如开发版或未签名版本）。").FillWidth().FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Margin(6, 0, 0, 0)
+		}
 	})
 }

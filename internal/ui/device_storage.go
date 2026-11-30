@@ -76,6 +76,9 @@ func (v *View) deviceStorage(c *n.Context, t *n.Theme, key string, device *app.D
 		v.readDeviceStorage(key, s, false)
 	}
 	v.storageGroup(c, t, "存储", s, available, reason, func(clean bool) { v.readDeviceStorage(key, s, clean, true) })
+	if key != "local" {
+		return
+	}
 	if v.clientStorageState == nil {
 		v.clientStorageState = &deviceStorageState{}
 	}
@@ -252,8 +255,13 @@ func (v *View) storageGroup(c *n.Context, t *n.Theme, title string, s *deviceSto
 			// Keep the status outside the disabled hit target so a completed
 			// result remains readable and shares the running caption's baseline.
 			var button n.Element
-			n.Row(c.Key("cleanup-action")).Height(28).MinWidth(148).PaddingX(8).MarginEnd(-8).AlignItems(n.Center).Justify(n.End).Children(func() {
-				button = control(c.Key("hit"), 5).Absolute().Left(0).Right(0).Top(0).Bottom(0).Disabled(!available || s.busy() || (!canClean && !canRetry)).Label(label).Description(caption).Tooltip(reason)
+			actionable := available && !s.busy() && (canClean || canRetry)
+			actionRow := n.Row(c.Key("cleanup-action")).Height(28).MinWidth(148).PaddingX(8).MarginEnd(-8).AlignItems(n.Center).Justify(n.End)
+			if actionable {
+				actionRow.Radius(configurationFieldRadius).Background(t.Surface).Border(1, t.Border)
+			}
+			actionRow.Children(func() {
+				button = control(c.Key("hit"), 5).Absolute().Left(0).Right(0).Top(0).Bottom(0).Disabled(!actionable).Label(label).Description(caption).Tooltip(reason)
 				n.Row(c).Height(20).Gap(0).AlignItems(n.Baseline).Justify(n.End).Label(title + "清理状态").Children(func() {
 					font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 					extent := float32(0)
@@ -265,7 +273,11 @@ func (v *View) storageGroup(c *n.Context, t *n.Theme, title string, s *deviceSto
 						extent = slot.AnimateTo("extent", extent, motionAnimation(c, 180*time.Millisecond))
 					}
 					slot.Width(20 * extent).Opacity(extent)
-					text := n.Text(c.Key("caption"), caption).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+					captionColor := t.TextMuted
+					if actionable {
+						captionColor = t.Text
+					}
+					text := n.Text(c.Key("caption"), caption).FontSize(12).FixedLineHeight(20).TextColor(captionColor)
 					if !c.Preferences().ReduceMotion {
 						text.ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
 					}
@@ -289,7 +301,12 @@ func storageValue(c *n.Context, t *n.Theme, value string) n.Element {
 
 func (v *View) storageUsageRow(c *n.Context, t *n.Theme, label string, s *deviceStorageState, read func(domain.StorageUsage) int64) {
 	n.Row(c.Key(label)).FillWidth().Height(configurationRowHeight).Gap(20).AlignItems(n.Center).BorderWidth(0, 0, .5, 0).BorderColor(t.Border).Children(func() {
-		n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1)
+		n.Row(c).Grow(1).Gap(8).AlignItems(n.Baseline).Children(func() {
+			n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine)
+			if label == "会话与附件" {
+				n.Text(c, "原件保留").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+			}
+		})
 		value := "—"
 		if s.report != nil {
 			value = storageCapacity(read(s.report.Usage))
@@ -345,7 +362,7 @@ func (v *View) storageFailures(c *n.Context, t *n.Theme, s *deviceStorageState, 
 						if failure.Name != "" {
 							n.Text(c, failure.Name).SingleLine().MinWidth(0).Grow(1).FontSize(11).TooltipWhenTruncated(failure.Name)
 						}
-						n.Text(c, failure.Reason).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MinWidth(0)
+						n.Text(c, failure.Reason).FontSize(12).FixedLineHeight(20).TextColor(t.Danger).MinWidth(0)
 					})
 				}
 			})

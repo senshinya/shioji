@@ -425,8 +425,8 @@ func TestDeviceSidebarSelectionReturnsToSettingsFromAgentConfiguration(t *testin
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if !ui.HasText("执行服务") || v.deviceSelected != "air" {
-		t.Fatal("selecting another device kept the Agent tab", v.deviceSelected, ui.Texts())
+	if v.deviceSelected != "air" || v.deviceTab != "agents" || ui.HasText("Custom Agent 可执行文件") {
+		t.Fatal("selecting another device did not preserve tab or pop subpage", v.deviceSelected, v.deviceTab, ui.Texts())
 	}
 }
 

@@ -32,12 +32,15 @@ func (v *View) welcomeAgentOptions(c *n.Context, t *n.Theme, f *welcomeFlow, add
 		})
 	} else {
 		n.Row(c).FillWidth().MinHeight(configurationTitleLine).Margin(0, 0, 12).Gap(8).AlignItems(n.Baseline).Children(func() {
-			if iconButton(c, deviceBackIcon, "返回 Agent 列表").MarginStart(-6).Disabled(e.busy).Clicked() {
+			if iconButton(c, deviceBackIcon, "返回 Agent 列表").Tooltip("暂存草稿并返回列表").MarginStart(-6).Disabled(e.busy).Clicked() {
 				v.keepWelcomeAgentDraft(e, info.ID)
 				e.openID = ""
 				v.welcomeStep(welcomeAgents, -1)
 			}
 			n.Text(c, info.Name).FontSize(configurationTitleSize).FixedLineHeight(configurationTitleLine).Grow(1)
+			if _, hasDraft := f.agentDrafts[v.welcomeAgentDraftKey(info.ID)]; hasDraft {
+				n.Text(c, "未保存草稿").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+			}
 			v.welcomeDeviceIcon(c, t, f.key, "设备图标", true)
 		})
 	}
@@ -70,7 +73,7 @@ func (v *View) welcomeAgentOptions(c *n.Context, t *n.Theme, f *welcomeFlow, add
 				connected := f.key != "" && v.deviceState(f.key).Connected || v.sshCheck == sshSelecting || v.sshCheck == sshSaving
 				v.agentConfiguration(c.Key("agent-tab:"+e.tab), t, f.key, connected, e, info, true, func() {})
 			})
-			n.Scroll(c.Key("agent-configuration-error")).FillWidth().MaxHeight(60).Shrink(0).Children(func() { v.welcomeError(c, e.error) })
+			n.Scroll(c.Key("agent-configuration-error")).FillWidth().MaxHeight(104).Shrink(0).Children(func() { v.welcomeError(c, e.error) })
 		})
 	})
 	v.welcomeFooter(c, "取消", "保存", e.busy, func() {

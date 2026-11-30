@@ -71,7 +71,9 @@ func (v *View) deviceProfileEfforts(c *n.Context, t *n.Theme, key string, e *dev
 			})
 		})
 		if e.effortError != "" {
-			n.Text(c, e.effortError).FontSize(configurationValueSize).TextColor(t.Danger)
+			configurationFormControlBlock(c.Key("effort-error"), configurationProfileForm, func() {
+				configurationFieldError(c, e.effortError)
+			})
 		}
 	})
 }

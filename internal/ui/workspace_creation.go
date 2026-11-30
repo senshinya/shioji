@@ -165,11 +165,11 @@ func (v *View) workspaceCreationMenu(c *n.Context, t *n.Theme, trigger n.Element
 			if f.waiting != "" {
 				deviceDivider(c)
 				n.Column(c).FillWidth().Padding(4, 7).Gap(4).Children(func() {
-					text := "正在连接设备…"
+					text, color := "正在连接设备…", t.TextMuted
 					if f.error != "" {
-						text = f.error
+						text, color = f.error, t.Danger
 					}
-					n.Text(c, text).FontSize(11).FixedLineHeight(18).FillWidth().TextColor(t.TextMuted)
+					n.Text(c, text).FontSize(11).FixedLineHeight(18).FillWidth().TextColor(color)
 					if f.error != "" && ghost(c, "重试").Height(24).FontSize(11).AlignSelf(n.End).Label("重试连接工作区设备").Clicked() {
 						v.selectWorkspaceDevice(f.waiting)
 					}

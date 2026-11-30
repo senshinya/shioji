@@ -132,14 +132,12 @@ func (v *View) welcomeView(c *n.Context, t *n.Theme) {
 			n.Column(c).Width(f.width).AlignSelf(n.Center).Label("欢迎内容").Children(func() {
 				v.welcomeSteps(c, t, f, false)
 				v.welcomeStage(c, t, f, false)
-				message := v.Model.ConnectionError
-				if message == "" {
-					message = v.Model.Error
-				}
-				v.welcomeError(c, message)
 			})
 		})
 	})
+}
+func (v *View) welcomeSupportsImport(key string) bool {
+	return key != "" && len(v.importHarnesses(key)) > 0
 }
 func (v *View) welcomeSteps(c *n.Context, t *n.Theme, f *welcomeFlow, add bool) {
 	index := 0
@@ -153,6 +151,9 @@ func (v *View) welcomeSteps(c *n.Context, t *n.Theme, f *welcomeFlow, add bool) 
 		index = 3
 	}
 	labels := []string{"设备", "Agent", "工作区", "导入"}
+	if !add && f.step != welcomeImport && index >= 1 && f.key != "" && !v.welcomeSupportsImport(f.key) {
+		labels = labels[:3]
+	}
 	if add {
 		labels = []string{"连接", "Agent"}
 		if v.sshCheck == sshSelecting || v.sshCheck == sshSaving {
@@ -163,18 +164,73 @@ func (v *View) welcomeSteps(c *n.Context, t *n.Theme, f *welcomeFlow, add bool) 
 	if !add || f.step == welcomeTailnetJoin || f.step == welcomeTailnetPeers {
 		gap = 12
 	}
-	n.Row(c).FillWidth().Height(20).Gap(12).AlignItems(n.Baseline).Margin(0, 0, gap).Children(func() {
+	stepBusy := f.busy || f.agents != nil && f.agents.busy || v.sshCheck.busy()
+	substep := ""
+	if !add && index == 0 {
+		switch f.step {
+		case welcomeTailnetJoin:
+			substep = " · Tailnet"
+		case welcomeTailnetPeers:
+			substep = " · 选择节点"
+		case welcomeSSH:
+			substep = " · SSH"
+		}
+	}
+	n.Row(c).FillWidth().Height(20).Gap(10).AlignItems(n.Baseline).Margin(0, 0, gap).Children(func() {
 		for i, label := range labels {
 			if i > 0 {
 				inlineSymbol(c, disclosureRight, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 10, t.TextMuted)
 			}
-			color := t.TextMuted
-			if i == index {
-				color = t.Text
+			switch {
+			case i < index && !add:
+				btn := control(c.Key(label), 4).Height(20).PaddingX(4).MarginX(-4).Label("返回" + label).Disabled(stepBusy).Children(func() {
+					n.Row(c).Gap(4).AlignItems(n.Baseline).Children(func() {
+						inlineSymbol(c, check, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 11, t.TextMuted)
+						n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+					})
+				})
+				if btn.Clicked() {
+					v.jumpToWelcomeStep(f, i)
+				}
+			case i < index:
+				n.Row(c).Gap(4).AlignItems(n.Baseline).Children(func() {
+					inlineSymbol(c, check, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 11, t.TextMuted)
+					n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+				})
+			case i == index:
+				n.Row(c).AlignItems(n.Baseline).Children(func() {
+					n.Text(c, label).FontSize(12).FontWeight(500).FixedLineHeight(20).TextColor(t.Text)
+					if substep != "" {
+						n.Text(c, substep).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+					}
+				})
+			default:
+				n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted.Alpha(.6))
 			}
-			n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(color)
 		}
 	})
+}
+func (v *View) jumpToWelcomeStep(f *welcomeFlow, stepIndex int) {
+	switch stepIndex {
+	case 0:
+		if f.agents != nil {
+			f.agents.openID = ""
+		}
+		if f.key == "" || f.key != "local" {
+			f.key = ""
+			v.sshCheck = sshEditing
+			v.welcomeStep(welcomeSSH, -1)
+		} else {
+			v.welcomeStep(welcomeDevice, -1)
+		}
+	case 1:
+		if f.agents != nil {
+			f.agents.openID = ""
+		}
+		v.welcomeStep(welcomeAgents, -1)
+	case 2:
+		v.welcomeStep(welcomeWorkspace, -1)
+	}
 }
 func (v *View) welcomeHeading(c *n.Context, t *n.Theme, title, key string, device bool) {
 	gap := float32(configurationHeadingGap)
@@ -237,7 +293,9 @@ func (v *View) welcomeError(c *n.Context, message string) {
 		*last = message
 	}
 	animatedContentHeight(c, box, message != "", 180*time.Millisecond, func() float32 {
-		n.Text(c, *last).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(c.Theme().TextMuted).PaddingY(8).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+		n.Column(c).FillWidth().Padding(10, 0, 0).Children(func() {
+			configurationInlineError(c, "", *last, "", nil)
+		})
 		return 0
 	})
 }
@@ -446,7 +504,22 @@ func (v *View) finishWelcome() {
 func (v *View) welcomeSSHFields(c *n.Context, t *n.Theme, f *welcomeFlow) {
 	v.syncSSHSetupTerminal()
 	disabled := v.sshCheck.busy() || v.sshCheck == sshAwaitingTrust || v.sshCheck == sshConfiguring || v.sshCheck == sshLegacyUpgrade || v.sshCheck == sshMigrating || v.sshCheck == sshPreparing
-	setupRow(c, "SSH 地址", func() { setupField(c, "SSH 地址", &v.sshTarget, "用户名@主机或别名", disabled) })
+	if !v.Model.FirstRun && (f.route == welcomeRouteTailnet || v.sshTailnetPeer != "") {
+		n.Row(c.Key("tailnet-step-back")).FillWidth().Margin(0, 0, 8).Children(func() {
+			if configurationBackAction(c, "重新选择 Tailnet 设备", "返回选择网络设备").Disabled(disabled).Clicked() {
+				v.saveWelcomeSSHInput()
+				v.cancelSSHCheck()
+				v.sshCheck = sshEditing
+				v.welcomeStep(welcomeTailnetPeers, -1)
+			}
+		})
+	}
+	setupRow(c, "SSH 地址", func() {
+		setupField(c, "SSH 地址", &v.sshTarget, "用户名@主机或别名", disabled)
+		if target := strings.TrimSpace(v.sshTarget); v.sshTailnetPeer != "" && target != "" && !strings.Contains(target, "@") {
+			n.Text(c, "若目标 Mac 用户名与本机不同，请填写 用户名@"+target).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(4, 0, 0)
+		}
+	})
 	open := &f.sshOptions
 	toggle := control(c).Width(f.width + 16).MarginX(-8).Height(40).PaddingX(8).Label("连接选项").Children(func() {
 		n.Row(c).FillWidth().AlignItems(n.Baseline).Children(func() {
@@ -571,6 +644,9 @@ func (v *View) welcomeAgents(c *n.Context, t *n.Theme, f *welcomeFlow, add bool)
 					enabled := info.Configured
 					if configurationSwitch(c, &enabled).Label("启用 " + info.Name).Disabled(e.busy || e.loading || !connected).Changed() {
 						info.Configured = enabled
+						if enabled && e.error == "请至少启用一个 Agent" {
+							e.error = ""
+						}
 					}
 				})
 			}
@@ -601,7 +677,7 @@ func (v *View) welcomeAgents(c *n.Context, t *n.Theme, f *welcomeFlow, add bool)
 	if e.busy {
 		next = "正在检查"
 	}
-	v.welcomeFooter(c, back, next, e.loading || e.busy || !connected || len(e.input().Agents) == 0 || v.Controller == nil, func() {
+	v.welcomeFooter(c, back, next, e.loading || e.busy || !connected || v.Controller == nil, func() {
 		if f.key == "" || v.Model.FirstRun && f.key != "local" {
 			f.key = ""
 			v.sshCheck = sshEditing
@@ -610,6 +686,10 @@ func (v *View) welcomeAgents(c *n.Context, t *n.Theme, f *welcomeFlow, add bool)
 			v.welcomeStep(welcomeDevice, -1)
 		}
 	}, func() {
+		if len(e.input().Agents) == 0 {
+			e.error = "请至少启用一个 Agent"
+			return
+		}
 		if f.key == "" {
 			v.completeSSHDevice()
 		} else {
@@ -686,6 +766,13 @@ func (v *View) welcomeStage(c *n.Context, t *n.Theme, f *welcomeFlow, add bool) 
 		}, false)
 	})
 	f.collectFooter = false
+	if !add {
+		message := v.Model.ConnectionError
+		if message == "" {
+			message = v.Model.Error
+		}
+		v.welcomeError(c.Key("model-error"), message)
+	}
 	if footer := f.footer; footer != nil {
 		f.footer = nil
 		footer()

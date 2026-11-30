@@ -257,14 +257,23 @@ func (v *View) deviceAddPath(c *n.Context, t *n.Theme, connection app.DeviceConn
 	}}})
 }
 
-func (v *View) devicePathMenu(menu *n.Menu, connection app.DeviceConnection, route app.DeviceRoute, state *app.DeviceState) {
-	backup := false
+func (v *View) canRemoveDevicePath(connection app.DeviceConnection, route app.DeviceRoute, state *app.DeviceState) bool {
+	if len(connection.Routes) < 2 || v.deviceConnectionSave != nil {
+		return false
+	}
+	if route.ID != connection.ActiveRouteID {
+		return true
+	}
 	for _, other := range state.Paths {
 		if other.ID != route.ID && (other.Phase == app.PathReady || other.Phase == app.PathActive) {
-			backup = true
+			return true
 		}
 	}
-	if menu.Item("移除此连接").Disabled(len(connection.Routes) < 2 || v.deviceConnectionSave != nil || (route.ID == connection.ActiveRouteID && !backup)).Chosen() {
+	return false
+}
+
+func (v *View) devicePathMenu(menu *n.Menu, connection app.DeviceConnection, route app.DeviceRoute, state *app.DeviceState) {
+	if menu.Item("移除此连接").Disabled(!v.canRemoveDevicePath(connection, route, state)).Chosen() {
 		v.removeDevicePath(connection, route.ID)
 	}
 }
@@ -274,9 +283,17 @@ func (v *View) deviceScenePathDetails(c *n.Context, t *n.Theme, connection app.D
 	if route.SSH.TailnetPeer != "" {
 		name = "Tailnet SSH"
 	}
+	removable := v.canRemoveDevicePath(connection, route, state)
 	n.Column(c).FillWidth().ContextMenu(func(menu *n.Menu) { v.devicePathMenu(menu, connection, route, state) }).Children(func() {
-		n.Row(c).FillWidth().Height(28).Gap(8).AlignItems(n.Baseline).Children(func() {
+		n.Row(c).FillWidth().Height(28).Gap(8).AlignItems(n.Center).Children(func() {
 			n.Text(c, name).FontSize(13).FixedLineHeight(20).Grow(1)
+			removeBtn := configurationAction(c.Key("remove:"+route.ID), "移除此连接").Label("移除连接路径:" + route.ID).Disabled(!removable)
+			if !removable {
+				removeBtn.Tooltip("至少需保留一条可用连接路径")
+			}
+			if removeBtn.Clicked() {
+				v.removeDevicePath(connection, route.ID)
+			}
 			if iconButton(c, closeIcon, "收起连接路径:"+route.ID).MarginEnd(-configurationHoverInset).Clicked() {
 				dismiss()
 			}
@@ -286,8 +303,8 @@ func (v *View) deviceScenePathDetails(c *n.Context, t *n.Theme, connection app.D
 			n.Text(c, address).FillWidth().SingleLine().TooltipWhenTruncated(address).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
 		})
 		if status.Error != "" {
-			n.Column(c).FillWidth().Label("路径错误:" + route.ID).Role(n.RoleNone).Children(func() {
-				n.Text(c, status.Error).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Selectable()
+			n.Column(c).FillWidth().Padding(6, 0, 6).Label("路径错误:" + route.ID).Role(n.RoleNone).Children(func() {
+				configurationInlineError(c, "", status.Error, "", nil)
 			})
 		}
 		v.devicePathDetails(c, route, status)

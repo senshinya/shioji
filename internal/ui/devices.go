@@ -122,11 +122,7 @@ func (v *View) deviceView(c *n.Context, t *n.Theme) {
 							}
 							btn.Children(func() {
 								n.Row(c).FillWidth().Gap(10).AlignItems(n.Baseline).Children(func() {
-									v.deviceIconPicker(c, t, "collection:"+key, "设备图标："+name, name, n.Font{Family: t.Font, Size: 13, Weight: 400}, m.DeviceIconChoice(key), v.deviceDefaultIcon(key), func(icon app.DeviceIcon) {
-										if err := m.SetDeviceIcon(key, icon); err != nil {
-											m.Error = err.Error()
-										}
-									}).Margin(-4, -6)
+									inlineSymbol(c, v.deviceGlyph(key), name, n.Font{Family: t.Font, Size: 13, Weight: 400}, 16, t.TextMuted)
 									n.Column(c).Grow(1).Children(func() {
 										weight := 400
 										if key == v.deviceSelected {
@@ -152,9 +148,11 @@ func (v *View) deviceView(c *n.Context, t *n.Theme) {
 								})
 							})
 							if btn.Clicked() {
+								if v.deviceSelected == key {
+									v.deviceTab = ""
+								}
 								v.deviceSelected = key
 								v.deviceList = false
-								v.deviceTab = ""
 							}
 						}
 						row("local", m.LocalName(), "")
@@ -163,9 +161,25 @@ func (v *View) deviceView(c *n.Context, t *n.Theme) {
 						}
 					})
 					deviceDivider(c)
-					if control(c, 6).FillWidth().Height(32).PaddingX(10).Label("Tailnet").Children(func() {
-						n.Row(c).FillWidth().AlignItems(n.Baseline).Children(func() {
-							inlineIconText(c, tailscaleMark, "Tailnet", n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 8, t.TextMuted)
+					tailnetBtn := control(c, 6).FillWidth().Height(32).PaddingX(10).Radius(7).Label("Tailnet")
+					tailnetSelected := v.deviceSelected == "tailnet"
+					if tailnetSelected {
+						tailnetBtn.Background(t.SurfacePressed)
+					}
+					tailnetColor, tailnetWeight := t.TextMuted, 400
+					if tailnetSelected {
+						tailnetColor, tailnetWeight = t.Text, 500
+					}
+					tailnetDot := t.TextMuted
+					if m.Tailnet.State == "Running" {
+						tailnetDot = t.Success
+					} else if m.Tailnet.Error != "" {
+						tailnetDot = t.Danger
+					}
+					if tailnetBtn.Children(func() {
+						n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
+							inlineIconText(c, tailscaleMark, "Tailnet", n.Font{Family: t.Font, Size: 12, Weight: tailnetWeight}, 14, 8, tailnetColor).Grow(1)
+							statusDot(c, "Tailnet", n.Font{Family: t.Font, Size: 12, Weight: tailnetWeight}, tailnetDot, m.Tailnet.State == "Starting")
 						})
 					}).Clicked() {
 						v.deviceSelected = "tailnet"
@@ -186,7 +200,7 @@ func (v *View) deviceDialogs(c *n.Context, t *n.Theme) {
 	dialog := func(open *bool, key string, body func()) n.Element {
 		panelWidth := float32(420)
 		if key == "ssh-setup-dialog" {
-			panelWidth = 464
+			panelWidth = 520
 		}
 		return compactDialog(c.Key(key), t, open, panelWidth, func(panel n.Element) {
 			panel.Gap(12).Children(body)
@@ -250,7 +264,9 @@ func (v *View) deviceDialogs(c *n.Context, t *n.Theme) {
 					})
 				}
 				if v.remoteWorkspaceError != "" {
-					n.Text(c, v.remoteWorkspaceError).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.Danger).Role(n.RoleStatus)
+					n.Column(c.Key("remote-workspace-error")).FillWidth().Padding(8, 0, 0).Children(func() {
+						configurationInlineError(c, "", v.remoteWorkspaceError, "", nil)
+					})
 				}
 			})
 		})
@@ -554,14 +570,18 @@ func (v *View) createWorkspaceOn(key string, input protocol.WorkspaceInput) {
 				delete(v.workspaceCreation.drafts, device)
 				v.workspaceCreation.targetDevice, v.workspaceCreation.localPending = "", false
 			}
-			v.home()
-			m.WorkspaceID = w.ID
-			m.SessionID = ""
-			m.ActiveConnection = key
-			m.RefreshDevices()
 			v.remoteWorkspaceOpen = false
-			v.devices = false
-			v.focusComposer = true
+			m.RefreshDevices()
+			if v.devices {
+				v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = w.ID, w.Name, key
+				v.pathNotice = devicePathNotice{text: "已创建工作区「" + w.Name + "」", at: v.frameTime}
+			} else {
+				v.home()
+				m.WorkspaceID = w.ID
+				m.SessionID = ""
+				m.ActiveConnection = key
+				v.focusComposer = true
+			}
 		}
 	}}) {
 		v.remoteWorkspaceBusy = false

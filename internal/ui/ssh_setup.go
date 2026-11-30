@@ -189,6 +189,11 @@ func (v *View) sshSetupContent(c *n.Context, t *n.Theme) {
 		})
 		return 0
 	})
+	keyNote := n.Column(c.Key("ssh-key-hint")).FillWidth().Clip()
+	animatedContentHeight(c, keyNote, v.sshCheck == sshNeedsKey || v.sshCheck == sshConfiguring, 180*time.Millisecond, func() float32 {
+		n.Text(c, "首次设置免密登录需在终端输入目标 Mac 的登录密码，完成后将自动继续。").FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).Padding(8, 0, 0)
+		return 0
+	})
 	panel := n.Column(c.Key("ssh-terminal-panel")).FillWidth().Clip()
 	retained := n.Local(panel, "terminal", func() *sshSetupTerminal { return v.sshTerminal })
 	if v.sshTerminal != nil {

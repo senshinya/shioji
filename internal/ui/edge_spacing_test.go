@@ -143,11 +143,11 @@ func TestRemoteWorkspaceDirectoryActionsShareRightEdge(t *testing.T) {
 
 func TestSettingsLinkHoverHasPaddingWithoutMovingRowEdges(t *testing.T) {
 	s := NewSettings(New(layoutModel(), nil, ""))
-	s.page = "shortcuts"
+	s.page = "about"
 	ui := n.NewTester(s.View, 968, 756)
 	ui.Advance(time.Second)
-	hit, _ := ui.Find("前往消息输入")
-	text, _ := ui.Find("发送、换行与立即介入")
+	hit, _ := ui.Find("查看第三方许可")
+	text, _ := ui.Find("第三方许可")
 	if text.X-hit.X < 7.5 {
 		t.Fatal("settings link hover hugs caption", hit, text)
 	}
