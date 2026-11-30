@@ -189,10 +189,25 @@ func (r *runtime) watchSteerDisposition(t *activeTurn, held *frame) {
 	})
 }
 
-func accumulateUsage(total *inputUsage, add inputUsage) {
-	total.Input += add.Input
-	total.Output += add.Output
-	total.Cache += add.Cache
+func accumulateUsage(total **inputUsage, add *inputUsage) {
+	if add == nil {
+		return
+	}
+	if *total == nil {
+		*total = &inputUsage{}
+	}
+	if add.Input > 0 {
+		(*total).Input += add.Input
+	}
+	if add.Output > 0 {
+		(*total).Output += add.Output
+	}
+	if add.CacheRead > 0 {
+		(*total).CacheRead += add.CacheRead
+	}
+	if add.CacheWrite > 0 {
+		(*total).CacheWrite += add.CacheWrite
+	}
 }
 
 var _ harness.InputHandoffRuntime = (*runtime)(nil)

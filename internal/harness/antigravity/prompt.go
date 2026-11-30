@@ -332,7 +332,10 @@ func (r *runtime) promptComplete(t *logicalTurn, prompt *nativePrompt, p packet)
 }
 
 type promptUsage struct {
-	InputTokens, OutputTokens, CachedReadTokens *int64
+	InputTokens       *int64 `json:"inputTokens"`
+	OutputTokens      *int64 `json:"outputTokens"`
+	CachedReadTokens  *int64 `json:"cachedReadTokens"`
+	CachedWriteTokens *int64 `json:"cachedWriteTokens"`
 }
 
 func (u promptUsage) accumulate(t *domain.Turn) {
@@ -346,7 +349,12 @@ func (u promptUsage) accumulate(t *domain.Turn) {
 		}
 		*total = &next
 	}
+	// Antigravity ACP reports uncached input separately from cached read/write
+	// tokens (while outputTokens already includes thoughtTokens). Normalize to
+	// the Codex convention where Turn.InputTokens is total input.
 	add(&t.InputTokens, u.InputTokens)
+	add(&t.InputTokens, u.CachedReadTokens)
+	add(&t.InputTokens, u.CachedWriteTokens)
 	add(&t.OutputTokens, u.OutputTokens)
 	add(&t.CachedInputTokens, u.CachedReadTokens)
 }

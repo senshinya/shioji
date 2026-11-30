@@ -588,3 +588,57 @@ func TestPromptReceiptOutlivesPreparationTimeout(t *testing.T) {
 		t.Fatal("preparation context canceled the native reply")
 	}
 }
+
+func TestAntigravityPromptUsageFollowsCodexConvention(t *testing.T) {
+	t.Run("normalizes uncached and cached input without double counting thoughts", func(t *testing.T) {
+		var result struct {
+			Usage promptUsage `json:"usage"`
+		}
+		raw := `{"stopReason":"end_turn","usage":{"inputTokens":91700,"cachedReadTokens":273800,"cachedWriteTokens":1200,"outputTokens":7300,"thoughtTokens":4100,"totalTokens":374000}}`
+		if err := json.Unmarshal([]byte(raw), &result); err != nil {
+			t.Fatal(err)
+		}
+		var turn domain.Turn
+		result.Usage.accumulate(&turn)
+		if turn.InputTokens == nil || *turn.InputTokens != 366700 {
+			t.Fatalf("InputTokens = %v, want 366700", turn.InputTokens)
+		}
+		if turn.OutputTokens == nil || *turn.OutputTokens != 7300 {
+			t.Fatalf("OutputTokens = %v, want 7300", turn.OutputTokens)
+		}
+		if turn.CachedInputTokens == nil || *turn.CachedInputTokens != 273800 {
+			t.Fatalf("CachedInputTokens = %v, want 273800", turn.CachedInputTokens)
+		}
+	})
+
+	t.Run("accumulates across steer prompts", func(t *testing.T) {
+		var first, second promptUsage
+		if err := json.Unmarshal([]byte(`{"inputTokens":100,"cachedReadTokens":400,"cachedWriteTokens":50,"outputTokens":20}`), &first); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(`{"inputTokens":30,"cachedReadTokens":600,"outputTokens":15}`), &second); err != nil {
+			t.Fatal(err)
+		}
+		var turn domain.Turn
+		first.accumulate(&turn)
+		second.accumulate(&turn)
+		if turn.InputTokens == nil || *turn.InputTokens != 1180 ||
+			turn.OutputTokens == nil || *turn.OutputTokens != 35 ||
+			turn.CachedInputTokens == nil || *turn.CachedInputTokens != 1000 {
+			t.Fatalf("unexpected accumulated turn usage: in=%v out=%v cached=%v", turn.InputTokens, turn.OutputTokens, turn.CachedInputTokens)
+		}
+	})
+
+	t.Run("omitted usage stays nil and partial cache keeps total input valid", func(t *testing.T) {
+		var turn domain.Turn
+		promptUsage{}.accumulate(&turn)
+		if turn.InputTokens != nil || turn.OutputTokens != nil || turn.CachedInputTokens != nil {
+			t.Fatalf("omitted usage fabricated counts: %+v", turn)
+		}
+		neg, cached := int64(-10), int64(500)
+		promptUsage{InputTokens: &neg, CachedReadTokens: &cached}.accumulate(&turn)
+		if turn.InputTokens == nil || *turn.InputTokens != 500 || turn.CachedInputTokens == nil || *turn.CachedInputTokens != 500 || turn.OutputTokens != nil {
+			t.Fatalf("unexpected partial usage: in=%v out=%v cached=%v", turn.InputTokens, turn.OutputTokens, turn.CachedInputTokens)
+		}
+	})
+}

@@ -91,7 +91,7 @@ type activeTurn struct {
 	pendingSteer  map[string]steerInput
 	acceptedSteer map[string]string
 	heldResult    *frame
-	segmentUsage  inputUsage
+	segmentUsage  *inputUsage
 	goal          *domain.GoalProgress
 	goalKey       string
 	planEmitted   map[string]bool
@@ -102,9 +102,10 @@ type completedResult struct {
 }
 
 type inputUsage struct {
-	Input  int64 `json:"input_tokens"`
-	Output int64 `json:"output_tokens"`
-	Cache  int64 `json:"cache_read_input_tokens"`
+	Input      int64 `json:"input_tokens"`
+	Output     int64 `json:"output_tokens"`
+	CacheRead  int64 `json:"cache_read_input_tokens"`
+	CacheWrite int64 `json:"cache_creation_input_tokens"`
 }
 
 type approval struct {
@@ -190,7 +191,7 @@ type frame struct {
 		ContentBlock content `json:"content_block"`
 		Delta        struct{ Type, Text, Thinking string }
 	}
-	Usage inputUsage
+	Usage *inputUsage
 }
 
 func (r *runtime) Readiness() domain.Readiness {
@@ -1063,8 +1064,16 @@ func (r *runtime) processFrame(in frame) error {
 		duration := now.Sub(*t.turn.StartedAt).Milliseconds()
 		terminal := t.turn
 		terminal.CompletedAt, terminal.DurationMS = &now, &duration
-		accumulateUsage(&in.Usage, t.segmentUsage)
-		terminal.InputTokens, terminal.OutputTokens, terminal.CachedInputTokens = &in.Usage.Input, &in.Usage.Output, &in.Usage.Cache
+		accumulateUsage(&t.segmentUsage, in.Usage)
+		if t.segmentUsage != nil {
+			// Anthropic API reports uncached input separately from cache read
+			// and cache creation tokens (while output_tokens already includes
+			// thinking). Normalize to the Codex convention where InputTokens is
+			// total input.
+			totalInput := t.segmentUsage.Input + t.segmentUsage.CacheRead + t.segmentUsage.CacheWrite
+			output, cached := t.segmentUsage.Output, t.segmentUsage.CacheRead
+			terminal.InputTokens, terminal.OutputTokens, terminal.CachedInputTokens = &totalInput, &output, &cached
+		}
 		terminal.Status = domain.ExecutionCompleted
 		failure := terminalFailure(in, t.errorCode)
 		if t.interrupted {

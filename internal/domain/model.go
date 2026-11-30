@@ -255,6 +255,10 @@ type Turn struct {
 	StartedAt         *time.Time     `json:"startedAt,omitempty"`
 	CompletedAt       *time.Time     `json:"completedAt,omitempty"`
 	DurationMS        *int64         `json:"durationMs,omitempty"`
+	// Token counts follow the Codex convention: InputTokens is total input
+	// (including cache reads and cache writes), OutputTokens is total output
+	// (including reasoning), and CachedInputTokens is the cache-read subset of
+	// InputTokens.
 	InputTokens       *int64         `json:"inputTokens,omitempty"`
 	OutputTokens      *int64         `json:"outputTokens,omitempty"`
 	CachedInputTokens *int64         `json:"cachedInputTokens,omitempty"`

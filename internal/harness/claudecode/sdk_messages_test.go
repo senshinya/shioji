@@ -297,3 +297,75 @@ func TestClaudeEventSinkFailureShutsDownThroughStdin(t *testing.T) {
 		t.Fatalf("event sink failure killed bridge before stdin shutdown: %v, lost=%v", cmd.ProcessState, lost)
 	}
 }
+
+func TestClaudeResultUsageFollowsCodexConvention(t *testing.T) {
+	t.Run("combines uncached, cache read, and cache creation into total input", func(t *testing.T) {
+		var final *domain.Turn
+		r := runtime{turn: sdkTestTurn("turn"), opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			if e.Turn != nil {
+				final = e.Turn
+			}
+			return nil
+		}}}
+		feedSDK(t, &r, `{"type":"result","subtype":"success","usage":{"input_tokens":120,"cache_read_input_tokens":1500,"cache_creation_input_tokens":300,"output_tokens":80}}`)
+		if final == nil || final.InputTokens == nil || *final.InputTokens != 1920 ||
+			final.OutputTokens == nil || *final.OutputTokens != 80 ||
+			final.CachedInputTokens == nil || *final.CachedInputTokens != 1500 {
+			t.Fatalf("unexpected normalized usage: %+v", final)
+		}
+	})
+
+	t.Run("accumulates across steered segments", func(t *testing.T) {
+		var final *domain.Turn
+		turn := sdkTestTurn("turn")
+		receipt := make(chan error, 1)
+		turn.pendingSteer = map[string]steerInput{"steer-1": {operation: "op-steer", receipt: receipt}}
+		turn.acceptedSteer = map[string]string{}
+		r := runtime{turn: turn, opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			if e.Turn != nil {
+				final = e.Turn
+			}
+			return nil
+		}}}
+		feedSDK(t, &r,
+			`{"type":"result","subtype":"success","usage":{"input_tokens":100,"cache_read_input_tokens":500,"cache_creation_input_tokens":200,"output_tokens":40}}`,
+			`{"type":"command_lifecycle","command_uuid":"steer-1","state":"started"}`,
+			`{"type":"result","subtype":"success","usage":{"input_tokens":50,"cache_read_input_tokens":900,"cache_creation_input_tokens":100,"output_tokens":60}}`)
+		if err := <-receipt; err != nil {
+			t.Fatalf("steer confirmation failed: %v", err)
+		}
+		if final == nil || final.InputTokens == nil || *final.InputTokens != 1850 ||
+			final.OutputTokens == nil || *final.OutputTokens != 100 ||
+			final.CachedInputTokens == nil || *final.CachedInputTokens != 1400 {
+			t.Fatalf("unexpected accumulated steer usage: %+v", final)
+		}
+	})
+
+	t.Run("omitted usage stays nil while explicit zeros are preserved", func(t *testing.T) {
+		var omitted *domain.Turn
+		r1 := runtime{turn: sdkTestTurn("turn-1"), opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			if e.Turn != nil {
+				omitted = e.Turn
+			}
+			return nil
+		}}}
+		feedSDK(t, &r1, `{"type":"result","subtype":"success"}`)
+		if omitted == nil || omitted.InputTokens != nil || omitted.OutputTokens != nil || omitted.CachedInputTokens != nil {
+			t.Fatalf("omitted usage fabricated counts: %+v", omitted)
+		}
+
+		var zeroed *domain.Turn
+		r2 := runtime{turn: sdkTestTurn("turn-2"), opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			if e.Turn != nil {
+				zeroed = e.Turn
+			}
+			return nil
+		}}}
+		feedSDK(t, &r2, `{"type":"result","subtype":"success","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`)
+		if zeroed == nil || zeroed.InputTokens == nil || *zeroed.InputTokens != 0 ||
+			zeroed.OutputTokens == nil || *zeroed.OutputTokens != 0 ||
+			zeroed.CachedInputTokens == nil || *zeroed.CachedInputTokens != 0 {
+			t.Fatalf("explicit zero usage lost: %+v", zeroed)
+		}
+	})
+}
