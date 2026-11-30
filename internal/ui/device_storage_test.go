@@ -69,7 +69,20 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 					if !ok {
 						t.Fatal("caption missing")
 					}
-					if math.Abs(float64(caption.X+caption.W-capacity.X-capacity.W)) > 1 {
+					if phase == storageReady {
+						button, ok := ui.Find("清理设备可回收内容")
+						if !ok {
+							t.Fatal("cleanup button missing")
+						}
+						if math.Abs(float64(button.X+button.W-capacity.X-capacity.W)) > 1.5 {
+							t.Fatalf("phase %d: button right %.2f, capacity right %.2f", phase, button.X+button.W, capacity.X+capacity.W)
+						}
+						leftInset := caption.X - button.X
+						rightInset := (button.X + button.W) - (caption.X + caption.W)
+						if math.Abs(float64(leftInset-rightInset)) > 1 || leftInset < 8 || leftInset > 14 {
+							t.Fatalf("phase %d: button label not symmetrically padded: left=%.2f right=%.2f button=%v caption=%v", phase, leftInset, rightInset, button, caption)
+						}
+					} else if math.Abs(float64(caption.X+caption.W-capacity.X-capacity.W)) > 1 {
 						t.Fatalf("phase %d: caption right %.2f, capacity right %.2f", phase, caption.X+caption.W, capacity.X+capacity.W)
 					}
 					if phase == storagePartial {
@@ -81,6 +94,43 @@ func TestDeviceStorageTrailingTextSharesCapacityEdge(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestClientStorageCleanupButtonCentersLabelAndAlignsTrailingEdge(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dark=%t", dark), func(t *testing.T) {
+			v := New(deviceUIModel(), nil, "")
+			s := &deviceStorageState{phase: storageReady, report: &domain.StorageReport{Usage: domain.StorageUsage{PreviewBytes: 25 << 20}}}
+			ui := n.NewTester(func(c *n.Context) {
+				n.Column(c).Fill().Background(c.Theme().Background).Padding(24, 32).Children(func() {
+					v.storageGroup(c, c.Theme(), "本机显示缓存", s, true, "", func(bool) {})
+				})
+			}, 820, 200)
+			ui.SetDark(dark)
+			ui.Advance(time.Second)
+			saveNativeSkillImage(t, ui, fmt.Sprintf("client-storage-dark-%t.png", dark))
+			capacity, ok := ui.Find("25 MB")
+			if !ok {
+				t.Fatal("capacity missing")
+			}
+			button, ok := ui.Find("清理本机显示缓存")
+			if !ok {
+				t.Fatal("cleanup button missing")
+			}
+			caption, ok := ui.Find("本机显示缓存清理状态")
+			if !ok {
+				t.Fatal("caption missing")
+			}
+			if math.Abs(float64(button.X+button.W-capacity.X-capacity.W)) > 1.5 {
+				t.Fatalf("button right %.2f does not align with capacity right %.2f", button.X+button.W, capacity.X+capacity.W)
+			}
+			leftInset := caption.X - button.X
+			rightInset := (button.X + button.W) - (caption.X + caption.W)
+			if math.Abs(float64(leftInset-rightInset)) > 1 || leftInset < 8 || leftInset > 14 {
+				t.Fatalf("cleanup button label is not centered with compact padding: left=%.2f right=%.2f button=%v caption=%v", leftInset, rightInset, button, caption)
+			}
+		})
 	}
 }
 

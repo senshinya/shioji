@@ -256,12 +256,12 @@ func (v *View) storageGroup(c *n.Context, t *n.Theme, title string, s *deviceSto
 			// result remains readable and shares the running caption's baseline.
 			var button n.Element
 			actionable := available && !s.busy() && (canClean || canRetry)
-			actionRow := n.Row(c.Key("cleanup-action")).Height(28).MinWidth(148).PaddingX(8).MarginEnd(-8).AlignItems(n.Center).Justify(n.End)
+			actionRow := n.Row(c.Key("cleanup-action")).Height(configurationControlHeight).Shrink(0).AlignItems(n.Center).Justify(n.End)
 			if actionable {
-				actionRow.Radius(configurationFieldRadius).Background(t.Surface).Border(1, t.Border)
+				actionRow.PaddingX(10).Justify(n.Center).Radius(configurationFieldRadius).Background(t.Surface).Border(1, t.Border)
 			}
 			actionRow.Children(func() {
-				button = control(c.Key("hit"), 5).Absolute().Left(0).Right(0).Top(0).Bottom(0).Disabled(!actionable).Label(label).Description(caption).Tooltip(reason)
+				button = control(c.Key("hit"), configurationFieldRadius).Absolute().Left(0).Right(0).Top(0).Bottom(0).Disabled(!actionable).Label(label).Description(caption).Tooltip(reason)
 				n.Row(c).Height(20).Gap(0).AlignItems(n.Baseline).Justify(n.End).Label(title + "清理状态").Children(func() {
 					font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 					extent := float32(0)
