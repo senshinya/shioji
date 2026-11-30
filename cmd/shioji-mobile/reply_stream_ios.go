@@ -204,7 +204,7 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 
 // New event rows get real space as they enter. Replies grow inside their own
 // measured clip, and accepted local inputs use the composer handoff.
-func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item, offset int, skip ...func(mobileclient.TranscriptRow) bool) {
+func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) {
 	if c.Preferences().ReduceMotion {
 		clear(s.arrivals)
 		return
@@ -228,6 +228,9 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			if len(item.Questions) == 0 && (item.Text != "" || len(item.Parts) == 0) {
 				continue // prose already animates its measured content height
 			}
+		}
+		if index < len(baseToDisplay) {
+			index = baseToDisplay[index]
 		}
 		index += offset
 		key := state.Key(index)

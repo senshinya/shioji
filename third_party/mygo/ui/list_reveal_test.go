@@ -182,3 +182,78 @@ func TestListRevealCanReserveSpaceForALiftedRow(t *testing.T) {
 		t.Fatalf("the lifted row moved the footer before it occupied any height: %v -> %v", footer, after)
 	}
 }
+
+func TestListRevealCachesMeasuredHeightsAndRespectsMaxHeight(t *testing.T) {
+	state := ListState{}
+	expanded := false
+	progress := float32(0)
+	built := 0
+	const toolCount = 200
+	state.Key = func(i int) any {
+		if i == 0 {
+			return "heading"
+		}
+		if expanded && i >= 1 && i <= toolCount {
+			return "tool-" + strconv.Itoa(i-1)
+		}
+		return "footer"
+	}
+	tester := NewTester(func(c *Context) {
+		n := 2
+		state.Reveals = nil
+		if expanded {
+			n += toolCount
+			if progress < 1 {
+				state.Reveals = []ListReveal{{First: 1, End: 1 + toolCount, Progress: progress, MaxHeight: 100}}
+			}
+		}
+		List(c, &state, n, func(i int) {
+			built++
+			switch state.Key(i) {
+			case "heading":
+				Text(c, "Heading").Height(30)
+			case "footer":
+				Text(c, "Footer").Height(80)
+			default:
+				Text(c, "tool-"+strconv.Itoa(i-1)).Height(20)
+			}
+		}).Fill()
+	}, 320, 500)
+
+	// Start collapsed: row 1 is "footer" (height 80).
+	footerBefore, ok := tester.Find("Footer")
+	if !ok {
+		t.Fatal("missing collapsed footer")
+	}
+
+	// Expand at progress 0: row 1 is now "tool-0" (height 20, different key from "footer").
+	// Pre-measurement must invalidate the stale key at row 1 and cap measurement to MaxHeight=100 (5 rows).
+	expanded = true
+	progress = 0
+	built = 0
+	tester.Frame()
+	if built > 12 {
+		t.Fatalf("frame 1 pre-measured beyond MaxHeight cap: built=%d", built)
+	}
+	// Verify stale 80px height from "footer" was replaced by tool-0's 20px height.
+	if got := state.heights.naturalHeight(1); got != 20 {
+		t.Fatalf("stale height from previous key was not re-measured: got %v, want 20", got)
+	}
+
+	// Mid-reveal (progress 0.2 -> 20px visible = 1 tool row): already-measured hidden rows
+	// must NOT be rebuilt via buildLate or linked into the scene tree.
+	progress = 0.2
+	built = 0
+	tester.Frame()
+	if built > 8 {
+		t.Fatalf("cached reveal rebuilt hidden rows: built=%d", built)
+	}
+	if _, visible := tester.Find("tool-4"); visible {
+		t.Fatal("hidden cached reveal row was linked into visible layout")
+	}
+	footerMid, ok := tester.Find("Footer")
+	if !ok || math.Abs(float64(footerMid.Y-(footerBefore.Y+20))) > .5 {
+		t.Fatalf("footer did not track MaxHeight*progress accurately: before=%v mid=%v", footerBefore, footerMid)
+	}
+}
+

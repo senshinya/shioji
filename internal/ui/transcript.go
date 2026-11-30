@@ -879,31 +879,63 @@ func (v *View) toolProgressCaption(c *n.Context, t *n.Theme, phase string, start
 	})
 }
 
+func (v *View) toolRevealBudget(c *n.Context, list *n.ListState, heading n.Rect) float32 {
+	if list == nil {
+		return 0
+	}
+	bounds := list.Bounds(c)
+	if bounds.H <= 0 {
+		return 0
+	}
+	visibleBottom := bounds.Y + bounds.H
+	if v.composerBounds.H > 0 && v.composerBounds.Y > bounds.Y && v.composerBounds.Y < visibleBottom {
+		visibleBottom = v.composerBounds.Y
+	}
+	if heading.H <= 0 {
+		return max(120, visibleBottom-bounds.Y)
+	}
+	// Cover the visible room below the clicked heading plus a small buffer so
+	// trailing rows glide smoothly behind the composer without dead frames.
+	room := visibleBottom - (heading.Y + heading.H + 8) + 12
+	return min(bounds.H, max(120, room))
+}
+
 func (v *View) toggleToolGroup(c *n.Context, key string, index int, button n.Element) {
 	to := float32(0)
 	opening := v.Model.ToolDisclosure(key).Closed()
 	if opening {
 		to = 1
 	}
+	var budget float32
 	if list := v.lists[v.Model.SessionID]; list != nil {
 		// Both directions preserve the same native heading as the reading anchor.
 		list.KeepRowWithinContent(index, button.Bounds().Y-list.Bounds(c).Y)
+		budget = v.toolRevealBudget(c, list, button.Bounds())
 	}
-	v.animateToolGroup(key, to, c.Now(), motionAnimation(c, toolDisclosureDuration).Duration)
+	v.animateToolGroupBudget(key, to, c.Now(), motionAnimation(c, toolDisclosureDuration).Duration, budget)
 	v.Model.SetToolDisclosure(key, v.Model.ToolDisclosure(key).Toggle())
 	c.AnimationFrame()
 }
 
 func (v *View) animateToolGroup(key string, to float32, now time.Time, duration time.Duration) {
+	v.animateToolGroupBudget(key, to, now, duration, 0)
+}
+
+func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, duration time.Duration, maxHeight float32) {
 	from := 1 - to
 	if motion := v.toolMotions[key]; motion != nil {
 		from, _ = motion.position(now)
+		// Preserve the active reveal budget when reversing mid-flight so the
+		// visible height curve remains continuous without jumping.
+		if motion.maxHeight > 0 {
+			maxHeight = motion.maxHeight
+		}
 	}
 	if v.toolMotions == nil {
 		v.toolMotions = map[string]*toolDisclosureMotion{}
 	}
 	duration = time.Duration(float32(duration) * max(to-from, from-to))
-	v.toolMotions[key] = &toolDisclosureMotion{from: from, to: to, start: now, duration: duration}
+	v.toolMotions[key] = &toolDisclosureMotion{from: from, to: to, start: now, duration: duration, maxHeight: maxHeight}
 }
 
 var rightChevron = svg("M8 5l5 5-5 5")
@@ -956,8 +988,9 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 	} else {
 		v.item(c, t, row.item)
 	}
-	// A small neutral mask interrupts the rail around each native glyph.
-	glyph := toolGlyph(c, icon, label, font, t.TextMuted).Absolute().Left(inset).Top(0).Background(t.Background)
+	// The rail starts below the 20 DIP glyph slot, so the icon paints flat
+	// without an opaque mask or offscreen compositing layer during disclosure.
+	glyph := toolGlyph(c, icon, label, font, t.TextMuted).Absolute().Left(inset).Top(0)
 	if morphP > 0 {
 		// Fade the timeline glyph in once the sliding text clears the icon slot.
 		glyph.Opacity(max(0, (.55-morphP)/.55))

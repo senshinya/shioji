@@ -63,7 +63,7 @@ func (s *mobileSendScroll) setSource(source ui.Rect) {
 }
 
 func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.ListState, model *app.Model,
-	items []domain.Item, rows []mobileclient.TranscriptRow, offset int, enabled bool) {
+	items []domain.Item, rows []mobileclient.TranscriptRow, baseToDisplay []int, offset int, enabled bool) {
 	if s.operation == "" {
 		return
 	}
@@ -97,12 +97,16 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 				return
 			}
 		}
+		di := i
+		if i < len(baseToDisplay) {
+			di = baseToDisplay[i]
+		}
 		if s.advance(frame) {
 			switch {
 			case s.steer:
 				list.ScrollToEnd(s.animation())
 			case s.workspace != "":
-				list.AnchorRow(offset+i, 100, mobileSendScrollAnimation)
+				list.AnchorRow(offset+di, 100, mobileSendScrollAnimation)
 			case !s.queued:
 				list.ScrollToEnd(mobileSendScrollAnimation)
 			}
@@ -111,13 +115,17 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 			return
 		}
 		if s.steer && i > 0 && rows[i-1].Receipt.BeforeInput == input {
+			prev := i - 1
+			if prev < len(baseToDisplay) {
+				prev = baseToDisplay[prev]
+			}
 			// The receipt fades as a full row while its reserved space grows.
-			list.Reveals = append(list.Reveals, ui.ListReveal{First: offset + i - 1, End: offset + i, Progress: s.progress, LayoutOnly: true})
+			list.Reveals = append(list.Reveals, ui.ListReveal{First: offset + prev, End: offset + prev + 1, Progress: s.progress, LayoutOnly: true})
 		}
 		// The bubble lifts from the composer while its row makes room for it.
 		// Keep the live footer fully visible throughout that height change.
 		list.Reveals = append(list.Reveals, ui.ListReveal{
-			First: offset + i, End: offset + i + 1, Progress: s.progress, LayoutOnly: s.source.W > 0,
+			First: offset + di, End: offset + di + 1, Progress: s.progress, LayoutOnly: s.source.W > 0,
 		})
 		return
 	}

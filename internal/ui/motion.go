@@ -12,9 +12,10 @@ import (
 var conversationFollowAnimation = conversationui.TranscriptFollowAnimation
 
 type toolDisclosureMotion struct {
-	from, to float32
-	start    time.Time
-	duration time.Duration
+	from, to  float32
+	start     time.Time
+	duration  time.Duration
+	maxHeight float32
 }
 
 // Move through the same uneased position in either direction so collapsing
@@ -30,7 +31,8 @@ func (m *toolDisclosureMotion) position(now time.Time) (float32, bool) {
 
 func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
 	position, active := m.position(now)
-	return n.EaseOut(position), active
+	u := 1 - position
+	return 1 - u*u, active
 }
 
 // All custom native controls share one interruptible, neutral feedback layer.

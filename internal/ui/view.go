@@ -1410,10 +1410,16 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 				state.Reveals[len(state.Reveals)-1].End = i + 2
 			} else {
 				reveal := n.ListReveal{First: i + 1, End: i + 2, Progress: row.opacity}
-				if row.toolParent != "" && v.toolMotions[owner] != nil {
-					// Animate the visible prefix rather than racing through the
-					// full natural height of thousands of virtualized calls.
-					reveal.MaxHeight = state.Bounds(c).H
+				if row.toolParent != "" {
+					if motion := v.toolMotions[owner]; motion != nil {
+						// Animate the visible prefix below the heading rather than
+						// racing through offscreen rows behind the composer.
+						maxHeight := motion.maxHeight
+						if maxHeight <= 0 {
+							maxHeight = v.toolRevealBudget(c, state, n.Rect{})
+						}
+						reveal.MaxHeight = maxHeight
+					}
 				}
 				state.Reveals = append(state.Reveals, reveal)
 			}
@@ -1587,16 +1593,17 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			if entry.toolParent != "" && !entry.toolStatus {
 				morphP := v.leadingReasoningMorphProgress(entry.toolParent, entry.item.ID)
 				railX := toolTimelineInset*(1-morphP) + toolGlyphSlot/2 - .5
+				hasNext := row < len(rows) && rows[row].toolParent == entry.toolParent && !rows[row].toolStatus
 				content.Padding(0, 0, bottom, toolTimelineInset+toolGlyphSlot+toolTimelineGap).Draw(func(p *n.Painter, r n.Rect) {
-					height := r.H
-					if row == len(rows) || rows[row].toolParent != entry.toolParent || rows[row].toolStatus {
-						height = 10
+					if hasNext && r.H > 20 {
+						p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 20, W: 1, H: r.H - 20}, t.Border, 0)
 					}
-					p.Fill(n.Rect{X: r.X + railX, Y: r.Y, W: 1, H: height}, t.Border, 0)
 				})
-				content.Opacity(entry.opacity)
-				if !v.reduceMotion {
-					content.Transform(n.Translation(0, -4*(1-entry.opacity)))
+				if entry.opacity < 1 {
+					content.Opacity(entry.opacity)
+					if !v.reduceMotion {
+						content.Transform(n.Translation(0, -4*(1-entry.opacity)))
+					}
 				}
 			}
 			if entry.group != "" || entry.toolStatus || entry.toolParent == "" && !entry.restarting && entry.opacity < 1 {

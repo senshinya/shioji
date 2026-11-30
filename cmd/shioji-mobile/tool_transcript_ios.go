@@ -147,6 +147,12 @@ func (m *mobileToolGroupMorph) progress(now time.Time, reduce bool) float32 {
 	return 1 - ui.EaseInOut(t)
 }
 
+type mobileToolTrailingProgress struct {
+	active  bool
+	phase   string
+	started *time.Time
+}
+
 type mobileToolTimeline struct {
 	thread            string
 	bodies            map[string]*bool
@@ -156,8 +162,43 @@ type mobileToolTimeline struct {
 	morphs            map[string]*mobileToolGroupMorph
 	standalone        map[string]mobileStandaloneReasoning
 	seenGroups        map[string]bool
+	motions           map[string]*mobileToolDisclosure
+	lastOpen          map[string]bool
+	arrivals          map[string]mobileToolCallArrivals
+	trailing          map[string]mobileToolTrailingProgress
+	sweepStarts       map[string]time.Time
 	mobileclient.ToolTimeline
 }
+
+type mobileTranscriptRowKind uint8
+
+const (
+	mobileRowNormal mobileTranscriptRowKind = iota
+	mobileRowToolHeading
+	mobileRowToolItem
+	mobileRowToolStatus
+)
+
+type mobileTranscriptDisplayRow struct {
+	kind       mobileTranscriptRowKind
+	row        mobileclient.TranscriptRow
+	baseIndex  int
+	group      mobileclient.ToolGroup
+	itemIndex  int
+	groupPos   int
+	groupLen   int
+	hasTail    bool
+	lastInGrp  bool
+	reveal     float32
+	morphP     float32
+	morph      *mobileToolGroupMorph
+	outside    bool
+	trailing   mobileToolTrailingProgress
+	sweepStart time.Time
+}
+
+type transcriptToolItemKey string
+type transcriptToolStatusKey string
 
 func (t *mobileToolTimeline) activeMorph(c *ui.Context, groupKey string) (*mobileToolGroupMorph, float32) {
 	if t == nil || t.morphs == nil {
@@ -283,10 +324,48 @@ func (t *mobileToolTimeline) Toggle(key string) {
 	t.disclosureVersion++
 }
 
+func (t *mobileToolTimeline) ToggleAnimated(c *ui.Context, key string, toOpen bool, maxHeight float32) {
+	t.Toggle(key)
+	target := float32(0)
+	if toOpen {
+		target = 1
+	}
+	now := c.Now()
+	from := 1 - target
+	if t.motions != nil {
+		if m := t.motions[key]; m != nil {
+			from, _ = m.position(now)
+			// Keep the locked reveal budget when reversing mid-flight so the
+			// visible height curve remains continuous without jumping.
+			if m.maxHeight > 0 {
+				maxHeight = m.maxHeight
+			}
+		}
+	}
+	if t.motions == nil {
+		t.motions = make(map[string]*mobileToolDisclosure)
+	}
+	if c.Preferences().ReduceMotion {
+		delete(t.motions, key)
+		return
+	}
+	distance := max(target-from, from-target)
+	duration := time.Duration(float32(mobileToolDisclosureDuration) * distance)
+	t.motions[key] = &mobileToolDisclosure{
+		from:      from,
+		to:        target,
+		start:     now,
+		duration:  duration,
+		maxHeight: maxHeight,
+	}
+	c.AnimationFrame()
+}
+
 type mobileToolDisclosure struct {
-	from, to float32
-	start    time.Time
-	duration time.Duration
+	from, to  float32
+	start     time.Time
+	duration  time.Duration
+	maxHeight float32
 }
 
 func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
@@ -295,6 +374,279 @@ func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
 		return m.to, false
 	}
 	return m.from + (m.to-m.from)*float32(elapsed)/float32(m.duration), true
+}
+
+func (m *mobileToolDisclosure) sample(now time.Time) (float32, bool) {
+	position, active := m.position(now)
+	u := 1 - position
+	return 1 - u*u, active
+}
+
+func mobileToolRevealBudget(c *ui.Context, list *ui.ListState, dock ui.Element, heading ui.Rect) float32 {
+	if list == nil {
+		return 0
+	}
+	bounds := list.Bounds(c)
+	if bounds.H <= 0 {
+		return 0
+	}
+	visibleBottom := bounds.Y + bounds.H
+	if dock.Valid() {
+		if dockBounds := dock.Bounds(); dockBounds.H > 0 && dockBounds.Y > bounds.Y && dockBounds.Y < visibleBottom {
+			visibleBottom = dockBounds.Y
+		}
+	}
+	if heading.H <= 0 {
+		return max(120, visibleBottom-bounds.Y)
+	}
+	// Cover the visible room below the tapped heading plus a small buffer so
+	// trailing rows glide smoothly behind the composer without dead frames.
+	room := visibleBottom - (heading.Y + heading.H + mobileToolRowGap) + 12
+	return min(bounds.H, max(120, room))
+}
+
+func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclient.ToolGroup, morph *mobileToolGroupMorph, immediate bool, defaultMaxHeight float32) (float32, float32) {
+	target := float32(0)
+	if group.Open {
+		target = 1
+	}
+	if t.lastOpen == nil {
+		t.lastOpen = make(map[string]bool)
+	}
+	if immediate || c.Preferences().ReduceMotion {
+		delete(t.motions, group.Key)
+		t.lastOpen[group.Key] = group.Open
+		return target, 0
+	}
+	now := c.Now()
+	m := t.motions[group.Key]
+	if m == nil {
+		if morph != nil && !morph.wasOpen && group.Open {
+			if t.motions == nil {
+				t.motions = make(map[string]*mobileToolDisclosure)
+			}
+			m = &mobileToolDisclosure{from: 0, to: 1, start: now, duration: mobileReasoningMorph, maxHeight: defaultMaxHeight}
+			t.motions[group.Key] = m
+		} else if morph != nil && morph.wasOpen && !group.Open {
+			if t.motions == nil {
+				t.motions = make(map[string]*mobileToolDisclosure)
+			}
+			m = &mobileToolDisclosure{from: 1, to: 0, start: now, duration: mobileReasoningMorph, maxHeight: defaultMaxHeight}
+			t.motions[group.Key] = m
+		} else if prevOpen, seen := t.lastOpen[group.Key]; seen && prevOpen != group.Open {
+			if t.motions == nil {
+				t.motions = make(map[string]*mobileToolDisclosure)
+			}
+			m = &mobileToolDisclosure{from: 1 - target, to: target, start: now, duration: mobileToolDisclosureDuration, maxHeight: defaultMaxHeight}
+			t.motions[group.Key] = m
+		}
+	} else if m.to != target {
+		pos, _ := m.position(now)
+		distance := max(pos-target, target-pos)
+		mh := m.maxHeight
+		if mh <= 0 {
+			mh = defaultMaxHeight
+		}
+		m = &mobileToolDisclosure{
+			from:      pos,
+			to:        target,
+			start:     now,
+			duration:  time.Duration(float32(mobileToolDisclosureDuration) * distance),
+			maxHeight: mh,
+		}
+		t.motions[group.Key] = m
+	}
+	t.lastOpen[group.Key] = group.Open
+	if m == nil {
+		return target, 0
+	}
+	progress, active := m.sample(now)
+	maxHeight := m.maxHeight
+	if maxHeight <= 0 {
+		maxHeight = defaultMaxHeight
+	}
+	if active {
+		c.AnimationFrame()
+	} else {
+		delete(t.motions, group.Key)
+	}
+	return progress, maxHeight
+}
+
+func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item,
+	groups map[int]mobileclient.ToolGroup, list *ui.ListState, dock ui.Element, phase string, started *time.Time,
+	observed, immediate bool, offset int) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
+	display := make([]mobileTranscriptDisplayRow, 0, len(transcript))
+	baseToDisplay := make([]int, len(transcript))
+	var reveals []ui.ListReveal
+	defaultBudget := mobileToolRevealBudget(c, list, dock, ui.Rect{})
+	if t.trailing == nil {
+		t.trailing = make(map[string]mobileToolTrailingProgress)
+	}
+	if t.sweepStarts == nil {
+		t.sweepStarts = make(map[string]time.Time)
+	}
+	now := c.Now()
+	for baseIdx, row := range transcript {
+		baseToDisplay[baseIdx] = len(display)
+		if row.Footer != "" {
+			display = append(display, mobileTranscriptDisplayRow{kind: mobileRowNormal, row: row, baseIndex: baseIdx})
+			continue
+		}
+		group, ok := groups[row.First]
+		if !ok {
+			display = append(display, mobileTranscriptDisplayRow{kind: mobileRowNormal, row: row, baseIndex: baseIdx})
+			continue
+		}
+		morph, morphP := t.activeMorph(c, group.Key)
+		progress, maxHeight := t.groupRevealProgress(c, group, morph, immediate, defaultBudget)
+		live := observed && group.Live
+		trailing := t.trailing[group.Key]
+		if live {
+			trailing = mobileToolTrailingProgress{active: true, phase: phase, started: started}
+			t.trailing[group.Key] = trailing
+		} else if group.Open || progress <= 0 {
+			trailing = mobileToolTrailingProgress{}
+			delete(t.trailing, group.Key)
+		}
+		sweepStart, hasSweep := t.sweepStarts[group.Key]
+		if !hasSweep {
+			sweepStart = now
+			t.sweepStarts[group.Key] = sweepStart
+		}
+		if started != nil && !started.IsZero() {
+			sweepStart = *started
+		}
+		if morph != nil && morph.origin.wasLive && !morph.origin.phase.IsZero() {
+			sweepStart = morph.origin.phase
+		}
+		closingMorph := morph != nil && morph.wasOpen && !group.Open
+		keepTrailingOutside := trailing.active && morph != nil && morph.keepStatus && group.Open && progress < 1
+		showBody := group.Open || progress > 0
+		headingIdx := len(display)
+		display = append(display, mobileTranscriptDisplayRow{
+			kind:       mobileRowToolHeading,
+			row:        row,
+			baseIndex:  baseIdx,
+			group:      group,
+			reveal:     progress,
+			morphP:     morphP,
+			morph:      morph,
+			trailing:   trailing,
+			sweepStart: sweepStart,
+		})
+		if !showBody {
+			continue
+		}
+		firstBody := len(display)
+		// Collect non-spacer visible tool items for this group.
+		itemStart := len(display)
+		for j := row.First; j < row.End; j++ {
+			tool := items[j]
+			if domain.HistorySpacer(tool) {
+				continue
+			}
+			if closingMorph && !morph.openIDs[tool.ID] {
+				continue
+			}
+			display = append(display, mobileTranscriptDisplayRow{
+				kind:       mobileRowToolItem,
+				row:        row,
+				baseIndex:  baseIdx,
+				group:      group,
+				itemIndex:  j,
+				reveal:     progress,
+				morphP:     morphP,
+				morph:      morph,
+				sweepStart: sweepStart,
+			})
+		}
+		groupLen := len(display) - itemStart
+		for k := 0; k < groupLen; k++ {
+			display[itemStart+k].groupPos = k
+			display[itemStart+k].groupLen = groupLen
+		}
+		if trailing.active && !keepTrailingOutside {
+			display = append(display, mobileTranscriptDisplayRow{
+				kind:       mobileRowToolStatus,
+				row:        row,
+				baseIndex:  baseIdx,
+				group:      group,
+				reveal:     progress,
+				morphP:     morphP,
+				morph:      morph,
+				trailing:   trailing,
+				sweepStart: sweepStart,
+			})
+		}
+		bodyEnd := len(display)
+		if keepTrailingOutside {
+			display = append(display, mobileTranscriptDisplayRow{
+				kind:       mobileRowToolStatus,
+				row:        row,
+				baseIndex:  baseIdx,
+				group:      group,
+				reveal:     progress,
+				morphP:     morphP,
+				morph:      morph,
+				outside:    true,
+				trailing:   trailing,
+				sweepStart: sweepStart,
+			})
+		}
+		if len(display) > headingIdx+1 {
+			display[headingIdx].hasTail = true
+			display[len(display)-1].lastInGrp = true
+		}
+		if bodyEnd > firstBody && progress < 1 && !c.Preferences().ReduceMotion {
+			reveals = append(reveals, ui.ListReveal{
+				First:     firstBody + offset,
+				End:       bodyEnd + offset,
+				Progress:  progress,
+				MaxHeight: maxHeight,
+			})
+		}
+	}
+	return display, baseToDisplay, reveals
+}
+
+func (t *mobileToolTimeline) observeLiveArrivals(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item,
+	groups map[int]mobileclient.ToolGroup, canAnimate, immediate bool, arrivingGroup func(string) bool) {
+	if !canAnimate || immediate {
+		return
+	}
+	now := c.Now()
+	for _, row := range transcript {
+		if row.Footer != "" {
+			continue
+		}
+		group, ok := groups[row.First]
+		if !ok || !group.Open {
+			continue
+		}
+		if arrivingGroup != nil && arrivingGroup(group.Key) {
+			continue
+		}
+		if m := t.motions[group.Key]; m != nil {
+			continue
+		}
+		morph, _ := t.activeMorph(c, group.Key)
+		if !group.Live && (morph == nil || !morph.wasOpen) {
+			continue
+		}
+		if t.arrivals == nil {
+			t.arrivals = make(map[string]mobileToolCallArrivals)
+		}
+		arr := t.arrivals[group.Key]
+		if arr == nil && morph != nil && morph.wasOpen && len(morph.openIDs) > 0 {
+			arr = make(mobileToolCallArrivals, len(morph.openIDs))
+			for id := range morph.openIDs {
+				arr[id] = time.Time{}
+			}
+		}
+		arr.observe(now, items[row.First:row.End], true)
+		t.arrivals[group.Key] = arr
+	}
 }
 
 func mobileToolReveal(c *ui.Context, header ui.Element, open, immediate bool, initialFrom ...float32) float32 {
@@ -339,10 +691,9 @@ func (a *mobileApp) toolTimeline(s domain.Session) *mobileToolTimeline {
 	return scope
 }
 
-func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain.Session, tools []domain.Item, group mobileclient.ToolGroup,
-	timeline *mobileToolTimeline, list *ui.ListState, rowIndex int, phase string, started *time.Time, observed, animateCalls bool, target string, reveal bool,
-	freshReasoning func(string) bool, decorate func(domain.Item) *markdown.RangeDecoration) {
-	p := palette(c)
+func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow, timeline *mobileToolTimeline,
+	list *ui.ListState, dock ui.Element, rowIndex int, phase string, started *time.Time, observed bool) {
+	group := d.group
 	title := fmt.Sprintf("%d 次工具调用", group.Count)
 	outcome := ""
 	switch group.Outcome {
@@ -353,22 +704,15 @@ func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain
 	}
 	live := observed && group.Live
 	inline := live && !group.Open
-	morph, morphP := timeline.activeMorph(c, group.Key)
+	morph, morphP := d.morph, d.morphP
 	originLive := morph != nil && morph.origin.wasLive
 	suppressInline := morph != nil && morph.keepStatus && group.Open
 	header := c.Key("disclosure")
 	font := mobileStatusFont(c, captionTextSize)
 	lineHeight := mobileStatusLineHeight(font)
+	progress := d.reveal
 	button := transcriptDisclosure(mobileButton(header, title, nil)).
 		MinHeight(transcriptMetadataHeight).AlignItems(ui.Start).Expanded(group.Open)
-	var progress float32
-	if morph != nil && !morph.wasOpen && group.Open {
-		progress = mobileToolReveal(c, button, group.Open, target != "", 0)
-	} else if morph != nil && morph.wasOpen && !group.Open {
-		progress = mobileToolReveal(c, button, group.Open, target != "", 1)
-	} else {
-		progress = mobileToolReveal(c, button, group.Open, target != "")
-	}
 	showInline := live && progress < 1 && !suppressInline
 	closingMorph := morph != nil && morph.wasOpen && !group.Open
 	inlineWeight := float32(0)
@@ -388,21 +732,7 @@ func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain
 		thinkingWeight = morphP
 	}
 	terminalWeight := max(0, 1-dotWeight-thinkingWeight)
-	arrivals := ui.Local(button, "tool-call-arrivals", func() mobileToolCallArrivals { return nil })
-	if *arrivals == nil && morph != nil && morph.wasOpen && group.Open && len(morph.openIDs) > 0 {
-		*arrivals = make(mobileToolCallArrivals, len(morph.openIDs))
-		for id := range morph.openIDs {
-			(*arrivals)[id] = time.Time{}
-		}
-	}
-	arrivals.observe(c.Now(), tools, animateCalls && group.Open && progress == 1 && target == "")
-	sweepStart := *ui.Local(button, "tool-sweep-start", func() time.Time { return c.Now() })
-	if started != nil && !started.IsZero() {
-		sweepStart = *started
-	}
-	if originLive && !morph.origin.phase.IsZero() {
-		sweepStart = morph.origin.phase
-	}
+	sweepStart := d.sweepStart
 	value := outcome
 	if inline {
 		value = phase
@@ -413,12 +743,11 @@ func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain
 			value += " · " + outcome
 		}
 	}
-	keepPosition := func() {
-		list.KeepRowWithinContent(rowIndex, button.Bounds().Y-list.Bounds(c).Y-float32(transcriptItemGap)/2)
-	}
 	button.Value(value).OnClick(func() {
-		keepPosition()
-		timeline.Toggle(group.Key)
+		headingBounds := button.Bounds()
+		list.KeepRowWithinContent(rowIndex, headingBounds.Y-list.Bounds(c).Y-float32(transcriptItemGap)/2)
+		budget := mobileToolRevealBudget(c, list, dock, headingBounds)
+		timeline.ToggleAnimated(c, group.Key, !group.Open, budget)
 	}).Children(func() {
 		line := header.Key("line")
 		row := ui.Row(line).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()
@@ -512,110 +841,113 @@ func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain
 			}
 		})
 	})
-	type previousToolProgress struct {
-		active  bool
-		phase   string
-		started *time.Time
+}
+
+func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session domain.Session, tool domain.Item,
+	d mobileTranscriptDisplayRow, timeline *mobileToolTimeline, list *ui.ListState, rowIndex int, topPad float32,
+	target string, reveal bool, freshReasoning func(string) bool, decorate func(domain.Item) *markdown.RangeDecoration) {
+	p := palette(c)
+	font := mobileStatusFont(c, captionTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	group := d.group
+	morph, morphP := d.morph, d.morphP
+	closingMorph := morph != nil && morph.wasOpen && !group.Open
+	leadMorphP := float32(0)
+	if morph != nil && morphP > 0 && morph.openIDs[tool.ID] {
+		if closingMorph {
+			leadMorphP = 1
+		} else {
+			leadMorphP = morphP
+		}
 	}
-	trailing := ui.Local(button, "previous-tool-progress", func() previousToolProgress { return previousToolProgress{} })
-	if live {
-		*trailing = previousToolProgress{active: true, phase: phase, started: started}
-	} else if group.Open || progress == 0 {
-		*trailing = previousToolProgress{}
-	}
-	keepTrailingOutside := trailing.active && morph != nil && morph.keepStatus && group.Open && progress < 1
-	if delta := toolResultPanel(c.Key("body"), group.Open, target != "", &progress, func(c *ui.Context) {
-		ui.Box(c.Key("heading-clearance")).Height(mobileToolRowGap - (transcriptMetadataHeight - 20)).Shrink(0)
-		for index, tool := range tools {
-			if domain.HistorySpacer(tool) {
-				continue
-			}
-			if closingMorph && !morph.openIDs[tool.ID] {
-				continue
-			}
-			row := c.Key(tool.ID)
-			entrance := arrivals.progress(c.Now(), tool.ID)
+	entrance := float32(1)
+	if timeline.arrivals != nil {
+		if arr := timeline.arrivals[group.Key]; arr != nil {
+			entrance = arr.progress(c.Now(), tool.ID)
 			if entrance < 1 {
 				// The measured row already moves the followed viewport.
 				list.FollowAnimation = nil
 				c.AnimationFrame()
 			}
-			leadMorphP := float32(0)
-			if morph != nil && morphP > 0 && morph.openIDs[tool.ID] {
-				if closingMorph {
-					leadMorphP = 1
-				} else {
-					leadMorphP = morphP
-				}
-			}
-			mobileToolCallLayout(row, entrance, func(call ui.Element) {
-				call.Padding(0, 0, mobileToolRowGap, 0)
-				if tool.ID == target {
-					call.Background(p.selected).Radius(cardRadius)
-					if reveal && group.Open {
-						call.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
-					}
-				}
-				var mark *markdown.RangeDecoration
-				if decorate != nil && tool.ID != target {
-					mark = decorate(tool)
-				}
-				var heading ui.Element
-				if len(tools) > 1 {
-					call.Draw(func(painter *ui.Painter, bounds ui.Rect) {
-						bar := heading.LayoutBounds()
-						center := bar.Y + lineHeight/2
-						x := bounds.X + mobileToolTimelineInset*(1-leadMorphP) + mobileToolGlyphSlot/2 - .5
-						if index > 0 && center > bounds.Y+9 {
-							painter.Fill(ui.Rect{X: x, Y: bounds.Y, W: 1, H: center - bounds.Y - 9}, p.line, 0)
-						}
-						if index+1 < len(tools) && bounds.Y+bounds.H > center+9 {
-							painter.Fill(ui.Rect{X: x, Y: center + 9, W: 1, H: bounds.Y + bounds.H - center - 9}, p.line, 0)
-						}
-					})
-				}
-				call.Children(func() {
-					if domain.ReasoningSummary(tool) {
-						fresh := freshReasoning != nil && freshReasoning(tool.ID)
-						heading = mobileToolReasoning(row, session.ID, tool, font, mark, fresh, leadMorphP)
-						return
-					}
-					body := timeline.bodies[tool.ID]
-					if body == nil {
-						body = new(bool)
-						timeline.bodies[tool.ID] = body
-					}
-					heading = a.toolItem(row, parent, session, tool, body, mark, true, list, keepPosition)
-				})
-			})
 		}
-		// Keep the outgoing status in the measured stack until the clip closes.
-		// Removing its height on click would move the bounded scroll anchor early.
-		if trailing.active && !keepTrailingOutside {
-			row := c.Key("progress")
-			statusOpacity := progress
-			if morph != nil && morph.keepStatus && group.Open {
-				statusOpacity = 1
-			}
-			status := ui.Row(row).MinHeight(lineHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline).Opacity(statusOpacity)
-			sweep := newMobileToolSweep(row, status, sweepStart)
-			status.Children(func() {
-				mobileToolStatusDot(row, trailing.phase, font, sweep)
-				mobileToolPhase(row, trailing.phase, trailing.started, sweep)
-			})
-		}
-	}, list.Bounds(c).H); delta != 0 && list != nil {
-		list.FollowAnimation = nil
 	}
-	if keepTrailingOutside {
+	row := c.Key(tool.ID)
+	mobileToolCallLayout(row, entrance, func(call ui.Element) {
+		call.Padding(0, 0, mobileToolRowGap, 0)
+		if tool.ID == target {
+			call.Background(p.selected).Radius(cardRadius)
+			if reveal && group.Open {
+				call.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+			}
+		}
+		var mark *markdown.RangeDecoration
+		if decorate != nil && tool.ID != target {
+			mark = decorate(tool)
+		}
+		var heading ui.Element
+		if d.groupLen > 1 {
+			call.Draw(func(painter *ui.Painter, bounds ui.Rect) {
+				bar := heading.LayoutBounds()
+				center := bar.Y + lineHeight/2
+				x := bounds.X + mobileToolTimelineInset*(1-leadMorphP) + mobileToolGlyphSlot/2 - .5
+				if d.groupPos > 0 && center > bounds.Y+9 {
+					painter.Fill(ui.Rect{X: x, Y: bounds.Y, W: 1, H: center - bounds.Y - 9}, p.line, 0)
+				}
+				if d.groupPos+1 < d.groupLen && bounds.Y+bounds.H > center+9 {
+					painter.Fill(ui.Rect{X: x, Y: center + 9, W: 1, H: bounds.Y + bounds.H - center - 9}, p.line, 0)
+				}
+			})
+		}
+		keepItemPosition := func() {
+			list.KeepRowWithinContent(rowIndex, call.Bounds().Y-list.Bounds(c).Y-topPad)
+		}
+		call.Children(func() {
+			if domain.ReasoningSummary(tool) {
+				fresh := freshReasoning != nil && freshReasoning(tool.ID)
+				heading = mobileToolReasoning(row, session.ID, tool, font, mark, fresh, leadMorphP)
+				return
+			}
+			body := timeline.bodies[tool.ID]
+			if body == nil {
+				body = new(bool)
+				timeline.bodies[tool.ID] = body
+			}
+			heading = a.toolItem(row, parent, session, tool, body, mark, true, list, keepItemPosition)
+		})
+	})
+}
+
+func (a *mobileApp) toolGroupStatus(c *ui.Context, d mobileTranscriptDisplayRow) {
+	font := mobileStatusFont(c, captionTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	trailing := d.trailing
+	if !trailing.active {
+		return
+	}
+	if d.outside {
 		row := c.Key("morph-progress")
-		status := ui.Row(row).MarginTop(transcriptItemGap).MinHeight(transcriptMetadataHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-		sweep := newMobileToolSweep(row, status, sweepStart)
+		status := ui.Row(row).MinHeight(transcriptMetadataHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+		sweep := newMobileToolSweep(row, status, d.sweepStart)
 		status.Children(func() {
 			mobileToolStatusDot(row, trailing.phase, font, sweep)
 			mobileToolPhase(row, trailing.phase, trailing.started, sweep)
 		})
+		return
 	}
+	row := c.Key("progress")
+	statusOpacity := d.reveal
+	if d.morph != nil && d.morph.keepStatus && d.group.Open {
+		statusOpacity = 1
+	}
+	status := ui.Row(row).MinHeight(lineHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+	if statusOpacity < 1 {
+		status.Opacity(statusOpacity)
+	}
+	sweep := newMobileToolSweep(row, status, d.sweepStart)
+	status.Children(func() {
+		mobileToolStatusDot(row, trailing.phase, font, sweep)
+		mobileToolPhase(row, trailing.phase, trailing.started, sweep)
+	})
 }
 
 func mobileToolReasoning(c *ui.Context, sessionID string, item domain.Item, font ui.Font, mark *markdown.RangeDecoration, fresh bool, morphP ...float32) ui.Element {

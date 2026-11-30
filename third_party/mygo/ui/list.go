@@ -30,7 +30,7 @@ const listMaxRows = 4096
 
 // listSearch is how far from where it was a List looks for an item's key
 // when its rows changed.
-const listSearch = 1000
+const listSearch = 10000
 
 // An anchor's mode also owns its initialization boundary. A released anchor
 // cannot retain sent-message semantics or a half-initialized reading glide.
@@ -1800,10 +1800,16 @@ func (e *node) layoutList(w, h float32) {
 		f.at = map[int]int{}
 	}
 	clear(f.at)
+	rowKey := func(i int) any {
+		if s.Key != nil {
+			return s.Key(i)
+		}
+		return nil
+	}
 	for k := range f.rows {
 		r := &f.rows[k]
 		f.at[r.i] = k
-		hs.set(r.i, heightAt(r.e, cw, inf))
+		hs.setKey(r.i, heightAt(r.e, cw, inf), rowKey(r.i))
 	}
 	// ensure builds and measures row i if the list lacks it.
 	ensure := func(i int) bool {
@@ -1815,21 +1821,29 @@ func (e *node) layoutList(w, h float32) {
 		}
 		r := f.buildLate(i)
 		f.at[i] = len(f.rows) - 1
-		hs.set(i, heightAt(r, cw, inf))
+		hs.setKey(i, heightAt(r, cw, inf), rowKey(i))
 		return true
 	}
-	// Measure one viewport of a changing section before revealing it. This
-	// stabilizes mixed-height content while its following rows are visible,
-	// without constructing the section's offscreen history.
+	// Measure up to the reveal's active height cap (at most one viewport)
+	// once per row key. This stabilizes mixed-height content while its
+	// following rows are visible, without rebuilding already-measured hidden
+	// rows on every frame of expand or collapse.
 	for _, reveal := range hs.reveals {
+		limit := H
+		if reveal.MaxHeight > 0 && reveal.Progress < 1 && float64(reveal.MaxHeight) < limit {
+			limit = float64(reveal.MaxHeight)
+		}
+		skipCached := !reveal.LayoutOnly && (reveal.MaxHeight > 0 || reveal.Progress > 0)
 		measured := float64(0)
 		first, end, direction := reveal.First, reveal.End, 1
 		if reveal.FromEnd {
 			first, end, direction = reveal.End-1, reveal.First-1, -1
 		}
-		for i := first; i != end && measured < H; i += direction {
-			if !ensure(i) {
-				break
+		for i := first; i != end && measured < limit; i += direction {
+			if !skipCached || !hs.knownFor(i, rowKey(i)) {
+				if !ensure(i) {
+					break
+				}
 			}
 			measured += hs.naturalHeight(i) + gap
 		}
@@ -2126,8 +2140,8 @@ func (e *node) layoutList(w, h float32) {
 		if r.e != pinned {
 			y += s.lagOf(r.i, lo)
 		}
-		r.e.x, r.e.y = e.contentX(), float32(y)
 		natural, visible := float32(hs.naturalHeight(r.i)), float32(ht(r.i))
+		r.e.x, r.e.y = e.contentX(), float32(y)
 		layoutBox(r.e, cw, natural)
 		if offset := float32(hs.revealOffset(r.i)); offset > 0 {
 			for child := r.e.first; child != nil; child = child.next {
@@ -2459,6 +2473,7 @@ type listHeights struct {
 
 type heightBlock struct {
 	h     [listBlock]float32
+	keys  [listBlock]any
 	known uint64
 	sum   float64
 }
@@ -2549,8 +2564,26 @@ func (hs *listHeights) rowAt(y, gap float64) int {
 	return i
 }
 
+// knownFor reports whether row i has a measured height recorded for key.
+func (hs *listHeights) knownFor(i int, key any) bool {
+	if i < 0 || i >= hs.n {
+		return false
+	}
+	if k, ok := hs.block(i / listBlock); ok {
+		j := i % listBlock
+		blk := hs.blocks[k]
+		return blk.known&(1<<j) != 0 && blk.keys[j] == key
+	}
+	return false
+}
+
 // set records that row i measured h.
 func (hs *listHeights) set(i int, h float32) {
+	hs.setKey(i, h, nil)
+}
+
+// setKey records that row i with identity key measured h.
+func (hs *listHeights) setKey(i int, h float32, key any) {
 	if i < 0 || i >= hs.n {
 		return
 	}
@@ -2562,11 +2595,12 @@ func (hs *listHeights) set(i int, h float32) {
 	}
 	blk := hs.blocks[k]
 	bit := uint64(1) << j
-	if blk.known&bit != 0 && blk.h[j] == h {
+	if blk.known&bit != 0 && blk.h[j] == h && blk.keys[j] == key {
 		return
 	}
 	blk.known |= bit
 	blk.h[j] = h
+	blk.keys[j] = key
 	blk.total()
 	hs.dirty = true
 }
@@ -2589,6 +2623,7 @@ func (hs *listHeights) resize(n int) {
 	if k, ok := hs.block(nb - 1); ok && n%listBlock > 0 {
 		blk := hs.blocks[k]
 		blk.known &= 1<<(n%listBlock) - 1
+		clear(blk.keys[n%listBlock:])
 		blk.total()
 	}
 	hs.n = n
@@ -2602,7 +2637,7 @@ func (hs *listHeights) shift(d int) {
 	for k, blk := range blocks {
 		for at := range listBlock {
 			if blk.known&(1<<at) != 0 {
-				hs.set(ids[k]*listBlock+at+d, blk.h[at])
+				hs.setKey(ids[k]*listBlock+at+d, blk.h[at], blk.keys[at])
 			}
 		}
 	}

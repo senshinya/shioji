@@ -531,16 +531,67 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	timeline.observeTranscript(c, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, canAnimate)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 
-	offset, rows := 0, len(transcript)
+	offset := 0
 	if older {
-		offset, rows = 1, rows+1
+		offset = 1
 	}
+	target, reveal := "", false
+	jumpAnchorItem := ""
+	if jump := a.historyJump; interactive && jump.session == sid {
+		if jump.thread != session.ThreadID {
+			a.historyJump = transcriptJump{}
+		} else if jump.center {
+			if jump.ready && jump.err == "" {
+				target, reveal = jump.item, true
+				if jump.workSource != nil {
+					target = workAnchor
+				}
+			}
+			a.historyJump = transcriptJump{}
+		} else {
+			jumpAnchorItem = jump.item
+			a.historyJump = transcriptJump{}
+		}
+	}
+	if find != nil && find.run.mark != nil {
+		reveal = find.run.mark.reveal
+		if reveal {
+			target = find.run.mark.item
+		}
+	}
+	revealBaseIndex := -1
+	if reveal {
+		for index, entry := range transcript {
+			if entry.Footer != "" {
+				continue
+			}
+			matched := slices.IndexFunc(items[entry.First:entry.End], func(item domain.Item) bool { return item.ID == target })
+			if matched < 0 {
+				continue
+			}
+			if group, ok := groups[entry.First]; ok && !group.Open {
+				timeline.Toggle(group.Key)
+				group.Open = true
+				groups[entry.First] = group
+			}
+			switch items[entry.First+matched].Kind {
+			case "tool", "activity", "reasoning":
+				timeline.bodies[target] = new(true)
+			}
+			revealBaseIndex = index
+			break
+		}
+	}
+	displayRows, baseToDisplay, toolReveals := timeline.buildDisplayRows(
+		c, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, target != "", offset,
+	)
+	rows := len(displayRows) + offset
 	if newer {
 		rows++
 	}
 	state.EndOverlay = dock
 	state.EndOverlayRelease = 0
-	state.Reveals = state.Reveals[:0]
+	state.Reveals = append(state.Reveals[:0], toolReveals...)
 	state.FollowAnimation = nil
 	// Measure the cached tail while disconnected or awaiting history, so a
 	// background refresh has a starting position. Item entrances remain live-only.
@@ -573,18 +624,37 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 		draft.queueMotion.observe(c, detail.Queue, items, a.model.ConnectionEpoch, sendMotion, canAnimate)
-		sendMotion.reveal(c, frame, state, a.model, items, transcript, offset, motionAllowed)
+		sendMotion.reveal(c, frame, state, a.model, items, transcript, baseToDisplay, offset, motionAllowed)
 	}
 	state.SkipAnchor = func(index int) bool {
-		return index < offset || index-offset >= len(transcript) || transcript[index-offset].Footer != ""
+		if index < offset || index-offset >= len(displayRows) {
+			return true
+		}
+		d := displayRows[index-offset]
+		return d.row.Footer != "" || d.kind == mobileRowToolStatus
 	}
 	state.Key = func(index int) any {
 		switch {
 		case index < offset:
 			return transcriptOlder
-		case index-offset < len(transcript):
-			row := transcript[index-offset]
-			if index-offset == progressRow || steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
+		case index-offset < len(displayRows):
+			d := displayRows[index-offset]
+			switch d.kind {
+			case mobileRowToolHeading:
+				if key := timeline.groupKeys[d.group.Key]; key != "" {
+					return key
+				}
+				return d.group.Key
+			case mobileRowToolItem:
+				return transcriptToolItemKey(items[d.itemIndex].ID)
+			case mobileRowToolStatus:
+				if d.outside {
+					return transcriptToolStatusKey(d.group.Key + ":outside")
+				}
+				return transcriptToolStatusKey(d.group.Key)
+			}
+			row := d.row
+			if d.baseIndex == progressRow || steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
 				return transcriptProgressKey{}
 			}
 			if row.Footer != "" {
@@ -592,12 +662,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					return transcriptReplyKey(row.Receipt.AfterInput)
 				}
 				return transcriptTurnKey(row.Footer)
-			}
-			if group, ok := groups[row.First]; ok {
-				if key := timeline.groupKeys[group.Key]; key != "" {
-					return key
-				}
-				return group.Key
 			}
 			return compaction.rowKey(items[row.First].ID)
 		}
@@ -608,70 +672,46 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		if state.FollowingEnd() && !newer {
 			delete(a.model.HistoryAnchors, sid)
 		} else {
-			for index := max(first, offset); index <= last && index-offset < len(transcript); index++ {
-				if row := transcript[index-offset]; row.Footer == "" {
-					item := items[row.First]
-					if slices.ContainsFunc(detail.Items, func(source domain.Item) bool { return source.ID == item.ID }) {
-						a.model.HistoryAnchors[sid] = item.ID
-						break
-					}
+			for index := max(first, offset); index <= last && index-offset < len(displayRows); index++ {
+				d := displayRows[index-offset]
+				if d.row.Footer != "" || d.kind == mobileRowToolStatus {
+					continue
 				}
-			}
-		}
-	}
-	target, reveal := "", false
-	if jump := a.historyJump; interactive && jump.session == sid {
-		if jump.thread != session.ThreadID {
-			a.historyJump = transcriptJump{}
-		} else if jump.center {
-			if jump.ready && jump.err == "" {
-				target, reveal = jump.item, true
-				if jump.workSource != nil {
-					target = workAnchor
+				itemIdx := d.row.First
+				if d.kind == mobileRowToolItem {
+					itemIdx = d.itemIndex
 				}
-			}
-			a.historyJump = transcriptJump{}
-		} else {
-			for index, row := range transcript {
-				if row.Footer == "" && items[row.First].ID == jump.item {
-					state.KeepRowWithinContent(index+offset, 10)
-					a.model.HistoryAnchors[sid] = jump.item
+				item := items[itemIdx]
+				if slices.ContainsFunc(detail.Items, func(source domain.Item) bool { return source.ID == item.ID }) {
+					a.model.HistoryAnchors[sid] = item.ID
 					break
 				}
 			}
-			a.historyJump = transcriptJump{}
 		}
 	}
-	if find != nil && find.run.mark != nil {
-		reveal = find.run.mark.reveal
-		if reveal {
-			target = find.run.mark.item
+	if jumpAnchorItem != "" {
+		for index, row := range transcript {
+			if row.Footer == "" && items[row.First].ID == jumpAnchorItem {
+				state.KeepRowWithinContent(baseToDisplay[index]+offset, 10)
+				a.model.HistoryAnchors[sid] = jumpAnchorItem
+				break
+			}
 		}
 	}
 	if reveal {
-		for index, entry := range transcript {
-			if entry.Footer != "" {
-				continue
+		if revealBaseIndex >= 0 {
+			scrollRow := baseToDisplay[revealBaseIndex] + offset
+			for i := baseToDisplay[revealBaseIndex]; i < len(displayRows) && displayRows[i].baseIndex == revealBaseIndex; i++ {
+				if displayRows[i].kind == mobileRowToolItem && items[displayRows[i].itemIndex].ID == target {
+					scrollRow = i + offset
+					break
+				}
 			}
-			matched := slices.IndexFunc(items[entry.First:entry.End], func(item domain.Item) bool { return item.ID == target })
-			if matched < 0 {
-				continue
-			}
-			if group, ok := groups[entry.First]; ok && !group.Open {
-				timeline.Toggle(group.Key)
-				group.Open = true
-				groups[entry.First] = group
-			}
-			switch items[entry.First+matched].Kind {
-			case "tool", "activity", "reasoning":
-				timeline.bodies[target] = new(true)
-			}
-			state.ScrollToRowWithinContent(index+offset, state.Bounds(c).H*.25, mobilePositionMotion(c))
+			state.ScrollToRowWithinContent(scrollRow, state.Bounds(c).H*.25, mobilePositionMotion(c))
 			if find != nil {
-				find.run.mark.row = index + offset
+				find.run.mark.row = scrollRow
 				find.run.mark.reveal = false
 			}
-			break
 		}
 		if find != nil {
 			target, reveal = "", false
@@ -693,22 +733,34 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	tail.observe(c.Now(), scope, replyOrder, items,
 		canReveal && turns[lastReply.TurnID].Status != domain.ExecutionInterrupted, projection)
-	tail.revealEvents(c, state, transcript, items, offset, func(row mobileclient.TranscriptRow) bool {
+	tail.revealEvents(c, state, transcript, items, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 		group, ok := groups[row.First]
 		return ok && timeline.groupKeys[group.Key] != ""
+	})
+	timeline.observeLiveArrivals(c, transcript, items, groups, canAnimate && (tail.continuous || !interactive && preview == nil), target != "", func(key string) bool {
+		return !tail.arrivals[key].IsZero()
 	})
 	if len(state.Reveals) != 0 {
 		state.FollowAnimation = nil
 	}
 	if historyVisual != nil {
 		state.FollowAnimation = nil
-		for i, row := range transcript {
+		for i, d := range displayRows {
 			index := i + offset
-			if historyVisual.rowExits(row, items) && historyPose.Height < 1 {
-				state.Reveals = append(state.Reveals, ui.ListReveal{First: index, End: index + 1, Progress: historyPose.Height})
+			if historyVisual.rowExits(d.row, items) && historyPose.Height < 1 {
+				covered := false
+				for _, rv := range state.Reveals {
+					if index >= rv.First && index < rv.End {
+						covered = true
+						break
+					}
+				}
+				if !covered {
+					state.Reveals = append(state.Reveals, ui.ListReveal{First: index, End: index + 1, Progress: historyPose.Height})
+				}
 			}
-			if row.Footer == "" && historyVisual.input.Restart {
-				id := items[row.First].ID
+			if d.kind == mobileRowNormal && d.row.Footer == "" && historyVisual.input.Restart {
+				id := items[d.row.First].ID
 				if id == historyVisual.preview.ID && historyVisual.placed && !historyVisual.bound {
 					state.KeepRowWithinContent(index, historyVisual.y)
 					historyVisual.bound = true
@@ -726,7 +778,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if jump := a.forkMotionTarget; jump.session == sid && jump.thread == session.ThreadID {
 		for i, row := range transcript {
 			if row.Footer == jump.turn && row.Receipt.BeforeInput == "" {
-				state.ScrollToEndFromRow(i+offset, jump.y, mobilePositionMotion(c))
+				state.ScrollToEndFromRow(baseToDisplay[i]+offset, jump.y, mobilePositionMotion(c))
 				a.forkMotionTarget = mobileForkPosition{}
 				break
 			}
@@ -748,25 +800,92 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				a.transcriptHistoryControl(c, parent, detail, prefetch, transcriptOlder, current)
 				return
 			}
-			index -= offset
-			if index == len(transcript) {
+			displayIdx := index - offset
+			if displayIdx == len(displayRows) {
 				a.transcriptHistoryControl(c, parent, detail, prefetch, transcriptNewer, current)
 				return
 			}
-			entry := transcript[index]
-			atEnd := !newer && index+1 == len(transcript)
+			d := displayRows[displayIdx]
+			entry := d.row
+			baseIdx := d.baseIndex
+			atEnd := !newer && displayIdx+1 == len(displayRows)
 			previewTail := preview != nil && atEnd
+			if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem || d.kind == mobileRowToolStatus {
+				row := c.Key(state.Key(index))
+				lastInGroup := displayIdx+1 >= len(displayRows) || displayRows[displayIdx+1].baseIndex != baseIdx
+				groupBottom := float32(transcriptItemGap / 2)
+				if previewTail {
+					groupBottom = transcriptItemGap
+				} else if entry.End < len(items) && items[entry.End].Kind == "user" &&
+					baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" {
+					groupBottom = transcriptTurnGap - transcriptItemGap/2
+				}
+				var topPad, bottomPad float32
+				switch d.kind {
+				case mobileRowToolHeading:
+					topPad = transcriptItemGap / 2
+					if lastInGroup {
+						bottomPad = groupBottom
+					} else {
+						bottomPad = transcriptItemGap / 2
+					}
+				case mobileRowToolItem:
+					if d.groupPos == 0 {
+						topPad = mobileToolRowGap - (transcriptMetadataHeight - 20) - transcriptItemGap/2
+					}
+					if lastInGroup {
+						bottomPad = groupBottom
+					}
+				case mobileRowToolStatus:
+					if d.outside {
+						topPad = transcriptItemGap - transcriptItemGap/2
+					} else if d.groupLen == 0 {
+						topPad = mobileToolRowGap - (transcriptMetadataHeight - 20) - transcriptItemGap/2
+					}
+					if lastInGroup {
+						bottomPad = groupBottom
+					}
+				}
+				content := mobileContent(row, contentMaxWidth).Padding(topPad, pageInset, bottomPad)
+				if historyVisual != nil && historyVisual.rowExits(entry, items) {
+					keyID := d.group.Key
+					if d.kind == mobileRowToolItem {
+						keyID = items[d.itemIndex].ID
+					}
+					historyVisual.paint(content, keyID, historyPose)
+				}
+				if previewTail {
+					preview.fitTail(c, content)
+				}
+				content.Children(func() {
+					var decorate func(domain.Item) *markdown.RangeDecoration
+					if find != nil && find.run.mark != nil {
+						decorate = func(item domain.Item) *markdown.RangeDecoration {
+							return find.decoration(row, item, state, content.Bounds)
+						}
+					}
+					switch d.kind {
+					case mobileRowToolHeading:
+						a.toolGroupHeading(row, d, timeline, state, dock, index, workCaption, workStart, toolsShowProgress)
+					case mobileRowToolItem:
+						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, timeline, state, index, topPad, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
+					case mobileRowToolStatus:
+						a.toolGroupStatus(row, d)
+					}
+				})
+				return
+			}
 			if entry.Footer != "" {
-				row := c.Key(state.Key(index + offset))
+				row := c.Key(state.Key(index))
 				turn := turns[entry.Footer]
 				receipt := entry.Receipt
 				intermediate := receipt.BeforeInput != ""
 				hold := !intermediate && turn.Status == domain.ExecutionCompleted && tail.holdReceipt(row, turn.ID)
-				settled := index != progressRow && !hold && (intermediate || !turn.Status.Active() && turn.Status != domain.ExecutionInterrupted)
+				settled := baseIdx != progressRow && !hold && (intermediate || !turn.Status.Active() && turn.Status != domain.ExecutionInterrupted)
 				bottom := float32(transcriptItemGap / 2)
 				if previewTail {
 					bottom = transcriptItemGap
-				} else if receipt.BeforeInput != "" || index+1 < len(transcript) && transcript[index+1].Footer == "" && items[transcript[index+1].First].Kind == "user" {
+				} else if receipt.BeforeInput != "" || baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" && items[transcript[baseIdx+1].First].Kind == "user" {
 					bottom = transcriptTurnGap - transcriptItemGap/2
 				}
 				body := row
@@ -794,7 +913,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					a.observeReadCompletion(c, footer, state, session, turn, readVisit)
 				}
 				footer.Children(func() {
-					if index == progressRow {
+					if baseIdx == progressRow {
 						body := row.Key("running-footer")
 						ui.Column(body).FillWidth().Transition(ui.ElementTransition{
 							Duration: mobileReplyFade, Ease: ui.EaseOut, Exit: &ui.Motion{Opacity: 0},
@@ -827,12 +946,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 			first, end := entry.First, entry.End
 			item := items[first]
-			row := c.Key(state.Key(index + offset))
+			row := c.Key(state.Key(index))
 			bottom := float32(transcriptItemGap / 2)
 			if previewTail {
 				bottom = transcriptItemGap
 			} else if end < len(items) && items[end].Kind == "user" && item.Kind != "user" &&
-				index+1 < len(transcript) && transcript[index+1].Footer == "" {
+				baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" {
 				bottom = transcriptTurnGap - transcriptItemGap/2
 			}
 			content := mobileContent(row, contentMaxWidth).Padding(transcriptItemGap/2, pageInset, bottom)
@@ -875,11 +994,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					a.compactionRow(row, session, item, live, turn, interactive, compaction)
 					return
 				}
-				if group, ok := groups[first]; ok {
-					animateCalls := canAnimate && (tail.continuous || !interactive && preview == nil) && tail.arrivals[group.Key].IsZero()
-					a.toolGroup(row, parent, session, items[first:end], group, timeline, state, index+offset, workCaption, workStart, toolsShowProgress, animateCalls, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
-					return
-				}
 				var mark *markdown.RangeDecoration
 				if decorate != nil {
 					mark = decorate(item)
@@ -895,7 +1009,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							if viewport.H > 0 && dockBounds.H > 0 && *fit != [2]float32{r.H, dockBounds.Y} {
 								*fit = [2]float32{r.H, dockBounds.Y}
 								if overflow := r.Y + r.H - dockBounds.Y; overflow > 0 {
-									state.ScrollToRowWithinContent(index+offset, max(8, r.Y-viewport.Y-overflow-8), mobilePositionMotion(c))
+									state.ScrollToRowWithinContent(index, max(8, r.Y-viewport.Y-overflow-8), mobilePositionMotion(c))
 									c.Services().Invalidate()
 								}
 							}
@@ -933,7 +1047,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 									bounds := historyRow.Bounds(c)
 									req.anchorY, req.hasAnchor = bounds.Y-state.Bounds(c).Y, bounds.H > 0
 									if req.hasAnchor {
-										state.KeepRowWithinContent(index+offset, req.anchorY)
+										state.KeepRowWithinContent(index, req.anchorY)
 									}
 									a.save()
 								}
