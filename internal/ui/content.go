@@ -20,24 +20,49 @@ type activityPatch struct {
 	State        editor.DiffState
 }
 
-var fileActivityIcon = newTranscriptIcon("M5 2h7l4 4v12H5zM12 2v5h4M8 11h5M8 14h5")
-
-const agentActivityIconPath = "M3 4h6v5H3zM11 11h6v5h-6zM6 9v5h5"
+const agentActivityIconPath = conversationui.AgentsIconPath
 
 var agentActivityIcon = svg(agentActivityIconPath)
 
 func activityIcon(kind string) *n.SVG {
 	switch kind {
-	case "files", "context", "compaction":
-		return fileActivityIcon
-	case "search", "review":
+	case "command":
+		return transcriptCommandIcon
+	case "file-read", "files":
+		return transcriptFileReadIcon
+	case "file-edit":
+		return transcriptFileEditIcon
+	case "search":
 		return transcriptSearchIcon
+	case "web":
+		return transcriptWebIcon
+	case "mcp":
+		return transcriptMCPIcon
+	case "image":
+		return transcriptImageIcon
+	case "wait":
+		return transcriptWaitIcon
 	case "agents":
 		return transcriptAgentIcon
+	case "review":
+		return transcriptReviewIcon
 	case "reasoning":
-		return transcriptQuestionIcon
+		return transcriptThinkingIcon
+	case "skill":
+		return transcriptSkillIcon
+	case "tasks":
+		return transcriptTasksIcon
+	case "context":
+		return transcriptContextIcon
+	case "compaction":
+		return transcriptCompactIcon
+	case domain.GoalContinuationPresentation:
+		return transcriptGoalIcon
+	case domain.AutomaticApprovalPresentation:
+		return transcriptShieldIcon
+	default:
+		return transcriptWrenchIcon
 	}
-	return transcriptTerminalIcon
 }
 func activityStatus(status string) string {
 	switch status {

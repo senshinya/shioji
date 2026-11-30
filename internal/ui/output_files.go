@@ -49,7 +49,7 @@ func (v *View) outputFile(c *n.Context, t *n.Theme, a domain.Attachment) {
 func fileResultContents(c *n.Context, t *n.Theme, a domain.Attachment) {
 	n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
 		font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-		inlineSymbol(c, fileAttachmentIcon, a.Name, font, 14, t.TextMuted)
+		inlineSymbol(c, inlineTagFileIcon, a.Name, font, 14, t.TextMuted)
 		n.Text(c, a.Name).FontSize(12).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(a.Name)
 		n.Text(c, attachmentSize(a.Size)).FontSize(11).TextColor(t.TextMuted)
 	})

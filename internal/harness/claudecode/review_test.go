@@ -381,7 +381,7 @@ func TestClaudeOwnedFileAndMCPResultsBecomeNativeDetails(t *testing.T) {
 		t.Fatal("tool results were lost")
 	}
 	file, mc := events[0].Item, events[1].Item
-	if file.Presentation != "files" || len(file.Files) != 1 || file.Files[0].Patch != "@@ -1,1 +1,1 @@\n-before\n+after\n" ||
+	if file.Presentation != "file-edit" || len(file.Files) != 1 || file.Files[0].Patch != "@@ -1,1 +1,1 @@\n-before\n+after\n" ||
 		mc.Presentation != "mcp" || len(mc.Parts) != 3 || mc.Parts[1].Kind != "code" || !strings.Contains(mc.Parts[1].Text, `"passed": true`) ||
 		mc.Parts[2].Text != "resource://report" {
 		t.Fatalf("typed results missing: %+v / %+v", file, mc)

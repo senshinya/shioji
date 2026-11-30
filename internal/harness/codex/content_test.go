@@ -151,3 +151,14 @@ func TestUnknownNativeStatusNeverBecomesSharedState(t *testing.T) {
 		}
 	}
 }
+
+func TestToolPresentationsDistinguishFileEditAndWeb(t *testing.T) {
+	fileItem := normalizeItem(wire.Item{Type: "fileChange"}, false)
+	if fileItem.Presentation != "file-edit" {
+		t.Fatalf("fileChange presentation = %q, want file-edit", fileItem.Presentation)
+	}
+	webItem := normalizeItem(wire.Item{Type: "webSearch"}, false)
+	if webItem.Presentation != "web" {
+		t.Fatalf("webSearch presentation = %q, want web", webItem.Presentation)
+	}
+}

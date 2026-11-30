@@ -1,12 +1,12 @@
 package ui
 
 import (
-	"fmt"
 	"sync"
 	"time"
 	"unicode"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 )
 
 const messageFooterGap = 8
@@ -14,22 +14,39 @@ const messageFooterActionWidth = 16
 const transcriptGlyphSlot = 16
 const transcriptCaptionSize = 11
 
-const (
-	transcriptIconHeight = 8
-	transcriptIconStroke = 1.05
-)
-
 var (
-	transcriptCheckIcon    = newTranscriptIcon(checkPath)
-	transcriptQuestionIcon = newTranscriptIcon(questionIconPath)
-	transcriptTerminalIcon = newTranscriptIcon(terminalIconPath)
-	transcriptShieldIcon   = newTranscriptIcon(shieldIconPath)
-	transcriptSearchIcon   = newTranscriptIcon(searchIconPath)
-	transcriptGoalIcon     = newTranscriptIcon(goalTargetIconPath)
-	transcriptCommandIcon  = newTranscriptIcon(commandTerminalIconPath)
-	transcriptAgentIcon    = newTranscriptIcon(agentActivityIconPath)
-	transcriptCompactIcon  = newTranscriptIcon(compactContextIconPath)
+	transcriptCheckIcon    = newTranscriptIcon(conversationui.CheckIconPath)
+	transcriptQuestionIcon = newTranscriptIcon(conversationui.QuestionIconPath)
+	transcriptShieldIcon   = newTranscriptIcon(conversationui.ShieldIconPath)
+	transcriptSearchIcon   = newTranscriptIcon(conversationui.SearchIconPath)
+	transcriptWebIcon      = newTranscriptIcon(conversationui.WebIconPath)
+	transcriptMCPIcon      = newTranscriptIcon(conversationui.MCPIconPath)
+	transcriptImageIcon    = newTranscriptIcon(conversationui.ImageIconPath)
+	transcriptWaitIcon     = newTranscriptIcon(conversationui.WaitIconPath)
+	transcriptGoalIcon     = newTranscriptIcon(conversationui.GoalIconPath)
+	transcriptCommandIcon  = newTranscriptIcon(conversationui.CommandIconPath)
+	transcriptAgentIcon    = newTranscriptIcon(conversationui.AgentsIconPath)
+	transcriptReviewIcon   = newTranscriptIcon(conversationui.ReviewIconPath)
+	transcriptThinkingIcon = newTranscriptIcon(conversationui.ThinkingIconPath)
+	transcriptWrenchIcon   = newTranscriptIcon(conversationui.ToolWrenchIconPath)
+	transcriptSkillIcon    = newTranscriptIcon(conversationui.SkillIconPath)
+	transcriptTasksIcon    = newTranscriptIcon(conversationui.TasksIconPath)
+	transcriptContextIcon  = newTranscriptIcon(conversationui.ContextIconPath)
+	transcriptCompactIcon  = newTranscriptIcon(conversationui.CompactIconPath)
+	transcriptFileReadIcon = newTranscriptIcon(conversationui.FileReadIconPath)
+	transcriptFileEditIcon = newTranscriptIcon(conversationui.FileEditIconPath)
 	transcriptChevron      = svg("M5 7.5l5 5 5-5")
+
+	footerCopyIcon  = newFooterIcon(conversationui.CopyIconPath)
+	footerCheckIcon = newFooterIcon(conversationui.CheckIconPath)
+	footerEditIcon  = newFooterIcon(conversationui.EditIconPath)
+	footerForkIcon  = newFooterIcon(conversationui.ForkIconPath)
+
+	inlineTagFileIcon        = newInlineTagIcon(conversationui.FileReadIconPath)
+	inlineTagSkillIcon       = newInlineTagIcon(conversationui.SkillIconPath)
+	inlineTagDiffCommentIcon = newInlineTagIcon(conversationui.DiffCommentIconPath)
+	inlineTagGoalIcon        = newInlineTagIcon(conversationui.GoalIconPath)
+	inlineTagCompactIcon     = newInlineTagIcon(conversationui.CompactIconPath)
 )
 
 type iconReference struct {
@@ -130,15 +147,17 @@ func transcriptSymbol(c *n.Context, icon *n.SVG, label string, font n.Font, ink 
 		})
 }
 
-// Normalize the centerline and stroke separately to keep the visible height
-// and weight consistent across source paths with different proportions.
+// Normalize each monochrome path by optical area and constant stroke weight so
+// narrow, square, and wide glyphs carry uniform visual mass around the command
+// prompt baseline.
 func newTranscriptIcon(path string) *n.SVG {
-	bounds := n.MustParsePath(path).Bounds()
-	scale := (transcriptIconHeight - transcriptIconStroke) / bounds.H
-	side := transcriptGlyphSlot / scale
-	x, y := bounds.X+(bounds.W-side)/2, bounds.Y+(bounds.H-side)/2
-	return n.MustParseSVG([]byte(fmt.Sprintf(
-		`<svg viewBox="%g %g %g %g" xmlns="http://www.w3.org/2000/svg"><path d="%s" fill="none" stroke="currentColor" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-		x, y, side, side, path, transcriptIconStroke/scale,
-	)))
+	return conversationui.OpticalNormalize(path, conversationui.TranscriptIconSpec)
+}
+
+func newFooterIcon(path string) *n.SVG {
+	return conversationui.OpticalNormalize(path, conversationui.FooterIconSpec)
+}
+
+func newInlineTagIcon(path string) *n.SVG {
+	return conversationui.OpticalNormalize(path, conversationui.InlineTagIconSpec)
 }

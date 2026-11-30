@@ -163,7 +163,7 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 		if item.Kind == "user" {
 			edit := n.ButtonBase(c.Key("edit")).Size(messageFooterActionWidth, 24).Justify(n.Start).Label("修改并重新开始").Tooltip("修改并重新开始").Disabled(preview || item.Status != "sent" || item.TurnID == "" || v.historyBusy[v.Model.SessionID] || !v.Model.RunReadiness().Capabilities.Restart)
 			color := textHoverColor(c, edit, t.TextMuted)
-			edit.Children(func() { inlineSymbol(c, queueEditIcon, "消息", font, 13, color) })
+			edit.Children(func() { inlineSymbol(c, footerEditIcon, "消息", font, 14, color) })
 			if edit.Clicked() {
 				begin()
 			}
@@ -174,14 +174,14 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 			c.WriteClipboard(v.messageCopyText(item))
 			*until = c.Now().Add(2 * time.Second)
 		}
-		glyph, label := copyReplyIcon, "复制消息"
+		glyph, label := footerCopyIcon, "复制消息"
 		if c.Now().Before(*until) {
-			glyph, label = check, "已复制"
+			glyph, label = footerCheckIcon, "已复制"
 			c.After(until.Sub(c.Now()))
 		}
 		color := textHoverColor(c, copy, t.TextMuted)
 		copy.Tooltip(label).Children(func() {
-			inlineSymbol(c.Key(label), glyph, "消息", font, 12, color).Label(label).Transition(fadeMotion(c, 120*time.Millisecond))
+			inlineSymbol(c.Key(label), glyph, "消息", font, 14, color).Label(label).Transition(fadeMotion(c, 120*time.Millisecond))
 		})
 		stamp, exact := "—", "发送时间未知"
 		if item.SentAt != nil {

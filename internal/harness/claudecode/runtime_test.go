@@ -501,7 +501,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 		t.Fatal(err)
 	}
 	done(true, domain.ExecutionCompleted)
-	if observedWrite.Presentation != "files" || observedWrite.Status != "completed" || len(observedWrite.Files) != 1 ||
+	if observedWrite.Presentation != "file-edit" || observedWrite.Status != "completed" || len(observedWrite.Files) != 1 ||
 		observedWrite.Files[0].Path != writePath || observedWrite.Files[0].Kind != "add" || !strings.Contains(observedWrite.Text, "approved") {
 		t.Fatalf("Claude SDK Write result did not reach the native file row: %+v", observedWrite)
 	}

@@ -26,10 +26,25 @@ const (
 
 var (
 	toolThinkingSymbol = mobileToolTimelineSymbol(conversationui.ThinkingIconPath)
-	toolTerminalSymbol = mobileToolTimelineSymbol("M4 5l5 5-5 5M11 15h6")
-	toolFileSymbol     = mobileToolTimelineSymbol("M5 2h7l4 4v12H5zM12 2v5h4M8 11h5M8 14h5")
-	toolSearchSymbol   = mobileToolTimelineSymbol("M17 17l4 4M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0")
-	toolWaitSymbol     = mobileToolTimelineSymbol("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2")
+	toolTerminalSymbol = mobileToolTimelineSymbol(conversationui.CommandIconPath)
+	toolGitSymbol      = mobileToolTimelineSymbol(conversationui.GitCommandIconPath)
+	toolFileReadSymbol = mobileToolTimelineSymbol(conversationui.FileReadIconPath)
+	toolFileEditSymbol = mobileToolTimelineSymbol(conversationui.FileEditIconPath)
+	toolSearchSymbol   = mobileToolTimelineSymbol(conversationui.SearchIconPath)
+	toolWebSymbol      = mobileToolTimelineSymbol(conversationui.WebIconPath)
+	toolMCPSymbol      = mobileToolTimelineSymbol(conversationui.MCPIconPath)
+	toolImageSymbol    = mobileToolTimelineSymbol(conversationui.ImageIconPath)
+	toolWaitSymbol     = mobileToolTimelineSymbol(conversationui.WaitIconPath)
+	toolAgentsSymbol   = mobileToolTimelineSymbol(conversationui.AgentsIconPath)
+	toolReviewSymbol   = mobileToolTimelineSymbol(conversationui.ReviewIconPath)
+	toolWrenchSymbol   = mobileToolTimelineSymbol(conversationui.ToolWrenchIconPath)
+	toolSkillSymbol    = mobileToolTimelineSymbol(conversationui.SkillIconPath)
+	toolTasksSymbol    = mobileToolTimelineSymbol(conversationui.TasksIconPath)
+	toolContextSymbol  = mobileToolTimelineSymbol(conversationui.ContextIconPath)
+	toolCompactSymbol  = mobileToolTimelineSymbol(conversationui.CompactIconPath)
+	toolGoalSymbol     = mobileToolTimelineSymbol(conversationui.GoalIconPath)
+	toolShieldSymbol   = mobileToolTimelineSymbol(conversationui.ShieldIconPath)
+	toolCheckSymbol    = mobileToolTimelineSymbol(conversationui.CheckIconPath)
 	toolChevronSymbol  = toolTranscriptSymbol("M6 8l4 4 4-4")
 	latestMobileSymbol = toolTranscriptSymbol("M5 7.5l5 5 5-5")
 )
@@ -40,31 +55,65 @@ func toolTranscriptSymbol(path string) *ui.SVG {
 
 const mobileToolIconSlot = 14
 
-// Match the actual ink of each timeline icon so the paths can have different
-// view boxes without changing the perceived weight or height of the row.
+// Normalize each monochrome path by optical area and constant stroke weight so
+// narrow, square, and wide glyphs match the desktop transcript scale inside the
+// 14-DIP mobile icon slot.
 func mobileToolTimelineSymbol(path string) *ui.SVG {
-	const inkHeight, stroke = 8, 1.05
-	bounds := ui.MustParsePath(path).Bounds()
-	scale := (inkHeight - stroke) / bounds.H
-	side := mobileToolIconSlot / scale
-	x, y := bounds.X+(bounds.W-side)/2, bounds.Y+(bounds.H-side)/2
-	return ui.MustParseSVG([]byte(fmt.Sprintf(
-		`<svg viewBox="%g %g %g %g" xmlns="http://www.w3.org/2000/svg"><path d="%s" fill="none" stroke="currentColor" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-		x, y, side, side, path, stroke/scale,
-	)))
+	return conversationui.OpticalNormalize(path, conversationui.MobileTranscriptIconSpec)
 }
 
 func mobileToolTimelineIcon(presentation string) *ui.SVG {
 	switch presentation {
-	case "files", "context", "compaction":
-		return toolFileSymbol
-	case "review", "search":
+	case "command":
+		return toolTerminalSymbol
+	case "file-read", "files":
+		return toolFileReadSymbol
+	case "file-edit":
+		return toolFileEditSymbol
+	case "search":
 		return toolSearchSymbol
+	case "web":
+		return toolWebSymbol
+	case "mcp":
+		return toolMCPSymbol
+	case "image":
+		return toolImageSymbol
 	case "wait":
 		return toolWaitSymbol
+	case "agents":
+		return toolAgentsSymbol
+	case "review":
+		return toolReviewSymbol
+	case "reasoning":
+		return toolThinkingSymbol
+	case "skill":
+		return toolSkillSymbol
+	case "tasks":
+		return toolTasksSymbol
+	case "context":
+		return toolContextSymbol
+	case "compaction":
+		return toolCompactSymbol
+	case domain.GoalContinuationPresentation:
+		return toolGoalSymbol
+	case domain.AutomaticApprovalPresentation:
+		return toolShieldSymbol
 	default:
+		return toolWrenchSymbol
+	}
+}
+
+func mobileToolItemIcon(item domain.Item) *ui.SVG {
+	if domain.ReasoningSummary(item) {
+		return toolThinkingSymbol
+	}
+	if commandTool(item) {
+		if conversationui.IsGitCommand(item.Name) {
+			return toolGitSymbol
+		}
 		return toolTerminalSymbol
 	}
+	return mobileToolTimelineIcon(item.Presentation)
 }
 
 type mobileStandaloneReasoning struct {
@@ -387,7 +436,7 @@ func (a *mobileApp) toolGroup(c *ui.Context, parent *mygo.Window, session domain
 				icon.Children(func() {
 					mobileToolGlyph(glyph.Key("terminal"), toolTerminalSymbol, title, font).Opacity(terminalWeight)
 					if thinkingWeight > 0 {
-						transcriptSymbol(glyph.Key("summary"), infoSymbol, title, font, 14, p.secondary).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
+						mobileToolGlyph(glyph.Key("summary"), toolThinkingSymbol, title, font).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
 					}
 					if dotWeight > 0 {
 						mobileToolStatusDot(glyph.Key("live"), title, font, sweep).Absolute().Left(0).Top(0).Opacity(dotWeight)

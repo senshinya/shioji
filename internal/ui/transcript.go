@@ -925,8 +925,6 @@ func toolGroupResult(items []domain.Item) string {
 	return result
 }
 
-var toolThinkingIcon = newTranscriptIcon(conversationui.ThinkingIconPath)
-
 func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, inset float32) {
 	icon := activityIcon(row.item.Presentation)
 	label, _ := conversationui.ToolTitle(row.item)
@@ -940,7 +938,7 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 		if body == "" {
 			return
 		}
-		icon = toolThinkingIcon
+		icon = transcriptThinkingIcon
 		label, _, _ = strings.Cut(body, "\n")
 		entry := v.reasoningStreamEntry(row.item.ID)
 		morphP = v.leadingReasoningMorphProgress(row.toolParent, row.item.ID)

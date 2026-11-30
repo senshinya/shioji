@@ -26,7 +26,7 @@ func goalTagRange(text string) (start, end int, ok bool) {
 }
 
 func goalTagAttributes(c *n.Context) richtext.Attributes {
-	tag := inlineTagAttachment(c, string(slashGoal), goalTargetIcon, 14)
+	tag := inlineTagAttachment(c, string(slashGoal), inlineTagGoalIcon, 14)
 	tag.Data = slashGoal
 	return richtext.Attributes{Attachment: tag}
 }

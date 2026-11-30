@@ -249,7 +249,7 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 		item.Text = bounded(source.AggregatedOutput)
 		item.ExitCode = source.ExitCode
 	case "fileChange":
-		item.Presentation = "files"
+		item.Presentation = "file-edit"
 		var files []struct {
 			Path, Diff string
 			Kind       struct {
@@ -324,7 +324,7 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 			item.Agents = append(item.Agents, domain.AgentActivity{ID: text(id), Status: normalizedAgentStatus(a.Status), Message: text(a.Message)})
 		}
 	case "webSearch":
-		item.Presentation = "search"
+		item.Presentation = "web"
 		var action struct {
 			Type, URL, Pattern, Query string
 			Queries                   []string

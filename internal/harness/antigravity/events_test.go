@@ -228,6 +228,25 @@ func TestAntigravityQuestionFormReturnsTypedAnswersToOriginalCallback(t *testing
 	}
 }
 
+func TestApplyToolUpdatePresentations(t *testing.T) {
+	cases := map[string]string{
+		"execute": "command",
+		"read":    "file-read",
+		"edit":    "file-edit",
+		"delete":  "file-edit",
+		"move":    "file-edit",
+		"search":  "search",
+		"fetch":   "web",
+	}
+	for kind, want := range cases {
+		var item domain.Item
+		applyToolUpdate(&item, toolUpdate{Kind: kind, Title: "tool"})
+		if item.Presentation != want {
+			t.Errorf("applyToolUpdate(kind=%q) presentation = %q, want %q", kind, item.Presentation, want)
+		}
+	}
+}
+
 func callbackRuntime() (*runtime, *bytes.Buffer, *[]domain.Event) {
 	var writes bytes.Buffer
 	var events []domain.Event

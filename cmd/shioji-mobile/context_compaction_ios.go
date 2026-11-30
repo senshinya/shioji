@@ -366,13 +366,13 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 		mobileReplyProgress(c, title, turn.StartedAt, nil, true)
 		return
 	}
-	glyph := compactSymbol
+	glyph := toolCompactSymbol
 	if item.Status == string(domain.ExecutionCompleted) {
-		glyph = checkSymbol
+		glyph = toolCheckSymbol
 	}
 	font := mobileStatusFont(c, captionTextSize)
 	ui.Row(c).MinHeight(transcriptMetadataHeight).Gap(6).AlignItems(ui.Baseline).Children(func() {
-		transcriptSymbol(c, glyph, title, font, footerIconSize, p.secondary)
+		mobileToolGlyph(c, glyph, title, font)
 		ui.Text(c, title).Font(font.Family).FontSize(font.Size).FixedLineHeight(mobileStatusLineHeight(font)).TextColor(p.secondary).MaxLines(2).MinWidth(0).Shrink(1).
 			ContentTransition(ui.ContentTransition{Animation: &ui.Animation{Duration: 180 * time.Millisecond}})
 		if interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {

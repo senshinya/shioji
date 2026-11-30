@@ -317,11 +317,7 @@ func (v *View) insertReference(c *n.Context, b *composerDocument, state *fileMen
 }
 
 func (v *View) referenceAttachment(c *n.Context, ref composerReference) *richtext.Attachment {
-	iconSize := float32(14)
-	// The book has a wider visible footprint than the file glyph.
-	if ref.skill.Reference.ID != "" {
-		iconSize = 12
-	}
+	const iconSize = float32(14)
 	entry := []time.Time{}
 	if born, ok := v.commentTagEntries[ref.file.Attachment.ID]; ok {
 		entry = append(entry, born)
@@ -403,12 +399,12 @@ func inlineTagAttachmentDisplay(c *n.Context, name, display string, icon *n.SVG,
 }
 func fileOrSkillIcon(ref composerReference) *n.SVG {
 	if ref.file.Attachment.Kind == domain.DiffCommentResource {
-		return diffCommentIcon
+		return inlineTagDiffCommentIcon
 	}
 	if ref.skill.Reference.ID != "" {
-		return skillIcon
+		return inlineTagSkillIcon
 	}
-	return fileAttachmentIcon
+	return inlineTagFileIcon
 }
 
 // The same attributed content feeds both editable drafts and selectable sent

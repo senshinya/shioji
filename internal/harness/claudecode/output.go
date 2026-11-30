@@ -35,8 +35,22 @@ func sidecarDetachesTool(sidecar json.RawMessage) bool {
 
 func sdkToolPresentation(name string) string {
 	switch {
-	case name == "Edit" || name == "Write":
-		return "files"
+	case name == "Bash":
+		return "command"
+	case name == "Read":
+		return "file-read"
+	case name == "Edit" || name == "Write" || name == "MultiEdit" || name == "NotebookEdit":
+		return "file-edit"
+	case name == "Grep" || name == "Glob":
+		return "search"
+	case name == "WebSearch" || name == "WebFetch":
+		return "web"
+	case name == "Agent" || name == "Task":
+		return "agents"
+	case name == "Skill":
+		return "skill"
+	case name == "TodoWrite" || name == "TaskCreate" || name == "TaskUpdate" || name == "TaskList" || name == "TaskGet" || name == "TaskOutput" || name == "TaskStop":
+		return "tasks"
 	case strings.HasPrefix(name, "mcp__"):
 		return "mcp"
 	default:
@@ -59,7 +73,7 @@ func (r *runtime) applyToolResult(item domain.Item, result content, sidecar json
 	switch {
 	case !result.IsError && (item.Name == "Edit" || item.Name == "Write"):
 		if file, limited := sdkFileResult(sidecar); file.Path != "" {
-			item.Presentation = "files"
+			item.Presentation = "file-edit"
 			item.Files = []domain.FileChange{file}
 			item.Truncated = item.Truncated || limited
 		}

@@ -361,7 +361,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			slot := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).MarginEnd(6).AlignItems(ui.Baseline)
 			slot.Children(func() {
 				if liveProgress < 1 {
-					icon := transcriptSymbol(glyph.Key("summary"), infoSymbol, summaryName, font, 14, p.secondary).Opacity(1 - liveProgress)
+					icon := mobileToolGlyph(glyph.Key("summary"), toolThinkingSymbol, summaryName, font).Opacity(1 - liveProgress)
 					if liveProgress > 0 {
 						icon.Absolute().Left(0).Top(0)
 					}
@@ -487,29 +487,18 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 	if domain.ReasoningSummary(item) {
 		presentation = "reasoning"
 	}
-	symbol := terminalSymbol
-	switch presentation {
-	case "reasoning":
-		symbol = infoSymbol
-		if name == "" {
-			name = "思考摘要"
-		}
-	case "files", "context", "compaction":
-		symbol = filesSymbol
-	case "review", "search":
-		symbol = searchSymbol
-	case "wait":
-		symbol = clockSymbol
+	if presentation == "reasoning" && name == "" {
+		name = "思考摘要"
 	}
 	if name == "" {
 		name = "工具活动"
 	}
 	isCommand := commandTool(item)
+	symbol := mobileToolItemIcon(item)
 	size, ink := float32(captionTextSize), p.ink
 	font := mobileStatusFont(c, size)
 	if grouped {
 		ink = p.secondary
-		symbol = mobileToolTimelineIcon(presentation)
 	}
 	lineHeight := mobileStatusLineHeight(font)
 	titleName := name
@@ -548,7 +537,7 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 	var disclosureProgress float32
 	children := func() {
 		if !grouped {
-			transcriptSymbol(c, symbol, name, font, 14, p.secondary)
+			mobileToolGlyph(c, symbol, name, font)
 		}
 		title := label(c, titleName, size, ink).Font(font.Family).FixedLineHeight(lineHeight).
 			MinWidth(0).MaxLines(2).Ellipsis("…").Shrink(1)

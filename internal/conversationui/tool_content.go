@@ -10,10 +10,14 @@ import (
 	"shioji/internal/domain"
 )
 
+func isFilePresentation(presentation string) bool {
+	return presentation == "files" || presentation == "file-read" || presentation == "file-edit"
+}
+
 // ToolTitle fills in an omitted filename on a single-file tool result. The
 // detail can omit its duplicate filename when the heading provides it.
 func ToolTitle(item domain.Item) (title, inlinePath string) {
-	if item.Presentation != "files" || len(item.Files) != 1 || item.Files[0].Path == "" || item.Name == "" {
+	if !isFilePresentation(item.Presentation) || len(item.Files) != 1 || item.Files[0].Path == "" || item.Name == "" {
 		return item.Name, ""
 	}
 	file := item.Files[0].Path

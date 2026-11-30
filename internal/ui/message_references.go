@@ -37,7 +37,7 @@ func (v *View) messageCopyText(item domain.Item) string {
 }
 
 func (v *View) commandTagBody(c *n.Context, item domain.Item) {
-	a := inlineTagAttachment(c, item.Name, compactContextIcon, 14)
+	a := inlineTagAttachment(c, item.Name, inlineTagCompactIcon, 14)
 	n.Column(c).Selectable().CopyData(func([]n.SelectedText) transfer.Data { return transfer.TextData(item.Name) }).Children(func() {
 		n.RichText(c, n.Span{Text: string(richtext.ObjectReplacement), ObjectWidth: a.Width, ObjectHeight: a.Height - a.Descent, ObjectDescent: a.Descent}).
 			FontSize(14).FixedLineHeight(24).Selectable().Label("操作：" + item.Name).

@@ -1937,15 +1937,15 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 			*copiedUntil = c.Now().Add(2 * time.Second)
 		}
 	}
-	glyph, glyphKey, tooltip := copyReplyIcon, "copy-icon", "复制回复"
+	glyph, glyphKey, tooltip := footerCopyIcon, "copy-icon", "复制回复"
 	if c.Now().Before(*copiedUntil) {
-		glyph, glyphKey, tooltip = check, "copied-icon", "已复制"
+		glyph, glyphKey, tooltip = footerCheckIcon, "copied-icon", "已复制"
 		c.After(copiedUntil.Sub(c.Now()))
 	}
 	copy.Tooltip(tooltip)
 	color := textHoverColor(c, copy, t.TextMuted)
 	copy.Children(func() {
-		inlineSymbol(c.Key(glyphKey), glyph, "回复", n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}, 12, color).
+		inlineSymbol(c.Key(glyphKey), glyph, "回复", n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}, 14, color).
 			Label(tooltip).Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
 	})
 	forking := boundary == nil && v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.in.SessionID == v.Model.SessionID &&
@@ -1971,7 +1971,7 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 		if spinning {
 			serviceSpinner(c.Key("pending"), "回复", font, forkColor).Label("正在创建分叉")
 		} else {
-			inlineSymbol(c, forkIcon, "回复", font, 13, forkColor)
+			inlineSymbol(c, footerForkIcon, "回复", font, 14, forkColor)
 		}
 	})
 	if spinning {

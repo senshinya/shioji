@@ -247,10 +247,14 @@ func applyToolUpdate(item *domain.Item, update toolUpdate) bool {
 	switch update.Kind {
 	case "execute":
 		item.Presentation = "command"
-	case "edit", "delete", "move", "read":
-		item.Presentation = "files"
-	case "search", "fetch":
+	case "read":
+		item.Presentation = "file-read"
+	case "edit", "delete", "move":
+		item.Presentation = "file-edit"
+	case "search":
 		item.Presentation = "search"
+	case "fetch":
+		item.Presentation = "web"
 	}
 	switch update.Status {
 	case "pending":
@@ -323,7 +327,7 @@ func (r *runtime) updateToolContent(item *domain.Item, update toolUpdate) {
 				if part.OldText != nil {
 					kind, diff = "update", patch(*part.OldText, part.NewText)
 				}
-				item.Presentation = "files"
+				item.Presentation = "file-edit"
 				path := clip(part.Path, 4096)
 				if len(diff)+len(path) > budget {
 					item.Truncated, diff = true, ""
