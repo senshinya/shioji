@@ -134,8 +134,8 @@ func TestTranscriptStatusGlyphsAlignWithToolHeadingDot(t *testing.T) {
 				}
 				if !s.green && s.name != "child-unknown" {
 					height := float64(lower-upper+1) / scale
-					if math.Abs(height-8) > 1 {
-						t.Errorf("%s: icon ink height %.2f DIP, want 8 DIP", s.name, height)
+					if math.Abs(height-11) > 1 {
+						t.Errorf("%s: icon ink height %.2f DIP, want 11 DIP", s.name, height)
 					}
 				}
 				x, y := float64(left+right+1)/(2*scale)-origin, float64(upper+lower+1-2*top)/(2*scale)

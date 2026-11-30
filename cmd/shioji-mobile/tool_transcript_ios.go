@@ -26,6 +26,7 @@ const (
 
 var (
 	toolThinkingSymbol = mobileToolTimelineSymbol(conversationui.ThinkingIconPath)
+	toolGroupSymbol    = mobileToolTimelineSymbol(conversationui.ToolGroupIconPath)
 	toolTerminalSymbol = mobileToolTimelineSymbol(conversationui.CommandIconPath)
 	toolGitSymbol      = mobileToolTimelineSymbol(conversationui.GitCommandIconPath)
 	toolFileReadSymbol = mobileToolTimelineSymbol(conversationui.FileReadIconPath)
@@ -792,7 +793,7 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 			if dotWeight > 0 || thinkingWeight > 0 {
 				icon := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
 				icon.Children(func() {
-					mobileToolGlyph(glyph.Key("terminal"), toolTerminalSymbol, title, font).Opacity(terminalWeight)
+					mobileToolGlyph(glyph.Key("terminal"), toolGroupSymbol, title, font).Opacity(terminalWeight)
 					if thinkingWeight > 0 {
 						originIcon := morph.origin.settledIcon
 						if originIcon == nil {
@@ -805,7 +806,7 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 					}
 				})
 			} else {
-				mobileToolGlyph(glyph, toolTerminalSymbol, title, font)
+				mobileToolGlyph(glyph, toolGroupSymbol, title, font)
 			}
 			numeric := ui.ContentTransition{Numeric: true, Animation: &ui.Animation{Duration: mobileReplyFade}}
 			titleBox := ui.Column(line.Key("title-box")).MinWidth(0).Shrink(0)

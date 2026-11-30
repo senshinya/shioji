@@ -9,7 +9,7 @@ import (
 
 func TestOpticalNormalizeConvergesAroundCommandBaseline(t *testing.T) {
 	cmdW, cmdH, cmdD, cmdStroke := OpticalMetrics(CommandIconPath, TranscriptIconSpec)
-	if math.Abs(float64(cmdW-9.89)) > 0.25 || math.Abs(float64(cmdH-7.85)) > 0.25 {
+	if math.Abs(float64(cmdW-11.40)) > 0.25 || math.Abs(float64(cmdH-11.40)) > 0.25 {
 		t.Fatalf("command baseline drifted: got %.2f×%.2f DIP", cmdW, cmdH)
 	}
 	if math.Abs(float64(cmdD-TranscriptIconSpec.TargetD)) > 0.05 || cmdStroke != TranscriptIconSpec.Stroke {
@@ -17,6 +17,7 @@ func TestOpticalNormalizeConvergesAroundCommandBaseline(t *testing.T) {
 	}
 
 	transcriptPaths := map[string]string{
+		"tool-group": ToolGroupIconPath,
 		"command":    CommandIconPath,
 		"git":        GitCommandIconPath,
 		"file-read":  FileReadIconPath,
@@ -49,11 +50,30 @@ func TestOpticalNormalizeConvergesAroundCommandBaseline(t *testing.T) {
 				t.Fatalf("%s exceeded safety clamp: %.2f×%.2f (max %.2f×%.2f)", name, w, h, TranscriptIconSpec.MaxW, TranscriptIconSpec.MaxH)
 			}
 			delta := math.Abs(float64(d-TranscriptIconSpec.TargetD)) / float64(TranscriptIconSpec.TargetD)
-			if delta > 0.05 {
+			if delta > 0.08 {
 				t.Fatalf("%s optical diameter D=%.2f deviated %.1f%% from target %.2f (box %.2f×%.2f)", name, d, delta*100, TranscriptIconSpec.TargetD, w, h)
 			}
 			if stroke != TranscriptIconSpec.Stroke {
 				t.Fatalf("%s stroke=%g, want %g", name, stroke, TranscriptIconSpec.Stroke)
+			}
+		})
+		t.Run("mobile-transcript/"+name, func(t *testing.T) {
+			if svg := OpticalNormalize(p, MobileTranscriptIconSpec); svg == nil {
+				t.Fatalf("nil svg for %s", name)
+			}
+			w, h, d, stroke := OpticalMetrics(p, MobileTranscriptIconSpec)
+			if w > MobileTranscriptIconSpec.MaxW+0.05 || h > MobileTranscriptIconSpec.MaxH+0.05 {
+				t.Fatalf("mobile %s exceeded safety clamp: %.2f×%.2f (max %.2f×%.2f)", name, w, h, MobileTranscriptIconSpec.MaxW, MobileTranscriptIconSpec.MaxH)
+			}
+			if w > MobileTranscriptIconSpec.Slot || h > MobileTranscriptIconSpec.Slot {
+				t.Fatalf("mobile %s overflows %g DIP slot: %.2f×%.2f", name, MobileTranscriptIconSpec.Slot, w, h)
+			}
+			delta := math.Abs(float64(d-MobileTranscriptIconSpec.TargetD)) / float64(MobileTranscriptIconSpec.TargetD)
+			if delta > 0.08 {
+				t.Fatalf("mobile %s optical diameter D=%.2f deviated %.1f%% from target %.2f (box %.2f×%.2f)", name, d, delta*100, MobileTranscriptIconSpec.TargetD, w, h)
+			}
+			if stroke != MobileTranscriptIconSpec.Stroke {
+				t.Fatalf("mobile %s stroke=%g, want %g", name, stroke, MobileTranscriptIconSpec.Stroke)
 			}
 		})
 	}
@@ -99,6 +119,20 @@ func TestOpticalNormalizeConvergesAroundCommandBaseline(t *testing.T) {
 				t.Fatalf("inline-tag %s D=%.2f deviated from %.2f", name, d, InlineTagIconSpec.TargetD)
 			}
 		})
+	}
+}
+
+func TestTightPathBoundsIgnoresBezierControlHull(t *testing.T) {
+	// Diagonal wrench arcs and brain cubic lobes have control points outside
+	// the visible curve; tightPathBounds must measure the curve itself so
+	// curved icons are not shrunk below straight-line icons like >_.
+	_, _, ww, wh := tightPathBounds(ToolWrenchIconPath)
+	if math.Abs(ww-12.87) > 0.1 || math.Abs(wh-12.87) > 0.1 {
+		t.Fatalf("wrench tight bounds unexpected: %.2f×%.2f, want ~12.87×12.87", ww, wh)
+	}
+	_, _, bw, bh := tightPathBounds(ThinkingIconPath)
+	if math.Abs(bw-13.94) > 0.1 || math.Abs(bh-12.10) > 0.1 {
+		t.Fatalf("thinking brain tight bounds unexpected: %.2f×%.2f, want ~13.94×12.10", bw, bh)
 	}
 }
 

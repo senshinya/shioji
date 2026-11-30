@@ -771,7 +771,7 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 		}
 		line.Children(func() {
 			transcriptMarkerSlot(c.Key("icon")).MarginEnd(toolSummaryGap).Children(func() {
-				transcriptSymbol(c.Key("terminal"), transcriptCommandIcon, label, font, color).Opacity(terminalWeight)
+				transcriptSymbol(c.Key("terminal"), transcriptToolGroupIcon, label, font, color).Opacity(terminalWeight)
 				if thinkingWeight > 0 {
 					originIcon := morph.origin.settledIcon
 					if originIcon == nil {

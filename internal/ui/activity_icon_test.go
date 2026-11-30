@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"fmt"
 	"math"
+	"os"
 	"testing"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -42,6 +45,9 @@ func TestActivityIconSemanticMapping(t *testing.T) {
 	}
 	if activityIcon("result") == transcriptCommandIcon {
 		t.Fatal("generic tool result must not fall back to terminal prompt")
+	}
+	if transcriptToolGroupIcon == transcriptCommandIcon {
+		t.Fatal("tool group heading must use its dedicated box icon instead of command terminal icon")
 	}
 }
 
@@ -84,6 +90,7 @@ func TestConversationIconsRenderUniformOpticalFootprint(t *testing.T) {
 	t.Run("transcript", func(t *testing.T) {
 		_, _, baseD := measureRenderedIconOpticalDiameter(t, transcriptCommandIcon, transcriptGlyphSlot)
 		icons := map[string]*n.SVG{
+			"tool-group": transcriptToolGroupIcon,
 			"git":        gitCommandIcon,
 			"file-read":  transcriptFileReadIcon,
 			"file-edit":  transcriptFileEditIcon,
@@ -144,4 +151,66 @@ func TestConversationIconsRenderUniformOpticalFootprint(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Retain evidence only when explicitly requested; renders all 21 transcript icons
+// in one realistic list alongside Chinese/English labels at 2× Retina.
+func TestTranscriptIconMatrixNativeEvidence(t *testing.T) {
+	if os.Getenv("SHIOJI_SKILL_SNAPSHOTS") == "" {
+		t.Skip("native capture")
+	}
+	type entry struct {
+		name  string
+		path  string
+		icon  *n.SVG
+		label string
+	}
+	entries := []entry{
+		{"tool-group", conversationui.ToolGroupIconPath, transcriptToolGroupIcon, "12 次工具调用"},
+		{"command", conversationui.CommandIconPath, transcriptCommandIcon, "执行命令 go test ./internal/ui"},
+		{"git", conversationui.GitCommandIconPath, gitCommandIcon, "git diff --stat"},
+		{"file-read", conversationui.FileReadIconPath, transcriptFileReadIcon, "读取 icons.go"},
+		{"file-edit", conversationui.FileEditIconPath, transcriptFileEditIcon, "编辑 typography.go"},
+		{"search", conversationui.SearchIconPath, transcriptSearchIcon, "搜索 OpticalNormalize"},
+		{"web", conversationui.WebIconPath, transcriptWebIcon, "访问开发者文档"},
+		{"mcp", conversationui.MCPIconPath, transcriptMCPIcon, "调用 MCP linear/issues"},
+		{"image", conversationui.ImageIconPath, transcriptImageIcon, "查看截图 preview.png"},
+		{"wait", conversationui.WaitIconPath, transcriptWaitIcon, "等待 Tools 15 秒"},
+		{"agents", conversationui.AgentsIconPath, transcriptAgentIcon, "启动 Agent 代码审查"},
+		{"review", conversationui.ReviewIconPath, transcriptReviewIcon, "代码审查 Review"},
+		{"reasoning", conversationui.ThinkingIconPath, transcriptThinkingIcon, "思考光学尺寸平衡方案"},
+		{"result", conversationui.ToolWrenchIconPath, transcriptWrenchIcon, "通用工具调用 Wrench"},
+		{"skill", conversationui.SkillIconPath, transcriptSkillIcon, "加载技能 native-ui-audit"},
+		{"tasks", conversationui.TasksIconPath, transcriptTasksIcon, "更新任务列表 Tasks"},
+		{"context", conversationui.ContextIconPath, transcriptContextIcon, "注入上下文 Context"},
+		{"compaction", conversationui.CompactIconPath, transcriptCompactIcon, "压缩上下文 Compact"},
+		{"goal", conversationui.GoalIconPath, transcriptGoalIcon, "目标自动续跑 Goal"},
+		{"shield", conversationui.ShieldIconPath, transcriptShieldIcon, "自动授权审批 Shield"},
+		{"check", conversationui.CheckIconPath, transcriptCheckIcon, "上下文已压缩 Check"},
+		{"question", conversationui.QuestionIconPath, transcriptQuestionIcon, "等待用户回答 Question"},
+	}
+	for _, e := range entries {
+		mw, mh, md, ms := conversationui.OpticalMetrics(e.path, conversationui.TranscriptIconSpec)
+		rw, rh, rd := measureRenderedIconOpticalDiameter(t, e.icon, transcriptGlyphSlot)
+		t.Logf("%-11s math=%5.2f×%5.2f (D=%5.2f s=%.2f)  rendered=%4.1f×%4.1f (D=%5.2f)", e.name, mw, mh, md, ms, rw, rh, rd)
+	}
+	for _, dark := range []bool{false, true} {
+		const pad, rowH = 16, 22
+		ui := n.NewTester(func(c *n.Context) {
+			th := c.Theme()
+			font := n.Font{Family: th.Font, Size: transcriptCaptionSize}
+			n.Column(c).Fill().Padding(pad).Background(th.Background).Children(func() {
+				for _, e := range entries {
+					key := c.Key(e.name)
+					n.Row(key).Height(rowH).Shrink(0).Gap(8).AlignItems(n.Baseline).Children(func() {
+						transcriptSymbol(key, e.icon, e.label, font, th.TextMuted)
+						n.Text(key, e.label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(th.TextMuted)
+					})
+				}
+			})
+		}, 340, pad*2+rowH*len(entries))
+		ui.SetDark(dark)
+		ui.SetScale(2)
+		saveNativeSkillImage(t, ui, fmt.Sprintf("transcript-icon-matrix-dark-%v.png", dark))
+	}
 }

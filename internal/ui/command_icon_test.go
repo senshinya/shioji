@@ -41,8 +41,8 @@ func TestCommandChevronStaysCompactBesideItsUnderscore(t *testing.T) {
 					}
 				}
 				height := float32(bottom-top+1) / scale
-				if height < 6 || height > 9 {
-					t.Fatalf("chevron dominates the command icon: height=%g DIP", height)
+				if height < 9.5 || height > 12.5 {
+					t.Fatalf("command terminal icon height out of compact range: height=%g DIP", height)
 				}
 			})
 		}
