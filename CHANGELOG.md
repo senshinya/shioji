@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.10.8] - 2026-11-30
+
+[源码](https://github.com/senshinya/shioji/tree/v0.10.8) · [与上一正式版 v0.10.7 比较](https://github.com/senshinya/shioji/compare/v0.10.7...v0.10.8)
+
+### Added
+
+- 全面优化桌面端与移动端全量工具调用标题呈现（覆盖 Claude Code、Codex 与 Antigravity）：引入双层灰阶层级（弱灰动词 + 提亮目标与代码/路径/命令等宽字体）、同组同名文件目录消歧，以及 Claude Code `Bash` 描述优先展示并在展开区、Tooltip 与「复制命令」保留真实原命令；统一静默单行默认「已完成」状态（保留工具组收尾回执与进行中／非零退出码／失败等状态），并在 iOS 窄屏自动省略次要元信息。
+- Codex `commandExecution` 接入 `commandActions` 结构化动作识别，将纯读文件、代码搜索与列目录命令呈现为「读取」「搜索」「列出文件」及对应语义图标，同时保留原始 shell 命令供悬停查看与右键／长按复制。
+- 补齐 Claude Code `ToolSearch`、`Monitor`、`EnterPlanMode`、`ExitPlanMode` 的展示图标分类。
+
+### Fixed
+
+- Claude Code 支持发现本机 `~/.claude/skills` 用户级 Skill，安全支持目录内软链（含 `~/.agents/skills`）并校验路径边界，同时修复多行 YAML frontmatter 描述与动态命令检测误报（如 `Sheet1!` 与普通代码块中的 `!`）。
+- 修复桌面端设备存储页清理按钮宽度过宽、文字居中与右侧分割线对齐问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。使用本版 Codex `commandActions` 结构化识别、Claude Code 扩展图标分类及本机 Skill 发现与校验修复需要更新所属设备的执行服务。本版沿用协议 2.65，数据库沿用 schema 17。
+
 ## [0.10.7] - 2026-11-30
 
 [源码](https://github.com/senshinya/shioji/tree/v0.10.7) · [与上一正式版 v0.10.6 比较](https://github.com/senshinya/shioji/compare/v0.10.6...v0.10.7)
