@@ -40,49 +40,125 @@ func (r *runtime) disabledSkills() (map[string]bool, error) {
 	return disabled, nil
 }
 
+func (r *runtime) externalSkillBoundary() string {
+	if r.userHome != "" && filepath.IsAbs(r.userHome) {
+		return r.userHome
+	}
+	if r.externalHome != "" && filepath.IsAbs(r.externalHome) {
+		if filepath.Base(r.externalHome) == ".claude" {
+			if parent := filepath.Dir(r.externalHome); parent != "" && parent != r.externalHome {
+				return parent
+			}
+		}
+		return r.externalHome
+	}
+	return ""
+}
+
 func (r *runtime) skillSnapshots(ctx context.Context, launch domain.LaunchContext) ([]skillSnapshot, error) {
 	type source struct {
 		folder, relative string
+		boundary         string
+		denyPaths        []string
 		scope            domain.SkillScope
 	}
-	sources := []source{{r.home, "skills", domain.SkillUser}}
+	sources := []source{{folder: r.home, relative: "skills", boundary: r.home, scope: domain.SkillUser}}
+	if r.externalHome != "" && filepath.IsAbs(r.externalHome) && filepath.Clean(r.externalHome) != filepath.Clean(r.home) {
+		var denied []string
+		for _, deny := range []string{r.privateProfiles, r.home} {
+			if deny != "" && filepath.IsAbs(deny) {
+				denied = append(denied, deny)
+			}
+		}
+		sources = append(sources, source{
+			folder:    r.externalHome,
+			relative:  "skills",
+			boundary:  r.externalSkillBoundary(),
+			denyPaths: denied,
+			scope:     domain.SkillUser,
+		})
+	}
 	for _, dir := range append([]string{launch.CWD}, launch.AdditionalDirectories...) {
-		sources = append(sources, source{dir, ".claude/skills", domain.SkillProject})
+		sources = append(sources, source{folder: dir, relative: ".claude/skills", boundary: dir, scope: domain.SkillProject})
 	}
 	var out []skillSnapshot
 	seen := map[string]bool{}
+	seenDirs := map[string]bool{}
 	disabled, err := r.disabledSkills()
 	if err != nil {
 		return nil, err
 	}
 	for _, src := range sources {
-		if !filepath.IsAbs(src.folder) {
+		if !filepath.IsAbs(src.folder) || !filepath.IsAbs(src.boundary) {
 			continue
 		}
-		base, err := os.OpenRoot(src.folder)
+		resolvedBoundary, err := filepath.EvalSymlinks(src.boundary)
 		if err != nil {
 			continue
 		}
-		root, err := base.OpenRoot(src.relative)
-		base.Close()
+		var denied []string
+		for _, deny := range src.denyPaths {
+			if resolved, err := filepath.EvalSymlinks(deny); err == nil {
+				denied = append(denied, resolved)
+			} else {
+				denied = append(denied, filepath.Clean(deny))
+			}
+		}
+		skillsDir := filepath.Join(src.folder, src.relative)
+		resolvedSkillsDir, err := filepath.EvalSymlinks(skillsDir)
 		if err != nil {
 			continue
 		}
-		entries, err := fsReadDir(root)
+		relSkillsDir, ok := pathWithin(resolvedBoundary, resolvedSkillsDir)
+		if !ok || pathInAny(resolvedSkillsDir, denied) || seenDirs[resolvedSkillsDir] {
+			continue
+		}
+		seenDirs[resolvedSkillsDir] = true
+		boundaryRoot, err := os.OpenRoot(resolvedBoundary)
 		if err != nil {
-			root.Close()
+			continue
+		}
+		skillsRoot := boundaryRoot
+		if relSkillsDir != "." {
+			skillsRoot, err = boundaryRoot.OpenRoot(relSkillsDir)
+			if err != nil {
+				boundaryRoot.Close()
+				continue
+			}
+		}
+		entries, err := fsReadDir(skillsRoot)
+		if skillsRoot != boundaryRoot {
+			skillsRoot.Close()
+		}
+		if err != nil {
+			boundaryRoot.Close()
 			return nil, err
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
-				root.Close()
+				boundaryRoot.Close()
 				return nil, err
 			}
 			name := entry.Name()
-			if !entry.IsDir() || !skillName.MatchString(name) {
+			if (!entry.IsDir() && entry.Type()&os.ModeSymlink == 0) || !skillName.MatchString(name) {
 				continue
 			}
-			file, err := root.OpenFile(filepath.Join(name, "SKILL.md"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			resolvedEntry, err := filepath.EvalSymlinks(filepath.Join(resolvedSkillsDir, name))
+			if err != nil {
+				continue
+			}
+			if _, ok := pathWithin(resolvedBoundary, resolvedEntry); !ok || pathInAny(resolvedEntry, denied) {
+				continue
+			}
+			resolvedDoc, err := filepath.EvalSymlinks(filepath.Join(resolvedEntry, "SKILL.md"))
+			if err != nil {
+				continue
+			}
+			relDoc, ok := pathWithin(resolvedBoundary, resolvedDoc)
+			if !ok || relDoc == "." || pathInAny(resolvedDoc, denied) {
+				continue
+			}
+			file, err := boundaryRoot.OpenFile(relDoc, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 			if err != nil {
 				continue
 			}
@@ -95,13 +171,13 @@ func (r *runtime) skillSnapshots(ctx context.Context, launch domain.LaunchContex
 			if err != nil || len(raw) == 0 || len(raw) > 128<<10 || !utf8.Valid(raw) {
 				continue
 			}
-			path := filepath.Join(src.folder, src.relative, name, "SKILL.md")
+			path := filepath.Join(skillsDir, name, "SKILL.md")
 			digest := sha256.Sum256(append([]byte(path+"\x00"), raw...))
 			id := hex.EncodeToString(digest[:])
 			description, body, safe := skillBody(string(raw), r.config.Key)
 			snapshot := skillSnapshot{entry: domain.ManagedSkill{
 				SkillReference: domain.SkillReference{ID: id, Name: name}, Description: description,
-				Scope: src.scope, Path: path, Directory: filepath.Dir(path),
+				Scope: src.scope, Path: path, Directory: skillsDir,
 				Enabled: safe && !seen[name] && !disabled[digestText(path)], CanEnable: safe && !seen[name],
 			}, body: body}
 			if !safe {
@@ -114,9 +190,29 @@ func (r *runtime) skillSnapshots(ctx context.Context, launch domain.LaunchContex
 			}
 			out = append(out, snapshot)
 		}
-		root.Close()
+		boundaryRoot.Close()
 	}
 	return out, nil
+}
+
+func pathWithin(base, target string) (string, bool) {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return "", false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func pathInAny(target string, denied []string) bool {
+	for _, base := range denied {
+		if _, ok := pathWithin(base, target); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func fsReadDir(root *os.Root) ([]os.DirEntry, error) {
@@ -134,32 +230,199 @@ func fsReadDir(root *os.Root) ([]os.DirEntry, error) {
 }
 
 func skillBody(raw, key string) (description, body string, safe bool) {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	if len(lines) < 4 || strings.TrimSpace(lines[0]) != "---" || key != "" && strings.Contains(raw, key) {
+	raw = strings.TrimPrefix(raw, "\xef\xbb\xbf")
+	if key != "" && strings.Contains(raw, key) {
 		return "", "", false
 	}
-	for i, line := range lines[1:] {
-		line = strings.TrimSpace(line)
-		if line == "---" {
-			body = strings.TrimSpace(strings.Join(lines[i+2:], "\n"))
-			return description, body, body != "" && !strings.Contains(body, "!`") && !strings.Contains(body, "!\n") &&
-				!strings.Contains(body, "$(") && !strings.ContainsRune(body, 0)
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return "", "", false
+	}
+	frontmatterSafe := true
+	currentKey := ""
+	multilineDescription := false
+	var descLines []string
+	closingIndex := -1
+	for i := 1; i < len(lines); i++ {
+		rawLine := lines[i]
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "---" && !strings.HasPrefix(rawLine, " ") && !strings.HasPrefix(rawLine, "\t") {
+			closingIndex = i
+			break
 		}
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		switch key {
+		if strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t") {
+			if multilineDescription {
+				descLines = append(descLines, trimmed)
+			} else if currentKey == "description" && description != "" {
+				description += " " + trimmed
+			} else if currentKey == "" {
+				frontmatterSafe = false
+			}
+			continue
+		}
+		if multilineDescription {
+			description = strings.Join(descLines, " ")
+			multilineDescription = false
+			descLines = nil
+		}
+		k, v, ok := strings.Cut(rawLine, ":")
+		if !ok {
+			frontmatterSafe = false
+			currentKey = ""
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		currentKey = k
+		switch k {
 		case "description":
-			description = strings.Trim(strings.TrimSpace(value), "\"'")
-		case "name", "argument-hint":
+			if isYAMLBlockScalar(v) {
+				multilineDescription = true
+				descLines = nil
+			} else {
+				description = unquoteYAML(v)
+			}
+		case "name", "argument-hint", "version", "license", "compatibility", "metadata", "author", "tags":
 		default:
 			// The private plugin must not inherit hooks, shell, model,
 			// multiple execution contexts or automatic tool authorization.
-			return description, "", false
+			frontmatterSafe = false
 		}
 	}
-	return description, "", false
+	if multilineDescription && len(descLines) > 0 {
+		description = strings.Join(descLines, " ")
+	}
+	if closingIndex < 0 {
+		return description, "", false
+	}
+	body = strings.TrimSpace(strings.Join(lines[closingIndex+1:], "\n"))
+	if strings.ContainsRune(body, 0) {
+		return description, "", false
+	}
+	safe = frontmatterSafe && body != "" && !hasDynamicSkillCommand(body)
+	return description, body, safe
+}
+
+func unquoteYAML(v string) string {
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		return v[1 : len(v)-1]
+	}
+	return v
+}
+
+func isYAMLBlockScalar(v string) bool {
+	switch v {
+	case ">", "|", ">-", "|-", ">+", "|+":
+		return true
+	}
+	return false
+}
+
+func hasDynamicSkillCommand(body string) bool {
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		if !inFence {
+			if ch, n, rest := parseFenceMarker(trimmed); n >= 3 {
+				if strings.HasPrefix(strings.TrimLeft(rest, " \t"), "!") {
+					return true
+				}
+				inFence, fenceChar, fenceLen = true, ch, n
+				continue
+			}
+			if strings.HasPrefix(trimmed, "!") {
+				if _, n, _ := parseFenceMarker(trimmed[1:]); n >= 3 {
+					return true
+				}
+			}
+		} else if ch, n, rest := parseFenceMarker(trimmed); ch == fenceChar && n >= fenceLen && strings.TrimSpace(rest) == "" {
+			inFence = false
+			continue
+		}
+		if hasInlineDynamicCommand(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseFenceMarker(s string) (byte, int, string) {
+	if len(s) == 0 || (s[0] != '`' && s[0] != '~') {
+		return 0, 0, ""
+	}
+	ch := s[0]
+	n := 1
+	for n < len(s) && s[n] == ch {
+		n++
+	}
+	return ch, n, s[n:]
+}
+
+func hasInlineDynamicCommand(line string) bool {
+	for i := 0; i < len(line); {
+		if line[i] == '!' && i+1 < len(line) && line[i+1] == '`' {
+			return true
+		}
+		if line[i] == '`' {
+			n := 1
+			for i+n < len(line) && line[i+n] == '`' {
+				n++
+			}
+			closeIdx := findClosingBackticks(line, i+n, n)
+			if closeIdx < 0 {
+				i += n
+				continue
+			}
+			if closeIdx > i+n && line[closeIdx-1] == '!' && hasUnbalancedBackticks(line[closeIdx+n:]) {
+				return true
+			}
+			i = closeIdx + n
+			continue
+		}
+		i++
+	}
+	return false
+}
+
+func findClosingBackticks(line string, start, n int) int {
+	for i := start; i < len(line); {
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		run := 1
+		for i+run < len(line) && line[i+run] == '`' {
+			run++
+		}
+		if run == n {
+			return i
+		}
+		i += run
+	}
+	return -1
+}
+
+func hasUnbalancedBackticks(s string) bool {
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		n := 1
+		for i+n < len(s) && s[i+n] == '`' {
+			n++
+		}
+		closeIdx := findClosingBackticks(s, i+n, n)
+		if closeIdx < 0 {
+			return true
+		}
+		i = closeIdx + n
+	}
+	return false
 }
 
 func (r *runtime) Skills(ctx context.Context, launch domain.LaunchContext) (domain.SkillCatalog, error) {

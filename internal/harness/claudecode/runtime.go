@@ -35,6 +35,7 @@ type runtime struct {
 	sdkCaps            sdkCapabilities
 	binary, home       string
 	externalHome       string
+	userHome           string
 	privateProfiles    string
 	version            string
 	catalogVersion     string

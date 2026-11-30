@@ -347,6 +347,10 @@ func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.
 		return nil, err
 	}
 	userHome, _ := os.UserHomeDir()
+	externalHome := ""
+	if userHome != "" {
+		externalHome = filepath.Join(userHome, ".claude")
+	}
 	privateProfiles := a.home
 	if root := filepath.Join(a.State, "agent-profiles"); filepath.IsAbs(root) && filepath.Dir(a.home) == root {
 		privateProfiles = root
@@ -356,7 +360,7 @@ func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.
 	ready := applyCapabilities(a.readiness(config), config, apiCaps, sdkCaps)
 	return &runtime{ready: ready, config: config, sdkCaps: sdkCaps, opts: opts, binary: bin, node: node, sdk: sdk, env: env,
 		home: a.home, privateProfiles: privateProfiles, version: version, catalogVersion: catalogVersion,
-		externalHome: filepath.Join(userHome, ".claude"), done: make(chan struct{}), approvals: map[string]approval{}}, nil
+		externalHome: externalHome, userHome: userHome, done: make(chan struct{}), approvals: map[string]approval{}}, nil
 }
 
 func (r *runtime) CatalogVersion() (string, error) { return r.catalogVersion, nil }
