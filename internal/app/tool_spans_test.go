@@ -145,3 +145,20 @@ func TestToolSpansMergeLeadingMiddleAndTrailingCompactions(t *testing.T) {
 	}
 }
 
+func TestToolSpansMergeAcrossPersistedBrowserCompleteDirectives(t *testing.T) {
+	items := []domain.Item{
+		{ID: "cua", TurnID: "t", Order: 11, Kind: "tool", Presentation: "mcp", Name: "cua_repl · js", Final: true},
+		{ID: "reason", TurnID: "t", Order: 12, Kind: "activity", Presentation: "reasoning", Final: true},
+		{ID: "bc", TurnID: "t", Order: 13, Kind: "assistant", Text: `::browser-complete{title="复现作者明细为空"}`, Final: true},
+		{ID: "cmd", TurnID: "t", Order: 14, Kind: "tool", Presentation: "command", Name: "git grep", Final: true},
+		{ID: "reply", TurnID: "t", Order: 15, Kind: "assistant", Text: "找到原因了。", Final: true},
+	}
+	spans := ToolSpans(items, nil, domain.HistorySpacer)
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1: %+v", len(spans), spans)
+	}
+	if got := spans[0]; got.ID != "cua" || got.End != 4 || got.Count != 2 || got.Loaded != 2 {
+		t.Fatalf("span = %+v, want ID=cua End=4 Count=2 Loaded=2", got)
+	}
+}
+

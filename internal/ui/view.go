@@ -2034,7 +2034,7 @@ func messageReplyText(items []domain.Item, turnID, before string) string {
 		if acceptedReplyInput(item) {
 			break
 		}
-		if item.Kind == "assistant" && strings.TrimSpace(item.Text) != "" {
+		if item.Kind == "assistant" && strings.TrimSpace(item.Text) != "" && !domain.HistorySpacer(item) {
 			parts = append(parts, item.Text)
 		}
 	}

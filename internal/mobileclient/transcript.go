@@ -22,8 +22,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 	for index, item := range detail.Items {
 		if item.WorkID != "" || item.Kind == "plan" || item.Presentation == "agents" ||
 			len(item.Agents) != 0 || sources[item.ID] ||
-			(domain.ReasoningSummary(item) || item.Presentation == domain.AutomaticApprovalPresentation) && domain.HistorySpacer(item) ||
-			item.Kind == "assistant" && strings.TrimSpace(item.Text) == "" && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0 {
+			(item.Kind == "assistant" || domain.ReasoningSummary(item) || item.Presentation == domain.AutomaticApprovalPresentation) && domain.HistorySpacer(item) {
 			if items == nil {
 				items = make([]domain.Item, 0, len(detail.Items)-1)
 				items = append(items, detail.Items[:index]...)
@@ -67,9 +66,12 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 }
 
 func WorkConversationItems(detail domain.WorkDetail, requests []domain.PendingRequest) []domain.Item {
-	items := make([]domain.Item, len(detail.Items))
-	for i, entry := range detail.Items {
-		items[i] = entry.Item
+	items := make([]domain.Item, 0, len(detail.Items))
+	for _, entry := range detail.Items {
+		if entry.Item.Kind == "assistant" && domain.HistorySpacer(entry.Item) {
+			continue
+		}
+		items = append(items, entry.Item)
 	}
 	return projectRequestReceipts(detail.SessionID, items, requests)
 }

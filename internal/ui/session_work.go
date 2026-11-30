@@ -590,6 +590,9 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 	}
 	entry := func(entry domain.WorkItem) {
 		item := entry.Item
+		if item.Kind == "assistant" && domain.HistorySpacer(item) {
+			return
+		}
 		stream := u.streams[item.ID]
 		if item.Kind == "assistant" && stream != nil && stream.live() && !c.Preferences().ReduceMotion && c.Now().Before(stream.revealAfter) {
 			c.After(stream.revealAfter.Sub(c.Now()))

@@ -99,11 +99,54 @@ func ToolGroupMember(item Item) bool {
 	return item.Kind == "tool" || ReasoningSummary(item) || ContextCompaction(item)
 }
 
-const AutomaticApprovalPresentation = "automatic-approval"
+const (
+	AutomaticApprovalPresentation  = "automatic-approval"
+	browserCompleteDirectivePrefix = "::browser-complete{"
+)
+
+// BrowserCompleteDirective reports whether text is a standalone browser
+// activity completion marker (::browser-complete{title="..."}).
+func BrowserCompleteDirective(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, browserCompleteDirectivePrefix) {
+		return false
+	}
+	rest := trimmed[len(browserCompleteDirectivePrefix):]
+	var quote byte
+	escaped := false
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c == '\n' || c == '\r' {
+			return false
+		}
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '}' {
+			return i == len(rest)-1
+		}
+	}
+	return false
+}
 
 // HistorySpacer reports invisible records that do not split a tool group.
 func HistorySpacer(item Item) bool {
-	return item.Kind == "assistant" && strings.TrimSpace(item.Text) == "" && len(item.Questions) == 0 && len(item.Attachments) == 0 && len(item.Parts) == 0 ||
+	return item.Kind == "assistant" && (strings.TrimSpace(item.Text) == "" || BrowserCompleteDirective(item.Text)) && len(item.Questions) == 0 && len(item.Attachments) == 0 && len(item.Parts) == 0 ||
 		ReasoningSummary(item) && emptyReasoningSummary(item) ||
 		item.Kind == "request_result" && len(item.Parts) == 0 && item.WorkID == "" ||
 		item.Kind == "request" && item.Presentation == AutomaticApprovalPresentation ||

@@ -361,6 +361,9 @@ func (n *Normalizer) feedChildWork(m wire.Message, p wire.Params) ([]domain.Even
 		// Its commands may outlive this child. Persist their ownership first.
 		out = append(out, n.observeRootWork(m, p, domain.Event{Turn: &domain.Turn{ID: p.Turn.ID, Status: normalizedTurnStatus(p.Turn.Status)}})...)
 		out = append(out, workEvent(binding.session, w))
+		if m.Method == "turn/completed" {
+			n.clearAgentStreamsWithPrefix(binding.id + "\x00" + p.Turn.ID + "/")
+		}
 		if w.State == "stopped" || w.State == "failed" {
 			out = append(out, n.invalidateChildRequests(binding.id, "")...)
 		}
@@ -391,6 +394,17 @@ func (n *Normalizer) feedChildWork(m wire.Message, p wire.Params) ([]domain.Even
 		}
 		i := n.normalizeResourceItem(binding.session, itemKey(p.TurnID, p.Item.ID), p.Item, m.Method == "item/completed")
 		i.ID, i.TurnID = itemKey(p.TurnID, p.Item.ID), binding.rootTurn
+		if p.Item.Type == "agentMessage" {
+			if m.Method == "item/started" {
+				if messagePhase(p.Item) != "final_answer" {
+					n.startAgentStream(key, p.Item.Text)
+				} else {
+					delete(n.agentStreams, key)
+				}
+			} else {
+				delete(n.agentStreams, key)
+			}
+		}
 		n.items[key] = i
 		if i.Name != "" {
 			w.Latest = boundedTo(i.Name, 512)
@@ -414,7 +428,13 @@ func (n *Normalizer) feedChildWork(m wire.Message, p wire.Params) ([]domain.Even
 		if !found || i.Final {
 			return nil, true
 		}
-		i.Text = bounded(i.Text + p.Delta)
+		if m.Method == "item/agentMessage/delta" {
+			if !n.appendAgentDelta(key, &i, p.Delta) {
+				return nil, true
+			}
+		} else {
+			i.Text = bounded(i.Text + p.Delta)
+		}
 		limitItem(&i)
 		n.items[key] = i
 		w.Latest = latestWorkText(i.Text)

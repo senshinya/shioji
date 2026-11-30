@@ -1721,7 +1721,7 @@ func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bo
 			continue
 		}
 		eligible := item.Kind == "tool" ||
-			item.Kind == "assistant" && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") ||
+			item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") ||
 			item.Kind == "activity" && item.Presentation == "compaction" ||
 			domain.ReasoningSummary(item)
 		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {

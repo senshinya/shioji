@@ -38,6 +38,7 @@ type Normalizer struct {
 	requests          map[string]*pending
 	sourceRequests    map[string]string
 	items             map[string]domain.Item
+	agentStreams      map[string]*agentMessageStream
 	turns             map[string]domain.Turn
 	activeTurnThreads map[string]string
 	retries           map[string]domain.Item
@@ -289,6 +290,7 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 		if m.Method == "turn/completed" && !t.Status.Active() && n.activeTurnThreads[t.ID] == p.ThreadID {
 			delete(n.activeTurnThreads, t.ID)
 			delete(n.items, "codex:rerouted:"+t.ID)
+			n.clearAgentStreamsWithPrefix(t.ID + "/")
 			if retry, ok := n.retries[t.ID]; ok {
 				delete(n.retries, t.ID)
 				if retry.Final {
@@ -359,6 +361,17 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 		}
 		i := n.normalizeResourceItem(sid, key, p.Item, m.Method == "item/completed")
 		i.ID, i.TurnID = key, p.TurnID
+		if p.Item.Type == "agentMessage" {
+			if m.Method == "item/started" {
+				if messagePhase(p.Item) != "final_answer" {
+					n.startAgentStream(key, p.Item.Text)
+				} else {
+					delete(n.agentStreams, key)
+				}
+			} else {
+				delete(n.agentStreams, key)
+			}
+		}
 		n.items[key] = i
 		event.Type = "item.upsert"
 		event.ActivityStart = m.Method == "item/started"
@@ -402,7 +415,13 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 		if i.Final {
 			return nil, nil, nil
 		}
-		i.Text = bounded(i.Text + p.Delta)
+		if m.Method == "item/agentMessage/delta" {
+			if !n.appendAgentDelta(key, &i, p.Delta) {
+				return nil, nil, nil
+			}
+		} else {
+			i.Text = bounded(i.Text + p.Delta)
+		}
 		limitItem(&i)
 		n.items[key] = i
 		event.Type = "item.upsert"

@@ -241,7 +241,7 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 	switch source.Type {
 	case "agentMessage":
 		item.Kind = "assistant"
-		item.Text = bounded(source.Text)
+		item.Text = bounded(sanitizeAgentMessageText(source.Text, messagePhase(source), final))
 		item.Questions = asyncQuestions(source)
 	case "commandExecution":
 		item.Presentation = "command"

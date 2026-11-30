@@ -88,17 +88,20 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 	if out.Query == "" {
 		return out, nil
 	}
-	rows, err := s.historyQueries().Query("SELECT id,position,COALESCE(json_extract(body,'$.text'),'') FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind') IN ('user','assistant','tool','activity') ORDER BY position", q.SessionID, q.After)
+	rows, err := s.historyQueries().Query("SELECT id,position,COALESCE(json_extract(body,'$.kind'),''),COALESCE(json_extract(body,'$.text'),'') FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind') IN ('user','assistant','tool','activity') ORDER BY position", q.SessionID, q.After)
 	if err != nil {
 		return out, err
 	}
 	needle := strings.ToLower(out.Query)
 	metadataBytes := 0
 	for rows.Next() {
-		var id, text string
+		var id, kind, text string
 		var order int64
-		if err = rows.Scan(&id, &order, &text); err != nil {
+		if err = rows.Scan(&id, &order, &kind, &text); err != nil {
 			break
+		}
+		if kind == "assistant" && domain.BrowserCompleteDirective(text) {
+			continue
 		}
 		count := strings.Count(strings.ToLower(text), needle)
 		if count == 0 {

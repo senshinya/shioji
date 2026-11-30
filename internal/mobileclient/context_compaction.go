@@ -86,7 +86,7 @@ func LiveCompaction(items []domain.Item, turns []domain.Turn) string {
 			if item.TurnID != turn.ID || item.WorkID != "" {
 				continue
 			}
-			eligible := item.Kind == "tool" || item.Kind == "assistant" && (item.ActivityOrder > 0 || item.Text != "") ||
+			eligible := item.Kind == "tool" || item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || item.Text != "") ||
 				item.Kind == "reasoning" || item.Presentation == "reasoning" || item.Presentation == "compaction"
 			if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
 				latest = &item

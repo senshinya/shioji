@@ -47,7 +47,7 @@ func (v *View) runningActivity(turn domain.Turn) runningActivity {
 		if item.TurnID != turn.ID || item.WorkID != "" {
 			continue
 		}
-		eligible := item.Kind == "tool" || item.Kind == "assistant" && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") || item.Kind == "activity" && item.Presentation == "compaction" || domain.ReasoningSummary(item)
+		eligible := item.Kind == "tool" || item.Kind == "assistant" && !(item.Final && domain.HistorySpacer(item)) && (item.ActivityOrder > 0 || strings.TrimSpace(item.Text) != "") || item.Kind == "activity" && item.Presentation == "compaction" || domain.ReasoningSummary(item)
 		if eligible && (latest == nil || item.ActivityOrder > latest.ActivityOrder) {
 			latest = &items[i]
 			a.index = i

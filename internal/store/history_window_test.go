@@ -303,3 +303,41 @@ func TestHistoryToolGroupSpansCompactionAndKeepsStandaloneCompactionOut(t *testi
 	}
 }
 
+func TestHistoryToolGroupAndSearchIgnorePersistedBrowserCompleteDirectives(t *testing.T) {
+	s := open(t)
+	w := workspace(t, s)
+	op, err := s.Accept(domain.Submission{OperationID: "bc-group", WorkspaceID: w.ID, Text: "check", Config: domain.RunConfig{Model: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upsert := func(item domain.Item) domain.Item {
+		t.Helper()
+		ev, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *ev.Item
+	}
+	first := upsert(domain.Item{ID: "cua", TurnID: "t", Kind: "tool", Presentation: "mcp", Name: "cua_repl · js", Status: "completed", Final: true})
+	upsert(domain.Item{ID: "bc", TurnID: "t", Kind: "assistant", Text: `::browser-complete{title="复现作者明细为空"}`, Status: "completed", Final: true})
+	second := upsert(domain.Item{ID: "cmd", TurnID: "t", Kind: "tool", Presentation: "command", Name: "git grep", Status: "completed", Final: true})
+	upsert(domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "找到原因了。", Status: "completed", Final: true})
+
+	page, err := s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, AroundID: first.ID, SummaryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantGroup := domain.HistoryToolGroup{ID: first.ID, TurnID: "t", First: first.Order, Last: second.Order, Count: 2}
+	if got := page.History.Groups; len(got) != 1 || got[0] != wantGroup {
+		t.Fatalf("persisted browser-complete split history tool group: got=%+v want=%+v", got, wantGroup)
+	}
+
+	matches, err := s.HistoryMatches(domain.HistorySearchQuery{SessionID: op.SessionID, Query: "复现作者明细为空"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches.Matches) != 0 {
+		t.Fatalf("persisted browser-complete matched history search: %+v", matches.Matches)
+	}
+}
+

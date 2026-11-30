@@ -183,3 +183,35 @@ func TestEmptyRequestReceiptDoesNotInflateTranscriptSpacing(t *testing.T) {
 		})
 	}
 }
+
+func TestPersistedBrowserCompleteDirectiveHiddenAndKeepsToolGroupMerged(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Items = []domain.Item{
+		{ID: "u", TurnID: "t", Kind: "user", Text: "排查作者信息为空", Status: "sent", Final: true},
+		{ID: "cua", TurnID: "t", Kind: "tool", Presentation: "mcp", Name: "cua_repl · js", Status: "completed", Final: true},
+		{ID: "bc", TurnID: "t", Kind: "assistant", Text: `::browser-complete{title="复现作者明细为空"}`, Status: "completed", Final: true},
+		{ID: "cmd", TurnID: "t", Kind: "tool", Presentation: "command", Name: "git grep", Status: "completed", Final: true},
+		{ID: "reply", TurnID: "t", Kind: "assistant", Text: "找到原因了。", Status: "completed", Final: true},
+	}
+	d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted}}
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	if ui.HasText("browser-complete") || ui.HasText("复现作者明细为空") {
+		t.Fatal("persisted browser-complete directive rendered in transcript body")
+	}
+	if !ui.HasText("2 次工具调用") {
+		t.Fatal("persisted browser-complete directive split tool call group")
+	}
+	if !ui.HasText("找到原因了。") {
+		t.Fatal("real assistant reply was not rendered")
+	}
+	if got := messageReplyText(d.Items, "t", ""); got != "找到原因了。" {
+		t.Fatalf("messageReplyText = %q, want %q", got, "找到原因了。")
+	}
+}

@@ -249,6 +249,9 @@ func (r *Runtime) readConversation(ctx context.Context, launch domain.LaunchCont
 				continue
 			}
 			n := normalizeItem(i, true)
+			if i.Type == "agentMessage" && strings.TrimSpace(i.Text) != "" && domain.HistorySpacer(n) {
+				continue
+			}
 			if i.Type == "userMessage" {
 				var content []wire.Input
 				if err := json.Unmarshal(i.Content, &content); err != nil {

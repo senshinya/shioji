@@ -260,6 +260,40 @@ func TestTranscriptRowsKeepOneReceiptOutsideDisclosuresAndActiveAtEnd(t *testing
 	}
 }
 
+func TestConversationAndWorkHidePersistedBrowserCompleteDirectives(t *testing.T) {
+	detail := domain.SessionDetail{
+		Turns: []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted}},
+		Items: []domain.Item{
+			{ID: "cua", TurnID: "t", Kind: "tool", Presentation: "mcp", Name: "cua_repl · js", Final: true},
+			{ID: "bc", TurnID: "t", Kind: "assistant", Text: `::browser-complete{title="复现作者明细为空"}`, Final: true},
+			{ID: "cmd", TurnID: "t", Kind: "tool", Presentation: "command", Name: "git grep", Final: true},
+			{ID: "reply", TurnID: "t", Kind: "assistant", Text: "找到原因了。", Final: true},
+		},
+	}
+	items := ConversationItems(detail)
+	if len(items) != 3 || items[0].ID != "cua" || items[1].ID != "cmd" || items[2].ID != "reply" {
+		t.Fatalf("ConversationItems = %+v, want [cua cmd reply]", items)
+	}
+	rows := TranscriptRows(items, detail.Turns, true, nil)
+	if len(rows) != 3 || rows[0].tool.Count != 2 || rows[0].End != 2 {
+		t.Fatalf("tool calls were split across browser-complete: %+v", rows)
+	}
+	if !slices.Equal(rows[2].Receipt.Reply, []string{"找到原因了。"}) {
+		t.Fatalf("reply receipt included browser-complete: %+v", rows[2].Receipt.Reply)
+	}
+
+	workItems := WorkConversationItems(domain.WorkDetail{
+		SessionID: "s",
+		Items: []domain.WorkItem{
+			{Item: domain.Item{ID: "bc", Kind: "assistant", Text: `::browser-complete{title="Checked"}`, Final: true}},
+			{Item: domain.Item{ID: "reply", Kind: "assistant", Text: "Done.", Final: true}},
+		},
+	}, nil)
+	if len(workItems) != 1 || workItems[0].ID != "reply" {
+		t.Fatalf("WorkConversationItems = %+v, want [reply]", workItems)
+	}
+}
+
 func TestAcceptedInsertedInputRetainsEarlierReplyFooter(t *testing.T) {
 	start := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	inserted := start.Add(80 * time.Second)

@@ -86,7 +86,7 @@ func childReplyFooters(items []domain.Item) map[string]string {
 		if item.TurnID != "" {
 			turn = item.TurnID
 		}
-		if item.Kind == "assistant" && item.Final && strings.TrimSpace(item.Text) != "" {
+		if item.Kind == "assistant" && item.Final && strings.TrimSpace(item.Text) != "" && !domain.HistorySpacer(item) {
 			lastID = item.ID
 			parts = append(parts, item.Text)
 		}
