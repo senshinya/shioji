@@ -83,21 +83,32 @@ func TestToolDisclosureKeepsClickedHeadingInPlace(t *testing.T) {
 		ui := n.NewTester(New(m, nil, "").View, 1440, 700)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 		before, _ := ui.Find("8 次工具调用")
-		for i, label := range []string{"8 次工具调用", "8 次工具调用"} {
-			if err := ui.Click(label); err != nil {
-				t.Fatal(err)
-			}
-			for _, delay := range []time.Duration{40, 180} {
-				ui.Advance(delay * time.Millisecond)
-				next := "8 次工具调用"
-				if i == 1 && delay == 180 {
-					next = "8 次工具调用"
-				}
-				after, ok := ui.Find(next)
-				if !ok || math.Abs(float64(after.Y-before.Y)) > .5 {
-					t.Fatalf("tool disclosure moved its clicked heading: reduced=%v action=%d delay=%v before=%+v after=%+v", reduced, i, delay, before, after)
-				}
-			}
+		if err := ui.Click("8 次工具调用"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Advance(40 * time.Millisecond)
+		mid, midOK := ui.Find("8 次工具调用")
+		ui.Advance(180 * time.Millisecond)
+		opened, openedOK := ui.Find("8 次工具调用")
+		if !midOK || !openedOK {
+			t.Fatalf("heading disappeared while opening: reduced=%v mid=%+v opened=%+v", reduced, mid, opened)
+		}
+		if !(opened.Y < before.Y-20 && opened.Y >= transcriptStartInset-1) {
+			t.Fatalf("lower disclosure did not clamped-reveal its tools: reduced=%v before=%+v opened=%+v", reduced, before, opened)
+		}
+		if !reduced && !(mid.Y < before.Y-1 && mid.Y > opened.Y+1) {
+			t.Fatalf("clamped reveal did not glide smoothly: before=%+v mid=%+v opened=%+v", before, mid, opened)
+		}
+		if reduced && math.Abs(float64(mid.Y-opened.Y)) > .5 {
+			t.Fatalf("reduced-motion reveal did not settle immediately: mid=%+v opened=%+v", mid, opened)
+		}
+		if err := ui.Click("8 次工具调用"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Advance(220 * time.Millisecond)
+		closed, ok := ui.Find("8 次工具调用")
+		if !ok || math.Abs(float64(closed.Y-before.Y)) > .5 {
+			t.Fatalf("collapsing did not return heading cleanly within content bounds: reduced=%v before=%+v closed=%+v", reduced, before, closed)
 		}
 	}
 }
@@ -201,12 +212,13 @@ func TestToolDisclosureCanReverseAndUserScrollReleasesAnchor(t *testing.T) {
 		t.Fatalf("reversing tool disclosure restarted its animation: %v -> %v", before, after)
 	}
 	ui.Advance(40 * time.Millisecond)
+	ui.Frame()
 	if err := ui.Click("8 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(180 * time.Millisecond)
 	heading, _ := ui.Find("8 次工具调用")
-	ui.Scroll(1300, 400, 0, 80)
+	ui.Scroll(1300, 400, 0, -80)
 	ui.Frame()
 	moved, ok := ui.Find("8 次工具调用")
 	if !ok || math.Abs(float64(moved.Y-heading.Y)) < 5 {

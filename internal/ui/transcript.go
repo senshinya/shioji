@@ -849,7 +849,7 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 		})
 	})
 	if button.Clicked() {
-		v.toggleToolGroup(c, row.group, index, button)
+		v.toggleToolGroup(c, row.group, index, button, live)
 	}
 }
 
@@ -921,7 +921,19 @@ func (v *View) toolProgressCaption(c *n.Context, t *n.Theme, phase string, start
 	})
 }
 
-func (v *View) toolRevealBudget(c *n.Context, list *n.ListState, heading n.Rect) float32 {
+// toolRevealBottomInset matches the conversation dock's Bottom(8) offset so
+// clamped reveals align the last exposed row above the composer surface.
+const toolRevealBottomInset = 8
+
+type pendingToolReveal struct {
+	sessionID string
+	group     string
+	headingY  float32
+	start     time.Time
+	duration  time.Duration
+}
+
+func (v *View) toolRevealBudget(c *n.Context, list *n.ListState, heading n.Rect, clampedReveal bool) float32 {
 	if list == nil {
 		return 0
 	}
@@ -936,34 +948,124 @@ func (v *View) toolRevealBudget(c *n.Context, list *n.ListState, heading n.Rect)
 	if heading.H <= 0 {
 		return max(120, visibleBottom-bounds.Y)
 	}
-	// Cover the visible room below the clicked heading plus a small buffer so
-	// trailing rows glide smoothly behind the composer without dead frames.
-	room := visibleBottom - (heading.Y + heading.H + 8) + 12
+	headingTop := heading.Y
+	if clampedReveal {
+		// Opening with a clamped reveal can lift the heading up to the top
+		// safe inset; budget the post-glide visible height so newly uncovered
+		// rows are not clipped during the 160ms animation.
+		headingTop = min(headingTop, bounds.Y+transcriptStartInset)
+	}
+	// Cover the visible room below the heading plus a small buffer so trailing
+	// rows glide smoothly behind the composer without dead frames.
+	room := visibleBottom - (headingTop + heading.H + 8) + 12
 	return min(bounds.H, max(120, room))
 }
 
-func (v *View) toggleToolGroup(c *n.Context, key string, index int, button n.Element) {
+func (v *View) toggleToolGroup(c *n.Context, key string, index int, button n.Element, live bool) {
 	to := float32(0)
 	opening := v.Model.ToolDisclosure(key).Closed()
 	if opening {
 		to = 1
 	}
+	now := c.Now()
+	baseDuration := motionAnimation(c, toolDisclosureDuration).Duration
+	v.pendingToolReveal = nil
 	var budget float32
+	var fromEnd bool
+	var clampedReveal bool
+	var headingY float32
 	if list := v.lists[v.Model.SessionID]; list != nil {
-		// Both directions preserve the same native heading as the reading anchor.
-		list.KeepRowWithinContent(index, button.Bounds().Y-list.Bounds(c).Y)
-		budget = v.toolRevealBudget(c, list, button.Bounds())
+		if opening && live && list.FollowingEnd() {
+			// Live running groups keep bottom-follow active while expanding,
+			// exposing their latest calls and trailing status above the composer.
+			budget = v.toolRevealBudget(c, list, n.Rect{}, false)
+			fromEnd = true
+		} else {
+			headingY = button.Bounds().Y - list.Bounds(c).Y
+			// Hold the clicked heading steady on the click frame (and strictly
+			// on collapse). When opening, applyPendingToolReveal upgrades this
+			// anchor to a clamped reveal once the child rows enter layout.
+			list.KeepRowWithinContent(index, headingY)
+			clampedReveal = opening
+			budget = v.toolRevealBudget(c, list, button.Bounds(), clampedReveal)
+		}
 	}
-	v.animateToolGroupBudget(key, to, c.Now(), motionAnimation(c, toolDisclosureDuration).Duration, budget)
+	duration := v.animateToolGroupBudget(key, to, now, baseDuration, budget, fromEnd)
+	if clampedReveal {
+		v.pendingToolReveal = &pendingToolReveal{
+			sessionID: v.Model.SessionID,
+			group:     key,
+			headingY:  headingY,
+			start:     now,
+			duration:  duration,
+		}
+	}
 	v.Model.SetToolDisclosure(key, v.Model.ToolDisclosure(key).Toggle())
 	c.AnimationFrame()
 }
 
-func (v *View) animateToolGroup(key string, to float32, now time.Time, duration time.Duration) {
-	v.animateToolGroupBudget(key, to, now, duration, 0)
+func (v *View) applyPendingToolReveal(c *n.Context, state *n.ListState, rows []transcriptRow) {
+	pending := v.pendingToolReveal
+	if pending == nil {
+		return
+	}
+	v.pendingToolReveal = nil
+	if state == nil || pending.sessionID != v.Model.SessionID || v.Model.ToolDisclosure(pending.group).Closed() {
+		return
+	}
+	headingRow := -1
+	for i, row := range rows {
+		if row.toolTitle && row.group == pending.group {
+			headingRow = i
+			break
+		}
+	}
+	if headingRow < 0 {
+		return
+	}
+	firstChild := headingRow + 1
+	endChild := firstChild
+	for endChild < len(rows) && rows[endChild].toolParent == pending.group {
+		endChild++
+	}
+	if endChild <= firstChild {
+		return
+	}
+	// When the expanded group sits at the tail of the transcript with only its
+	// turn footer (and optional separator gap) below it, include that trailing
+	// footer in the reveal span so short tail groups land cleanly at the true
+	// transcript end without clipping the footer or flashing "最新消息".
+	revealEnd := endChild
+	tail := endChild
+	for tail < len(rows) && (rows[tail].toolGap || rows[tail].footer != "") {
+		tail++
+	}
+	if tail == len(rows) {
+		revealEnd = tail
+	}
+	remaining := pending.duration
+	if !pending.start.IsZero() {
+		remaining = max(0, pending.duration-max(0, c.Now().Sub(pending.start)))
+	}
+	if v.reduceMotion {
+		remaining = 0
+	}
+	state.KeepRowRevealWithinContent(
+		headingRow+1,
+		pending.headingY,
+		firstChild+1,
+		revealEnd+1,
+		transcriptStartInset,
+		toolRevealBottomInset,
+		n.Animation{Duration: remaining, Ease: toolDisclosureEase},
+	)
 }
 
-func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, duration time.Duration, maxHeight float32) {
+func (v *View) animateToolGroup(key string, to float32, now time.Time, duration time.Duration) {
+	v.animateToolGroupBudget(key, to, now, duration, 0, false)
+}
+
+func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, duration time.Duration, maxHeight float32, fromEnd bool) time.Duration {
 	from := 1 - to
 	if motion := v.toolMotions[key]; motion != nil {
 		from, _ = motion.position(now)
@@ -977,7 +1079,8 @@ func (v *View) animateToolGroupBudget(key string, to float32, now time.Time, dur
 		v.toolMotions = map[string]*toolDisclosureMotion{}
 	}
 	duration = time.Duration(float32(duration) * max(to-from, from-to))
-	v.toolMotions[key] = &toolDisclosureMotion{from: from, to: to, start: now, duration: duration, maxHeight: maxHeight}
+	v.toolMotions[key] = &toolDisclosureMotion{from: from, to: to, start: now, duration: duration, maxHeight: maxHeight, fromEnd: fromEnd}
+	return duration
 }
 
 var rightChevron = svg("M8 5l5 5-5 5")

@@ -31,6 +31,14 @@ func TestListAnchorModes(t *testing.T) {
 	if !s.sentAnchor() || s.anchorPending() || s.pinGlide.value != 120 || s.pinGlide.moving {
 		t.Fatal("settled row adoption starts another glide")
 	}
+	s.KeepRowRevealWithinContent(12, 240, 13, 18, 56, 8, Animation{})
+	if !s.revealAnchor() || !s.animatedAnchor() || !s.anchorPending() || s.sentAnchor() {
+		t.Fatal("pending reveal anchor")
+	}
+	s.beginAnchor()
+	if s.anchorPending() || !s.revealAnchor() || !s.animatedAnchor() {
+		t.Fatal("reveal anchor lost its mode")
+	}
 	s.ReleaseRow()
 	if s.anchored() {
 		t.Fatal("released anchor remains active")

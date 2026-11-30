@@ -41,6 +41,8 @@ const (
 	listAnchorFixed
 	listAnchorReadingPending
 	listAnchorReading
+	listAnchorRevealPending
+	listAnchorReveal
 	listAnchorSendingPending
 	listAnchorSending
 	listAnchorEndPending
@@ -51,19 +53,24 @@ func (s *ListState) anchored() bool { return s.anchorMode != listAnchorNone }
 func (s *ListState) sentAnchor() bool {
 	return s.anchorMode == listAnchorSendingPending || s.anchorMode == listAnchorSending
 }
+func (s *ListState) revealAnchor() bool {
+	return s.anchorMode == listAnchorRevealPending || s.anchorMode == listAnchorReveal
+}
 func (s *ListState) animatedAnchor() bool {
-	return s.sentAnchor() || s.endAnchor() || s.anchorMode == listAnchorReadingPending || s.anchorMode == listAnchorReading
+	return s.sentAnchor() || s.endAnchor() || s.revealAnchor() || s.anchorMode == listAnchorReadingPending || s.anchorMode == listAnchorReading
 }
 func (s *ListState) endAnchor() bool {
 	return s.anchorMode == listAnchorEndPending || s.anchorMode == listAnchorEnd
 }
 func (s *ListState) anchorPending() bool {
-	return s.anchorMode == listAnchorReadingPending || s.anchorMode == listAnchorSendingPending || s.anchorMode == listAnchorEndPending
+	return s.anchorMode == listAnchorReadingPending || s.anchorMode == listAnchorRevealPending || s.anchorMode == listAnchorSendingPending || s.anchorMode == listAnchorEndPending
 }
 func (s *ListState) beginAnchor() {
 	switch s.anchorMode {
 	case listAnchorReadingPending:
 		s.anchorMode = listAnchorReading
+	case listAnchorRevealPending:
+		s.anchorMode = listAnchorReveal
 	case listAnchorSendingPending:
 		s.anchorMode = listAnchorSending
 	case listAnchorEndPending:
@@ -314,6 +321,10 @@ type ListState struct {
 	pinWithinContent bool
 	pinStartRow      int
 	pinEndTop        float64
+	pinRevealFirst   int
+	pinRevealEnd     int
+	pinRevealTop     float32
+	pinRevealBottom  float32
 	// A reader who leaves a sent-message anchor stays in reading mode even
 	// when removing its temporary end space makes all current rows fit.
 	followPaused bool
@@ -544,6 +555,23 @@ func (s *ListState) KeepRow(row int, y float32) {
 func (s *ListState) KeepRowWithinContent(row int, y float32) {
 	s.KeepRow(row, y)
 	s.pinWithinContent = true
+}
+
+// KeepRowRevealWithinContent keeps row at y DIPs below the list's top and,
+// when rows [first, end) would extend past the visible reading area above
+// EndOverlay (inset by bottomInset), glides row upward by the minimum distance
+// needed to expose them without lifting row above topInset. When the range
+// already fits, row stays stationary. Manual scrolling releases the anchor.
+func (s *ListState) KeepRowRevealWithinContent(row int, y float32, first, end int, topInset, bottomInset float32, animation Animation) {
+	s.KeepRowWithinContent(row, y)
+	if first >= end {
+		return
+	}
+	s.anchorMode = listAnchorRevealPending
+	s.pinTarget = float64(y)
+	s.pinAnimation = animation
+	s.pinRevealFirst, s.pinRevealEnd = first, end
+	s.pinRevealTop, s.pinRevealBottom = max(0, topInset), max(0, bottomInset)
 }
 
 // AnchorRow places a newly sent row at y below the viewport's top, reserving
@@ -863,6 +891,9 @@ func (s *ListState) sync(e *node, n int) {
 			row, ok := s.find(s.pinKey, s.pinRow, n)
 			if !ok {
 				s.anchorMode = listAnchorNone
+			} else if shift := row - s.pinRow; shift != 0 && s.revealAnchor() {
+				s.pinRevealFirst += shift
+				s.pinRevealEnd += shift
 			}
 			s.pinRow = row
 		}
@@ -1005,7 +1036,7 @@ func (s *ListState) plan(e *node, n int) (a, first, last int) {
 		a, y = max(0, min(s.pinRow, n-1)), s.pinY
 		if s.anchorMode == listAnchorEndPending && s.pinStartRow >= 0 {
 			a = min(s.pinStartRow, n-1)
-		} else if s.animatedAnchor() && !s.sentAnchor() {
+		} else if s.animatedAnchor() && !s.sentAnchor() && !s.revealAnchor() {
 			offset := s.wroteY
 			if !s.anchorPending() {
 				glide := s.pinGlide
@@ -1866,11 +1897,40 @@ func (e *node) layoutList(w, h float32) {
 			if s.endAnchor() {
 				release := float64(min(max(s.EndOverlayRelease, 0), s.endOverlayHeight))
 				s.pinTarget = H - padBottom - ht(a) + release
+			} else if s.anchorMode == listAnchorRevealPending {
+				minTop := max(padTop, float64(s.pinRevealTop))
+				visibleBottom := H - padBottom - float64(s.pinRevealBottom)
+				limit := max(0, visibleBottom-minTop)
+				first := max(a+1, min(s.pinRevealFirst, n))
+				end := max(first, min(s.pinRevealEnd, n))
+				lastMeasured := a
+				for i := first; i < end; i++ {
+					if !hs.knownFor(i, rowKey(i)) {
+						if !ensure(i) {
+							break
+						}
+					}
+					lastMeasured = i
+					if hs.naturalTop(i, gap)+hs.naturalHeight(i)-hs.naturalTop(a, gap) >= limit {
+						break
+					}
+				}
+				groupHeight := hs.naturalTop(lastMeasured, gap) + hs.naturalHeight(lastMeasured) - hs.naturalTop(a, gap)
+				hiddenBelow := max(0, s.pinY+groupHeight-visibleBottom)
+				roomAbove := max(0, s.pinY-minTop)
+				delta := min(hiddenBelow, roomAbove)
+				s.pinTarget = s.pinY - delta
 			}
 			target := min(s.pinTarget, padTop+hs.top(a, gap))
+			if s.revealAnchor() {
+				// Preserve the clicked row's exact vertical anchor coordinate.
+				target = s.pinTarget
+			}
 			if s.anchorPending() {
 				from := padTop + hs.top(a, gap) - s.wroteY
-				if startRow >= 0 {
+				if s.revealAnchor() {
+					from = s.pinY
+				} else if startRow >= 0 {
 					from = hs.top(a, gap) - hs.top(startRow, gap) + s.pinY
 				} else if s.endAnchor() && !s.KeepOffset {
 					// Measuring the new tail can change every estimated prefix
@@ -1882,7 +1942,7 @@ func (e *node) layoutList(w, h float32) {
 					from = min(max(from, target-H), target+H)
 				}
 				s.pinGlide = channel{value: from, target: from, at: e.c.now}
-				if e.c.rt.preferences().ReduceMotion {
+				if e.c.rt.preferences().ReduceMotion || s.revealAnchor() && (math.Abs(from-target) <= .5 || s.pinAnimation.Duration <= 0) {
 					s.pinGlide.value, s.pinGlide.target = target, target
 				} else {
 					headFor(&s.pinGlide, target, s.pinAnimation, e.c.now)
@@ -1928,6 +1988,9 @@ func (e *node) layoutList(w, h float32) {
 			if s.pinGlide.moving || s.pinGlide.pending {
 				e.c.rt.animating = true
 			}
+			if s.revealAnchor() && !s.pinGlide.moving && !s.pinGlide.pending {
+				s.anchorMode = listAnchorFixed
+			}
 			if s.endAnchor() && !s.pinGlide.moving && !s.pinGlide.pending {
 				s.anchorMode, s.following = listAnchorNone, s.FollowEnd
 			}
@@ -1941,7 +2004,7 @@ func (e *node) layoutList(w, h float32) {
 			}
 		}
 		ya = s.pinY
-		if s.animatedAnchor() && !s.sentAnchor() {
+		if s.animatedAnchor() && !s.sentAnchor() && !s.revealAnchor() {
 			// Keep only the viewport along a reading glide mounted, even
 			// when its destination is many screens away.
 			a, ya = s.anchorAt(padTop + hs.top(a, gap) - ya)

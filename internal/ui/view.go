@@ -149,6 +149,7 @@ type View struct {
 	replyFrame                                                                                                      uint64
 	replyLatestOrder                                                                                                int64
 	toolMotions                                                                                                     map[string]*toolDisclosureMotion
+	pendingToolReveal                                                                                               *pendingToolReveal
 	toolArrivals                                                                                                    *toolArrivalState
 	frameTime                                                                                                       time.Time
 	toolsAnimating                                                                                                  bool
@@ -1417,9 +1418,10 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 						// racing through offscreen rows behind the composer.
 						maxHeight := motion.maxHeight
 						if maxHeight <= 0 {
-							maxHeight = v.toolRevealBudget(c, state, n.Rect{})
+							maxHeight = v.toolRevealBudget(c, state, n.Rect{}, false)
 						}
 						reveal.MaxHeight = maxHeight
+						reveal.FromEnd = motion.fromEnd
 					}
 				}
 				state.Reveals = append(state.Reveals, reveal)
@@ -1475,6 +1477,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	v.anchorHistoryRows(c, state, rows)
 	v.anchorSentMessage(c, state, rows)
 	v.positionFind(c, state, rows)
+	v.applyPendingToolReveal(c, state, rows)
 	rowBounds := map[string]n.Rect{}
 	history := n.List(c.Key("history:"+viewKey), state, historyEndRow+1, func(row int) {
 		if row == 0 {

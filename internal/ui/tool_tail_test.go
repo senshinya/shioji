@@ -163,16 +163,18 @@ func TestToolTailDisclosureAnchorsTheTitle(t *testing.T) {
 		ui.Advance(time.Second)
 		closed, _ := ui.Find("76 次工具调用")
 		ui.Click("76 次工具调用")
+		prevY := closed.Y
 		for i := 0; i < 16; i++ {
 			ui.Advance(time.Second / 60)
 			current, ok := ui.Find("76 次工具调用")
-			if !ok || math.Abs(float64(current.Y-closed.Y)) > 1 {
-				t.Fatal("opening does not hand the clicked place to its top title", closed, current)
+			if !ok || current.Y < transcriptStartInset-1 || current.Y > prevY+.5 {
+				t.Fatalf("opening large disclosure lost its clamped top anchor (reduced=%v frame=%d): closed=%+v prev=%v current=%+v", reduced, i, closed, prevY, current)
 			}
+			prevY = current.Y
 		}
 		before, ok := ui.Find("76 次工具调用")
-		if !ok {
-			t.Fatal("expanded title did not remain visible")
+		if !ok || math.Abs(float64(before.Y-transcriptStartInset)) > 1 {
+			t.Fatalf("expanded large title did not clamp at top safe inset (reduced=%v): %+v", reduced, before)
 		}
 		if err := ui.Click("76 次工具调用"); err != nil {
 			t.Fatal(err)

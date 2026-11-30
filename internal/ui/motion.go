@@ -16,6 +16,12 @@ type toolDisclosureMotion struct {
 	start     time.Time
 	duration  time.Duration
 	maxHeight float32
+	fromEnd   bool
+}
+
+func toolDisclosureEase(t float32) float32 {
+	u := 1 - max(0, min(1, t))
+	return 1 - u*u
 }
 
 // Move through the same uneased position in either direction so collapsing
@@ -31,8 +37,7 @@ func (m *toolDisclosureMotion) position(now time.Time) (float32, bool) {
 
 func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
 	position, active := m.position(now)
-	u := 1 - position
-	return 1 - u*u, active
+	return toolDisclosureEase(position), active
 }
 
 // All custom native controls share one interruptible, neutral feedback layer.
