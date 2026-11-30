@@ -2,11 +2,12 @@ package ui
 
 import (
 	"encoding/json"
-	n "github.com/egoist/mygo/ui"
 	"math"
-	"shioji/internal/domain"
 	"testing"
 	"time"
+
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/domain"
 )
 
 func TestModelHoverKeepsControlsAwayFromItsEdges(t *testing.T) {
@@ -14,17 +15,32 @@ func TestModelHoverKeepsControlsAwayFromItsEdges(t *testing.T) {
 	info := domain.HarnessInfo{ID: "custom", State: domain.RuntimeReady, Models: []domain.Model{{ID: "sol", Name: "GPT Sol"}}}
 	ui := n.NewTester(func(c *n.Context) {
 		n.Column(c).Fill().Padding(32).Children(func() {
-			n.Column(c).FillWidth().Clip().Label("配置列表容器").Children(func() { v.deviceModels(c, c.Theme(), "local", info) })
+			n.Column(c).FillWidth().PaddingX(configurationHoverInset).Clip().Label("配置列表容器").Children(func() { v.deviceModels(c, c.Theme(), "local", info) })
 		})
 	}, 624, 240)
+	const scale = 2
+	ui.SetScale(scale)
 	ui.Advance(time.Second)
-	row, _ := ui.Find("模型：GPT Sol")
-	star, _ := ui.Find("收藏 GPT Sol")
-	toggle, _ := ui.Find("在模型菜单显示 GPT Sol")
-	viewport, _ := ui.Find("模型列表区域")
-	clip, _ := ui.Find("配置列表容器")
-	if star.X-max(row.X, clip.X) < 7.5 || min(row.X+row.W, clip.X+clip.W)-toggle.X-toggle.W < 7.5 {
-		t.Fatal("model row hover hugs controls", row, star, toggle)
+	find := func(label string) n.Rect {
+		t.Helper()
+		box, ok := ui.Find(label)
+		if !ok {
+			t.Fatalf("missing model list element %q", label)
+		}
+		return box
+	}
+	row := find("模型：GPT Sol")
+	star := find("收藏 GPT Sol")
+	toggle := find("在模型菜单显示 GPT Sol")
+	viewport := find("模型列表区域")
+	clip := find("配置列表容器")
+	ui.Move(row.X+row.W/2, row.Y+row.H/2)
+	ui.Advance(time.Second)
+	frame := ui.Image()
+	background := frame.RGBAAt(int((row.X+2)*scale), int((row.Y+row.H/2)*scale))
+	starInk := float32(sidebarInkBounds(t, frame, star, scale, background).Min.X) / scale
+	if starInk-max(row.X, clip.X) < 7.5 || min(row.X+row.W, clip.X+clip.W)-toggle.X-toggle.W < 7.5 {
+		t.Fatal("model row hover hugs controls", row, starInk, toggle)
 	}
 	if row.X < viewport.X-.5 || row.X+row.W > viewport.X+viewport.W+.5 {
 		t.Fatal("model hover padding clipped by viewport", row, viewport)

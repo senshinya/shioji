@@ -75,15 +75,16 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 	} else if p.AgentStatus == "不可用" {
 		p.Title = "Agent 不可用"
 	}
-	if service := state.WorkerService; service != nil && service.Phase == app.WorkerUpdating {
+	phase := connectionPhase(state.Connected, state.ConnectionPhase, state.Paths)
+	if service := state.WorkerService; service != nil && service.Phase == app.WorkerUpdating && phase != app.ConnectionUnavailable {
 		p.WorkerReady = false
 		p.WorkerStatus = "更新中"
 		p.Title = "执行服务正在更新"
 		p.Busy = true
-	}
-	phase := connectionPhase(state.Connected, state.ConnectionPhase, state.Paths)
-	if state.WorkerService != nil && state.WorkerService.Phase == app.WorkerUpdating {
-		// An update can intentionally take the service offline.
+		if !state.Connected {
+			p.AgentReady, p.AgentBusy = false, false
+			p.AgentStatus = "状态未知"
+		}
 	} else if phase == app.ConnectionSwitching || phase == app.ConnectionSyncing || phase == app.ConnectionSyncFailed || !state.Connected {
 		p.Title = connectionPhaseLabel(phase)
 		if !state.Connected && state.ConnectionPhase == app.ConnectionIdle && phase == app.ConnectionOpening && v.Controller == nil {
@@ -207,7 +208,7 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 		icon = v.deviceDefaultIcon(key)
 	}
 	root.Children(func() {
-		n.Row(c).FillWidth().Height(configurationControlHeight).Gap(8).AlignItems(n.Center).Children(func() {
+		n.Row(c).FillWidth().Height(configurationRowHeight).Gap(8).AlignItems(n.Center).Children(func() {
 			font := n.Font{Family: t.Font, Size: 14, Weight: 500}
 			color := t.TextMuted
 			if projection.WorkerReady && projection.AgentReady && !projection.Busy {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,87 @@ func TestCatalogRefreshCreatesSessionOnlyOnRequest(t *testing.T) {
 	}
 	if again := probe(false).Readiness(); again.State == domain.RuntimeReady || len(again.Models) != 0 {
 		t.Fatalf("background probe restored a catalog after logout: %+v", again)
+	}
+}
+
+func TestCatalogRechecksPreviouslyConfirmedProfileAfterExecutableReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		otherProfile bool
+		loggedOut    bool
+	}{
+		{name: "same profile"},
+		{name: "different profile", otherProfile: true},
+		{name: "authorization revoked", loggedOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, log := fixtureAdapter(t)
+			dir := t.TempDir()
+			options := harness.StartOptions{CatalogOnly: true, CatalogDirectory: dir, RefreshCatalog: true}
+			first, err := adapter.Start(t.Context(), options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := first.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "model-catalog.json")
+			saved := readCatalog(path)
+			if tc.otherProfile {
+				saved.Profile = "other-profile"
+				if err := saveCatalog(dir, path, saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			info, err := os.Stat(adapter.Executable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := info.ModTime().Add(time.Second)
+			if err := os.Chtimes(adapter.Executable, changed, changed); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(log); err != nil {
+				t.Fatal(err)
+			}
+			if tc.loggedOut {
+				if err := os.WriteFile(log+".auth-required", nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			options.RefreshCatalog = false // Worker startup and installation watcher.
+			next, err := adapter.Start(t.Context(), options)
+			if next != nil {
+				t.Cleanup(func() { _ = next.Close(context.Background()) })
+			}
+			if tc.loggedOut {
+				var setup *harness.SetupError
+				if !errors.As(err, &setup) || setup.Issue != domain.RuntimeSignInRequired || !hasMethod(log, "session/new") {
+					t.Fatalf("expected the current executable to detect revoked authorization: %v", err)
+				}
+				if saved := readCatalog(path); saved.Version != "" {
+					t.Fatal("revoked authorization left the former catalog available")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ready := next.Readiness()
+			if tc.otherProfile {
+				if hasMethod(log, "session/new") || ready.Account != nil || len(ready.Models) != 0 {
+					t.Fatalf("another profile triggered discovery: %+v", ready)
+				}
+				return
+			}
+			if ready.State != domain.RuntimeReady || ready.Account == nil || ready.Account.State != "authenticated" || !hasMethod(log, "session/close") {
+				t.Fatalf("automatic replacement check did not confirm readiness: %+v", ready)
+			}
+			if current := readCatalog(path); current.Version == saved.Version || current.Models.Account == nil {
+				t.Fatal("replacement check did not persist the updated catalog")
+			}
+		})
 	}
 }
 

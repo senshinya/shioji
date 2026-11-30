@@ -54,8 +54,7 @@ func TestWaitDurationStaysBesideHeading(t *testing.T) {
 					if !ok {
 						t.Fatal("missing duration value")
 					}
-					headingWidth, _ := n.ShapeText("等待", n.Font{Family: v.Model.Preferences.InterfaceFont, Size: 12}, 0).Size()
-					if math.Abs(float64(value.X-(label.X+headingWidth+6))) > 1 || math.Abs(float64((value.Y+value.H)-(label.Y+label.H))) > 1 {
+					if math.Abs(float64(value.X-(label.X+label.W+6))) > 1 || math.Abs(float64((value.Y+value.H)-(label.Y+label.H))) > 1 {
 						t.Fatalf("duration was stacked instead of inline: label=%+v value=%+v", label, value)
 					}
 					if value.X+value.W > float32(width)-19 {
@@ -112,7 +111,7 @@ func TestWaitTimelineUsesAlignedUniformTypography(t *testing.T) {
 						if !ok {
 							t.Fatal("missing wait status")
 						}
-						font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: 12}
+						font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: transcriptCaptionSize}
 						width, _ := n.ShapeText(activityStatus(status), font, 0).Size()
 						if math.Abs(float64(caption.W-width)) > .5 {
 							t.Errorf("status does not share the heading's font size: width=%g want=%g", caption.W, width)

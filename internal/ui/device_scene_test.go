@@ -76,7 +76,7 @@ func TestDeviceStatusSceneNeverTreatsCachedReadinessAsLive(t *testing.T) {
 		want       string
 	}{
 		{"ready", true, domain.RuntimeReady, true, "设备已就绪"},
-		{"offline", false, domain.RuntimeReady, true, "连接已断开"},
+		{"offline", false, domain.RuntimeReady, true, "连接不可用"},
 		{"unavailable", true, domain.RuntimeUnavailable, true, "Agent 不可用"},
 		{"refreshing", true, domain.RuntimeRefreshing, true, "正在确认 Agent"},
 		{"disabled", true, domain.RuntimeReady, false, "配置 Agent"},
@@ -85,6 +85,12 @@ func TestDeviceStatusSceneNeverTreatsCachedReadinessAsLive(t *testing.T) {
 			v := readyDeviceSceneView()
 			s := v.Model.DeviceStates["air"]
 			s.Connected = tc.connected
+			if !s.Connected {
+				s.ConnectionPhase = app.ConnectionUnavailable
+				for i := range s.Paths {
+					s.Paths[i].Phase = app.PathUnavailable
+				}
+			}
 			s.Readiness.Harnesses[0].State = tc.agent
 			s.Readiness.Harnesses[0].Configured = tc.configured
 			ui := n.NewTester(v.View, 1240, 900)
@@ -97,6 +103,40 @@ func TestDeviceStatusSceneNeverTreatsCachedReadinessAsLive(t *testing.T) {
 			}
 			saveNativeSkillImage(t, ui, "readiness-"+tc.name+".png")
 		})
+	}
+}
+
+func TestOfflineDevicePageShowsUnknownRuntimeAndBackgroundStatus(t *testing.T) {
+	v := readyDeviceSceneView()
+	state := v.Model.DeviceStates["air"]
+	state.Connected, state.ConnectionPhase = false, app.ConnectionReconnecting
+	for i := range state.Paths {
+		state.Paths[i].Phase = app.PathUnavailable
+	}
+	state.WorkerService = &app.WorkerService{
+		OperationID: "completed", OperationPhase: "applied",
+		Background: &domain.BackgroundService{State: "failed", Message: "Connection timed out during banner exchange"},
+	}
+	ui := n.NewTester(v.View, 1240, 900)
+	ui.Advance(time.Second)
+	projection := v.deviceSceneProjection("air", state, time.Now())
+	if projection.Title != "连接不可用" || projection.AgentReady || projection.WorkerReady || projection.AgentBusy || projection.Busy {
+		t.Errorf("unreachable routes misrepresented in the status scene: %+v", projection)
+	}
+	if _, visible := ui.Find("登录后启动服务开关"); visible || !ui.HasText("状态未知") || ui.HasText("banner exchange") {
+		t.Fatalf("offline background status looks like an observed setting: %v", ui.Texts())
+	}
+	saveNativeSkillImage(t, ui, "offline-device-status.png")
+	state.WorkerService.Background = &domain.BackgroundService{State: "enabled"}
+	ui.Frame()
+	if !ui.HasText("上次已开启") {
+		t.Fatal("offline registration lost its last confirmed value")
+	}
+	state.Connected, state.ConnectionPhase = true, app.ConnectionIdle
+	ui.Frame()
+	ui.Advance(time.Second)
+	if _, visible := ui.Find("登录后启动服务开关"); !visible || ui.HasText("上次已开启") {
+		t.Fatal("background switch did not return after reconnecting")
 	}
 }
 
@@ -386,6 +426,53 @@ func TestDeviceSceneSectionsShareEdgesAndVerticalRhythm(t *testing.T) {
 		workspace, ok := ui.Find("设备工作区区域")
 		if !ok || math.Abs(float64(area.X-workspace.X)) > 1 || math.Abs(float64(area.X+area.W-workspace.X-workspace.W)) > 1 {
 			t.Fatal("workspace tab reading edges differ", area, workspace)
+		}
+	}
+}
+
+func TestDeviceTabsAlignFirstContentRow(t *testing.T) {
+	for _, width := range []int{600, 1240} {
+		for _, tab := range []string{"Agent", "Profile"} {
+			t.Run(fmt.Sprintf("%d-%s", width, tab), func(t *testing.T) {
+				v := readyDeviceSceneView()
+				state := v.Model.DeviceStates["air"]
+				state.WorkerMinor = protocol.AgentProfileMinor - 1
+				if tab == "Profile" {
+					state.WorkerMinor = protocol.AgentProfileMinor
+				}
+				ui := n.NewTester(v.View, width, 860)
+				ui.SetDark(width == 600)
+				find := func(label string) n.Rect {
+					t.Helper()
+					rect, ok := ui.Find(label)
+					if !ok {
+						t.Fatal("missing", label, ui.Texts())
+					}
+					return rect
+				}
+				var firstGap float32
+				for i, item := range []struct{ tab, text, capture string }{
+					{"设备设置", "设备已就绪", "settings"},
+					{tab, "Custom Agent", tab},
+					{"工作区", "Remote", "workspaces-" + tab},
+				} {
+					if i > 0 {
+						if err := ui.Click(item.tab); err != nil {
+							t.Fatal(err)
+						}
+					}
+					ui.Advance(time.Second)
+					saveNativeSkillImage(t, ui, fmt.Sprintf("%d-%s.png", width, item.capture))
+					header, text := find(item.tab), find(item.text)
+					gap := text.Y - (header.Y + header.H)
+					if i == 0 {
+						firstGap = gap
+					}
+					if gap < 0 || gap > 16 || math.Abs(float64(gap-firstGap)) > 1 {
+						t.Errorf("%s first line starts %.1f DIP below the tabs (settings: %.1f DIP), want aligned within 1 DIP and at most 16 DIP below", item.tab, gap, firstGap)
+					}
+				}
+			})
 		}
 	}
 }

@@ -192,6 +192,12 @@ func TestQuotaPanelDynamicCodexDeepSeekTabsAndHeightCap(t *testing.T) {
 			if ui.HasText("5h") || ui.HasText("无 5h 窗口") || ui.HasText("无速率窗口") {
 				t.Fatalf("fabricated 5h window or filler copy appeared: %v", ui.Texts())
 			}
+			panel, _ = ui.Find("全局快捷面板")
+			remaining, _ := ui.Find("68%")
+			// Below the percentage row, allow room for the progress bar and the bottom inset.
+			if gap := panel.Y + panel.H - remaining.Y - remaining.H; gap < 21 || gap > 23 {
+				t.Errorf("unexpected space below the quota percentage: %.1f DIP", gap)
+			}
 
 			// Tight spacing between tab bar and detail header (< 12 DIP gap).
 			tabBar, ok1 := ui.Find("额度 Profile 切换栏")
@@ -220,6 +226,11 @@ func TestQuotaPanelDynamicCodexDeepSeekTabsAndHeightCap(t *testing.T) {
 			}
 			if ui.HasText("后重置") {
 				t.Fatalf("DeepSeek balance-only view must not display reset times: %v", ui.Texts())
+			}
+			panel, _ = ui.Find("全局快捷面板")
+			breakdown, _ := ui.Find("充值 ¥100.00 · 赠金 ¥28.40")
+			if gap := panel.Y + panel.H - breakdown.Y - breakdown.H; gap < 13 || gap > 15 {
+				t.Errorf("unexpected space below the balance breakdown: %.1f DIP", gap)
 			}
 		})
 	}

@@ -535,7 +535,8 @@ func (c *Controller) Run(ctx context.Context) {
 	var pendingBackground *backgroundRequest
 	checkBackground := func(action string, job *Job) {
 		remote := c.authenticatedWorker()
-		if (remote.Run == nil && c.WorkerBinary == "") || (nativeWorker && (remote.Run == nil || client == nil)) {
+		if (remote.Run == nil && c.WorkerBinary == "") || (nativeWorker && (remote.Run == nil || client == nil)) ||
+			(client == nil && c.configuredSSH() != nil) {
 			if job != nil {
 				finishWorkerJob(*job, errors.New("请连接执行设备后再操作后台服务"))
 			}
@@ -827,12 +828,13 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		state, e := observer.observe(call, nil, candidate)
 		if state != nil {
-			if state.OperationPhase == "applied" && state.Phase != WorkerUpdateFailed {
-				state.Phase = WorkerUpdating
-				state.Message = "更新已提交，正在重新连接"
-			}
-			if e != nil {
-				state.Message = e.Error()
+			switch {
+			case state.OperationPhase == "applied" && state.Phase != WorkerUpdateFailed:
+				// Keep the completed receipt without projecting activity for a disconnected worker.
+				state.Phase, state.Message = "", ""
+			case e != nil && (state.Phase == WorkerUpdating || state.Phase == WorkerWaiting):
+				state.Phase = WorkerUpdateUnconfirmed
+				state.Message = "重新连接后继续核对更新结果"
 			}
 			publishService(state)
 		}

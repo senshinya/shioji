@@ -34,7 +34,7 @@ deepseek 通过执行设备上的独立 Profile 接入。新增时选择 Agent �
 
 设备设置的 Google 登录由所属 worker 启动官方 `agy acp --login`。控制端打开 Google 授权页，将一次性授权码或对应回调地址送回原登录进程。取消会结束该进程组。凭据由执行设备的 CLI 保存。授权结果与模型目录分别确认。已有 Gemini API key、Enterprise 和 Agent Platform 配置继续由设备的原生 CLI 管理。[官方认证说明](https://antigravity.google/docs/install) · [Lody 登录方式](https://github.com/LodyAI/Lody/blob/2e1bb69/apps/cli/src/agent/README.md#authentication)
 
-后台探测执行 ACP 握手并读取适用于当前可执行文件和设备配置目录的缓存。显式配置或重新检测会用空的探测会话获取模型、思考强度和执行模式。每个执行会话持有独立 ACP 进程，恢复时重新核对模型、思考强度和模式。Plan 是 Antigravity 的执行模式，进入 Plan 时使用默认权限选项。未确认的输入在恢复时保持待核对。
+后台探测执行 ACP 握手并读取适用于当前可执行文件和设备配置目录的缓存。已确认账号的 Profile 在 agy 可执行文件变更后，会用空的探测会话重新核验账号和目录。首次发现仍由显式配置或重新检测触发，获取模型、思考强度和执行模式。每个执行会话持有独立 ACP 进程，恢复时重新核对模型、思考强度和模式。Plan 是 Antigravity 的执行模式，进入 Plan 时使用默认权限选项。未确认的输入在恢复时保持待核对。
 
 Antigravity 会话可以选择 YOLO。新会话以 `--dangerously-skip-permissions` 启动。现有会话切换后，所属 worker 立即一次性批准待处理及之后的工具审批，不弹出权限请求或审批通知。以启动参数进入 YOLO 的会话在空闲后回收原进程，随后可以恢复人工审批。
 
