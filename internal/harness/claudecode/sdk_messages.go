@@ -19,7 +19,7 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 	switch kind.Type {
 	case "system":
 		switch kind.Subtype {
-		case "compact_boundary", "local_command_output", "permission_denied",
+		case "compact_boundary", "local_command_output", "permission_denied", "status",
 			"task_started", "task_progress", "task_notification":
 		default:
 			return nil

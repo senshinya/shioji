@@ -257,6 +257,9 @@ func (r *runtime) ActivateHistory(ctx context.Context, s domain.Session, prepare
 	r.lastResult = completedResult{}
 	r.lateToolTurns = nil
 	r.workRunIDs = nil
+	r.settledWork = nil
+	r.settledWorkOrder = nil
+	r.pendingWork = nil
 	r.mcp = nil
 	r.mcpRevision = ""
 	r.resetTaskState()

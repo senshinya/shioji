@@ -16,7 +16,7 @@ type steerInput struct {
 
 func (t *activeTurn) ownsFrame(in frame) bool {
 	if t.workContinuation && in.Origin.Kind == "task-notification" {
-		return in.Type == "result"
+		return in.Type != "user"
 	}
 	return in.matchesInput(func(id string) bool {
 		_, pending := t.pendingSteer[id]

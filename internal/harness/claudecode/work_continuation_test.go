@@ -280,3 +280,349 @@ export function query({ prompt }) {
 		}
 	}
 }
+
+func TestClaudeWorkContinuationWithoutUserReplayMatchesRealCLISequence(t *testing.T) {
+	db, sid := sdkTestStore(t)
+	r := runtime{
+		turn:    sdkTestTurn("turn-1"),
+		session: domain.Session{ID: sid, ThreadID: "thread-1"},
+		opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			_, err := db.Apply(sid, e)
+			return err
+		}},
+	}
+	if _, err := db.Apply(sid, domain.Event{Type: "turn", Turn: &r.turn.turn}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Root turn spawns 3 background agents and settles while all 3 keep running.
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"agent-1","task_type":"local_agent"}],"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"agent-1","tool_use_id":"call-1","task_type":"local_agent","is_backgrounded":true,"description":"探索后端逻辑","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"agent-2","tool_use_id":"call-2","task_type":"local_agent","is_backgrounded":true,"description":"探索前端逻辑","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"agent-3","tool_use_id":"call-3","task_type":"local_agent","is_backgrounded":true,"description":"梳理接口定义","session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-1","content":[{"type":"text","text":"已派发 3 个后台代理。"}]},"session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","uuid":"res-1","user_message_uuid":"turn-1","num_turns":1,"terminal_reason":"completed","session_id":"thread-1"}`,
+	)
+	if r.turn != nil {
+		t.Fatalf("turn 1 should have completed: %+v", r.turn)
+	}
+
+	// Subagent child activity and subagent-owned foreground bash while root is idle must NOT start a continuation turn.
+	feedSDK(t, &r,
+		`{"type":"stream_event","parent_tool_use_id":"call-1","event":{"type":"message_start","message":{"id":"sub-msg-1"}},"session_id":"thread-1"}`,
+		`{"type":"assistant","parent_tool_use_id":"call-1","message":{"id":"sub-msg-1","content":[{"type":"text","text":"subagent working"}]},"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"sub-bash-1","owned_by_subagent":true,"is_backgrounded":false,"task_type":"local_bash","description":"git status","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_notification","task_id":"sub-bash-1","status":"completed","summary":"git status","session_id":"thread-1"}`,
+	)
+	if r.turn != nil || len(r.pendingWork) != 0 {
+		t.Fatalf("subagent activity falsely triggered root continuation: turn=%+v pending=%+v", r.turn, r.pendingWork)
+	}
+
+	// Agent 1 finishes: real CLI 2.1.x sequence omits synthetic user(task-notification) replay.
+	// It starts immediately on system/status: requesting right after system/init.
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"agent-2"},{"task_id":"agent-3"}],"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_updated","task_id":"agent-1","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_notification","task_id":"agent-1","tool_use_id":"call-1","status":"completed","summary":"后端探索完成","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"init","uuid":"init-wake-1","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"status","status":"requesting","uuid":"wake-1","session_id":"thread-1"}`,
+	)
+	if r.turn == nil || !r.turn.workContinuation || r.turn.turn.ID != "wake-1" {
+		t.Fatalf("expected continuation turn wake-1 to start on status=requesting, got %+v", r.turn)
+	}
+	feedSDK(t, &r,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-w1"}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"收到后端探索结果，继续等待其余 2 个。"}},"session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-w1","content":[{"type":"text","text":"收到后端探索结果，继续等待其余 2 个。"}]},"session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"num_turns":1,"terminal_reason":"completed","uuid":"res-w1","session_id":"thread-1","usage":{"input_tokens":120,"output_tokens":30}}`,
+	)
+	if r.turn != nil {
+		t.Fatalf("wake-1 should have settled: %+v", r.turn)
+	}
+
+	// Agent 2 and Agent 3 both finish before the next wake starts, preceded by an empty num_turns=0 lifecycle result.
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"task_notification","task_id":"agent-2","tool_use_id":"call-2","status":"completed","summary":"前端探索完成","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_notification","task_id":"agent-3","tool_use_id":"call-3","status":"completed","summary":"接口梳理完成","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"init","uuid":"init-empty","session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"is_error":false,"num_turns":0,"result":"","terminal_reason":"completed","uuid":"res-empty","session_id":"thread-1"}`,
+	)
+	if r.turn != nil {
+		t.Fatalf("empty num_turns=0 lifecycle result should not open a turn: %+v", r.turn)
+	}
+	if len(r.pendingWork) != 2 {
+		t.Fatalf("empty lifecycle result should preserve pending notifications, got %+v", r.pendingWork)
+	}
+
+	// Fallback path: continuation starts directly on stream_event without system/status: requesting.
+	feedSDK(t, &r,
+		`{"type":"stream_event","uuid":"wake-2","event":{"type":"message_start","message":{"id":"msg-w2"}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"全部 3 个子代理已汇总完成。"}},"session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-w2","content":[{"type":"text","text":"全部 3 个子代理已汇总完成。"}]},"session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"num_turns":1,"terminal_reason":"completed","uuid":"res-w2","session_id":"thread-1","usage":{"input_tokens":240,"output_tokens":60}}`,
+	)
+
+	detail, err := db.Session(sid, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Turns) != 3 {
+		t.Fatalf("want 3 turns (initial + 2 continuations), got %d: %+v", len(detail.Turns), detail.Turns)
+	}
+	if detail.Turns[1].ID != "wake-1" || detail.Turns[1].Presentation != domain.WorkContinuationPresentation || detail.Turns[1].Status != domain.ExecutionCompleted {
+		t.Fatalf("unexpected wake-1 turn: %+v", detail.Turns[1])
+	}
+	if detail.Turns[2].ID != "wake-2" || detail.Turns[2].Presentation != domain.WorkContinuationPresentation || detail.Turns[2].Status != domain.ExecutionCompleted {
+		t.Fatalf("unexpected wake-2 turn: %+v", detail.Turns[2])
+	}
+
+	var markers []domain.Item
+	var replies []string
+	for _, item := range detail.Items {
+		if item.Presentation == domain.WorkContinuationPresentation {
+			markers = append(markers, item)
+		}
+		if (item.TurnID == "wake-1" || item.TurnID == "wake-2") && item.Kind == "assistant" {
+			replies = append(replies, item.Text)
+		}
+	}
+	if len(markers) != 2 {
+		t.Fatalf("expected 2 continuation markers, got %+v", markers)
+	}
+	if markers[0].TurnID != "wake-1" || markers[0].Name != "子代理已完成，自动继续 · 探索后端逻辑" {
+		t.Fatalf("unexpected first marker: %+v", markers[0])
+	}
+	if markers[1].TurnID != "wake-2" || markers[1].Name != "全部子代理已完成，自动继续" {
+		t.Fatalf("unexpected batched final marker: %+v", markers[1])
+	}
+	if len(replies) != 2 || replies[0] != "收到后端探索结果，继续等待其余 2 个。" || replies[1] != "全部 3 个子代理已汇总完成。" {
+		t.Fatalf("unexpected continuation replies: %+v", replies)
+	}
+	if detail.Session.Completion == nil || detail.Session.Completion.TurnID != "wake-2" || detail.Session.Completion.Pending || !detail.Session.Completion.Unread {
+		t.Fatalf("expected completion attention on wake-2, got %+v", detail.Session.Completion)
+	}
+}
+
+func TestClaudeLateTaskNotificationDuringActiveTurnTriggersNextContinuation(t *testing.T) {
+	var turns []domain.Turn
+	var items []domain.Item
+	r := runtime{
+		turn:    sdkTestTurn("human-1"),
+		session: domain.Session{ID: "s", ThreadID: "thread-1"},
+		opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			if e.Turn != nil {
+				turns = append(turns, *e.Turn)
+			}
+			if e.Item != nil {
+				items = append(items, *e.Item)
+			}
+			return nil
+		}},
+	}
+
+	// Turn 1 spawns agent-1 and agent-2.
+	// agent-1 completes early, then Turn 1 has another tool_result round (consuming agent-1).
+	// agent-2 completes late right before Turn 1's result (no subsequent tool round).
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"task_started","task_id":"agent-1","task_type":"local_agent","is_backgrounded":true,"description":"早期代理","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"agent-2","task_type":"local_agent","is_backgrounded":true,"description":"尾部代理","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_notification","task_id":"agent-1","status":"completed","summary":"early done","session_id":"thread-1"}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-x","content":"ok"}]},"session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"主轮次收尾"}]},"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_notification","task_id":"agent-2","status":"completed","summary":"late done","session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","uuid":"res-1","user_message_uuid":"human-1","num_turns":2,"session_id":"thread-1"}`,
+	)
+	if r.turn != nil {
+		t.Fatalf("turn 1 should have finished: %+v", r.turn)
+	}
+	if len(r.pendingWork) != 1 || r.pendingWork[0].taskID != "agent-2" {
+		t.Fatalf("expected only late agent-2 notification to stay pending across result, got %+v", r.pendingWork)
+	}
+
+	// Claude immediately wakes to deliver agent-2's result.
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"init","uuid":"init-w","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"status","status":"requesting","uuid":"wake-late","session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"已处理尾部代理结果"}]},"session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"num_turns":1,"uuid":"res-w","session_id":"thread-1"}`,
+	)
+	if len(turns) != 3 {
+		t.Fatalf("want 3 turn events (human-1 end, wake-late start, wake-late end), got %+v", turns)
+	}
+	if turns[1].ID != "wake-late" || turns[1].Presentation != domain.WorkContinuationPresentation || turns[2].Status != domain.ExecutionCompleted {
+		t.Fatalf("unexpected continuation lifecycle: %+v", turns)
+	}
+	var marker string
+	for _, item := range items {
+		if item.Presentation == domain.WorkContinuationPresentation {
+			marker = item.Name
+		}
+	}
+	if marker != "全部子代理已完成，自动继续 · 尾部代理" {
+		t.Fatalf("unexpected continuation marker for late agent-2: %q", marker)
+	}
+}
+
+func TestClaudeSDKBridgeTracksRealSequenceContinuationSteerInterruptAndContext(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for the SDK bridge fixture")
+	}
+	sdk := filepath.Join(t.TempDir(), "sdk.mjs")
+	fixture := `
+export function query({ prompt }) {
+  let interruptResolve;
+  let interrupted = false;
+  let steeredUUID;
+  return {
+    async initializationResult() { return { commands: [] }; },
+    async getContextUsage({ detail }) {
+      if (detail !== "summary") throw new Error("context should be local");
+      return { totalTokens: 88000, rawMaxTokens: 200000 };
+    },
+    async interrupt({ cancelQueued }) {
+      if (!cancelQueued) throw new Error("expected cancelQueued");
+      interrupted = true;
+      interruptResolve?.();
+      return { cancelled: [], still_queued: [] };
+    },
+    async *[Symbol.asyncIterator]() {
+      const iter = prompt[Symbol.asyncIterator]();
+      const first = await iter.next();
+      if (first.done) return;
+      const message = first.value;
+
+      // Turn 1 spawns two background subagents and ends.
+      yield { type: "system", subtype: "task_started", task_id: "a1", task_type: "local_agent", is_backgrounded: true, session_id: "thread-1" };
+      yield { type: "system", subtype: "task_started", task_id: "a2", task_type: "local_agent", is_backgrounded: true, session_id: "thread-1" };
+      yield { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Turn 1 done" }] }, session_id: "thread-1" };
+      yield { type: "result", uuid: "res-1", user_message_uuid: message.uuid, subtype: "success", num_turns: 1, session_id: "thread-1" };
+
+      // Idle child activity must not start a continuation.
+      yield { type: "stream_event", parent_tool_use_id: "call-1", uuid: "child-stream", event: { type: "message_start", message: { id: "cm1" } }, session_id: "thread-1" };
+      yield { type: "system", subtype: "task_started", task_id: "sub-bash", owned_by_subagent: true, is_backgrounded: false, task_type: "local_bash", session_id: "thread-1" };
+      yield { type: "system", subtype: "task_notification", task_id: "sub-bash", status: "completed", session_id: "thread-1" };
+
+      // Agent 1 finishes: empty num_turns=0 lifecycle result followed by real continuation (NO user replay frame).
+      yield { type: "system", subtype: "task_notification", task_id: "a1", status: "completed", session_id: "thread-1" };
+      yield { type: "system", subtype: "init", uuid: "init-empty", session_id: "thread-1" };
+      yield { type: "result", uuid: "res-empty", origin: { kind: "task-notification" }, subtype: "success", is_error: false, num_turns: 0, result: "", terminal_reason: "completed", session_id: "thread-1" };
+
+      yield { type: "system", subtype: "init", uuid: "init-1", session_id: "thread-1" };
+      yield { type: "system", subtype: "status", status: "requesting", uuid: "wake-1", session_id: "thread-1" };
+      // Wait for client steer on wake-1.
+      const steerMsg = await iter.next();
+      steeredUUID = steerMsg.value?.uuid;
+      yield { type: "command_lifecycle", command_uuid: steeredUUID, state: "started", session_id: "thread-1" };
+      yield { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Continuation 1 + steer" }] }, session_id: "thread-1" };
+      yield { type: "result", uuid: "res-wake-1", origin: { kind: "task-notification" }, user_message_uuids: [steeredUUID], subtype: "success", num_turns: 1, session_id: "thread-1" };
+
+      // Agent 2 finishes: continuation 2 starts on status=requesting and waits for interrupt.
+      yield { type: "system", subtype: "task_notification", task_id: "a2", status: "completed", session_id: "thread-1" };
+      yield { type: "system", subtype: "init", uuid: "init-2", session_id: "thread-1" };
+      yield { type: "system", subtype: "status", status: "requesting", uuid: "wake-2", session_id: "thread-1" };
+      await new Promise((resolve) => {
+        if (interrupted) resolve();
+        else interruptResolve = resolve;
+      });
+      yield { type: "result", uuid: "res-wake-2", origin: { kind: "task-notification" }, subtype: "success", num_turns: 1, terminal_reason: "aborted_streaming", session_id: "thread-1" };
+    },
+    close() {},
+  };
+}`
+	if err := os.WriteFile(sdk, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "agent-sdk.mjs", sdk)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = input.Close()
+		_ = cmd.Wait()
+	}()
+	send := func(payload map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := input.Write(append(raw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := bufio.NewScanner(output)
+	nextFrame := func() map[string]any {
+		t.Helper()
+		if !read.Scan() {
+			t.Fatalf("bridge exited early: %v", read.Err())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(read.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	send(map[string]any{"type": "start", "thread": "thread-1", "binary": "/fixture/claude", "configuration": map[string]any{}})
+	if ready := nextFrame(); ready["type"] != "ready" {
+		t.Fatalf("expected ready frame, got %+v", ready)
+	}
+	send(map[string]any{"type": "prompt", "thread": "thread-1", "uuid": "human-1", "content": []map[string]any{{"type": "text", "text": "start"}}})
+
+	var sawSteerStarted, sawWake1Context, sawWake2Interrupt, sawWake2Result bool
+	for !(sawSteerStarted && sawWake1Context && sawWake2Interrupt && sawWake2Result) {
+		msg := nextFrame()
+		switch msg["type"] {
+		case "system":
+			if msg["subtype"] == "status" && msg["status"] == "requesting" {
+				switch msg["uuid"] {
+				case "wake-1":
+					send(map[string]any{
+						"type": "steer", "thread": "thread-1", "uuid": "steer-1", "turn": "wake-1",
+						"content": []map[string]any{{"type": "text", "text": "顺便也检查一下单测"}},
+					})
+				case "wake-2":
+					send(map[string]any{"type": "interrupt", "thread": "thread-1", "uuid": "wake-2"})
+				}
+			}
+		case "command_lifecycle":
+			if msg["command_uuid"] == "steer-1" {
+				if msg["state"] == "refused" {
+					t.Fatalf("steer on real-sequence continuation turn was refused: %+v", msg)
+				}
+				if msg["state"] == "started" {
+					sawSteerStarted = true
+				}
+			}
+		case "context_usage":
+			if msg["uuid"] == "res-empty" {
+				t.Fatalf("empty num_turns=0 task-notification result should not trigger context_usage: %+v", msg)
+			}
+			if msg["uuid"] == "res-wake-1" && msg["used_tokens"] == float64(88000) && msg["limit_tokens"] == float64(200000) {
+				sawWake1Context = true
+			}
+		case "interrupt_applied":
+			if msg["uuid"] == "wake-2" {
+				sawWake2Interrupt = true
+			}
+		case "result":
+			if msg["uuid"] == "res-wake-2" && msg["terminal_reason"] == "aborted_streaming" {
+				sawWake2Result = true
+			}
+		}
+	}
+}

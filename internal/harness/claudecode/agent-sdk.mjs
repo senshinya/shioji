@@ -53,7 +53,8 @@ async function run() {
   function open(thread, resume, config, mcp, revision) {
     const prompts = new Readable({ objectMode: true, read() {} });
     const connection = { thread, config, prompts, mcp, revision, skillCommands: new Set(),
-      inputIDs: new Set(), pendingSteers: new Set(), running: false };
+      inputIDs: new Set(), pendingSteers: new Set(), workTasks: new Map(), workRunIDs: new Map(),
+      pendingWork: false, running: false };
     const session = query({
       prompt: prompts,
       options: {
@@ -180,14 +181,18 @@ async function run() {
     try {
       for await (const message of session) {
         if (closed || active !== connection) return;
+        observeWorkTasks(connection, message);
         observeWorkContinuation(connection, message);
         observeSteers(connection, message);
         const ownedResult = message.type === "result" && ownsResult(connection, message);
         if (ownedResult) {
+          const interrupted = Boolean(connection.interruption) ||
+            message.terminal_reason === "aborted_tools" || message.terminal_reason === "aborted_streaming";
           connection.goalKey = undefined;
           connection.acceptsSteers = false;
           connection.running = false;
           connection.workContinuation = false;
+          if (interrupted) connection.pendingWork = false;
           if (connection.interruption) await connection.interruption;
         }
         await emit(message);
@@ -216,17 +221,100 @@ async function run() {
     }
   }
 
+  function isEmptyTaskNotificationResult(message) {
+    return (
+      message.type === "result" &&
+      message.origin?.kind === "task-notification" &&
+      message.subtype === "success" &&
+      !message.is_error &&
+      message.num_turns === 0 &&
+      !message.result &&
+      (!message.terminal_reason || message.terminal_reason === "completed")
+    );
+  }
+
+  function isChildWorkFrame(message) {
+    return Boolean(
+      message.parent_tool_use_id ||
+      (message.agent_id && (message.type === "user" || message.type === "assistant" || message.type === "stream_event"))
+    );
+  }
+
+  function hasToolResultBlock(message) {
+    const content = message.message?.content;
+    return Array.isArray(content) && content.some((block) => block?.type === "tool_result");
+  }
+
+  function isWorkContinuationStart(message) {
+    if (message.user_message_uuid || message.user_message_uuids?.length) return false;
+    if (message.origin?.kind && message.origin.kind !== "task-notification") return false;
+    if (message.type === "stream_event" || message.type === "assistant") return true;
+    if (message.type === "system") {
+      return message.subtype === "compact_boundary" ||
+        (message.subtype === "status" && (message.status === "requesting" || message.status === "compacting"));
+    }
+    return false;
+  }
+
+  function observeWorkTasks(connection, message) {
+    if (start.title) return;
+    if (message.type === "system" && message.task_id) {
+      const taskID = message.task_id;
+      const exists = connection.workTasks.has(taskID);
+      const runID = connection.workRunIDs.get(taskID) || "";
+      const incomingRunID = message.run_id || "";
+      if (message.subtype === "task_started") {
+        if (!connection.running || (!message.is_backgrounded && message.task_type !== "local_agent") ||
+            (runID && incomingRunID <= runID) || (exists && !incomingRunID)) {
+          return;
+        }
+        if (incomingRunID) connection.workRunIDs.set(taskID, incomingRunID);
+        connection.workTasks.set(taskID, true);
+        return;
+      }
+      if (message.subtype === "task_notification") {
+        if (!exists || incomingRunID !== runID) return;
+        if (!["completed", "failed", "stopped", "cancelled", "interrupted"].includes(message.status)) return;
+        connection.workTasks.delete(taskID);
+        connection.pendingWork = true;
+      }
+      return;
+    }
+    if (connection.running && !isChildWorkFrame(message) && message.type === "user" && !message.isReplay && hasToolResultBlock(message)) {
+      if (!message.origin?.kind || message.origin.kind === "human") {
+        const ids = message.user_message_uuids?.length ? message.user_message_uuids : [message.user_message_uuid].filter(Boolean);
+        if (!ids.length || ids.some((id) => connection.inputIDs.has(id))) {
+          connection.pendingWork = false;
+        }
+      }
+    }
+  }
+
   function observeWorkContinuation(connection, message) {
-    if (start.title || connection.running || message.type !== "user" || message.origin?.kind !== "task-notification") return;
+    if (start.title || connection.running || connection.pendingSteers.size > 0) return;
+    if (message.type === "system" && message.task_id) return;
+    if (isChildWorkFrame(message)) return;
+    if (isEmptyTaskNotificationResult(message)) return;
+    let trigger = false;
+    if (message.origin?.kind === "task-notification") {
+      trigger = message.type === "user" || message.type === "result" || isWorkContinuationStart(message);
+    } else if (connection.pendingWork && isWorkContinuationStart(message)) {
+      trigger = true;
+    }
+    if (!trigger) return;
     connection.turn = message.uuid || "";
     connection.inputIDs = new Set(message.uuid ? [message.uuid] : []);
     connection.pendingSteers.clear();
+    connection.pendingWork = false;
     connection.running = true;
     connection.workContinuation = true;
     connection.acceptsSteers = true;
   }
 
   function ownsResult(connection, message) {
+    if (isEmptyTaskNotificationResult(message)) {
+      return false;
+    }
     if (message.origin?.kind === "task-notification") {
       return Boolean(connection.workContinuation);
     }
@@ -283,6 +371,7 @@ async function run() {
           active.turn = message.uuid;
           active.inputIDs = new Set([message.uuid]);
           active.pendingSteers.clear();
+          active.pendingWork = false;
           active.running = true;
           active.workContinuation = false;
           active.goalKey = message.goal_key;

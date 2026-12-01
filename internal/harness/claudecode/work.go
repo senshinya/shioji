@@ -17,6 +17,10 @@ type settledWorkInfo struct {
 	kind, title, state string
 }
 
+type pendingWorkNotification struct {
+	taskID, kind, title, state, summary string
+}
+
 func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 	work, exists := r.work[in.TaskID]
 	runID := r.workRunIDs[in.TaskID]
@@ -89,7 +93,17 @@ func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 			return nil
 		}
 		work.Latest, work.CompletedAt, work.CanStop = boundedText(r.redact(in.Summary), 4096), &now, false
-		return r.settleWork(in.TaskID, work)
+		if err := r.settleWork(in.TaskID, work); err != nil {
+			return err
+		}
+		r.rememberPendingWork(pendingWorkNotification{
+			taskID:  in.TaskID,
+			kind:    work.Kind,
+			title:   work.Title,
+			state:   work.State,
+			summary: in.Summary,
+		})
+		return nil
 	default:
 		return nil
 	}
@@ -301,6 +315,57 @@ func (r *runtime) rememberSettledWork(taskID string, work domain.WorkActivity) {
 	r.settledWork[taskID] = settledWorkInfo{kind: work.Kind, title: work.Title, state: work.State}
 }
 
+func (r *runtime) rememberPendingWork(entry pendingWorkNotification) {
+	for i, existing := range r.pendingWork {
+		if entry.taskID != "" && existing.taskID == entry.taskID {
+			r.pendingWork[i] = entry
+			return
+		}
+	}
+	r.pendingWork = append(r.pendingWork, entry)
+	if len(r.pendingWork) > 32 {
+		r.pendingWork = r.pendingWork[len(r.pendingWork)-32:]
+	}
+}
+
+func isEmptyTaskNotificationSuccess(in frame) bool {
+	return in.Type == "result" &&
+		in.Origin.Kind == "task-notification" &&
+		in.Subtype == "success" &&
+		!in.IsError &&
+		in.NumTurns != nil && *in.NumTurns == 0 &&
+		in.ResultText == "" &&
+		in.TerminalReason != "aborted_tools" && in.TerminalReason != "aborted_streaming" &&
+		terminalFailure(in, "") == ""
+}
+
+func isWorkContinuationStart(in frame) bool {
+	if in.UserMessageUUID != "" || len(in.UserMessageUUIDs) > 0 {
+		return false
+	}
+	if in.Origin.Kind != "" && in.Origin.Kind != "task-notification" {
+		return false
+	}
+	switch in.Type {
+	case "stream_event", "assistant":
+		return true
+	case "system":
+		return in.Subtype == "compact_boundary" ||
+			in.Subtype == "status" && (in.Status == "requesting" || in.Status == "compacting")
+	default:
+		return false
+	}
+}
+
+func hasToolResult(blocks contentBlocks) bool {
+	for _, block := range blocks {
+		if block.Type == "tool_result" {
+			return true
+		}
+	}
+	return false
+}
+
 type taskNotificationSummary struct {
 	taskID  string
 	status  string
@@ -372,7 +437,7 @@ func clipContinuationTitle(text string, limit int) string {
 	return strings.TrimSpace(string(runes[:limit-1])) + "…"
 }
 
-func (r *runtime) workContinuationLabel(in frame) string {
+func (r *runtime) workContinuationLabel(in frame, pending []pendingWorkNotification) string {
 	notifications := parseTaskNotifications(in.Message.Content)
 	allDone := len(r.work) == 0
 
@@ -394,6 +459,22 @@ func (r *runtime) workContinuationLabel(in frame) string {
 		}
 		return fmt.Sprintf("%d 个后台任务已完成，自动继续", len(notifications))
 	}
+	if len(notifications) == 0 && len(pending) > 1 {
+		allAgents := true
+		for _, n := range pending {
+			if n.kind != "agent" {
+				allAgents = false
+				break
+			}
+		}
+		if allAgents {
+			if allDone {
+				return "全部子代理已完成，自动继续"
+			}
+			return fmt.Sprintf("%d 个子代理已完成，自动继续", len(pending))
+		}
+		return fmt.Sprintf("%d 个后台任务已完成，自动继续", len(pending))
+	}
 
 	var info settledWorkInfo
 	var matched bool
@@ -405,6 +486,11 @@ func (r *runtime) workContinuationLabel(in frame) string {
 		if matched && info.state != "" {
 			status = info.state
 		}
+	} else if len(pending) == 1 {
+		n := pending[0]
+		info = settledWorkInfo{kind: n.kind, title: n.title, state: n.state}
+		matched = true
+		status, summary = n.state, n.summary
 	} else if len(r.settledWorkOrder) > 0 {
 		lastID := r.settledWorkOrder[len(r.settledWorkOrder)-1]
 		info, matched = r.settledWork[lastID]
@@ -447,6 +533,8 @@ func (r *runtime) workContinuationLabel(in frame) string {
 }
 
 func (r *runtime) beginWorkContinuation(in frame) error {
+	pending := r.pendingWork
+	r.pendingWork = nil
 	turnID := in.UUID
 	if turnID == "" {
 		turnID = domain.NewID()
@@ -474,7 +562,7 @@ func (r *runtime) beginWorkContinuation(in frame) error {
 		TurnID:       t.turn.ID,
 		Kind:         "activity",
 		Presentation: domain.WorkContinuationPresentation,
-		Name:         r.workContinuationLabel(in),
+		Name:         r.workContinuationLabel(in, pending),
 		Status:       "completed",
 		Final:        true,
 	}

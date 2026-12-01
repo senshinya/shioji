@@ -68,6 +68,7 @@ type runtime struct {
 	workReplies        map[string]chan bool
 	settledWork        map[string]settledWorkInfo
 	settledWorkOrder   []string
+	pendingWork        []pendingWorkNotification
 	lateToolTurns      []lateToolTurn
 	taskList           taskListState
 }
@@ -161,6 +162,7 @@ type frame struct {
 	Background                   bool   `json:"is_backgrounded"`
 	Status, Description, Summary string
 	Origin                       struct{ Kind string }
+	NumTurns                     *int   `json:"num_turns"`
 	IsError                      bool   `json:"is_error"`
 	TerminalReason               string `json:"terminal_reason"`
 	APIErrorStatus               int    `json:"api_error_status"`
@@ -552,6 +554,7 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	}
 	r.settledWork = nil
 	r.settledWorkOrder = nil
+	r.pendingWork = nil
 	r.turn = t
 	event := map[string]any{"type": "prompt", "thread": r.session.ThreadID, "uuid": t.uuid, "content": input.Blocks, "configuration": claudeTurnConfig(config)}
 	addSkillCommand(event, input)
@@ -870,6 +873,9 @@ func (r *runtime) processFrame(in frame) error {
 	if in.ParentToolUseID != "" || in.AgentID != "" && (in.Type == "user" || in.Type == "assistant" || in.Type == "stream_event") {
 		return r.observeWorkItem(in)
 	}
+	if isEmptyTaskNotificationSuccess(in) {
+		return nil
+	}
 	if in.Origin.Kind == "task-notification" {
 		if in.Type == "user" {
 			if t == nil && !r.title {
@@ -877,7 +883,12 @@ func (r *runtime) processFrame(in frame) error {
 			}
 			return nil
 		}
-		if in.Type != "result" || t == nil || !t.workContinuation {
+		if t == nil && !r.title && (in.Type == "result" || isWorkContinuationStart(in)) {
+			if err := r.beginWorkContinuation(in); err != nil {
+				return err
+			}
+			t = r.turn
+		} else if t == nil || !t.workContinuation {
 			return nil
 		}
 	}
@@ -925,6 +936,12 @@ func (r *runtime) processFrame(in frame) error {
 			}
 		}
 		return nil
+	}
+	if t == nil && !r.title && len(r.pendingWork) > 0 && isWorkContinuationStart(in) {
+		if err := r.beginWorkContinuation(in); err != nil {
+			return err
+		}
+		t = r.turn
 	}
 	if in.Type == "user" && !in.IsReplay || in.Type == "assistant" {
 		if err := r.observeToolResults(t, in); err != nil {
@@ -992,6 +1009,9 @@ func (r *runtime) processFrame(in frame) error {
 	case "user":
 		if in.UUID == t.uuid && in.IsReplay {
 			r.confirm(t, nil)
+		}
+		if !in.IsReplay && hasToolResult(in.Message.Content) {
+			r.pendingWork = nil
 		}
 	case "stream_event":
 		r.confirm(t, nil)
@@ -1122,6 +1142,9 @@ func (r *runtime) processFrame(in frame) error {
 			r.recordReceipt(operation, terminal)
 		}
 		r.rememberUnsettledTools(t)
+		if terminal.Status == domain.ExecutionInterrupted {
+			r.pendingWork = nil
+		}
 		r.turn = nil
 		return r.emit(domain.Event{Type: "turn", Turn: &terminal, GoalProgress: t.goal})
 	}
