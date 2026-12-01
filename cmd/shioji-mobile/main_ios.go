@@ -1013,7 +1013,7 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 	if editor != nil {
 		switch method {
 		case "turn.enqueue":
-			editor.queueMotion.arrival, editor.queueMotion.arrivalSource = in.OperationID, editor.inputBounds
+			editor.queueMotion.enqueue(in.OperationID, editor.inputBounds)
 		case "turn.steer", "session.submit":
 			send := &editor.sendScroll
 			send.begin(in.OperationID, m.ConnectionEpoch, editor.inputBounds, method == "turn.steer", false)
@@ -1029,12 +1029,11 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 				motion := editor.sendScroll
 				motion.workspace = in.WorkspaceID
 				a.newSessionSend = &mobileFirstSubmission{mobileSendScroll: motion, input: in, list: ui.ListState{FollowEnd: true}}
-				editor.sendScroll.operation = ""
-			} else if !in.Continue && (!send.steer || send.keyboardComposer) {
+				editor.sendScroll.finishCurrent()
+			} else if !in.Continue && !send.steer {
 				send.provisional = &domain.Item{
 					ID: "input:" + in.OperationID, TurnID: turn, Kind: "user", Status: "dispatching", Final: true,
 					Text: in.Text, Attachments: in.Attachments, Skills: in.Skills, ReferencePositions: in.ReferencePositions,
-					SentAt: new(send.began),
 				}
 			}
 		}

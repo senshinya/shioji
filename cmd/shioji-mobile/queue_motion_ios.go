@@ -10,6 +10,14 @@ import (
 	"shioji/internal/domain"
 )
 
+const mobileQueueArrivalDuration = 360 * time.Millisecond
+
+type mobileQueueArrival struct {
+	operation string
+	source    ui.Rect
+	started   time.Time
+}
+
 type mobileQueueSource struct {
 	bounds ui.Rect
 	left   time.Time
@@ -17,15 +25,87 @@ type mobileQueueSource struct {
 }
 
 type mobileQueueMotion struct {
-	epoch, arrival, animating string
-	arrivalSource             ui.Rect
-	display                   domain.QueueState
-	sources                   map[string]mobileQueueSource
-	consumed                  string
-	following                 bool
+	epoch     string
+	arrivals  []*mobileQueueArrival
+	display   domain.QueueState
+	sources   map[string]mobileQueueSource
+	consumed  string
+	following bool
 }
 
 const queueSourceLifetime = 5 * time.Second
+
+func (m *mobileQueueMotion) enqueue(operation string, source ui.Rect) {
+	if operation == "" {
+		return
+	}
+	for _, a := range m.arrivals {
+		if a.operation == operation {
+			a.source = source
+			return
+		}
+	}
+	m.arrivals = append(m.arrivals, &mobileQueueArrival{
+		operation: operation,
+		source:    source,
+	})
+}
+
+func (m *mobileQueueMotion) arrivalFor(operation string) *mobileQueueArrival {
+	for _, a := range m.arrivals {
+		if a.operation == operation {
+			return a
+		}
+	}
+	return nil
+}
+
+func (m *mobileQueueMotion) syncArrivals(c *ui.Context, q domain.QueueState) bool {
+	if len(m.arrivals) == 0 {
+		return false
+	}
+	now := c.Now()
+	reduce := c.Preferences().ReduceMotion
+	active := false
+	m.arrivals = slices.DeleteFunc(m.arrivals, func(a *mobileQueueArrival) bool {
+		if a == nil || a.operation == "" {
+			return true
+		}
+		present := slices.ContainsFunc(q.Items, func(item domain.QueueItem) bool {
+			return item.Input.OperationID == a.operation
+		})
+		if !present {
+			// Keep awaiting while not yet started only briefly; once started and gone, drop it.
+			return !a.started.IsZero()
+		}
+		if reduce {
+			return true
+		}
+		if a.started.IsZero() {
+			a.started = now
+		}
+		if now.Sub(a.started) >= mobileQueueArrivalDuration {
+			return true
+		}
+		active = true
+		c.AnimationFrame()
+		return false
+	})
+	return active
+}
+
+func (a *mobileQueueArrival) progress(c *ui.Context) float32 {
+	if a == nil || a.started.IsZero() || c.Preferences().ReduceMotion {
+		return 1
+	}
+	elapsed := c.Now().Sub(a.started)
+	if elapsed >= mobileQueueArrivalDuration {
+		return 1
+	}
+	p := max(float32(elapsed)/float32(mobileQueueArrivalDuration), 0)
+	c.AnimationFrame()
+	return mobileSendEase(p)
+}
 
 func (m *mobileQueueMotion) remember(item domain.QueueItem, bounds ui.Rect) {
 	if item.Input.OperationID == "" || bounds.W <= 0 {
@@ -41,7 +121,7 @@ func (m *mobileQueueMotion) remember(item domain.QueueItem, bounds ui.Rect) {
 
 func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, items []domain.Item, epoch string, send *mobileSendScroll, animate bool) {
 	if m.epoch != epoch {
-		m.epoch, m.sources, m.consumed = epoch, nil, ""
+		m.epoch, m.sources, m.consumed, m.arrivals = epoch, nil, "", nil
 	}
 	m.following = animate
 	if m.consumed != "" && !slices.ContainsFunc(queue.Items, func(item domain.QueueItem) bool {
@@ -73,7 +153,7 @@ func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, item
 			continue
 		}
 		delete(m.sources, operation)
-		if animate && send.operation == "" {
+		if animate && (send.operation == "" || send.started) {
 			steer := source.turn != "" && source.turn == item.TurnID
 			send.begin(operation, epoch, source.bounds, steer, true)
 			if steer && len(queue.Items) == 1 && queue.Items[0].Input.OperationID == operation {
@@ -89,8 +169,8 @@ func (m *mobileQueueMotion) steerDeparture(c *ui.Context, send *mobileSendScroll
 		return 0, false, false
 	}
 	operation := m.display.Items[0].Input.OperationID
-	if send.operation == operation && send.steer && send.queued && (send.started || m.following) {
-		return 1 - send.progress, send.started, true
+	if motion := send.motionFor("input:" + operation); motion != nil && motion.steer && motion.queued && (motion.started || m.following) {
+		return 1 - motion.progress, motion.started, true
 	}
 	if source := m.sources[operation]; m.following && active && source.turn != "" && !source.left.IsZero() {
 		// The queue update can also arrive first. Keep the panel in place

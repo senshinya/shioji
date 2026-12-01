@@ -423,6 +423,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		if submissionCaption != "" && pending != nil && pending.ID == "input:"+submission.operation &&
 			!slices.ContainsFunc(items, func(item domain.Item) bool { return item.ID == pending.ID }) {
 			// The worker's item uses the same key and takes over this row.
+			if pending.SentAt == nil || pending.SentAt.IsZero() {
+				now := c.Now()
+				pending.SentAt = &now
+			}
 			first := len(items)
 			items = append(slices.Clip(items), *pending)
 			at := len(transcript)
@@ -487,8 +491,11 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	canAnimate := motionAllowed && state.FollowingEnd()
 	canReveal := interactive && canAnimate
 	steer := ui.Local(frame, "steer-footer", func() steerFooterHandoff { return steerFooterHandoff{} })
-	localHandoff := submission != nil && submission.operation != ""
-	transcript = steer.project(c, scope, transcript, items, a.model.UncertainSubmissions, canReveal && !localHandoff)
+	var onSteerHandoff func(string)
+	if draft != nil {
+		onSteerHandoff = draft.sendScroll.markAfterToolFooter
+	}
+	transcript = steer.project(c, scope, transcript, items, a.model.UncertainSubmissions, canReveal, onSteerHandoff)
 	turns := projection.turns
 
 	var workTurn domain.Turn
@@ -511,14 +518,26 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		}
 	}
 	var toolsShowProgress bool
+	var liveToolGroupKey string
+	groupOpen := make(map[string]bool, len(groups))
+	for _, group := range groups {
+		groupOpen[group.Key] = group.Open
+	}
 	localSteer := submission != nil && submission.operation != "" && draft.sendScroll.steer && !draft.sendScroll.queued
 	if workLive && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
 		for first, group := range groups {
 			if group.Live && items[first].TurnID == workTurn.ID {
 				toolsShowProgress = true
+				liveToolGroupKey = group.Key
 				break
 			}
 		}
+	}
+	timeline.syncToolStopMotion(c, stop, detail.Turns, groupOpen, canAnimate)
+	if toolsShowProgress {
+		timeline.runningGroup, timeline.runningTurn = liveToolGroupKey, workTurn.ID
+	} else {
+		timeline.runningGroup, timeline.runningTurn = "", ""
 	}
 	compactionGrouped := false
 	if liveCompaction != "" {
@@ -583,8 +602,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if (toolsShowProgress || liveEmptyReasoning) && !stop.pending() && len(transcript) > 0 {
 		last := transcript[len(transcript)-1]
 		if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
-			if canReveal && !localHandoff {
-				steer.observeDelegated(workTurn.ID, last.Receipt.AfterInput)
+			if canReveal {
+				var toolStatus, reasoningStatus *steerToolStatus
+				if toolsShowProgress && liveToolGroupKey != "" {
+					toolStatus = &steerToolStatus{groupKey: liveToolGroupKey, phase: workCaption, started: workStart}
+				} else if liveEmptyReasoning {
+					reasoningStatus = &steerToolStatus{groupKey: liveReasoning, phase: workCaption, started: workStart}
+				}
+				steer.observeDelegated(workTurn.ID, last.Receipt.AfterInput, toolStatus, reasoningStatus)
 			}
 			// The tool group or empty live reasoning row already draws the live status.
 			// A second, empty receipt would still reserve the transcript row's padding.
@@ -658,8 +683,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			break
 		}
 	}
+	var steerTool *steerToolStatus
+	var steerOutOpacity float32
+	if steer.active(c.Now()) && steer.toolOnly && steer.tool != nil {
+		steerTool = steer.tool
+		steerOutOpacity = steer.outgoingOpacity(c)
+	}
 	displayRows, baseToDisplay, toolReveals := timeline.buildDisplayRows(
-		c, projection, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, liveCompaction, target != "", offset,
+		c, projection, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, liveCompaction, target != "", offset, preview != nil, steerTool, steerOutOpacity,
 	)
 	rows := len(displayRows) + offset
 	if newer {
@@ -671,7 +702,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	state.FollowAnimation = nil
 	// Measure the cached tail while disconnected or awaiting history, so a
 	// background refresh has a starting position. Item entrances remain live-only.
-	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion {
+	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) {
 		state.FollowAnimation = &conversationui.TranscriptFollowAnimation
 	}
 	sendMotion := initial.motion
@@ -700,14 +731,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 		draft.queueMotion.observe(c, detail.Queue, items, a.model.ConnectionEpoch, sendMotion, canAnimate)
-		sendMotion.reveal(c, frame, state, a.model, items, transcript, baseToDisplay, offset, motionAllowed)
+		sendMotion.reveal(c, frame, state, a.model, items, transcript, baseToDisplay, offset, motionAllowed, steer.holding(c.Now()))
 	}
 	state.SkipAnchor = func(index int) bool {
 		if index < offset || index-offset >= len(displayRows) {
 			return true
 		}
 		d := displayRows[index-offset]
-		return d.row.Footer != "" || d.kind == mobileRowToolStatus
+		return d.row.Footer != "" || d.kind == mobileRowToolStatus || d.kind == mobileRowToolGap
 	}
 	state.Key = func(index int) any {
 		switch {
@@ -728,9 +759,11 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					return transcriptToolStatusKey(d.group.Key + ":outside")
 				}
 				return transcriptToolStatusKey(d.group.Key)
+			case mobileRowToolGap:
+				return transcriptToolGapKey(d.gapKey)
 			}
 			row := d.row
-			if d.baseIndex == progressRow || steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
+			if d.baseIndex == progressRow || !steer.toolOnly && steer.insertion != "" && row.Receipt.BeforeInput == steer.insertion {
 				return transcriptProgressKey{}
 			}
 			if row.Footer != "" {
@@ -750,7 +783,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		} else {
 			for index := max(first, offset); index <= last && index-offset < len(displayRows); index++ {
 				d := displayRows[index-offset]
-				if d.row.Footer != "" || d.kind == mobileRowToolStatus {
+				if d.row.Footer != "" || d.kind == mobileRowToolStatus || d.kind == mobileRowToolGap {
 					continue
 				}
 				itemIdx := d.row.First
@@ -808,7 +841,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		*readVisit = [3]string{}
 	}
 	tail.observe(c.Now(), scope, replyOrder, items,
-		canReveal && turns[lastReply.TurnID].Status != domain.ExecutionInterrupted, projection)
+		canReveal && turns[lastReply.TurnID].Status != domain.ExecutionInterrupted, projection, steer.itemHeld)
 	tail.revealEvents(c, state, transcript, items, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 		group, ok := groups[row.First]
 		return ok && timeline.groupKeys[group.Key] != ""
@@ -894,15 +927,17 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			baseIdx := d.baseIndex
 			atEnd := !newer && displayIdx+1 == len(displayRows)
 			previewTail := preview != nil && atEnd
+			if d.kind == mobileRowToolGap {
+				row := c.Key(state.Key(index))
+				ui.Box(row).FillWidth().Height(transcriptTurnGap - transcriptItemGap).PassThrough()
+				return
+			}
 			if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem || d.kind == mobileRowToolStatus {
 				row := c.Key(state.Key(index))
-				lastInGroup := displayIdx+1 >= len(displayRows) || displayRows[displayIdx+1].baseIndex != baseIdx
+				lastInGroup := displayIdx+1 >= len(displayRows) || displayRows[displayIdx+1].baseIndex != baseIdx || displayRows[displayIdx+1].kind == mobileRowToolGap
 				groupBottom := float32(transcriptItemGap / 2)
 				if previewTail {
 					groupBottom = transcriptItemGap
-				} else if entry.End < len(items) && items[entry.End].Kind == "user" &&
-					baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" {
-					groupBottom = transcriptTurnGap - transcriptItemGap/2
 				}
 				var topPad, bottomPad float32
 				switch d.kind {
@@ -999,13 +1034,17 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				footer.Children(func() {
 					if baseIdx == progressRow {
 						body := row.Key("running-footer")
-						ui.Column(body).FillWidth().Transition(ui.ElementTransition{
+						running := ui.Column(body).FillWidth().Transition(ui.ElementTransition{
 							Duration: mobileReplyFade, Ease: ui.EaseOut, Exit: &ui.Motion{Opacity: 0},
 						}).DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-							if canReveal && !localHandoff && bounds.H > 0 {
+							if canReveal && bounds.H > 0 {
 								steer.observeRunning(entry)
 							}
-						}).Children(func() {
+						})
+						if steer.toolOnly && steer.active(c.Now()) {
+							running.Opacity(steer.incomingOpacity(c))
+						}
+						running.Children(func() {
 							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items)
 							sweeping := live
 							if live && workCaption != "" {
@@ -1021,6 +1060,9 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					}
 					if intermediate {
 						a.replyFooter(body, parent, sid, turn, receipt, false, "", previewTail, false)
+						return
+					}
+					if a.toolStopFooter(body, parent, sid, turn, receipt, historyActions, previewTail, atEnd, stop, timeline.toolStop) {
 						return
 					}
 					a.turnReceipt(body, parent, sid, turn, receipt, detail.Requests, items,
@@ -1103,7 +1145,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							}
 						})
 					}
-					render := func(row *ui.Context) {
+					render := func(row *ui.Context, morphing bool) {
 						if editing && !restarting && a.historyEditor(row, parent, session, item) {
 							return
 						}
@@ -1116,7 +1158,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							if item.Kind == "command" && item.Name != "" {
 								message = item.Name
 							}
-							a.transcriptUserBubble(row, parent, session, item, runs, mark, sendMotion)
+							a.transcriptUserBubble(row, parent, session, item, runs, mark, sendMotion, morphing)
 						}
 						var edit func()
 						canEdit := false
@@ -1146,7 +1188,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						}
 					}
 					if preview != nil || item.Kind != "user" {
-						render(row)
+						render(row, false)
 					} else {
 						mobileHistoryMessageHeight(row, editing, restarting, render)
 					}
@@ -1193,7 +1235,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						body = timeline.bodies[item.ID]
 					}
 					if domain.ReasoningSummary(item) {
-						a.reasoningItem(row, parent, session, item, body, mark, item.ID == liveReasoning, workCaption, workStart, state, timeline, tail.reasoningFresh[item.ID])
+						if steer.active(c.Now()) && steer.toolOnly && steer.reasoning != nil && item.ID == steer.reasoning.groupKey {
+							wrap := row.Key("steer-reasoning-out")
+							ui.Column(wrap).FillWidth().Opacity(steer.outgoingOpacity(c)).Children(func() {
+								a.reasoningItem(wrap, parent, session, item, body, mark, true, steer.reasoning.phase, steer.reasoning.started, state, timeline, false)
+							})
+						} else {
+							a.reasoningItem(row, parent, session, item, body, mark, item.ID == liveReasoning, workCaption, workStart, state, timeline, tail.reasoningFresh[item.ID])
+						}
 					} else {
 						a.toolItem(row, parent, session, item, body, mark, false, state)
 					}
@@ -1304,14 +1353,18 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 	visibleCover := covered * c.Zoom()
 	keyboard := mobileclient.ComposerKeyboardVisible(visibleCover)
 	root := a.splitRoot()
-	dismissed := !home && !keyboard && editor.keyboardVisible && root.composerKeyboardDismissed == parent.NativeHandle()
+	var parentHandle uintptr
+	if parent != nil {
+		parentHandle = parent.NativeHandle()
+	}
+	dismissed := !home && !keyboard && editor.keyboardVisible && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle
 	if keyboard && editor.focused {
 		editor.keyboardVisible = true
 	}
 	if dismissed {
 		root.composerKeyboardDismissed = 0
 		editor.keyboardVisible = false
-	} else if !keyboard && root.composerKeyboardDismissed == parent.NativeHandle() {
+	} else if !keyboard && parentHandle != 0 && root.composerKeyboardDismissed == parentHandle {
 		root.composerKeyboardDismissed = 0
 	}
 	motion := root.keyboardMotion
@@ -1432,7 +1485,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 			keyboardProgress = &progress
 		}
 		send := &editor.sendScroll
-		releasing := send.operation != "" && send.steer && !send.queued && send.started
+		releasing := send.operation != "" && !send.queued && send.started && send.progress < 1
 		surface, geometry := mobileComposerSurface(c, key, home, expanded, send, keyboardProgress, queueEdit.ID != "")
 		growth := mobileComposerExtraHeight(c, surface, editor, draftText, geometry.EditorHeight,
 			geometry.ControlsProgress, queueEdit.ID != "")
@@ -1442,11 +1495,13 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 		surface.Height(geometry.Height)
 		if !home {
 			if list := a.history[sid]; releasing && list != nil {
-				// Aim the inserted message past the parts of the dock closing with it.
-				if !expanded {
-					settled := mobileclient.ComposerGeometry(0, false, composerLineHeight(c), mobileTapSize(c))
-					list.EndOverlayRelease += max(0, geometry.Height-settled.Height)
+				// Aim the sent or steered message past the parts of the dock closing with it.
+				settledProgress := float32(0)
+				if expanded {
+					settledProgress = 1
 				}
+				settled := mobileclient.ComposerGeometry(settledProgress, false, composerLineHeight(c), mobileTapSize(c))
+				list.EndOverlayRelease += max(0, geometry.Height-settled.Height)
 			}
 		}
 		surface.DrawOver(func(_ *ui.Painter, r ui.Rect) { editor.sendScroll.composerBounds = r })
@@ -1596,6 +1651,40 @@ func sendButton(c *ui.Context, title string, symbol *ui.SVG, home, disabled bool
 			}
 		})
 	})
+}
+
+func (a *mobileApp) toolStopFooter(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt,
+	historyActions, previewTail, atEnd bool, stop *mobileSessionStop, motion *mobileToolStopMotion) bool {
+	isPending := stop != nil && stop.pending() && stop.turn == turn.ID && stop.toolGroup != ""
+	if motion != nil && motion.stop.turn != turn.ID {
+		motion = nil
+	}
+	if !isPending && (motion == nil || turn.Status != domain.ExecutionInterrupted) {
+		return false
+	}
+	frame := ui.Column(c.Key("interrupted-reply-footer")).FillWidth().Clip()
+	opacity := float32(1)
+	if motion != nil && motion.folded {
+		p := motion.fraction(c.Now())
+		frame.Height(transcriptMetadataHeight * p)
+		opacity = max(0, (p-.25)/.75)
+	}
+	frame.Children(func() {
+		body := ui.Column(c.Key("natural-content")).FillWidth().Shrink(0)
+		if opacity < 1 {
+			body.Opacity(opacity)
+		}
+		body.Children(func() {
+			if isPending {
+				ui.Row(c.Key("tool-stop")).MinHeight(transcriptMetadataHeight).AlignItems(ui.Center).Children(func() {
+					oneLine(c, "正在停止", captionTextSize, palette(c).secondary).Label("回复状态：正在停止")
+				})
+				return
+			}
+			a.replyFooter(c, parent, sid, turn, receipt, historyActions, "已停止", previewTail, atEnd)
+		})
+	})
+	return true
 }
 
 func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt, requests []domain.PendingRequest, items []domain.Item,
@@ -1900,12 +1989,13 @@ func footerLabel(c *ui.Context, text string) {
 
 func footerClock(c *ui.Context, stamp *time.Time, unknownLabel string) {
 	text := "—"
-	if stamp != nil {
+	valid := stamp != nil && !stamp.IsZero()
+	if valid {
 		text = stamp.Local().Format("15:04")
 	}
 	footerMetadata(c).Children(func() {
 		clock := oneLine(c, text, captionTextSize, palette(c).secondary).Font("monospace").PassThrough().ContentTransition(ui.ContentTransition{Numeric: true, Animation: &mobileTitleMotion})
-		if stamp == nil {
+		if !valid {
 			clock.Label(unknownLabel)
 		}
 	})

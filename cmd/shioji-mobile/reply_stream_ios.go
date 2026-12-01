@@ -25,6 +25,7 @@ type replyTail struct {
 	frame, previousFrame time.Time
 	order, previousOrder int64
 	enabled, continuous  bool
+	hadHeld              bool
 	projection           *mobileTranscriptProjection
 	nextReveal           time.Time
 	arrivals             map[any]time.Time
@@ -44,15 +45,24 @@ type mobileReplyPresentation struct {
 
 const mobileReceiptEntrance = 200 * time.Millisecond
 
-func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, enabled bool, projection *mobileTranscriptProjection) {
+func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, enabled bool, projection *mobileTranscriptProjection, held func(string) bool) {
 	continuous := enabled && s.enabled && s.scope == scope
 	if !continuous || s.frame != now {
 		s.previousFrame = s.frame
 		s.previousOrder, s.continuous = s.order, continuous
 	}
+	hasHeld := false
+	if held != nil {
+		for _, item := range items {
+			if held(item.ID) {
+				hasHeld = true
+				break
+			}
+		}
+	}
 	// A new model revision builds a new projection, even when it updates a
 	// journal item in place. Reuse the entries between those model updates.
-	if projection != nil && projection == s.projection && enabled == s.enabled && scope == s.scope &&
+	if !hasHeld && !s.hadHeld && projection != nil && projection == s.projection && enabled == s.enabled && scope == s.scope &&
 		(s.nextReveal.IsZero() || now.Before(s.nextReveal)) {
 		s.frame = now
 		return
@@ -77,7 +87,14 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	requests := make(map[string]bool, len(s.requests))
 	var receiptTurn string
 	var receiptUntil time.Time
+	visibleOrder := int64(0)
 	for _, item := range items {
+		if held != nil && held(item.ID) {
+			continue
+		}
+		if item.Order > visibleOrder {
+			visibleOrder = item.Order
+		}
 		if domain.ReasoningSummary(item) && item.ID != "" {
 			if _, seen := s.reasoningFresh[item.ID]; !seen {
 				s.reasoningFresh[item.ID] = continuous || conversationui.ReasoningSummaryText(item) == ""
@@ -142,6 +159,10 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 	}
 	s.requests = requests
+	if hasHeld {
+		order = min(order, visibleOrder)
+	}
+	s.hadHeld = hasHeld
 	s.scope, s.frame, s.order, s.enabled = scope, now, order, enabled
 }
 

@@ -11,29 +11,132 @@ import (
 	"shioji/internal/mobileclient"
 )
 
+type steerToolStatus struct {
+	groupKey string
+	phase    string
+	started  *time.Time
+}
+
 type steerFooterHandoff struct {
 	scope               replyHistoryScope
 	runningTurn, after  string
 	runningDelegated    bool
+	runningTool         *steerToolStatus
+	runningReasoning    *steerToolStatus
 	insertion, released string
+	toolOnly            bool
+	tool                *steerToolStatus
+	reasoning           *steerToolStatus
 	started             time.Time
+	seen                map[string]bool
+	heldItems           map[string]bool
+	holdingDispatch     bool
 }
 
-func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool) []mobileclient.TranscriptRow {
+func (s *steerFooterHandoff) active(now time.Time) bool {
+	return s != nil && s.insertion != "" && now.Sub(s.started) < mobileReplyFade
+}
+
+func (s *steerFooterHandoff) holding(now time.Time) bool {
+	return s != nil && (s.holdingDispatch || (s.active(now) && !s.toolOnly))
+}
+
+func (s *steerFooterHandoff) progress(c *ui.Context) float32 {
+	if s == nil || !s.active(c.Now()) || c.Preferences().ReduceMotion {
+		return 1
+	}
+	elapsed := c.Now().Sub(s.started)
+	return min(1, max(0, float32(elapsed)/float32(mobileReplyFade)))
+}
+
+func (s *steerFooterHandoff) outgoingOpacity(c *ui.Context) float32 {
+	if s == nil || !s.active(c.Now()) {
+		return 0
+	}
+	p := s.progress(c)
+	if s.toolOnly {
+		return max(0, 1-2*p)
+	}
+	return 1 - p
+}
+
+func (s *steerFooterHandoff) incomingOpacity(c *ui.Context) float32 {
+	if s == nil || !s.active(c.Now()) {
+		return 1
+	}
+	p := s.progress(c)
+	if s.toolOnly {
+		return max(0, 2*p-1)
+	}
+	return 1
+}
+
+func (s *steerFooterHandoff) itemHeld(id string) bool {
+	return s != nil && s.heldItems[id]
+}
+
+func (s *steerFooterHandoff) recordHeldRows(rows []mobileclient.TranscriptRow, items []domain.Item) {
+	if len(rows) == 0 {
+		return
+	}
+	if s.heldItems == nil {
+		s.heldItems = make(map[string]bool)
+	}
+	for _, row := range rows {
+		if row.Footer != "" {
+			continue
+		}
+		for idx := row.First; idx < row.End && idx < len(items); idx++ {
+			if id := items[idx].ID; id != "" {
+				s.heldItems[id] = true
+			}
+		}
+	}
+}
+
+func (s *steerFooterHandoff) recordSeen(rows []mobileclient.TranscriptRow, items []domain.Item) {
+	if s.seen == nil {
+		s.seen = make(map[string]bool)
+	}
+	for _, row := range rows {
+		if row.Footer != "" {
+			continue
+		}
+		for idx := row.First; idx < row.End && idx < len(items); idx++ {
+			if items[idx].Kind == "user" && items[idx].ID != "" {
+				s.seen[items[idx].ID] = true
+			}
+		}
+	}
+}
+
+func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool, onHandoff func(insertionID string)) []mobileclient.TranscriptRow {
 	if !enabled || s.scope != scope {
 		*s = steerFooterHandoff{scope: scope}
+		s.recordSeen(rows, items)
 		return rows
 	}
+	s.holdingDispatch = false
+	clear(s.heldItems)
 	if s.insertion != "" && c.Now().Sub(s.started) >= mobileReplyFade {
 		s.released, s.insertion = s.insertion, ""
+		s.toolOnly, s.tool, s.reasoning = false, nil, nil
+		s.recordSeen(rows, items)
 		return rows
 	}
 	if s.insertion == "" && s.runningTurn != "" {
 		turn, after, delegated := s.runningTurn, s.after, s.runningDelegated
+		tool, reasoning := s.runningTool, s.runningReasoning
 		s.runningTurn, s.after, s.runningDelegated = "", "", false
+		s.runningTool, s.runningReasoning = nil, nil
 		for _, row := range rows {
-			if row.Footer == turn && row.Receipt.AfterInput == after && row.Receipt.BeforeInput != "" && row.Receipt.BeforeInput != s.released {
+			if row.Footer == turn && row.Receipt.AfterInput == after && row.Receipt.BeforeInput != "" && row.Receipt.BeforeInput != s.released &&
+				(!delegated || len(row.Receipt.Reply) != 0) {
 				s.insertion, s.started = row.Receipt.BeforeInput, c.Now()
+				s.toolOnly, s.tool, s.reasoning = false, nil, nil
+				if onHandoff != nil {
+					onHandoff(s.insertion)
+				}
 				break
 			}
 		}
@@ -52,17 +155,25 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 				if item.ID == after {
 					break
 				}
-				if item.Kind == "user" && item.WorkID == "" {
+				if item.Kind == "user" && item.WorkID == "" && !s.seen[item.ID] {
 					if (item.Status == "" || item.Status == "sent") && item.ID != s.released {
 						s.insertion, s.started = item.ID, c.Now()
+						s.toolOnly, s.tool, s.reasoning = true, tool, reasoning
 						break
 					}
 					if item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
 						s.runningTurn, s.after, s.runningDelegated = turn, after, true
+						s.runningTool, s.runningReasoning = tool, reasoning
+						s.holdingDispatch = true
+						s.recordHeldRows(rows[i:], items)
+						var kept []mobileclient.TranscriptRow
 						if last := rows[len(rows)-1]; last.Footer == turn && last.Receipt.BeforeInput == "" {
-							return append(rows[:i:i], last)
+							kept = append(rows[:i:i], last)
+						} else {
+							kept = rows[:i:i]
 						}
-						return rows[:i:i]
+						s.recordSeen(kept, items)
+						return kept
 					}
 				}
 			}
@@ -76,7 +187,12 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 					if row.Footer == "" && items[row.First].TurnID == turn {
 						item := items[row.First]
 						if item.Kind == "user" && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
-							return append(rows[:i:i], live)
+							s.runningTurn, s.after = turn, after
+							s.holdingDispatch = true
+							s.recordHeldRows(rows[i:len(rows)-1], items)
+							kept := append(rows[:i:i], live)
+							s.recordSeen(kept, items)
+							return kept
 						}
 						break
 					}
@@ -85,24 +201,39 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 		}
 	}
 	if s.insertion != "" {
-		// The old progress and its summary share a key. Finish that change
-		// before letting the accepted input and the next live footer enter.
 		cut := slices.IndexFunc(rows, func(row mobileclient.TranscriptRow) bool {
 			return row.Footer == "" && items[row.First].ID == s.insertion
 		})
 		if cut >= 0 {
 			c.AnimationFrame()
-			return rows[:cut]
+			if s.toolOnly {
+				// Tool-only and empty-reasoning handoffs fade the old status out
+				// and the new footer in while the steered message mounts directly.
+				s.recordSeen(rows, items)
+				return rows
+			}
+			// Prose steer handoff: let the old progress morph into its summary
+			// before letting the accepted input and the next live footer enter.
+			if onHandoff != nil {
+				onHandoff(s.insertion)
+			}
+			s.recordHeldRows(rows[cut:], items)
+			kept := rows[:cut]
+			s.recordSeen(kept, items)
+			return kept
 		}
-		s.insertion = ""
+		s.insertion, s.toolOnly, s.tool, s.reasoning = "", false, nil, nil
 	}
+	s.recordSeen(rows, items)
 	return rows
 }
 
 func (s *steerFooterHandoff) observeRunning(row mobileclient.TranscriptRow) {
 	s.runningTurn, s.after, s.runningDelegated = row.Footer, row.Receipt.AfterInput, false
+	s.runningTool, s.runningReasoning = nil, nil
 }
 
-func (s *steerFooterHandoff) observeDelegated(turn, after string) {
+func (s *steerFooterHandoff) observeDelegated(turn, after string, tool, reasoning *steerToolStatus) {
 	s.runningTurn, s.after, s.runningDelegated = turn, after, true
+	s.runningTool, s.runningReasoning = tool, reasoning
 }

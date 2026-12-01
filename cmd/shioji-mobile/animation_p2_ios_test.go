@@ -84,7 +84,7 @@ func TestMobileHistoryMessageHeightClearsActiveAfterEditCancels(t *testing.T) {
 	var heightAt30ms float32
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() {
-			mobileHistoryMessageHeight(c, editing, false, func(body *ui.Context) {
+			mobileHistoryMessageHeight(c, editing, false, func(body *ui.Context, _ bool) {
 				h := float32(40)
 				if tall {
 					h = 90

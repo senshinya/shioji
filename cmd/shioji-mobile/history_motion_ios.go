@@ -137,7 +137,7 @@ type mobileForkPosition struct {
 var mobileHistoryBubbleMotion = ui.ElementTransition{Duration: 280 * time.Millisecond,
 	Ease: mobileComposerMotionEase, Size: true, Colors: true, Position: true}
 
-func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render func(*ui.Context)) {
+func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render func(*ui.Context, bool)) {
 	wrapper := ui.Column(c.Key("history-message-height")).FillWidth()
 	active := ui.Local(wrapper, "has-editor", func() bool { return false })
 	if editing || restarting {
@@ -147,12 +147,12 @@ func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render 
 	}
 	if !*active {
 		// Keep the ordinary send's lifted text free of an editor clip.
-		wrapper.Children(func() { render(c.Key("history-message-body")) })
+		wrapper.Children(func() { render(c.Key("history-message-body"), false) })
 		return
 	}
 	wrapper.Clip()
 	conversationui.AnimatedContentHeight(c, wrapper, true, true, 280*time.Millisecond, func() float32 {
-		render(c.Key("history-message-body"))
+		render(c.Key("history-message-body"), true)
 		return 0
 	})
 }

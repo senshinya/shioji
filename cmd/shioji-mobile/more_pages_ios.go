@@ -438,7 +438,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 			order = max(order, item.Order)
 		}
 		tail.observe(c.Now(), replyHistoryScope{session: work.ID, thread: source.ThreadID, connection: a.model.ConnectionEpoch},
-			order, items, conversation && a.model.Connected && inputState.ready && list.FollowingEnd() && !c.Preferences().ReduceMotion, nil)
+			order, items, conversation && a.model.Connected && inputState.ready && list.FollowingEnd() && !c.Preferences().ReduceMotion, nil, nil)
 		var replies map[string]string
 		if conversation {
 			replies = childReplyFooters(items)
@@ -467,7 +467,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 						row.AnimationFrame()
 					}
 				}
-				content.Children(func() { a.transcriptUserBubble(row, w, session, item, runs, nil, nil) })
+				content.Children(func() { a.transcriptUserBubble(row, w, session, item, runs, nil, nil, false) })
 				userMessageFooter(row, sentMessageText(runs), item.SentAt, nil, false, false, 1)
 			case "assistant":
 				var embedDelta float32

@@ -1,0 +1,623 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
+)
+
+func newAuditMobileApp(sid string, detail domain.SessionDetail) (*mobileApp, *mobileDraftEditor) {
+	m := app.NewModel()
+	m.Snapshot = domain.Snapshot{
+		DeviceID: "device-audit",
+		Sessions: []domain.Session{detail.Session},
+	}
+	m.SessionID = sid
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-1"
+	m.Details[sid] = detail
+	a := &mobileApp{
+		mobileShared: newMobileShared(),
+		model:        m,
+		history:      make(map[string]*ui.ListState),
+	}
+	editor := &mobileDraftEditor{
+		model: m,
+		target: mobileDraftTarget{
+			key:       m.DraftKey(),
+			workspace: detail.Session.WorkspaceID,
+			session:   sid,
+		},
+	}
+	editor.Sync(m, editor.target.key, nil)
+	return a, editor
+}
+
+func makeFilledAuditDetail(sid string, turnCount int, active bool) domain.SessionDetail {
+	now := time.Now().Add(-30 * time.Second)
+	status := domain.ExecutionCompleted
+	if active {
+		status = domain.ExecutionRunning
+	}
+	session := domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "t1", Status: status}
+	turns := make([]domain.Turn, 0, turnCount)
+	items := make([]domain.Item, 0, turnCount*2)
+	order := int64(1)
+	for i := 1; i <= turnCount; i++ {
+		tid := fmt.Sprintf("turn-%d", i)
+		ts := domain.ExecutionCompleted
+		if active && i == turnCount {
+			ts = domain.ExecutionRunning
+		}
+		t := now.Add(time.Duration(i) * time.Second)
+		turns = append(turns, domain.Turn{ID: tid, Status: ts, StartedAt: &t})
+		items = append(items, domain.Item{
+			ID:     fmt.Sprintf("u-%d", i),
+			TurnID: tid,
+			Order:  order,
+			Kind:   "user",
+			Text:   fmt.Sprintf("历史问题 %d：请说明会话页单主控滚动机制", i),
+			Status: "sent",
+			SentAt: &t,
+			Final:  true,
+		})
+		order++
+		replyFinal := ts != domain.ExecutionRunning
+		items = append(items, domain.Item{
+			ID:     fmt.Sprintf("a-%d", i),
+			TurnID: tid,
+			Order:  order,
+			Kind:   "assistant",
+			Text:   fmt.Sprintf("历史回复 %d：同一帧内仅允许一个几何主控推进列表位置，避免 Reveal 与 ScrollToEnd 叠加产生抖动。", i),
+			Final:  replyFinal,
+		})
+		order++
+	}
+	return domain.SessionDetail{
+		Session:  session,
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: order - 1},
+		Turns:    turns,
+		Items:    items,
+	}
+}
+
+// T1: Normal send uses single-owner flight (no ListReveal on sent row, no secondary
+// 280ms replay after landing, non-zero provisional SentAt, and EndOverlayRelease).
+func TestAuditMobileSendSingleOwnerNoReplayOrZeroClock(t *testing.T) {
+	sid := "s-audit-send"
+	detail := makeFilledAuditDetail(sid, 6, false)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	const opID = "op-send-1"
+	const sentText = "这是单主控发送审计消息"
+	var observedReveals int
+	var observedEndOverlayRelease float32
+	var sawFollowDuringFlight bool
+	var sentYAfterSettle []float32
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(c, nil, s, editor, false, false)
+			if st := a.history[sid]; st != nil {
+				observedReveals += len(st.Reveals)
+				if editor.sendScroll.started && editor.sendScroll.progress < 1 {
+					if st.FollowAnimation != nil {
+						sawFollowDuringFlight = true
+					}
+					if st.EndOverlayRelease > observedEndOverlayRelease {
+						observedEndOverlayRelease = st.EndOverlayRelease
+					}
+				}
+			}
+		})
+	}, 390, 720)
+
+	// Settle initial transcript at bottom.
+	tester.Advance(400 * time.Millisecond)
+
+	// Simulate multiline expanded composer collapsing on send.
+	editor.sendScroll.composerProgress = 1
+	editor.sendScroll.extraHeight = 44
+	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 44}, false, false)
+	editor.sendScroll.provisional = &domain.Item{
+		ID:     "input:" + opID,
+		Kind:   "user",
+		Text:   sentText,
+		Status: "dispatching",
+	}
+	a.model.Pending[opID] = domain.Submission{
+		OperationID: opID,
+		WorkspaceID: "work",
+		SessionID:   sid,
+		Text:        sentText,
+	}
+
+	// Render first frame with provisional row.
+	tester.Frame()
+	if editor.sendScroll.provisional.SentAt == nil || editor.sendScroll.provisional.SentAt.IsZero() {
+		t.Fatalf("provisional SentAt should be stamped with non-zero render time")
+	}
+	if tester.HasText("发送时间未知") {
+		t.Fatalf("provisional send row should not show unknown timestamp: %v", tester.Texts())
+	}
+
+	// Now worker echoes the accepted user item and starts the turn.
+	d := a.model.Details[sid]
+	sentAt := time.Now()
+	d.Session.Status = domain.ExecutionRunning
+	d.Turns = append(d.Turns, domain.Turn{ID: "turn-7", Status: domain.ExecutionRunning, StartedAt: &sentAt})
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:" + opID,
+		TurnID: "turn-7",
+		Order:  d.History.Last + 1,
+		Kind:   "user",
+		Text:   sentText,
+		Status: "sent",
+		SentAt: &sentAt,
+		Final:  true,
+	})
+	d.History.Last++
+	a.model.Details[sid] = d
+	delete(a.model.Pending, opID)
+	a.model.Snapshot.Sessions[0] = d.Session
+
+	// Step at 60Hz for 900ms.
+	var prevProgress float32
+	for step := 0; step < 56; step++ {
+		tester.Advance(16 * time.Millisecond)
+		p := editor.sendScroll.progress
+		if editor.sendScroll.operation == opID && p+0.001 < prevProgress {
+			t.Fatalf("sendScroll progress moved backwards at step %d: prev=%.3f cur=%.3f", step, prevProgress, p)
+		}
+		if editor.sendScroll.operation == opID {
+			prevProgress = p
+		}
+		// After the 480ms flight settles (step >= 34 => >=544ms), sample the bubble Y.
+		if step >= 34 {
+			if rect, ok := tester.Find(sentText); ok {
+				sentYAfterSettle = append(sentYAfterSettle, rect.Y)
+			}
+		}
+	}
+
+	if observedReveals != 0 {
+		t.Fatalf("sent user row must not register ListReveals (single-owner motion), got %d reveals", observedReveals)
+	}
+	if sawFollowDuringFlight {
+		t.Fatalf("list.FollowAnimation must remain nil while sendScroll drives ScrollToEnd")
+	}
+	if observedEndOverlayRelease <= 0 {
+		t.Fatalf("normal send with collapsing composer must populate EndOverlayRelease, got %.2f", observedEndOverlayRelease)
+	}
+	if len(sentYAfterSettle) < 5 {
+		t.Fatalf("expected settled sent message to remain visible, got %d samples", len(sentYAfterSettle))
+	}
+	// Verify no secondary 280ms replay drift after flight lands.
+	baseY := sentYAfterSettle[0]
+	for i, y := range sentYAfterSettle {
+		if math.Abs(float64(y-baseY)) > 1.5 {
+			t.Fatalf("sent bubble drifted after landing (possible secondary transition replay): sample[%d]=%.2f base=%.2f", i, y, baseY)
+		}
+	}
+}
+
+// T2: Prose steer holds dispatching input until acceptance, runs 180ms handoff
+// holding post-steer replies, marks afterToolFooter (300ms flight), and emits zero ListReveals.
+func TestAuditMobileProseSteerHandoffAndAfterToolFooter(t *testing.T) {
+	sid := "s-audit-prose-steer"
+	detail := makeFilledAuditDetail(sid, 4, true)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	const opID = "op-steer-prose"
+	const steerText = "插入追问：请补充说明边界条件"
+	const postReplyText = "好的，补充边界条件说明如下。"
+	var sawSteerReveal bool
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			if st := a.history[sid]; st != nil && len(st.Reveals) > 0 {
+				sawSteerReveal = true
+			}
+		})
+	}, 390, 720)
+
+	// Settle initial active turn so running-footer is observed by steerFooterHandoff.
+	tester.Advance(300 * time.Millisecond)
+
+	// 1. Local dispatching steer arrives before worker confirms.
+	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 40}, true, false)
+	d := a.model.Details[sid]
+	sentAt := time.Now()
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:" + opID,
+		TurnID: "turn-4",
+		Order:  d.History.Last + 1,
+		Kind:   "user",
+		Text:   steerText,
+		Status: "dispatching",
+		SentAt: &sentAt,
+	})
+	d.History.Last++
+	a.model.Details[sid] = d
+
+	tester.Frame()
+	tester.Advance(32 * time.Millisecond)
+	if tester.HasText(steerText) {
+		t.Fatalf("dispatching prose steer should be held out of transcript until accepted")
+	}
+	if editor.sendScroll.started {
+		t.Fatalf("sendScroll must not start flight while steer is still dispatching")
+	}
+
+	// 2. Worker accepts steer and immediately starts emitting a post-steer reply item.
+	d = a.model.Details[sid]
+	d.Items[len(d.Items)-1].Status = "sent"
+	d.Items[len(d.Items)-1].Final = true
+	d.Items = append(d.Items, domain.Item{
+		ID:     "a-post-steer",
+		TurnID: "turn-4",
+		Order:  d.History.Last + 1,
+		Kind:   "assistant",
+		Text:   postReplyText,
+		Final:  false,
+	})
+	d.History.Last++
+	a.model.Details[sid] = d
+
+	// During the 180ms prose handoff window, steer row & post-steer reply stay held.
+	tester.Frame()
+	tester.Advance(80 * time.Millisecond)
+	if tester.HasText(steerText) {
+		t.Fatalf("accepted prose steer should wait for 180ms footer handoff before entering")
+	}
+	if tester.HasText(postReplyText) {
+		t.Fatalf("post-steer reply must be held during 180ms handoff")
+	}
+	if !editor.sendScroll.afterToolFooter {
+		t.Fatalf("prose steer handoff should mark sendScroll.afterToolFooter=true")
+	}
+	wantDuration := mobileSteerScrollAnimation.Duration - mobileReplyFade
+	if got := editor.sendScroll.animation().Duration; got != wantDuration {
+		t.Fatalf("expected shortened post-handoff flight duration %v, got %v", wantDuration, got)
+	}
+
+	// After 180ms handoff finishes, steer mounts and starts flight cleanly.
+	tester.Advance(140 * time.Millisecond)
+	if !tester.HasText(steerText) {
+		t.Fatalf("steered message should be visible after 180ms handoff completes")
+	}
+	// Finish flight and reply stream.
+	tester.Advance(800 * time.Millisecond)
+	if !tester.HasText(postReplyText) {
+		t.Fatalf("post-steer reply should stream cleanly after handoff release, texts=%v", tester.Texts())
+	}
+	if sawSteerReveal {
+		t.Fatalf("prose steer must not emit ListReveals for steer row or Receipt.BeforeInput")
+	}
+}
+
+// T3: Tool-group steer runs toolOnly phased fade (0..90ms old tool status 1->0,
+// 90..180ms new running footer 0->1) so two status dots are never visible simultaneously.
+func TestAuditMobileToolGroupSteerToolOnlyPhasedFade(t *testing.T) {
+	sid := "s-audit-tool-steer"
+	now := time.Now().Add(-10 * time.Second)
+	session := domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "t1", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{
+		Session:  session,
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: 2},
+		Turns:    []domain.Turn{{ID: "turn-1", Status: domain.ExecutionRunning, StartedAt: &now}},
+		Items: []domain.Item{
+			{ID: "u-1", TurnID: "turn-1", Order: 1, Kind: "user", Text: "检查代码", Status: "sent", SentAt: &now, Final: true},
+			{ID: "t-1", TurnID: "turn-1", Order: 2, Kind: "tool", Presentation: "files", Name: "读取 views_ios.go", Status: "running", ActivityOrder: 1},
+		},
+	}
+	a, editor := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 720)
+
+	tester.Advance(200 * time.Millisecond)
+
+	// Trigger accepted same-turn steer after live tool group.
+	const opID = "op-tool-steer"
+	const steerText = "顺便检查 send_scroll_ios.go"
+	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 40}, true, false)
+	d := a.model.Details[sid]
+	sentAt := time.Now()
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:" + opID,
+		TurnID: "turn-1",
+		Order:  3,
+		Kind:   "user",
+		Text:   steerText,
+		Status: "sent",
+		SentAt: &sentAt,
+		Final:  true,
+	})
+	d.History.Last = 3
+	a.model.Details[sid] = d
+
+	tester.Frame()
+	if !tester.HasText(steerText) {
+		t.Fatalf("toolOnly steer should mount immediately without 180ms hidden delay")
+	}
+
+	// Verify phased opacity curve: first half (32ms) outgoing>0 & incoming==0,
+	// second half (128ms) outgoing==0 & incoming>0.
+	h := &steerFooterHandoff{
+		insertion: "input:" + opID,
+		toolOnly:  true,
+		tool:      &steerToolStatus{groupKey: "t-1", phase: "正在处理", started: &now},
+	}
+	var startClock time.Time
+	var firstHalfOut, firstHalfIn float32 = -1, -1
+	var secondHalfOut, secondHalfIn float32 = -1, -1
+	probe := ui.NewTester(func(c *ui.Context) {
+		if startClock.IsZero() {
+			startClock = c.Now()
+			h.started = startClock
+		}
+		if h.active(c.Now()) {
+			c.AnimationFrame()
+		}
+		elapsed := c.Now().Sub(startClock)
+		if elapsed >= 30*time.Millisecond && elapsed <= 60*time.Millisecond && firstHalfOut < 0 {
+			firstHalfOut = h.outgoingOpacity(c)
+			firstHalfIn = h.incomingOpacity(c)
+		}
+		if elapsed >= 120*time.Millisecond && elapsed <= 150*time.Millisecond && secondHalfOut < 0 {
+			secondHalfOut = h.outgoingOpacity(c)
+			secondHalfIn = h.incomingOpacity(c)
+		}
+	}, 100, 100)
+	for i := 0; i < 12; i++ {
+		probe.Advance(16 * time.Millisecond)
+		probe.Frame()
+	}
+	if !(firstHalfOut > 0.1 && firstHalfIn == 0) {
+		t.Fatalf("expected first half outgoing>0 & incoming==0, got out=%.3f in=%.3f", firstHalfOut, firstHalfIn)
+	}
+	if !(secondHalfOut == 0 && secondHalfIn > 0.1) {
+		t.Fatalf("expected second half outgoing==0 & incoming>0, got out=%.3f in=%.3f", secondHalfOut, secondHalfIn)
+	}
+
+	tester.Advance(600 * time.Millisecond)
+	if !tester.HasText(steerText) {
+		t.Fatalf("steered message missing after toolOnly handoff settled")
+	}
+}
+
+// T4: Rapid consecutive sends preserve the first flight inside sendScroll.previous
+// and advance both flights independently to completion.
+func TestAuditMobileRapidConsecutiveSendsPreviousQueue(t *testing.T) {
+	var send mobileSendScroll
+	m := app.NewModel()
+	epoch := "epoch-1"
+	m.ConnectionEpoch = epoch
+	src := ui.Rect{X: 20, Y: 600, W: 280, H: 40}
+	items := []domain.Item{
+		{ID: "input:op-1", Kind: "user", Text: "第一条", Status: "sent", Final: true},
+		{ID: "input:op-2", Kind: "user", Text: "第二条", Status: "sent", Final: true},
+	}
+	rows := []mobileclient.TranscriptRow{{First: 0, End: 1}, {First: 1, End: 2}}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		frame := ui.Column(c).Fill()
+		if send.operation != "" {
+			send.advance(frame)
+		}
+		send.advancePrevious(c, frame, m, items, rows, true)
+	}, 320, 480)
+
+	// Start op-1 after tester's initial settle pass.
+	send.begin("op-1", epoch, src, false, false)
+	tester.Frame()
+
+	// Advance op-1 ~160ms (mid-flight).
+	for i := 0; i < 10; i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	p1Mid := send.progress
+	if p1Mid <= 0.05 || p1Mid >= 0.95 {
+		t.Fatalf("expected op-1 mid-flight at 160ms, got progress=%.3f", p1Mid)
+	}
+
+	// Fire op-2 while op-1 is still flying.
+	send.begin("op-2", epoch, src, false, false)
+	tester.Frame()
+
+	prev := send.motionFor("input:op-1")
+	cur := send.motionFor("input:op-2")
+	if prev == nil || cur != &send {
+		t.Fatalf("expected op-1 in previous queue and op-2 as current: prev=%v cur=%v", prev, cur)
+	}
+
+	// Advance another 160ms: both op-1 and op-2 should advance independently.
+	for i := 0; i < 10; i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if prev.progress <= p1Mid {
+		t.Fatalf("previous flight op-1 did not advance: before=%.3f after=%.3f", p1Mid, prev.progress)
+	}
+	if cur.progress <= 0.05 || cur.progress >= 0.95 {
+		t.Fatalf("current flight op-2 should be mid-flight: progress=%.3f", cur.progress)
+	}
+
+	// Advance 400ms more: op-1 should be pruned from previous and op-2 settled.
+	tester.Advance(400 * time.Millisecond)
+	if len(send.previous) != 0 {
+		t.Fatalf("completed previous flights should be pruned, got %d remaining", len(send.previous))
+	}
+	if send.progress < 1 {
+		t.Fatalf("current flight op-2 should settle to 1, got %.3f", send.progress)
+	}
+}
+
+// T5: Independent mobileRowToolGap decouples tool-group spacing from user row transitions,
+// and toolStopMotion smoothly reveals the interrupted footer after stopping a live tool group.
+func TestAuditMobileToolGapAndToolStopMotion(t *testing.T) {
+	sid := "s-audit-tool-stop"
+	now := time.Now().Add(-15 * time.Second)
+	session := domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "t1", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{
+		Session:  session,
+		Sequence: 1,
+		History: &domain.HistoryWindow{First: 1, Last: 5},
+		Turns: []domain.Turn{
+			{ID: "turn-1", Status: domain.ExecutionRunning, StartedAt: &now},
+		},
+		Items: []domain.Item{
+			{ID: "u-0", TurnID: "turn-0", Order: 1, Kind: "user", Text: "导入历史问题", Status: "sent", SentAt: &now, Final: true},
+			{ID: "t-0", TurnID: "turn-0", Order: 2, Kind: "tool", Presentation: "files", Name: "读取 a.go", Status: "completed", Final: true, ActivityOrder: 1},
+			{ID: "u-1", TurnID: "turn-1", Order: 3, Kind: "user", Text: "当前轮问题", Status: "sent", SentAt: &now, Final: true},
+			{ID: "t-1", TurnID: "turn-1", Order: 4, Kind: "tool", Presentation: "files", Name: "执行测试", Status: "running", ActivityOrder: 1},
+		},
+	}
+	a, editor := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 720)
+	tester.Advance(200 * time.Millisecond)
+
+	// Verify mobileRowToolGap is emitted between the tool group t-0 and following user message u-1.
+	key := a.model.WorkKey(sid, "")
+	tl := a.toolTimelines[key]
+	if tl == nil {
+		t.Fatalf("expected tool timeline to be initialized")
+	}
+	hasGapRow := false
+	for _, row := range tl.cachedDisplay {
+		if row.kind == mobileRowToolGap {
+			hasGapRow = true
+			break
+		}
+	}
+	if !hasGapRow {
+		t.Fatalf("expected an independent mobileRowToolGap row between tool group and following user message")
+	}
+	if tl.runningGroup == "" || tl.runningTurn != "turn-1" {
+		t.Fatalf("expected runningGroup for turn-1 to be tracked, got group=%q turn=%q", tl.runningGroup, tl.runningTurn)
+	}
+
+	// Simulate user tapping Stop while tool group is running.
+	a.sessionStops = map[app.WorkKey]*mobileSessionStop{
+		key: {
+			generation: a.model.ConversationGeneration(),
+			thread:     session.ThreadID,
+			turn:       "turn-1",
+			toolGroup:  tl.runningGroup,
+			items: map[string]domain.Item{
+				"u-1": detail.Items[2],
+				"t-1": detail.Items[3],
+			},
+		},
+	}
+	tester.Frame()
+	if !tester.HasText("正在停止") {
+		t.Fatalf("expected pending tool stop footer to display 正在停止, texts=%v", tester.Texts())
+	}
+
+	// Now worker completes interruption.
+	d := a.model.Details[sid]
+	d.Session.Status = domain.ExecutionInterrupted
+	d.Turns[0].Status = domain.ExecutionInterrupted
+	d.Items[3].Status = "interrupted"
+	d.Items[3].Final = true
+	a.model.Details[sid] = d
+	a.model.Snapshot.Sessions[0] = d.Session
+	delete(a.sessionStops, key)
+
+	tester.Frame()
+	tester.Advance(64 * time.Millisecond)
+	if tl.toolStop == nil {
+		t.Fatalf("expected toolStopMotion to be active mid-fade after tool group interruption")
+	}
+	tester.Advance(300 * time.Millisecond)
+	if !tester.HasText("已停止") {
+		t.Fatalf("expected interrupted footer 已停止 after toolStopMotion settles, texts=%v", tester.Texts())
+	}
+}
+
+// T6: Multi-arrival queue motion tracks concurrent 360ms arrivals independently
+// instead of snapping or overwriting the first arrival when a second item is queued.
+func TestAuditMobileQueueMultiArrivalMotion(t *testing.T) {
+	sid := "s-audit-queue"
+	detail := makeFilledAuditDetail(sid, 2, true)
+	a, editor := newAuditMobileApp(sid, detail)
+	src := ui.Rect{X: 20, Y: 620, W: 300, H: 40}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			req := a.queueRequest(c, sid)
+			a.queue(c, nil, s, editor, req, false)
+		})
+	}, 390, 640)
+
+	// Enqueue first item and deliver queue snapshot.
+	editor.queueMotion.enqueue("op-q1", src)
+	d := a.model.Details[sid]
+	d.Queue = domain.QueueState{
+		SessionID: sid,
+		Revision:  1,
+		Items: []domain.QueueItem{
+			{ID: "qi-1", Input: domain.Submission{OperationID: "op-q1", Text: "第一条待发消息"}},
+		},
+	}
+	a.model.Details[sid] = d
+
+	tester.Frame()
+	// Advance 96ms (~26% of 360ms).
+	for i := 0; i < 6; i++ {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if editor.queueMotion.arrivalFor("op-q1") == nil {
+		t.Fatalf("expected op-q1 arrival to still be active at 96ms of 360ms")
+	}
+
+	// Enqueue second item while first is still arriving.
+	editor.queueMotion.enqueue("op-q2", src)
+	d = a.model.Details[sid]
+	d.Queue.Revision = 2
+	d.Queue.Items = append(d.Queue.Items, domain.QueueItem{
+		ID:    "qi-2",
+		Input: domain.Submission{OperationID: "op-q2", Text: "第二条待发消息"},
+	})
+	a.model.Details[sid] = d
+
+	tester.Frame()
+	tester.Advance(64 * time.Millisecond)
+	if editor.queueMotion.arrivalFor("op-q1") == nil || editor.queueMotion.arrivalFor("op-q2") == nil {
+		t.Fatalf("expected both op-q1 and op-q2 arrivals active concurrently: len=%d", len(editor.queueMotion.arrivals))
+	}
+
+	// Advance 400ms more: both arrivals should settle and clear cleanly.
+	tester.Advance(400 * time.Millisecond)
+	if len(editor.queueMotion.arrivals) != 0 {
+		t.Fatalf("expected all queue arrivals to finish and clear after 360ms, got %d remaining", len(editor.queueMotion.arrivals))
+	}
+	if !tester.HasText("第一条待发消息") || !tester.HasText("第二条待发消息") {
+		t.Fatalf("expected both queued items visible after arrival settles, texts=%v", tester.Texts())
+	}
+}

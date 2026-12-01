@@ -133,8 +133,16 @@ func mobileComposerExtraHeight(c *ui.Context, surface ui.Element, draft *mobileD
 	}
 	extra := max(0, min(96, metric.height-baseHeight))
 	var shown float32
+	send := &draft.sendScroll
 	if c.Preferences().ReduceMotion {
 		shown = surface.Jump("draft-extra-height", extra)
+	} else if send.operation != "" && !send.queued && extra == 0 && send.extraFrom > 0 {
+		// Release multiline composer height on the same timeline as the lifted message.
+		target := send.extraFrom
+		if send.started {
+			target = send.extraFrom * (1 - send.progress)
+		}
+		shown = surface.Jump("draft-extra-height", target)
 	} else {
 		duration := mobileReplyFade
 		if queued {
@@ -142,5 +150,6 @@ func mobileComposerExtraHeight(c *ui.Context, surface ui.Element, draft *mobileD
 		}
 		shown = surface.AnimateTo("draft-extra-height", extra, ui.Animation{Duration: duration, Ease: ui.EaseOut})
 	}
+	send.extraHeight = shown
 	return shown * progress
 }

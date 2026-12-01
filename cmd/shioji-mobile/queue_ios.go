@@ -57,20 +57,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	if present {
 		target = viewport(len(q.Items)) + headerHeight
 	}
-	arriving := motion.arrival != "" && slices.ContainsFunc(q.Items, func(item domain.QueueItem) bool {
-		return item.Input.OperationID == motion.arrival
-	})
-	arrival := float32(1)
-	if arriving {
-		if motion.animating != motion.arrival {
-			motion.animating = motion.arrival
-			panel.Jump("queue-arrival", 0)
-		}
-		arrival = panel.AnimateTo("queue-arrival", 1, mobileSendScrollAnimation)
-		if arrival >= 1 {
-			motion.arrival, motion.animating = "", ""
-		}
-	}
+	arriving := present && motion.syncArrivals(c, q)
 	height := float32(0)
 	var remaining float32
 	var lifting, departing bool
@@ -80,11 +67,24 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	if departing {
 		height = panel.Jump("queue-height", full*remaining)
 	} else if arriving {
-		previous := viewport(len(q.Items) - 1)
-		if len(q.Items) > 1 {
-			previous += headerHeight
+		var rowsHeight float32
+		maxP := float32(0)
+		for _, entry := range q.Items {
+			p := float32(1)
+			if arr := motion.arrivalFor(entry.Input.OperationID); arr != nil {
+				p = arr.progress(c)
+				if p > maxP {
+					maxP = p
+				}
+			}
+			rowsHeight += rowHeight * p
 		}
-		height = panel.Jump("queue-height", previous+(target-previous)*arrival)
+		headerScale := float32(1)
+		if len(q.Items) == len(motion.arrivals) {
+			headerScale = maxP
+		}
+		desired := min(viewport(len(q.Items)), rowsHeight) + headerHeight*headerScale
+		height = panel.Jump("queue-height", desired)
 	} else {
 		height = panel.AnimateTo("queue-height", target, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	}
@@ -134,9 +134,10 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 						title = "附件"
 					}
 					slotHeight := rowHeight
-					newRow := arriving && entry.Input.OperationID == motion.arrival
+					arr := motion.arrivalFor(entry.Input.OperationID)
+					newRow := arriving && arr != nil
 					if newRow {
-						slotHeight *= arrival
+						slotHeight *= arr.progress(c)
 					}
 					slot := ui.Column(row).Height(slotHeight).Shrink(0)
 					if lifting {
@@ -171,8 +172,8 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 							}
 							item.Children(func() {
 								preview := ui.Column(row).Grow(1).MinWidth(0).Gap(2).PassThrough()
-								if newRow && motion.arrivalSource.W > 0 && !c.Preferences().ReduceMotion {
-									preview.Transition(ui.ElementTransition{From: &motion.arrivalSource, Duration: mobileSendScrollAnimation.Duration,
+								if newRow && arr.source.W > 0 && !c.Preferences().ReduceMotion {
+									preview.Transition(ui.ElementTransition{From: &arr.source, Duration: mobileQueueArrivalDuration,
 										Ease: mobileSendEase, Position: true, Lift: true})
 								}
 								preview.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {

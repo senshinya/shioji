@@ -81,8 +81,8 @@ func mobileComposerSurface(c *ui.Context, key string, home, expanded bool, send 
 	}
 	if send != nil {
 		send.composerProgress = progress
-		if send.progress >= 1 {
-			send.operation = ""
+		if send.started && send.progress >= 1 {
+			send.finishCurrent()
 		}
 	}
 	geometry := mobileclient.ComposerGeometry(progress, home, composerLineHeight(c), mobileTapSize(c))

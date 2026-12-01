@@ -163,10 +163,17 @@ func snapshotSize(size int64) string {
 	return fmt.Sprintf("%.1f KB", float64(size)/1024)
 }
 
-func (a *mobileApp) transcriptUserBubble(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, runs []mobileclient.SentMessageRun, mark *markdown.RangeDecoration, motion *mobileSendScroll) {
-	bubble := mobileUserBubble(c.Key("user-surface")).Transition(mobileHistoryBubbleMotion)
-	if motion != nil {
+func (a *mobileApp) transcriptUserBubble(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, runs []mobileclient.SentMessageRun, mark *markdown.RangeDecoration, motion *mobileSendScroll, morphing bool) {
+	bubble := mobileUserBubble(c.Key("user-surface"))
+	if motion != nil && motion.flying(item.ID) {
 		motion.bubble(c, bubble, item.ID)
+	} else if morphing {
+		bubble.Transition(mobileHistoryBubbleMotion)
+	} else {
+		// Keep the shared user-surface transition record registered so entering
+		// inline edit still morphs from this bubble, without stacking a 280ms
+		// Position+Size ease on normal scroll, resize, or send/steer flight.
+		bubble.Transition(ui.ElementTransition{Colors: true, Duration: -1})
 	}
 	bubble.Children(func() {
 		if item.Kind == "command" {

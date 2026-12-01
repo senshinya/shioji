@@ -13,6 +13,7 @@ import (
 type mobileSessionStop struct {
 	generation, thread string
 	turn               string
+	toolGroup          string
 	revision           int64
 	items              map[string]domain.Item
 	err                string
@@ -103,8 +104,12 @@ func (a *mobileApp) stopSession(id string) {
 			}
 		}
 	}
+	key := m.WorkKey(id, "")
 	stop := &mobileSessionStop{generation: m.ConversationGeneration(), thread: session.ThreadID, turn: turn, revision: session.Revision}
 	if turn != "" {
+		if tl := a.toolTimelines[key]; tl != nil && tl.runningTurn == turn && tl.runningGroup != "" {
+			stop.toolGroup = tl.runningGroup
+		}
 		stop.items = make(map[string]domain.Item)
 		for _, item := range detail.Items {
 			if item.TurnID == turn {
@@ -112,7 +117,6 @@ func (a *mobileApp) stopSession(id string) {
 			}
 		}
 	}
-	key := m.WorkKey(id, "")
 	if a.sessionStops == nil {
 		a.sessionStops = make(map[app.WorkKey]*mobileSessionStop)
 	}
