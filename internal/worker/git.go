@@ -97,6 +97,8 @@ func queryGit(ctx context.Context, cwd string) (domain.GitStatus, error) {
 }
 
 func readGitStatus(ctx context.Context, cwd string, detailed bool) (domain.GitStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var out domain.GitStatus
 	top, err := gitRun(ctx, cwd, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -122,9 +124,12 @@ func readGitStatus(ctx context.Context, cwd string, detailed bool) (domain.GitSt
 	}
 	// Porcelain v2 supplies branch, HEAD and dirty state in the same native
 	// read. Ahead/behind counts and rename detection are not needed for admission.
+	// Normal untracked reporting detects any untracked file (including nested
+	// files inside untracked directories) without enumerating every file inside
+	// large untracked directories.
 	untracked := "--untracked-files=no"
 	if detailed {
-		untracked = "--untracked-files=all"
+		untracked = "--untracked-files=normal"
 	}
 	status, err := gitRun(ctx, cwd, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames", "-z", untracked)
 	if err != nil {

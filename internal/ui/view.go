@@ -614,6 +614,7 @@ func (v *View) home() {
 	v.skillReturn = nil
 	v.Model.PrepareNewSession()
 	v.focusComposer = true
+	v.feedbackGitWait = ""
 	// An empty new-session composer starts from the owning checkout again.
 	// Keep explicit branch intent while an unsent draft or receipt is pending.
 	if !v.Model.HasDraftContent("home") && !v.Model.HasPendingInput() {
@@ -2120,7 +2121,7 @@ func (v *View) sendMessage(steer bool) {
 		return
 	}
 	key, _ := v.gitQuery()
-	if v.gitLoading(key) && !v.Model.Active() && len(v.Model.Queue().Items) == 0 {
+	if v.gitBlocksSend(key) {
 		v.feedbackGitWait = key
 		return
 	}

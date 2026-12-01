@@ -55,7 +55,7 @@ func TestOrdinarySubmissionDoesNotEnumerateBranchesOrUntrackedFiles(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "for-each-ref") || strings.Contains(string(data), "--untracked-files=all") {
+	if strings.Contains(string(data), "for-each-ref") || strings.Contains(string(data), "--untracked-files=all") || strings.Contains(string(data), "--untracked-files=normal") {
 		t.Fatalf("same-branch input ran a full status check:\n%s", data)
 	}
 }
@@ -104,5 +104,29 @@ func TestGitStatusPreservesDetachedAndHeaderLikeFileNames(t *testing.T) {
 	status, err = queryGit(context.Background(), dir)
 	if err != nil || status.Branch != "" || status.Head != head || !status.Dirty {
 		t.Fatalf("untracked file affected branch headers or disappeared: %+v, %v", status, err)
+	}
+}
+
+func TestGitStatusUsesNormalUntrackedDetectionForNestedFiles(t *testing.T) {
+	_, _, dir := gitTestServer(t)
+	nested := filepath.Join(dir, "untracked-dir", "deep")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "artifact.bin"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := countGitCalls(t)
+	status, err := queryGit(context.Background(), dir)
+	if err != nil || !status.Applicable || !status.Dirty {
+		t.Fatalf("nested untracked file was not detected as dirty: %+v, %v", status, err)
+	}
+	_ = calls()
+	data, err := os.ReadFile(os.Getenv("TEST_GIT_CALLS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "--untracked-files=all") || !strings.Contains(string(data), "--untracked-files=normal") {
+		t.Fatalf("detailed git status should use --untracked-files=normal instead of --untracked-files=all:\n%s", data)
 	}
 }

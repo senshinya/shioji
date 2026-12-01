@@ -576,10 +576,9 @@ func (v *View) createWorkspaceOn(key string, input protocol.WorkspaceInput) {
 				v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = w.ID, w.Name, key
 				v.pathNotice = devicePathNotice{text: "已创建工作区「" + w.Name + "」", at: v.frameTime}
 			} else {
-				v.home()
 				m.WorkspaceID = w.ID
-				m.SessionID = ""
 				m.ActiveConnection = key
+				v.home()
 				v.focusComposer = true
 			}
 		}

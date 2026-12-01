@@ -23,8 +23,13 @@ const (
 	gitRefreshing
 )
 
+type gitRequest struct {
+	connection, epoch string
+}
+
 type gitLoadState struct {
 	phase            gitLoadPhase
+	active           *gitRequest
 	tag              string
 	previous         *domain.GitStatus
 	problem, details string
@@ -38,9 +43,39 @@ type branchCheckout struct {
 	confirming             bool
 }
 
+func deviceConnectionEpoch(m *app.Model, connection string) string {
+	if state := m.DeviceStates[connection]; state != nil {
+		return state.ConnectionEpoch
+	}
+	if connection == "local" && len(m.DeviceStates) == 0 {
+		return m.ConnectionEpoch
+	}
+	return ""
+}
+
 func (v *View) gitLoading(key string) bool {
 	s := v.gitLoads[key]
-	return s != nil && (s.phase == gitRequesting || s.phase == gitRefreshing)
+	if s == nil || (s.phase != gitRequesting && s.phase != gitRefreshing) {
+		return false
+	}
+	if s.active != nil && (s.active.connection != v.Model.ConnectionID() || s.active.epoch != v.Model.ConnectionEpoch) {
+		return false
+	}
+	return true
+}
+
+func (v *View) gitBlocksSend(key string) bool {
+	if !v.gitLoading(key) || v.Model.Active() || len(v.Model.Queue().Items) > 0 {
+		return false
+	}
+	if load := v.gitLoads[key]; load != nil && load.recheckCheckout {
+		return true
+	}
+	if v.Model.SessionID != "" {
+		return false
+	}
+	choice := v.Model.GitDrafts[v.Model.WorkspaceID]
+	return (choice.Branch != "" || choice.NewWorktree) && v.Model.GitEpochs[key] != v.Model.ConnectionEpoch
 }
 func (s *gitLoadState) begin() {
 	if s.phase == gitReady {
@@ -113,11 +148,22 @@ func (v *View) requestGit(force bool) {
 	if v.gitLoading(key) || (!force && state.tag == tag) {
 		return
 	}
-	state.begin()
+	connection := v.Model.ConnectionID()
 	epoch := v.Model.ConnectionEpoch
-	accepted := v.do(app.Job{Method: "git.status", Input: q, Apply: func(m *app.Model, b json.RawMessage, err error) {
-		state.finish()
-		if m.ConnectionEpoch != epoch {
+	req := &gitRequest{connection: connection, epoch: epoch}
+	state.active = req
+	state.begin()
+	accepted := v.do(app.Job{ConnectionID: connection, Method: "git.status", Input: q, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		current := state.active == req
+		if current {
+			state.active = nil
+			state.finish()
+		}
+		waiting := v.feedbackGitWait == key
+		if waiting && (current || state.active == nil) {
+			v.feedbackGitWait = ""
+		}
+		if !current || deviceConnectionEpoch(m, connection) != epoch {
 			return
 		}
 		state.tag = tag
@@ -126,6 +172,9 @@ func (v *View) requestGit(force bool) {
 			err = json.Unmarshal(b, &status)
 		}
 		if err != nil {
+			if waiting {
+				state.showProblem = true
+			}
 			state.problem, state.details = "无法读取分支", gitFeedbackDetail(err)
 			if state.recheckCheckout {
 				state.problem = "分支切换结果待确认"
@@ -134,10 +183,17 @@ func (v *View) requestGit(force bool) {
 		}
 		state.phase, state.previous = gitReady, nil
 		state.recheckCheckout, state.showProblem = false, false
-		m.SetGitStatus(key, status)
+		if m.ConnectionID() == connection {
+			m.SetGitStatus(key, status)
+		} else {
+			m.ApplyDeviceUpdate(connection, func(p *app.Model) { p.SetGitStatus(key, status) })
+		}
 	}})
 	if !accepted {
-		state.finish()
+		if state.active == req {
+			state.active = nil
+			state.finish()
+		}
 	} else {
 		state.problem, state.details = "", ""
 	}

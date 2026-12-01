@@ -16,6 +16,16 @@ func commandLane(job Job) string {
 	switch job.Method {
 	case "conversation.list", "conversation.preview":
 		return "conversation:read"
+	case "git.status":
+		if in, ok := job.Input.(protocol.GitQuery); ok {
+			if in.SessionID != "" {
+				return "git:session:" + in.SessionID
+			}
+			if in.WorkspaceID != "" {
+				return "git:workspace:" + in.WorkspaceID
+			}
+		}
+		return "git:status"
 	case "runtime.quota":
 		if in, ok := job.Input.(protocol.QuotaQuery); ok && in.HarnessID != "" {
 			return "quota:" + in.HarnessID
@@ -61,6 +71,9 @@ func commandTimeout(method string) time.Duration {
 	case "conversation.list", "conversation.preview":
 		// Allow the worker's 20-second read plus probe cleanup and transport time.
 		return 35 * time.Second
+	case "git.status":
+		// Allow the worker's 15-second Git status budget plus SSH dial and RTT headroom.
+		return 20 * time.Second
 	case "conversation.import":
 		return 60 * time.Second
 	case "session.reconcile":

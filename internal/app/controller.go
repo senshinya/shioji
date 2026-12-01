@@ -436,6 +436,8 @@ func (c *Controller) Run(ctx context.Context) {
 	laneResults := make(chan laneReply, 32)
 	activeLanes := map[string]bool{}
 	var laneJobs []Job
+	readEpochCtx, cancelReadEpoch := context.WithCancel(ctx)
+	defer func() { cancelReadEpoch() }()
 	var receiptCursor string
 	unconfirmed := map[string]domain.Operation{}
 	receiptGenerations := map[string]string{}
@@ -892,12 +894,34 @@ func (c *Controller) Run(ctx context.Context) {
 		c.mu.Lock()
 		logicalEpoch, c.epoch = "", ""
 		c.mu.Unlock()
+		cancelReadEpoch()
+		readEpochCtx, cancelReadEpoch = context.WithCancel(ctx)
 		connectionPhase = ConnectionReconnecting
 		c.post(func(m *Model) {
 			m.Connected = false
 			m.ConnectionEpoch = ""
 			m.ConnectionPhase = ConnectionReconnecting
 		})
+		rejectQueued := func(job Job) {
+			if job.Apply != nil {
+				c.post(func(m *Model) {
+					job.Apply(m, nil, &protocol.RemoteError{Code: "notSent", Message: "连接已改变，操作未发送；请重新提交"})
+				})
+			}
+		}
+		for {
+			select {
+			case queued := <-waitingJobs:
+				rejectQueued(queued)
+			default:
+				goto waitingDrained
+			}
+		}
+	waitingDrained:
+		for _, queued := range laneJobs {
+			rejectQueued(queued)
+		}
+		laneJobs = nil
 		connectionPhase = ConnectionReconnecting
 		for id := range pendingReceiptErrors {
 			postReceiptError(id)
@@ -1291,10 +1315,14 @@ func (c *Controller) Run(ctx context.Context) {
 		if c.paths != nil {
 			route = c.paths.active()
 		}
+		parentCtx := ctx
+		if readOnlyPathQuery(job.Method) {
+			parentCtx = readEpochCtx
+		}
 		c.networkWG.Add(1)
 		go func() {
 			defer c.networkWG.Done()
-			call, cancel := context.WithTimeout(ctx, commandTimeout(job.Method))
+			call, cancel := context.WithTimeout(parentCtx, commandTimeout(job.Method))
 			defer cancel()
 			if job.Context != nil {
 				stop := context.AfterFunc(job.Context, cancel)
