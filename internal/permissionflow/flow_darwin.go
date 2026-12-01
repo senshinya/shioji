@@ -13,40 +13,31 @@ import (
 )
 
 type Flow struct {
-	app, runtime, library string
-	mu                    sync.Mutex
-	handle                uintptr
-	open                  func(string) int32
-	close                 func()
+	app, library string
+	mu           sync.Mutex
+	handle       uintptr
+	open         func(string) int32
+	close        func()
 }
 
 func New() *Flow {
 	executable, _ := os.Executable()
-	home, _ := os.UserHomeDir()
-	return newFlow(executable, home)
+	return newFlow(executable)
 }
 
-func newFlow(executable, home string) *Flow {
+func newFlow(executable string) *Flow {
 	app := filepath.Dir(filepath.Dir(filepath.Dir(executable)))
 	return &Flow{
 		app:     app,
-		runtime: filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Shioji Runtime.app"),
 		library: filepath.Join(app, "Contents", "Frameworks", "libShiojiPermissionFlow.dylib"),
 	}
 }
 
-func (f *Flow) RuntimeAvailable() bool {
-	st, err := os.Stat(f.runtime)
-	return err == nil && st.IsDir()
-}
-
-// Open must be called from the native UI thread. A missing Runtime never falls
-// back to the main App: they have separate system authorization identities.
-func (f *Flow) Open(background bool) error {
+// Open must be called from the native UI thread. The embedded execution agent
+// shares Shioji.app's signing identity, so granting Full Disk Access to Shioji
+// covers both the desktop app and the local background worker.
+func (f *Flow) Open() error {
 	app := f.app
-	if background {
-		app = f.runtime
-	}
 	if st, err := os.Stat(app); err != nil || !st.IsDir() {
 		return fmt.Errorf("无法找到授权应用：%s", app)
 	}

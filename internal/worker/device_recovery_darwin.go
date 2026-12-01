@@ -462,7 +462,13 @@ func StartDeviceRecovery(ctx context.Context, dir, binary string, in domain.Work
 		}
 		r.SourceBinary = owner.Executable
 		if slices.Contains(owner.Arguments, "--managed-service") {
-			r.Service = fmt.Sprintf("gui/%d/dev.shioji.runtime.agent", os.Getuid())
+			appService := fmt.Sprintf("gui/%d/dev.shioji.app.agent", os.Getuid())
+			legacyService := fmt.Sprintf("gui/%d/dev.shioji.runtime.agent", os.Getuid())
+			if _, probeErr := inspectRecoveryService(ctx, appService, r.Snapshot.Owner, nativeRecoveryServiceCommand); probeErr == nil {
+				r.Service = appService
+			} else {
+				r.Service = legacyService
+			}
 		}
 	}
 	inheritRecoveryRestoration(prior, &r)

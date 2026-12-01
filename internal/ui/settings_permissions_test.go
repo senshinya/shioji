@@ -33,14 +33,13 @@ func TestFullDiskAccessNativeEvidence(t *testing.T) {
 func TestFullDiskAccessGrantedShowsStatusWithoutAuthorizationAction(t *testing.T) {
 	s, ui := permissionSettingsUI(t)
 	s.FullDiskAccessGranted = func() bool { return true }
-	s.BackgroundRuntimeAvailable = func() bool { return true }
 	s.refreshSystemPermissions()
 	ui.Frame()
 	if !ui.HasText("完全磁盘访问权限") || !ui.HasText("已授予") {
 		t.Fatal("granted local permission has no status", ui.Texts())
 	}
-	if ui.HasText("授予完全磁盘访问权限") || !ui.HasText("为 Shioji Runtime 授权") || len(ui.OpenedURLs()) != 0 {
-		t.Fatal("local grant still offers authorization or is applied to Runtime", ui.Texts())
+	if ui.HasText("授予完全磁盘访问权限") || ui.HasText("为 Shioji Runtime 授权") || len(ui.OpenedURLs()) != 0 {
+		t.Fatal("granted local permission still offers duplicate authorization actions", ui.Texts())
 	}
 }
 
@@ -115,10 +114,7 @@ func TestFullDiskAccessSettingCanBeFoundFromSearch(t *testing.T) {
 func TestFullDiskAccessGuideFailureCanBeRetried(t *testing.T) {
 	s, ui := permissionSettingsUI(t)
 	failed := true
-	s.AuthorizeFullDiskAccess = func(background bool) error {
-		if background {
-			t.Fatal("main App action selected the background Runtime")
-		}
+	s.AuthorizeFullDiskAccess = func() error {
 		if failed {
 			return errors.New("授权引导库缺失")
 		}
@@ -134,34 +130,5 @@ func TestFullDiskAccessGuideFailureCanBeRetried(t *testing.T) {
 	ui.Advance(time.Second)
 	if s.error != "" || len(ui.OpenedURLs()) != 0 {
 		t.Fatal("guide retry kept the error or bypassed the native guide", s.error, ui.OpenedURLs())
-	}
-}
-
-func TestFullDiskAccessRuntimeActionUsesInstalledRuntime(t *testing.T) {
-	s, ui := permissionSettingsUI(t)
-	if ui.HasText("为 Shioji Runtime 授权") {
-		t.Fatal("uninstalled Runtime has an authorization action")
-	}
-	installed := true
-	s.BackgroundRuntimeAvailable = func() bool { return installed }
-	s.AuthorizeFullDiskAccess = func(background bool) error {
-		if !background {
-			t.Fatal("Runtime action selected the main App")
-		}
-		return errors.New("Runtime 暂不可用")
-	}
-	ui.Frame()
-	ui.Advance(time.Second)
-	if err := ui.Click("为 Shioji Runtime 授权"); err != nil {
-		t.Fatal(err)
-	}
-	ui.Advance(time.Second)
-	if !ui.HasText("无法打开完全磁盘访问权限设置：Runtime 暂不可用") || len(ui.OpenedURLs()) != 0 {
-		t.Fatal("Runtime action bypassed its native target or hid the failure", ui.Texts())
-	}
-	installed = false
-	ui.Frame()
-	if ui.HasText("为 Shioji Runtime 授权") {
-		t.Fatal("removed Runtime is still offered for authorization")
 	}
 }

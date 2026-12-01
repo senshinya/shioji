@@ -297,6 +297,7 @@ printf '%s\n' ` + shellQuote(digest) + "\n", nil
 type RemoteWorker struct {
 	Directory string
 	Worker    string
+	TeamID    string
 	Run       WorkerBootstrapCommand
 }
 

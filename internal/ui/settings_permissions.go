@@ -20,15 +20,12 @@ func (s *Settings) fullDiskAccessSetting(c *n.Context, t *n.Theme) {
 		})
 		s.revealSetting(c, "授予完全磁盘访问权限", row)
 	} else {
-		s.fullDiskAccessAction(c, t, "授予完全磁盘访问权限", "未授予 · 打开系统设置", false)
+		s.fullDiskAccessAction(c, t, "授予完全磁盘访问权限", "未授予 · 打开系统设置")
 	}
-	if s.BackgroundRuntimeAvailable != nil && s.BackgroundRuntimeAvailable() {
-		s.fullDiskAccessAction(c, t, "为 Shioji Runtime 授权", "后台服务 · 打开系统设置", true)
-	}
-	n.Text(c, "本机 App 与后台服务（Shioji Runtime）分别授权；远程设备请在对应 Mac 的系统设置中授权。").FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
+	n.Text(c, "授予 Shioji 完全磁盘访问权限后，本机应用与后台服务共用同一授权；远程设备请在对应 Mac 的系统设置中授权。").FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
 }
 
-func (s *Settings) fullDiskAccessAction(c *n.Context, t *n.Theme, title, action string, background bool) {
+func (s *Settings) fullDiskAccessAction(c *n.Context, t *n.Theme, title, action string) {
 	button := configurationRowControl(c, 6).Height(configurationRowHeight).Label(title).Children(func() {
 		settingsLinkContent(c, t, title, action)
 	})
@@ -44,7 +41,7 @@ func (s *Settings) fullDiskAccessAction(c *n.Context, t *n.Theme, title, action 
 		}
 	}
 	if s.AuthorizeFullDiskAccess != nil {
-		result(s.AuthorizeFullDiskAccess(background))
+		result(s.AuthorizeFullDiskAccess())
 	} else {
 		c.OpenURLThen(fullDiskAccessSettingsURL, result)
 	}

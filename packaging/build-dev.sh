@@ -28,14 +28,30 @@ if [[ "${SHIOJI_RELEASE_UPDATES:-0}" == 1 ]]; then
   build_ldflags="-s -w $build_ldflags"
   app_ldflags="$build_ldflags -X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageUpdateFeed=https://github.com/senshinya/shioji/releases/latest/download/update-darwin-arm64.json -X github.com/egoist/mygo.packageUpdateKey=$SHIOJI_UPDATE_PUBLIC_KEY -X shioji/internal/appupdate.TeamID=$APPLE_TEAM_ID"
 fi
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents"
 env -u GOROOT CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$app_ldflags" -o "$app/Contents/MacOS/shioji" ./cmd/shioji
+env -u GOROOT CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$build_ldflags" -o "$app/Contents/MacOS/shioji-runtime" ./cmd/shioji-runtime
+codesign "${sign_options[@]}" "$app/Contents/MacOS/shioji-runtime"
 if [[ -n "${SHIOJI_REUSED_WORKER:-}" ]]; then
   cp "$SHIOJI_REUSED_WORKER" "$app/Contents/MacOS/shioji-worker"
 else
   env -u GOROOT CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$build_ldflags" -o "$app/Contents/MacOS/shioji-worker" ./cmd/shioji-worker
   codesign "${sign_options[@]}" "$app/Contents/MacOS/shioji-worker"
 fi
+cat > "$app/Contents/Library/LaunchAgents/dev.shioji.app.agent.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>dev.shioji.app.agent</string>
+<key>BundleProgram</key><string>Contents/MacOS/shioji-runtime</string>
+<key>ProgramArguments</key><array><string>shioji-runtime</string><string>--serve</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+<key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+PLIST
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

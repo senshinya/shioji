@@ -110,8 +110,8 @@ func TestSettingsSearchSupportsEnglishAliasesAndHighlightsTarget(t *testing.T) {
 	ui.Click("搜索设置")
 	ui.Type("fda")
 	ui.Advance(250 * time.Millisecond)
-	if !ui.HasText("关于 · 授予完全磁盘访问权限") || !ui.HasText("关于 · 为 Shioji Runtime 授权") {
-		t.Fatal("english/runtime aliases missing from settings search", ui.Texts())
+	if !ui.HasText("关于 · 授予完全磁盘访问权限") || ui.HasText("关于 · 为 Shioji Runtime 授权") {
+		t.Fatal("unified full disk access search entry unexpected", ui.Texts())
 	}
 	if err := ui.Click("关于 · 授予完全磁盘访问权限"); err != nil {
 		t.Fatal(err)

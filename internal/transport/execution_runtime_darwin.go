@@ -14,6 +14,7 @@ import (
 	"shioji/internal/runtimebuild"
 	"shioji/internal/supervisor"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -66,12 +67,35 @@ func executionRuntime(ctx context.Context, directory string) (string, error) {
 	return selected.Bundle, nil
 }
 
+func isProcessInsideApp(appBundle string) bool {
+	if appBundle == "" {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	root := filepath.Clean(appBundle)
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	prefix := filepath.Join(root, "Contents") + string(filepath.Separator)
+	return strings.HasPrefix(filepath.Clean(exe), prefix)
+}
+
 // CheckInstallationRuntime runs before source drain, not after stopping it.
 func CheckInstallationRuntime(ctx context.Context, directory, registrationBuild string) error {
-	if _, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild); err != nil {
+	managed, err := executionRuntimeManaged(ctx, directory)
+	if err != nil {
 		return err
 	}
-	_, err := executionRuntimeManaged(ctx, directory)
+	if appHost := resolveAppHost(ctx, ""); appHost != "" && (managed || isProcessInsideApp(appHost)) {
+		return nil
+	}
+	_, err = prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
 	return err
 }
 
@@ -182,7 +206,7 @@ func executionRuntimeManaged(ctx context.Context, directory string) (bool, error
 	switch state.State {
 	case "enabled":
 		return true, nil
-	case "notInstalled", "notRegistered":
+	case "notInstalled", "notRegistered", "notFound":
 		return false, nil
 	case "unavailable":
 		expected, err := runtimeServiceDirectory()
@@ -230,41 +254,133 @@ func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHos
 		}
 		registrationBuild = registration.Input.BuildID
 	}
-	bundle, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
-	if err != nil {
-		return err
-	}
+	appHost := resolveAppHost(ctx, "")
 	if registration != nil {
+		if appHost != "" {
+			if err := completeAppHostExecutionRegistration(ctx, directory, appHost, registration); err != nil {
+				registration.Error = err.Error()
+				return errors.Join(err, supervisor.SaveLegacy(directory, *registration))
+			}
+			return startLaunchdService(ctx, background.AppPlistName, false)
+		}
+		bundle, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
+		if err != nil {
+			return err
+		}
 		if err = completeExecutionRegistration(ctx, directory, bundle, registration); err != nil {
 			registration.Error = err.Error()
 			return errors.Join(err, supervisor.SaveLegacy(directory, *registration))
 		}
-		return StartRuntimeService(ctx)
+		return startLaunchdService(ctx, background.PlistName, false)
 	}
-	// LaunchServices gives this process Runtime's responsibility identity. A
-	// direct exec (including setsid/nohup) would retain the SSH initiator's TCC.
+	// LaunchServices gives standalone Runtime its responsibility identity. A
+	// direct exec from SSH would retain sshd's TCC, whereas Shioji.app already
+	// carries the unified dev.shioji.app identity for both managed and local runs.
 	managed, err := executionRuntimeManaged(ctx, directory)
 	if err != nil {
 		return err
 	}
 	if managed {
+		plist := activeExecutionAgentPlist(ctx, directory, "")
+		if plist != background.AppPlistName {
+			if _, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild); err != nil {
+				return err
+			}
+		}
 		if replaceIdleHost {
 			// The installer still owns supervisor.lock and has confirmed the
 			// source writer/fixed host exited. Replace an old registered host
 			// that may only be waiting on that lease; never use -k on reconnect.
-			label := strings.TrimSuffix(background.PlistName, ".plist")
-			target := fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
-			if err := exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).Run(); err != nil {
+			if err := startLaunchdService(ctx, plist, true); err != nil {
 				return fmt.Errorf("无法接续执行 Runtime：%w", err)
 			}
 			return nil
 		}
-		return StartRuntimeService(ctx)
+		return startLaunchdService(ctx, plist, false)
+	}
+	if appHost != "" && isProcessInsideApp(appHost) {
+		cmd := exec.Command(filepath.Join(appHost, "Contents", "MacOS", "shioji-runtime"), "--serve", "--state-dir", directory, "--on-demand")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("无法启动执行 Runtime：%w", err)
+		}
+		_ = cmd.Process.Release()
+		return nil
+	}
+	bundle, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
+	if err != nil {
+		return err
 	}
 	args := []string{"-n", "-g", "-a", bundle, "--args", "--serve", "--state-dir", directory}
 	args = append(args, "--on-demand")
 	if err := exec.CommandContext(ctx, "/usr/bin/open", args...).Run(); err != nil {
 		return fmt.Errorf("无法启动执行 Runtime：%w", err)
+	}
+	return nil
+}
+
+// completeAppHostExecutionRegistration migrates or refreshes the execution
+// LaunchAgent onto Shioji.app while the caller holds the handoff lease.
+func completeAppHostExecutionRegistration(ctx context.Context, directory, appHost string, op *supervisor.Operation) error {
+	appState, err := runAppBackgroundHelper(ctx, appHost, "status")
+	if err != nil {
+		return err
+	}
+	if appState.State == "requiresApproval" {
+		return errors.New("请在系统设置的登录项与扩展中允许 Shioji 执行服务")
+	}
+	legacyTarget := filepath.Join(filepath.Dir(directory), "Runtime", runtimeBundleName)
+	legacyBin := filepath.Join(legacyTarget, "Contents", "MacOS", "shioji-runtime")
+	hasLegacy := verifyRuntimeBundle(ctx, legacyTarget) == nil
+	if op.ExecutionRegistration == supervisor.RefreshExecutionRegistration {
+		if hasLegacy {
+			legacyState, lErr := runRuntimeHelper(ctx, legacyBin, "status")
+			if lErr != nil {
+				return lErr
+			}
+			if legacyState.State == "enabled" || legacyState.State == "requiresApproval" {
+				legacyState, lErr = runRuntimeHelper(ctx, legacyBin, "unregister")
+				if lErr != nil {
+					return lErr
+				}
+				if legacyState.State != "notRegistered" && legacyState.State != "notFound" {
+					return errors.New("旧执行服务注册尚未确认移除")
+				}
+			}
+		}
+		if appState.State == "enabled" {
+			appState, err = runAppBackgroundHelper(ctx, appHost, "unregister")
+			if err != nil {
+				return err
+			}
+		}
+		if appState.State != "notRegistered" && appState.State != "notFound" {
+			return errors.New("旧执行服务注册尚未确认移除")
+		}
+		op.ExecutionRegistration = supervisor.RestoreExecutionRegistration
+		if err = supervisor.SaveLegacy(directory, *op); err != nil {
+			return err
+		}
+	}
+	if op.ExecutionRegistration == supervisor.RestoreExecutionRegistration {
+		if appState.State == "notRegistered" || appState.State == "notFound" {
+			appState, err = runAppBackgroundHelper(ctx, appHost, "register")
+			if err != nil {
+				return err
+			}
+		}
+		if appState.State == "requiresApproval" {
+			return errors.New("请在系统设置的登录项与扩展中允许 Shioji 执行服务")
+		}
+		if appState.State != "enabled" {
+			return errors.New("执行服务注册尚未确认启用")
+		}
+		op.ExecutionRegistration = supervisor.ExecutionRegistrationEnabled
+		op.Error = ""
+		return supervisor.SaveLegacy(directory, *op)
+	}
+	if op.ExecutionRegistration != supervisor.ExecutionRegistrationEnabled || appState.State != "enabled" {
+		return errors.New("执行服务注册状态已变化")
 	}
 	return nil
 }

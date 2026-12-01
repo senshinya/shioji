@@ -1,16 +1,22 @@
 # 执行服务的 Runtime 归属
 
-macOS 文件隐私权限以实际负责进程的应用身份核验。SSH、`setsid` 和后台脱离仅处理连接与进程生命周期，不将 worker 的权限归属转给 Shioji Runtime。执行服务的常驻 supervisor 由签名的 `dev.shioji.runtime` 宿主启动；SSH 只上传制品、提交升级操作和查询原操作。
+macOS 文件隐私权限以实际负责进程的应用身份核验。SSH、`setsid` 和后台脱离仅处理连接与进程生命周期，不改变 worker 的 TCC 权限归属。
 
 ## 宿主与启动
 
-执行 Runtime 制品保存在设备用户的 `Runtime/Execution/<摘要>/Shioji Runtime.app`，所属 worker 的 `execution-host.json` 记录所选制品。制品经过摘要、签名、Bundle ID 和宿主协议核对后，才可用于接管。
+当设备已安装同签名团队的新版 `Shioji.app`（`dev.shioji.app`）时，执行服务的登录 LaunchAgent（`dev.shioji.app.agent.plist`）与 `shioji-runtime` 直接内嵌在 `Shioji.app` 中：
 
-正式宿主使用原有 `Runtime/Shioji Runtime.app` 路径。更新采用签名完整包的原子替换，不注销后台项目，不停止运行中的执行或网络服务，也不改变 Tailnet 身份及系统隐私授权。
+- 用户只需在系统设置中为 **Shioji** 授予一次完全磁盘访问权限，桌面应用与后台执行服务（含远程热更新到 `updates/<buildId>/shioji-worker` 的版本）共用同一权限身份。
+- `Shioji.app/Contents/MacOS/shioji --background-service --action <status|register|unregister>` 负责 `SMAppService` 注册管理，并在首次注册或 `RuntimeHostRegistrationRefresh` 升级接管期间自动注销旧版独立 `Shioji Runtime.app` 注册，避免双代理并存。
+- 后台托管模式由 `launchd` 以 `BundleProgram = Contents/MacOS/shioji-runtime` 直接启动，无 Dock 图标；本机非托管按需模式在 `Shioji.app` 进程内直接启动 `shioji-runtime --serve --on-demand` 继承 `dev.shioji.app` 权限且无 Dock 图标。
 
-已启用登录服务时，通过原 launchd 项启动 Runtime；未注册时，通过 LaunchServices 按需启动 Runtime，不开启登录启动。系统要求审批时先返回对应错误，不绕开后台项目授权。
+未安装 `Shioji.app` 的远程无界面 Mac 以及非 `Shioji.app` 进程发起的非托管 SSH 按需启动，继续回退到独立签名的 `Shioji Runtime.app`（`dev.shioji.runtime`）：
 
-Runtime 选择并核验实际 worker 构建，由该构建提供 supervisor 实现；Runtime 自身保持为负责应用。worker 的 `runtimeHost` 声明接管能力，`runtimeHosted` 表示当前运行代次由 Runtime 启动；二者不等同于登录服务开关 `managed`。
+- 执行 Runtime 制品保存在设备用户的 `Runtime/Execution/<摘要>/Shioji Runtime.app`，所属 worker 的 `execution-host.json` 记录所选制品。制品经过摘要、签名、Bundle ID 和宿主协议核对后，才可用于接管。
+- 正式独立宿主使用 `Runtime/Shioji Runtime.app` 路径。更新采用签名完整包的原子替换，不注销后台项目，不停止运行中的执行或网络服务。
+- Tailnet 网络服务（`dev.shioji.network.agent.plist`）继续固定保留在 `Runtime/Network/<摘要>/Shioji Runtime.app`，以维持既有 `dev.shioji.runtime` Keychain 访问控制并避免重复密码弹窗。
+
+Runtime 选择并核验实际 worker 构建，由该构建提供 supervisor 实现；宿主自身保持为负责应用。worker 的 `runtimeHost` 声明接管能力，`runtimeHosted` 表示当前运行代次由 Runtime 启动；二者不等同于登录服务开关 `managed`。
 
 ## 升级接续
 

@@ -91,7 +91,7 @@ func probeFolderContext(ctx context.Context, path string) (string, error) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", errors.New("工作区目录访问超时，请检查设备上的目录访问权限（若使用后台服务，需为 Shioji Runtime 授予完全磁盘访问或文件夹权限）")
+		return "", errors.New("工作区目录访问超时，请检查设备上的完全磁盘访问权限（本机及已安装 Shioji 的设备为 Shioji 授权；仅运行后台服务的远程设备为 Shioji Runtime 授权）")
 	}
 }
 

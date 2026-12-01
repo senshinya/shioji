@@ -89,9 +89,10 @@ func TestFirstUpgradeOfRegisteredExecutionRuntimeUsesDrainedHandoff(t *testing.T
 		managed     bool
 		wantHandoff bool
 	}{
-		{"previously registered", 1, true, true},
-		{"registration already migrated", 2, true, false},
-		{"login startup disabled", 1, false, false},
+		{"previously registered v1", 1, true, true},
+		{"previously registered v2", 2, true, true},
+		{"registration already migrated", domain.RuntimeHostRegistrationRefresh, true, false},
+		{"login startup disabled", 2, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := workerUpgradeClient{directory: t.TempDir(), device: "device",
@@ -102,7 +103,7 @@ func TestFirstUpgradeOfRegisteredExecutionRuntimeUsesDrainedHandoff(t *testing.T
 				}
 				return supervisor.Operation{}, &protocol.RemoteError{Code: "notSent", Message: "test reached installer"}
 			}
-			candidate := &domain.WorkerBuild{BuildID: "next", Schema: 17, Lifecycle: 1, RuntimeHost: 2}
+			candidate := &domain.WorkerBuild{BuildID: "next", Schema: 17, Lifecycle: 1, RuntimeHost: domain.RuntimeHostRegistrationRefresh}
 			if _, err := u.update(t.Context(), nil, candidate, false, "when-idle", false); err == nil {
 				t.Fatal("the installer result was not observed")
 			}

@@ -1,18 +1,51 @@
-// Package background is the small native SMAppService bridge in Runtime.app.
+// Package background is the small native SMAppService bridge shared by
+// Shioji.app and standalone Shioji Runtime.app.
 package background
 
 import (
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
-	"github.com/ebitengine/purego"
-	"github.com/ebitengine/purego/objc"
+	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"shioji/internal/domain"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 )
 
 const PlistName = "dev.shioji.runtime.agent.plist"
+const AppPlistName = "dev.shioji.app.agent.plist"
 const NetworkPlistName = "dev.shioji.network.agent.plist"
+const HelperArgument = "--background-service"
+
+// IsHelper must be checked before the GUI app opens user state or initializes AppKit.
+func IsHelper(args []string) bool { return len(args) > 0 && args[0] == HelperArgument }
+
+// RunHelper executes an SMAppService action from the main app executable so
+// backgroundtaskmanagementd attributes the LaunchAgent to Shioji.app.
+func RunHelper(args []string) error {
+	fs := flag.NewFlagSet("background-service", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	action := fs.String("action", "status", "status, register or unregister")
+	plist := fs.String("plist", AppPlistName, "Bundled launch agent plist name")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if filepath.Base(*plist) != *plist {
+		return errors.New("无效的后台服务标识")
+	}
+	state, err := Manage(*action, *plist)
+	if err != nil && state.Message == "" {
+		state.Message = err.Error()
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(state)
+	return err
+}
 
 func Manage(action, plist string) (domain.BackgroundService, error) {
 	result := domain.BackgroundService{Format: 1, State: "unsupported"}
@@ -36,7 +69,7 @@ func Manage(action, plist string) (domain.BackgroundService, error) {
 	}
 	status := func() int { return int(service.Send(objc.RegisterName("status"))) }
 	current := status()
-	if action == "register" && current != 1 && current != 2 || action == "unregister" && current != 0 {
+	if action == "register" && current != 1 && current != 2 || action == "unregister" && current != 0 && current != 3 {
 		selector := "registerAndReturnError:"
 		if action == "unregister" {
 			selector = "unregisterAndReturnError:"

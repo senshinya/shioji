@@ -10,25 +10,11 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-func TestMissingRuntimeDoesNotAuthorizeMainApp(t *testing.T) {
-	root := t.TempDir()
-	app := filepath.Join(root, "Shioji.app")
-	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	f := newFlow(filepath.Join(app, "Contents", "MacOS", "shioji"), filepath.Join(root, "home"))
-	if f.RuntimeAvailable() {
-		t.Fatal("missing Runtime was offered for authorization")
-	}
-	err := f.Open(true)
-	if err == nil || !strings.Contains(err.Error(), "Shioji Runtime.app") {
-		t.Fatal("missing Runtime fell back to the main App", err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "home/Library/Application Support/Shioji/Runtime/Shioji Runtime.app"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if !f.RuntimeAvailable() {
-		t.Fatal("installed Runtime cannot be selected")
+func TestMissingAppBundleReportsClearError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "Missing.app", "Contents", "MacOS", "shioji")
+	f := newFlow(missing)
+	if err := f.Open(); err == nil || !strings.Contains(err.Error(), "Missing.app") {
+		t.Fatal("missing app bundle did not report clear error", err)
 	}
 }
 
@@ -37,9 +23,9 @@ func TestMissingLibraryReportsFailureAndAllowsRetry(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(app, "Contents", "MacOS"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	f := newFlow(filepath.Join(app, "Contents", "MacOS", "shioji"), t.TempDir())
+	f := newFlow(filepath.Join(app, "Contents", "MacOS", "shioji"))
 	for range 2 {
-		if err := f.Open(false); err == nil || !strings.Contains(err.Error(), "PermissionFlow") {
+		if err := f.Open(); err == nil || !strings.Contains(err.Error(), "PermissionFlow") {
 			t.Fatal("missing packaged library did not report a recoverable error", err)
 		}
 	}
@@ -60,7 +46,7 @@ func TestSwiftBridgeRejectsOffMainThread(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.shioji.permissionflow.fixture</string><key>CFBundleExecutable</key><string>fixture</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	f := newFlow(filepath.Join(app, "Contents", "MacOS", "fixture"), t.TempDir())
+	f := newFlow(filepath.Join(app, "Contents", "MacOS", "fixture"))
 	f.library = library
 	var mainThread func() int32
 	purego.RegisterLibFunc(&mainThread, purego.RTLD_DEFAULT, "pthread_main_np")
@@ -75,7 +61,7 @@ func TestSwiftBridgeRejectsOffMainThread(t *testing.T) {
 			go func() { result <- openOffMain() }()
 			return <-result
 		}
-		return f.Open(false)
+		return f.Open()
 	}
 	if err := openOffMain(); err == nil || !strings.Contains(err.Error(), "主线程") {
 		t.Fatal("Swift bridge did not enforce the native UI thread", err)

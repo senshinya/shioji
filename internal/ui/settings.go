@@ -32,11 +32,10 @@ const archiveRetentionTitle = "归档保留期"
 // Settings shares the client model and writer with the conversation window.
 // It owns only its own navigation, popup and native-window presentation state.
 type Settings struct {
-	AppUpdates                 *AppUpdateControls
-	AuthorizeFullDiskAccess    func(background bool) error
-	FullDiskAccessGranted      func() bool
-	BackgroundRuntimeAvailable func() bool
-	services                   n.Services
+	AppUpdates              *AppUpdateControls
+	AuthorizeFullDiskAccess func() error
+	FullDiskAccessGranted   func() bool
+	services                n.Services
 	saveError                  string
 	feedback                   conversationFeedback
 	owner                      *View
@@ -747,8 +746,7 @@ func (s *Settings) search(c *n.Context, t *n.Theme) {
 		{"about", "版本", "version build about"},
 		{"about", "检查更新", "update upgrade check 更新"},
 		{"about", "自动检查更新", "auto update 更新"},
-		{"about", "授予完全磁盘访问权限", "full disk access fda permission privacy 权限 磁盘"},
-		{"about", "为 Shioji Runtime 授权", "runtime worker background full disk access fda permission 后台 权限"},
+		{"about", "授予完全磁盘访问权限", "full disk access fda permission privacy runtime worker background 权限 磁盘 后台"},
 		{"about", "第三方许可", "license open source 开源 许可"},
 	}
 	for _, entry := range entries {

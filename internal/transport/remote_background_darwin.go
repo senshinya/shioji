@@ -35,10 +35,137 @@ root="$HOME/Library/Application Support/Shioji/Runtime"
 target="$root/Shioji Runtime.app"
 [ ! -L "$root" ] && [ ! -L "$target" ]
 `
+	detectApp := `expected_team=` + shellQuote(s.TeamID) + `
+worker_ref=` + shellQuote(s.Worker) + `
+bundle_team() {
+  /usr/bin/codesign --display --verbose=4 "$1" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p' | /usr/bin/head -n 1
+}
+if [ -z "$expected_team" ] && [ -n "$worker_ref" ] && [ -f "$worker_ref" ] && [ ! -L "$worker_ref" ]; then
+  expected_team=$(bundle_team "$worker_ref" || true)
+fi
+verify_app() {
+  app=$1
+  [ -d "$app" ] && [ ! -L "$app" ] || return 1
+  case "$app" in /Volumes/*|*/AppTranslocation/*) return 1 ;; esac
+  /usr/bin/codesign --verify --deep --strict "$app" >/dev/null 2>&1 || return 1
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)" = dev.shioji.app ] || return 1
+  if [ -n "$expected_team" ]; then
+    [ "$(bundle_team "$app" || true)" = "$expected_team" ] || return 1
+  fi
+  [ -f "$app/Contents/MacOS/shioji" ] && [ -x "$app/Contents/MacOS/shioji" ] && [ ! -L "$app/Contents/MacOS/shioji" ] || return 1
+  [ -f "$app/Contents/MacOS/shioji-runtime" ] && [ -x "$app/Contents/MacOS/shioji-runtime" ] && [ ! -L "$app/Contents/MacOS/shioji-runtime" ] || return 1
+  plist="$app/Contents/Library/LaunchAgents/dev.shioji.app.agent.plist"
+  [ -f "$plist" ] && [ ! -L "$plist" ] || return 1
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist" 2>/dev/null || true)" = dev.shioji.app.agent ] || return 1
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$plist" 2>/dev/null || true)" = Contents/MacOS/shioji-runtime ] || return 1
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :ProcessType' "$plist" 2>/dev/null || true)" = Interactive ] || return 1
+  return 0
+}
+verify_legacy() {
+  [ -d "$target" ] && [ ! -L "$target" ] || return 1
+  /usr/bin/codesign --verify --deep --strict "$target" >/dev/null 2>&1 || return 1
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist" 2>/dev/null || true)" = dev.shioji.runtime ] || return 1
+  return 0
+}
+app_host=""
+if [ -n "$worker_ref" ]; then
+  case "$worker_ref" in
+    *.app/Contents/MacOS/*)
+      enclosing=${worker_ref%/Contents/MacOS/*}
+      if verify_app "$enclosing"; then app_host=$enclosing; fi
+      ;;
+  esac
+fi
+if [ -z "$app_host" ] && [ -n "$expected_team" ]; then
+  if verify_app "/Applications/Shioji.app"; then
+    app_host="/Applications/Shioji.app"
+  fi
+fi
+if [ -z "$app_host" ]; then
+  if verify_app "$HOME/Applications/Shioji.app"; then
+    app_host="$HOME/Applications/Shioji.app"
+  fi
+fi
+if [ -n "$app_host" ]; then
+  action=` + shellQuote(action) + `
+  legacy_ok=0
+  if verify_legacy; then legacy_ok=1; fi
+  case "$action" in
+    status)
+      rc=0
+      out=$("$app_host/Contents/MacOS/shioji" --background-service --action status) || rc=$?
+      if [ "$rc" -ne 0 ]; then printf '%s\n' "$out"; exit "$rc"; fi
+      case "$out" in
+        *'"state":"enabled"'*|*'"state":"requiresApproval"'*) printf '%s\n' "$out"; exit 0 ;;
+      esac
+      if [ "$legacy_ok" = 1 ]; then
+        lrc=0
+        lout=$("$target/Contents/MacOS/shioji-runtime" --action status) || lrc=$?
+        if [ "$lrc" -eq 0 ]; then
+          case "$lout" in
+            *'"state":"enabled"'*|*'"state":"requiresApproval"'*) printf '%s\n' "$lout"; exit 0 ;;
+          esac
+        fi
+      fi
+      case "$out" in
+        *'"state":"notFound"'*) printf '%s\n' '{"format":1,"state":"notRegistered"}'; exit 0 ;;
+      esac
+      printf '%s\n' "$out"
+      exit 0
+      ;;
+    register)
+      if [ "$legacy_ok" = 1 ]; then
+        lrc=0
+        lout=$("$target/Contents/MacOS/shioji-runtime" --action status) || lrc=$?
+        if [ "$lrc" -ne 0 ]; then printf '%s\n' "$lout"; exit "$lrc"; fi
+        case "$lout" in
+          *'"state":"enabled"'*|*'"state":"requiresApproval"'*)
+            lrc=0
+            lout=$("$target/Contents/MacOS/shioji-runtime" --action unregister) || lrc=$?
+            if [ "$lrc" -ne 0 ]; then printf '%s\n' "$lout"; exit "$lrc"; fi
+            case "$lout" in
+              *'"state":"notRegistered"'*|*'"state":"notFound"'*) ;;
+              *) printf '%s\n' "$lout"; exit 1 ;;
+            esac
+            ;;
+        esac
+      fi
+      exec "$app_host/Contents/MacOS/shioji" --background-service --action register
+      ;;
+    unregister)
+      rc=0
+      out=$("$app_host/Contents/MacOS/shioji" --background-service --action unregister) || rc=$?
+      if [ "$rc" -ne 0 ]; then printf '%s\n' "$out"; exit "$rc"; fi
+      case "$out" in
+        *'"state":"notRegistered"'*|*'"state":"notFound"'*) ;;
+        *) printf '%s\n' "$out"; exit 1 ;;
+      esac
+      if [ "$legacy_ok" = 1 ]; then
+        lrc=0
+        lout=$("$target/Contents/MacOS/shioji-runtime" --action status) || lrc=$?
+        if [ "$lrc" -ne 0 ]; then printf '%s\n' "$lout"; exit "$lrc"; fi
+        case "$lout" in
+          *'"state":"enabled"'*|*'"state":"requiresApproval"'*)
+            lrc=0
+            lout=$("$target/Contents/MacOS/shioji-runtime" --action unregister) || lrc=$?
+            if [ "$lrc" -ne 0 ]; then printf '%s\n' "$lout"; exit "$lrc"; fi
+            case "$lout" in
+              *'"state":"notRegistered"'*|*'"state":"notFound"'*) ;;
+              *) printf '%s\n' "$lout"; exit 1 ;;
+            esac
+            ;;
+        esac
+      fi
+      printf '%s\n' '{"format":1,"state":"notRegistered"}'
+      exit 0
+      ;;
+  esac
+fi
+`
 	verify := `/usr/bin/codesign --verify --deep --strict "$target"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" = dev.shioji.runtime ]
 exec "$target/Contents/MacOS/shioji-runtime" --action ` + shellQuote(action) + "\n"
-	status, err := s.runBackgroundHelper(ctx, prefix+`if [ ! -d "$target" ]; then printf '%s\n' '{"format":1,"state":"notInstalled","notStarted":true}'; exit 0; fi
+	status, err := s.runBackgroundHelper(ctx, prefix+detectApp+`if [ ! -d "$target" ]; then printf '%s\n' '{"format":1,"state":"notInstalled","notStarted":true}'; exit 0; fi
 `+verify, nil)
 	if err != nil || action != "register" || status.State != "notInstalled" || !status.NotStarted {
 		return status, err

@@ -1,6 +1,10 @@
 package domain
 
-const RuntimeHostRegistrationRefresh = 2
+// RuntimeHostRegistrationRefresh marks the minimum runtimeHost protocol level
+// whose managed LaunchAgent registration must be refreshed on upgrade:
+//   - 2: Interactive ProcessType launchd plist refresh
+//   - 3: Unified Shioji.app (dev.shioji.app) background agent host
+const RuntimeHostRegistrationRefresh = 3
 
 // WorkerBuild identifies the running service independently of harness readiness
 // and protocol compatibility. BuildID is captured before replacing any file.

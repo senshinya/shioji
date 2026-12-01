@@ -12,6 +12,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/appupdate"
+	"shioji/internal/background"
 	"shioji/internal/diagram"
 	"shioji/internal/permissionflow"
 	"shioji/internal/transport"
@@ -30,6 +31,9 @@ func run() error {
 			return fmt.Errorf("invalid diagram helper arguments")
 		}
 		return diagram.Serve(os.Stdin, os.Stdout, os.Args[2])
+	}
+	if background.IsHelper(os.Args[1:]) {
+		return background.RunHelper(os.Args[2:])
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -74,7 +78,6 @@ func run() error {
 		permissionGuide := permissionflow.New()
 		settings.AuthorizeFullDiskAccess = permissionGuide.Open
 		settings.FullDiskAccessGranted = permissionflow.FullDiskAccessGranted
-		settings.BackgroundRuntimeAvailable = permissionGuide.RuntimeAvailable
 		view.OpenSettings = settings.Show
 		window := mygo.NewWindow(mygo.WindowOptions{Title: "Shioji", Width: 1240, Height: 820, MinWidth: 850, MinHeight: 600, TitleBarStyle: mygo.TitleBarHidden, TrafficLightPosition: presentation.WindowTrafficLightPosition(), Content: n.View(view.View)})
 		view.AttachWindow(window, settings)

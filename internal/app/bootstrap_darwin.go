@@ -41,7 +41,19 @@ func EnsureWorker(ctx context.Context, directory, binary string) error {
 		return errors.New("请在系统设置中允许 Shioji 后台运行")
 	}
 	if service.State == "enabled" {
-		if err := transport.StartRuntimeService(ctx); err != nil {
+		if transport.HasLegacyOnlyRuntimeRegistration(ctx, directory, binary) {
+			migrated, migrateErr := transport.RuntimeService(ctx, directory, binary, true)
+			if migrateErr != nil {
+				return migrateErr
+			}
+			if migrated.State == "requiresApproval" {
+				return errors.New("请在系统设置中允许 Shioji 后台运行")
+			}
+			if migrated.State != "enabled" {
+				return errors.New("后台执行服务迁移尚未启用")
+			}
+		}
+		if err := transport.StartRuntimeService(ctx, directory, binary); err != nil {
 			return err
 		}
 		return transport.WaitLocalWorker(ctx, directory)
