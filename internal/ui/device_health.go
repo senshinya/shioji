@@ -233,6 +233,22 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 						v.deviceList = false
 						v.devices = true
 					}
+					if key != "local" {
+						tip := "在独立窗口打开远程 SSH 终端"
+						if !m.Connected {
+							tip = "设备在线后可打开 SSH 终端"
+						}
+						termAction := devicePopoverAction(c.Key("open-ssh-terminal")).Label("打开 SSH 终端").Tooltip(tip).Disabled(!m.Connected).Children(func() {
+							font := n.Font{Family: t.Font, Size: 12, Weight: 400}
+							inlineIconText(c, terminalIcon, "打开 SSH 终端", font, 14, 6, t.TextMuted)
+							n.Spacer(c).Grow(1)
+							inlineSymbol(c, deviceDetailsArrow, "打开 SSH 终端", font, 14, t.TextMuted)
+						})
+						if termAction.Clicked() {
+							*open = false
+							v.openRemoteTerminal(key, v.currentRemoteWorkdir(key))
+						}
+					}
 				})
 			})
 		})

@@ -181,3 +181,40 @@ func (s SSH) proxyArguments() ([]string, error) {
 	}
 	return []string{"-o", "Port=" + strconv.Itoa(port), "-o", "ProxyCommand=/usr/bin/nc -U " + shellQuote(s.ProxySocket), "-o", "ProxyJump=none", "-o", "ControlMaster=no", "-o", "ControlPath=none"}, nil
 }
+
+// InteractiveShellCommand builds an interactive OpenSSH command for a remote
+// terminal PTY. Host verification stays strict, forwarding and local command
+// execution stay disabled, and Tailnet routes fail closed through ProxySocket.
+func (s SSH) InteractiveShellCommand(workdir string) ([]string, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	route, err := s.proxyArguments()
+	if err != nil {
+		return nil, err
+	}
+	workdir = strings.TrimSpace(workdir)
+	if strings.ContainsAny(workdir, "\x00\r\n") {
+		return nil, errors.New("远端工作区路径无效")
+	}
+	args := []string{"/usr/bin/ssh", "-tt"}
+	args = append(args, route...)
+	args = append(args,
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "PermitLocalCommand=no",
+		"-o", "ClearAllForwardings=yes",
+		"-o", "ForwardAgent=no",
+		"-o", "RemoteCommand=none",
+		"-o", "ConnectTimeout=8",
+		"-o", "ServerAliveInterval=10",
+		"-o", "ServerAliveCountMax=3",
+	)
+	if s.Port != 0 {
+		args = append(args, "-p", strconv.Itoa(s.Port))
+	}
+	args = append(args, "--", s.Target)
+	if workdir != "" {
+		args = append(args, "cd -- "+shellQuote(workdir)+" || cd ~; exec \"${SHELL:-/bin/sh}\" -l")
+	}
+	return args, nil
+}

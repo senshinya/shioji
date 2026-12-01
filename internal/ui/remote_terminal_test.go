@@ -1,0 +1,422 @@
+package ui
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/terminal"
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/transport"
+)
+
+type fakeRemoteTerminalBackend struct {
+	mu           sync.Mutex
+	searchQuery  string
+	searchNext   int
+	searchPrev   int
+	searchEnded  int
+	clearCalls   int
+	closed       atomic.Bool
+	closeCalls   atomic.Int32
+	searchStatus terminal.SearchStatus
+	label        string
+}
+
+func (f *fakeRemoteTerminalBackend) View(c *n.Context, label string, _ bool) n.Element {
+	f.mu.Lock()
+	f.label = label
+	f.mu.Unlock()
+	return n.Box(c).FillWidth().Grow(1).MinHeight(0).Label(label)
+}
+func (f *fakeRemoteTerminalBackend) Search(text string) {
+	f.mu.Lock()
+	f.searchQuery = text
+	f.mu.Unlock()
+}
+func (f *fakeRemoteTerminalBackend) SearchNext() {
+	f.mu.Lock()
+	f.searchNext++
+	f.mu.Unlock()
+}
+func (f *fakeRemoteTerminalBackend) SearchPrevious() {
+	f.mu.Lock()
+	f.searchPrev++
+	f.mu.Unlock()
+}
+func (f *fakeRemoteTerminalBackend) EndSearch() {
+	f.mu.Lock()
+	f.searchEnded++
+	f.mu.Unlock()
+}
+func (f *fakeRemoteTerminalBackend) SearchStatus() terminal.SearchStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.searchStatus
+}
+func (f *fakeRemoteTerminalBackend) ClearScreen() bool {
+	f.mu.Lock()
+	f.clearCalls++
+	f.mu.Unlock()
+	return true
+}
+func (f *fakeRemoteTerminalBackend) Close() error {
+	f.closed.Store(true)
+	f.closeCalls.Add(1)
+	return nil
+}
+
+type remoteTerminalHarness struct {
+	mu       sync.Mutex
+	calls    []remoteTerminalOpenParams
+	backends []*fakeRemoteTerminalBackend
+}
+
+func (h *remoteTerminalHarness) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.calls)
+}
+
+func (h *remoteTerminalHarness) call(i int) remoteTerminalOpenParams {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls[i]
+}
+
+func (h *remoteTerminalHarness) backend(i int) *fakeRemoteTerminalBackend {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.backends[i]
+}
+
+func remoteTerminalTestView() (*View, *remoteTerminalHarness) {
+	m := deviceUIModel()
+	m.Connections = []app.DeviceConnection{
+		(app.DeviceConnection{
+			ID:       "air",
+			Name:     "MacBook Air",
+			DeviceID: "B",
+			Home:     "/Users/shinya",
+			SSH:      transport.SSH{Target: "shinya@192.168.1.20", Port: 2222, Worker: "/usr/local/bin/shioji-worker"},
+		}).Normalized(),
+		(app.DeviceConnection{
+			ID:       "offline-box",
+			Name:     "离线机器",
+			DeviceID: "C",
+			SSH:      transport.SSH{Target: "shinya@192.168.1.30", Worker: "/usr/local/bin/shioji-worker"},
+		}).Normalized(),
+	}
+	m.ApplyDeviceUpdate("air", func(p *app.Model) {
+		p.Connected = true
+		p.ConnectionEpoch = "b"
+		p.Readiness = domain.Readiness{State: "ready"}
+		p.ApplySnapshot(domain.Snapshot{
+			DeviceID:   "B",
+			Generation: "b",
+			Workspaces: []domain.Workspace{{
+				ID:       "ws-air",
+				DeviceID: "B",
+				Name:     "Shioji Remote",
+				Folders:  []string{"/Users/shinya/work/shioji"},
+			}},
+		})
+	})
+	m.DeviceStates["offline-box"] = &app.DeviceState{Connected: false}
+	m.WorkspaceID = "ws-air"
+	m.Connected = true
+	m.RefreshDevices()
+
+	v := New(m, nil, "")
+	h := &remoteTerminalHarness{}
+	rt := v.ensureRemoteTerminal()
+	rt.noNativeWindow = true
+	rt.opener = func(params remoteTerminalOpenParams) (remoteTerminalBackend, app.RemoteTerminalRoute, error) {
+		b := &fakeRemoteTerminalBackend{}
+		h.mu.Lock()
+		h.calls = append(h.calls, params)
+		h.backends = append(h.backends, b)
+		h.mu.Unlock()
+		return b, app.RemoteTerminalRoute{
+			ConnectionID: params.ConnectionID,
+			DeviceID:     params.DeviceID,
+			DeviceName:   params.DeviceName,
+			RouteKind:    "直连 SSH",
+			TargetLabel:  "shinya@192.168.1.20",
+		}, nil
+	}
+	return v, h
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for condition")
+}
+
+func TestRemoteTerminalEntryPointsInDeviceDetailsPopoverAndQuickSidebar(t *testing.T) {
+	v, h := remoteTerminalTestView()
+
+	// 1. Device Details entry point: absent for local device, enabled for connected remote device.
+	v.devices = true
+	v.deviceSelected = "local"
+	ui := n.NewTester(v.View, 1240, 820)
+	if _, ok := ui.Find("打开 SSH 终端"); ok {
+		t.Fatal("local device details must not show remote SSH terminal action")
+	}
+
+	v.deviceSelected = "air"
+	ui.Frame()
+	if err := ui.Click("打开 SSH 终端"); err != nil {
+		t.Fatalf("remote device details missing SSH terminal button: %v", err)
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 1 })
+	if p := h.call(0); p.ConnectionID != "air" || p.Workdir != "" {
+		t.Fatalf("unexpected open params from device details: %+v", p)
+	}
+
+	// 2. Toolbar Device Health Popover: auto-passes active remote workspace directory.
+	v.devices = false
+	ui.Frame()
+	if err := ui.Click("当前设备"); err != nil {
+		t.Fatalf("toolbar device health trigger missing: %v", err)
+	}
+	ui.Advance(time.Second)
+	if err := ui.Click("打开 SSH 终端"); err != nil {
+		t.Fatalf("device popover missing SSH terminal action: %v", err)
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 2 })
+	if p := h.call(1); p.ConnectionID != "air" || p.Workdir != "/Users/shinya/work/shioji" {
+		t.Fatalf("expected popover open to pass active remote workspace dir, got %+v", p)
+	}
+
+	// 3. Global Sidebar quick Devices panel: only online remote device gets quick terminal icon.
+	if err := ui.Click("设备"); err != nil {
+		t.Fatalf("global sidebar devices launcher missing: %v", err)
+	}
+	ui.Advance(time.Second)
+	if _, ok := ui.Find("打开 SSH 终端：离线机器"); ok {
+		t.Fatal("offline remote device must not show quick SSH terminal button")
+	}
+	if err := ui.Click("打开 SSH 终端：MacBook Air"); err != nil {
+		t.Fatalf("quick devices panel missing SSH terminal button: %v", err)
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 3 })
+	if p := h.call(2); p.ConnectionID != "air" {
+		t.Fatalf("unexpected quick sidebar open params: %+v", p)
+	}
+
+	// Main view CloseTransient closes all open terminal backends.
+	v.CloseTransient()
+	if v.remoteTerminal != nil {
+		t.Fatal("CloseTransient should clear remoteTerminal reference")
+	}
+	for i := range 3 {
+		if !h.backend(i).closed.Load() {
+			t.Fatalf("backend %d was not closed by CloseTransient", i)
+		}
+	}
+}
+
+func TestRemoteTerminalWindowTabsShortcutsFindDisconnectAndCleanup(t *testing.T) {
+	v, h := remoteTerminalTestView()
+	rt := v.ensureRemoteTerminal()
+
+	if !rt.Open("air", "/Users/shinya/work/shioji") {
+		t.Fatal("expected first tab to open")
+	}
+	waitForCondition(t, time.Second, func() bool {
+		tab := rt.activeTab()
+		if tab == nil {
+			return false
+		}
+		b, phase, _, _, _, _, _, _ := tab.snapshot()
+		return b != nil && phase == remoteTermRunning
+	})
+
+	win := n.NewTester(rt.View, 960, 620)
+	win.Frame()
+
+	// Open second tab via Cmd+T routed through terminal OnKey callback.
+	if !h.call(0).OnKey(n.Cmd, n.KeyT) {
+		t.Fatal("Cmd+T should open a new tab on current device")
+	}
+	waitForCondition(t, time.Second, func() bool {
+		rt.mu.Lock()
+		nTabs := len(rt.tabs)
+		rt.mu.Unlock()
+		return nTabs == 2 && h.count() == 2
+	})
+	win.Frame()
+
+	// Switch back to tab 1 via Cmd+1, then ClearScreen via Cmd+K.
+	if !h.call(1).OnKey(n.Cmd, n.Key1) {
+		t.Fatal("Cmd+1 should select first tab")
+	}
+	firstID := rt.activeTab().id
+	if !h.call(0).OnKey(n.Cmd, n.KeyK) {
+		t.Fatal("Cmd+K should clear screen")
+	}
+	b0 := h.backend(0)
+	b0.mu.Lock()
+	clears := b0.clearCalls
+	b0.mu.Unlock()
+	if clears != 1 {
+		t.Fatalf("expected ClearScreen call on first backend, got %d", clears)
+	}
+
+	// Open Find bar via Cmd+F, drive search status update, click Next/Prev, then close.
+	if !h.call(0).OnKey(n.Cmd, n.KeyF) {
+		t.Fatal("Cmd+F should open find bar")
+	}
+	win.Frame()
+	if _, ok := win.Find("终端查找栏"); !ok {
+		t.Fatal("expected inline find bar after Cmd+F")
+	}
+	rt.mu.Lock()
+	rt.findQuery = "error"
+	rt.mu.Unlock()
+	h.call(0).OnSearch(terminal.SearchStatus{Total: 3, Selected: 1})
+	win.Frame()
+	if !win.HasText("1 / 3") {
+		t.Fatalf("expected match count '1 / 3', got texts: %v", win.Texts())
+	}
+	if err := win.Click("下一个匹配"); err != nil {
+		t.Fatalf("find-next click failed: %v", err)
+	}
+	if err := win.Click("上一个匹配"); err != nil {
+		t.Fatalf("find-prev click failed: %v", err)
+	}
+	b0.mu.Lock()
+	sNext, sPrev := b0.searchNext, b0.searchPrev
+	b0.mu.Unlock()
+	if sNext != 1 || sPrev != 1 {
+		t.Fatalf("expected search next/prev calls, got next=%d prev=%d", sNext, sPrev)
+	}
+	if err := win.Click("关闭查找"); err != nil {
+		t.Fatalf("find-close click failed: %v", err)
+	}
+	win.Frame()
+	if _, ok := win.Find("终端查找栏"); ok {
+		t.Fatal("find bar should close")
+	}
+
+	// Simulate SSH exit: banner appears while terminal view stays mounted for scrollback copy.
+	h.call(0).OnExit(255)
+	win.Frame()
+	if _, ok := win.Find("终端断线横幅"); !ok {
+		t.Fatal("expected disconnected banner on SSH exit")
+	}
+	if _, ok := win.Find("远程 SSH 终端：MacBook Air · shioji"); !ok {
+		t.Fatal("terminal canvas should remain mounted on disconnect to preserve scrollback")
+	}
+
+	// Reconnect closes old backend and opens a fresh one.
+	if err := win.Click("重新连接"); err != nil {
+		t.Fatalf("reconnect button click failed: %v", err)
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 3 })
+	if !h.backend(0).closed.Load() {
+		t.Fatal("reconnecting must close previous backend")
+	}
+	if rt.activeTab().id != firstID {
+		t.Fatal("reconnecting must keep same tab active")
+	}
+
+	// Closing tab via Cmd+W closes its backend cleanly.
+	if !h.call(2).OnKey(n.Cmd, n.KeyW) {
+		t.Fatal("Cmd+W should close active tab")
+	}
+	if !h.backend(2).closed.Load() {
+		t.Fatal("closing tab must close its backend")
+	}
+	rt.Close()
+	if !h.backend(1).closed.Load() {
+		t.Fatal("closing window must close all remaining backends")
+	}
+}
+
+func TestRemoteTerminalLateOpenAfterCloseAndErrorBannerActions(t *testing.T) {
+	v, _ := remoteTerminalTestView()
+	rt := v.ensureRemoteTerminal()
+
+	// 1. Late opener result after tab closes must immediately close the leaked backend.
+	release := make(chan struct{})
+	lateBackend := &fakeRemoteTerminalBackend{}
+	rt.opener = func(params remoteTerminalOpenParams) (remoteTerminalBackend, app.RemoteTerminalRoute, error) {
+		<-release
+		return lateBackend, app.RemoteTerminalRoute{RouteKind: "Tailnet"}, nil
+	}
+	if !rt.Open("air", "") {
+		t.Fatal("expected tab to open")
+	}
+	tabID := rt.activeTab().id
+	rt.CloseTab(tabID)
+	close(release)
+	waitForCondition(t, time.Second, func() bool { return lateBackend.closed.Load() })
+
+	// 2. Connection error shows failed banner with Device Details and Retry buttons.
+	var attempts atomic.Int32
+	rt.opener = func(params remoteTerminalOpenParams) (remoteTerminalBackend, app.RemoteTerminalRoute, error) {
+		if attempts.Add(1) == 1 {
+			return nil, app.RemoteTerminalRoute{RouteKind: "Tailnet", TargetLabel: "shinya@100.88.0.102"}, errors.New("主机密钥校验失败")
+		}
+		return &fakeRemoteTerminalBackend{}, app.RemoteTerminalRoute{RouteKind: "Tailnet", TargetLabel: "shinya@100.88.0.102"}, nil
+	}
+	if !rt.Open("air", "") {
+		t.Fatal("expected tab to open for error test")
+	}
+	waitForCondition(t, time.Second, func() bool {
+		_, phase, _, _, _, _, _, _ := rt.activeTab().snapshot()
+		return phase == remoteTermFailed
+	})
+	win := n.NewTester(rt.View, 960, 620)
+	win.Frame()
+	if _, ok := win.Find("终端连接失败横幅"); !ok || !win.HasText("主机密钥校验失败") {
+		t.Fatalf("expected failed banner with error text, got: %v", win.Texts())
+	}
+	if err := win.Click("设备详情"); err != nil {
+		t.Fatalf("device details action missing on failed banner: %v", err)
+	}
+	if !v.devices || v.deviceSelected != "air" {
+		t.Fatalf("expected main view to reveal device details for 'air', got devices=%v selected=%q", v.devices, v.deviceSelected)
+	}
+	if err := win.Click("重试"); err != nil {
+		t.Fatalf("retry action missing on failed banner: %v", err)
+	}
+	waitForCondition(t, time.Second, func() bool {
+		_, phase, _, _, _, _, _, _ := rt.activeTab().snapshot()
+		return phase == remoteTermRunning
+	})
+	rt.Close()
+}
+
+func TestRemoteTerminalOpenLinkForwardsLocalhostAndSkipsExternal(t *testing.T) {
+	v, h := remoteTerminalTestView()
+	ctrl := app.NewDeviceController("", "A", v.Model.Connections, "", nil)
+	v.Controller = ctrl
+	rt := v.ensureRemoteTerminal()
+
+	if !rt.Open("air", "") {
+		t.Fatal("expected tab to open")
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 1 })
+
+	if h.call(0).OpenLink("https://example.com/docs") {
+		t.Fatal("external URL should return false so default handler opens it")
+	}
+	if !h.call(0).OpenLink("http://localhost:3000/dashboard") {
+		t.Fatal("localhost URL on remote device should be intercepted for Shioji port forwarding")
+	}
+	rt.Close()
+}

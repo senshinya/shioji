@@ -134,6 +134,10 @@ func (v *View) CloseTransient() {
 		v.sshTerminal.close()
 		v.sshTerminal = nil
 	}
+	if v.remoteTerminal != nil {
+		v.remoteTerminal.Close()
+		v.remoteTerminal = nil
+	}
 }
 func (v *View) startSSHKeySetup() {
 	port, _ := strconv.Atoi(strings.TrimSpace(v.sshPort))

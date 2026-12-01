@@ -211,6 +211,23 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 							}
 						}
 					})
+					if key != "local" {
+						tip := "在独立窗口打开远程 SSH 终端"
+						if !state.Connected {
+							tip = "设备在线后可打开 SSH 终端"
+						}
+						openTerm := control(c.Key("open-remote-terminal")).Height(26).Padding(0, 10).Radius(6).Gap(6).Border(1, t.Border).Background(t.Surface).Label("打开 SSH 终端").Tooltip(tip).Disabled(!state.Connected).AlignSelf(n.Center)
+						openTerm.Children(func() {
+							color := t.Text
+							if !state.Connected {
+								color = t.TextMuted
+							}
+							inlineIconText(c, terminalIcon, "打开 SSH 终端", n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 6, color)
+						})
+						if openTerm.Clicked() {
+							v.openRemoteTerminal(key, "")
+						}
+					}
 				})
 				if key == "local" {
 					n.Text(c, "这台 Mac · Apple Silicon").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)

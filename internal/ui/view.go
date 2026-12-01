@@ -97,6 +97,7 @@ type View struct {
 	workerMigrationRestored                                                                                         bool
 	sshHostKey                                                                                                      *transport.SSHHostKey
 	sshTerminal                                                                                                     *sshSetupTerminal
+	remoteTerminal                                                                                                  *RemoteTerminalWindow
 	agentSignIns                                                                                                    map[string]*agentSignInUI
 	welcome                                                                                                         *welcomeFlow
 	composerDocuments                                                                                               map[string]*composerDocument

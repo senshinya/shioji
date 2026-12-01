@@ -48,6 +48,9 @@ drained:
 	if updated && v.settings != nil {
 		v.settings.services.Invalidate()
 	}
+	if updated && v.remoteTerminal != nil {
+		v.remoteTerminal.Invalidate()
+	}
 	if v.nativeWindow != nil && !v.nativeWindow.IsDestroyed() {
 		v.deliverNotifications()
 	}

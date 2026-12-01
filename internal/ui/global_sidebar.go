@@ -273,6 +273,9 @@ func quickHeadingAction(c *n.Context, t *n.Theme, icon *n.SVG, label, title stri
 	})
 }
 func quickRow(c *n.Context, t *n.Theme, label, name, secondary, value string, online bool) {
+	quickRowWithAction(c, t, label, name, secondary, value, online, nil)
+}
+func quickRowWithAction(c *n.Context, t *n.Theme, label, name, secondary, value string, online bool, trailing func()) {
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 	color := t.TextMuted
 	state := "离线"
@@ -281,10 +284,15 @@ func quickRow(c *n.Context, t *n.Theme, label, name, secondary, value string, on
 		state = "在线"
 	}
 	n.Column(c).Height(44).FillWidth().Padding(4, 12).Label(label + "，" + state).Tooltip(state).Children(func() {
-		n.Row(c).Height(18).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-			statusDotSize(c, name, font, color, 4, false).FixedLineHeight(18).Label("连接状态点").Role(n.RoleNone)
-			n.Text(c, name).FontSize(12).FixedLineHeight(18).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(name)
-			n.Text(c, value).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Shrink(0)
+		n.Row(c).Height(18).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
+			n.Row(c).Height(18).MinWidth(0).Grow(1).Gap(8).AlignItems(n.Baseline).Children(func() {
+				statusDotSize(c, name, font, color, 4, false).FixedLineHeight(18).Label("连接状态点").Role(n.RoleNone)
+				n.Text(c, name).FontSize(12).FixedLineHeight(18).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(name)
+				n.Text(c, value).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Shrink(0)
+			})
+			if trailing != nil {
+				trailing()
+			}
 		})
 		n.Text(c, secondary).FontSize(11).FixedLineHeight(16).PaddingStart(12).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(secondary)
 	})
@@ -326,7 +334,21 @@ func (v *View) quickDevices(c *n.Context, t *n.Theme) {
 		if key != "local" && online {
 			latency = quickDeviceLatency(state, c.Now())
 		}
-		quickRow(c, t, "设备概览："+name, name, method, latency, online)
+		var trailing func()
+		if key != "local" && online {
+			connID := key
+			deviceName := name
+			trailing = func() {
+				btn := control(c.Key("quick-term:"+connID)).Size(18, 18).Radius(4).Label("打开 SSH 终端：" + deviceName).Tooltip("打开 SSH 终端").TextColor(t.TextMuted)
+				btn.Children(func() {
+					n.Icon(c, terminalIcon).Size(12, 12).Role(n.RoleNone)
+				})
+				if btn.Clicked() {
+					v.openRemoteTerminal(connID, "")
+				}
+			}
+		}
+		quickRowWithAction(c, t, "设备概览："+name, name, method, latency, online, trailing)
 	}).FillWidth().Grow(1).MinHeight(0).Label("设备概览列表")
 }
 func quickDeviceLatency(s *app.DeviceState, now time.Time) string {

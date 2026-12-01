@@ -10,6 +10,7 @@ import (
 	"shioji/internal/protocol"
 	"shioji/internal/tailnet"
 	"shioji/internal/transport"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,7 @@ type deviceSource struct {
 	cancel     context.CancelFunc
 }
 type deviceFleet struct {
+	mu           sync.RWMutex
 	sources      map[string]*deviceSource
 	workerBinary string
 }
@@ -398,18 +400,22 @@ func (c *Controller) runDevices(ctx context.Context) {
 				}
 				input.Connection = input.Connection.Normalized()
 				key := input.Connection.ID
-				if previous := c.fleet.sources[key]; previous != nil {
-					if previous.connection.DeviceID == input.Connection.DeviceID && previous.controller.paths != nil {
-						previous.connection = input.Connection
-						previous.controller.paths.configure(input.Connection)
-						apply(job, nil, nil)
-						continue
-					}
-					previous.cancel()
-					go c.forwards.CloseDevice(previous.connection.DeviceID)
+				c.fleet.mu.Lock()
+				previous := c.fleet.sources[key]
+				if previous != nil && previous.connection.DeviceID == input.Connection.DeviceID && previous.controller.paths != nil {
+					previous.connection = input.Connection
+					c.fleet.mu.Unlock()
+					previous.controller.paths.configure(input.Connection)
+					apply(job, nil, nil)
+					continue
 				}
 				source := &deviceSource{connection: input.Connection, controller: sshController(input.Connection, input.Pending, c.fleet.workerBinary, c.workerUpdateDirectory)}
 				c.fleet.sources[key] = source
+				c.fleet.mu.Unlock()
+				if previous != nil {
+					previous.cancel()
+					go c.forwards.CloseDevice(previous.connection.DeviceID)
+				}
 				c.startDevice(ctx, key, source)
 				apply(job, nil, nil)
 				continue

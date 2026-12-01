@@ -62,10 +62,17 @@ func (v *View) forwardLinkMenu(c *n.Context, session domain.Session) func(*n.Men
 
 func (v *View) openForwardedLink(session domain.Session, dest string) {
 	connection := v.Model.WorkspaceConnection(session.WorkspaceID)
+	v.openDeviceForwardedLink(connection, dest)
+}
+
+func (v *View) openDeviceForwardedLink(connection, dest string) bool {
+	if connection == "" || connection == "local" || v.Controller == nil {
+		return false
+	}
 	device := v.Model.ConnectionDeviceID(connection)
 	target, err := portforward.URLTarget(dest)
-	if err != nil || v.Controller == nil {
-		return
+	if err != nil || device == "" {
+		return false
 	}
 	input := app.ForwardInput{Request: portforward.Request{DeviceID: device, ConnectionID: connection, Name: v.Model.DeviceName(device), Target: target, LocalPort: target.Port, AutoPort: true}, URL: dest, OpenURL: openForwardURL}
 	if !v.Controller.Do(app.Job{ConnectionID: connection, Method: "$forward.create", Input: input, Apply: func(m *app.Model, body json.RawMessage, err error) {
@@ -80,6 +87,7 @@ func (v *View) openForwardedLink(session domain.Session, dest string) {
 	}}) {
 		v.persistenceModel().Error = "操作繁忙，请重试"
 	}
+	return true
 }
 
 var messageURL = regexp.MustCompile(`(?i)(?:https?://|file:///)[^\s<>"']+`)

@@ -108,6 +108,9 @@ func (s *Settings) changed() {
 	root := s.owner
 	root.services.Invalidate()
 	s.services.Invalidate()
+	if root.remoteTerminal != nil {
+		root.remoteTerminal.Invalidate()
+	}
 	if root.Saver != nil {
 		data, err := root.Model.EncodeState()
 		if err != nil {
