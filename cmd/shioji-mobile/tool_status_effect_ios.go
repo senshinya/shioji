@@ -176,10 +176,14 @@ func mobileInlineText(c *ui.Context, label string, font ui.Font, width float32, 
 }
 
 func (s *mobileToolSweep) caption(c *ui.Context, title string, transition ui.ContentTransition) {
+	s.captionSized(c, title, captionTextSize, transition)
+}
+
+func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32, transition ui.ContentTransition) {
 	ink := palette(c).secondary
-	font := mobileStatusFont(c, captionTextSize)
+	font := mobileStatusFont(c, size)
 	if s == nil {
-		oneLine(c, title, captionTextSize, ink).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).
+		oneLine(c, title, size, ink).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).
 			Shrink(1).ContentTransition(transition)
 		return
 	}

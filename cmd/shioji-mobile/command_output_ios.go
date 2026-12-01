@@ -76,7 +76,7 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 		maxH = 420
 	}
 	view := codeViewportSurface(c, "命令输出："+name, display, maxH, spans, mark, &s.codeViewport,
-		p.panel, p.secondary, font, captionTextSize).Radius(6)
+		p.panel, p.secondary, font, mobileToolTextSize).Radius(6)
 	view.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
 		s.lastScroll = s.scroll.Y
 		if !s.tail || bounds.H <= 0 {

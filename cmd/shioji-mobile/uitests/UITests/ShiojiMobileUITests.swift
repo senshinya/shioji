@@ -6587,7 +6587,10 @@ final class ShiojiMobileUITests: XCTestCase {
         let app = launch("--preview-board-transcript-turns")
         let group = app.buttons.matching(identifier: "1 次工具调用").firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 8))
-        XCTAssertTrue((group.value as? String ?? "").contains("已完成"))
+        XCTAssertFalse((group.value as? String ?? "").contains("已完成"))
+        XCTAssertFalse((group.value as? String ?? "").contains("调用结束"))
+        XCTAssertFalse(app.staticTexts["已完成"].exists)
+        XCTAssertFalse(app.staticTexts["调用结束"].exists)
         capture("Completed tool group folded", app: app)
         group.tap()
         let command = app.buttons["核对重连逻辑"]

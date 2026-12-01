@@ -551,6 +551,9 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 	cmd := conversationui.ToolCommand(item)
 	symbol := mobileToolItemIconWithTitle(item, info)
 	size := float32(captionTextSize)
+	if grouped {
+		size = mobileToolTextSize
+	}
 	font := mobileStatusFont(c, size)
 	lineHeight := mobileStatusLineHeight(font)
 	inlineWait := isMobileInlineWait(item)
@@ -682,11 +685,7 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 		disclosureProgress = mobileToolReveal(c, heading, *open, mark != nil)
 	}
 	if grouped {
-		if hasBody {
-			heading.MinHeight(max(mobileTapSize(c), lineHeight)).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Center).Justify(ui.Start)
-		} else {
-			heading.MinHeight(lineHeight).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Baseline).Justify(ui.Start)
-		}
+		heading.MinHeight(lineHeight).AlignSelf(ui.Stretch).MarginStart(mobileToolTextColumn).AlignItems(ui.Baseline).Justify(ui.Start)
 		mobileToolGlyph(c.Key("timeline-icon"), symbol, name, font).Absolute().Left(mobileToolTimelineInset).Top(0)
 	}
 	var command *mobileCommandOutput
@@ -745,9 +744,12 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 					button := transcriptDisclosure(mobileButton(rawContext.Key("disclosure"), title, func() {
 						*expanded = !*expanded
 					})).AlignItems(ui.Baseline).Gap(6).Expanded(*expanded)
+					if grouped {
+						button.MinHeight(lineHeight)
+					}
 					progress := mobileToolReveal(rawContext, button, *expanded, mark != nil)
 					button.Children(func() {
-						label(rawContext, title, captionTextSize, p.secondary).FixedLineHeight(lineHeight)
+						label(rawContext, title, size, p.secondary).FixedLineHeight(lineHeight)
 						paintMobileToolChevron(rawContext.Key("chevron"), title, font, -90*(1-progress), nil)
 					})
 					rawHeightDelta = toolResultPanel(rawContext.Key("body"), *expanded, mark != nil || !grouped, nil, func(body *ui.Context) {
@@ -756,7 +758,7 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 				})
 			}
 			if item.Truncated {
-				note := label(c.Key("tool-truncated"), "内容过长，已截断显示", captionTextSize, p.secondary)
+				note := label(c.Key("tool-truncated"), "内容过长，已截断显示", size, p.secondary)
 				animateToolResultBlock(c, note)
 			}
 		})

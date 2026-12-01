@@ -903,7 +903,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					}
 				case mobileRowToolItem:
 					if d.groupPos == 0 {
-						topPad = mobileToolRowGap - (transcriptMetadataHeight - 20) - transcriptItemGap/2
+						topPad = mobileToolRowGap - transcriptItemGap/2
 					}
 					if lastInGroup {
 						bottomPad = groupBottom
@@ -912,7 +912,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					if d.outside {
 						topPad = transcriptItemGap - transcriptItemGap/2
 					} else if d.groupLen == 0 {
-						topPad = mobileToolRowGap - (transcriptMetadataHeight - 20) - transcriptItemGap/2
+						topPad = mobileToolRowGap - transcriptItemGap/2
 					}
 					if lastInGroup {
 						bottomPad = groupBottom
@@ -940,7 +940,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					case mobileRowToolHeading:
 						a.toolGroupHeading(row, d, timeline, state, dock, index, workCaption, workStart, toolsShowProgress)
 					case mobileRowToolItem:
-						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
+						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, lastInGroup, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
 					case mobileRowToolStatus:
 						a.toolGroupStatus(row, d)
 					}
