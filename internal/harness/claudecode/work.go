@@ -17,8 +17,66 @@ type settledWorkInfo struct {
 	kind, title, state string
 }
 
+type foregroundWorkInfo struct {
+	runID        string
+	taskType     string
+	description  string
+	toolUseID    string
+	turnID       string
+	sourceItemID string
+	plan         bool
+	permission   string
+}
+
 type pendingWorkNotification struct {
 	taskID, kind, title, state, summary string
+}
+
+func (r *runtime) activateWork(taskID, incomingRunID, taskType, description, toolUseID, turnID, sourceItemID string, plan bool, permission string, now time.Time) (domain.WorkActivity, error) {
+	if work, exists := r.work[taskID]; exists {
+		// A resumed task keeps the native task ID, but a new run owns
+		// a different activity and cannot inherit the old run's tools.
+		work.State, work.CompletedAt, work.CanStop = "unknown", &now, false
+		if err := r.settleWork(taskID, work); err != nil {
+			return domain.WorkActivity{}, err
+		}
+	}
+	if r.work == nil {
+		r.work = make(map[string]domain.WorkActivity)
+	}
+	if r.workCalls == nil {
+		r.workCalls = make(map[string]string)
+	}
+	if r.workPlan == nil {
+		r.workPlan = make(map[string]bool)
+	}
+	if r.workPermission == nil {
+		r.workPermission = make(map[string]string)
+	}
+	if incomingRunID != "" {
+		if r.workRunIDs == nil {
+			r.workRunIDs = make(map[string]string)
+		}
+		r.workRunIDs[taskID] = incomingRunID
+	}
+	kind := "background"
+	if taskType == "local_agent" {
+		kind = "agent"
+	}
+	title := boundedText(r.redact(description), 512)
+	if title == "" {
+		title = "Claude Code 后台任务"
+	}
+	work := domain.WorkActivity{ID: domain.NewID(), Reference: taskID, Kind: kind,
+		OriginRef: r.session.ThreadID, SourceItemID: sourceItemID, TurnID: turnID,
+		Title: title, StartedAt: &now, State: "running", CanStop: true}
+	r.work[taskID] = work
+	r.workPlan[taskID] = plan
+	r.workPermission[taskID] = permission
+	if toolUseID != "" {
+		r.workCalls[toolUseID] = taskID
+	}
+	return work, nil
 }
 
 func (r *runtime) observeWork(turn *activeTurn, in frame) error {
@@ -27,52 +85,71 @@ func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 	now := time.Now().UTC()
 	switch in.Subtype {
 	case "task_started":
-		if turn == nil || !in.Background && in.TaskType != "local_agent" ||
+		if turn == nil || in.OwnedBySubagent ||
 			runID != "" && in.RunID <= runID || exists && in.RunID == "" {
 			return nil
 		}
-		if exists {
-			// A resumed task keeps the native task ID, but a new run owns
-			// a different activity and cannot inherit the old run's tools.
-			work.State, work.CompletedAt, work.CanStop = "unknown", &now, false
-			if err := r.settleWork(in.TaskID, work); err != nil {
+		if !in.Background && in.TaskType != "local_agent" {
+			if r.foregroundWork == nil {
+				r.foregroundWork = make(map[string]foregroundWorkInfo)
+			}
+			r.foregroundWork[in.TaskID] = foregroundWorkInfo{
+				runID:        in.RunID,
+				taskType:     in.TaskType,
+				description:  in.Description,
+				toolUseID:    in.ToolUseID,
+				turnID:       turn.turn.ID,
+				sourceItemID: turn.tools[in.ToolUseID],
+				plan:         turn.plan,
+				permission:   turn.permission,
+			}
+			return nil
+		}
+		delete(r.foregroundWork, in.TaskID)
+		var err error
+		work, err = r.activateWork(in.TaskID, in.RunID, in.TaskType, in.Description, in.ToolUseID, turn.turn.ID, turn.tools[in.ToolUseID], turn.plan, turn.permission, now)
+		if err != nil {
+			return err
+		}
+	case "task_updated":
+		if exists || in.TaskPatch == nil {
+			return nil
+		}
+		fg, ok := r.foregroundWork[in.TaskID]
+		if !ok {
+			return nil
+		}
+		if in.TaskPatch.Background != nil && *in.TaskPatch.Background {
+			if fg.runID != "" && in.RunID != "" && in.RunID != fg.runID {
+				return nil
+			}
+			effectiveRunID := in.RunID
+			if effectiveRunID == "" {
+				effectiveRunID = fg.runID
+			}
+			if runID != "" && effectiveRunID != "" && effectiveRunID <= runID {
+				return nil
+			}
+			delete(r.foregroundWork, in.TaskID)
+			description := fg.description
+			if in.TaskPatch.Description != "" {
+				description = in.TaskPatch.Description
+			}
+			sourceItemID := fg.sourceItemID
+			if sourceItemID == "" && turn != nil && turn.turn.ID == fg.turnID && fg.toolUseID != "" {
+				sourceItemID = turn.tools[fg.toolUseID]
+			}
+			var err error
+			work, err = r.activateWork(in.TaskID, effectiveRunID, fg.taskType, description, fg.toolUseID, fg.turnID, sourceItemID, fg.plan, fg.permission, now)
+			if err != nil {
 				return err
 			}
-		}
-		if r.work == nil {
-			r.work = make(map[string]domain.WorkActivity)
-		}
-		if r.workCalls == nil {
-			r.workCalls = make(map[string]string)
-		}
-		if r.workPlan == nil {
-			r.workPlan = make(map[string]bool)
-		}
-		if r.workPermission == nil {
-			r.workPermission = make(map[string]string)
-		}
-		if in.RunID != "" {
-			if r.workRunIDs == nil {
-				r.workRunIDs = make(map[string]string)
+		} else {
+			switch in.TaskPatch.Status {
+			case "completed", "failed", "killed":
+				delete(r.foregroundWork, in.TaskID)
 			}
-			r.workRunIDs[in.TaskID] = in.RunID
-		}
-		kind := "background"
-		if in.TaskType == "local_agent" {
-			kind = "agent"
-		}
-		title := boundedText(r.redact(in.Description), 512)
-		if title == "" {
-			title = "Claude Code 后台任务"
-		}
-		work = domain.WorkActivity{ID: domain.NewID(), Reference: in.TaskID, Kind: kind,
-			OriginRef: r.session.ThreadID, SourceItemID: turn.tools[in.ToolUseID], TurnID: turn.turn.ID,
-			Title: title, StartedAt: &now, State: "running", CanStop: true}
-		r.work[in.TaskID] = work
-		r.workPlan[in.TaskID] = turn.plan
-		r.workPermission[in.TaskID] = turn.permission
-		if in.ToolUseID != "" {
-			r.workCalls[in.ToolUseID] = in.TaskID
+			return nil
 		}
 	case "task_progress":
 		if !exists || in.RunID != runID {
@@ -82,6 +159,9 @@ func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 		r.work[in.TaskID] = work
 	case "task_notification":
 		if !exists || in.RunID != runID {
+			if !exists {
+				delete(r.foregroundWork, in.TaskID)
+			}
 			return nil
 		}
 		switch in.Status {

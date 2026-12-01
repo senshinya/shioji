@@ -54,7 +54,7 @@ async function run() {
     const prompts = new Readable({ objectMode: true, read() {} });
     const connection = { thread, config, prompts, mcp, revision, skillCommands: new Set(),
       inputIDs: new Set(), pendingSteers: new Set(), workTasks: new Map(), workRunIDs: new Map(),
-      pendingWork: false, running: false };
+      foregroundTasks: new Map(), pendingWork: false, running: false };
     const session = query({
       prompt: prompts,
       options: {
@@ -264,16 +264,39 @@ async function run() {
       const runID = connection.workRunIDs.get(taskID) || "";
       const incomingRunID = message.run_id || "";
       if (message.subtype === "task_started") {
-        if (!connection.running || (!message.is_backgrounded && message.task_type !== "local_agent") ||
+        if (!connection.running || message.owned_by_subagent ||
             (runID && incomingRunID <= runID) || (exists && !incomingRunID)) {
           return;
         }
+        if (!message.is_backgrounded && message.task_type !== "local_agent") {
+          connection.foregroundTasks.set(taskID, incomingRunID);
+          return;
+        }
+        connection.foregroundTasks.delete(taskID);
         if (incomingRunID) connection.workRunIDs.set(taskID, incomingRunID);
         connection.workTasks.set(taskID, true);
         return;
       }
+      if (message.subtype === "task_updated") {
+        if (exists || !message.patch || !connection.foregroundTasks.has(taskID)) return;
+        if (message.patch.is_backgrounded === true) {
+          const fgRunID = connection.foregroundTasks.get(taskID) || "";
+          if (fgRunID && incomingRunID && incomingRunID !== fgRunID) return;
+          const effectiveRunID = incomingRunID || fgRunID;
+          if (runID && effectiveRunID && effectiveRunID <= runID) return;
+          connection.foregroundTasks.delete(taskID);
+          if (effectiveRunID) connection.workRunIDs.set(taskID, effectiveRunID);
+          connection.workTasks.set(taskID, true);
+        } else if (["completed", "failed", "killed"].includes(message.patch.status)) {
+          connection.foregroundTasks.delete(taskID);
+        }
+        return;
+      }
       if (message.subtype === "task_notification") {
-        if (!exists || incomingRunID !== runID) return;
+        if (!exists || incomingRunID !== runID) {
+          if (!exists) connection.foregroundTasks.delete(taskID);
+          return;
+        }
         if (!["completed", "failed", "stopped", "cancelled", "interrupted"].includes(message.status)) return;
         connection.workTasks.delete(taskID);
         connection.pendingWork = true;
@@ -315,16 +338,19 @@ async function run() {
     if (isEmptyTaskNotificationResult(message)) {
       return false;
     }
+    const ids = message.user_message_uuids?.length ? message.user_message_uuids : [message.user_message_uuid].filter(Boolean);
+    if (ids.some((id) => connection.inputIDs.has(id))) {
+      return true;
+    }
     if (message.origin?.kind === "task-notification") {
       return Boolean(connection.workContinuation);
     }
-    const ids = message.user_message_uuids?.length ? message.user_message_uuids : [message.user_message_uuid].filter(Boolean);
-    if (ids.length) return ids.some((id) => connection.inputIDs.has(id));
+    if (ids.length) return false;
     return !message.origin?.kind || message.origin.kind === "human";
   }
 
   function observeSteers(connection, message) {
-    if (message.origin?.kind === "task-notification") return;
+    if (message.type === "user" && message.origin?.kind === "task-notification") return;
     if (message.type === "command_lifecycle") {
       if (["started", "cancelled", "discarded", "refused"].includes(message.state) &&
           connection.pendingSteers.delete(message.command_uuid) && message.state === "started") {
@@ -371,6 +397,7 @@ async function run() {
           active.turn = message.uuid;
           active.inputIDs = new Set([message.uuid]);
           active.pendingSteers.clear();
+          active.foregroundTasks.clear();
           active.pendingWork = false;
           active.running = true;
           active.workContinuation = false;

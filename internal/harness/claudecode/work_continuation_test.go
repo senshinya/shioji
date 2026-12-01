@@ -626,3 +626,247 @@ export function query({ prompt }) {
 		}
 	}
 }
+
+func TestClaudeForegroundTaskPromotedToBackgroundViaTaskUpdated(t *testing.T) {
+	db, sid := sdkTestStore(t)
+	r := runtime{
+		turn:    sdkTestTurn("turn-1"),
+		session: domain.Session{ID: sid, ThreadID: "thread-1"},
+		opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			_, err := db.Apply(sid, e)
+			return err
+		}},
+	}
+	if _, err := db.Apply(sid, domain.Event{Type: "turn", Turn: &r.turn.turn}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Foreground Bash starts during Turn 1 (is_backgrounded: false), alongside a subagent-owned foreground Bash.
+	feedSDK(t, &r,
+		`{"type":"assistant","message":{"id":"msg-1","content":[{"type":"tool_use","id":"call-bash","name":"Bash","input":{"command":"go test ./..."}}]},"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"b3k3onwwg","run_id":"run-1","tool_use_id":"call-bash","task_type":"local_bash","is_backgrounded":false,"description":"Run go test suite","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_started","task_id":"sub-bash","run_id":"run-sub","owned_by_subagent":true,"task_type":"local_bash","is_backgrounded":false,"description":"Subagent command","session_id":"thread-1"}`,
+	)
+	if len(r.work) != 0 {
+		t.Fatalf("foreground tasks should not register as active background work before promotion: %+v", r.work)
+	}
+
+	// Subagent foreground task moving to background must remain ignored at root scope;
+	// root foreground task moving to background via task_updated must promote into r.work.
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"task_updated","task_id":"sub-bash","run_id":"run-sub","patch":{"is_backgrounded":true},"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_updated","task_id":"b3k3onwwg","run_id":"run-1","patch":{"is_backgrounded":true},"session_id":"thread-1"}`,
+		`{"type":"system","subtype":"task_progress","task_id":"b3k3onwwg","run_id":"run-1","description":"Running tests...","session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-2","content":[{"type":"text","text":"测试超时已转后台，等待完成。"}]},"session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","uuid":"res-1","user_message_uuid":"turn-1","num_turns":1,"session_id":"thread-1"}`,
+	)
+	if r.turn != nil {
+		t.Fatalf("turn 1 should have completed: %+v", r.turn)
+	}
+	if _, ok := r.work["sub-bash"]; ok {
+		t.Fatalf("subagent-owned task should not be promoted into root work: %+v", r.work)
+	}
+	promoted, ok := r.work["b3k3onwwg"]
+	if !ok || promoted.Kind != "background" || promoted.State != "running" || promoted.SourceItemID == "" {
+		t.Fatalf("expected promoted background task with source item linkage, got ok=%v work=%+v", ok, promoted)
+	}
+
+	// Backgrounded Bash fails after Turn 1 -> notification triggers automatic continuation without user replay.
+	feedSDK(t, &r,
+		`{"type":"system","subtype":"task_notification","task_id":"b3k3onwwg","run_id":"run-1","status":"failed","summary":"Background command failed with exit code 1","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"init","uuid":"init-wake","session_id":"thread-1"}`,
+		`{"type":"system","subtype":"status","status":"requesting","uuid":"wake-bash","session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-wake","content":[{"type":"text","text":"后台测试失败，已定位问题。"}]},"session_id":"thread-1"}`,
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"num_turns":1,"uuid":"res-wake","session_id":"thread-1"}`,
+	)
+	if r.turn != nil || len(r.work) != 0 {
+		t.Fatalf("expected continuation and promoted work to settle cleanly, turn=%+v work=%+v", r.turn, r.work)
+	}
+
+	detail, err := db.Session(sid, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Turns) != 2 || detail.Turns[1].ID != "wake-bash" || detail.Turns[1].Status != domain.ExecutionCompleted {
+		t.Fatalf("expected completed continuation turn wake-bash, got %+v", detail.Turns)
+	}
+	var marker string
+	for _, item := range detail.Items {
+		if item.Presentation == domain.WorkContinuationPresentation {
+			marker = item.Name
+		}
+	}
+	if marker != "后台任务执行失败，自动继续 · Run go test suite" {
+		t.Fatalf("unexpected continuation marker: %q", marker)
+	}
+}
+
+func TestClaudeHumanTurnAbsorbedIntoTaskNotificationSettlesWithoutOrphanTool(t *testing.T) {
+	db, sid := sdkTestStore(t)
+	r := runtime{
+		turn:    sdkTestTurn("human-3"),
+		session: domain.Session{ID: sid, ThreadID: "thread-1"},
+		opts: harness.StartOptions{OnEvent: func(e domain.Event) error {
+			_, err := db.Apply(sid, e)
+			return err
+		}},
+	}
+	if _, err := db.Apply(sid, domain.Event{Type: "turn", Turn: &r.turn.turn}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrelated task-notification result without matching user_message_uuid(s) must NOT settle human-3.
+	feedSDK(t, &r,
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"num_turns":1,"uuid":"res-unrelated","session_id":"thread-1"}`,
+	)
+	if r.turn == nil || r.turn.turn.ID != "human-3" {
+		t.Fatalf("unrelated task-notification result should not settle active human turn: %+v", r.turn)
+	}
+
+	// Mid-stream content_block_start/delta arriving before message_start (empty messageID) must not create orphan ::index items.
+	feedSDK(t, &r,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-mid","name":"Bash","input":{}}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ignored"}},"session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-mid","content":[{"type":"tool_use","id":"call-mid","name":"Bash","input":{"command":"git status"}}]},"session_id":"thread-1"}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-mid","content":"clean"}]},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg-final"}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"已提交并推送完成。"}},"session_id":"thread-1"}`,
+		`{"type":"stream_event","event":{"type":"message_stop"},"session_id":"thread-1"}`,
+		`{"type":"assistant","message":{"id":"msg-final","content":[{"type":"text","text":"已提交并推送完成。"}]},"session_id":"thread-1"}`,
+		// Terminal result carries origin=task-notification alongside absorbed human-3 in user_message_uuids.
+		`{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"user_message_uuid":"human-3","user_message_uuids":["human-3"],"num_turns":2,"uuid":"res-absorbed","session_id":"thread-1","usage":{"input_tokens":300,"output_tokens":90}}`,
+		`{"type":"context_usage","session_id":"thread-1","uuid":"res-absorbed","used_tokens":42000,"limit_tokens":200000}`,
+	)
+	if r.turn != nil {
+		t.Fatalf("absorbed human turn should have settled on matching task-notification result: %+v", r.turn)
+	}
+
+	detail, err := db.Session(sid, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Session.Status != domain.ExecutionCompleted {
+		t.Fatalf("expected session to be completed, got %q", detail.Session.Status)
+	}
+	if len(detail.Turns) != 1 || detail.Turns[0].Status != domain.ExecutionCompleted {
+		t.Fatalf("expected human-3 turn completed, got %+v", detail.Turns)
+	}
+	if detail.Session.ContextUsage == nil || detail.Session.ContextUsage.UsedTokens == nil || *detail.Session.ContextUsage.UsedTokens != 42000 {
+		t.Fatalf("expected context usage to update after absorbed result, got %+v", detail.Session.ContextUsage)
+	}
+	for _, item := range detail.Items {
+		if strings.Contains(item.ID, "::") {
+			t.Fatalf("orphan empty-messageID item leaked into transcript: %+v", item)
+		}
+		if item.Kind == "tool" && (!item.Final || item.Status != "completed") {
+			t.Fatalf("expected tool item to be completed and final, got %+v", item)
+		}
+	}
+}
+
+func TestClaudeSDKBridgePromotedBackgroundTaskAndAbsorbedMidTurnResult(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for the SDK bridge fixture")
+	}
+	sdk := filepath.Join(t.TempDir(), "sdk.mjs")
+	fixture := `
+export function query({ prompt }) {
+  return {
+    async initializationResult() { return { commands: [] }; },
+    async getContextUsage({ detail }) {
+      if (detail !== "summary") throw new Error("context should be local");
+      return { totalTokens: 51000, rawMaxTokens: 200000 };
+    },
+    async *[Symbol.asyncIterator]() {
+      const iter = prompt[Symbol.asyncIterator]();
+      const first = await iter.next();
+      if (first.done) return;
+
+      // Turn 1: foreground local_bash promoted via task_updated -> finishes -> triggers continuation.
+      yield { type: "system", subtype: "task_started", task_id: "fg-bash", run_id: "r1", task_type: "local_bash", is_backgrounded: false, session_id: "thread-1" };
+      yield { type: "system", subtype: "task_updated", task_id: "fg-bash", run_id: "r1", patch: { is_backgrounded: true }, session_id: "thread-1" };
+      yield { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Turn 1 done" }] }, session_id: "thread-1" };
+      yield { type: "result", uuid: "res-1", user_message_uuid: first.value.uuid, subtype: "success", num_turns: 1, session_id: "thread-1" };
+
+      yield { type: "system", subtype: "task_notification", task_id: "fg-bash", run_id: "r1", status: "failed", session_id: "thread-1" };
+      yield { type: "system", subtype: "status", status: "requesting", uuid: "wake-fg", session_id: "thread-1" };
+      yield { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Handled promoted bash" }] }, session_id: "thread-1" };
+      yield { type: "result", uuid: "res-wake-fg", origin: { kind: "task-notification" }, subtype: "success", num_turns: 1, session_id: "thread-1" };
+
+      // Turn 2: human prompt absorbed mid-turn into a task-notification turn.
+      const second = await iter.next();
+      if (second.done) return;
+      yield { type: "assistant", message: { id: "m3", content: [{ type: "text", text: "Absorbed reply" }] }, session_id: "thread-1" };
+      yield { type: "result", uuid: "res-absorbed", origin: { kind: "task-notification" }, user_message_uuid: second.value.uuid, user_message_uuids: [second.value.uuid], subtype: "success", num_turns: 1, session_id: "thread-1" };
+    },
+    close() {},
+  };
+}`
+	if err := os.WriteFile(sdk, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "agent-sdk.mjs", sdk)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = input.Close()
+		_ = cmd.Wait()
+	}()
+	send := func(payload map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := input.Write(append(raw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := bufio.NewScanner(output)
+	nextFrame := func() map[string]any {
+		t.Helper()
+		if !read.Scan() {
+			t.Fatalf("bridge exited early: %v", read.Err())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(read.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	send(map[string]any{"type": "start", "thread": "thread-1", "binary": "/fixture/claude", "configuration": map[string]any{}})
+	if ready := nextFrame(); ready["type"] != "ready" {
+		t.Fatalf("expected ready frame, got %+v", ready)
+	}
+	send(map[string]any{"type": "prompt", "thread": "thread-1", "uuid": "human-1", "content": []map[string]any{{"type": "text", "text": "run tests"}}})
+
+	var sawWakeContext, sawAbsorbedContext bool
+	for !(sawWakeContext && sawAbsorbedContext) {
+		msg := nextFrame()
+		if msg["type"] == "context_usage" {
+			switch msg["uuid"] {
+			case "res-wake-fg":
+				sawWakeContext = true
+				send(map[string]any{"type": "prompt", "thread": "thread-1", "uuid": "human-2", "content": []map[string]any{{"type": "text", "text": "commit and push"}}})
+			case "res-absorbed":
+				if msg["used_tokens"] == float64(51000) && msg["limit_tokens"] == float64(200000) {
+					sawAbsorbedContext = true
+				}
+			}
+		}
+	}
+}

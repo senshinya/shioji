@@ -61,6 +61,7 @@ type runtime struct {
 	goalServer         *goalServer
 	work               map[string]domain.WorkActivity
 	workRunIDs         map[string]string
+	foregroundWork     map[string]foregroundWorkInfo
 	workCalls          map[string]string
 	workPlan           map[string]bool
 	workPermission     map[string]string
@@ -144,6 +145,12 @@ func (blocks *contentBlocks) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*[]content)(blocks))
 }
 
+type taskPatch struct {
+	Status      string `json:"status"`
+	Description string `json:"description"`
+	Background  *bool  `json:"is_backgrounded"`
+}
+
 type frame struct {
 	Type, Subtype, UUID          string
 	OK                           bool
@@ -154,12 +161,14 @@ type frame struct {
 	UserMessageUUIDs             []string `json:"user_message_uuids"`
 	CommandUUID                  string   `json:"command_uuid"`
 	State                        string
-	TaskID                       string `json:"task_id"`
-	RunID                        string `json:"run_id"`
-	AgentID                      string `json:"agent_id"`
-	ParentToolUseID              string `json:"parent_tool_use_id"`
-	TaskType                     string `json:"task_type"`
-	Background                   bool   `json:"is_backgrounded"`
+	TaskID                       string     `json:"task_id"`
+	RunID                        string     `json:"run_id"`
+	AgentID                      string     `json:"agent_id"`
+	ParentToolUseID              string     `json:"parent_tool_use_id"`
+	TaskType                     string     `json:"task_type"`
+	Background                   bool       `json:"is_backgrounded"`
+	OwnedBySubagent              bool       `json:"owned_by_subagent"`
+	TaskPatch                    *taskPatch `json:"patch"`
 	Status, Description, Summary string
 	Origin                       struct{ Kind string }
 	NumTurns                     *int   `json:"num_turns"`
@@ -552,6 +561,7 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	if t.goal != nil && strings.HasPrefix(operation, domain.GoalContinuationPrefix) {
 		t.turn.Presentation = domain.GoalContinuationPresentation
 	}
+	r.foregroundWork = nil
 	r.settledWork = nil
 	r.settledWorkOrder = nil
 	r.pendingWork = nil
@@ -888,7 +898,7 @@ func (r *runtime) processFrame(in frame) error {
 				return err
 			}
 			t = r.turn
-		} else if t == nil || !t.workContinuation {
+		} else if t == nil || !t.ownsFrame(in) {
 			return nil
 		}
 	}
@@ -1021,9 +1031,17 @@ func (r *runtime) processFrame(in frame) error {
 		switch in.Event.Type {
 		case "message_start":
 			t.messageID = in.Event.Message.ID
+		case "message_stop":
+			t.messageID = ""
 		case "content_block_start":
+			if t.messageID == "" {
+				return nil
+			}
 			return r.block(t, t.messageID, in.Event.Index, in.Event.ContentBlock, false)
 		case "content_block_delta":
+			if t.messageID == "" {
+				return nil
+			}
 			id := blockID(t, t.messageID, in.Event.Index)
 			item, ok := t.items[id]
 			if !ok || item.Final || item.Truncated {
