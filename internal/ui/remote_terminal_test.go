@@ -420,3 +420,63 @@ func TestRemoteTerminalOpenLinkForwardsLocalhostAndSkipsExternal(t *testing.T) {
 	}
 	rt.Close()
 }
+
+func TestRemoteTerminalTitlebarAlignmentAndFullscreenInsets(t *testing.T) {
+	p := remoteTerminalTrafficLightPosition()
+	if p == nil || p.X != 14 || p.Y != 13 {
+		t.Fatalf("unexpected remote terminal traffic light position: %+v", p)
+	}
+
+	v, h := remoteTerminalTestView()
+	rt := v.ensureRemoteTerminal()
+	if !rt.Open("air", "") {
+		t.Fatal("expected tab to open")
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 1 })
+
+	win := n.NewTester(rt.View, 960, 620)
+	// Windowed macOS state: 16pt traffic light frame at (14, 13) yields TitleBar{Height: 42, Left: 68, Bottom: 29}.
+	win.SetTitleBar(n.TitleBar{Height: 42, Left: 68, Bottom: 29})
+	win.Frame()
+
+	barRect, ok := win.Find("终端顶栏")
+	if !ok {
+		t.Fatal("terminal titlebar missing")
+	}
+	if barRect.H != 42 {
+		t.Fatalf("expected titlebar height 42, got %.1f", barRect.H)
+	}
+	tabRect, ok := win.Find("终端标签：MacBook Air")
+	if !ok {
+		t.Fatal("active terminal tab missing")
+	}
+	findRect, ok := win.Find("查找终端输出")
+	if !ok {
+		t.Fatal("find action button missing")
+	}
+	if tabRect.X < 68+12 {
+		t.Fatalf("tab should clear traffic lights by >=12pt, got tab.X=%.1f", tabRect.X)
+	}
+	trafficCenterY := float32(42) / 2
+	tabCenterY := tabRect.Y + tabRect.H/2
+	findCenterY := findRect.Y + findRect.H/2
+	if diff := tabCenterY - trafficCenterY; diff < -1 || diff > 1 {
+		t.Fatalf("tab vertical center %.1f misaligned with traffic light center %.1f", tabCenterY, trafficCenterY)
+	}
+	if diff := findCenterY - tabCenterY; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("right action vertical center %.1f misaligned with tab center %.1f", findCenterY, tabCenterY)
+	}
+
+	// Fullscreen state: native controls hide (zero TitleBar), tab collapses cleanly to left edge padding.
+	win.SetTitleBar(n.TitleBar{})
+	win.Frame()
+	fsTabRect, ok := win.Find("终端标签：MacBook Air")
+	if !ok {
+		t.Fatal("active terminal tab missing in fullscreen")
+	}
+	if fsTabRect.X != 12 {
+		t.Fatalf("expected fullscreen tab.X=12 without stranded traffic-light gap, got %.1f", fsTabRect.X)
+	}
+	rt.Close()
+}
+

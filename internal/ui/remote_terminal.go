@@ -21,7 +21,7 @@ import (
 const remoteTerminalScrollbackBytes = 4 << 20
 
 var (
-	terminalClearIcon = svg("M4 6h12M6 10h8M8 14h4")
+	terminalClearIcon = svg("M11 16h6M4.8 11.8l6.4-6.4a2 2 0 0 1 2.8 0l2.6 2.6a2 2 0 0 1 0 2.8L11.4 16H7.2l-2.4-2.4a1.3 1.3 0 0 1 0-1.8ZM8.5 8.1l4.4 4.4")
 	terminalPrevIcon  = svg("M6 12l4-4 4 4")
 	terminalNextIcon  = svg("M6 8l4 4 4-4")
 )
@@ -431,6 +431,10 @@ func (w *RemoteTerminalWindow) openTerminalLink(connectionID, link string) bool 
 	return w.owner.splitRoot().openDeviceForwardedLink(connectionID, link)
 }
 
+// remoteTerminalTrafficLightPosition aligns the native macOS traffic lights
+// vertically with the compact 42pt single-row terminal tab titlebar.
+func remoteTerminalTrafficLightPosition() *mygo.Point { return &mygo.Point{X: 14, Y: 13} }
+
 func (w *RemoteTerminalWindow) showWindow() {
 	if w.noNativeWindow {
 		w.invalidate()
@@ -452,7 +456,7 @@ func (w *RemoteTerminalWindow) showWindow() {
 		MinWidth:             580,
 		MinHeight:            380,
 		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: WindowTrafficLightPosition(),
+		TrafficLightPosition: remoteTerminalTrafficLightPosition(),
 		Content:              n.View(w.View),
 	})
 	w.mu.Lock()
@@ -744,6 +748,17 @@ func (w *RemoteTerminalWindow) revealDeviceDetails(connectionID string) {
 	root.services.Invalidate()
 }
 
+func remoteTerminalBarButton(c *n.Context, icon *n.SVG, iconSize float32, label string) n.Element {
+	btn := control(c, 6).Size(26, 26).Label(label).Tooltip(label)
+	ink := c.Theme().TextMuted
+	if btn.Hovered() || btn.Pressed() {
+		ink = c.Theme().Text
+	}
+	return btn.TextColor(ink).Children(func() {
+		n.Icon(c, icon).Size(iconSize, iconSize).Role(n.RoleNone)
+	})
+}
+
 func (w *RemoteTerminalWindow) View(c *n.Context) {
 	w.mu.Lock()
 	w.services = c.Services()
@@ -765,14 +780,22 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 	c.ReduceMotion(p.ReduceMotion)
 	t := *applyAppearance(c, p)
 	termBg := sshTerminalLight.Background
-	chromeBg := n.Hex("#ebebeb")
-	tabActiveBg := sshTerminalLight.Background
-	border := n.Hex("#d9d9d9")
+	subBarBg := n.Hex("#efefef")
+	hairline := n.RGBA(0, 0, 0, 0.08)
+	tabActiveBg := n.Hex("#ffffff")
+	tabActiveBorder := n.RGBA(0, 0, 0, 0.09)
+	tabHoverBg := n.RGBA(0, 0, 0, 0.045)
+	pillBg := n.RGBA(0, 0, 0, 0.045)
+	border := n.Hex("#dcdcdc")
 	if t.Dark {
 		termBg = sshTerminalDark.Background
-		chromeBg = n.Hex("#1c1c1c")
-		tabActiveBg = sshTerminalDark.Background
-		border = n.Hex("#323232")
+		subBarBg = n.Hex("#1b1b1b")
+		hairline = n.RGBA(255, 255, 255, 0.08)
+		tabActiveBg = n.RGBA(255, 255, 255, 0.085)
+		tabActiveBorder = n.RGBA(255, 255, 255, 0.09)
+		tabHoverBg = n.RGBA(255, 255, 255, 0.045)
+		pillBg = n.RGBA(255, 255, 255, 0.055)
+		border = n.Hex("#2e2e2e")
 	}
 	t.Background = termBg
 	t.Border = border
@@ -797,13 +820,31 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 		findOpen = false
 	}
 
+	var activeRouteKind, activeTargetLabel string
+	if active != nil {
+		_, _, _, activeRouteKind, activeTargetLabel, _, _, _ = active.snapshot()
+	}
+
 	n.Column(c).Fill().Background(termBg).Label("远程 SSH 终端窗口").Children(func() {
-		// Titlebar + multi-tab strip aligned with macOS traffic lights.
-		n.Row(c.Key("terminal-titlebar")).FillWidth().Height(38).Shrink(0).Padding(0, 10, 0, 78).Gap(4).AlignItems(n.Center).Background(chromeBg).BorderWidth(0, 0, 1, 0).BorderColor(border).DragWindow().Children(func() {
-			n.Row(c.Key("terminal-tabs")).MinWidth(0).Grow(1).Height(38).Gap(4).AlignItems(n.Center).Children(func() {
-				for _, tab := range tabs {
+		// Unified seamless titlebar + multi-tab strip aligned with native window controls via c.TitleBar().
+		bar := c.TitleBar()
+		barHeight := max(bar.Height, 40)
+		leftPad := float32(12)
+		if bar.Left > 0 {
+			leftPad = bar.Left + 12
+		}
+		rightPad := float32(10)
+		if bar.Right > 0 {
+			rightPad = bar.Right + 10
+		}
+		n.Row(c.Key("terminal-titlebar")).FillWidth().Height(barHeight).Shrink(0).Padding(0, rightPad, 0, leftPad).Gap(6).AlignItems(n.Center).Background(termBg).BorderWidth(0, 0, .5, 0).BorderColor(hairline).DragWindow().Label("终端顶栏").Children(func() {
+			n.Row(c.Key("terminal-tabs")).MinWidth(0).Grow(1).FillHeight().Gap(3).AlignItems(n.Center).Children(func() {
+				for i, tab := range tabs {
 					isActive := active != nil && tab.id == active.id
-					_, phase, _, routeKind, targetLabel, _, _, _ := tab.snapshot()
+					if i > 0 && !isActive && (active == nil || tabs[i-1].id != active.id) {
+						n.Box(c.Key("sep:"+tab.id)).Size(1, 14).Background(hairline).Shrink(0).Role(n.RoleNone)
+					}
+					_, phase, _, _, targetLabel, _, _, _ := tab.snapshot()
 					dotColor := t.TextMuted
 					switch phase {
 					case remoteTermRunning:
@@ -814,17 +855,20 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 						dotColor = t.Danger
 					}
 					title := tab.displayTitle()
-					chip := n.Row(c.Key("tab:"+tab.id)).Height(26).MaxWidth(240).MinWidth(100).Shrink(1).Padding(0, 4, 0, 8).Gap(6).Radius(6).AlignItems(n.Center).Label("终端标签：" + title).Tooltip(targetLabel)
+					chip := n.Row(c.Key("tab:"+tab.id)).Height(26).MaxWidth(280).MinWidth(112).Shrink(1).Padding(0, 5, 0, 10).Gap(6).Radius(7).AlignItems(n.Center).Label("终端标签：" + title).Tooltip(targetLabel)
+					hovered := chip.Hovered()
 					if isActive {
-						chip.Background(tabActiveBg).Border(1, border)
-					} else if chip.Hovered() {
-						chip.Background(t.SurfaceHover)
+						chip.Background(tabActiveBg).Border(.5, tabActiveBorder)
+						if !t.Dark {
+							chip.Shadow(0, .5, 2, 0, n.RGBA(0, 0, 0, .06))
+						}
+					} else if hovered {
+						chip.Background(tabHoverBg)
 					}
 					chip.Children(func() {
-						selectBtn := n.Row(c.Key("select")).MinWidth(0).Grow(1).Height(24).Gap(6).AlignItems(n.Center).Label("切换到终端：" + title)
+						selectBtn := n.Row(c.Key("select")).MinWidth(0).Grow(1).FillHeight().Gap(7).AlignItems(n.Center).Label("切换到终端：" + title)
 						selectBtn.Children(func() {
-							n.Box(c).Size(5, 5).Radius(3).Background(dotColor).Shrink(0).Role(n.RoleNone)
-							n.Icon(c, root.deviceGlyph(tab.connectionID)).Size(12, 12).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+							n.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0).Role(n.RoleNone)
 							textColor := t.TextMuted
 							weight := 400
 							if isActive {
@@ -832,20 +876,24 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 								weight = 500
 							}
 							n.Text(c, title).MinWidth(0).Grow(1).FontSize(12).FontWeight(weight).FixedLineHeight(18).SingleLine().Ellipsis("…").TextColor(textColor)
-							if routeKind != "" {
-								badge := routeKind
-								if badge == "直连 SSH" {
-									badge = "SSH"
-								}
-								n.Text(c, badge).FontSize(10).FixedLineHeight(16).Padding(0, 5).Radius(4).Background(t.SurfaceHover).TextColor(t.TextMuted).Shrink(0)
-							}
 						})
 						if selectBtn.Clicked() {
 							w.SelectTab(tab.id)
 						}
-						closeBtn := control(c.Key("close")).Size(18, 18).Radius(4).Label("关闭终端标签：" + title).Tooltip("关闭标签").TextColor(t.TextMuted)
-						closeBtn.Children(func() {
-							n.Icon(c, closeIcon).Size(10, 10).Role(n.RoleNone)
+						closeBtn := control(c.Key("close"), 4).Size(16, 16).Label("关闭终端标签：" + title).Tooltip("关闭标签")
+						closeAlpha := float32(0.32)
+						if isActive {
+							closeAlpha = 0.52
+						}
+						if hovered || closeBtn.Hovered() {
+							closeAlpha = 0.92
+						}
+						closeInk := t.TextMuted.Alpha(closeAlpha)
+						if closeBtn.Hovered() {
+							closeInk = t.Text
+						}
+						closeBtn.TextColor(closeInk).Children(func() {
+							n.Icon(c, closeIcon).Size(9, 9).Role(n.RoleNone)
 						})
 						if closeBtn.Clicked() {
 							w.CloseTab(tab.id)
@@ -856,7 +904,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 				// New tab launcher: opens directly when 1 remote device is online, or shows picker menu.
 				connected := root.connectedRemoteConnections()
 				if len(connected) == 1 {
-					if iconButton(c.Key("new-tab"), plus, "新建远程终端标签").Tooltip("新建标签 (⌘T)").Clicked() {
+					if remoteTerminalBarButton(c.Key("new-tab"), plus, 13, "新建远程终端标签").Margin(0, 0, 0, 2).Tooltip("新建标签 (⌘T)").Clicked() {
 						workdir := ""
 						if active != nil && active.connectionID == connected[0].ID {
 							workdir = active.workdir
@@ -864,7 +912,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 						w.Open(connected[0].ID, workdir)
 					}
 				} else if len(connected) > 1 {
-					addBtn := iconButton(c.Key("new-tab-menu"), plus, "新建远程终端标签").Tooltip("选择远程设备新建标签")
+					addBtn := remoteTerminalBarButton(c.Key("new-tab-menu"), plus, 13, "新建远程终端标签").Margin(0, 0, 0, 2).Tooltip("选择远程设备新建标签")
 					choices := make([]menuChoice, 0, len(connected))
 					for _, conn := range connected {
 						id := conn.ID
@@ -885,30 +933,43 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 				}
 			})
 
-			// Right-side utility actions: Search, Reconnect, Clear Screen.
+			// Right-side quiet route capsule + utility cluster: Search, Reconnect, Clear Screen.
 			if active != nil {
-				findBtn := iconButton(c.Key("term-find"), searchIcon, "查找终端输出").Tooltip("查找 (⌘F)")
-				if findOpen {
-					findBtn.Background(t.SurfacePressed).TextColor(t.Text)
-				}
-				if findBtn.Clicked() {
+				n.Row(c.Key("terminal-actions")).Shrink(0).AlignItems(n.Center).Gap(2).Children(func() {
+					if activeRouteKind != "" {
+						badge := activeRouteKind
+						if badge == "直连 SSH" {
+							badge = "SSH"
+						}
+						n.Row(c.Key("term-route")).Height(22).Padding(0, 8).Gap(5).Radius(11).AlignItems(n.Center).Background(pillBg).Tooltip(activeTargetLabel).Children(func() {
+							n.Icon(c, root.deviceGlyph(active.connectionID)).Size(11, 11).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+							n.Text(c, badge).FontSize(11).FontWeight(500).FixedLineHeight(16).TextColor(t.TextMuted).Shrink(0)
+						})
+						n.Box(c).Size(1, 14).Margin(0, 6).Background(hairline).Shrink(0).Role(n.RoleNone)
+					}
+					findBtn := remoteTerminalBarButton(c.Key("term-find"), searchIcon, 14, "查找终端输出").Tooltip("查找 (⌘F)")
 					if findOpen {
-						w.closeFind()
-						findOpen = false
-					} else {
-						w.openFind()
-						findOpen = true
-						findFocus = true
+						findBtn.Background(tabActiveBg).TextColor(t.Text)
 					}
-				}
-				if iconButton(c.Key("term-reconnect"), refreshIcon, "重新连接终端").Tooltip("重新连接").Clicked() {
-					w.startTab(active)
-				}
-				if iconButton(c.Key("term-clear"), terminalClearIcon, "清屏").Tooltip("清屏 (⌘K)").Clicked() {
-					if b, _, _, _, _, _, _, _ := active.snapshot(); b != nil {
-						b.ClearScreen()
+					if findBtn.Clicked() {
+						if findOpen {
+							w.closeFind()
+							findOpen = false
+						} else {
+							w.openFind()
+							findOpen = true
+							findFocus = true
+						}
 					}
-				}
+					if remoteTerminalBarButton(c.Key("term-reconnect"), refreshIcon, 14, "重新连接终端").Tooltip("重新连接").Clicked() {
+						w.startTab(active)
+					}
+					if remoteTerminalBarButton(c.Key("term-clear"), terminalClearIcon, 14, "清屏").Tooltip("清屏 (⌘K)").Clicked() {
+						if b, _, _, _, _, _, _, _ := active.snapshot(); b != nil {
+							b.ClearScreen()
+						}
+					}
+				})
 			}
 		})
 
@@ -926,7 +987,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 			w.mu.Lock()
 			query := w.findQuery
 			w.mu.Unlock()
-			n.Row(c.Key("terminal-find-bar")).FillWidth().Height(36).Shrink(0).Padding(0, 12).Gap(6).AlignItems(n.Center).Background(chromeBg).BorderWidth(0, 0, 1, 0).BorderColor(border).Label("终端查找栏").Children(func() {
+			n.Row(c.Key("terminal-find-bar")).FillWidth().Height(36).Shrink(0).Padding(0, 12).Gap(6).AlignItems(n.Center).Background(subBarBg).BorderWidth(0, 0, .5, 0).BorderColor(hairline).Label("终端查找栏").Children(func() {
 				n.Icon(c, searchIcon).Size(14, 14).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
 				input := textField(c.Key("find-input"), &query).MinWidth(160).MaxWidth(320).Grow(1).Height(26).FontSize(12).Label("查找终端输出").Placeholder("查找终端输出…").Background(termBg)
 				if findFocus {
@@ -985,7 +1046,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 		// Lifecycle status banners (connecting, disconnected with preserved scrollback, error).
 		switch phase {
 		case remoteTermConnecting:
-			n.Row(c.Key("terminal-connecting")).FillWidth().Height(34).Shrink(0).Padding(0, 14).Gap(8).AlignItems(n.Center).Background(chromeBg).BorderWidth(0, 0, 1, 0).BorderColor(border).Label("终端连接中横幅").Children(func() {
+			n.Row(c.Key("terminal-connecting")).FillWidth().Height(34).Shrink(0).Padding(0, 14).Gap(8).AlignItems(n.Center).Background(subBarBg).BorderWidth(0, 0, .5, 0).BorderColor(hairline).Label("终端连接中横幅").Children(func() {
 				serviceSpinner(c.Key("spinner"), "正在连接", n.Font{Family: t.Font, Size: 12}, t.TextMuted)
 				msg := fmt.Sprintf("正在通过 %s 连接 %s", routeKind, active.deviceName)
 				if targetLabel != "" {
@@ -994,7 +1055,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 				n.Text(c, msg+"…").FontSize(12).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 			})
 		case remoteTermDisconnected:
-			n.Row(c.Key("terminal-disconnected")).FillWidth().Height(36).Shrink(0).Padding(0, 14).Gap(10).AlignItems(n.Center).Background(chromeBg).BorderWidth(0, 0, 1, 0).BorderColor(border).Label("终端断线横幅").Children(func() {
+			n.Row(c.Key("terminal-disconnected")).FillWidth().Height(36).Shrink(0).Padding(0, 14).Gap(10).AlignItems(n.Center).Background(subBarBg).BorderWidth(0, 0, .5, 0).BorderColor(hairline).Label("终端断线横幅").Children(func() {
 				n.Box(c).Size(6, 6).Radius(3).Background(t.TextMuted).Shrink(0).Role(n.RoleNone)
 				n.Text(c, fmt.Sprintf("SSH 会话已结束（退出码 %d）· 历史输出仍可滚动复制", exitCode)).FontSize(12).TextColor(t.TextMuted).MinWidth(0).Grow(1).SingleLine().Ellipsis("…")
 				if configurationAction(c.Key("reconnect"), "重新连接").Clicked() {
