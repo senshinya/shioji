@@ -371,6 +371,7 @@ func (a *mobileApp) selectConversation(id string, jump transcriptJump) {
 	if a.model.SessionID != id {
 		if jump.item == "" && id != a.parallel {
 			a.positionConversationEntry(id)
+			a.model.FoldToolHistory[id] = true
 		}
 		a.closeConversationFind()
 		if a.isParallelPane() {
@@ -440,12 +441,13 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 	if entering && jump.item == "" && id != a.parallel {
 		if a.model.SessionID == id {
 			a.positionConversationEntry(id)
+			a.model.FoldToolHistory[id] = true
 			if a.controller != nil {
 				a.controller.Select(id)
 			}
 		}
 		a.latestSessionEntry = ""
-		if !hasLatestSessionHistory(a.model.Details[id]) && (!a.preview || session.Status.Active()) {
+		if !a.hasReadyLatestSessionHistory(id, session) && (!a.preview || session.Status.Active()) {
 			a.latestSessionEntry = id
 			if preview := a.previewLatestHistory; preview != nil && preview.Session.ID == id {
 				a.previewLatestHistory = nil

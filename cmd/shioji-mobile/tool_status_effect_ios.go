@@ -179,6 +179,25 @@ func (s *mobileToolSweep) caption(c *ui.Context, title string, transition ui.Con
 	s.captionSized(c, title, captionTextSize, transition)
 }
 
+// Cross-fade two full-width titles inside a caller-clipped morph box so the
+// heading never inserts an ellipsis or flips element types mid-morph.
+func (s *mobileToolSweep) captionMorph(c *ui.Context, origin, target string, size, morphP float32) {
+	ink := palette(c).secondary
+	font := mobileStatusFont(c, size)
+	targetW, _ := ui.ShapeText(target, font, 0).Size()
+	targetGlyphs := ui.Shape(target, font)
+	mobileInlineText(c.Key("target"), target, font, targetW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+		s.text(p, targetGlyphs, r.X, baseline, ink)
+	}).Opacity(1 - morphP)
+	if origin != "" {
+		originW, _ := ui.ShapeText(origin, font, 0).Size()
+		originGlyphs := ui.Shape(origin, font)
+		mobileInlineText(c.Key("origin"), origin, font, originW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+			s.text(p, originGlyphs, r.X, baseline, ink)
+		}).Absolute().Left(0).Top(0).Opacity(morphP)
+	}
+}
+
 func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32, transition ui.ContentTransition) {
 	ink := palette(c).secondary
 	font := mobileStatusFont(c, size)

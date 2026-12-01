@@ -367,7 +367,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	if summaryName == "" {
 		summaryName = "思考摘要"
 	}
-	font := mobileStatusFont(c, captionTextSize)
+	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
 	hasBody := item.Text != "" || len(item.Parts) != 0 || len(item.Files) != 0 || item.Truncated
 	streaming := live && hasBody
@@ -394,11 +394,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		visible = !rs.collapsedByUser
 	}
 	header := c.Key("disclosure")
-	minHeight := float32(transcriptMetadataHeight)
-	if hasBody && !liveStatus {
-		minHeight = max(mobileTapSize(c), transcriptMetadataHeight)
-	}
-	heading := transcriptDisclosure(ui.ButtonBase(header)).MinHeight(minHeight).AlignItems(ui.Center)
+	heading := transcriptDisclosure(ui.ButtonBase(header)).MinHeight(lineHeight).AlignItems(ui.Baseline)
 	liveState := ui.Local(heading, "reasoning-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
 	if liveStatus {
 		if liveState.phase.IsZero() {
@@ -473,7 +469,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	}
 	heading.Children(func() {
 		lineKey := header.Key("line")
-		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).PassThrough()
+		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()
 		var sweep *mobileToolSweep
 		if liveProgress > 0 {
 			sweep = newMobileToolSweep(lineKey, line, liveState.phase)
@@ -483,7 +479,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		}
 		line.Children(func() {
 			glyph := lineKey.Key("glyph")
-			slot := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).MarginEnd(6).AlignItems(ui.Baseline)
+			slot := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
 			slot.Children(func() {
 				if liveProgress < 1 {
 					icon := mobileToolGlyph(glyph.Key("summary"), toolThinkingSymbol, summaryName, font).Opacity(1 - liveProgress)
@@ -496,12 +492,12 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 				}
 			})
 			ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
-				sweep.caption(lineKey.Key("title"), displayName, ui.ContentTransition{Animation: &morphAnim})
+				sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
 			})
 			if liveStatus {
 				if liveState.started != nil && !liveState.started.IsZero() {
 					clockKey := lineKey.Key("elapsed")
-					slot := ui.Row(clockKey).MarginStart(6).AlignItems(ui.Baseline)
+					slot := ui.Row(clockKey).AlignItems(ui.Baseline)
 					slot.Children(func() { mobileClock(clockKey, *liveState.started, nil, font, sweep) })
 				}
 			} else {
@@ -519,25 +515,25 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 						clockFont := font
 						clockFont.Features = "tnum"
 						clockWidth, _ := ui.ShapeText(mobileElapsed(c.Now().Sub(*liveState.started).Milliseconds()), clockFont, 0).Size()
-						trailing.MinWidth(clockWidth + 6)
+						trailing.MinWidth(clockWidth + mobileToolSummaryGap)
 					}
 					trailing.Children(func() {
 						if status != "" || hasBody {
-							meta := ui.Row(lineKey.Key("settled-meta")).MarginStart(6).Gap(6).Shrink(0).AlignItems(ui.Baseline).Opacity(metaOpacity)
+							meta := ui.Row(lineKey.Key("settled-meta")).Gap(mobileToolSummaryGap).Shrink(0).AlignItems(ui.Baseline).Opacity(metaOpacity)
 							meta.Children(func() {
 								if status != "" {
-									oneLine(lineKey.Key("tool-outcome"), status, captionTextSize, p.secondary).Shrink(0).FixedLineHeight(lineHeight).
+									oneLine(lineKey.Key("tool-outcome"), status, mobileToolTextSize, p.secondary).Font(font.Family).Shrink(0).FixedLineHeight(lineHeight).
 										ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
 								}
 								if hasBody {
 									angle := -90 * (1 - mobileToolReveal(c, heading, visible, mark != nil))
-									transcriptSymbol(lineKey.Key("chevron"), downSymbol, summaryName, font, 12, p.secondary).Transform(ui.Rotation(angle))
+									paintMobileToolChevron(lineKey.Key("chevron"), summaryName, font, angle, sweep)
 								}
 							})
 						}
 						if clockOpacity > 0 {
 							clockKey := lineKey.Key("elapsed")
-							slot := ui.Row(clockKey).Absolute().Left(0).Top(0).MarginStart(6).AlignItems(ui.Baseline).Opacity(clockOpacity)
+							slot := ui.Row(clockKey).Absolute().Left(0).Top(0).AlignItems(ui.Baseline).Opacity(clockOpacity)
 							slot.Children(func() { mobileClock(clockKey, *liveState.started, nil, font, sweep) })
 						}
 					})
@@ -545,16 +541,16 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			}
 		})
 	})
-	bodyFont := mobileStatusFont(c, controlTextSize)
-	bodyLineHeight := mobileStatusLineHeight(bodyFont)
+	bodyFont := font
+	bodyLineHeight := lineHeight
 	if delta := toolResultPanel(c.Key("body"), visible, mark != nil, nil, func(c *ui.Context) {
-		ui.Column(c).FillWidth().Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(4, 0, 8, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
+		ui.Column(c).FillWidth().Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
 			if item.Text != "" {
 				row := c.Key("tool-summary")
 				block := ui.Column(row).FillWidth()
 				animateToolResultBlock(c, block)
 				block.Children(func() {
-					a.reasoningMarkdown(row, parent, session, &rs.presented, item.Text, live, fresh, p.ink, bodyFont, bodyLineHeight, mark)
+					a.reasoningMarkdown(row, parent, session, &rs.presented, item.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
 				})
 			}
 			type fileKey struct {
@@ -570,6 +566,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 				block.Children(func() { a.transcriptFile(row, file, false) })
 			}
 			var nonTextParts []domain.ContentPart
+			var presentedParts []string
 			for i, part := range item.Parts {
 				if part.Attachment == nil && (part.Kind == "" || part.Kind == "text") && part.Text != "" {
 					if rs.partPresented == nil {
@@ -583,12 +580,18 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 						if part.Label != "" {
 							label(row, part.Label, captionTextSize, p.secondary).Selectable()
 						}
-						a.reasoningMarkdown(row, parent, session, &prev, part.Text, live, fresh, p.ink, bodyFont, bodyLineHeight, mark)
+						a.reasoningMarkdown(row, parent, session, &prev, part.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
 					})
 					rs.partPresented[i] = prev
+					if trimmed := strings.TrimSpace(prev); trimmed != "" {
+						presentedParts = append(presentedParts, trimmed)
+					}
 				} else {
 					nonTextParts = append(nonTextParts, part)
 				}
+			}
+			if item.Text == "" && len(presentedParts) > 0 {
+				rs.presented = strings.Join(presentedParts, "\n\n")
 			}
 			a.contentParts(c, parent, session, nonTextParts)
 			if item.Truncated {

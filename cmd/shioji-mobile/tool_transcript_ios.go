@@ -323,7 +323,7 @@ func (t *mobileToolTimeline) activeMorph(c *ui.Context, groupKey string) (*mobil
 	return m, p
 }
 
-func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate bool) {
+func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate bool, rawItems ...[]domain.Item) {
 	now := c.Now()
 	reduce := c.Preferences().ReduceMotion
 	stamp := mobileObserveStamp{
@@ -432,6 +432,19 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 						if prev, exists := t.standalone[items[k].ID]; exists {
 							origin, found = prev, true
 							break
+						}
+					}
+				}
+			}
+			if !found && len(rawItems) > 0 && rawItems[0] != nil {
+				raw := rawItems[0]
+				if at := slices.IndexFunc(raw, func(x domain.Item) bool { return x.ID == item.ID }); at > 0 {
+					for k := at - 1; k >= 0 && raw[k].TurnID == item.TurnID && domain.HistorySpacer(raw[k]); k-- {
+						if domain.ReasoningSummary(raw[k]) {
+							if prev, exists := t.standalone[raw[k].ID]; exists {
+								origin, found = prev, true
+								break
+							}
 						}
 					}
 				}
@@ -803,6 +816,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 					row:          row,
 					baseIndex:    baseIdx,
 					group:        group,
+					groupLen:     groupLen,
 					reveal:       progress,
 					morphP:       morphP,
 					morph:        morph,
@@ -819,6 +833,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 					row:          row,
 					baseIndex:    baseIdx,
 					group:        group,
+					groupLen:     groupLen,
 					reveal:       progress,
 					morphP:       morphP,
 					morph:        morph,
@@ -960,7 +975,7 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	inline := (live || outgoing) && !group.Open
 	morph, morphP := d.morph, d.morphP
 	originLive := morph != nil && morph.origin.wasLive
-	suppressInline := d.keepStatus && group.Open
+	suppressInline := group.Open && (d.keepStatus || morph != nil)
 	header := c.Key("disclosure")
 	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
@@ -1014,39 +1029,34 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 		}
 		row.Children(func() {
 			glyph := line.Key("glyph")
-			if dotWeight > 0 || thinkingWeight > 0 {
-				icon := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
-				icon.Children(func() {
-					mobileToolGlyph(glyph.Key("terminal"), toolGroupSymbol, title, font).Opacity(terminalWeight)
-					if thinkingWeight > 0 {
-						originIcon := morph.origin.settledIcon
-						if originIcon == nil {
-							originIcon = toolThinkingSymbol
-						}
-						mobileToolGlyph(glyph.Key("summary"), originIcon, title, font).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
+			icon := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
+			icon.Children(func() {
+				mobileToolGlyph(glyph.Key("terminal"), toolGroupSymbol, title, font).Opacity(terminalWeight)
+				if thinkingWeight > 0 {
+					originIcon := morph.origin.settledIcon
+					if originIcon == nil {
+						originIcon = toolThinkingSymbol
 					}
-					if dotWeight > 0 {
-						mobileToolStatusDot(glyph.Key("live"), title, font, sweep).Absolute().Left(0).Top(0).Opacity(dotWeight)
-					}
-				})
-			} else {
-				mobileToolGlyph(glyph, toolGroupSymbol, title, font)
-			}
+					mobileToolGlyph(glyph.Key("summary"), originIcon, title, font).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
+				}
+				if dotWeight > 0 {
+					mobileToolStatusDot(glyph.Key("live"), title, font, sweep).Absolute().Left(0).Top(0).Opacity(dotWeight)
+				}
+			})
 			numeric := ui.ContentTransition{Numeric: true, Animation: &ui.Animation{Duration: mobileReplyFade}}
 			titleBox := ui.Column(line.Key("title-box")).MinWidth(0).Shrink(0)
 			if morphP > 0 && morph.origin.label != "" {
 				originW, _ := ui.ShapeText(morph.origin.label, font, 0).Size()
 				targetW, _ := ui.ShapeText(title, font, 0).Size()
 				titleBox.Width(originW + (targetW-originW)*(1-morphP)).Clip()
-			}
-			titleBox.Children(func() {
-				if morphP > 0 {
-					morphAnim := ui.Animation{Duration: mobileReasoningMorph, Ease: ui.EaseInOut}
-					sweep.captionSized(line.Key("title"), title, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
-				} else {
+				titleBox.Children(func() {
+					sweep.captionMorph(line.Key("title"), morph.origin.label, title, mobileToolTextSize, morphP)
+				})
+			} else {
+				titleBox.Children(func() {
 					sweep.captionSized(line.Key("title"), title, mobileToolTextSize, numeric)
-				}
-			})
+				})
+			}
 			inlineExtent := inlineWeight * inlineFactor
 			if inlineExtent > 0 {
 				phaseKey := line.Key("inline-phase")
@@ -1180,19 +1190,9 @@ func (a *mobileApp) toolGroupStatus(c *ui.Context, d mobileTranscriptDisplayRow)
 	if !trailing.active {
 		return
 	}
-	if d.outside {
-		row := c.Key("morph-progress")
-		status := ui.Row(row).MinHeight(lineHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-		sweep := newMobileToolSweep(row, status, d.sweepStart)
-		status.Children(func() {
-			mobileToolStatusDot(row, trailing.phase, font, sweep)
-			mobileToolPhase(row, trailing.phase, trailing.started, mobileToolTextSize, sweep)
-		})
-		return
-	}
 	row := c.Key("progress")
 	statusOpacity := d.reveal
-	if d.keepStatus && d.group.Open {
+	if d.outside || d.keepStatus && d.group.Open {
 		statusOpacity = 1
 	}
 	if d.steerOpacity > 0 {

@@ -358,7 +358,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	entryLayer := c.Key("session-entry:" + viewKey)
 	var emerging bool
 	if sid != "" && a.latestSessionEntry == sid && interactive && preview == nil {
-		if !hasLatestSessionHistory(detail) {
+		if (a.controller != nil && !a.model.Connected) || !hasFreshLatestSessionHistory(detail, session) {
 			ui.Column(entryLayer.Key("loading")).Grow(1).Transition(mobileFeedbackFade(120 * time.Millisecond)).Children(func() {
 				if !a.model.Connected {
 					mobileSessionLoading(c.Key(sid), "等待设备连接后读取会话", "", false, nil)
@@ -629,7 +629,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			transcript = append(slices.Clone(transcript), mobileclient.TranscriptRow{Footer: viewKey})
 		}
 	}
-	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate)
+	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate, detail.Items)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 
 	offset := 0
@@ -755,9 +755,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			case mobileRowToolItem:
 				return transcriptToolItemKey(items[d.itemIndex].ID)
 			case mobileRowToolStatus:
-				if d.outside {
-					return transcriptToolStatusKey(d.group.Key + ":outside")
-				}
 				return transcriptToolStatusKey(d.group.Key)
 			case mobileRowToolGap:
 				return transcriptToolGapKey(d.gapKey)
@@ -957,7 +954,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					}
 				case mobileRowToolStatus:
 					if d.outside {
-						topPad = transcriptItemGap - transcriptItemGap/2
+						start := float32(transcriptItemGap - transcriptItemGap/2)
+						target := float32(0)
+						if d.groupLen == 0 {
+							target = mobileToolRowGap - transcriptItemGap/2
+						}
+						topPad = start + (target-start)*d.reveal
 					} else if d.groupLen == 0 {
 						topPad = mobileToolRowGap - transcriptItemGap/2
 					}

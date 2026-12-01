@@ -1,0 +1,272 @@
+package main
+
+import (
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/app"
+	"shioji/internal/domain"
+)
+
+func TestMobileEmptyLiveReasoningMergesIntoToolGroupWithoutRowSwapOrHeightJump(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-1"
+	ws := domain.Workspace{ID: "w1", Name: "Shioji"}
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "Morph", Status: domain.ExecutionRunning}
+	started := time.Now().Add(-2 * time.Second)
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Workspaces: []domain.Workspace{ws}, Sessions: []domain.Session{sess}}
+	m.SessionID = "s1"
+	m.Details["s1"] = domain.SessionDetail{
+		Session:  sess,
+		Sequence: 1,
+		Turns:    []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: started}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "检查仓库", Status: "sent", Final: true},
+			{ID: "r1", TurnID: "t1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running", ActivityOrder: 1},
+		},
+		History: &domain.HistoryWindow{First: 1, Last: 2},
+	}
+
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.Frame()
+
+	beforeBounds, ok := tester.Find("正在思考")
+	if !ok {
+		t.Fatalf("expected live empty reasoning caption 正在思考, got %v", tester.Texts())
+	}
+
+	// Tool call arrives right after the empty live reasoning item.
+	detail := m.Details["s1"]
+	detail.Sequence = 2
+	detail.Items = append(detail.Items, domain.Item{
+		ID: "tool1", TurnID: "t1", Order: 3, Kind: "tool", Presentation: "command",
+		Name: "ls -la", Status: "running", ActivityOrder: 2,
+	})
+	detail.History = &domain.HistoryWindow{First: 1, Last: 3}
+	m.Details["s1"] = detail
+
+	tester.Frame()
+	tl := a.toolTimeline(sess)
+	if len(tl.groupKeys) == 0 {
+		t.Fatal("empty live reasoning was not adopted as the tool group's row key")
+	}
+	var groupKey string
+	for k, v := range tl.groupKeys {
+		if v == "r1" {
+			groupKey = k
+		}
+	}
+	if groupKey == "" {
+		t.Fatalf("expected tool group to inherit row key r1, got groupKeys=%v", tl.groupKeys)
+	}
+	if morph := tl.morphs[groupKey]; morph == nil || !morph.origin.wasLive {
+		t.Fatalf("expected live reasoning morph for group %q, got %+v", groupKey, morph)
+	}
+
+	// Sample mid-morph: no ellipsis should be inserted and heading Y/H must stay aligned.
+	tester.Advance(100 * time.Millisecond)
+	for _, txt := range tester.Texts() {
+		if strings.Contains(txt, "…") {
+			t.Fatalf("mid-morph title inserted unexpected ellipsis: %v", tester.Texts())
+		}
+	}
+	heading, ok := tester.AccessByRole(ui.RoleButton, "1 次工具调用")
+	if !ok {
+		t.Fatalf("tool group heading missing mid-morph: %v", tester.Texts())
+	}
+	if math.Abs(float64(heading.Bounds.H-20)) > 0.5 {
+		t.Fatalf("mid-morph heading height = %.2f, want 20pt", heading.Bounds.H)
+	}
+	if math.Abs(float64(heading.Bounds.Y-beforeBounds.Y)) > 4 {
+		t.Fatalf("heading jumped vertically during morph: beforeY=%.2f midY=%.2f", beforeBounds.Y, heading.Bounds.Y)
+	}
+
+	tester.Advance(time.Second)
+	settled, ok := tester.AccessByRole(ui.RoleButton, "1 次工具调用")
+	if !ok {
+		t.Fatalf("settled tool group heading missing: %v", tester.Texts())
+	}
+	if math.Abs(float64(settled.Bounds.H-20)) > 0.5 {
+		t.Fatalf("settled heading height = %.2f, want 20pt", settled.Bounds.H)
+	}
+}
+
+func TestMobileExpandedReasoningMergesIntoToolGroupWithoutGeometryJump(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-1"
+	ws := domain.Workspace{ID: "w1", Name: "Shioji"}
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "BodyMorph", Status: domain.ExecutionRunning}
+	started := time.Now().Add(-3 * time.Second)
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Workspaces: []domain.Workspace{ws}, Sessions: []domain.Session{sess}}
+	m.SessionID = "s1"
+	m.Details["s1"] = domain.SessionDetail{
+		Session:  sess,
+		Sequence: 1,
+		Turns:    []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: started}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "分析问题", Status: "sent", Final: true},
+			{ID: "r1", TurnID: "t1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: "正在核对工具调用状态。", Status: "running", ActivityOrder: 1},
+		},
+		History: &domain.HistoryWindow{First: 1, Last: 2},
+	}
+
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.Frame()
+
+	beforeHeading, ok := tester.AccessByRole(ui.RoleButton, "思考摘要")
+	if !ok {
+		t.Fatalf("expected standalone reasoning heading button, got %v", tester.Texts())
+	}
+	if math.Abs(float64(beforeHeading.Bounds.H-20)) > 0.5 {
+		t.Fatalf("standalone reasoning heading height = %.2f, want 20pt to match toolGroupHeading", beforeHeading.Bounds.H)
+	}
+
+	// First tool arrives and absorbs r1 into a live tool group.
+	detail := m.Details["s1"]
+	detail.Sequence = 2
+	detail.Items[1].Final = true
+	detail.Items[1].Status = "completed"
+	detail.Items = append(detail.Items, domain.Item{
+		ID: "tool1", TurnID: "t1", Order: 3, Kind: "tool", Presentation: "command",
+		Name: "go test ./...", Status: "running", ActivityOrder: 2,
+	})
+	detail.History = &domain.HistoryWindow{First: 1, Last: 3}
+	m.Details["s1"] = detail
+
+	tester.Frame()
+	afterHeading, ok := tester.AccessByRole(ui.RoleButton, "1 次工具调用")
+	if !ok {
+		t.Fatalf("expected tool group heading button after merge, got %v", tester.Texts())
+	}
+	if math.Abs(float64(afterHeading.Bounds.H-beforeHeading.Bounds.H)) > 0.5 {
+		t.Fatalf("heading height jumped on merge: before=%.2f after=%.2f", beforeHeading.Bounds.H, afterHeading.Bounds.H)
+	}
+	if math.Abs(float64(afterHeading.Bounds.Y-beforeHeading.Bounds.Y)) > 1 {
+		t.Fatalf("heading Y jumped on merge: before=%.2f after=%.2f", beforeHeading.Bounds.Y, afterHeading.Bounds.Y)
+	}
+}
+
+func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *testing.T) {
+	now := time.Now()
+	sess := domain.Session{
+		ID: "s-stale", WorkspaceID: "w1", ThreadID: "th1",
+		Revision: 5, Status: domain.ExecutionCompleted, UpdatedAt: now,
+	}
+	freshDetail := domain.SessionDetail{
+		Session:  sess,
+		Sequence: 10,
+		History:  &domain.HistoryWindow{First: 1, Last: 1},
+		Items:    []domain.Item{{ID: "new-1", Order: 1, Kind: "assistant", Text: "最新记录", Final: true}},
+	}
+	if !hasFreshLatestSessionHistory(freshDetail, sess) {
+		t.Fatal("fresh cached detail should pass hasFreshLatestSessionHistory")
+	}
+
+	invalidatedDetail := freshDetail
+	invalidatedDetail.HistoryLoaded = true
+	invalidatedDetail.History = &domain.HistoryWindow{First: 1, Last: 1, Invalidated: true}
+	if hasFreshLatestSessionHistory(invalidatedDetail, sess) {
+		t.Fatal("invalidated cached detail must not pass hasFreshLatestSessionHistory")
+	}
+
+	olderRevDetail := freshDetail
+	olderRevDetail.Session.Revision = 3
+	if hasFreshLatestSessionHistory(olderRevDetail, sess) {
+		t.Fatal("cached detail with older revision must not pass hasFreshLatestSessionHistory")
+	}
+
+	olderThreadDetail := freshDetail
+	olderThreadDetail.Session.ThreadID = "th0"
+	if hasFreshLatestSessionHistory(olderThreadDetail, sess) {
+		t.Fatal("cached detail with older thread must not pass hasFreshLatestSessionHistory")
+	}
+
+	olderStatusDetail := freshDetail
+	olderStatusDetail.Session.Status = domain.ExecutionRunning
+	if hasFreshLatestSessionHistory(olderStatusDetail, sess) {
+		t.Fatal("cached detail with stale status must not pass hasFreshLatestSessionHistory")
+	}
+
+	// End-to-end: opening a session with an invalidated cache waits for fresh history
+	// instead of rendering stale cached records first.
+	m := app.NewModel()
+	m.Connected = true
+	m.WorkerMinor = 38
+	m.Snapshot = domain.Snapshot{
+		DeviceID: "dev", Generation: "gen-1", Sequence: 20,
+		Workspaces: []domain.Workspace{{ID: "w1", Name: "Shioji"}},
+		Sessions:   []domain.Session{sess},
+	}
+	m.Details[sess.ID] = domain.SessionDetail{
+		Session:       sess,
+		Sequence:      10,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 1, Invalidated: true},
+		Items:         []domain.Item{{ID: "old-1", Order: 1, Kind: "assistant", Text: "旧缓存记录", Final: true}},
+	}
+	a := &mobileApp{
+		mobileShared:       newMobileShared(),
+		model:              m,
+		history:            make(map[string]*ui.ListState),
+		latestSessionEntry: sess.ID,
+	}
+	m.SessionID = sess.ID
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+
+	tester.Frame()
+	if tester.HasText("旧缓存记录") {
+		t.Fatal("stale invalidated cache flashed before latest history arrived")
+	}
+	if a.latestSessionEntry != sess.ID {
+		t.Fatalf("latestSessionEntry cleared prematurely while cache was invalidated")
+	}
+
+	// Fresh history arrives from worker.
+	m.Details[sess.ID] = freshDetail
+	tester.Frame()
+	if a.latestSessionEntry != "" {
+		t.Fatal("latestSessionEntry was not cleared after fresh history arrived")
+	}
+	if !tester.HasText("最新记录") || tester.HasText("旧缓存记录") {
+		t.Fatalf("expected latest history only, got %v", tester.Texts())
+	}
+
+	// Switching to a fresh cached session synchronously marks FoldToolHistory so
+	// Frame 0 already renders folded without waiting for the async Select roundtrip.
+	other := domain.Session{ID: "s-other", WorkspaceID: "w1", ThreadID: "th2", Status: domain.ExecutionCompleted}
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, other)
+	m.Details[other.ID] = domain.SessionDetail{
+		Session:  other,
+		Sequence: 20,
+		History:  &domain.HistoryWindow{First: 1, Last: 1},
+		Items:    []domain.Item{{ID: "other-1", Order: 1, Kind: "assistant", Text: "另一会话", Final: true}},
+	}
+	a.selectSession(other.ID)
+	if !m.FoldToolHistory[other.ID] {
+		t.Fatal("selectSession did not synchronously mark FoldToolHistory for cached reopen")
+	}
+}

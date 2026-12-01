@@ -43,3 +43,49 @@ func TestHistoryResetInvalidatesCachedAuthorityAcrossCanceledRefresh(t *testing.
 		t.Error("cached authority survived the external reset into the new thread")
 	}
 }
+
+func TestApplySnapshotInvalidatesCachedDetailsBehindSnapshotSequence(t *testing.T) {
+	m := NewModel()
+	m.WorkerMinor = 38
+	sStale := domain.Session{ID: "stale", ThreadID: "t1", WorkspaceID: "w", Revision: 1}
+	sCurrent := domain.Session{ID: "current", ThreadID: "t2", WorkspaceID: "w", Revision: 1}
+	m.Snapshot = domain.Snapshot{
+		DeviceID:   "dev",
+		Generation: "gen-1",
+		Sequence:   10,
+		Sessions:   []domain.Session{sStale, sCurrent},
+	}
+	m.Details["stale"] = domain.SessionDetail{
+		Session:  sStale,
+		Sequence: 10,
+		History:  &domain.HistoryWindow{First: 1, Last: 5, LiveSequence: 10},
+		Items:    []domain.Item{{ID: "old", Order: 5, Kind: "assistant", Text: "old cached"}},
+	}
+	m.Details["current"] = domain.SessionDetail{
+		Session:  sCurrent,
+		Sequence: 10,
+		History:  &domain.HistoryWindow{First: 1, Last: 5, LiveSequence: 25},
+		Items:    []domain.Item{{ID: "fresh", Order: 5, Kind: "assistant", Text: "fresh cached"}},
+	}
+
+	// Non-resumed reconnect with the same generation and an advanced sequence.
+	m.ApplySnapshot(domain.Snapshot{
+		DeviceID:   "dev",
+		Generation: "gen-1",
+		Sequence:   25,
+		Sessions:   []domain.Session{sStale, sCurrent},
+	})
+
+	stale := m.Details["stale"]
+	if !stale.HasLoadedHistory() {
+		t.Fatal("stale cached detail should retain HistoryLoaded for already-open views")
+	}
+	if stale.History == nil || !stale.History.Invalidated {
+		t.Fatalf("stale cached detail behind snapshot sequence was not invalidated: %+v", stale.History)
+	}
+
+	current := m.Details["current"]
+	if current.History == nil || current.History.Invalidated {
+		t.Fatalf("current cached detail already at snapshot sequence should remain valid: %+v", current.History)
+	}
+}

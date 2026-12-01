@@ -484,6 +484,16 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	}
 	for id, detail := range m.Details {
 		detail.Requests = nil
+		if detail.HasLoadedHistory() && snapshot.Sequence > detailLiveSequence(detail) {
+			detail.HistoryLoaded = true
+			if detail.History != nil {
+				h := *detail.History
+				h.Invalidated = true
+				detail.History = &h
+			} else if m.WorkerMinor >= 37 {
+				detail.History = &domain.HistoryWindow{Invalidated: true}
+			}
+		}
 		m.Details[id] = detail
 	}
 	for _, req := range snapshot.PendingRequests {
@@ -503,6 +513,14 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	for _, op := range snapshot.Operations {
 		m.ApplyOperation(op)
 	}
+}
+
+func detailLiveSequence(detail domain.SessionDetail) int64 {
+	seq := detail.Sequence
+	if detail.History != nil && detail.History.LiveSequence > seq {
+		seq = detail.History.LiveSequence
+	}
+	return seq
 }
 func (m *Model) ConversationGeneration() string {
 	return conversationGeneration(m.Snapshot, m.ConnectionEpoch)

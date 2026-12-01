@@ -14,6 +14,33 @@ func hasLatestSessionHistory(detail domain.SessionDetail) bool {
 	return detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Newer)
 }
 
+// hasFreshLatestSessionHistory distinguishes an up-to-date cached tail from a
+// cached visit that predates a reconnect, reset, or newer catalog state.
+func hasFreshLatestSessionHistory(detail domain.SessionDetail, session domain.Session) bool {
+	if !hasLatestSessionHistory(detail) {
+		return false
+	}
+	if detail.History != nil && detail.History.Invalidated {
+		return false
+	}
+	if session.ID != "" && detail.Session.ID != "" {
+		if detail.Session.ThreadID != session.ThreadID ||
+			detail.Session.Revision < session.Revision ||
+			detail.Session.Status != session.Status ||
+			session.UpdatedAt.After(detail.Session.UpdatedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *mobileApp) hasReadyLatestSessionHistory(id string, session domain.Session) bool {
+	if a.controller != nil && !a.model.Connected {
+		return false
+	}
+	return hasFreshLatestSessionHistory(a.model.Details[id], session)
+}
+
 func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 	opening := a.sessionOpening
 	sid, title, scope, caption, problem := a.sessionLoadingTarget, "", "", "正在读取会话", ""
@@ -34,11 +61,11 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 		}
 		detail := a.model.Details[sid]
 		read := a.model.HistoryReads[sid]
-		if detail.HasLoadedHistory() || a.preview && len(detail.Items) != 0 {
+		session := a.session()
+		if (a.controller == nil || a.model.Connected) && hasFreshLatestSessionHistory(detail, session) || a.preview && len(detail.Items) != 0 {
 			a.sessionLoadingTarget = ""
 			return false
 		}
-		session := a.session()
 		title, scope = session.Title, a.conversationHeaderScope(session)
 		if !a.model.Connected {
 			caption = "等待设备连接后读取会话"
