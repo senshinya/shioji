@@ -89,6 +89,7 @@ type mobileShared struct {
 	lastConversation         app.SessionLocation
 	previousConversation     app.SessionLocation
 	draftPage                *mygo.Window
+	terminalPage             *mygo.Window
 	draftOwner               *mobileApp
 	draftReturnSession       string
 	draftReturnOwner         *mobileApp

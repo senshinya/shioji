@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerDelegate, UITabBarControllerDelegate, SFSafariViewControllerDelegate {
     private let composeTabID = "shioji.compose"
     private var forms: [Int: UINavigationController] = [:]
+    private var immersivePages: [Int: UIViewController] = [:]
     private var sessionSearch: SessionSearchBar?
     private let keyboardTiming = KeyboardTiming()
     private var tabSlide: TabSlideCover?
@@ -413,6 +414,30 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "dismissForm":
             if let id = args["window"] as? Int { dismissForm(id) }
             reply(.success(nil))
+        case "presentImmersive":
+            guard let id = args["window"] as? Int, let page = controller(id) else {
+                reply(.failure(PluginFailure("MissingPage", "找不到远程终端页面")))
+                return
+            }
+            if let screen = page as? WindowController {
+                screen.barAtRoot = false
+                screen.view.backgroundColor = canvasColor
+                screen.window.backgroundColor = canvasColor
+                screen.window.usesSceneSafeTop = screen.traitCollection.userInterfaceIdiom == .phone
+                observeTextDismissal(screen)
+            }
+            page.modalPresentationStyle = .fullScreen
+            if args["reduceMotion"] as? Bool == true || UIAccessibility.isReduceMotionEnabled {
+                page.modalTransitionStyle = .crossDissolve
+            } else {
+                page.modalTransitionStyle = .coverVertical
+            }
+            immersivePages[id] = page
+            PluginHost.present(page)
+            reply(.success(nil))
+        case "dismissImmersive":
+            if let id = args["window"] as? Int { dismissImmersive(id) }
+            reply(.success(nil))
         default:
             reply(.failure(PluginFailure("UnknownMethod", method)))
         }
@@ -650,6 +675,16 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private func formDismissed(_ id: Int) {
         guard forms.removeValue(forKey: id) != nil else { return }
         PluginHost.emit("shiojiUIKit", "formDismissed", id)
+    }
+
+    private func dismissImmersive(_ id: Int) {
+        guard let page = immersivePages[id], !page.isBeingDismissed else { return }
+        page.dismiss(animated: true) { [weak self] in self?.immersiveDismissed(id) }
+    }
+
+    private func immersiveDismissed(_ id: Int) {
+        guard immersivePages.removeValue(forKey: id) != nil else { return }
+        PluginHost.emit("shiojiUIKit", "immersiveDismissed", id)
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {

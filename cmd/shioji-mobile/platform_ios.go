@@ -121,7 +121,7 @@ func (a *mobileApp) configureUIKit() {
 	})
 	uikit.On("keyboardMotion", func(raw []byte) {
 		if json.Unmarshal(raw, &a.keyboardMotion) == nil {
-			for _, w := range []*mygo.Window{a.chat, a.detail} {
+			for _, w := range []*mygo.Window{a.chat, a.detail, a.terminalPage} {
 				if w != nil {
 					w.Invalidate()
 				}
@@ -189,6 +189,16 @@ func (a *mobileApp) configureUIKit() {
 			return
 		}
 		if w := a.draftPage; w != nil && w.NativeHandle() == id {
+			w.Close()
+		}
+	})
+	uikit.On("immersiveDismissed", func(raw []byte) {
+		var id uintptr
+		if json.Unmarshal(raw, &id) != nil {
+			return
+		}
+		if w := a.terminalPage; w != nil && w.NativeHandle() == id {
+			a.terminalPage = nil
 			w.Close()
 		}
 	})

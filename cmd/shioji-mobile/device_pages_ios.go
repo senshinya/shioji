@@ -59,6 +59,13 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 			mobileRow(c, "管理连接", "", "", linkSymbol, func() { a.openDevicePaths(w) })
 			mobileRow(c, "设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(w) })
 			mobileGroupHeading(c, "运行环境")
+			terminalRouteLabel := "直连"
+			if endpoint.TailnetPeerID != "" {
+				terminalRouteLabel = "Tailnet"
+			}
+			mobileRow(c, "远程终端", "", terminalRouteLabel, terminalSymbol, func() {
+				a.openRemoteTerminal(w)
+			})
 			workerStatus := status
 			if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
 				workerStatus = service.Label()

@@ -75,6 +75,7 @@ type Server struct {
 	build                domain.WorkerBuild
 	maintenance          sync.RWMutex
 	updating             atomic.Bool
+	activeTerminals      atomic.Int32
 	backgroundStopping   atomic.Bool
 	backgroundStop       *backgroundStop
 	pressureSample       func() uint32
@@ -396,6 +397,10 @@ func (s *Server) serveConnection(conn net.Conn) {
 		}
 		if f.Method == protocol.TCPStreamMethod {
 			s.serveTCP(conn, codec, f)
+			return
+		}
+		if f.Method == protocol.TerminalStreamMethod {
+			s.serveTerminal(conn, codec, f)
 			return
 		}
 		if f.Method == "snapshot" && !requestedRecovery {

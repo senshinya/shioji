@@ -1,18 +1,21 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/portforward"
+	"shioji/internal/protocol"
 )
 
 const remoteTerminalScrollbackBytes = 4 << 20
@@ -166,6 +169,64 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 	if !ok {
 		return nil, app.RemoteTerminalRoute{}, errors.New("未找到该远程设备的连接配置")
 	}
+	font := strings.TrimSpace(params.Font)
+	if font != "" {
+		font += ", "
+	}
+	font += "monospace"
+
+	// Phase 2: prefer worker-proxied PTY over the authenticated Shioji tunnel.
+	// Falls back transparently to Phase 1 direct interactive SSH on older workers.
+	if root.Controller != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		stream, route, err := root.Controller.OpenRemoteTerminalStream(ctx, params.ConnectionID, conn, protocol.TerminalOpenRequest{
+			Workdir: params.Workdir,
+			Cols:    100,
+			Rows:    32,
+		})
+		cancel()
+		if err == nil {
+			onExit := params.OnExit
+			term, terr := terminal.New(terminal.Options{
+				Conn:          stream,
+				Font:          terminal.Font{Family: font, Size: 13, LineHeight: 1.18},
+				Padding:       terminal.Padding{X: 14, Y: 10},
+				Theme:         sshTerminalLight,
+				DarkTheme:     sshTerminalDark,
+				Cursor:        terminal.CursorBlock,
+				Scrollback:    remoteTerminalScrollbackBytes,
+				ImageLimit:    -1,
+				ClipboardRead: terminal.ClipboardDeny,
+				NoExitMessage: true,
+				OnTitle:       params.OnTitle,
+				OnExit: func(code int) {
+					if exitCode, ok := stream.ExitCode(); ok {
+						code = exitCode
+					}
+					if onExit != nil {
+						onExit(code)
+					}
+				},
+				OnSearch: params.OnSearch,
+				OpenLink: params.OpenLink,
+				OnKey:    params.OnKey,
+			})
+			if terr != nil {
+				_ = stream.Close()
+				return nil, route, terr
+			}
+			return &ghosttyTerminalBackend{term: term}, route, nil
+		}
+		if !errors.Is(err, protocol.ErrTerminalStreamUnsupported) {
+			// Fall back to direct SSH only when worker protocol lacks PTY streams;
+			// surface real auth/network failures directly.
+			if route.SSH.Target == "" {
+				return nil, route, err
+			}
+			// If the worker bridge itself isn't running/compatible, still attempt direct SSH.
+		}
+	}
+
 	var (
 		route app.RemoteTerminalRoute
 		err   error
@@ -183,11 +244,6 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 	if err != nil {
 		return nil, route, err
 	}
-	font := strings.TrimSpace(params.Font)
-	if font != "" {
-		font += ", "
-	}
-	font += "monospace"
 	term, err := terminal.New(terminal.Options{
 		Command:       command,
 		Font:          terminal.Font{Family: font, Size: 13, LineHeight: 1.18},

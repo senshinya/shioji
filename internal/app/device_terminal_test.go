@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
+	"shioji/internal/protocol"
 	"shioji/internal/tailnet"
 	"shioji/internal/transport"
 )
@@ -91,5 +93,71 @@ func TestResolveRemoteTerminalRejectsLocalAndPropagatesTailnetFailure(t *testing
 	}
 	if _, err := root.ResolveRemoteTerminal("air", conn); err == nil {
 		t.Fatal("expected tailnet resolution error to propagate")
+	}
+}
+
+func TestOpenRemoteTerminalStreamUpgradesAndReportsLegacyWorker(t *testing.T) {
+	conn := DeviceConnection{
+		ID:       "air",
+		Name:     "MacBook Air",
+		DeviceID: "device-air",
+		SSH:      transport.SSH{Target: "shinya@192.168.1.20", Port: 2222, Worker: "/usr/local/bin/shioji-worker"},
+	}.Normalized()
+
+	root := NewDeviceController("", "local-id", []DeviceConnection{conn}, "", nil)
+	source := root.fleet.sources["air"]
+	source.ctx = context.Background()
+
+	// 1. Modern worker advertising TerminalStreamVersion == 1 upgrades cleanly.
+	source.controller.Dial = func(context.Context) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		go func() {
+			defer c2.Close()
+			codec, epoch, err := protocol.Welcome(c2, "device-air")
+			if err != nil {
+				return
+			}
+			var f protocol.Frame
+			if codec.Read(&f) != nil || f.Method != protocol.TerminalStreamMethod {
+				return
+			}
+			_ = codec.Write(protocol.Frame{Type: "result", ID: f.ID, Epoch: epoch, DeviceID: "device-air"})
+			_ = protocol.WriteTerminalFrame(c2, protocol.TerminalFrameData, []byte("ok"))
+			exit := protocol.EncodeTerminalExit(0)
+			_ = protocol.WriteTerminalFrame(c2, protocol.TerminalFrameExit, exit[:])
+		}()
+		return c1, nil
+	}
+	stream, route, err := root.OpenRemoteTerminalStream(context.Background(), "air", conn, protocol.TerminalOpenRequest{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("expected worker terminal stream to open: %v", err)
+	}
+	if route.DeviceID != "device-air" || route.RouteKind != "直连 SSH" {
+		t.Fatalf("unexpected route: %+v", route)
+	}
+	buf := make([]byte, 8)
+	n, err := stream.Read(buf)
+	if err != nil || string(buf[:n]) != "ok" {
+		t.Fatalf("unexpected read: n=%d data=%q err=%v", n, string(buf[:n]), err)
+	}
+	_ = stream.Close()
+
+	// 2. Legacy worker (no TerminalStreamVersion) returns ErrTerminalStreamUnsupported.
+	source.controller.Dial = func(context.Context) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		go func() {
+			defer c2.Close()
+			codec := protocol.NewCodec(c2, c2)
+			var hello protocol.Frame
+			if codec.Read(&hello) != nil {
+				return
+			}
+			_ = codec.Write(protocol.Frame{Type: "welcome", Major: protocol.Major, Minor: 65, Nonce: hello.Nonce, DeviceID: "device-air", Epoch: "ep-old"})
+		}()
+		return c1, nil
+	}
+	_, _, err = root.OpenRemoteTerminalStream(context.Background(), "air", conn, protocol.TerminalOpenRequest{})
+	if !errors.Is(err, protocol.ErrTerminalStreamUnsupported) {
+		t.Fatalf("expected ErrTerminalStreamUnsupported, got %v", err)
 	}
 }

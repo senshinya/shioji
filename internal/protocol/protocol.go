@@ -61,7 +61,8 @@ const Major = 2
 // Minor 61 applies live session permission changes on the owning worker.
 // Minor 62 creates isolated device-owned Agent profiles.
 // Minor 65 adds read-only owning-device Agent quota queries and push snapshots.
-const Minor = 65
+// Minor 66 adds worker-proxied interactive PTY terminal streams.
+const Minor = 66
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -79,6 +80,7 @@ const AgentProfileMinor = 62
 const CustomAgentProfileMinor = 63
 const ProfileEffortsMinor = 64
 const QuotaMinor = 65
+const TerminalStreamMinor = 66
 
 type QuotaQuery struct {
 	HarnessID string `json:"harnessId"`
@@ -133,8 +135,9 @@ type BackgroundStopInput struct {
 const MaxFrame = 1 << 20
 
 type Frame struct {
-	TCPStreamVersion int                 `json:"tcpStreamVersion,omitempty"`
-	Worker           *domain.WorkerBuild `json:"worker,omitempty"`
+	TCPStreamVersion      int                 `json:"tcpStreamVersion,omitempty"`
+	TerminalStreamVersion int                 `json:"terminalStreamVersion,omitempty"`
+	Worker                *domain.WorkerBuild `json:"worker,omitempty"`
 	Type             string              `json:"type"`
 	Major            int                 `json:"major,omitempty"`
 	Minor            int                 `json:"minor,omitempty"`
@@ -205,8 +208,9 @@ func writeAll(w io.Writer, b []byte) error {
 }
 
 type Client struct {
-	TCPStreamVersion int
-	Worker           *domain.WorkerBuild
+	TCPStreamVersion      int
+	TerminalStreamVersion int
+	Worker                *domain.WorkerBuild
 	mu               sync.Mutex
 	conn             net.Conn
 	codec            *Codec
@@ -281,6 +285,7 @@ func Connect(ctx context.Context, conn net.Conn, target string) (*Client, error)
 	client.Generation = f.Generation
 	client.Minor = f.Minor
 	client.TCPStreamVersion = f.TCPStreamVersion
+	client.TerminalStreamVersion = f.TerminalStreamVersion
 	client.Worker = f.Worker
 	return client, nil
 }
@@ -349,7 +354,7 @@ func welcome(conn net.Conn, deviceID, generation string, build []domain.WorkerBu
 		return nil, "", errors.New("handshake rejected")
 	}
 	epoch := domain.NewID()
-	welcome := Frame{TCPStreamVersion: TCPStreamVersion, Type: "welcome", Major: Major, Minor: Minor, Nonce: hello.Nonce, DeviceID: deviceID, Epoch: epoch, Generation: generation}
+	welcome := Frame{TCPStreamVersion: TCPStreamVersion, TerminalStreamVersion: TerminalStreamVersion, Type: "welcome", Major: Major, Minor: Minor, Nonce: hello.Nonce, DeviceID: deviceID, Epoch: epoch, Generation: generation}
 	if len(build) > 0 {
 		welcome.Worker = &build[0]
 	}
