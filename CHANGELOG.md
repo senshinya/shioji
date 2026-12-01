@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-01
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.0) · [与上一正式版 v0.10.9 比较](https://github.com/senshinya/shioji/compare/v0.10.9...v0.11.0)
+
+### Added
+
+- 支持向已连接的远程设备开启交互式终端（覆盖直连 SSH 与 Tailnet 活跃路径并严格校验主机指纹）：
+  - 桌面端（macOS）：基于内置 `libghostty-vt` 提供独立多 Tab 远程终端窗口，接入设备详情页、工具栏当前设备 Popover（自动进入当前远程工作目录）及左下角设备快捷面板三处入口；支持快捷键、内联查找、断线保留滚屏与一键重连、`OpenLink` 自动端口转发及进程安全回收。
+  - 协议与执行服务（Protocol `2.66`）：新增 `terminal.pty.open` 认证流升级协议与 Worker 代理 PTY 双向二进制流（支持动态窗口尺寸同步、并发上限保护与断连自动回收）；连接新版执行服务优先走 Worker 代理 PTY，连接旧版执行服务时自动无缝回退到直连 SSH。
+  - 移动端（iOS）：在设备详情页「运行环境」新增「远程终端」入口，内置纯 Go VT100／xterm-256color／TrueColor 终端模拟器；提供全屏顶栏沉浸画布与悬浮玻璃控件、原生系统输入法（支持中文拼音等组合输入）、可折叠快捷栏（黏滞 `Ctrl`/`Alt`、`Esc`/`Tab`/方向键）及可一键切换的 6 行完整 `Keys` 终端键盘。
+- 桌面端与移动端流式 Markdown 富容器块（代码块、表格、数学／HTML／引用／分割线）新增柔和入场淡入，并在行内语法闭合阶段加入单调透明度保护，消除表格成形掉亮、末行裁切与尾部回闪。
+
+### Changed
+
+- 统一 macOS 后台执行服务至 `Shioji.app` 内置注册（`shioji --background-service`），合并桌面端与后台执行服务的「完全磁盘访问权限」授权为单一入口，并自动迁移旧版 `Shioji Runtime.app` 注册（无头远程 Mac 仍保留独立 Runtime 回退，Tailnet 网络服务保持原位以延续 Keychain 授权）。
+- 优化 iOS 端会话滚动帧率与会话列表长按预览加载：启用普通列表行级布局复用、静态 Markdown 与闭合代码块分词 LRU 缓存、移动端工具时间线缓存，新增独立只读历史连接池与 24 条预览缓存，并共享进程级 Metal 管线以消除预览窗首次编译卡顿。
+
+### Fixed
+
+- 修复 Claude Code 顶层前台任务转后台（`task_updated`）及 `absorbed_mid_turn` 任务通知场景下终态结果帧丢失导致轮次卡在运行中、上下文用量未更新的问题。
+- 修复桌面端与移动端流式输出、跨首屏高度交接以及工具／思考运行期间插话（含连续快速插话）的动画闪烁、双点闪现、落点漂移与单帧回弹问题。
+- 修复工作区目录探测受 macOS TCC 弹窗或卡死挂载阻塞时长期占用分发锁、导致 `worker.prepare-drain` 卡死或升级等待循环 24 小时不退出的问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。使用本版 Worker 代理远程 PTY 流、Claude Code 前台任务转后台及 `absorbed_mid_turn` 结算修复、目录探测超时防护及 macOS 后台服务统一注册需要更新所属设备的执行服务（旧版执行服务下远程终端会自动回退到直连 SSH）。本版升级协议至 2.66，数据库沿用 schema 17。
+
 ## [0.10.9] - 2026-12-01
 
 [源码](https://github.com/senshinya/shioji/tree/v0.10.9) · [与上一正式版 v0.10.8 比较](https://github.com/senshinya/shioji/compare/v0.10.8...v0.10.9)

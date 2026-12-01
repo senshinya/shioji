@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.10.9`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.11.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.11.0 新增跨平台远程设备终端（涵盖 macOS 独立多 Tab `libghostty-vt` 终端窗口、Protocol `2.66` Worker 代理 PTY 流与旧版直连 SSH 自动回退，以及 iOS 纯 Go VT100/TrueColor 全屏顶栏沉浸式终端、原生系统 IME、折叠快捷栏与 6 行 `Keys` 终端键盘），统一 macOS 后台执行服务注册至 `Shioji.app` 单一完全磁盘访问授权入口，补齐流式代码块与表格柔和淡入及防重闪保护，大幅优化 iOS 会话滚动帧率与长按预览加载，并修复 Claude Code 前台转后台及 `absorbed_mid_turn` 结算丢失、流式输出与插话动画闪烁回弹，以及阻塞目录探测导致分发与升级排空卡死的问题。使用本版 Worker 代理 PTY 流、Claude Code 后台任务修复与目录探测防护需要更新所属设备的执行服务。本版使用协议 2.66 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 
 v0.10.9 接入 Claude Code `TodoWrite` 与 `Task*` 任务清单投影并隐藏重复工具行，将桌面端与移动端思考摘要统一改为原生 Markdown 渲染，将 iOS 端重构为多设备连接池架构（移除「当前设备」概念并在设置页新增默认 5 台的同时连接设备上限配置），统一 iOS 归档弹窗与工具组排布，优化桌面端与移动端流式正文阻尼弹簧跟底滚动并加固 Antigravity 额度轮询（延长间隔至 10 分钟并在账号停用／认证失效时暂停自动重试），同时修复 Claude Code 后台子代理完成后无合成回放帧时主会话未自动续跑、远程工作区新建会话卡在「正在核对当前分支」、桌面端工具运行期间插入消息与停止的底栏交接动效及多设备停止状态，以及展开折叠侧栏时的正文重排闪烁、气泡裁切与胶囊重影问题。Claude Code 任务清单投影与后台子代理续跑修复、Antigravity 额度查询加固及远程 `git.status` 扫描优化需要更新所属设备的执行服务。本版沿用协议 2.65 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 
