@@ -41,7 +41,7 @@ func (s *Server) hookContext(in domain.HookRequest, mutation bool) (domain.Launc
 		}
 		roots = append([]string{session.Context.CWD}, session.Context.AdditionalDirectories...)
 	}
-	valid, err := validateFolders(roots)
+	valid, err := s.validateFolders(roots)
 	if err != nil || len(valid) == 0 || strings.Join(valid, "\x00") != strings.Join(roots, "\x00") {
 		return domain.LaunchContext{}, session, errors.New("所属目录已改变，请重新核对")
 	}

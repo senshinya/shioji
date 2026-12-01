@@ -56,7 +56,7 @@ func (s *Server) compactContext(in domain.ContextActionRequest) (domain.Operatio
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return none, workNotSent(err)
 	}
-	validated, err := validateFolders(paths)
+	validated, err := s.validateFoldersOutsideDispatch(paths)
 	if err != nil {
 		return none, workNotSent(err)
 	}

@@ -43,7 +43,7 @@ func (s *Server) referenceScope(q protocol.GitQuery) ([]string, domain.Session, 
 		}
 		roots = append([]string{session.Context.CWD}, session.Context.AdditionalDirectories...)
 	}
-	valid, err := validateFolders(roots)
+	valid, err := s.validateFolders(roots)
 	if err != nil {
 		return nil, session, err
 	}

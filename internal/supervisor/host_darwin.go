@@ -29,6 +29,7 @@ type Options struct {
 	Select                 func(string) error
 	// Internal test clocks; the product uses the defaults below.
 	ReadyTimeout, DrainTimeout, StopGrace, KillWait time.Duration
+	PrepareDrainTimeout, PrepareDrainRetryInterval  time.Duration
 	RetryMin, RetryMax                              time.Duration
 }
 type child struct {
@@ -830,18 +831,58 @@ func (h *host) update(ctx context.Context, o Operation, old *child) {
 	}
 	expires := time.NewTimer(time.Until(o.ExpiresAt))
 	defer expires.Stop()
+	prepareTimeout := h.options.PrepareDrainTimeout
+	if prepareTimeout <= 0 {
+		prepareTimeout = 10 * time.Second
+	}
+	prepareRetry := h.options.PrepareDrainRetryInterval
+	if prepareRetry <= 0 {
+		prepareRetry = time.Second
+	}
+	const maxConsecutivePrepareErrors = 3
+	consecutivePrepareErrors := 0
 waitForIdle:
 	for {
 		if !time.Now().Before(o.ExpiresAt) {
 			failed(errors.New("prepared update expired"), false)
 			return
 		}
-		call, stop := context.WithTimeout(ctx, 10*time.Second)
+		callTimeout := prepareTimeout
+		if remaining := time.Until(o.ExpiresAt); remaining < callTimeout {
+			callTimeout = remaining
+		}
+		if callTimeout <= 0 {
+			failed(errors.New("prepared update expired"), false)
+			return
+		}
+		call, stop := context.WithTimeout(ctx, callTimeout)
 		var ready domain.WorkerUpdateResult
 		err = h.workerCall(call, old, "worker.prepare-drain", Control{Instance: old.instance, OperationID: o.Input.ID, Replacement: o.Input, ExpiresAt: o.ExpiresAt}, &ready)
 		stop()
 		if err == nil && ready.Ready {
 			break
+		}
+		if err == nil {
+			consecutivePrepareErrors = 0
+		} else {
+			select {
+			case <-old.done:
+				failed(errors.New("old worker exited before drain acceptance"), false)
+				return
+			case <-ctx.Done():
+				failed(ctx.Err(), false)
+				return
+			default:
+			}
+			if !time.Now().Before(o.ExpiresAt) {
+				failed(errors.New("prepared update expired"), false)
+				return
+			}
+			consecutivePrepareErrors++
+			if consecutivePrepareErrors >= maxConsecutivePrepareErrors {
+				failed(fmt.Errorf("执行服务连续未响应更新排空探测：%w", err), false)
+				return
+			}
 		}
 		select {
 		case <-old.done:
@@ -853,7 +894,7 @@ waitForIdle:
 		case <-expires.C:
 			failed(errors.New("prepared update expired"), false)
 			return
-		case <-time.After(time.Second):
+		case <-time.After(prepareRetry):
 		}
 	}
 	h.mu.Lock()
@@ -883,6 +924,7 @@ waitForIdle:
 				failed(err, true)
 				return
 			}
+			consecutivePrepareErrors = 0
 			goto waitForIdle
 		}
 		if errors.Is(err, errDrainReceiptMissing) && ctx.Err() == nil {

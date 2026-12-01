@@ -230,7 +230,7 @@ func (s *Server) goalResumeAdmission(d domain.SessionDetail) error {
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return err
 	}
-	resolved, err := validateFolders(paths)
+	resolved, err := s.validateFoldersOutsideDispatch(paths)
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,10 @@ func (s *Server) goalResumeAdmission(d domain.SessionDetail) error {
 		return errors.New("执行目录已改变")
 	}
 	_, err = s.prepareGitLocked(domain.Submission{SessionID: d.Session.ID, WorkspaceID: d.Session.WorkspaceID}, d.Session.Context)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.updateAdmission()
 }
 
 func (s *Server) startGoal(ctx context.Context, r harness.Runtime, session domain.Session, objective string, gate *runtimeEventGate) error {

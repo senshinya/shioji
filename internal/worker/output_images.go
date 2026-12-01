@@ -57,7 +57,7 @@ func (s *Server) importOutputResource(harnessID, sessionID string, source harnes
 		}
 		allowed := false
 		roots := append([]string{session.Context.CWD}, session.Context.AdditionalDirectories...)
-		valid, e := validateFolders(roots)
+		valid, e := s.validateFolders(roots)
 		if e != nil || strings.Join(valid, "\x00") != strings.Join(roots, "\x00") {
 			return none, errors.New("会话目录身份已改变")
 		}

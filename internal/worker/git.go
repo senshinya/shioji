@@ -200,7 +200,7 @@ func (s *Server) gitDirectory(q protocol.GitQuery) (string, error) {
 			continue
 		}
 		if q.SessionID == "" {
-			validated, e := validateFolders([]string{w.Folders[0]})
+			validated, e := s.validateFoldersOutsideDispatch([]string{w.Folders[0]})
 			if e != nil {
 				return "", e
 			}
@@ -211,7 +211,7 @@ func (s *Server) gitDirectory(q protocol.GitQuery) (string, error) {
 		}
 		for _, session := range snap.Sessions {
 			if session.ID == q.SessionID && session.WorkspaceID == w.ID {
-				validated, e := validateFolders([]string{session.Context.CWD})
+				validated, e := s.validateFoldersOutsideDispatch([]string{session.Context.CWD})
 				if e != nil {
 					return "", e
 				}
@@ -616,7 +616,7 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 			return launch, err
 		}
 		launch.CWD = filepath.Join(dest, relative)
-		validated, e := validateFolders([]string{launch.CWD})
+		validated, e := s.validateFoldersOutsideDispatch([]string{launch.CWD})
 		if e != nil {
 			return launch, e
 		}

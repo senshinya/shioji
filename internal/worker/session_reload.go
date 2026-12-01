@@ -67,7 +67,7 @@ func (s *Server) reloadSession(in domain.SessionReloadRequest, query bool) (doma
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return result, workNotSent(err)
 	}
-	validated, err := validateFolders(paths)
+	validated, err := s.validateFoldersOutsideDispatch(paths)
 	if err != nil {
 		return result, workNotSent(err)
 	}

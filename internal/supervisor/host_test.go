@@ -135,6 +135,11 @@ func fixtureHost(name string) int {
 						}
 					case "worker.local-backup", "worker.prepare-drain":
 						if f.Method == "worker.prepare-drain" {
+							if _, e := os.Stat(filepath.Join(dir, "busy-prepare-drain")); e == nil {
+								_ = os.WriteFile(filepath.Join(dir, "prepare-drain-busy-seen"), []byte("busy"), 0600)
+								out = domain.WorkerUpdateResult{Ready: false, Reason: "busy"}
+								break
+							}
 							if _, e := os.Stat(filepath.Join(dir, "hold-prepare-drain")); e == nil {
 								_ = os.WriteFile(filepath.Join(dir, "prepare-drain-entered"), []byte("ready"), 0600)
 								for {

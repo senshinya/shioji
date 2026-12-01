@@ -223,7 +223,7 @@ func (s *Server) historyPreflight(in domain.HistoryChange) error {
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return err
 	}
-	valid, err := validateFolders(paths)
+	valid, err := s.validateFoldersOutsideDispatch(paths)
 	if err != nil {
 		return err
 	}

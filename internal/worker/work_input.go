@@ -45,7 +45,7 @@ func (s *Server) sendWork(in domain.WorkInput) (domain.WorkInputOperation, error
 		if err := s.restoreOwnedWorktrees(paths); err != nil {
 			return none, workNotSent(err)
 		}
-		validated, err := validateFolders(paths)
+		validated, err := s.validateFoldersOutsideDispatch(paths)
 		if err != nil {
 			return none, workNotSent(err)
 		}

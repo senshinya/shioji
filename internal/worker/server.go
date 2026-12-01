@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -1024,7 +1023,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if err != nil {
 			return nil, err
 		}
-		folders, err := validateFolders(in.Folders)
+		folders, err := s.validateFolders(in.Folders)
 		if err != nil {
 			return nil, err
 		}
@@ -1034,13 +1033,13 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if err != nil {
 			return nil, err
 		}
-		s.dispatchMu.Lock()
-		defer s.dispatchMu.Unlock()
-		folders, err := validateFolders(in.Folders)
+		folders, err := s.validateFolders(in.Folders)
 		if err != nil {
 			return nil, err
 		}
 		in.Folders = folders
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
 		return s.store.UpdateWorkspace(in)
 	case "session.search":
 		q, err := decode[protocol.SearchQuery](body)
@@ -1192,40 +1191,6 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 	default:
 		return nil, errors.New("unsupported worker command")
 	}
-}
-func validateFolders(paths []string) ([]string, error) {
-	if len(paths) == 0 || len(paths) > 32 {
-		return nil, errors.New("select a primary directory and at most 31 additional directories")
-	}
-	out := []string{}
-	seen := map[string]bool{}
-	for _, path := range paths {
-		if !filepath.IsAbs(path) {
-			return nil, errors.New("directory must be absolute on the owning device")
-		}
-		canonical, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return nil, err
-		}
-		info, err := os.Stat(canonical)
-		if err != nil || !info.IsDir() {
-			return nil, errors.New("workspace directory is unavailable")
-		}
-		dir, err := os.Open(canonical)
-		if err != nil {
-			return nil, err
-		}
-		_, err = dir.Readdirnames(1)
-		dir.Close()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-		if !seen[canonical] {
-			seen[canonical] = true
-			out = append(out, canonical)
-		}
-	}
-	return out, nil
 }
 func (s *Server) submit(in domain.Submission) (domain.Operation, error) {
 	if strings.HasPrefix(in.OperationID, domain.GoalContinuationPrefix) {
@@ -1393,7 +1358,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 	if err := s.restoreOwnedWorktrees(paths); err != nil {
 		return domain.Operation{}, err
 	}
-	validated, err := validateFolders(paths)
+	validated, err := s.validateFoldersOutsideDispatch(paths)
 	if err != nil {
 		return domain.Operation{}, err
 	}
