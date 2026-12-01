@@ -583,6 +583,9 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if (toolsShowProgress || liveEmptyReasoning) && !stop.pending() && len(transcript) > 0 {
 		last := transcript[len(transcript)-1]
 		if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
+			if canReveal && !localHandoff {
+				steer.observeDelegated(workTurn.ID, last.Receipt.AfterInput)
+			}
 			// The tool group or empty live reasoning row already draws the live status.
 			// A second, empty receipt would still reserve the transcript row's padding.
 			transcript = transcript[:len(transcript)-1]

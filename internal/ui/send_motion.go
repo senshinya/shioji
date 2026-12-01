@@ -59,7 +59,7 @@ func (v *View) beginSendMotion(in domain.Submission) *sentMessageMotion {
 func (v *View) beginPresentedSend(in domain.Submission, turn string) *sentMessageMotion {
 	if previous := v.homeSend; previous != nil && previous.session != "" && previous.session == in.SessionID && previous.state == domain.OperationConfirmed {
 		var motion *sentMessageMotion
-		if v.sent != nil && v.sent.input == "input:"+previous.in.OperationID && v.sent.phase == sentAnimating {
+		if v.sent != nil && v.sent.input == "input:"+previous.in.OperationID {
 			motion = v.sent
 		}
 		if !previous.hydrated || motion != nil {
@@ -107,33 +107,38 @@ func (v *View) syncSendMotion() {
 }
 
 func (v *View) anchorSentMessage(c *n.Context, state *n.ListState, rows []transcriptRow) {
-	s := v.sent
-	if s == nil || s.session != v.Model.SessionID || s.phase == sentAnimating {
-		return
-	}
-	for i, row := range rows {
-		if row.key != s.input {
-			continue
+	anchor := func(s *sentMessageMotion) {
+		if s == nil || s.session != v.Model.SessionID || s.phase == sentAnimating {
+			return
 		}
-		s.started, s.phase = c.Now(), sentAnimating
-		if s.steer {
-			// Start the measured end reveal at the previous reading position.
-			// The bubble uses the same curve as the room it is entering.
-			state.ScrollToEnd(s.animation())
-		} else if !s.queued || state.AtEnd() {
-			// Automatic queue dispatch only follows an existing bottom reader.
-			animation := s.animation()
-			if s.origin != "" {
-				// Existing conversations settle at their measured end. Only a
-				// newly created session reserves top reading space on entry.
-				state.ScrollToEnd(animation)
-			} else {
-				state.AnchorRow(i+1, 100, animation)
+		for i, row := range rows {
+			if row.key != s.input {
+				continue
 			}
+			s.started, s.phase = c.Now(), sentAnimating
+			if s.steer {
+				// Start the measured end reveal at the previous reading position.
+				// The bubble uses the same curve as the room it is entering.
+				state.ScrollToEnd(s.animation())
+			} else if !s.queued || state.AtEnd() {
+				// Automatic queue dispatch only follows an existing bottom reader.
+				animation := s.animation()
+				if s.origin != "" {
+					// Existing conversations settle at their measured end. Only a
+					// newly created session reserves top reading space on entry.
+					state.ScrollToEnd(animation)
+				} else {
+					state.AnchorRow(i+1, 100, animation)
+				}
+			}
+			c.AnimationFrame()
+			break
 		}
-		c.AnimationFrame()
-		break
 	}
+	for _, previous := range v.previousSends {
+		anchor(previous.motion)
+	}
+	anchor(v.sent)
 }
 
 func (v *View) sentMessagePose(c *n.Context, content n.Element, item domain.Item) {
@@ -328,7 +333,7 @@ func (v *View) syncHomeSend() {
 		// A second send can start after the command receipt but before the
 		// first input reaches the transcript. Keep that input until it hydrates.
 		return v.devices || v.workspaceEditor != nil || h.session != m.SessionID || h.in.WorkspaceID != m.WorkspaceID ||
-			h.hydrated && (previous.motion == nil || v.frameTime.Sub(previous.motion.started) >= previous.motion.animation().Duration+60*time.Millisecond)
+			h.hydrated && (previous.motion == nil || previous.motion.phase == sentAnimating && v.frameTime.Sub(previous.motion.started) >= previous.motion.animation().Duration+60*time.Millisecond)
 	})
 	h := v.homeSend
 	if h == nil {

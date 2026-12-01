@@ -22,6 +22,21 @@ func TranscriptScrollable(list *n.ListState) bool {
 	return before > .5 || after > .5
 }
 
+// ContentHeightPending reports whether frame is currently mid-transition under
+// AnimatedContentHeight and has not yet caught up to its measured natural height.
+func ContentHeightPending(frame n.Element) bool {
+	flowing := n.Local(frame, "natural-flow", func() bool { return false })
+	if *flowing {
+		return false
+	}
+	natural := n.Local(frame, "natural-height", func() float32 { return 0 })
+	previous := n.Local(frame, "reported-height", func() float32 { return -1 })
+	if *natural <= 0 || *previous < 0 {
+		return false
+	}
+	return !frame.Settled("height") || math.Abs(float64(*natural-*previous)) > .5
+}
+
 // SyncAnimatedContentHeight primes AnimatedContentHeight's tracked height when
 // an external handoff directly drives frame height on the same element.
 func SyncAnimatedContentHeight(frame n.Element, height, naturalHeight float32) {

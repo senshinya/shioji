@@ -100,6 +100,9 @@ func (v *View) activeSendLabel(turn domain.Turn) string {
 	if arrivals := v.toolArrivals; arrivals != nil && arrivals.heldSteerTurn != "" && arrivals.heldSteerTurn == turn.ID {
 		return ""
 	}
+	if h := v.steerFooterTransition(); h != nil && h.turn == turn.ID {
+		return ""
+	}
 	if label := v.steerProgressLabel(turn); label != "" {
 		return label
 	}
@@ -273,7 +276,7 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		v.progressFor(c, turn)
 		return
 	}
-	if h := v.steerFooterTransition(); h != nil && h.tool != nil && !h.toolOnly && h.turn == turn.ID {
+	if h := v.steerFooterTransition(); h != nil && (h.tool != nil || h.reasoning != nil) && !h.toolOnly && h.turn == turn.ID {
 		v.progressFor(c, turn)
 		return
 	}
@@ -328,6 +331,7 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		return
 	}
 	if reasoning != "" {
+		p.handoff = nil
 		v.runningReasoning, v.activityTurn = reasoning, turn.ID
 	}
 	if p.handoff == nil && previousGroup != "" && previousTurn == turn.ID && row.item.Kind == "assistant" {
@@ -349,6 +353,8 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		}
 		if c.Now().Before(p.handoff.fadeAt.Add(progressFadeDuration + progressReclaimDuration)) {
 			c.AnimationFrame()
+		} else {
+			p.handoff = nil
 		}
 	}
 }

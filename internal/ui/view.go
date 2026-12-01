@@ -1510,7 +1510,23 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		}
 		entry := rows[row-1]
 		if entry.toolGap {
-			n.Column(c).Height(32 - 8)
+			gap := float32(32 - 8)
+			if row >= 2 {
+				prev := rows[row-2]
+				if prev.toolStatus && v.outgoingSteerTool(prev.toolParent) != nil && prev.toolParent != v.runningGroup {
+					if h := v.outgoingSteerTool(prev.toolParent); h != nil {
+						// Expand the gap on the same clock as the outgoing status shrinks so
+						// the steered user message destination stays fixed.
+						gap = (32 - 8) * h.fraction(c.Now())
+					}
+				} else if prev.toolTitle {
+					if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == prev.group {
+						// Compensate for the folded heading bottom clearance growing 4 -> 8 DIP.
+						gap = (32 - 4) - 4*h.fraction(c.Now())
+					}
+				}
+			}
+			n.Column(c).Height(gap)
 			return
 		}
 		v.currentTranscriptRow = row
@@ -1595,6 +1611,14 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			// The outgoing row carries its clearance on the same clock.
 			bottom = 0
 		}
+		if entry.toolStatus && entry.toolParent == v.runningGroup {
+			if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == item.TurnID {
+				bottom = 0
+			}
+		}
+		if domain.ReasoningSummary(item) && v.outgoingSteerReasoning(item.ID) != nil && v.runningReasoning != item.ID {
+			bottom = 0
+		}
 		if entry.toolTitle {
 			if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == entry.group {
 				bottom = 4 + 4*motion.fraction(c.Now())
@@ -1631,8 +1655,8 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			if entry.group != "" || entry.toolStatus || entry.toolParent == "" && !entry.restarting && entry.opacity < 1 {
 				content.Opacity(entry.opacity)
 			}
-			if motion := v.sent; motion != nil && motion.afterToolFooter && motion.phase == sentAnimating &&
-				entry.footerAfter == motion.input && entry.replyBefore == nil && turns[entry.footer].Status.Active() && !v.reduceMotion {
+			if motion := v.motionForInput(entry.footerAfter); entry.footerAfter != "" && motion != nil && motion.afterToolFooter && motion.phase == sentAnimating &&
+				entry.replyBefore == nil && turns[entry.footer].Status.Active() && !v.reduceMotion {
 				// Its layout is already part of the flight destination. Reveal
 				// the new running caption only once the bubble reaches it.
 				elapsed := c.Now().Sub(motion.started) - motion.animation().Duration
@@ -1796,11 +1820,14 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
 		p := h.fraction(c.Now())
 		height := 24 * p
+		opacity := h.incomingOpacity(c.Now())
 		conversationui.SyncAnimatedContentHeight(frame, height, 24)
 		frame.MinHeight(0).Height(height).Children(func() {
-			n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Absolute().Left(0).Right(0).Top(0).Children(func() {
-				replyFooterRow(c, "running").Opacity(p).Children(func() { v.runningStatus(c, t, turn) })
-			})
+			if opacity > 0 {
+				n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Absolute().Left(0).Right(0).Top(0).Children(func() {
+					replyFooterRow(c, "running").Opacity(opacity).Children(func() { v.runningStatus(c, t, turn) })
+				})
+			}
 		})
 		return
 	}
@@ -1812,7 +1839,8 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	}
 	// A tool-to-prose handoff already has its final footer height. A second
 	// entrance/height animation would clip the new dot and move it on screen.
-	if p := v.runningProgress; !standaloneCompaction && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
+	if p := v.runningProgress; !delegated && !standaloneCompaction && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
+		conversationui.SyncAnimatedContentHeight(frame, 24, 24)
 		frame.Height(24).Children(func() {
 			n.Column(c.Key("natural-content")).FillWidth().Children(func() {
 				// Retain the running row's exit for a later insertion, with no
@@ -1842,7 +1870,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		if v.runningGroup != "" && v.activityTurn == turn.ID {
 			morph, _ := v.activeToolGroupMorph(v.runningGroup)
 			closedIdle := v.Model.ToolDisclosure(v.runningGroup).Closed() && v.toolMotions[v.runningGroup] == nil
-			if morph != nil && morph.keepStatus {
+			if morph != nil && morph.keepStatus || v.toolArrivals != nil && v.toolArrivals.keepStatus[v.runningGroup] {
 				replacement = v.runningGroup + ":status"
 			} else if closedIdle && (morph == nil || morph.origin.wasLive) {
 				replacement = v.runningGroup
@@ -1869,7 +1897,11 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 				remaining = 1 - progress
 			}
 		}
-		frame.Height(frame.Jump("height", 24*remaining))
+		base := float32(24)
+		if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID {
+			base *= h.fraction(c.Now())
+		}
+		frame.Height(frame.Jump("height", base*remaining))
 		return
 	}
 	duration := 180 * time.Millisecond

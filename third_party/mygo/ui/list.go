@@ -2247,13 +2247,44 @@ func (e *node) layoutList(w, h float32) {
 // that the last, which shows, has the list's height for its content.
 func (s *ListState) glideToEnd(e *node, n, lo, hi int, H, C float64, shift func(float64)) float64 {
 	rt, now := e.c.rt, e.c.now
-	if s.FollowAnimation == nil || !s.follows() || s.req.set || hi != n-1 || rt.preferences().ReduceMotion || rt.instant() {
+	if !s.follows() || s.req.set || hi != n-1 || rt.preferences().ReduceMotion || rt.instant() {
 		s.followLag, s.follow, s.followFrame = channel{}, followMark{}, 0
 		return 0
 	}
 	hs, gap := &s.heights, s.gap
 	below := func(i int) float64 { return C - s.padTop - hs.top(i, gap) }
 	ch := &s.followLag
+	if s.FollowAnimation == nil {
+		// Disarming FollowAnimation suppresses accumulating new lag for this
+		// frame's row animations, but must let any in-flight lag finish gliding
+		// instead of snapping the viewport in a single frame.
+		if !ch.moving && !ch.pending && ch.value <= 0.01 && ch.value >= -0.01 {
+			s.followLag, s.follow, s.followFrame = channel{}, followMark{}, 0
+			return 0
+		}
+		if rt.frame != s.followFrame {
+			if ch.at.IsZero() {
+				ch.at = now
+			}
+			ch.advance(now)
+			s.followFrame, s.followWas, s.followBase = rt.frame, s.follow, *ch
+		} else {
+			*ch = s.followBase
+		}
+		hugs := H-C < 0.5 && C-H < 0.5
+		s.follow = followMark{seen: true, row: lo, below: below(lo), content: C, height: H, inset: s.FollowInset + s.endOverlayHeight, width: s.width, hugs: hugs}
+		if s.Key != nil {
+			s.follow.key = s.Key(lo)
+		}
+		if ch.moving || ch.pending {
+			rt.animating = true
+		}
+		lag := ch.value
+		if lag > 0.01 || lag < -0.01 {
+			shift(lag)
+		}
+		return lag
+	}
 	if rt.frame != s.followFrame {
 		if ch.at.IsZero() {
 			ch.at = now

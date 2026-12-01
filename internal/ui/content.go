@@ -360,6 +360,21 @@ type reasoningLiveState struct {
 const reasoningMorphDuration = 260 * time.Millisecond
 
 func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item, key string, hasBody bool, transcriptAnchor ...bool) {
+	if h := v.outgoingSteerReasoning(item.ID); h != nil && !hasBody && v.runningReasoning != item.ID {
+		remaining := 1 - h.fraction(c.Now())
+		opacity := remaining
+		if h.toolOnly {
+			opacity = h.outgoingOpacity(c.Now())
+		}
+		n.Column(c).Height(24 * remaining).FillWidth().Clip().Children(func() {
+			if opacity > 0 {
+				n.Column(c).Absolute().Top(0).Left(0).Right(0).Opacity(opacity).Children(func() {
+					v.toolProgressLine(c, t, h.reasoning.label, h.reasoning.elapsed, h.reasoning.shimmerAt, opacity)
+				})
+			}
+		})
+		return
+	}
 	live := v.runningReasoning == item.ID && v.activityTurn == item.TurnID && item.WorkID == ""
 	streaming := live && hasBody
 	liveStatus := live && !hasBody

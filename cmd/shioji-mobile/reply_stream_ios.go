@@ -185,12 +185,13 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 	}
 	measured := c.Key("reply-height")
 	frame := ui.Column(measured).FillWidth().Clip()
+	scrollable := conversationui.TranscriptScrollable(list)
 	var heightAnimation *ui.Animation
-	if stream.live && !conversationui.TranscriptScrollable(list) {
+	if stream.live && (!scrollable || conversationui.ContentHeightPending(frame)) {
 		heightAnimation = &conversationui.TranscriptFollowAnimation
 	}
 	var childDelta float32
-	conversationui.AnimatedContentHeightWith(measured, frame, true, true, heightAnimation, func() float32 {
+	heightDelta := conversationui.AnimatedContentHeightWith(measured, frame, true, true, heightAnimation, func() float32 {
 		*embedDelta = 0
 		stream.draw(measured.Key("text"), item, options)
 		if item.Text == "" && options.OnRevealState != nil {
@@ -199,7 +200,7 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 		childDelta = *embedDelta
 		return childDelta
 	})
-	if childDelta != 0 && list != nil {
+	if list != nil && (childDelta != 0 || (scrollable && heightAnimation != nil && heightDelta != 0)) {
 		list.FollowAnimation = nil
 	}
 }

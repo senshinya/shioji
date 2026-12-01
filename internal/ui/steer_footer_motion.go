@@ -15,6 +15,7 @@ type steerFooterHandoff struct {
 	input, turn string
 	started     time.Time
 	tool        *steerToolStatus
+	reasoning   *steerToolStatus
 	toolOnly    bool
 }
 
@@ -27,6 +28,14 @@ type steerToolStatus struct {
 
 func (h *steerFooterHandoff) fraction(now time.Time) float32 {
 	return footerHandoffFraction(h.started, now)
+}
+
+func (h *steerFooterHandoff) outgoingOpacity(now time.Time) float32 {
+	return max(0, 1-2*h.fraction(now))
+}
+
+func (h *steerFooterHandoff) incomingOpacity(now time.Time) float32 {
+	return max(0, 2*h.fraction(now)-1)
 }
 
 func footerHandoffFraction(started, now time.Time) float32 {
@@ -47,6 +56,32 @@ func (v *View) outgoingSteerTool(group string) *steerFooterHandoff {
 	return nil
 }
 
+func (v *View) outgoingSteerReasoning(itemID string) *steerFooterHandoff {
+	if h := v.steerFooterTransition(); h != nil && h.reasoning != nil && h.reasoning.group == itemID {
+		return h
+	}
+	return nil
+}
+
+func (v *View) itemHeldBySteer(id string) bool {
+	return v.toolArrivals != nil && v.toolArrivals.heldItems[id]
+}
+
+func recordHeldItems(arrivals *toolArrivalState, held []domain.Item) {
+	if len(held) == 0 {
+		arrivals.heldItems = nil
+		return
+	}
+	if arrivals.heldItems == nil {
+		arrivals.heldItems = make(map[string]bool, len(held))
+	} else {
+		clear(arrivals.heldItems)
+	}
+	for _, item := range held {
+		arrivals.heldItems[item.ID] = true
+	}
+}
+
 // Keep an insertion after a reply out of the transcript until its reply
 // boundary is available. The worker's items remain authoritative.
 func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]domain.Item, *domain.Item) {
@@ -56,6 +91,7 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 		return items, nil
 	}
 	arrivals.heldSteerTurn = ""
+	arrivals.heldItems = nil
 	if v.historyBaseline || m.FoldToolHistory[m.SessionID] || !m.Connected ||
 		arrivals.session != m.SessionID || arrivals.epoch != m.ConnectionEpoch || detail.History != nil && detail.History.Newer {
 		arrivals.steerFooter = nil
@@ -77,15 +113,16 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 		if !handoff.toolOnly && at >= 0 && turnActive && acceptedReplyInput(items[at]) && !v.stoppingTurn(handoff.turn) {
 			if !v.reduceMotion && handoff.fraction(c.Now()) < 1 {
 				c.AnimationFrame()
+				recordHeldItems(arrivals, items[at:])
 				return items[:at], &items[at]
 			}
-			if !v.reduceMotion && v.sent == nil {
+			if !v.reduceMotion && v.motionForInput(handoff.input) == nil && v.sent == nil {
 				// An insertion sent from another client has no composer origin.
 				v.sent = &sentMessageMotion{input: handoff.input, origin: m.SessionID, session: m.SessionID,
 					epoch: m.ConversationGeneration(), queued: true, focused: true}
 			}
-			if v.sent != nil && v.sent.input == handoff.input && handoff.tool != nil {
-				v.sent.afterToolFooter = true
+			if motion := v.motionForInput(handoff.input); motion != nil {
+				motion.afterToolFooter = true
 			}
 		}
 		arrivals.steerFooter = nil
@@ -97,7 +134,9 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 		return items, nil
 	}
 	toolOwnsProgress := v.runningGroup != "" && v.activityTurn == progress.turn
-	if !toolOwnsProgress && v.historyRowBounds["turn-footer:"+progress.turn].H <= 0 {
+	reasoningOwnsProgress := !toolOwnsProgress && v.runningReasoning != "" && v.activityTurn == progress.turn
+	delegatedProgress := toolOwnsProgress || reasoningOwnsProgress
+	if !delegatedProgress && v.historyRowBounds["turn-footer:"+progress.turn].H <= 0 {
 		return items, nil
 	}
 	replied := false
@@ -112,9 +151,9 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 		if item.Kind != "user" {
 			continue
 		}
-		if (replied || toolOwnsProgress) && !arrivals.seen[item.ID] {
+		if (replied || delegatedProgress) && !arrivals.seen[item.ID] {
 			pending := item.Status == "dispatching" && detail.Session.Status.Active() && !m.UncertainSubmissions[strings.TrimPrefix(item.ID, "input:")]
-			if acceptedReplyInput(item) || pending && !replied && toolOwnsProgress {
+			if acceptedReplyInput(item) || pending && !replied && delegatedProgress {
 				if v.reduceMotion || v.stoppingTurn(progress.turn) {
 					return items, nil
 				}
@@ -131,11 +170,21 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 					if handoff.toolOnly {
 						return items, nil
 					}
+				} else if reasoningOwnsProgress {
+					handoff.reasoning = &steerToolStatus{
+						group: v.runningReasoning, label: "正在思考",
+						shimmerAt: progress.started, elapsed: progress.elapsed,
+					}
+					if handoff.toolOnly {
+						return items, nil
+					}
 				}
+				recordHeldItems(arrivals, items[i:])
 				return items[:i], &items[i]
 			}
 			if pending && replied {
 				arrivals.heldSteerTurn = progress.turn
+				recordHeldItems(arrivals, items[i:])
 				return items[:i], nil
 			}
 		}

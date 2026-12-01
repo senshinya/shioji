@@ -12,24 +12,24 @@ import (
 )
 
 type transcriptRow struct {
-	key         string
-	item        domain.Item
-	end         int // original event index; -1 for an expanded group heading
-	group       string
-	count       int
+	key           string
+	item          domain.Item
+	end           int // original event index; -1 for an expanded group heading
+	group         string
+	count         int
 	toolParent    string
 	toolTitle     bool
 	toolTitleInfo *conversationui.ToolTitleInfo
 	toolStatus    bool
-	toolReveal  float32
-	toolGap     bool
-	opacity     float32
-	footer      string
-	footerAfter string
-	replyBefore *replyBoundary
-	preparing   string
-	restarting  bool
-	toolResult  string
+	toolReveal    float32
+	toolGap       bool
+	opacity       float32
+	footer        string
+	footerAfter   string
+	replyBefore   *replyBoundary
+	preparing     string
+	restarting    bool
+	toolResult    string
 }
 
 type replyBoundary struct {
@@ -51,12 +51,14 @@ type toolArrivalState struct {
 	epoch         string
 	seen          map[string]bool
 	motions       map[string]*toolDisclosureMotion
+	keepStatus    map[string]bool   // Newly arriving expanded groups that directly inherit the live footer slot.
 	footerKeys    map[string]string // Restart waiting rows retain their native animation state.
 	groupKeys     map[string]string // Tool groups merged from a leading reasoning summary keep its row key.
 	morphs        map[string]*toolGroupMorph
 	standalone    map[string]standaloneReasoningSnapshot
 	steerFooter   *steerFooterHandoff
 	heldSteerTurn string
+	heldItems     map[string]bool
 	toolStop      *toolStopMotion
 }
 
@@ -340,6 +342,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				delete(arrivals.motions, key)
 			}
 		}
+		for key := range arrivals.keepStatus {
+			if arrivals.motions[key] == nil {
+				delete(arrivals.keepStatus, key)
+			}
+		}
 		for key := range arrivals.groupKeys {
 			if !seen[key] {
 				delete(arrivals.groupKeys, key)
@@ -405,10 +412,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 	rows := make([]transcriptRow, 0, len(items)+3*len(spans)+len(v.Model.Details[v.Model.SessionID].Turns))
 	for i := 0; i < len(items); {
 		item := items[i]
+		outgoingReasoning := v.outgoingSteerReasoning(item.ID) != nil
 		liveEmptyReasoning := liveReasoningID != "" && item.ID == liveReasoningID && !inToolSpan[i] &&
 			domain.ReasoningSummary(item) && !item.Final && item.WorkID == "" && item.TurnID == activeTurn &&
 			nextContent[i+1] == len(items) && latestTool < i
-		if domain.HistorySpacer(item) && !liveEmptyReasoning {
+		if domain.HistorySpacer(item) && !liveEmptyReasoning && !outgoingReasoning {
 			if len(rows) > 0 {
 				rows[len(rows)-1].end = i
 			}
@@ -512,6 +520,14 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 			delete(v.toolMotions, key)
 		}
 		newBoundary := hasLaterContent && !disclosure.SawProse()
+		if newBoundary {
+			next := items[following]
+			if item.TurnID != "" && next.TurnID == item.TurnID && next.Kind == "user" && !acceptedReplyInput(next) {
+				// Wait for confirmation before recording a prose boundary so a
+				// rejected dispatching steer cannot lock the open group.
+				newBoundary = false
+			}
+		}
 		if newBoundary {
 			next := items[following]
 			if !disclosure.Closed() && item.TurnID != "" && next.TurnID == item.TurnID && next.Kind == "user" {
@@ -621,6 +637,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				delete(v.toolMotions, key)
 			}
 		}
+		freshGroup := arrivals.seen != nil && !arrivals.seen[key] && !baseline && !collapseHistory && !v.reduceMotion
 		heading := transcriptRow{key: key, item: item, end: end - 1, group: key, count: count, toolTitle: true, opacity: arrival(key)}
 		for _, call := range items[i:end] {
 			if domain.HistorySpacer(call) {
@@ -673,6 +690,17 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		h := v.outgoingSteerTool(key)
 		if show && v.Model.Connected && (liveTail || h != nil || outgoing && v.toolMotions[key] != nil) {
 			statusOpacity := min(opacity, heading.opacity)
+			if freshGroup && liveTail && !disclosure.Closed() {
+				if sh := v.steerFooterTransition(); sh != nil && sh.toolOnly && sh.turn == item.TurnID {
+					if arrivals.keepStatus == nil {
+						arrivals.keepStatus = map[string]bool{}
+					}
+					arrivals.keepStatus[key] = true
+				}
+			}
+			if arrivals.keepStatus[key] && !disclosure.Closed() {
+				statusOpacity = 1
+			}
 			if morph != nil && morph.keepStatus {
 				if !disclosure.Closed() {
 					statusOpacity = 1
@@ -739,7 +767,11 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 			}
 		}
 	} else if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.group == row.group && h.tool.inline {
-		inline = 1 - h.fraction(c.Now())
+		if h.toolOnly {
+			inline = h.outgoingOpacity(c.Now())
+		} else {
+			inline = 1 - h.fraction(c.Now())
+		}
 		phase, elapsed, shimmerAt = h.tool.label, h.tool.elapsed, h.tool.shimmerAt
 	}
 	stoppingExtent := float32(0)
@@ -882,15 +914,30 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 func (v *View) toolGroupProgress(c *n.Context, t *n.Theme, row transcriptRow) {
 	if h := v.outgoingSteerTool(row.toolParent); h != nil && row.toolParent != v.runningGroup {
 		remaining := 1 - h.fraction(c.Now())
+		opacity := h.outgoingOpacity(c.Now())
 		n.Column(c).Height(24 * remaining).FillWidth().Clip().Children(func() {
-			n.Column(c).Absolute().Top(0).Left(0).Right(0).Opacity(remaining).Children(func() {
-				v.toolProgressLine(c, t, h.tool.label, h.tool.elapsed, h.tool.shimmerAt, remaining)
-			})
+			if opacity > 0 {
+				n.Column(c).Absolute().Top(0).Left(0).Right(0).Opacity(opacity).Children(func() {
+					v.toolProgressLine(c, t, h.tool.label, h.tool.elapsed, h.tool.shimmerAt, opacity)
+				})
+			}
 		})
 		return
 	}
 	progress := v.runningProgress
 	if progress == nil || v.runningGroup != row.toolParent {
+		return
+	}
+	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == row.item.TurnID {
+		p := h.fraction(c.Now())
+		opacity := h.incomingOpacity(c.Now())
+		n.Column(c).Height(24 * p).FillWidth().Clip().Children(func() {
+			if opacity > 0 {
+				n.Column(c).Absolute().Top(0).Left(0).Right(0).Opacity(opacity).Children(func() {
+					v.toolProgressLine(c, t, progress.toolCaption(c), v.toolElapsed(row.item.TurnID), progress.started, opacity)
+				})
+			}
+		})
 		return
 	}
 	if row.opacity <= 0 {

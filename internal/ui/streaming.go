@@ -84,7 +84,14 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 		v.activityPatches = nil
 		v.replyLatestOrder = 0
 	}
-	for _, stream := range v.replyStreams {
+	for id, stream := range v.replyStreams {
+		if v.itemHeldBySteer(id) && !v.reduceMotion {
+			// Keep held post-steer replies ready to reveal when the steer handoff releases them.
+			if stream.fresh() && stream.live() {
+				stream.changedAt = v.frameTime
+			}
+			continue
+		}
 		// An unmounted virtual row has no animation to wait for.
 		if stream.seen+1 != v.replyFrame || v.reduceMotion {
 			stream.revealing = false
@@ -229,12 +236,14 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 		v.md.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
 	list := v.lists[v.Model.SessionID]
+	scrollable := conversationui.TranscriptScrollable(list)
 	var heightAnimation *n.Animation
-	if stream != nil && stream.live() && !conversationui.TranscriptScrollable(list) {
+	if stream != nil && stream.live() && (!scrollable || conversationui.ContentHeightPending(root)) {
 		// Before the transcript overflows its viewport, ListState.FollowAnimation
 		// cannot glide rows below a growing reply (such as the live progress row).
 		// Use a velocity-preserving spring rather than EaseOut; once scrollable,
-		// render in natural flow so ListState.FollowAnimation is the sole scroll owner.
+		// keep any active height spring converging smoothly before handing off
+		// to natural flow so buffered height never snaps in a single frame.
 		heightAnimation = &conversationFollowAnimation
 	}
 	detail := v.Model.Details[v.Model.SessionID]
@@ -252,7 +261,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 		}
 	}
 	var childDelta float32
-	conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
+	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
 		childDelta = v.markdownHeightDelta(func() {
 			if text != "" || text == item.Text {
 				if streaming {
@@ -266,11 +275,10 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 		})
 		return childDelta
 	})
-	// Only embedded media (images/Mermaid) that own their own height animation
-	// suppress ListState.FollowAnimation. Keeping FollowAnimation armed during
-	// pre-overflow streaming preserves ListState's follow anchor so handing off
-	// to natural flow at the overflow boundary never jumps.
-	if childDelta != 0 && list != nil {
+	// Only embedded media (images/Mermaid) or a still-converging post-overflow
+	// height spring suppress adding new ListState.FollowAnimation lag on top
+	// of the already-animated row height.
+	if list != nil && (childDelta != 0 || (scrollable && heightAnimation != nil && heightDelta != 0)) {
 		list.FollowAnimation = nil
 	}
 }

@@ -156,3 +156,54 @@ func TestFollowAnimationBoundsLagDuringRapidLargeOutput(t *testing.T) {
 		t.Fatalf("did not settle at end: atEnd=%t following=%t after=%.1f", s.AtEnd(), s.FollowingEnd(), after)
 	}
 }
+
+func TestFollowAnimationDrainsExistingLagWhenNil(t *testing.T) {
+	anim := Animation{Spring: SpringOptions{Duration: 360 * time.Millisecond}}
+	s := ListState{
+		FollowEnd:       true,
+		FollowAnimation: &anim,
+	}
+	height := float32(40)
+	tt := NewTester(func(c *Context) {
+		s.Key = func(i int) any { return i }
+		List(c, &s, 22, func(i int) {
+			if i == 20 {
+				Text(c, "streaming").Height(height)
+			} else if i == 21 {
+				Box(c).Height(24)
+			} else {
+				Text(c, fmt.Sprint("row ", i)).Height(40)
+			}
+		}).Fill()
+	}, 600, 600)
+	tt.Advance(time.Second)
+
+	// Grow the streaming row to create active followLag.
+	height += 96
+	tt.Frame()
+	tt.Advance(time.Second / 60)
+	before, ok := tt.Find("row 10")
+	if !ok {
+		t.Fatal("missing anchor row before clearing FollowAnimation")
+	}
+	// Clear FollowAnimation mid-glide (as Shioji does when a reveal or steer hold starts).
+	// Existing followLag must drain smoothly rather than snapping in one frame.
+	s.FollowAnimation = nil
+	tt.Frame()
+	cleared, _ := tt.Find("row 10")
+	if jump := math.Abs(float64(cleared.Y - before.Y)); jump > 8 {
+		t.Fatalf("clearing FollowAnimation snapped active followLag in one frame: before=%.1f after=%.1f (dY=%.1f)", before.Y, cleared.Y, cleared.Y-before.Y)
+	}
+	prev := cleared.Y
+	for frame := 0; frame < 30; frame++ {
+		tt.Advance(time.Second / 60)
+		cur, _ := tt.Find("row 10")
+		if step := math.Abs(float64(cur.Y - prev)); step > 16 {
+			t.Fatalf("frame %d jumped while draining followLag: prev=%.1f cur=%.1f", frame, prev, cur.Y)
+		}
+		prev = cur.Y
+	}
+	if _, after := s.ScrollEdges(); !s.AtEnd() || !s.FollowingEnd() || after > 1 {
+		t.Fatalf("followLag did not settle at end: atEnd=%t following=%t after=%.1f", s.AtEnd(), s.FollowingEnd(), after)
+	}
+}
