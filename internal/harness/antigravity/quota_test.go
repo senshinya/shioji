@@ -80,3 +80,22 @@ func TestParseAntigravityUsageJSONDynamicGroups(t *testing.T) {
 		t.Fatalf("group 1 remaining = (%v, %v), want (18, true)", rem, ok)
 	}
 }
+
+func TestAntigravityQuotaClassifiesServiceDisabledError(t *testing.T) {
+	raw := []byte(`{"status":"ERROR","error":"This service has been disabled in this account for violation of Terms of Service"}`)
+	_, err := parseAntigravityUsageJSON(raw, time.Now().UTC())
+	var qe *harness.QuotaError
+	if !errors.As(err, &qe) || !qe.AuthUnavailable {
+		t.Fatalf("expected AuthUnavailable QuotaError for disabled service JSON error, got %#v (%v)", qe, err)
+	}
+
+	qe = classifyAntigravityQuotaError("Error: This service has been disabled in this account for violation of Terms of Service", errors.New("exit status 1"))
+	if !qe.AuthUnavailable {
+		t.Fatalf("expected AuthUnavailable for stderr ToS error, got %#v", qe)
+	}
+
+	qe = classifyAntigravityQuotaError("temporary network glitch", errors.New("exit status 1"))
+	if qe.AuthUnavailable || qe.Unsupported {
+		t.Fatalf("transient error should remain retryable, got %#v", qe)
+	}
+}

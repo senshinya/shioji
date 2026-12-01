@@ -174,3 +174,39 @@ func TestQuotaCatalogTabDisambiguationAndSeverity(t *testing.T) {
 		t.Fatalf("severity = %v, want critical", got)
 	}
 }
+
+func TestQuotaAuthUnavailablePausesAutomaticPolling(t *testing.T) {
+	if QuotaRefreshInterval(domain.QuotaKindAntigravity) != 10*time.Minute {
+		t.Fatalf("antigravity refresh interval = %v, want 10m", QuotaRefreshInterval(domain.QuotaKindAntigravity))
+	}
+
+	m := NewModel()
+	m.DeviceStates = map[string]*DeviceState{
+		"local": {
+			Connected:   true,
+			WorkerMinor: protocol.QuotaMinor,
+			Readiness: domain.Readiness{Harnesses: []domain.HarnessInfo{
+				{ID: "antigravity", Name: "Antigravity", State: domain.RuntimeReady},
+			}},
+		},
+	}
+	target := QuotaTarget{ConnectionID: "local", ProfileID: domain.QuotaKindAntigravity}
+	m.ToggleQuotaTarget(target)
+
+	now := time.Now().UTC()
+	m.ApplyQuotaResult(target, domain.QuotaKindAntigravity, protocol.QuotaResult{
+		Error:           "Antigravity 服务在当前账号上已被停用（可能涉及服务条款限制），已暂停自动刷新",
+		AuthUnavailable: true,
+	}, nil, now)
+
+	st := m.QuotaState(target)
+	if st == nil || !st.AuthUnavailable {
+		t.Fatalf("expected AuthUnavailable state, got %+v", st)
+	}
+	if !st.BackoffUntil.IsZero() || !st.NextRefreshAt.IsZero() {
+		t.Fatalf("AuthUnavailable must not schedule automatic retry: backoff=%v next=%v", st.BackoffUntil, st.NextRefreshAt)
+	}
+	if due := m.DueQuotaTargets(now.Add(time.Hour)); len(due) != 0 {
+		t.Fatalf("AuthUnavailable target must not be scheduled for automatic polling: %+v", due)
+	}
+}

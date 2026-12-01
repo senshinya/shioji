@@ -35,7 +35,7 @@ func (a Adapter) Quota(ctx context.Context, _ *managedexec.Scope) (domain.QuotaS
 		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: err.Error()}
 	}
 	cmd := exec.Command(path, "--print", "/usage", "--output-format", "json")
-	cmd.Env = env
+	cmd.Env = append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -64,23 +64,45 @@ func (a Adapter) Quota(ctx context.Context, _ *managedexec.Scope) (domain.QuotaS
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
 		}
-		lower := strings.ToLower(detail)
-		if strings.Contains(lower, "login") || strings.Contains(lower, "auth") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "credential") {
-			return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 尚未登录或授权已失效", AuthUnavailable: true}
-		}
-		if detail == "" {
-			detail = waitErr.Error()
-		}
-		if len(detail) > 160 {
-			detail = detail[:160] + "…"
-		}
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 额度查询失败：" + detail}
+		return domain.QuotaSnapshot{}, classifyAntigravityQuotaError(detail, waitErr)
 	}
 	snap, err := parseAntigravityUsageJSON(stdout.Bytes(), time.Now().UTC())
 	if err != nil {
 		return domain.QuotaSnapshot{}, err
 	}
 	return snap, nil
+}
+
+func classifyAntigravityQuotaError(detail string, fallback error) *harness.QuotaError {
+	detail = strings.TrimSpace(detail)
+	lower := strings.ToLower(detail)
+	if isAntigravityServiceDisabledError(lower) {
+		return &harness.QuotaError{
+			Message:         "Antigravity 服务在当前账号上已被停用（可能涉及服务条款限制），已暂停自动刷新",
+			AuthUnavailable: true,
+		}
+	}
+	if strings.Contains(lower, "login") || strings.Contains(lower, "auth") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "credential") {
+		return &harness.QuotaError{Message: "Antigravity 尚未登录或授权已失效", AuthUnavailable: true}
+	}
+	if detail == "" && fallback != nil {
+		detail = fallback.Error()
+	}
+	if len(detail) > 160 {
+		detail = detail[:160] + "…"
+	}
+	if detail == "" {
+		return &harness.QuotaError{Message: "Antigravity 额度查询失败"}
+	}
+	return &harness.QuotaError{Message: "Antigravity 额度查询失败：" + detail}
+}
+
+func isAntigravityServiceDisabledError(lower string) bool {
+	return strings.Contains(lower, "terms of service") ||
+		strings.Contains(lower, "disabled in this account") ||
+		strings.Contains(lower, "service has been disabled") ||
+		strings.Contains(lower, "account suspended") ||
+		strings.Contains(lower, "account has been suspended")
 }
 
 type agyUsageOutput struct {
@@ -119,10 +141,10 @@ func parseAntigravityUsageJSON(raw []byte, now time.Time) (domain.QuotaSnapshot,
 	}
 	if out.Status != "" && !strings.EqualFold(out.Status, "SUCCESS") {
 		msg := strings.TrimSpace(out.Error)
-		if msg == "" {
-			msg = "Antigravity 额度查询返回状态 " + out.Status
+		if msg != "" {
+			return domain.QuotaSnapshot{}, classifyAntigravityQuotaError(msg, nil)
 		}
-		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: msg}
+		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 额度查询返回状态 " + out.Status}
 	}
 	if out.Command == nil || out.Command.Data == nil {
 		return domain.QuotaSnapshot{}, &harness.QuotaError{Message: "Antigravity 未返回额度数据"}

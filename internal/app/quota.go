@@ -12,7 +12,7 @@ import (
 const (
 	QuotaCodexInterval       = 60 * time.Second
 	QuotaDeepSeekInterval    = 60 * time.Second
-	QuotaAntigravityInterval = 3 * time.Minute
+	QuotaAntigravityInterval = 10 * time.Minute
 	QuotaBatchCeiling        = 45 * time.Second
 )
 
@@ -201,7 +201,7 @@ func (m *Model) ApplyQuotaResult(target QuotaTarget, kind string, result protoco
 		st.Error = msg
 		st.Unsupported = result.Unsupported
 		st.AuthUnavailable = result.AuthUnavailable
-		if result.Unsupported {
+		if result.Unsupported || result.AuthUnavailable {
 			st.ConsecutiveFailures = 0
 			st.BackoffUntil = time.Time{}
 			st.NextRefreshAt = time.Time{}
@@ -439,7 +439,7 @@ func (m *Model) DueQuotaTargets(now time.Time) []QuotaProfileDescriptor {
 		}
 		st := m.QuotaState(target)
 		if st != nil {
-			if st.Loading || st.Unsupported {
+			if st.Loading || st.Unsupported || st.AuthUnavailable {
 				continue
 			}
 			if !st.BackoffUntil.IsZero() && now.Before(st.BackoffUntil) {
