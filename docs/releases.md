@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.10.8`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.10.9`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.10.9 接入 Claude Code `TodoWrite` 与 `Task*` 任务清单投影并隐藏重复工具行，将桌面端与移动端思考摘要统一改为原生 Markdown 渲染，将 iOS 端重构为多设备连接池架构（移除「当前设备」概念并在设置页新增默认 5 台的同时连接设备上限配置），统一 iOS 归档弹窗与工具组排布，同时修复远程工作区新建会话卡在「正在核对当前分支」以及桌面端展开折叠侧栏时的正文重排闪烁、气泡裁切与胶囊重影问题。Claude Code 任务清单投影与远程 `git.status` 扫描优化需要更新所属设备的执行服务。本版沿用协议 2.65 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 
 v0.10.8 全面优化桌面端与移动端全量工具调用标题（覆盖 Claude Code、Codex、Antigravity 的双层灰阶层次、同名文件消歧、Claude Code `Bash` 描述优先、单行「已完成」静默与 iOS 窄屏省略），接入 Codex `commandActions` 结构化读／搜／列目录识别与语义图标，同时修复 Claude Code `~/.claude/skills` 发现与软链／frontmatter／感叹号误报以及桌面端存储清理按钮对齐问题。Codex `commandActions` 结构化识别、Claude Code 扩展图标分类及本机 Skill 发现与校验修复需要更新所属设备的执行服务。本版沿用协议 2.65 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 

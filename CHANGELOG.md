@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.10.9] - 2026-12-01
+
+[源码](https://github.com/senshinya/shioji/tree/v0.10.9) · [与上一正式版 v0.10.8 比较](https://github.com/senshinya/shioji/compare/v0.10.8...v0.10.9)
+
+### Added
+
+- Claude Code 接入 `TodoWrite` 与 `TaskCreate`／`TaskUpdate`／`TaskList`／`TaskGet` 任务清单投影，主会话与子 Agent 的任务进度统一展示在任务面板中（进行中优先显示 `activeForm`，支持重启恢复时的磁盘任务目录回填），并自动隐藏对话流中的重复任务工具行。
+- iOS 端重构为多设备连接池架构并移除「当前设备」概念：多台设备可同时保持实时连接，超出上限按最近使用顺序休眠并保留后台会话目录轮询，打开会话、设备详情、待处理提醒、归档或定时任务时自动按需连接；本机偏好改为全局持久化，并在「设置 → 连接」新增可配置的「同时连接设备上限」（默认 5 台，支持 1–20 范围及设置搜索）。
+- 桌面端与移动端的思考摘要（含独立思考摘要、工具组时间线内思考摘要、子 Agent 详情及移动端导入预览）统一改为原生 Markdown 渲染，同时保留流式逐字揭露、减弱动态效果、搜索高亮、尾部空行抑制与原地合并过渡。
+
+### Changed
+
+- iOS 端会话归档／恢复改为系统原生 Alert 弹窗确认，并对齐 macOS 工具组间距、标题文案（移除已结束工具组头的「已完成／调用结束」文案）与首行基线图标对齐。
+
+### Fixed
+
+- 修复远程工作区新建会话卡在「正在核对当前分支」的问题：为 `git.status` 分配独立只读通道与独立超时预算、改用 `--untracked-files=normal` 避免大未追踪目录扫描阻塞，且未显式切换分支或 worktree 时不阻塞新建会话发送。
+- 修复桌面端展开与折叠侧栏时正文重排闪烁、用户消息气泡右缘裁切、离屏重排高度滞后以及回到最新胶囊重影问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。使用本版 Claude Code `TodoWrite`／`Task*` 任务清单投影及远程 `git.status` 扫描优化需要更新所属设备的执行服务。本版沿用协议 2.65，数据库沿用 schema 17。
+
 ## [0.10.8] - 2026-11-30
 
 [源码](https://github.com/senshinya/shioji/tree/v0.10.8) · [与上一正式版 v0.10.7 比较](https://github.com/senshinya/shioji/compare/v0.10.7...v0.10.8)
