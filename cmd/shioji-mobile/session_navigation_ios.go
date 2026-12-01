@@ -251,6 +251,9 @@ func (a *mobileApp) selectListScope(scope mobileclient.WorkspaceLocation) {
 	if !a.workspaceArchiveRequest.busy {
 		a.workspaceArchiveRequest.err = ""
 	}
+	if !a.sessionArchiveRequest.busy {
+		a.sessionArchiveRequest.err = ""
+	}
 	a.filter, a.archive = scope, false
 }
 
@@ -431,8 +434,8 @@ func (a *mobileApp) presentSessionListTarget(target sessionListTarget) {
 		a.openSessionActions(a.home, session.ID)
 		return
 	case "archive":
-		if !workspace.Archived && a.model.Connected {
-			a.confirmSessionArchive(a.home, session)
+		if a.canChangeSessionArchive(session) {
+			a.confirmSessionArchive(a.home, &a.sessionArchiveRequest, session)
 		}
 		return
 	}

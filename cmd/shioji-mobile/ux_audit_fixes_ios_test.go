@@ -180,3 +180,43 @@ func TestMobileRequestPanelPinsFooterOutsideScroll(t *testing.T) {
 		t.Fatalf("validation message should remain pinned above actions; texts=%v", tester.Texts())
 	}
 }
+
+func TestSessionArchiveAlertContent(t *testing.T) {
+	active := domain.Session{ID: "s1", Title: "测试断线重连"}
+	title, detail, confirm := sessionArchiveAlertContent(active, "Shioji iOS")
+	if title != "归档会话？" || confirm != "归档会话" {
+		t.Fatalf("unexpected archive alert labels: title=%q confirm=%q", title, confirm)
+	}
+	if !strings.Contains(detail, "“测试断线重连” · Shioji iOS") || !strings.Contains(detail, "结束其运行环境") {
+		t.Fatalf("unexpected archive alert detail: %q", detail)
+	}
+
+	archived := domain.Session{ID: "s1", Title: "测试断线重连", Archived: true}
+	title, detail, confirm = sessionArchiveAlertContent(archived, "Shioji iOS")
+	if title != "恢复会话？" || confirm != "恢复会话" {
+		t.Fatalf("unexpected restore alert labels: title=%q confirm=%q", title, confirm)
+	}
+	if !strings.Contains(detail, "“测试断线重连” · Shioji iOS") || !strings.Contains(detail, "活跃列表") {
+		t.Fatalf("unexpected restore alert detail: %q", detail)
+	}
+}
+
+func TestSwitchDeviceAlertContent(t *testing.T) {
+	title, detail, confirm := switchDeviceAlertContent("MacBook Pro", "在线", "直接 SSH · 18 ms", "macbook-pro.local:22")
+	if title != "切换到“MacBook Pro”？" || confirm != "切换为此设备" {
+		t.Fatalf("unexpected switch device alert labels: title=%q confirm=%q", title, confirm)
+	}
+	for _, want := range []string{"在线", "直接 SSH · 18 ms", "macbook-pro.local:22", "断开当前设备的会话页面"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("switch device alert detail missing %q: %q", want, detail)
+		}
+	}
+
+	unnamedTitle, unnamedDetail, _ := switchDeviceAlertContent("", "", "", "")
+	if unnamedTitle != "切换为此设备？" {
+		t.Fatalf("unexpected fallback title: %q", unnamedTitle)
+	}
+	if strings.HasPrefix(unnamedDetail, "\n") {
+		t.Fatalf("unexpected leading newline in fallback detail: %q", unnamedDetail)
+	}
+}

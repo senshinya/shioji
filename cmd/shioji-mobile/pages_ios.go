@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -108,7 +109,7 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 					a.openDevice(a.devices)
 					return
 				}
-				a.openInactiveSavedDevice(a.devices, saved, name, subtitle, status, online, catalog)
+				a.confirmSwitchSavedDevice(a.devices, saved, name, subtitle, status, online, catalog)
 			}, func() {
 				oneLine(c, badge, 13, statusInk).PassThrough()
 			}).Value(badge + "，" + subtitle)
@@ -135,52 +136,83 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 	})
 }
 
-func (a *mobileApp) openInactiveSavedDevice(parent *mygo.Window, saved savedMobileDevice, name, subtitle, status string, online bool, catalog mobileclient.DeviceCatalog) {
-	var errText string
-	var w *mygo.Window
-	w = a.page(name, func(c *ui.Context) {
-		p := palette(c)
-		mobilePageBody(c, func() {
-			mobileSection(c, "设备信息")
-			mobileRow(c.Key("status"), "状态", "", status, nil, nil)
-			if subtitle != "" {
-				mobileRow(c.Key("route"), "连接", "", subtitle, nil, nil)
+func switchDeviceAlertContent(name, status, subtitle, address string) (title, detail, confirmTitle string) {
+	title = "切换为此设备？"
+	if name != "" {
+		title = "切换到“" + name + "”？"
+	}
+	var info []string
+	for _, part := range []string{status, subtitle, address} {
+		if part != "" {
+			info = append(info, part)
+		}
+	}
+	detail = "切换到此设备将断开当前设备的会话页面并连接所选设备。"
+	if len(info) > 0 {
+		detail = strings.Join(info, " · ") + "\n\n" + detail
+	}
+	return title, detail, "切换为此设备"
+}
+
+func (a *mobileApp) confirmSwitchSavedDevice(parent *mygo.Window, saved savedMobileDevice, name, subtitle, status string, online bool, catalog mobileclient.DeviceCatalog) {
+	if a.deviceSwitchConfirmation != nil || !a.pageCurrent(parent) || a.endpoint.DeviceID == saved.Endpoint.DeviceID {
+		return
+	}
+	title, detail, confirmTitle := switchDeviceAlertContent(name, status, subtitle, saved.Endpoint.Address)
+	args := map[string]any{
+		"window":       parent.NativeHandle(),
+		"title":        title,
+		"detail":       detail,
+		"confirmTitle": confirmTitle,
+		"destructive":  false,
+	}
+	a.deviceSwitchConfirmation = parent
+	ctx, cancel := context.WithCancel(context.Background())
+	unregister := parent.OnClosed(cancel)
+	go func() {
+		defer cancel()
+		var confirmed bool
+		err := uikit.Call(ctx, "confirmAction", args, &confirmed)
+		mygo.RunOnMain(func() {
+			unregister()
+			if a.deviceSwitchConfirmation == parent {
+				a.deviceSwitchConfirmation = nil
 			}
-			if saved.Endpoint.Address != "" {
-				mobileRow(c.Key("addr"), "地址", "", saved.Endpoint.Address, nil, nil)
+			if !a.pageCurrent(parent) || a.endpoint.DeviceID == saved.Endpoint.DeviceID {
+				return
 			}
-			mobileMessage(c, "切换到此设备将断开当前设备的会话页面并连接所选设备。")
-			if errText != "" {
-				label(c, errText, captionTextSize, p.warning).Padding(4, 0)
+			if err != nil {
+				a.setupError = err.Error()
+				a.devices.Invalidate()
+				return
 			}
-			ui.Row(c).Gap(10).Padding(8, 0).Children(func() {
-				primaryAction(c, "切换为此设备", func() {
-					if a.preview {
-						a.cacheSessionCatalog()
-						a.endpoint, a.previewDeviceName, a.model.Connected = saved.Endpoint, name, online
-						if catalog.Snapshot.DeviceID != "" {
-							a.model.Snapshot = catalog.Snapshot
-							a.model.DevicePaths = []app.DevicePathStatus{{ID: saved.Endpoint.RouteID(), Phase: app.PathActive, Timing: catalog.Timing}}
-						}
-						a.devices.Invalidate()
-						a.openDevice(a.devices)
-						return
-					}
-					if e := a.switchSavedDevice(saved.Endpoint); e != nil {
-						errText = e.Error()
-						w.Invalidate()
-						return
-					}
-					a.resetDeviceNavigation(func(err error) {
-						if err == nil {
-							a.openDevice(a.devices)
-						}
-					})
-				})
+			if !confirmed {
+				return
+			}
+			a.setupError = ""
+			if a.preview {
+				a.cacheSessionCatalog()
+				a.endpoint, a.previewDeviceName, a.model.Connected = saved.Endpoint, name, online
+				if catalog.Snapshot.DeviceID != "" {
+					a.model.Snapshot = catalog.Snapshot
+					a.model.DevicePaths = []app.DevicePathStatus{{ID: saved.Endpoint.RouteID(), Phase: app.PathActive, Timing: catalog.Timing}}
+				}
+				a.devices.Invalidate()
+				a.openDevice(a.devices)
+				return
+			}
+			if e := a.switchSavedDevice(saved.Endpoint); e != nil {
+				a.setupError = e.Error()
+				a.devices.Invalidate()
+				return
+			}
+			a.resetDeviceNavigation(func(err error) {
+				if err == nil {
+					a.openDevice(a.devices)
+				}
 			})
 		})
-	})
-	a.pushNative(parent, w)
+	}()
 }
 
 func deviceHost(endpoint mobileclient.Endpoint) string {

@@ -76,10 +76,15 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 	groups, count := a.sessionListRows(catalogs, workspaces, global, now, false)
 	status := a.sessionListNotice
 	if status == "" {
-		if a.workspaceArchiveRequest.busy {
+		switch {
+		case a.workspaceArchiveRequest.busy:
 			status = "正在归档工作区…"
-		} else {
+		case a.sessionArchiveRequest.busy:
+			status = "正在更新会话归档…"
+		case a.workspaceArchiveRequest.err != "":
 			status = a.workspaceArchiveRequest.err
+		default:
+			status = a.sessionArchiveRequest.err
 		}
 	}
 	if status == "" && count == 0 && a.endpoint.Address != "" && a.sessionOpening == nil {
@@ -662,6 +667,7 @@ func (a *mobileApp) sessionRowCommands(target sessionListTarget, row mobileSessi
 			title, icon = "恢复会话", "arrow.uturn.backward"
 		}
 		commands = append(commands, contextMenuCommand{ID: "archive", Title: title, Symbol: icon,
+			Disabled: a.sessionArchiveRequest.busy,
 			run: func() {
 				operation := target
 				operation.action = "archive"

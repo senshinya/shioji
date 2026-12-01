@@ -120,7 +120,7 @@ func (a *mobileApp) archivedConversationFooter(c *ui.Context, parent *mygo.Windo
 				if workspace.Archived {
 					a.changeWorkspaceArchive(parent, req, workspace, false, nil)
 				} else {
-					a.confirmSessionArchive(parent, session)
+					a.confirmSessionArchive(parent, req, session)
 				}
 			}).Disabled(!a.model.Connected || req.busy || workspace.Archived && !a.canChangeWorkspaceArchive(workspace))
 		})

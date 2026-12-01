@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,8 +107,8 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 					archiveTitle = "恢复会话"
 				}
 				mobileRow(c, archiveTitle, "", "", filesSymbol, func() {
-					a.confirmSessionArchive(w, s)
-				})
+					a.confirmSessionArchive(w, &req, s)
+				}).Disabled(req.busy || !a.canChangeSessionArchive(s))
 			}
 			if s.Archived || workspace.Archived {
 				catalog := a.sessionCatalog(workspace.DeviceID)
@@ -166,35 +167,104 @@ func (a *mobileApp) forkOrigin(fork domain.Session) domain.Session {
 	return source
 }
 
-func (a *mobileApp) confirmSessionArchive(parent *mygo.Window, s domain.Session) {
-	title := "归档会话"
-	if s.Archived {
-		title = "恢复会话"
+func (a *mobileApp) canChangeSessionArchive(source domain.Session) bool {
+	if source.ID == "" {
+		return false
 	}
-	req := mobileRequest{}
-	var w *mygo.Window
-	w = a.page(title, func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			mobileRow(c, s.Title, a.workspace(s.WorkspaceID).Name, "", filesSymbol, nil)
-			if !s.Archived {
-				mobileMessage(c, "归档会话会结束其运行环境。历史、草稿和文件仍可保留。")
+	workspace := a.workspace(source.WorkspaceID)
+	m := a.model
+	return workspace.ID != "" && !workspace.Archived && workspace.DeviceID == m.Snapshot.DeviceID && m.Connected &&
+		(a.preview || m.ConnectionEpoch != "" && a.endpoint.DeviceID == workspace.DeviceID)
+}
+
+func sessionArchiveAlertContent(source domain.Session, workspaceName string) (title, detail, confirmTitle string) {
+	header := "“" + source.Title + "”"
+	if workspaceName != "" {
+		header += " · " + workspaceName
+	}
+	if source.Archived {
+		return "恢复会话？", header + "\n\n恢复后会话将回到活跃列表，可继续对话。", "恢复会话"
+	}
+	return "归档会话？", header + "\n\n归档会话会结束其运行环境。历史、草稿和文件仍可保留。", "归档会话"
+}
+
+func (a *mobileApp) confirmSessionArchive(w *mygo.Window, req *mobileRequest, source domain.Session) {
+	if req.busy || a.archiveConfirmation != nil || !a.pageCurrent(w) || !a.canChangeSessionArchive(source) {
+		return
+	}
+	m := a.model
+	epoch, generation := m.ConnectionEpoch, m.Snapshot.Generation
+	title, detail, confirmTitle := sessionArchiveAlertContent(source, a.workspace(source.WorkspaceID).Name)
+	args := map[string]any{
+		"window":       w.NativeHandle(),
+		"title":        title,
+		"detail":       detail,
+		"confirmTitle": confirmTitle,
+		"destructive":  false,
+	}
+	a.archiveConfirmation = w
+	ctx, cancel := context.WithCancel(context.Background())
+	unregister := w.OnClosed(cancel)
+	go func() {
+		defer cancel()
+		var confirmed bool
+		err := uikit.Call(ctx, "confirmAction", args, &confirmed)
+		mygo.RunOnMain(func() {
+			unregister()
+			if a.archiveConfirmation == w {
+				a.archiveConfirmation = nil
 			}
-			action(c, title, func() {
-				if a.preview {
-					if i := slices.IndexFunc(a.model.Snapshot.Sessions, func(session domain.Session) bool { return session.ID == s.ID }); i >= 0 {
-						a.model.Snapshot.Sessions[i].Archived = !s.Archived
-						w.Pop()
-						a.refresh()
-					}
-					return
-				}
-				a.pageJob(w, &req, "session.archive", protocol.SessionChangeInput{SessionID: s.ID, Revision: s.Revision,
-					Archived: !s.Archived}, func(_ json.RawMessage) error { w.Pop(); return nil })
-			}).Disabled(req.busy || !a.model.Connected)
-			req.status(c)
+			if !a.pageCurrent(w) || a.model != m || m.ConnectionEpoch != epoch || m.Snapshot.Generation != generation {
+				return
+			}
+			if err != nil {
+				req.err = err.Error()
+				w.Invalidate()
+				return
+			}
+			if confirmed {
+				a.changeSessionArchive(w, req, source, !source.Archived)
+			}
 		})
-	})
-	a.pushNative(parent, w)
+	}()
+}
+
+func (a *mobileApp) changeSessionArchive(w *mygo.Window, req *mobileRequest, source domain.Session, archived bool) {
+	if req.busy || !a.pageCurrent(w) || !a.canChangeSessionArchive(source) {
+		return
+	}
+	current := a.sessionByID(source.ID)
+	if current.ID == "" || current.WorkspaceID != source.WorkspaceID || current.Revision != source.Revision || current.Archived == archived {
+		req.err = "会话已改变，请重新载入后再试"
+		w.Invalidate()
+		return
+	}
+	if a.preview {
+		for i := range a.model.Snapshot.Sessions {
+			session := &a.model.Snapshot.Sessions[i]
+			if session.ID != current.ID {
+				continue
+			}
+			session.Archived = archived
+			session.ArchivedAt = nil
+			session.Revision++
+			if archived {
+				now := time.Now().UTC()
+				session.ArchivedAt = &now
+			}
+			break
+		}
+		req.err = ""
+		a.refresh()
+		return
+	}
+	input := protocol.SessionChangeInput{SessionID: current.ID, Revision: current.Revision, Archived: archived}
+	a.pageJob(w, req, "session.archive", input, decodePage(func(result domain.Session) error {
+		if result.ID != current.ID || result.WorkspaceID != current.WorkspaceID || result.Revision <= current.Revision || result.Archived != archived {
+			return errors.New("归档状态回执不属于当前会话")
+		}
+		return nil
+	}))
 }
 
 func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {

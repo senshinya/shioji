@@ -136,7 +136,7 @@ func (a *mobileApp) restoreArchiveWorkspace(w *mygo.Window, req *mobileRequest, 
 func (a *mobileApp) restoreArchiveSession(w *mygo.Window, req *mobileRequest, row mobileclient.ArchivedConversation) {
 	source := row.Session
 	if a.preview {
-		a.confirmSessionArchive(w, source)
+		a.changeSessionArchive(w, req, source, false)
 		return
 	}
 	input := protocol.SessionChangeInput{SessionID: source.ID, Revision: source.Revision}

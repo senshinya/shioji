@@ -48,6 +48,7 @@ type mobileApp struct {
 	catalogNextRefresh        time.Time
 	sessionListNotice         string
 	workspaceArchiveRequest   mobileRequest
+	sessionArchiveRequest     mobileRequest
 	operationHistory          mobileclient.OperationFeedbackHistory
 	sessionListOpening        *sessionListTarget
 	sessionOpening            *sessionListTarget
@@ -118,6 +119,7 @@ type mobileApp struct {
 	archive                   bool
 	archivePages              map[uintptr]*mygo.Window
 	archiveConfirmation       *mygo.Window
+	deviceSwitchConfirmation  *mygo.Window
 	archiveDeletion           *mobileArchiveDeletion
 	filter                    mobileclient.WorkspaceLocation
 	inlineSearch              mobileContentSearch

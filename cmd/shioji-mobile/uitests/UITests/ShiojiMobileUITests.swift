@@ -775,8 +775,10 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(archive.exists)
         capture("Session list system preview and actions", app: app)
         archive.tap()
-        XCTAssertTrue(app.navigationBars["归档会话"].firstMatch.waitForExistence(timeout: 8))
-        app.buttons["归档会话"].firstMatch.tap()
+        let confirm = app.alerts["归档会话？"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.navigationBars["归档会话"].exists)
+        confirm.buttons["归档会话"].tap()
         XCTAssertTrue(row.waitForNonExistence(timeout: 8))
     }
 
