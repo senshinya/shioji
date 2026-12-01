@@ -31,7 +31,7 @@ func TestMobileSwitchSettlesIn160msNot500msSpring(t *testing.T) {
 
 func TestMobileTranscriptLatestAnimatesWidthGrowthAndEntrance(t *testing.T) {
 	m := app.NewModel()
-	a := &mobileApp{model: m}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
 	list := ui.ListState{}
 	prefetch := transcriptPrefetch{}
 	caption := "最新消息"
@@ -136,7 +136,7 @@ func TestMobileCopyButtonShowsFeedbackAfterIdle(t *testing.T) {
 func TestMobileSessionListPrunesFoldingWhenGroupRemoved(t *testing.T) {
 	var foldingMap *map[string]bool
 	showSecond := true
-	a := &mobileApp{model: app.NewModel()}
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
 	tester := ui.NewTester(func(c *ui.Context) {
 		foldingMap = ui.Local(c.Root(), "session-group-folding", func() map[string]bool { return map[string]bool{} })
 		groups := []mobileSessionGroup{

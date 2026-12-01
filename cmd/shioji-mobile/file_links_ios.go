@@ -62,7 +62,7 @@ func (a *mobileApp) replaceReview(r *reviewState) {
 	if a.review == r {
 		return
 	}
-	if r != nil && a.parallelOwner == nil && !a.reviewBelongsToParallel(r) {
+	if r != nil && !a.isParallelPane() && !a.reviewBelongsToParallel(r) {
 		a.suspendRightPaneFind()
 		if pane := a.parallelDevice; pane != nil {
 			pane.replaceReview(nil)

@@ -21,7 +21,7 @@ func zoomPercent(factor float32) int { return int(math.Round(float64(factor * 10
 func zoomLabel(percent int) string { return fmt.Sprintf("%d%%", percent) }
 
 func (a *mobileApp) interfaceZoom(c *ui.Context) ui.Element {
-	current := zoomPercent(a.model.Preferences.InterfaceZoom)
+	current := zoomPercent(a.preferences.InterfaceZoom)
 	return formChoice(c, "界面缩放", zoomLabel(current), func(menu *ui.Menu) {
 		for percent := mobileMinZoom; percent <= mobileMaxZoom; percent += mobileZoomStep {
 			choice := percent
@@ -33,16 +33,16 @@ func (a *mobileApp) interfaceZoom(c *ui.Context) ui.Element {
 func (a *mobileApp) setInterfaceZoom(percent int, source *mygo.Window) {
 	percent = min(mobileMaxZoom, max(mobileMinZoom, percent))
 	factor := float32(percent) / 100
-	if a.model.Preferences.InterfaceZoom != factor {
-		a.model.Preferences.InterfaceZoom = factor
-		a.save()
+	if a.preferences.InterfaceZoom != factor {
+		a.preferences.InterfaceZoom = factor
+		_ = a.savePreferences()
 	}
 	a.zoomFeedback = source
 	a.refresh()
 }
 
 func (a *mobileApp) handleZoomShortcut(action string, window uintptr) bool {
-	percent := zoomPercent(a.model.Preferences.InterfaceZoom)
+	percent := zoomPercent(a.preferences.InterfaceZoom)
 	switch action {
 	case "zoom-in":
 		percent += mobileZoomStep
@@ -65,7 +65,7 @@ func (a *mobileApp) handleZoomShortcut(action string, window uintptr) bool {
 func (a *mobileApp) showZoomFeedback(c *ui.Context, page *mygo.Window) {
 	if page != nil && a.zoomFeedback == page {
 		a.zoomFeedback = nil
-		c.AddToast(ui.Toast{ID: "interface-zoom", Title: "缩放 " + zoomLabel(zoomPercent(a.model.Preferences.InterfaceZoom)), Timeout: 1500 * time.Millisecond})
+		c.AddToast(ui.Toast{ID: "interface-zoom", Title: "缩放 " + zoomLabel(zoomPercent(a.preferences.InterfaceZoom)), Timeout: 1500 * time.Millisecond})
 	}
 }
 

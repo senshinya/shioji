@@ -83,11 +83,12 @@ func (a *mobileApp) findVisible(owner *mygo.Window, sid string, right bool) bool
 		return a.model.SessionID == sid
 	}
 	root := a.splitRoot()
-	if owner != root.detail || !root.wide || root.review != nil && !root.reviewBelongsToParallel(root.review) ||
-		root.model.SessionID == "" {
+	left := root.focusDevice()
+	if owner != root.detail || !root.wide || left.review != nil && !left.reviewBelongsToParallel(left.review) ||
+		left.model.SessionID == "" {
 		return false
 	}
-	if a.parallelOwner != nil {
+	if a.isParallelPane() {
 		return a.model.SessionID == sid
 	}
 	return root.parallelDevice == nil && a.parallel == sid && a.model.SessionID != sid

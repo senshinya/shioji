@@ -84,7 +84,7 @@ func (a *mobileApp) loadSessionBrowsing() {
 	a.sessionCatalogs = make(map[string]mobileclient.DeviceCatalog)
 	for _, device := range a.savedDevices.Devices {
 		id := device.Endpoint.DeviceID
-		if id == a.endpoint.DeviceID {
+		if id == "" {
 			continue
 		}
 		if directory, err := a.deviceDirectory(device); err == nil {
@@ -140,56 +140,59 @@ func (a *mobileApp) cacheSessionCatalog() {
 }
 
 func (a *mobileApp) sessionCatalog(id string) mobileclient.DeviceCatalog {
-	name := a.splitRoot().savedDevice(id).Name
-	if id != "" && id == a.model.Snapshot.DeviceID {
-		catalog := mobileclient.DeviceCatalog{Snapshot: a.model.Snapshot, Address: a.activeEndpoint().Address, Name: name, Minor: a.model.WorkerMinor}
-		if a.preview {
-			catalog.Address = a.deviceName()
+	root := a.splitRoot()
+	name := root.savedDevice(id).Name
+	if live := root.poolDevice(id); live != nil && live.model.Snapshot.DeviceID == id {
+		catalog := mobileclient.DeviceCatalog{Snapshot: live.model.Snapshot, Address: live.activeEndpoint().Address, Name: name, Minor: live.model.WorkerMinor}
+		if live.preview {
+			catalog.Address = live.deviceName()
 		}
-		if a.model.Connected {
+		if live.model.Connected {
 			catalog.RequestedAt = catalog.Snapshot.ObservedAt
 		}
 		return catalog
 	}
-	if pane := a.parallelDevice; pane != nil && pane.model.Snapshot.DeviceID == id && pane.model.Connected {
-		return pane.sessionCatalog(id)
-	}
-	catalog := a.sessionCatalogs[id]
+	catalog := root.sessionCatalogs[id]
 	catalog.Name = name
 	return catalog
 }
 
 func (a *mobileApp) browseCatalogs() []mobileclient.DeviceCatalog {
+	root := a.splitRoot()
 	var catalogs []mobileclient.DeviceCatalog
-	currentIncluded := false
-	for _, saved := range a.savedDevices.Devices {
+	included := make(map[string]bool, len(root.savedDevices.Devices)+1)
+	for _, saved := range root.savedDevices.Devices {
 		id := saved.Endpoint.DeviceID
-		catalog := a.sessionCatalog(id)
+		catalog := root.sessionCatalog(id)
 		if catalog.Snapshot.DeviceID == id && id != "" {
 			catalogs = append(catalogs, catalog)
-			currentIncluded = currentIncluded || id == a.model.Snapshot.DeviceID
+			included[id] = true
 		}
 	}
-	if id := a.model.Snapshot.DeviceID; !currentIncluded && id != "" {
-		catalogs = append(catalogs, a.sessionCatalog(id))
+	for _, dev := range root.allPoolDevices() {
+		if id := dev.model.Snapshot.DeviceID; id != "" && !included[id] {
+			catalogs = append(catalogs, root.sessionCatalog(id))
+			included[id] = true
+		}
 	}
 	return catalogs
 }
 
 func (a *mobileApp) refreshSessionCatalogs() {
-	if a.signer == nil || a.sessionCatalogs == nil {
+	root := a.splitRoot()
+	if root.signer == nil || root.sessionCatalogs == nil {
 		return
 	}
-	a.catalogNextRefresh = time.Now().Add(sessionCatalogInterval)
-	if a.sessionCatalogCancel != nil {
-		a.sessionCatalogCancel()
+	root.catalogNextRefresh = time.Now().Add(sessionCatalogInterval)
+	if root.sessionCatalogCancel != nil {
+		root.sessionCatalogCancel()
 	}
 	refresh, cancel := context.WithCancel(context.Background())
-	a.sessionCatalogCancel = cancel
-	signer, route := a.signer, a.routeDial()
-	for _, device := range a.savedDevices.Devices {
+	root.sessionCatalogCancel = cancel
+	signer, route := root.signer, root.routeDial()
+	for _, device := range root.savedDevices.Devices {
 		id := device.Endpoint.DeviceID
-		if id == a.endpoint.DeviceID || a.parallelDevice != nil && id == a.parallelDevice.endpoint.DeviceID {
+		if root.poolDevice(id) != nil {
 			continue
 		}
 		go func() {
@@ -197,35 +200,36 @@ func (a *mobileApp) refreshSessionCatalogs() {
 			defer cancel()
 			catalog, err := mobileclient.ReadDeviceCatalog(ctx, device, signer, route)
 			mygo.RunOnMain(func() {
-				if refresh.Err() != nil || id == a.endpoint.DeviceID || a.parallelDevice != nil && id == a.parallelDevice.endpoint.DeviceID {
+				if refresh.Err() != nil || root.poolDevice(id) != nil {
 					return
 				}
 				if err == nil && catalog.Snapshot.DeviceID == id {
 					catalog.Snapshot.Operations = nil
-					a.sessionCatalogs[id] = catalog
-					a.observeNavigationOrder(catalog.Snapshot)
-					a.updateArchivedBrowseScope(catalog.Snapshot)
-					a.saveBrowseCatalog(device, catalog.Snapshot)
+					root.sessionCatalogs[id] = catalog
+					root.observeNavigationOrder(catalog.Snapshot)
+					root.updateArchivedBrowseScope(catalog.Snapshot)
+					root.saveBrowseCatalog(device, catalog.Snapshot)
 				} else {
-					last := a.sessionCatalogs[id]
+					last := root.sessionCatalogs[id]
 					last.RequestedAt = time.Time{}
 					last.CheckedAt = time.Now()
-					a.sessionCatalogs[id] = last
+					root.sessionCatalogs[id] = last
 				}
-				a.refresh()
+				root.refresh()
 			})
 		}()
 	}
 }
 
 func (a *mobileApp) maintainSessionCatalogs(c *ui.Context) {
-	if a.preview || a.signer == nil || len(a.savedDevices.Devices) < 2 || !c.WindowActive() || !mygo.App.IsActive() {
+	root := a.splitRoot()
+	if root.preview || root.signer == nil || len(root.savedDevices.Devices) <= root.devicePool.Len() || !c.WindowActive() || !mygo.App.IsActive() {
 		return
 	}
-	if !c.Now().Before(a.catalogNextRefresh) {
-		a.refreshSessionCatalogs()
+	if !c.Now().Before(root.catalogNextRefresh) {
+		root.refreshSessionCatalogs()
 	}
-	if delay := a.catalogNextRefresh.Sub(c.Now()); delay > 0 {
+	if delay := root.catalogNextRefresh.Sub(c.Now()); delay > 0 {
 		c.After(delay)
 	}
 }
@@ -270,26 +274,33 @@ func (a *mobileApp) updateArchivedBrowseScope(snapshot domain.Snapshot) {
 }
 
 func (a *mobileApp) openSessionListTarget(target sessionListTarget) {
-	if a.searching {
-		a.callUIKit("closeSearch", nil, nil)
+	root := a.splitRoot()
+	if root.searching {
+		root.callUIKit("closeSearch", nil, nil)
 	}
-	waiting := a.sessionListOpening != nil
-	a.cancelSessionListOpening()
-	a.sessionListNotice = ""
+	waiting := root.sessionListOpening != nil
+	root.cancelSessionListOpening()
+	root.sessionListNotice = ""
 	ref := target.location
-	canOpen := a.model.Connected || a.preview || (!target.pinned && !waiting)
-	if target.notification != nil || (target.attention != nil || target.action == "archive" || target.action == workspaceArchiveAction) && !a.preview {
-		canOpen = a.model.Connected && a.model.ConnectionEpoch != "" && a.endpoint.DeviceID == ref.DeviceID
-	}
-	if ref.DeviceID == a.model.Snapshot.DeviceID && canOpen {
-		a.presentSessionListTarget(target)
-		a.home.Invalidate()
+	dev, err := root.acquireDevice(ref.DeviceID, acquireFocus)
+	if err != nil {
+		root.sessionListNotice = err.Error()
+		root.home.Invalidate()
 		return
 	}
-	if ref.SessionID != "" && target.action == "" && target.notification == nil && target.attention == nil && a.chat == nil {
+	canOpen := dev.model.Connected || root.preview || (!target.pinned && !waiting)
+	if target.notification != nil || (target.attention != nil || target.action == "archive" || target.action == workspaceArchiveAction) && !root.preview {
+		canOpen = dev.model.Connected && dev.model.ConnectionEpoch != "" && dev.endpoint.DeviceID == ref.DeviceID
+	}
+	if ref.DeviceID == dev.model.Snapshot.DeviceID && canOpen {
+		dev.presentSessionListTarget(target)
+		root.home.Invalidate()
+		return
+	}
+	if ref.SessionID != "" && target.action == "" && target.notification == nil && target.attention == nil && root.chat == nil {
 		// The browse catalog supplies the destination header until the
 		// owning device confirms the session and returns its history.
-		catalog := a.sessionCatalog(ref.DeviceID)
+		catalog := root.sessionCatalog(ref.DeviceID)
 		for _, session := range catalog.Snapshot.Sessions {
 			if session.ID == ref.SessionID && session.WorkspaceID == ref.WorkspaceID {
 				target.title = session.Title
@@ -298,7 +309,7 @@ func (a *mobileApp) openSessionListTarget(target sessionListTarget) {
 				}
 				for _, workspace := range catalog.Snapshot.Workspaces {
 					if workspace.ID == ref.WorkspaceID && workspace.DeviceID == ref.DeviceID {
-						target.scope = conversationHeaderScope(workspace.Name, a.deviceLabel(ref.DeviceID, catalog.Address))
+						target.scope = conversationHeaderScope(workspace.Name, root.deviceLabel(ref.DeviceID, catalog.Address))
 						break
 					}
 				}
@@ -306,20 +317,16 @@ func (a *mobileApp) openSessionListTarget(target sessionListTarget) {
 			}
 		}
 	}
-	if err := a.openDeviceFromResults(a.home, ref.DeviceID); err != nil {
-		a.sessionListNotice = err.Error()
-		a.home.Invalidate()
-		return
-	}
+	root.setFocusedDevice(dev)
 	if target.title != "" {
-		a.sessionOpening = &target
-		a.awaitSessionListTarget(&target)
-		if !a.wide {
-			a.pushConversation(a.home)
+		root.sessionOpening = &target
+		root.awaitSessionListTarget(&target)
+		if !root.wide {
+			dev.pushConversation(root.home)
 		}
 	} else {
-		a.sessionListNotice = "正在连接所属设备…"
-		a.awaitSessionListTarget(&target)
+		root.sessionListNotice = "正在连接所属设备…"
+		root.awaitSessionListTarget(&target)
 	}
 }
 

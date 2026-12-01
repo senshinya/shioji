@@ -50,14 +50,11 @@ func (a *mobileApp) loadNotificationRoutes() {
 func (a *mobileApp) deliverNotifications() {
 	events := a.model.Notifications
 	a.model.Notifications = nil
-	prefs := a.model.Preferences.Notifications
+	prefs := a.preferences.Notifications
 	if len(events) == 0 || a.preview || !prefs.Enabled || !prefs.Foreground && mygo.App.IsActive() {
 		return
 	}
-	root := a
-	if a.parallelOwner != nil {
-		root = a.parallelOwner
-	}
+	root := a.splitRoot()
 	state := &root.notifications
 	var notices []*mygo.Notification
 	for _, event := range events {

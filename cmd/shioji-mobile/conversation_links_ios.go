@@ -127,7 +127,7 @@ func (a *mobileApp) visibleLinkSource(parent *mygo.Window, source domain.Session
 		if review := root.currentSplitReview(); review.state != nil {
 			return review.owner == a && review.state.session.ID == source.ID
 		}
-		if a.parallelOwner != nil {
+		if a.isParallelPane() {
 			return a.model.SessionID == source.ID
 		}
 		return a.model.SessionID == source.ID || a.parallelDevice == nil && a.parallel == source.ID

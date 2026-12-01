@@ -41,10 +41,8 @@ func (a *mobileApp) forwardDial(id string) portforward.Dial {
 		mygo.RunOnMain(func() {
 			device, _ := root.forwardingDevice(id)
 			preferred := device.Endpoint
-			if root.endpoint.DeviceID == id {
-				preferred = root.activeEndpoint()
-			} else if pane := root.parallelDevice; pane != nil && pane.endpoint.DeviceID == id {
-				preferred = pane.activeEndpoint()
+			if live := root.poolDevice(id); live != nil {
+				preferred = live.activeEndpoint()
 			}
 			plan <- routePlan{device, preferred, root.signer, root.routeDial()}
 		})
@@ -61,7 +59,7 @@ func (a *mobileApp) forwardDial(id string) portforward.Dial {
 }
 
 func (a *mobileApp) openPortForwards(parent *mygo.Window) {
-	deviceID := a.endpoint.DeviceID
+	deviceID := a.focusDevice().endpoint.DeviceID
 	if deviceID == "" && len(a.savedDevices.Devices) != 0 {
 		deviceID = a.savedDevices.Devices[0].Endpoint.DeviceID
 	}

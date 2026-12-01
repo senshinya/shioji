@@ -52,8 +52,9 @@ func TestMobileLongToolGroupVirtualizesAndAnimatesWithoutDeadFrames(t *testing.T
 		History:  &domain.HistoryWindow{First: 1, Last: 300},
 	}
 	a := &mobileApp{
-		model:   m,
-		history: make(map[string]*ui.ListState),
+		mobileShared: newMobileShared(),
+		model:        m,
+		history:      make(map[string]*ui.ListState),
 	}
 
 	tester := ui.NewTester(func(c *ui.Context) {

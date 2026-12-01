@@ -42,6 +42,7 @@ func (a *mobileApp) settingsView(c *ui.Context) {
 			}
 			mobileSection(c, "偏好")
 			mobileRow(c.Key("appearance"), settingsAppearance, "", "", appearanceSymbol, func() { a.openInputSettings(a.settings, "") })
+			mobileRow(c.Key("connections"), settingsConnections, "", fmt.Sprintf("最多 %d 台", a.connectionLimit()), linkSymbol, func() { a.openConnectionSettings(a.settings, "") })
 			mobileRow(c.Key("notifications"), "通知偏好", "", "", infoSymbol, func() { a.openNotificationSettings(a.settings, "") })
 			mobileRow(c.Key("shortcuts"), settingsShortcuts, "", "", keyboardSymbol, func() { a.openKeyboardSettings(a.settings, "") })
 			mobileRow(c.Key("local-storage"), settingsLocalStorage, "预览与缩略图缓存", "", filesSymbol, func() { a.openLocalStorage(a.settings) })
@@ -63,17 +64,59 @@ func appearanceName(appearance string) string {
 	}
 }
 
+func (a *mobileApp) openConnectionSettings(parent *mygo.Window, target string) {
+	w := a.page(settingsConnections, func(c *ui.Context) {
+		mobilePageBody(c, func() {
+			p := palette(c)
+			limit := a.connectionLimit()
+			mobileSection(c, "多设备连接")
+			revealSetting(&target, "connection-limit", formChoice(c.Key("connection-limit"), "同时连接设备上限", fmt.Sprintf("%d 台", limit), func(m *ui.Menu) {
+				choices := []int{1, 2, 3, 5, 8, 10}
+				found := false
+				for _, n := range choices {
+					if n == limit {
+						found = true
+					}
+					choice := n
+					label := fmt.Sprintf("%d 台", choice)
+					if choice == app.DefaultMobileMaxConnections {
+						label += "（默认）"
+					}
+					menuChoice(m, label, choice == limit, func() {
+						a.setConnectionLimit(choice)
+					})
+				}
+				if !found {
+					menuChoice(m, fmt.Sprintf("%d 台", limit), true, func() {})
+				}
+			}))
+			label(c, "同时保持实时连接的远程设备数量。超出上限的设备会按最近使用顺序休眠，仅保留后台会话目录同步，打开会话或设备详情时自动连接。", captionTextSize, p.secondary).Padding(8, 0, 12)
+			savedCount := len(a.savedDevices.Devices)
+			if savedCount > 0 {
+				active := a.devicePool.Len()
+				connected := a.connectedDeviceCount()
+				status := fmt.Sprintf("活跃连接 %d / %d（已在线 %d / 共 %d 台）", active, limit, connected, savedCount)
+				mobileRow(c.Key("connection-pool-status"), "当前连接池", status, "", deviceSymbol, nil)
+			}
+			if a.preferencesSaveFailed() {
+				label(c, "偏好尚未保存", captionTextSize, p.warning).Role(ui.RoleStatus).Padding(6, 0, 0)
+			}
+		})
+	})
+	a.pushNative(parent, w)
+}
+
 func (a *mobileApp) openInputSettings(parent *mygo.Window, target string) {
 	var shortcutError string
 	var showPreview bool
 	commit := func() {
-		a.save()
+		_ = a.savePreferences()
 		a.refresh()
 	}
 	var w *mygo.Window
 	w = a.page(settingsAppearance, func(c *ui.Context) {
 		mobilePageBody(c, func() {
-			prefs := &a.model.Preferences
+			prefs := &a.preferences
 			showTools := !prefs.CollapseLatestTools
 			mobileSection(c, "外观")
 			revealSetting(&target, "theme", formChoice(c.Key("theme"), "主题", appearanceName(prefs.Appearance), func(m *ui.Menu) {
@@ -141,13 +184,13 @@ func (a *mobileApp) openInputSettings(parent *mygo.Window, target string) {
 				for _, rounds := range []int{5, 10, 20, 50, 100} {
 					menuChoice(m, fmt.Sprint(rounds), rounds == prefs.HistoryPageRounds, func() {
 						prefs.HistoryPageRounds = rounds
-						a.save()
+						_ = a.savePreferences()
 					})
 				}
 			}))
 			revealSetting(&target, "tools", mobileToggle(c.Key("tools"), "自动展开最新工具调用", &showTools, func() {
 				prefs.CollapseLatestTools = !showTools
-				a.save()
+				_ = a.savePreferences()
 				a.refresh()
 			}))
 			mobileGroupHeading(c, "硬件键盘")
@@ -160,7 +203,7 @@ func (a *mobileApp) openInputSettings(parent *mygo.Window, target string) {
 				revealSetting(&target, item.id, formChoice(c.Key(item.id), item.title, mobileBindingLabel(item.binding), func(menu *ui.Menu) {
 					for _, binding := range app.ComposerBindings {
 						menuChoice(menu, mobileBindingLabel(binding), item.binding == binding, func() {
-							swapped, err := a.model.Preferences.SwapMobileShortcut(item.id, binding)
+							swapped, err := a.preferences.SwapMobileShortcut(item.id, binding)
 							if err != nil {
 								shortcutError = err.Error()
 								w.Invalidate()
@@ -170,23 +213,23 @@ func (a *mobileApp) openInputSettings(parent *mygo.Window, target string) {
 							if swapped != "" {
 								c.AddToast(ui.Toast{ID: "shortcut-swapped", Title: "已与“" + swapped + "”互换按键", Timeout: 1800 * time.Millisecond})
 							}
-							a.save()
+							_ = a.savePreferences()
 							a.refresh()
 						})
 					}
 				}))
 			}
 			message := shortcutError
-			if a.draftSaveFailed() {
+			if a.preferencesSaveFailed() {
 				message = "偏好尚未保存"
 			}
 			if message != "" {
 				label(c, message, captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(6, 0, 0)
 			}
 			revealSetting(&target, "restore-shortcuts", action(c.Key("restore-shortcuts"), "恢复默认按键", func() {
-				a.model.Preferences.ResetMobileShortcuts()
+				a.preferences.ResetMobileShortcuts()
 				shortcutError = ""
-				a.save()
+				_ = a.savePreferences()
 				a.refresh()
 			}).AlignSelf(ui.Start).PaddingX(0))
 			label(c, "软件键盘的 Return 用于换行。", captionTextSize, palette(c).secondary)
@@ -212,7 +255,7 @@ func (a *mobileApp) appearancePreview(c *ui.Context, owner *mygo.Window, expande
 	mobileDisclosureBody(c.Key("appearance-sample"), *expanded, func(c *ui.Context) {
 		const sample = "Shioji 已保存改动。下次运行会采用新配置。\n\n```go\nfmt.Println(\"Shioji\")\n```"
 		ui.Column(c).Padding(10, 0, 4).Children(func() {
-			a.drawTranscriptMarkdown(c, owner, domain.Session{}, float32(a.model.Preferences.ReplySize), nil,
+			a.drawTranscriptMarkdown(c, owner, domain.Session{}, float32(a.preferences.ReplySize), nil,
 				func(body *ui.Context, options *markdown.Options) { markdown.View(body, sample, options).Selectable() })
 		})
 	})
@@ -253,7 +296,7 @@ func (a *mobileApp) openNotificationSettings(parent *mygo.Window, target string)
 			}
 		})
 	}
-	update := func() { a.save(); a.refresh() }
+	update := func() { _ = a.savePreferences(); a.refresh() }
 	authorize := func() {
 		authorizing, message = true, ""
 		w.Invalidate()
@@ -262,7 +305,7 @@ func (a *mobileApp) openNotificationSettings(parent *mygo.Window, target string)
 			authorizing = false
 			if err == nil {
 				authorization = "allowed"
-				a.model.Preferences.Notifications.Enabled = true
+				a.preferences.Notifications.Enabled = true
 				update()
 			} else {
 				var failure *mygo.NativeError
@@ -279,7 +322,7 @@ func (a *mobileApp) openNotificationSettings(parent *mygo.Window, target string)
 		sending, message = true, ""
 		w.Invalidate()
 		notice := mygo.NewNotification(mygo.NotificationOptions{
-			ID: "shioji-settings-test", Title: "Shioji", Body: "通知已准备就绪", Silent: !a.model.Preferences.Notifications.Sound,
+			ID: "shioji-settings-test", Title: "Shioji", Body: "通知已准备就绪", Silent: !a.preferences.Notifications.Sound,
 		})
 		go func() {
 			err := notice.ShowContext(ctx)
@@ -300,7 +343,7 @@ func (a *mobileApp) openNotificationSettings(parent *mygo.Window, target string)
 	}
 	w = a.page(settingsNotices, func(c *ui.Context) {
 		mobilePageBody(c, func() {
-			prefs := a.model.Preferences.Notifications
+			prefs := a.preferences.Notifications
 			mobileSection(c, "系统通知")
 			enabled := prefs.Enabled || authorizing
 			revealSetting(&target, "allow", formRow(c.Key("allow"), "允许通知", func() {
@@ -337,7 +380,7 @@ func (a *mobileApp) openNotificationSettings(parent *mygo.Window, target string)
 			})
 			status := message
 			switch {
-			case a.draftSaveFailed():
+			case a.preferencesSaveFailed():
 				status = "偏好尚未保存"
 			case authorizing:
 				status = "等待系统授权…"

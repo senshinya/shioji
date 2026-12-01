@@ -13,7 +13,8 @@ const previewCommandItem = "streaming-command"
 
 func (a *mobileApp) seedPreviewCommandOutput(id string) {
 	a.seedArtboardConversation(false)
-	a.model.Preferences.CollapseLatestTools = false
+	a.preferences.CollapseLatestTools = false
+	a.syncPreferences()
 	detail := a.model.Details[id]
 	detail.Session.Status = domain.ExecutionRunning
 	detail.Session.Title = "核对命令输出"

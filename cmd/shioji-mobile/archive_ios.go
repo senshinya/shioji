@@ -37,13 +37,19 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 		if opening != nil {
 			return
 		}
-		if a.preview || a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == row.Device.ID && a.endpoint.DeviceID == row.Device.ID {
-			a.openArchivedConversation(w, row, &req)
+		if a.preview {
+			a.focusDevice().openArchivedConversation(w, row, &req)
 			return
 		}
-		if err := a.openDeviceFromResults(w, row.Device.ID); err != nil {
+		dev, err := a.acquireDevice(row.Device.ID, acquireFocus)
+		if err != nil {
 			req.err = err.Error()
 			w.Invalidate()
+			return
+		}
+		a.setFocusedDevice(dev)
+		if dev.model.Connected && dev.model.ConnectionEpoch != "" && dev.model.Snapshot.DeviceID == row.Device.ID && dev.endpoint.DeviceID == row.Device.ID {
+			dev.openArchivedConversation(w, row, &req)
 			return
 		}
 		opening, deadline, req.err = &row, time.Now().Add(sessionCatalogTimeout), ""
@@ -51,11 +57,15 @@ func (a *mobileApp) archivePage(parent *mygo.Window, scope mobileclient.Workspac
 	}
 	w = a.page(title, func(c *ui.Context) {
 		if opening != nil {
+			dev := a.poolDevice(opening.Device.ID)
 			switch {
-			case a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == opening.Device.ID && a.endpoint.DeviceID == opening.Device.ID:
+			case dev != nil && dev.model.Connected && dev.model.ConnectionEpoch != "" && dev.model.Snapshot.DeviceID == opening.Device.ID && dev.endpoint.DeviceID == opening.Device.ID:
 				row := *opening
 				opening = nil
-				mygo.RunOnMain(func() { a.openArchivedConversation(w, row, &req) })
+				mygo.RunOnMain(func() {
+					a.setFocusedDevice(dev)
+					dev.openArchivedConversation(w, row, &req)
+				})
 			case !c.Now().Before(deadline):
 				opening, req.err = nil, "无法连接归档所属的设备"
 			default:

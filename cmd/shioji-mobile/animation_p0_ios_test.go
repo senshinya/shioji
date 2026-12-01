@@ -124,6 +124,7 @@ func TestMobileSessionEntryEmergingFadesAcrossMultipleFrames(t *testing.T) {
 	m.SessionID = sid
 	m.Connected = true
 	a := &mobileApp{
+		mobileShared:       newMobileShared(),
 		model:              m,
 		history:            make(map[string]*ui.ListState),
 		latestSessionEntry: sid,

@@ -127,7 +127,7 @@ func TestAgentMobileSignInMethodsAllowsAPIRotation(t *testing.T) {
 }
 
 func TestMobileRequestPanelPinsFooterOutsideScroll(t *testing.T) {
-	a := &mobileApp{model: app.NewModel()}
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
 	a.model.Connected = true
 	minOne := 1
 	requests := []domain.PendingRequest{{
@@ -198,25 +198,5 @@ func TestSessionArchiveAlertContent(t *testing.T) {
 	}
 	if !strings.Contains(detail, "“测试断线重连” · Shioji iOS") || !strings.Contains(detail, "活跃列表") {
 		t.Fatalf("unexpected restore alert detail: %q", detail)
-	}
-}
-
-func TestSwitchDeviceAlertContent(t *testing.T) {
-	title, detail, confirm := switchDeviceAlertContent("MacBook Pro", "在线", "直接 SSH · 18 ms", "macbook-pro.local:22")
-	if title != "切换到“MacBook Pro”？" || confirm != "切换为此设备" {
-		t.Fatalf("unexpected switch device alert labels: title=%q confirm=%q", title, confirm)
-	}
-	for _, want := range []string{"在线", "直接 SSH · 18 ms", "macbook-pro.local:22", "断开当前设备的会话页面"} {
-		if !strings.Contains(detail, want) {
-			t.Fatalf("switch device alert detail missing %q: %q", want, detail)
-		}
-	}
-
-	unnamedTitle, unnamedDetail, _ := switchDeviceAlertContent("", "", "", "")
-	if unnamedTitle != "切换为此设备？" {
-		t.Fatalf("unexpected fallback title: %q", unnamedTitle)
-	}
-	if strings.HasPrefix(unnamedDetail, "\n") {
-		t.Fatalf("unexpected leading newline in fallback detail: %q", unnamedDetail)
 	}
 }

@@ -143,14 +143,15 @@ func (a *mobileApp) openRecentOperations(parent *mygo.Window) {
 		if !a.pageCurrent(w) || target.DeviceID == "" {
 			return
 		}
-		if a.endpoint.DeviceID != target.DeviceID {
-			if err := a.openDeviceFromResults(w, target.DeviceID); err != nil {
-				problem = friendlyMobileError(err.Error())
-				w.Invalidate()
-				return
-			}
-		} else if _, session := a.operationSource(target); session.ID != "" && a.model.Snapshot.DeviceID == target.DeviceID {
-			a.openSessionFrom(w, session.ID)
+		dev, err := a.acquireDevice(target.DeviceID, acquireFocus)
+		if err != nil {
+			problem = friendlyMobileError(err.Error())
+			w.Invalidate()
+			return
+		}
+		a.setFocusedDevice(dev)
+		if _, session := a.operationSource(target); session.ID != "" && dev.model.Connected && dev.model.Snapshot.DeviceID == target.DeviceID {
+			dev.openSessionFrom(w, session.ID)
 			return
 		}
 		opening, deadline, problem = target, time.Now().Add(sessionCatalogTimeout), ""
@@ -158,13 +159,17 @@ func (a *mobileApp) openRecentOperations(parent *mygo.Window) {
 	}
 	w = a.page("最近操作", func(c *ui.Context) {
 		if opening.DeviceID != "" {
-			if a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == opening.DeviceID && a.endpoint.DeviceID == opening.DeviceID {
+			dev := a.poolDevice(opening.DeviceID)
+			if dev != nil && dev.model.Connected && dev.model.ConnectionEpoch != "" && dev.model.Snapshot.DeviceID == opening.DeviceID && dev.endpoint.DeviceID == opening.DeviceID {
 				_, session := a.operationSource(opening)
 				opening = app.SessionLocation{}
 				if session.ID == "" {
 					problem = "原会话已改变或移除"
 				} else {
-					mygo.RunOnMain(func() { a.openSessionFrom(w, session.ID) })
+					mygo.RunOnMain(func() {
+						a.setFocusedDevice(dev)
+						dev.openSessionFrom(w, session.ID)
+					})
 				}
 			} else if !c.Now().Before(deadline) {
 				opening, problem = app.SessionLocation{}, "无法连接操作所属的设备"
@@ -243,9 +248,10 @@ func (a *mobileApp) operationFeedbackRow(c *ui.Context, w *mygo.Window, device s
 		if entry.Details != "" {
 			label(c.Key("details"), entry.Details, captionTextSize, p.secondary).Selectable()
 		}
-		if in, pending := a.model.Pending[entry.ID]; device == a.endpoint.DeviceID && entry.Kind == app.FeedbackSubmissionUncertain && pending &&
-			in.WorkspaceID == entry.WorkspaceID && in.SessionID == entry.SessionID {
-			a.operationReceipt(c.Key("lookup"), w, in)
+		if owner := a.poolDevice(device); owner != nil && entry.Kind == app.FeedbackSubmissionUncertain {
+			if in, pending := owner.model.Pending[entry.ID]; pending && in.WorkspaceID == entry.WorkspaceID && in.SessionID == entry.SessionID {
+				owner.operationReceipt(c.Key("lookup"), w, in)
+			}
 		}
 		if navigate != nil {
 			action(c.Key("source"), "查看会话", navigate).Label("查看会话：" + session).AlignSelf(ui.Start).PaddingX(0)

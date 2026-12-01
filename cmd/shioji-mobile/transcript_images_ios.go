@@ -36,7 +36,6 @@ type mobileImageEntry struct {
 
 type mobileImageCache struct {
 	directory       string
-	selection       uint64
 	files           *app.AttachmentCache
 	originals       *attachments.Repository
 	entries         map[mobileImageKey]*mobileImageEntry
@@ -64,9 +63,9 @@ func (a *mobileApp) transcriptAssetDial() func(context.Context) (net.Conn, error
 
 func (a *mobileApp) imageCache() *mobileImageCache {
 	cache := a.transcriptImages
-	if cache == nil || cache.directory != a.directory || cache.selection != a.deviceSelection {
+	if cache == nil || cache.directory != a.directory {
 		cache = &mobileImageCache{
-			directory: a.directory, selection: a.deviceSelection,
+			directory: a.directory,
 			files:     a.displayAttachmentCache(a.directory),
 			originals: attachments.New(filepath.Join(a.directory, "attachments")),
 			entries:   make(map[mobileImageKey]*mobileImageEntry),
@@ -158,7 +157,7 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 					entry.err = "图片加载失败，点按重试"
 				}
 			}
-			if a.transcriptImages == cache && a.directory == cache.directory && a.deviceSelection == cache.selection {
+			if !a.closed && a.transcriptImages == cache && a.directory == cache.directory {
 				a.refresh()
 			}
 		})

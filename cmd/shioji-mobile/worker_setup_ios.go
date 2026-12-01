@@ -192,9 +192,10 @@ func (a *mobileApp) openVerifiedWorker(parent *mygo.Window, endpoint mobileclien
 		if a.preview || a.savedDevice(verified.DeviceID).Endpoint.DeviceID != "" {
 			return nil
 		}
-		if err := a.rememberDevice(verified, a.savedDevices.Active == ""); err != nil {
+		if err := a.rememberDevice(verified, len(a.savedDevices.Devices) == 0); err != nil {
 			return err
 		}
+		a.fillConnectionPool()
 		a.selectListScope(mobileclient.WorkspaceLocation{})
 		a.refreshSessionCatalogs()
 		a.home.Invalidate()
@@ -251,19 +252,17 @@ func (a *mobileApp) configureVerifiedRemoteAgent(w *mygo.Window, endpoint mobile
 	if !a.pageCurrent(w) {
 		return
 	}
-	newDevice := endpoint.DeviceID != a.endpoint.DeviceID
-	if err := a.switchSavedDevice(endpoint); err != nil {
+	dev, err := a.enrollDevice(endpoint)
+	if err != nil {
 		req.err = err.Error()
 		w.Invalidate()
 		return
 	}
-	if newDevice {
-		a.selectListScope(mobileclient.WorkspaceLocation{})
-		a.home.Invalidate()
-	}
+	a.selectListScope(mobileclient.WorkspaceLocation{})
+	a.home.Invalidate()
 	a.resetDeviceNavigation(func(err error) {
-		if err == nil && a.endpoint.DeviceID == endpoint.DeviceID {
-			a.openRemoteAgents(a.devices)
+		if err == nil && !dev.closed && dev.endpoint.DeviceID == endpoint.DeviceID {
+			dev.openRemoteAgents(a.devices)
 		}
 	})
 }

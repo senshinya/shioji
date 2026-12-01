@@ -27,7 +27,7 @@ func (a *mobileApp) openInterfaceFont(parent *mygo.Window, commit func()) {
 	reset := func() { list = ui.ListState{} }
 	w = a.page("界面字体", func(c *ui.Context) {
 		p := palette(c)
-		selected := a.model.Preferences.Normalized().InterfaceFont
+		selected := a.preferences.Normalized().InterfaceFont
 		matches := families
 		if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
 			matches = nil
@@ -62,7 +62,7 @@ func (a *mobileApp) openInterfaceFont(parent *mygo.Window, commit func()) {
 							return
 						}
 						if family != selected {
-							a.model.Preferences.InterfaceFont = family
+							a.preferences.InterfaceFont = family
 							commit()
 						}
 						w.Pop()

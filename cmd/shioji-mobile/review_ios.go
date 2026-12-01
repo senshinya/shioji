@@ -62,8 +62,9 @@ type splitReview struct {
 }
 
 func (a *mobileApp) currentSplitReview() splitReview {
-	if a.review != nil {
-		return splitReview{owner: a, state: a.review, right: a.reviewBelongsToParallel(a.review)}
+	left := a.focusDevice()
+	if left.review != nil {
+		return splitReview{owner: left, state: left.review, right: left.reviewBelongsToParallel(left.review)}
 	}
 	if pane := a.parallelDevice; pane != nil && pane.review != nil {
 		return splitReview{owner: pane, state: pane.review, right: true}
@@ -545,12 +546,12 @@ func (a *mobileApp) reviewCommand(r *reviewState, method string, input any, appl
 		finish(nil, errors.New("连接执行设备后读取改动"))
 		return
 	}
-	controller, selection := a.controller, a.deviceSelection
+	controller, model := a.controller, a.model
 	if !a.controller.Do(app.Job{Method: method, Input: input, ConnectionEpoch: epoch, Apply: func(_ *app.Model, data json.RawMessage, err error) {
 		if r.request != request || !a.pageCurrent(r.parent) {
 			return
 		}
-		if epoch != a.model.ConnectionEpoch || controller != a.controller || selection != a.deviceSelection {
+		if a.closed || epoch != a.model.ConnectionEpoch || controller != a.controller || model != a.model {
 			err = errors.New("连接已改变，请重试")
 		}
 		finish(data, err)

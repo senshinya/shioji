@@ -96,7 +96,7 @@ func TestMobileToolGroupHeadingOmitsSettledOutcome(t *testing.T) {
 				Items:    tc.items,
 				History:  &domain.HistoryWindow{First: 1, Last: int64(len(tc.items))},
 			}
-			a := &mobileApp{model: m, history: make(map[string]*ui.ListState)}
+			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
 			tester := ui.NewTester(func(c *ui.Context) {
 				ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
 					s := a.session()
@@ -144,7 +144,7 @@ func TestMobileToolGroupMacAlignedPitchAndAlignment(t *testing.T) {
 		},
 		History: &domain.HistoryWindow{First: 1, Last: 5},
 	}
-	a := &mobileApp{model: m, history: make(map[string]*ui.ListState)}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
 			s := a.session()

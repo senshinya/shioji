@@ -343,7 +343,8 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.openSession(review.ID)
 	case "transcript-tool-tail", "transcript-tool-tail-completed", "transcript-tool-tail-settled", "transcript-tool-tail-disclosure", "transcript-tool-arrival", "running-session-entry", "running-session-cold-entry":
 		a.seedArtboardConversation(false)
-		a.model.Preferences.CollapseLatestTools = false
+		a.preferences.CollapseLatestTools = false
+		a.syncPreferences()
 		detail := a.model.Details[review.ID]
 		detail.Session.Status = domain.ExecutionRunning
 		detail.Session.Title = "核对会话工具状态"
@@ -514,7 +515,8 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.openSession(review.ID)
 	case "tool-reasoning", "tool-reasoning-folded":
 		a.seedArtboardConversation(false)
-		a.model.Preferences.CollapseLatestTools = false
+		a.preferences.CollapseLatestTools = false
+		a.syncPreferences()
 		detail := a.model.Details[review.ID]
 		detail.HistoryLoaded = true
 		detail.Session.Title = "检查会话记录"

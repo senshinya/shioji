@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	"github.com/egoist/mygo"
 
@@ -60,7 +61,6 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 	ctx, cancel := context.WithCancel(context.Background())
 	scan := &attentionShortcutScan{cancel: cancel}
 	a.attentionShortcut = scan
-	m := a.model
 	finish := func(target attentionTarget, partial bool) {
 		if a.attentionShortcut != scan {
 			return
@@ -77,7 +77,7 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 				return
 			}
 			a.cancelAttentionShortcut()
-			if err != nil || !current || a.model != m || !a.pageCurrent(source) ||
+			if err != nil || !current || !a.pageCurrent(source) ||
 				a.draftPage != nil && a.draftPage != source {
 				return
 			}
@@ -95,7 +95,7 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 			}
 			if draft := a.draftPage; draft != nil {
 				draft.OnClosed(func() {
-					if a.model == m && a.draftPage == nil {
+					if a.draftPage == nil {
 						a.openSessionListTarget(next)
 					}
 				})
@@ -110,27 +110,48 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 		})
 	}
 
-	var devices []savedMobileDevice
-	for _, device := range a.savedDevices.Devices {
-		if !a.preview && device.Endpoint.DeviceID != a.endpoint.DeviceID {
-			devices = append(devices, device)
+	orderedPool := func() []*mobileApp {
+		pool := make([]*mobileApp, 0, len(a.poolDevices)+1)
+		if focused := a.focusDevice(); focused != nil {
+			pool = append(pool, focused)
+		}
+		for _, dev := range a.allPoolDevices() {
+			if !slices.Contains(pool, dev) {
+				pool = append(pool, dev)
+			}
+		}
+		return pool
+	}
+	for _, dev := range orderedPool() {
+		if dev.model.Connected {
+			if request := dev.currentAttentionEntries().firstRequest(dev.model.Snapshot); request.session != "" {
+				finish(request, false)
+				return
+			}
 		}
 	}
-	if m.Connected {
-		if request := a.currentAttentionEntries().firstRequest(m.Snapshot); request.session != "" {
-			finish(request, false)
-			return
+	var devices []savedMobileDevice
+	for _, device := range a.savedDevices.Devices {
+		if !a.preview && a.poolDevice(device.Endpoint.DeviceID) == nil {
+			devices = append(devices, device)
 		}
 	}
 	resolve := func(catalogs []mobileclient.DeviceCatalog, partial bool) {
 		var firstReply attentionTarget
-		if m.Connected {
-			local := a.currentAttentionEntries()
-			if request := local.firstRequest(m.Snapshot); request.session != "" {
+		disconnected := false
+		for _, dev := range orderedPool() {
+			if !dev.model.Connected {
+				if dev.endpoint.DeviceID != "" {
+					disconnected = true
+				}
+				continue
+			}
+			local := dev.currentAttentionEntries()
+			if request := local.firstRequest(dev.model.Snapshot); request.session != "" {
 				finish(request, false)
 				return
 			}
-			if len(local.replies) != 0 {
+			if firstReply.session == "" && len(local.replies) != 0 {
 				firstReply = replyAttentionTarget(local.replies[0])
 			}
 		}
@@ -148,7 +169,7 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 				firstReply = replyAttentionTarget(entries.replies[0])
 			}
 		}
-		finish(firstReply, partial || !m.Connected && a.endpoint.DeviceID != "")
+		finish(firstReply, partial || disconnected)
 	}
 	if len(devices) == 0 {
 		resolve(nil, false)
@@ -188,7 +209,7 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 			}
 		}
 		mygo.RunOnMain(func() {
-			if a.attentionShortcut == scan && a.model == m {
+			if a.attentionShortcut == scan {
 				resolve(catalogs, false)
 			}
 		})

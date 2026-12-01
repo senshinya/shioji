@@ -77,7 +77,7 @@ func TestMobileComposerExtraHeightTracksProgressWithoutLag(t *testing.T) {
 
 func TestMobileSessionGroupFoldDoesNotTriggerSiblingPositionLag(t *testing.T) {
 	m := app.NewModel()
-	a := &mobileApp{model: m}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
 	groups := []mobileSessionGroup{
 		{
 			key:   "g1",
@@ -134,7 +134,7 @@ func TestMobileToolResultPanelClearsListFollowAnimationDuringDisclosure(t *testi
 	session := domain.Session{ID: "s1", WorkspaceID: "w1"}
 	item := domain.Item{ID: "tool-1", Kind: "activity", Name: "读取文件", Text: "文件内容输出第一行\n第二行\n第三行", Final: true}
 	open := false
-	a := &mobileApp{model: m}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
 	list := ui.ListState{FollowEnd: true}
 	var sawFollowCleared bool
 
@@ -202,7 +202,7 @@ func TestMobileReasoningOmitsCompletedLabelAndMorphsInPlace(t *testing.T) {
 	item := domain.Item{ID: "r", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running"}
 	live := true
 	open := false
-	a := &mobileApp{model: m}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Padding(16).Children(func() {
 			a.reasoningItem(c.Key("reason"), nil, session, item, &open, nil, live, "正在思考", &started, nil, nil)

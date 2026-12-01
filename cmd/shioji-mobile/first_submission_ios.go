@@ -122,7 +122,7 @@ func (a *mobileApp) firstSubmissionFailed(first *mobileFirstSubmission) bool {
 
 func (a *mobileApp) completeDraftSubmission(id string) {
 	draft := a.draftPage
-	if draft == nil {
+	if draft == nil || (a.draftOwner != nil && a.draftOwner != a) {
 		return
 	}
 	a.goalEntranceSession = a.model.WorkKey(id, "")
@@ -132,7 +132,8 @@ func (a *mobileApp) completeDraftSubmission(id string) {
 	// On iPhone the draft is already a full-size conversation surface. Keep
 	// its transcript mounted as the provisional input receives a session ID.
 	if session := a.sessionByID(id); !isTablet() && a.chat == nil && session.ID != "" && a.firstSubmissionVisible(draft) {
-		a.draftPage, a.draftReturnSession = nil, ""
+		a.draftPage, a.draftOwner, a.draftReturnOwner, a.draftReturnSession = nil, nil, nil, ""
+		a.setFocusedDevice(a)
 		a.selectConversation(id, transcriptJump{})
 		a.mountConversationPage(draft, "", "", nil)
 		a.updateChatHeader()

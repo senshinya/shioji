@@ -121,9 +121,13 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 		readProblem = ""
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
-		active, dial := a.activeEndpoint(), a.routeDial()
+		dial := a.routeDial()
 		for _, source := range sources {
 			source.reading = true
+			var active mobileclient.Endpoint
+			if live := a.poolDevice(source.device.Endpoint.DeviceID); live != nil {
+				active = live.activeEndpoint()
+			}
 			go func() {
 				call, done := context.WithTimeout(ctx, 15*time.Second)
 				defer done()
@@ -155,7 +159,7 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 			return
 		}
 		if !a.preview {
-			if err := a.openDeviceFromResults(w, selection.workspace.DeviceID); err != nil {
+			if _, err := a.acquireDevice(selection.workspace.DeviceID, acquirePage); err != nil {
 				notice = err.Error()
 				w.Invalidate()
 				return
@@ -181,20 +185,24 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 	w = a.page("定时任务", func(c *ui.Context) {
 		if opening != nil {
 			selection := *opening
+			target := a.poolDevice(selection.workspace.DeviceID)
+			if a.preview {
+				target = a.focusDevice()
+			}
 			switch {
 			// The SSH handshake sets Connected before the Worker admits commands.
-			case a.preview || a.model.Connected && a.model.ConnectionEpoch != "" && selection.workspace.DeviceID == a.model.Snapshot.DeviceID:
+			case a.preview || target != nil && target.model.Connected && target.model.ConnectionEpoch != "" && selection.workspace.DeviceID == target.model.Snapshot.DeviceID:
 				opening = nil
-				workspace := a.workspace(selection.workspace.WorkspaceID)
+				workspace := target.workspace(selection.workspace.WorkspaceID)
 				switch {
-				case selection.upgrade || !a.preview && a.model.WorkerMinor < protocol.ScheduleMinor:
-					a.openWorker(w)
+				case selection.upgrade || !a.preview && target.model.WorkerMinor < protocol.ScheduleMinor:
+					target.openWorker(w)
 				case workspace.ID == "" || workspace.DeviceID != selection.workspace.DeviceID:
 					notice = "工作区已变化，请重新选择"
 				case workspace.Archived:
 					notice = "请选择未归档的工作区"
 				default:
-					a.openScheduleEditor(w, domain.Schedule{WorkspaceID: workspace.ID}, read)
+					target.openScheduleEditor(w, domain.Schedule{WorkspaceID: workspace.ID}, read)
 				}
 			case !c.Now().Before(selection.deadline):
 				opening, notice = nil, "无法连接任务所属设备"

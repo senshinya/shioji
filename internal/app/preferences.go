@@ -9,6 +9,12 @@ import (
 	"shioji/internal/domain"
 )
 
+const (
+	DefaultMobileMaxConnections = 5
+	MinMobileMaxConnections     = 1
+	MaxMobileMaxConnections     = 20
+)
+
 // ClientPreferences are local presentation and input choices, never worker policy.
 type ClientPreferences struct {
 	Appearance              string                   `json:"appearance"`
@@ -19,6 +25,7 @@ type ClientPreferences struct {
 	ReduceMotion            bool                     `json:"reduceMotion"`
 	CollapseLatestTools     bool                     `json:"collapseLatestTools"`
 	HistoryPageRounds       int                      `json:"historyPageRounds"`
+	MobileMaxConnections    int                      `json:"mobileMaxConnections,omitempty"`
 	MobileReturnSends       bool                     `json:"mobileReturnSends,omitempty"`
 	MobileComposerShortcuts *ComposerShortcuts       `json:"mobileComposerShortcuts,omitempty"`
 	Shortcuts               ComposerShortcuts        `json:"shortcuts"`
@@ -160,6 +167,9 @@ func (p ClientPreferences) Normalized() ClientPreferences {
 	if p.HistoryPageRounds < 1 || p.HistoryPageRounds > domain.MaxHistoryRounds {
 		p.HistoryPageRounds = domain.DefaultHistoryRounds
 	}
+	if p.MobileMaxConnections < MinMobileMaxConnections || p.MobileMaxConnections > MaxMobileMaxConnections {
+		p.MobileMaxConnections = DefaultMobileMaxConnections
+	}
 	if p.Notifications == nil {
 		p.Notifications = &NotificationPreferences{Foreground: true, Completed: true, Attention: true, Failed: true, Sound: true}
 	}
@@ -182,6 +192,13 @@ func (p ClientPreferences) Normalized() ClientPreferences {
 		p.MobileComposerShortcuts = nil
 	}
 	return p
+}
+
+func (p ClientPreferences) MobileConnectionLimit() int {
+	if p.MobileMaxConnections < MinMobileMaxConnections || p.MobileMaxConnections > MaxMobileMaxConnections {
+		return DefaultMobileMaxConnections
+	}
+	return p.MobileMaxConnections
 }
 
 // SetShortcut leaves all bindings intact when the new combination conflicts.

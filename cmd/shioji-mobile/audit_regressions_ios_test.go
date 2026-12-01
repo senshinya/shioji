@@ -51,7 +51,7 @@ func TestAuditMobileFormActionsAndValidation(t *testing.T) {
 			wantError: "请填写启用缓存"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &mobileApp{model: app.NewModel()}
+			a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
 			a.model.Connected = true
 			requests := []domain.PendingRequest{{ID: "form", SessionID: "session", Title: "配置", Revision: 1, Kind: "form",
 				State: domain.RequestPending, Fields: tc.fields}}

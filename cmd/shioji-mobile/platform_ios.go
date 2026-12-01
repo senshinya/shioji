@@ -92,7 +92,7 @@ func (a *mobileApp) configureUIKit() {
 	args := map[string]any{"home": a.home.NativeHandle(), "devices": a.devices.NativeHandle(),
 		"settings": a.settings.NativeHandle(), "minimumWidth": mobileclient.SidebarMinWidth,
 		"composeIcon": tabIconImage(composeSymbol), "appearance": nativeAppearance(),
-		"reduceMotion": a.model.Preferences.ReduceMotion,
+		"reduceMotion": a.preferences.ReduceMotion,
 		"shortcuts": slices.Concat(conversationShortcuts, interfaceShortcuts)}
 	if isTablet() {
 		detail := a.page("", a.detailView)
@@ -168,14 +168,15 @@ func (a *mobileApp) configureUIKit() {
 		}
 		wasWide := a.wide
 		if wasWide && !wide {
-			a.suspendRightPaneFind()
+			a.focusDevice().suspendRightPaneFind()
 		}
 		a.wide, a.widthReported = wide, true
 		if a.draftPage == nil {
+			left := a.focusDevice()
 			if wide && a.chat != nil {
 				a.callUIKit("popPage", map[string]uintptr{"window": a.chat.NativeHandle()}, nil)
-			} else if wasWide && !wide && a.model.SessionID != "" && a.chat == nil {
-				a.pushConversation(a.home)
+			} else if wasWide && !wide && left.model.SessionID != "" && a.chat == nil {
+				left.pushConversation(a.home)
 			}
 		}
 		a.openPreviewRoute()
@@ -295,7 +296,7 @@ func (a *mobileApp) toggleSessionSearch(fromSplit bool) {
 func (a *mobileApp) showSessionSearch() {
 	anchor := a.searchAnchor
 	a.callUIKit("search", map[string]any{"home": a.home.NativeHandle(), "toggle": true,
-		"anchor": [4]float32{anchor.X, anchor.Y, anchor.W, anchor.H}, "reduceMotion": a.model.Preferences.ReduceMotion}, nil)
+		"anchor": [4]float32{anchor.X, anchor.Y, anchor.W, anchor.H}, "reduceMotion": a.preferences.ReduceMotion}, nil)
 }
 
 func (a *mobileApp) openPreviewRoute() {
@@ -329,7 +330,7 @@ type nativePageOptions struct {
 
 func (a *mobileApp) configureNativePage(page *mygo.Window, options nativePageOptions, done func(error)) {
 	options.Window = page.NativeHandle()
-	options.ReduceMotion = a.model.Preferences.ReduceMotion
+	options.ReduceMotion = a.preferences.ReduceMotion
 	a.callUIKit("configurePage", options, done)
 }
 

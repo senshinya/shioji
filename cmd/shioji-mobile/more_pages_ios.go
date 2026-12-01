@@ -89,7 +89,7 @@ func (a *mobileApp) runPageJobResult(ctx context.Context, w *mygo.Window, state 
 	if state.busy || !a.pageCurrent(w) {
 		return
 	}
-	selection := a.deviceSelection
+	model := a.model
 	controller := a.controller
 	state.err = ""
 	if a.controller == nil || !a.model.Connected {
@@ -101,7 +101,7 @@ func (a *mobileApp) runPageJobResult(ctx context.Context, w *mygo.Window, state 
 	if !a.controller.Do(app.Job{Context: ctx, Method: method, Input: input, ConnectionEpoch: a.model.ConnectionEpoch, Prepare: prepare,
 		Apply: func(_ *app.Model, data json.RawMessage, err error) {
 			state.busy = false
-			if !a.pageCurrent(w) || a.deviceSelection != selection || a.controller != controller || ctx != nil && ctx.Err() != nil {
+			if a.closed || !a.pageCurrent(w) || a.model != model || a.controller != controller || ctx != nil && ctx.Err() != nil {
 				return
 			}
 			if err = result(data, err); err != nil {

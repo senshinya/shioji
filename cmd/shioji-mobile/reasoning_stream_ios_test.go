@@ -32,8 +32,9 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 		},
 	}
 	a := &mobileApp{
-		model:   m,
-		history: make(map[string]*ui.ListState),
+		mobileShared: newMobileShared(),
+		model:        m,
+		history:      make(map[string]*ui.ListState),
 	}
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
@@ -124,9 +125,11 @@ func TestMobileToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *test
 		},
 	}
 	a := &mobileApp{
-		model:   m,
-		history: make(map[string]*ui.ListState),
+		mobileShared: newMobileShared(),
+		model:        m,
+		history:      make(map[string]*ui.ListState),
 	}
+	a.preferences.CollapseLatestTools = true
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
 			s := a.session()
@@ -192,8 +195,9 @@ func TestMobileReasoningRendersMarkdown(t *testing.T) {
 		},
 	}
 	a := &mobileApp{
-		model:   m,
-		history: make(map[string]*ui.ListState),
+		mobileShared: newMobileShared(),
+		model:        m,
+		history:      make(map[string]*ui.ListState),
 	}
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {

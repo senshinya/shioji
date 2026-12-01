@@ -317,19 +317,20 @@ func (a *mobileApp) openLegacyMigration(parent *mygo.Window, endpoint mobileclie
 			switch {
 			case verified.DeviceID != "":
 				primaryAction(c, "连接设备", func() {
-					if err := a.switchSavedDevice(verified); err != nil {
+					dev, err := a.enrollDevice(verified)
+					if err != nil {
 						req.err = err.Error()
 						w.Invalidate()
 						return
 					}
 					a.resetDeviceNavigation(func(err error) {
-						if err != nil || a.endpoint.DeviceID != device {
+						if err != nil || dev.closed || dev.endpoint.DeviceID != device {
 							return
 						}
 						if known {
-							a.openDevice(a.devices)
+							dev.openDevice(a.devices)
 						} else {
-							a.openRemoteAgents(a.devices)
+							dev.openRemoteAgents(a.devices)
 						}
 					})
 				})

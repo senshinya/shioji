@@ -27,143 +27,155 @@ import (
 	"shioji/internal/tailnet"
 )
 
-type mobileApp struct {
-	model                     *app.Model
-	controller                *app.Controller
-	cancel                    context.CancelFunc
-	directory                 string
-	rootDirectory             string
-	savedDevices              savedMobileDevices
-	legacyMigrations          map[string]mobileLegacyReceipt
-	legacyMigrationLoadError  error
-	workerPreparations        map[string]mobileServicePreparation
-	workerPreparationError    error
-	sessionPins               []app.SessionLocation
-	pinLoadError              error
-	navigationOrder           mobileclient.NavigationOrder
-	navigationOrderLoadError  error
-	navigationOrderingOpen    bool
-	sessionCatalogs           map[string]mobileclient.DeviceCatalog
-	sessionCatalogCancel      context.CancelFunc
-	catalogNextRefresh        time.Time
-	sessionListNotice         string
-	workspaceArchiveRequest   mobileRequest
-	sessionArchiveRequest     mobileRequest
-	operationHistory          mobileclient.OperationFeedbackHistory
-	sessionListOpening        *sessionListTarget
-	sessionOpening            *sessionListTarget
-	sessionLoadingTarget      string
-	attentionShortcut         *attentionShortcutScan
-	attentionFeedback         attentionShortcutFeedback
-	sessionGroupings          sessionGroupingSettings
-	sessionListMenu           mobileContextMenu
-	detailQueueMenu           mobileContextMenu
-	previewResources          *previewImageResources
-	previewLinkedResource     app.LinkedFile
-	previewLatestHistory      *domain.SessionDetail
-	notifications             mobileNotifications
-	tailnetNode               *tailnet.Node
-	tailnetStatus             tailnet.Snapshot
-	tailnetLastPeers          []tailnet.Peer
-	tailnetPending            string
-	forwards                  *portforward.Manager
-	forwardedPageOpen         bool
-	linkExport                *mobileLinkExport
-	agentSignIns              map[string]*mobileAgentSignIn
-	agentSettingsDrafts       map[[2]string]*mobileAgentSettingsDraft
-	mcpDrafts                 map[[2]string]*mobileToolEditor
-	hookReceipts              map[mobileHookSlot]*mobileHookReceipts
-	compactions               map[app.WorkKey]*mobileCompaction
-	sessionStops              map[app.WorkKey]*mobileSessionStop
-	queueSaves                map[app.WorkKey]string
-	goalOperations            map[app.WorkKey]*mobileGoalOperation
-	goalEntranceSession       app.WorkKey
-	sessionReloads            map[mobileclient.SessionReloadTarget]*mobileSessionReload
-	reloadStorageError        string
-	windows                   map[*mygo.Window]bool
-	pageDevice                map[*mygo.Window]uint64
-	deviceSelection           uint64
-	home                      *mygo.Window
-	devices                   *mygo.Window
-	settings                  *mygo.Window
-	settingsQuery             string
-	detail                    *mygo.Window
-	chat                      *mygo.Window
-	chatPending               bool
-	chatTitle, chatScope      string
-	homeComposeBounds         ui.Rect
-	ipadEmptyShownSidebar     bool
-	inlineSearchScope         string // "" = all, "workspace" = current workspace, "active" = exclude archive
-	newSessionSend            *mobileFirstSubmission
-	promotedDraftSession      string
-	promotedDraftOperation    string
-	lastConversation          app.SessionLocation
-	previousConversation      app.SessionLocation
-	draftPage                 *mygo.Window
-	draftReturnSession        string
-	stateWriter               *app.StateWriter
-	draftEncodingFailed       bool
-	catalogWriter             *app.StateWriter
-	cachedGeneration          string
-	cachedSequence            int64
-	review                    *reviewState
-	conversationEditor        *mobileDraftEditor
-	parallel                  string
-	parallelDevice            *mobileApp
-	parallelOwner             *mobileApp
-	parallelEditor            *mobileDraftEditor
-	draftAttachmentUploads    map[mobileDraftUploadKey]*mobileDraftUpload
-	endpoint                  mobileclient.Endpoint
-	signer                    ssh.Signer
-	setupError                string
-	archive                   bool
-	archivePages              map[uintptr]*mygo.Window
-	archiveConfirmation       *mygo.Window
-	deviceSwitchConfirmation  *mygo.Window
-	archiveDeletion           *mobileArchiveDeletion
-	filter                    mobileclient.WorkspaceLocation
-	inlineSearch              mobileContentSearch
-	searching                 bool
-	searchAfterDetailBlur     bool
-	prominentCompose          bool
-	history                   map[string]*ui.ListState
-	importCompletions         map[app.WorkKey]*mobileImportCompletion
-	historyJump               transcriptJump
-	latestSessionEntry        string
-	reduceConversationMotion  bool
-	forkMotionTarget          mobileForkPosition
+type mobileShared struct {
+	rootDirectory            string
+	preferences              app.ClientPreferences
+	prefsWriter              *app.StateWriter
+	prefsEncodingFailed      bool
+	devicePool               *mobileclient.ConnectionPool
+	poolDevices              map[string]*mobileApp
+	focusedDeviceID          string
+	savedDevices             savedMobileDevices
+	legacyMigrations         map[string]mobileLegacyReceipt
+	legacyMigrationLoadError error
+	workerPreparations       map[string]mobileServicePreparation
+	workerPreparationError   error
+	sessionPins              []app.SessionLocation
+	pinLoadError             error
+	navigationOrder          mobileclient.NavigationOrder
+	navigationOrderLoadError error
+	navigationOrderingOpen   bool
+	sessionCatalogs          map[string]mobileclient.DeviceCatalog
+	sessionCatalogCancel     context.CancelFunc
+	catalogNextRefresh       time.Time
+	sessionListNotice        string
+	workspaceArchiveRequest  mobileRequest
+	sessionArchiveRequest    mobileRequest
+	operationHistory         mobileclient.OperationFeedbackHistory
+	sessionListOpening       *sessionListTarget
+	sessionOpening           *sessionListTarget
+	sessionLoadingTarget     string
+	attentionShortcut        *attentionShortcutScan
+	attentionFeedback        attentionShortcutFeedback
+	sessionGroupings         sessionGroupingSettings
+	sessionListMenu          mobileContextMenu
+	detailQueueMenu          mobileContextMenu
+	previewLinkedResource    app.LinkedFile
+	previewLatestHistory     *domain.SessionDetail
+	notifications            mobileNotifications
+	tailnetNode              *tailnet.Node
+	tailnetStatus            tailnet.Snapshot
+	tailnetLastPeers         []tailnet.Peer
+	tailnetPending           string
+	forwards                 *portforward.Manager
+	forwardedPageOpen        bool
+	linkExport               *mobileLinkExport
+	sessionReloads           map[mobileclient.SessionReloadTarget]*mobileSessionReload
+	reloadStorageError       string
+	windows                  map[*mygo.Window]bool
+	windowOwner              map[*mygo.Window]*mobileApp
+	home                     *mygo.Window
+	devices                  *mygo.Window
+	settings                 *mygo.Window
+	settingsQuery            string
+	detail                   *mygo.Window
+	chat                     *mygo.Window
+	chatOwner                *mobileApp
+	chatPending              bool
+	chatTitle, chatScope     string
+	homeComposeBounds        ui.Rect
+	ipadEmptyShownSidebar    bool
+	inlineSearchScope        string // "" = all, "workspace" = current workspace, "active" = exclude archive
+	lastConversation         app.SessionLocation
+	previousConversation     app.SessionLocation
+	draftPage                *mygo.Window
+	draftOwner               *mobileApp
+	draftReturnSession       string
+	draftReturnOwner         *mobileApp
+	parallelDevice           *mobileApp
+	signer                   ssh.Signer
+	setupError               string
+	archive                  bool
+	archivePages             map[uintptr]*mygo.Window
+	archiveConfirmation      *mygo.Window
+	archiveDeletion          *mobileArchiveDeletion
+	filter                   mobileclient.WorkspaceLocation
+	inlineSearch             mobileContentSearch
+	searching                bool
+	searchAfterDetailBlur    bool
+	prominentCompose         bool
+	reduceConversationMotion bool
 	composerKeyboardDismissed uintptr
-	keyboardMotion            mobileKeyboardMotion
-	searchAnchor              ui.Rect
-	replyActivation           uint64
-	find                      *mobileConversationFind
-	findShortcutPage          *mygo.Window
-	parallelFind              *mobileConversationFind
-	parallelFindQueries       map[mobileFindLocation]string
-	parallelFindHandle        ui.Handle
-	toolTimelines             map[app.WorkKey]*mobileToolTimeline
-	historyRequests           map[app.WorkKey]*mobileHistoryRequest
-	transcriptImages          *mobileImageCache
-	displayAttachmentCaches   map[string]*app.AttachmentCache
-	preview                   bool
-	requestReveal             mobileRequestReveal
-	previewRoute              string
-	previewDeviceName         string
-	previewSessionOpening     bool
+	keyboardMotion           mobileKeyboardMotion
+	searchAnchor             ui.Rect
+	replyActivation          uint64
+	findShortcutPage         *mygo.Window
+	parallelFindHandle       ui.Handle
+	preview                  bool
+	previewRoute             string
+	previewDeviceName        string
+	previewSessionOpening    bool
 	previewConversationMotion string
-	previewReviewBoard        bool
-	previewDisabledSkills     map[string]bool
-	previewSkillRevision      int
-	previewSkillFailure       bool
-	previewHooks              *mobilePreviewHooks
-	previewCompaction         *mobilePreviewCompaction
-	previewReload             *mobilePreviewReload
-	previewFind               bool
-	previewReferenceKeyboard  bool
-	uiConfigured              bool
-	widthReported             bool
-	wide                      bool
-	zoomFeedback              *mygo.Window
+	previewReviewBoard       bool
+	previewDisabledSkills    map[string]bool
+	previewSkillRevision     int
+	previewSkillFailure      bool
+	previewHooks             *mobilePreviewHooks
+	previewCompaction        *mobilePreviewCompaction
+	previewReload            *mobilePreviewReload
+	previewFind              bool
+	previewReferenceKeyboard bool
+	uiConfigured             bool
+	widthReported            bool
+	wide                     bool
+	zoomFeedback             *mygo.Window
+}
+
+type mobileApp struct {
+	*mobileShared
+	owner                   *mobileApp
+	closed                  bool
+	model                   *app.Model
+	controller              *app.Controller
+	cancel                  context.CancelFunc
+	directory               string
+	endpoint                mobileclient.Endpoint
+	stateWriter             *app.StateWriter
+	draftEncodingFailed     bool
+	catalogWriter           *app.StateWriter
+	cachedGeneration        string
+	cachedSequence          int64
+	previewResources        *previewImageResources
+	agentSignIns            map[string]*mobileAgentSignIn
+	agentSettingsDrafts     map[[2]string]*mobileAgentSettingsDraft
+	mcpDrafts               map[[2]string]*mobileToolEditor
+	hookReceipts            map[mobileHookSlot]*mobileHookReceipts
+	compactions             map[app.WorkKey]*mobileCompaction
+	sessionStops            map[app.WorkKey]*mobileSessionStop
+	queueSaves              map[app.WorkKey]string
+	goalOperations          map[app.WorkKey]*mobileGoalOperation
+	goalEntranceSession     app.WorkKey
+	newSessionSend          *mobileFirstSubmission
+	promotedDraftSession    string
+	promotedDraftOperation  string
+	review                  *reviewState
+	conversationEditor      *mobileDraftEditor
+	parallel                string
+	parallelEditor          *mobileDraftEditor
+	draftAttachmentUploads  map[mobileDraftUploadKey]*mobileDraftUpload
+	history                 map[string]*ui.ListState
+	importCompletions       map[app.WorkKey]*mobileImportCompletion
+	historyJump             transcriptJump
+	latestSessionEntry      string
+	forkMotionTarget        mobileForkPosition
+	find                    *mobileConversationFind
+	parallelFind            *mobileConversationFind
+	parallelFindQueries     map[mobileFindLocation]string
+	toolTimelines           map[app.WorkKey]*mobileToolTimeline
+	historyRequests         map[app.WorkKey]*mobileHistoryRequest
+	transcriptImages        *mobileImageCache
+	displayAttachmentCaches map[string]*app.AttachmentCache
+	requestReveal           mobileRequestReveal
 }
 
 func main() {
@@ -178,8 +190,11 @@ func main() {
 		a.openQueuedNotification()
 	})
 	mygo.App.WhenReady(func() {
-		a = &mobileApp{model: app.NewModel(), windows: map[*mygo.Window]bool{}, pageDevice: map[*mygo.Window]uint64{}, history: map[string]*ui.ListState{},
-			sessionReloads: make(map[mobileclient.SessionReloadTarget]*mobileSessionReload)}
+		a = &mobileApp{
+			mobileShared: newMobileShared(),
+			model:        app.NewModel(),
+			history:      map[string]*ui.ListState{},
+		}
 		a.notifications.toOpen = initialNotification
 		base, err := os.UserConfigDir()
 		if err == nil {
@@ -195,19 +210,25 @@ func main() {
 			a.preview = true
 			a.previewRoute = strings.TrimPrefix(os.Args[1], "--preview-")
 			a.seedPreview()
+			a.preferences = a.model.Preferences.Normalized()
 		} else if a.directory != "" {
-			a.load()
+			a.loadLegacyEndpoint()
 			a.loadSavedDevices()
+			a.loadPreferences()
 			a.loadLegacyMigrations()
 			a.loadWorkerPreparations()
 			a.loadSessionPins()
 			a.loadSessionBrowsing()
 			a.loadSessionReloads()
 			a.loadNotificationRoutes()
-			a.stateWriter = a.newDraftWriter()
-			a.catalogWriter = app.NewStateWriter(filepath.Join(a.directory, "catalog.json"))
+			if len(a.savedDevices.Devices) == 0 && a.endpoint.Address != "" {
+				a.loadDeviceFiles()
+				a.model.Preferences = a.preferences.Normalized()
+				a.stateWriter = a.newDraftWriter()
+				a.catalogWriter = app.NewStateWriter(filepath.Join(a.directory, "catalog.json"))
+			}
 		}
-		mygo.Theme.SetSource(mygo.ThemeSource(a.model.Preferences.Appearance))
+		mygo.Theme.SetSource(mygo.ThemeSource(a.preferences.Appearance))
 		a.start()
 	})
 	mygo.App.Run()
@@ -216,6 +237,7 @@ func main() {
 func (a *mobileApp) start() {
 	mygo.App.OnDidBecomeActive(func() {
 		a.replyActivation++
+		a.retryDisconnectedPoolDevices()
 		a.refreshSessionCatalogs()
 		a.refresh()
 	})
@@ -234,11 +256,12 @@ func (a *mobileApp) start() {
 		log.Fatal(err)
 	}
 	a.startTailnet()
-	if a.endpoint.Address != "" {
-		a.connect(a.endpoint)
-		a.refreshSessionCatalogs()
-	}
 	if !a.preview {
+		if len(a.savedDevices.Devices) > 0 {
+			a.fillConnectionPool()
+		} else if a.endpoint.Address != "" {
+			a.connect(a.endpoint)
+		}
 		a.forwards = portforward.New(context.Background(), func(_ []portforward.Mapping) { mygo.RunOnMain(a.refresh) })
 	}
 	a.configureUIKit()
@@ -246,18 +269,18 @@ func (a *mobileApp) start() {
 
 func (a *mobileApp) page(title string, draw func(*ui.Context)) *mygo.Window {
 	var w *mygo.Window
-	owner := a.deviceSelection
 	w = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(func(c *ui.Context) {
-		c.SetZoom(a.splitRoot().model.Preferences.InterfaceZoom * mobileBaselineZoom)
-		if font := a.splitRoot().model.Preferences.InterfaceFont; font != "" && font != "system-ui" {
+		prefs := a.preferences.Normalized()
+		c.SetZoom(prefs.InterfaceZoom * mobileBaselineZoom)
+		if font := prefs.InterfaceFont; font != "" && font != "system-ui" {
 			theme := *c.Theme()
 			theme.Font = font + ", system-ui"
 			c.SetTheme(&theme)
 		}
-		c.ReduceMotion(a.model.Preferences.ReduceMotion)
+		c.ReduceMotion(prefs.ReduceMotion)
 		c.Root().Background(palette(c).canvas)
 		if w != nil && !a.pageCurrent(w) {
-			mobilePageBody(c, func() { mobileMessage(c, "执行设备已切换，请返回重新打开此页面。") })
+			mobilePageBody(c, func() { mobileMessage(c, "设备连接已释放，请返回重新打开此页面。") })
 			return
 		}
 		draw(c)
@@ -274,8 +297,12 @@ func (a *mobileApp) page(title string, draw func(*ui.Context)) *mygo.Window {
 		}
 	}), Hidden: true})
 	a.windows[w] = true
-	a.pageDevice[w] = owner
-	w.OnClosed(func() { delete(a.windows, w); delete(a.pageDevice, w) })
+	a.windowOwner[w] = a
+	w.OnClosed(func() {
+		delete(a.windows, w)
+		delete(a.windowOwner, w)
+		a.enforceConnectionLimit()
+	})
 	return w
 }
 
@@ -284,11 +311,17 @@ func (a *mobileApp) rootPage(w *mygo.Window) bool {
 }
 
 func (a *mobileApp) pageCurrent(w *mygo.Window) bool {
-	if a.parallelOwner != nil && a.parallelOwner.parallelDevice != a {
+	if w == nil || a.closed {
 		return false
 	}
-	owner, ok := a.pageDevice[w]
-	return ok && (a.rootPage(w) || owner == a.deviceSelection || a.archivePages[w.NativeHandle()] == w)
+	if !a.windows[w] {
+		return false
+	}
+	if a.rootPage(w) || w == a.chat || w == a.draftPage || a.archivePages[w.NativeHandle()] == w {
+		return true
+	}
+	owner := a.windowOwner[w]
+	return owner == nil || !owner.closed
 }
 
 func (a *mobileApp) resetDeviceNavigation(done func(error)) {
@@ -300,9 +333,15 @@ func (a *mobileApp) resetDeviceNavigation(done func(error)) {
 }
 
 func (a *mobileApp) refresh() {
-	a.collectOperationFeedback()
-	for w := range a.windows {
-		if w != a.detail || a.draftPage == nil {
+	root := a.splitRoot()
+	for _, dev := range root.allPoolDevices() {
+		dev.collectOperationFeedback()
+	}
+	if len(root.poolDevices) == 0 {
+		root.collectOperationFeedback()
+	}
+	for w := range root.windows {
+		if w != root.detail || root.draftPage == nil {
 			w.Invalidate()
 		}
 	}
@@ -332,7 +371,7 @@ func (a *mobileApp) selectConversation(id string, jump transcriptJump) {
 			a.positionConversationEntry(id)
 		}
 		a.closeConversationFind()
-		if a.parallelOwner != nil {
+		if a.isParallelPane() {
 			a.suspendParallelFind()
 		}
 		a.historyJump = transcriptJump{}
@@ -342,8 +381,10 @@ func (a *mobileApp) selectConversation(id string, jump transcriptJump) {
 		delete(a.toolTimelines, a.model.WorkKey(id, ""))
 		a.model.PruneHistoryCache(id, a.parallel)
 		a.replaceReview(nil)
-		if pane := a.parallelDevice; pane != nil {
-			pane.replaceReview(nil)
+		if !a.isParallelPane() {
+			if pane := a.parallelDevice; pane != nil {
+				pane.replaceReview(nil)
+			}
 		}
 		a.model.SessionID = id
 		if session.ID != "" {
@@ -420,11 +461,10 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 			review.owner.replaceReview(nil)
 		}
 	}
+	a.setFocusedDevice(a)
 	a.selectConversation(id, jump)
 	if a.chat != nil {
-		// The shared conversation page can still be on the stack when an
-		// explicit navigation target comes from a newly connected device.
-		a.pageDevice[a.chat] = a.deviceSelection
+		a.chatOwner = a
 		a.updateChatHeader()
 		if !a.chatPending && a.sessionLoadingTarget != id {
 			a.callUIKit("showPage", map[string]uintptr{"window": a.chat.NativeHandle()}, nil)
@@ -441,8 +481,12 @@ func (a *mobileApp) updateChatHeader() {
 	if a.chat == nil || a.sessionOpening != nil {
 		return
 	}
-	s := a.session()
-	scope := a.conversationHeaderScope(s)
+	cur := a.chatOwner
+	if cur == nil {
+		cur = a.focusDevice()
+	}
+	s := cur.session()
+	scope := cur.conversationHeaderScope(s)
 	if s.Title == "" || s.Title == a.chatTitle && scope == a.chatScope {
 		return
 	}
@@ -450,7 +494,7 @@ func (a *mobileApp) updateChatHeader() {
 		a.chat.SetTitle(s.Title)
 	}
 	a.chatTitle, a.chatScope = s.Title, scope
-	a.callUIKit("conversationTitle", nativePageOptions{Window: a.chat.NativeHandle(), Title: s.Title, Subtitle: scope, InlineScope: isTablet(), ReduceMotion: a.model.Preferences.ReduceMotion}, nil)
+	a.callUIKit("conversationTitle", nativePageOptions{Window: a.chat.NativeHandle(), Title: s.Title, Subtitle: scope, InlineScope: isTablet(), ReduceMotion: a.preferences.ReduceMotion}, nil)
 }
 
 func (a *mobileApp) pushConversation(parent *mygo.Window) {
@@ -462,11 +506,15 @@ func (a *mobileApp) pushConversation(parent *mygo.Window) {
 		title, scope = opening.title, opening.scope
 	}
 	var menu mobileContextMenu
-	w := a.page(title, func(c *ui.Context) {
-		menu.drawQueues(c, a, a.chat)
-		a.conversation(c, a.chat, false)
+	w := a.splitRoot().page(title, func(c *ui.Context) {
+		cur := a.chatOwner
+		if cur == nil {
+			cur = a.focusDevice()
+		}
+		menu.drawQueues(c, cur, a.chat)
+		cur.conversation(c, a.chat, false)
 	})
-	menu.listen(a, w)
+	menu.listen(a.splitRoot(), w)
 	a.chatPending = true
 	a.mountConversationPage(w, title, scope, opening)
 	a.configureNativePage(w, nativePageOptions{Title: title, Subtitle: scope, InlineScope: isTablet()}, func(err error) {
@@ -479,36 +527,42 @@ func (a *mobileApp) pushConversation(parent *mygo.Window) {
 			parent.Push(w)
 			a.updateChatHeader()
 			if isTablet() {
-				a.callUIKit("tabsHidden", map[string]bool{"hidden": true, "reduceMotion": a.model.Preferences.ReduceMotion}, nil)
+				a.callUIKit("tabsHidden", map[string]bool{"hidden": true, "reduceMotion": a.preferences.ReduceMotion}, nil)
 			}
 		}
 	})
 }
 
 func (a *mobileApp) mountConversationPage(w *mygo.Window, title, scope string, opening *sessionListTarget) {
-	a.chat, a.chatTitle, a.chatScope = w, title, scope
+	a.chat, a.chatOwner, a.chatTitle, a.chatScope = w, a, title, scope
 	w.OnClosed(func() {
-		if a.find != nil && a.find.owner == w {
-			a.closeConversationFind()
+		if cur := a.chatOwner; cur != nil && cur.find != nil && cur.find.owner == w {
+			cur.closeConversationFind()
 		}
 		if a.chat == w {
-			a.chat, a.chatPending, a.chatTitle, a.chatScope = nil, false, "", ""
+			a.chat, a.chatOwner, a.chatPending, a.chatTitle, a.chatScope = nil, nil, false, "", ""
 		}
-		a.promotedDraftSession, a.promotedDraftOperation = "", ""
+		for _, dev := range a.allPoolDevices() {
+			dev.promotedDraftSession, dev.promotedDraftOperation = "", ""
+		}
 		a.sessionLoadingTarget = ""
 		if opening != nil && a.sessionOpening == opening {
 			a.sessionOpening = nil
 			a.cancelSessionListOpening()
 		}
 		if isTablet() {
-			a.callUIKit("tabsHidden", map[string]bool{"hidden": false, "reduceMotion": a.model.Preferences.ReduceMotion}, nil)
+			a.callUIKit("tabsHidden", map[string]bool{"hidden": false, "reduceMotion": a.preferences.ReduceMotion}, nil)
 		}
 		a.refresh()
 	})
 	mygo.SetBarItems(w,
 		mygo.BarItem{Title: "会话活动", Icon: toolbarImage(moreSymbol), OnClick: func() {
 			if a.sessionOpening == nil {
-				a.openActivity(w, a.model.SessionID)
+				cur := a.chatOwner
+				if cur == nil {
+					cur = a.focusDevice()
+				}
+				cur.openActivity(w, cur.model.SessionID)
 			}
 		}},
 	)
@@ -522,7 +576,29 @@ func (a *mobileApp) openDraft(parent *mygo.Window) {
 		}})
 		return
 	}
-	a.presentDraft(parent, false)
+	target := a.focusDevice()
+	if a.owner != nil {
+		target = a
+	}
+	if !target.hasActiveWorkspace() {
+		for _, ws := range a.orderedWorkspaces(a.browseCatalogs()) {
+			if dev, err := a.acquireDevice(ws.location.DeviceID, acquireDraft); err == nil {
+				dev.model.WorkspaceID = ws.location.WorkspaceID
+				target = dev
+				break
+			}
+		}
+	}
+	target.presentDraft(parent, false)
+}
+
+func (a *mobileApp) hasActiveWorkspace() bool {
+	for _, ws := range a.model.Snapshot.Workspaces {
+		if !ws.Archived {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
@@ -539,18 +615,28 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 			}
 		}
 	}
+	a.draftOwner = a
+	a.draftReturnOwner = a
 	a.draftReturnSession = a.model.SessionID
 	a.closeConversationFind()
 	a.model.SessionID = ""
 	a.rebindHomeDraftAttachments()
 	a.loadGit(a.model.WorkspaceID)
 	var w *mygo.Window
-	w = a.page("新建会话", func(c *ui.Context) {
+	w = a.splitRoot().page("新建会话", func(c *ui.Context) {
 		if a.chat == w {
-			a.conversation(c, w, false)
+			cur := a.chatOwner
+			if cur == nil {
+				cur = a.focusDevice()
+			}
+			cur.conversation(c, w, false)
 			return
 		}
-		a.newConversationView(c, startAtTop)
+		cur := a.draftOwner
+		if cur == nil {
+			cur = a.focusDevice()
+		}
+		cur.newConversationView(c, startAtTop)
 		startAtTop = false
 	})
 	a.draftPage = w
@@ -558,12 +644,16 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 		if a.draftPage != w {
 			return
 		}
-		a.draftPage = nil
-		if a.model.SessionID == "" && a.draftReturnSession != "" {
-			a.selectSession(a.draftReturnSession)
+		owner := a.draftOwner
+		retOwner := a.draftReturnOwner
+		retSession := a.draftReturnSession
+		a.draftPage, a.draftOwner, a.draftReturnOwner, a.draftReturnSession = nil, nil, nil, ""
+		if retOwner != nil && !retOwner.closed && retOwner.model.SessionID == "" && retSession != "" {
+			retOwner.selectSession(retSession)
 		}
-		a.draftReturnSession = ""
-		a.save()
+		if owner != nil && !owner.closed {
+			owner.save()
+		}
 		a.refresh()
 	})
 	if isTablet() {
@@ -614,7 +704,7 @@ func readCachedCatalog(directory, deviceID string) cachedCatalog {
 	return cachedCatalog{}
 }
 
-func (a *mobileApp) load() {
+func (a *mobileApp) loadLegacyEndpoint() {
 	data, err := os.ReadFile(filepath.Join(a.directory, "device.json"))
 	if err == nil {
 		err = json.Unmarshal(data, &a.endpoint)
@@ -622,8 +712,6 @@ func (a *mobileApp) load() {
 	if err != nil && !os.IsNotExist(err) {
 		a.setupError = err.Error()
 	}
-
-	a.loadDeviceFiles()
 }
 
 func (a *mobileApp) loadDeviceFiles() {
@@ -788,16 +876,13 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 		default:
 			a.model.Readiness = redactRuntimeReadiness(a.model.Readiness)
 			a.model.Snapshot.PendingRequests = mobileclient.LivePendingRequests(a.model)
-			if a.parallelOwner != nil {
-				a.model.Preferences = a.parallelOwner.model.Preferences
-				a.parallelOwner.home.Invalidate()
-			}
+			a.model.Preferences = a.preferences.Normalized()
 			if oldEpoch != a.model.ConnectionEpoch {
 				a.releaseMarkdownImages("")
 			}
 			if oldID != "" && a.model.SessionID == "" && a.sessionByID(oldID).ID == "" {
 				controller.Select("")
-				if a.chat != nil && a.sessionOpening == nil {
+				if a.chat != nil && a.chatOwner == a && a.sessionOpening == nil {
 					a.callUIKit("popPage", map[string]uintptr{"window": a.chat.NativeHandle()}, nil)
 				}
 			}
@@ -806,6 +891,12 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 				a.storeEndpoint(a.endpoint)
 				if e := a.rememberDevice(a.endpoint, true); e != nil {
 					a.setupError = e.Error()
+				} else if a.owner == nil {
+					a.poolDevices[a.endpoint.DeviceID] = a
+					_, _ = a.devicePool.TryAcquire(a.endpoint.DeviceID, nil, nil)
+					if a.focusedDeviceID == "" {
+						a.focusedDeviceID = a.endpoint.DeviceID
+					}
 				}
 			}
 			if a.model.Connected && a.endpoint.DeviceID != "" && a.model.Snapshot.DeviceID == a.endpoint.DeviceID {

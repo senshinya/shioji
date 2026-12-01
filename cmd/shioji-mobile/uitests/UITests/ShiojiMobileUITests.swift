@@ -1377,7 +1377,7 @@ final class ShiojiMobileUITests: XCTestCase {
             XCTAssertTrue(transportFailure.waitForExistence(timeout: 8), app.debugDescription)
         } else {
             XCTAssertFalse(transportFailure.exists)
-            app.buttons["打开当前设备详情"].firstMatch.tap()
+            app.buttons["打开设备详情"].firstMatch.tap()
             XCTAssertTrue(transportFailure.waitForExistence(timeout: 8), app.debugDescription)
             capture("The offline SSH error is visible in device details", app: app)
             app.navigationBars.buttons["BackButton"].firstMatch.tap()
@@ -1394,7 +1394,7 @@ final class ShiojiMobileUITests: XCTestCase {
         } else {
             XCTAssertFalse(transportFailure.exists)
             capture("Reconnected conversation keeps its draft without old transport feedback", app: app)
-            app.buttons["打开当前设备详情"].firstMatch.tap()
+            app.buttons["打开设备详情"].firstMatch.tap()
             XCTAssertTrue(app.staticTexts["已连接"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertFalse(transportFailure.exists)
             capture("Connected device no longer shows the old timeout", app: app)

@@ -9,6 +9,7 @@ import (
 
 const (
 	settingsAppearance   = "输入与外观"
+	settingsConnections  = "连接"
 	settingsNotices      = "通知"
 	settingsLocalStorage = "本机缓存"
 	settingsArchive      = "已归档"
@@ -31,6 +32,7 @@ var mobileSettings = []mobileSetting{
 	{settingsAppearance, "newline", "换行"},
 	{settingsAppearance, "steer", "立即介入当前轮"},
 	{settingsAppearance, "restore-shortcuts", "恢复默认按键"},
+	{settingsConnections, "connection-limit", "同时连接设备上限"},
 	{settingsShortcuts, "shortcuts", settingsShortcuts},
 	{settingsNotices, "allow", "允许通知"},
 	{settingsNotices, "foreground", "前台也通知"},
@@ -53,6 +55,9 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 		if setting.key == "reply-size" {
 			text += " 回复字号"
 		}
+		if setting.key == "connection-limit" {
+			text += " 连接上限 多设备 并发 连接池"
+		}
 		for _, word := range query {
 			if !strings.Contains(text, word) {
 				return
@@ -68,6 +73,8 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 		switch setting.group {
 		case settingsAppearance:
 			icon = appearanceSymbol
+		case settingsConnections:
+			icon = linkSymbol
 		case settingsShortcuts:
 			icon = keyboardSymbol
 		case settingsArchive, settingsAbout, settingsLocalStorage:
@@ -77,6 +84,8 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 			switch setting.group {
 			case settingsAppearance:
 				a.openInputSettings(a.settings, setting.key)
+			case settingsConnections:
+				a.openConnectionSettings(a.settings, setting.key)
 			case settingsNotices:
 				a.openNotificationSettings(a.settings, setting.key)
 			case settingsShortcuts:

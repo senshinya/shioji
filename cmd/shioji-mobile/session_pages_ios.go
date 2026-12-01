@@ -654,7 +654,7 @@ func (a *mobileApp) finishFork(parent *mygo.Window, source domain.Session, op do
 	}
 	delete(a.historyRequests, a.model.WorkKey(source.ID, ""))
 	if parent == a.detail {
-		if a.parallelOwner == nil && source.ID != a.model.SessionID && source.ID == a.parallel {
+		if !a.isParallelPane() && source.ID != a.model.SessionID && source.ID == a.parallel {
 			a.openParallel(op.Session.ID)
 		} else {
 			a.selectSession(op.Session.ID)
@@ -835,7 +835,6 @@ func (a *mobileApp) parallelContent(c *ui.Context) {
 	pane, id := a, a.parallel
 	if a.parallelDevice != nil {
 		pane = a.parallelDevice
-		pane.model.Preferences = a.model.Preferences
 		id = pane.model.SessionID
 	}
 	pane.drawParallelPane(c, id, func() {
@@ -853,7 +852,7 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 	var draft *mobileDraftEditor
 	if s.ID != "" && !s.Archived && !a.workspace(s.WorkspaceID).Archived {
 		target := a.parallelDraftTarget()
-		if a.parallelOwner != nil {
+		if a.isParallelPane() {
 			target = a.draftTarget()
 		}
 		draft = a.bindDraftEditor(c, target)
@@ -869,7 +868,7 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 				oneLine(c, title, 16, p.ink).FontWeight(650)
 				scope := a.conversationWorkspaceScope(s)
-				if a.parallelOwner != nil {
+				if a.isParallelPane() {
 					scope = a.conversationScope(s)
 				}
 				oneLine(c, scope, 12, p.secondary)
@@ -887,7 +886,7 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 			}
 			iconButton(c, "关闭并排会话", closeSymbol, 17, closePane).Size(mobileHeaderSize(c), mobileHeaderSize(c))
 		})
-		if a.parallelOwner != nil {
+		if a.isParallelPane() {
 			a.connectionNotice(c.Key("connection"), a.detail)
 		}
 		if s.ID == "" {

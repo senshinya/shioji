@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -56,12 +55,13 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 	scroll := mobilePageBody(c, func() {
 		mobileSection(c, "远程设备")
 		devices := a.savedDevices.Devices
-		if a.savedDevice(a.endpoint.DeviceID).Endpoint.DeviceID == "" && a.deviceName() != "" {
-			devices = append([]savedMobileDevice{{Endpoint: a.endpoint, Name: a.deviceName()}}, devices...)
+		if len(devices) == 0 && a.focusDevice().deviceName() != "" {
+			focus := a.focusDevice()
+			devices = append([]savedMobileDevice{{Endpoint: focus.endpoint, Name: focus.deviceName()}}, devices...)
 		}
 		for _, saved := range devices {
 			ep := saved.Endpoint
-			active := ep.DeviceID == a.endpoint.DeviceID
+			live := a.poolDevice(ep.DeviceID)
 			name := mobileDeviceName(saved.Name, ep.Address)
 			catalog := a.sessionCatalogs[ep.DeviceID]
 			fresh := !catalog.RequestedAt.IsZero() && c.Now().Sub(catalog.CheckedAt) < 2*sessionCatalogInterval
@@ -71,11 +71,11 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 				status = "离线"
 			}
 			online := fresh
-			if active {
-				name, ep = a.deviceName(), a.activeEndpoint()
-				timing = a.activeDeviceTiming(ep.RouteID())
-				phase := a.connectionPhase()
-				online = a.model.Connected || fresh && (phase == app.ConnectionOpening || phase == app.ConnectionSyncing || phase == app.ConnectionSwitching)
+			if live != nil {
+				name, ep = live.deviceName(), live.activeEndpoint()
+				timing = live.activeDeviceTiming(ep.RouteID())
+				phase := live.connectionPhase()
+				online = live.model.Connected || fresh && (phase == app.ConnectionOpening || phase == app.ConnectionSyncing || phase == app.ConnectionSwitching)
 				if !online && (phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed) {
 					status = "离线"
 				}
@@ -91,7 +91,7 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 				status, statusInk = "在线", p.active
 			}
 			subtitle := a.deviceRouteDisplay(ep, timing, online, c.Now()).summary()
-			if a.preview && !active {
+			if a.preview && ep.DeviceID != a.endpoint.DeviceID {
 				switch ep.DeviceID {
 				case "preview-laptop":
 					name, subtitle, status, statusInk = "MacBook Pro", "直接 SSH · 18 ms", "在线", p.active
@@ -100,19 +100,18 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 				}
 			}
 			_, glyph := mobileDeviceIcon(saved.Icon)
-			badge := status
-			if active && len(devices) > 1 {
-				badge = "当前 · " + status
-			}
 			mobileDetailRow(c.Key(ep.DeviceID), name, subtitle, name, glyph, func() {
-				if active {
-					a.openDevice(a.devices)
+				dev, err := a.acquireDevice(saved.Endpoint.DeviceID, acquirePage)
+				if err != nil {
+					a.setupError = err.Error()
+					a.devices.Invalidate()
 					return
 				}
-				a.confirmSwitchSavedDevice(a.devices, saved, name, subtitle, status, online, catalog)
+				a.setupError = ""
+				dev.openDevice(a.devices)
 			}, func() {
-				oneLine(c, badge, 13, statusInk).PassThrough()
-			}).Value(badge + "，" + subtitle)
+				oneLine(c, status, 13, statusInk).PassThrough()
+			}).Value(status + "，" + subtitle)
 		}
 		a.legacyMigrationRows(c)
 		a.servicePreparationRows(c)
@@ -129,90 +128,9 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 	})
 	mobilePullToRefresh(c, scroll, "devices", false, func() {
 		a.refreshSessionCatalogs()
-		if !a.model.Connected && a.endpoint.Address != "" {
-			a.retryConnection()
-		}
+		a.retryDisconnectedPoolDevices()
 		a.refresh()
 	})
-}
-
-func switchDeviceAlertContent(name, status, subtitle, address string) (title, detail, confirmTitle string) {
-	title = "切换为此设备？"
-	if name != "" {
-		title = "切换到“" + name + "”？"
-	}
-	var info []string
-	for _, part := range []string{status, subtitle, address} {
-		if part != "" {
-			info = append(info, part)
-		}
-	}
-	detail = "切换到此设备将断开当前设备的会话页面并连接所选设备。"
-	if len(info) > 0 {
-		detail = strings.Join(info, " · ") + "\n\n" + detail
-	}
-	return title, detail, "切换为此设备"
-}
-
-func (a *mobileApp) confirmSwitchSavedDevice(parent *mygo.Window, saved savedMobileDevice, name, subtitle, status string, online bool, catalog mobileclient.DeviceCatalog) {
-	if a.deviceSwitchConfirmation != nil || !a.pageCurrent(parent) || a.endpoint.DeviceID == saved.Endpoint.DeviceID {
-		return
-	}
-	title, detail, confirmTitle := switchDeviceAlertContent(name, status, subtitle, saved.Endpoint.Address)
-	args := map[string]any{
-		"window":       parent.NativeHandle(),
-		"title":        title,
-		"detail":       detail,
-		"confirmTitle": confirmTitle,
-		"destructive":  false,
-	}
-	a.deviceSwitchConfirmation = parent
-	ctx, cancel := context.WithCancel(context.Background())
-	unregister := parent.OnClosed(cancel)
-	go func() {
-		defer cancel()
-		var confirmed bool
-		err := uikit.Call(ctx, "confirmAction", args, &confirmed)
-		mygo.RunOnMain(func() {
-			unregister()
-			if a.deviceSwitchConfirmation == parent {
-				a.deviceSwitchConfirmation = nil
-			}
-			if !a.pageCurrent(parent) || a.endpoint.DeviceID == saved.Endpoint.DeviceID {
-				return
-			}
-			if err != nil {
-				a.setupError = err.Error()
-				a.devices.Invalidate()
-				return
-			}
-			if !confirmed {
-				return
-			}
-			a.setupError = ""
-			if a.preview {
-				a.cacheSessionCatalog()
-				a.endpoint, a.previewDeviceName, a.model.Connected = saved.Endpoint, name, online
-				if catalog.Snapshot.DeviceID != "" {
-					a.model.Snapshot = catalog.Snapshot
-					a.model.DevicePaths = []app.DevicePathStatus{{ID: saved.Endpoint.RouteID(), Phase: app.PathActive, Timing: catalog.Timing}}
-				}
-				a.devices.Invalidate()
-				a.openDevice(a.devices)
-				return
-			}
-			if e := a.switchSavedDevice(saved.Endpoint); e != nil {
-				a.setupError = e.Error()
-				a.devices.Invalidate()
-				return
-			}
-			a.resetDeviceNavigation(func(err error) {
-				if err == nil {
-					a.openDevice(a.devices)
-				}
-			})
-		})
-	}()
 }
 
 func deviceHost(endpoint mobileclient.Endpoint) string {
@@ -281,23 +199,69 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 				oneLine(c, displayTitle, 15, p.ink).Grow(1).PassThrough()
 				ui.Icon(c, pickerSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
 			}).Menu(func(menu *ui.Menu) {
-				for _, item := range m.Snapshot.Workspaces {
-					if !item.Archived {
-						menuChoice(menu, item.Name, item.ID == ws.ID, func() {
-							selected := a.workspace(item.ID)
-							if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") ||
-								selected.ID == "" || selected.Archived || selected.DeviceID != editor.target.device ||
-								selected.ID == m.WorkspaceID {
+				allWorkspaces := a.orderedWorkspaces(a.browseCatalogs())
+				multiDevice := len(a.savedDevices.Devices) > 1
+				if len(allWorkspaces) == 0 {
+					for _, item := range m.Snapshot.Workspaces {
+						if !item.Archived {
+							menuChoice(menu, item.Name, item.ID == ws.ID, func() {
+								selected := a.workspace(item.ID)
+								if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") ||
+									selected.ID == "" || selected.Archived || selected.DeviceID != editor.target.device ||
+									selected.ID == m.WorkspaceID {
+									return
+								}
+								editor.Publish(m, editor.target.key)
+								m.WorkspaceID = item.ID
+								a.rebindHomeDraftAttachments()
+								a.save()
+								a.loadGit(item.ID)
+								a.refresh()
+							})
+						}
+					}
+					return
+				}
+				for _, entry := range allWorkspaces {
+					entry := entry
+					choiceTitle := entry.name
+					if multiDevice && entry.device != "" {
+						choiceTitle = entry.name + " · " + entry.device
+					}
+					current := entry.location.DeviceID == a.model.Snapshot.DeviceID && entry.location.WorkspaceID == ws.ID
+					menuChoice(menu, choiceTitle, current, func() {
+						if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
+							return
+						}
+						if entry.location.DeviceID == a.model.Snapshot.DeviceID {
+							selected := a.workspace(entry.location.WorkspaceID)
+							if selected.ID == "" || selected.Archived || selected.ID == m.WorkspaceID {
 								return
 							}
 							editor.Publish(m, editor.target.key)
-							m.WorkspaceID = item.ID
+							m.WorkspaceID = selected.ID
 							a.rebindHomeDraftAttachments()
 							a.save()
-							a.loadGit(item.ID)
+							a.loadGit(selected.ID)
 							a.refresh()
-						})
-					}
+							return
+						}
+						dev, err := a.acquireDevice(entry.location.DeviceID, acquireDraft)
+						if err != nil {
+							m.Error = err.Error()
+							a.refresh()
+							return
+						}
+						editor.Publish(m, editor.target.key)
+						a.save()
+						a.draftOwner = dev
+						dev.model.WorkspaceID = entry.location.WorkspaceID
+						dev.model.SessionID = ""
+						dev.rebindHomeDraftAttachments()
+						dev.save()
+						dev.loadGit(entry.location.WorkspaceID)
+						a.refresh()
+					})
 				}
 			})
 			gitKey := "workspace:" + ws.ID

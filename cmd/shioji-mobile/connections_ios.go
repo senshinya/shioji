@@ -28,6 +28,7 @@ type savedMobileDevice = mobileclient.SavedDevice
 
 type savedMobileDevices struct {
 	Active  string              `json:"active"`
+	Recent  []string            `json:"recent,omitempty"`
 	Devices []savedMobileDevice `json:"devices"`
 }
 
@@ -43,24 +44,13 @@ func (a *mobileApp) loadSavedDevices() {
 	if os.IsNotExist(err) {
 		if a.endpoint.Address != "" && a.endpoint.DeviceID != "" {
 			a.savedDevices.Active = a.endpoint.DeviceID
+			a.savedDevices.Recent = []string{a.endpoint.DeviceID}
 			a.savedDevices.Devices = []savedMobileDevice{{Endpoint: a.endpoint}}
 		}
 		return
 	}
-	for _, d := range a.savedDevices.Devices {
-		if d.Endpoint.DeviceID != a.savedDevices.Active {
-			continue
-		}
-		path, err := a.deviceDirectory(d)
-		if err != nil {
-			a.setupError = err.Error()
-			return
-		}
-		a.directory = path
-		a.endpoint = d.Endpoint
-		a.model = a.model.NewDeviceSelection()
-		a.loadDeviceFiles()
-		return
+	if len(a.savedDevices.Recent) == 0 && a.savedDevices.Active != "" {
+		a.savedDevices.Recent = []string{a.savedDevices.Active}
 	}
 }
 
@@ -114,6 +104,13 @@ func (a *mobileApp) rememberDevice(endpoint mobileclient.Endpoint, activate bool
 	}
 	if activate {
 		next.Active = endpoint.DeviceID
+		recent := []string{endpoint.DeviceID}
+		for _, id := range next.Recent {
+			if id != "" && id != endpoint.DeviceID {
+				recent = append(recent, id)
+			}
+		}
+		next.Recent = recent
 	}
 	return a.saveDeviceRegistry(next)
 }
@@ -128,100 +125,6 @@ func (a *mobileApp) saveDeviceRegistry(next savedMobileDevices) error {
 	}
 	a.savedDevices = next
 	return nil
-}
-
-func (a *mobileApp) switchSavedDevice(endpoint mobileclient.Endpoint) error {
-	a.collectOperationFeedback()
-	if endpoint.DeviceID != a.endpoint.DeviceID {
-		if err := a.flushDrafts(); err != nil {
-			return fmt.Errorf("当前设备的草稿尚未保存，请重试保存后再切换")
-		}
-		if err := a.closeParallelDevice(); err != nil {
-			return err
-		}
-	}
-	if err := a.rememberDevice(endpoint, true); err != nil {
-		return err
-	}
-	if endpoint.DeviceID == a.endpoint.DeviceID || a.endpoint.DeviceID == "" && a.directory == a.rootDirectory {
-		if a.endpoint.DeviceID != endpoint.DeviceID {
-			a.deviceSelection++
-		}
-		saved := a.savedDevice(endpoint.DeviceID)
-		a.endpoint = saved.Endpoint
-		if a.controller != nil && a.controller.ExpectedDeviceID == endpoint.DeviceID &&
-			a.controller.UpdateAuthenticatedDevicePaths(a.authenticatedPaths(saved, a.signer)) {
-			a.refresh()
-			return nil
-		}
-		a.connect(a.endpoint)
-		return nil
-	}
-	for _, d := range a.savedDevices.Devices {
-		if d.Endpoint.DeviceID != endpoint.DeviceID {
-			continue
-		}
-		path, err := a.deviceDirectory(d)
-		if err != nil {
-			return err
-		}
-		a.closeConversationFind()
-		a.suspendParallelFind()
-		a.cacheSessionCatalog()
-		a.cancelSessionListOpening()
-		a.requestReveal = mobileRequestReveal{}
-		if a.cancel != nil {
-			a.cancel()
-		}
-		a.retireAgentSignIns()
-		a.controller = nil
-		if a.stateWriter != nil {
-			a.stateWriter.Close()
-		}
-		if a.catalogWriter != nil {
-			a.catalogWriter.Close()
-		}
-		prefs := a.model.Preferences
-		a.deviceSelection++
-		a.directory, a.endpoint = path, d.Endpoint
-		a.model = a.model.NewDeviceSelection()
-		a.loadDeviceFiles()
-		a.model.Preferences = prefs
-		a.stateWriter = a.newDraftWriter()
-		a.catalogWriter = app.NewStateWriter(filepath.Join(path, "catalog.json"))
-		a.cachedGeneration, a.cachedSequence = "", 0
-		a.replaceReview(nil)
-		a.parallel = ""
-		a.history = map[string]*ui.ListState{}
-		a.connect(endpoint)
-		a.refreshSessionCatalogs()
-		a.save()
-		a.refresh()
-		return nil
-	}
-	return fmt.Errorf("设备连接不存在")
-}
-
-// Results pages can stay on the navigation stack across the device selection
-// they initiate. Other pages keep their original device scope.
-func (a *mobileApp) openDeviceFromResults(w *mygo.Window, id string) error {
-	if id == a.endpoint.DeviceID {
-		return nil
-	}
-	for _, device := range a.savedDevices.Devices {
-		if device.Endpoint.DeviceID == id {
-			if a.previewSessionOpening {
-				a.previewSessionDeviceOpening(device.Endpoint)
-				return nil
-			}
-			if err := a.switchSavedDevice(device.Endpoint); err != nil {
-				return err
-			}
-			a.pageDevice[w] = a.deviceSelection
-			return nil
-		}
-	}
-	return fmt.Errorf("此执行设备已移除")
 }
 
 func (a *mobileApp) savedDevice(id string) savedMobileDevice {
@@ -341,9 +244,7 @@ func (a *mobileApp) startTailnet() {
 		return mygo.Secrets.Service("ai.shioji.mobile").Get("tailnet-identity-key")
 	})
 	a.tailnetNode = node
-	if a.controller != nil {
-		a.controller.UpdateAuthenticatedDevicePaths(a.authenticatedPaths(a.savedDevice(a.endpoint.DeviceID), a.signer))
-	}
+	a.updatePoolAuthenticatedPaths()
 	go func() {
 		node.Run(context.Background(), func(snapshot tailnet.Snapshot) {
 			mygo.RunOnMain(func() { a.applyTailnetSnapshot(snapshot) })

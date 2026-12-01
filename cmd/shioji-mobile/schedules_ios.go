@@ -41,33 +41,59 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 	detail := domain.ScheduleDetail{Schedule: seed}
 	req := mobileRequest{}
 	read := scheduleObservation{}
+	var target *mobileApp
 	var connectionProblem string
 	deadline := time.Now().Add(sessionCatalogTimeout)
 	loaded := a.preview
+	acquire := func() {
+		if a.preview {
+			target = a.focusDevice()
+			return
+		}
+		dev, err := a.acquireDevice(seed.DeviceID, acquirePage)
+		if err != nil {
+			connectionProblem = err.Error()
+			target = nil
+			return
+		}
+		target = dev
+		if closeInspector == nil && w != nil {
+			a.windowOwner[w] = dev
+		}
+	}
 	if a.preview {
-		if mock := a.previewSchedule(); sameSchedule(seed, mock.Schedule) {
+		target = a.focusDevice()
+		if mock := target.previewSchedule(); sameSchedule(seed, mock.Schedule) {
 			detail = mock
 		}
-	} else if err := a.openDeviceFromResults(parent, seed.DeviceID); err != nil {
-		connectionProblem = err.Error()
 	} else {
-		a.pageDevice[w] = a.deviceSelection
+		acquire()
+	}
+	dev := func() *mobileApp {
+		if target != nil && !target.closed {
+			return target
+		}
+		return nil
 	}
 	confirming := false
 	runKey := "schedule-run:" + seed.ID
 	var runID string
 	apply := func(in domain.ScheduleDetail) error {
+		d := dev()
+		if d == nil {
+			return fmt.Errorf("设备未连接")
+		}
 		if in.Schedule.Revision < detail.Schedule.Revision {
 			return fmt.Errorf("设备返回了较早的任务版本")
 		}
 		if !loaded {
-			runID = a.model.Drafts[runKey]
+			runID = d.model.Drafts[runKey]
 		}
 		detail, loaded = in, true
 		if runID != "" && slices.ContainsFunc(in.Runs, func(run domain.ScheduleRun) bool { return run.ID == runID && run.Manual }) {
 			runID = ""
-			delete(a.model.Drafts, runKey)
-			a.save()
+			delete(d.model.Drafts, runKey)
+			d.save()
 		}
 		return nil
 	}
@@ -81,25 +107,29 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		}
 		connectionProblem = ""
 		deadline = time.Now().Add(sessionCatalogTimeout)
-		if a.endpoint.DeviceID == seed.DeviceID {
-			a.retryConnection()
-		} else if err := a.openDeviceFromResults(parent, seed.DeviceID); err != nil {
-			connectionProblem = err.Error()
+		if d := dev(); d != nil && d.endpoint.DeviceID == seed.DeviceID {
+			d.retryConnection()
 		} else {
-			a.pageDevice[w] = a.deviceSelection
+			acquire()
 		}
 		w.Invalidate()
 	}
 	canAct := func() bool {
-		return a.pageCurrent(w) && !req.busy && !confirming && loaded && (a.preview ||
-			a.scheduleConnected(seed) && read.epoch == a.model.ConnectionEpoch && read.fresh)
+		d := dev()
+		return d != nil && a.pageCurrent(w) && !req.busy && !confirming && loaded && (a.preview ||
+			d.scheduleConnected(seed) && read.epoch == d.model.ConnectionEpoch && read.fresh)
 	}
 	canEdit := func() bool {
-		workspace := a.workspace(seed.WorkspaceID)
+		d := dev()
+		if d == nil {
+			return false
+		}
+		workspace := d.workspace(seed.WorkspaceID)
 		return canAct() && workspace.ID != "" && workspace.DeviceID == seed.DeviceID && !workspace.Archived
 	}
 	setEnabled := func(enabled bool) {
-		if !canEdit() {
+		d := dev()
+		if d == nil || !canEdit() {
 			return
 		}
 		if a.preview {
@@ -108,7 +138,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		}
 		in := detail.Schedule
 		in.Enabled = enabled
-		a.pageJob(w, &req, "schedule.save", in, decodePage(func(saved domain.Schedule) error {
+		d.pageJob(w, &req, "schedule.save", in, decodePage(func(saved domain.Schedule) error {
 			if !validScheduleSave(in, saved) {
 				return fmt.Errorf("设备返回了无效的保存回执")
 			}
@@ -119,10 +149,11 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		}))
 	}
 	runNow := func() {
-		if !canEdit() {
+		d := dev()
+		if d == nil || !canEdit() {
 			return
 		}
-		if a.stateWriter == nil {
+		if d.stateWriter == nil {
 			req.err = "无法保存定时任务运行标识"
 			return
 		}
@@ -130,21 +161,21 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		if runID == "" {
 			runID = domain.NewID()
 		}
-		a.model.Drafts[runKey] = runID
-		a.save()
+		d.model.Drafts[runKey] = runID
+		d.save()
 		in := protocol.ScheduleCommand{ID: task.ID, Revision: task.Revision, RunID: runID}
-		a.pageJobPrepared(w, &req, "schedule.run", in, a.stateWriter.FlushLatest, decodePage(func(run domain.ScheduleRun) error {
+		d.pageJobPrepared(w, &req, "schedule.run", in, d.stateWriter.FlushLatest, decodePage(func(run domain.ScheduleRun) error {
 			if run.ID != in.RunID || run.ScheduleID != task.ID {
 				return fmt.Errorf("执行服务返回了其他任务的回执")
 			}
 			runID = ""
-			delete(a.model.Drafts, runKey)
-			a.save()
+			delete(d.model.Drafts, runKey)
+			d.save()
 			detail.Runs = slices.DeleteFunc(detail.Runs, func(existing domain.ScheduleRun) bool { return existing.ID == run.ID })
 			detail.Runs = append([]domain.ScheduleRun{run}, detail.Runs...)
 			reload()
 			changed()
-			a.openScheduleReceipt(w, task, run)
+			d.openScheduleReceipt(w, task, run)
 			return nil
 		}))
 	}
@@ -174,8 +205,9 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		return "执行设备时区 · " + task.Zone
 	}
 	view.draw = func(c *ui.Context) {
-		if !req.busy && !confirming {
-			a.observeSchedule(c, w, &read, seed, apply)
+		d := dev()
+		if d != nil && !req.busy && !confirming {
+			d.observeSchedule(c, w, &read, seed, apply)
 		}
 		if !loaded {
 			caption, problem := "正在读取定时任务", connectionProblem
@@ -185,14 +217,17 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 			switch {
 			case problem != "":
 				nextStatus, retry = "设备离线", reconnect
-			case a.scheduleConnected(seed):
+			case d == nil:
+				problem, retry = "无法连接任务所属设备", reconnect
+				nextStatus = "设备离线"
+			case d.scheduleConnected(seed):
 				if read.request.err != "" {
 					problem, retry = "无法读取定时任务", reload
 				}
-			case a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == seed.DeviceID:
+			case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == seed.DeviceID:
 				problem, upgrade = "更新执行服务后可查看此任务", true
 				nextStatus = "执行服务需更新"
-			case a.connectionPhase() == app.ConnectionUnavailable || a.connectionPhase() == app.ConnectionSyncFailed || !c.Now().Before(deadline):
+			case d.connectionPhase() == app.ConnectionUnavailable || d.connectionPhase() == app.ConnectionSyncFailed || !c.Now().Before(deadline):
 				problem, retry = "无法连接任务所属设备", reconnect
 				nextStatus = "设备离线"
 			default:
@@ -200,10 +235,14 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 				nextStatus = "正在连接"
 				c.After(deadline.Sub(c.Now()))
 			}
+			factsOwner := d
+			if factsOwner == nil {
+				factsOwner = a.focusDevice()
+			}
 			if closeInspector != nil {
 				mobilePageBody(c, func() {
 					heading(c, seed.Name, scope)
-					a.drawScheduleFacts(c, seed, zoneLabel(seed), nextStatus)
+					factsOwner.drawScheduleFacts(c, seed, zoneLabel(seed), nextStatus)
 					mobileGroupHeading(c, "运行历史")
 					if problem == "" {
 						mobileMessage(c, caption)
@@ -211,8 +250,8 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 						mobileMessage(c, problem)
 					}
 					switch {
-					case upgrade:
-						action(c, "更新执行服务", func() { a.openWorker(w) }).AlignSelf(ui.Start)
+					case upgrade && d != nil:
+						action(c, "更新执行服务", func() { d.openWorker(w) }).AlignSelf(ui.Start)
 					case retry != nil:
 						action(c, "重试", retry).AlignSelf(ui.Start)
 					}
@@ -223,16 +262,19 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 				mobilePageContent(c, 0).Shrink(0).Children(func() {
 					heading(c, seed.Name, scope)
 				})
-				if upgrade {
+				if upgrade && d != nil {
 					ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 						label(c, problem, captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-						action(c, "更新执行服务", func() { a.openWorker(w) })
+						action(c, "更新执行服务", func() { d.openWorker(w) })
 					})
 					return
 				}
-				mobileSessionLoading(c.Key(seed.ID), caption, problem, a.scheduleConnected(seed), retry)
+				mobileSessionLoading(c.Key(seed.ID), caption, problem, d != nil && d.scheduleConnected(seed), retry)
 			})
 			return
+		}
+		if d == nil {
+			d = a.focusDevice()
 		}
 		task := detail.Schedule
 		runText := "立即运行"
@@ -256,18 +298,18 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 					iconButton(c, "删除任务", scheduleTrashSymbol, 14, view.remove).Disabled(!canAct())
 				})
 			} else {
-				mobilePageContext(c, task.Name, a.workspace(task.WorkspaceID).Name, a.deviceName())
+				mobilePageContext(c, task.Name, d.workspace(task.WorkspaceID).Name, d.deviceName())
 			}
 			zone := zoneLabel(task)
 			if closeInspector != nil {
 				nextStatus := ""
-				if !a.preview && !a.scheduleConnected(task) {
+				if !a.preview && !d.scheduleConnected(task) {
 					nextStatus = "设备离线"
 				}
-				a.drawScheduleFacts(c, task, zone, nextStatus)
+				d.drawScheduleFacts(c, task, zone, nextStatus)
 			} else {
 				mobileRow(c, scheduleSummary(task), zone, "", clockSymbol, nil)
-				if task.Enabled && !a.workspace(task.WorkspaceID).Archived && !task.NextAt.IsZero() {
+				if task.Enabled && !d.workspace(task.WorkspaceID).Archived && !task.NextAt.IsZero() {
 					mobileRow(c, "下次运行", "", mobileScheduleDate(task.NextAt, task.Zone), nil, nil)
 				}
 				enabled := task.Enabled
@@ -287,18 +329,18 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 					status += " · " + link
 				}
 				mobileDetailRow(c.Key(run.ID), title, status, title, clockSymbol,
-					func() { a.openScheduleReceipt(w, task, run) }, nil).Value(status)
+					func() { d.openScheduleReceipt(w, task, run) }, nil).Value(status)
 			}
 			if loaded && len(detail.Runs) == 0 {
 				mobileMessage(c, "暂无运行记录")
 			}
-			a.scheduleReadNotice(c, seed, &read, loaded)
+			d.scheduleReadNotice(c, seed, &read, loaded)
 			req.status(c)
 			if req.err != "" || read.request.err != "" {
 				action(c, "刷新记录", func() {
 					req.err = ""
 					reload()
-				}).Disabled(req.busy || read.request.busy || !a.scheduleConnected(seed))
+				}).Disabled(req.busy || read.request.busy || !d.scheduleConnected(seed))
 			}
 		}
 		if closeInspector != nil {
@@ -308,15 +350,16 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 		}
 	}
 	view.edit = func() {
-		if canEdit() {
-			a.openScheduleEditor(w, detail.Schedule, func() { reload(); changed() })
+		if d := dev(); d != nil && canEdit() {
+			d.openScheduleEditor(w, detail.Schedule, func() { reload(); changed() })
 		}
 	}
 	view.remove = func() {
-		if !canAct() {
+		d := dev()
+		if d == nil || !canAct() {
 			return
 		}
-		task, epoch := detail.Schedule, a.model.ConnectionEpoch
+		task, epoch := detail.Schedule, d.model.ConnectionEpoch
 		confirming = true
 		go func() {
 			result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning,
@@ -331,13 +374,13 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 				if err != nil || result.Button != 1 {
 					return
 				}
-				if !canAct() || a.model.ConnectionEpoch != epoch || detail.Schedule.Revision != task.Revision {
+				if dev() != d || !canAct() || d.model.ConnectionEpoch != epoch || detail.Schedule.Revision != task.Revision {
 					req.err = "任务或连接已改变，请刷新后再试"
 					return
 				}
 				finish := func() {
-					delete(a.model.Drafts, runKey)
-					a.save()
+					delete(d.model.Drafts, runKey)
+					d.save()
 					if closeInspector != nil {
 						closeInspector()
 					} else {
@@ -351,7 +394,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 					finish()
 					return
 				}
-				a.pageJob(w, &req, "schedule.delete", protocol.ScheduleCommand{ID: task.ID, Revision: task.Revision},
+				d.pageJob(w, &req, "schedule.delete", protocol.ScheduleCommand{ID: task.ID, Revision: task.Revision},
 					func(_ json.RawMessage) error { finish(); return nil })
 			})
 		}()
@@ -527,6 +570,7 @@ func (a *mobileApp) openScheduleReceipt(parent *mygo.Window, task domain.Schedul
 				(session.Context.DeviceID == "" || session.Context.DeviceID == task.DeviceID) {
 				mobileRow(c, "打开对应会话", session.Title, "", conversationsSymbol, func() {
 					if a.pageCurrent(w) && run.SessionLink != "deleted" && run.SessionID == session.ID {
+						a.setFocusedDevice(a)
 						a.openSessionFrom(w, session.ID)
 					}
 				})
@@ -609,7 +653,7 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 			return
 		}
 		if workspace.Archived || workspace.DeviceID != in.DeviceID || in.DeviceID != a.model.Snapshot.DeviceID {
-			req.err = "请选择当前执行设备上的未归档工作区"
+			req.err = "请选择该执行设备上的未归档工作区"
 			w.Invalidate()
 			return
 		}

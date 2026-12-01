@@ -96,11 +96,15 @@ func (s *mobileContentSearch) read(a *mobileApp, w *mygo.Window) {
 		s.problem = "无法读取设备连接身份"
 		return
 	}
-	route, active, term := a.routeDial(), a.activeEndpoint(), s.submitted
+	route, term := a.routeDial(), s.submitted
 	search, cancel := context.WithCancel(context.Background())
 	s.stop = cancel
 	s.results, s.pending = make([][]mobileclient.DeviceSearchHit, len(devices)), len(devices)
 	for index, device := range devices {
+		var active mobileclient.Endpoint
+		if live := a.poolDevice(device.Endpoint.DeviceID); live != nil {
+			active = live.activeEndpoint()
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(search, 15*time.Second)
 			defer cancel()
@@ -128,13 +132,15 @@ func (s *mobileContentSearch) open(a *mobileApp, w *mygo.Window, hit mobileclien
 	defer w.Invalidate()
 	s.openError = ""
 	if a.preview {
-		a.finishContentSearch(w, hit.SearchResult)
+		a.focusDevice().finishContentSearch(w, hit.SearchResult)
 		return
 	}
-	if err := a.openDeviceFromResults(w, hit.DeviceID); err != nil {
+	dev, err := a.acquireDevice(hit.DeviceID, acquireFocus)
+	if err != nil {
 		s.openError = err.Error()
 		return
 	}
+	a.setFocusedDevice(dev)
 	s.opening, s.openDeadline = &hit, time.Now().Add(15*time.Second)
 }
 
@@ -157,14 +163,16 @@ func (s *mobileContentSearch) update(c *ui.Context, a *mobileApp, w *mygo.Window
 		return
 	}
 	hit := *s.opening
+	dev := a.poolDevice(hit.DeviceID)
 	switch {
-	case a.model.Connected && a.model.Snapshot.DeviceID == hit.DeviceID:
+	case dev != nil && dev.model.Connected && dev.model.Snapshot.DeviceID == hit.DeviceID:
 		s.opening = nil
-		source := a.sessionByID(hit.SessionID)
+		source := dev.sessionByID(hit.SessionID)
 		if source.ID == "" || source.WorkspaceID != hit.WorkspaceID || source.ThreadID != hit.ThreadID {
 			s.openError = "会话历史已改变，请重新搜索"
 		} else {
-			a.finishContentSearch(w, hit.SearchResult)
+			a.setFocusedDevice(dev)
+			dev.finishContentSearch(w, hit.SearchResult)
 		}
 	case !c.Now().Before(s.openDeadline):
 		s.opening, s.openError = nil, "无法连接结果所属的设备"

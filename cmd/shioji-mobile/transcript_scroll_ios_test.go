@@ -26,7 +26,7 @@ func cachedMobileTranscript(t *testing.T) (*mobileApp, *ui.Tester, domain.Sessio
 			Kind: "assistant", Text: fmt.Sprintf("缓存消息 %02d", i)})
 	}
 	m.Details[session.ID] = cached
-	a := &mobileApp{model: m, history: make(map[string]*ui.ListState)}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() {
 			session := a.session()

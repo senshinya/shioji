@@ -47,7 +47,6 @@ func (p *archiveConversationPreview) close() {
 }
 
 func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location app.SessionLocation, session domain.Session, request string) *archiveConversationPreview {
-	m := a.model
 	ctx, cancel := context.WithCancel(context.Background())
 	preview := &archiveConversationPreview{cancel: cancel, request: request}
 	transcript := archiveTranscript{
@@ -57,15 +56,27 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 	}
 	history := app.NewModel()
 	status := "正在读取会话…"
-	local := location.DeviceID != "" && location.DeviceID == m.Snapshot.DeviceID
-	renderer := a
+	poolDev := a.poolDevice(location.DeviceID)
+	if a.preview {
+		poolDev = a.focusDevice()
+	}
+	local := poolDev != nil && location.DeviceID != "" && location.DeviceID == poolDev.model.Snapshot.DeviceID
+	renderer := poolDev
+	var m *app.Model
+	if poolDev != nil {
+		m = poolDev.model
+	}
 	device, signer, route := a.savedDevice(location.DeviceID), a.signer, a.routeDial()
 	catalog := a.sessionCatalog(location.DeviceID)
-	epoch, generation := m.ConnectionEpoch, catalog.Snapshot.Generation
+	var epoch string
+	if m != nil {
+		epoch = m.ConnectionEpoch
+	}
+	generation := catalog.Snapshot.Generation
 	remote := !local && device.Endpoint.DeviceID == location.DeviceID && signer != nil
 	if remote {
 		directory, _ := a.deviceDirectory(device)
-		renderer = &mobileApp{model: history, directory: directory, windows: make(map[*mygo.Window]bool),
+		renderer = &mobileApp{mobileShared: a.mobileShared, model: history, directory: directory,
 			previewResources: &previewImageResources{context: ctx, dial: func(ctx context.Context) (net.Conn, error) {
 				last := errors.New("没有已验证的连接路径")
 				for _, endpoint := range device.Endpoints() {
@@ -82,18 +93,21 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 				}
 				return nil, last
 			}}}
-		history.Preferences = m.Preferences
+		history.Preferences = a.preferences
 		history.Snapshot.DeviceID = location.DeviceID
+	}
+	if renderer == nil {
+		renderer = a.focusDevice()
 	}
 	var pending, failed bool
 	canRead := func() bool {
-		if failed || a.preview || a.model != m || ctx.Err() != nil || !a.pageCurrent(owner) {
+		if failed || a.preview || ctx.Err() != nil || !a.pageCurrent(owner) {
 			return false
 		}
 		if remote {
 			return a.savedDevice(location.DeviceID).Endpoint.DeviceID == location.DeviceID
 		}
-		return local && m.Connected && m.ConnectionEpoch == epoch && m.Snapshot.Generation == generation
+		return local && !poolDev.closed && poolDev.model == m && m.Connected && m.ConnectionEpoch == epoch && m.Snapshot.Generation == generation
 	}
 	var lastHeight float32
 	transcript.fitHeight = func(height float32) {
@@ -123,10 +137,6 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			}
 		})
 	})
-	if remote {
-		renderer.windows[preview.window] = true
-		preview.window.OnClosed(func() { delete(renderer.windows, preview.window) })
-	}
 	a.callUIKit("mountContextPreview", map[string]any{
 		"window": owner.NativeHandle(), "preview": preview.window.NativeHandle(), "request": request,
 	}, nil)
@@ -142,7 +152,7 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 		}
 		pending = true
 		query := domain.HistoryQuery{SessionID: session.ID, ThreadID: session.ThreadID, Generation: generation,
-			Before: before, Rounds: m.Preferences.Normalized().HistoryPageRounds}
+			Before: before, Rounds: a.preferences.Normalized().HistoryPageRounds}
 		apply := func(page domain.SessionDetail, err error) {
 			if !canRead() {
 				return
@@ -169,7 +179,7 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			}()
 			return
 		}
-		if a.controller == nil || !a.controller.Do(app.Job{Context: ctx, Method: "session.history", Input: query, ConnectionEpoch: epoch,
+		if poolDev == nil || poolDev.controller == nil || !poolDev.controller.Do(app.Job{Context: ctx, Method: "session.history", Input: query, ConnectionEpoch: epoch,
 			Apply: func(current *app.Model, data json.RawMessage, err error) {
 				if current != m {
 					return
@@ -189,7 +199,10 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			read(h.First)
 		}
 	}
-	detail := m.Details[session.ID]
+	var detail domain.SessionDetail
+	if m != nil {
+		detail = m.Details[session.ID]
+	}
 	switch {
 	case local && belongs(detail) && detail.HasLoadedHistory() &&
 		(detail.History == nil || !detail.History.Newer && !detail.History.Invalidated):

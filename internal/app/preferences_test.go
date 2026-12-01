@@ -199,3 +199,31 @@ func TestSwapMobileShortcutResolvesConflictsAutomatically(t *testing.T) {
 		t.Fatalf("failed swap mutated shortcuts: got %+v want %+v", p.MobileShortcuts(), before)
 	}
 }
+
+func TestMobileMaxConnectionsDefaultsToFiveAndPersists(t *testing.T) {
+	if DefaultMobileMaxConnections != 5 {
+		t.Fatalf("DefaultMobileMaxConnections = %d, want 5", DefaultMobileMaxConnections)
+	}
+	if got := NewModel().Preferences.MobileConnectionLimit(); got != DefaultMobileMaxConnections {
+		t.Fatalf("default mobile connection limit = %d, want %d", got, DefaultMobileMaxConnections)
+	}
+	for _, invalid := range []int{-3, 0, MaxMobileMaxConnections + 1} {
+		if got := (ClientPreferences{MobileMaxConnections: invalid}).Normalized().MobileMaxConnections; got != DefaultMobileMaxConnections {
+			t.Fatalf("normalized(%d) = %d, want %d", invalid, got, DefaultMobileMaxConnections)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "state.json")
+	m := NewModel()
+	m.Preferences.MobileMaxConnections = 8
+	if err := m.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	restored := NewModel()
+	if err := restored.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Preferences.MobileMaxConnections != 8 {
+		t.Fatalf("restored mobile max connections = %d, want 8", restored.Preferences.MobileMaxConnections)
+	}
+}
+

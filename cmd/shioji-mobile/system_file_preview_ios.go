@@ -28,7 +28,7 @@ func (a *mobileApp) previewAttachment(parent *mygo.Window, session domain.Sessio
 	if !a.visibleLinkSource(parent, session) || a.directory == "" {
 		return
 	}
-	selection, model := a.deviceSelection, a.model
+	model := a.model
 	epoch, device, dial := model.ConnectionEpoch, model.Snapshot.DeviceID, a.transcriptAssetDial()
 	cache := a.displayAttachmentCache(a.directory)
 	originals := attachments.New(filepath.Join(a.directory, "attachments"))
@@ -39,7 +39,7 @@ func (a *mobileApp) previewAttachment(parent *mygo.Window, session domain.Sessio
 		return dial(ctx)
 	})
 	current := func() bool {
-		return a.deviceSelection == selection && a.model == model && epoch == model.ConnectionEpoch &&
+		return !a.closed && a.model == model && epoch == model.ConnectionEpoch &&
 			a.visibleLinkSource(parent, session)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

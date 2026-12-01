@@ -69,7 +69,7 @@ func (a *mobileApp) archiveCommand(device mobileclient.ArchiveDevice, method str
 }
 
 func (a *mobileApp) archiveOwner(device mobileclient.ArchiveDevice) *mobileApp {
-	for _, owner := range []*mobileApp{a, a.parallelDevice} {
+	for _, owner := range a.allPoolDevices() {
 		if owner != nil && owner.model.Snapshot.DeviceID == device.ID && owner.model.Snapshot.Generation == device.Generation {
 			return owner
 		}

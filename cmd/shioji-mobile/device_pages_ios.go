@@ -232,9 +232,6 @@ func (a *mobileApp) removeDevicePath(deviceID, routeID string) error {
 			return err
 		}
 		a.endpoint = updated.Endpoint
-		if pane := root.parallelDevice; pane != nil {
-			pane.savedDevices = root.savedDevices
-		}
 		root.updateChatHeader()
 		a.refresh()
 		return nil
@@ -294,7 +291,7 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 				}
 				primaryAction(c, actionTitle, func() {
 					stop = a.runWorkerSetup(w, a.activeEndpoint(), nil, "", &req, func(verified mobileclient.Endpoint, _ *transport.WorkerInfo) {
-						if err := a.switchSavedDevice(verified); err != nil {
+						if _, err := a.enrollDevice(verified); err != nil {
 							req.err = friendlyMobileError(err.Error())
 						}
 					})

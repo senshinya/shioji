@@ -40,7 +40,7 @@ func (a *mobileApp) homeView(c *ui.Context) {
 			IgnoreInput(a.searching).AccessHidden(a.searching).Children(func() {
 			a.sessionList(c)
 			if !a.prominentCompose {
-				noDevice := a.endpoint.Address == "" && !a.preview
+				noDevice := !a.hasSavedDevices() && !a.preview
 				size := mobileTapSize(c)
 				button := iconButton(c, "新建会话", composeSymbol, toolbarIconSize, func() {
 					if noDevice {
@@ -65,38 +65,39 @@ func (a *mobileApp) homeView(c *ui.Context) {
 }
 
 func (a *mobileApp) detailView(c *ui.Context) {
-	a.detailQueueMenu.drawQueues(c, a, a.detail)
+	left := a.focusDevice()
+	a.detailQueueMenu.drawQueues(c, left, a.detail)
 	p := palette(c)
 	if a.wide && a.openingConversation(c, true) {
 		return
 	}
 	findShortcut := a.takeFindShortcut(a.detail)
-	if a.wide && a.model.SessionID != "" {
+	if a.wide && left.model.SessionID != "" {
 		a.ipadEmptyShownSidebar = false
 		c.Root().Background(p.canvas)
 		width, _ := c.Size()
 		inspectorWidth := min(315, width*.42)
-		current := a.currentSplitReview()
+		current := left.currentSplitReview()
 		showLeft := !current.right
-		hasParallel := a.parallelDevice != nil || a.parallel != "" && a.parallel != a.model.SessionID
+		hasParallel := a.parallelDevice != nil || left.parallel != "" && left.parallel != left.model.SessionID
 		showRight := hasParallel && (current.state == nil || current.right)
 		if findShortcut {
 			if showRight && (!showLeft || a.parallelFindHandle.FocusWithin(c)) {
 				if pane := a.parallelDevice; pane != nil {
 					pane.openConversationFind(a.detail, pane.session(), true)
 				} else {
-					a.openConversationFind(a.detail, a.sessionByID(a.parallel), true)
+					left.openConversationFind(a.detail, left.sessionByID(left.parallel), true)
 				}
 			} else if showLeft {
-				a.openConversationFind(a.detail, a.session(), false)
+				left.openConversationFind(a.detail, left.session(), false)
 			}
 		}
 		ui.Row(c).Fill().Background(p.canvas).Children(func() {
 			splitColumn(c.Key("primary-transcript"), showLeft, func() {
-				a.conversation(c, a.detail, true)
+				left.conversation(c, a.detail, true)
 			})
 			if hasParallel {
-				splitColumn(c.Key("parallel-transcript"), showRight, func() { a.parallelContent(c) })
+				splitColumn(c.Key("parallel-transcript"), showRight, func() { left.parallelContent(c) })
 			}
 			target := float32(0)
 			if current.state != nil {
@@ -199,7 +200,7 @@ func (a *mobileApp) conversationHeader(c *ui.Context, title, scope string, devic
 			var row ui.Element
 			if device != nil {
 				row = ui.ButtonBase(c.Key("conversation-scope")).MinHeight(mobileTapSize(c)).
-					Role(ui.RoleButton).Label("打开当前设备详情").Value(scope).OnClick(device)
+					Role(ui.RoleButton).Label("打开设备详情").Value(scope).OnClick(device)
 			} else {
 				row = ui.Row(c.Key("conversation-scope"))
 			}
@@ -277,7 +278,7 @@ func (a *mobileApp) conversationBody(c *ui.Context, parent *mygo.Window, session
 			}
 			if !right {
 				a.conversationEditor = draft
-			} else if a.parallelOwner != nil {
+			} else if a.isParallelPane() {
 				a.parallelEditor = draft
 			}
 			a.drawComposer(c.Key("conversation-composer"), parent, session, draft, false, right)
@@ -791,7 +792,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	prefetch := ui.Local(frame, "history-prefetch", func() transcriptPrefetch { return transcriptPrefetch{} })
 	current := func() bool {
-		if interactive || a.parallelOwner != nil {
+		if interactive || a.isParallelPane() {
 			return a.model.SessionID == sid
 		}
 		return parent == a.detail && a.parallel == sid && a.review == nil
@@ -1345,7 +1346,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 			mobileProgressRow(c, "正在停止…", nil, true, nil)
 		}
 		if len(uncertain) == 0 {
-			a.composerOperationError(c.Key("operation-error"), parent, editor, !right || a.parallelOwner != nil)
+			a.composerOperationError(c.Key("operation-error"), parent, editor, !right || a.isParallelPane())
 		}
 		if editor.preparingAttachment {
 			mobileProgressRow(c.Key("preparing-attachment"), "正在处理附件…", nil, true, nil)

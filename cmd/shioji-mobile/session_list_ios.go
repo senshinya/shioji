@@ -87,8 +87,8 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 			status = a.sessionArchiveRequest.err
 		}
 	}
-	if status == "" && count == 0 && a.endpoint.Address != "" && a.sessionOpening == nil {
-		status = mobileConnectionLabel(a.connectionPhase())
+	if status == "" && count == 0 && a.hasSavedDevices() && a.sessionOpening == nil {
+		status = mobileConnectionLabel(a.focusDevice().connectionPhase())
 	}
 	if status != "" {
 		label(c, status, captionTextSize, p.secondary).Role(ui.RoleStatus).Padding(4, 16, 8)
@@ -106,9 +106,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 		scroll := ui.Scroll(c).Fill().Padding(top, 16, bottom)
 		mobilePullToRefresh(c, scroll, "sessions", false, func() {
 			a.refreshSessionCatalogs()
-			if !a.model.Connected && a.endpoint.Address != "" {
-				a.retryConnection()
-			}
+			a.retryDisconnectedPoolDevices()
 			a.refresh()
 		})
 		scroll.Children(func() {
@@ -136,7 +134,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 		if count != 0 {
 			return
 		}
-		noDevice := a.endpoint.Address == "" && !a.preview
+		noDevice := !a.hasSavedDevices() && !a.preview
 		message := "暂无会话"
 		if noDevice {
 			message = "尚未添加执行设备"
@@ -250,7 +248,7 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 			}
 		}
 	}
-	attentionCount := len(a.currentAttentionEntries().requests) + len(a.model.Pending)
+	attentionCount := a.totalAttentionCount()
 	size := mobileHeaderSize(c)
 	ui.Row(c).Height(size).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center).Children(func() {
 		floatingSurface(c, iconAction(c, title, "切换会话范围", scopeIcon, inlineIconSize, pickerSymbol, pickerIconSize, 15, 650, nil).
@@ -362,11 +360,11 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 	count := len(groups[0].rows)
 	for _, catalog := range catalogs {
 		id := catalog.Snapshot.DeviceID
-		remote := id != a.model.Snapshot.DeviceID
+		live := a.poolDevice(id)
 		for _, entry := range mobileclient.BrowseSessionCatalog(catalog.Snapshot, a.filter, a.archive) {
 			session, workspace := entry.Session, entry.Workspace
 			row := mobileSessionRow{session: session, workspace: workspace, requests: entry.Pending, inGroup: byWorkspace,
-				cached: remote && catalog.RequestedAt.IsZero()}
+				cached: live == nil && catalog.RequestedAt.IsZero()}
 			if len(catalogs) > 1 {
 				row.address = mobileDeviceName(catalog.Name, catalog.Address)
 			}
@@ -534,12 +532,13 @@ func (a *mobileApp) workspaceListCommands(scope mobileclient.WorkspaceLocation) 
 			})
 		}
 	}
+	live := a.poolDevice(workspace.DeviceID)
 	return []contextMenuCommand{
 		{ID: "workspace-compose", Title: "新建会话", Symbol: "square.and.pencil", run: open("")},
 		{ID: workspaceSettingsAction, Title: "工作区设置", Symbol: "gearshape", run: open(workspaceSettingsAction)},
 		{ID: workspaceImportAction, Title: "导入会话", Symbol: "square.and.arrow.down", run: open(workspaceImportAction)},
 		{ID: workspaceArchiveAction, Title: "归档工作区", Symbol: "archivebox", run: open(workspaceArchiveAction),
-			Disabled: a.workspaceArchiveRequest.busy || workspace.DeviceID == a.model.Snapshot.DeviceID && !a.canChangeWorkspaceArchive(workspace)},
+			Disabled: a.workspaceArchiveRequest.busy || live != nil && !live.canChangeWorkspaceArchive(workspace)},
 	}
 }
 
@@ -549,10 +548,11 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 	ref := app.SessionLocation{DeviceID: item.workspace.DeviceID, WorkspaceID: item.workspace.ID, SessionID: session.ID}
 	row := c.Key(ref.DeviceID + ":" + ref.WorkspaceID + ":" + ref.SessionID)
 	pinned := item.pin.SessionID != ""
-	current := ref.DeviceID == a.model.Snapshot.DeviceID
-	selected := current && a.model.SessionID == session.ID && (a.wide || a.chat != nil)
+	focus := a.focusDevice()
+	live := a.poolDevice(ref.DeviceID)
+	selected := ref.DeviceID == focus.model.Snapshot.DeviceID && focus.model.SessionID == session.ID && (a.wide || a.chat != nil)
 	if a.wide {
-		if review := a.currentSplitReview(); review.right {
+		if review := focus.currentSplitReview(); review.right {
 			selected = ref.DeviceID == review.owner.model.Snapshot.DeviceID &&
 				ref.WorkspaceID == review.state.session.WorkspaceID && ref.SessionID == review.state.session.ID
 		}
@@ -570,7 +570,7 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 		name, status = fmt.Sprintf("%d 项待处理", requests), p.warning
 	case session.Status.Active():
 		name = "进行中"
-		if !item.cached && (!current || a.model.Connected) {
+		if !item.cached && (live == nil || live.model.Connected) {
 			status = p.active
 			pulse = !c.Preferences().ReduceMotion
 		}
@@ -638,6 +638,8 @@ func pendingSessionDescription(value string, count int) string {
 func (a *mobileApp) sessionRowCommands(target sessionListTarget, row mobileSessionRow) []contextMenuCommand {
 	ref := target.location
 	var commands []contextMenuCommand
+	focus := a.focusDevice()
+	live := a.poolDevice(ref.DeviceID)
 	if !target.archived {
 		if a.isSessionPinned(ref) {
 			commands = a.pinCommands(ref)
@@ -645,7 +647,7 @@ func (a *mobileApp) sessionRowCommands(target sessionListTarget, row mobileSessi
 			commands = append(commands, contextMenuCommand{ID: "pin", Title: "置顶会话", Symbol: "pin",
 				run: func() { a.pinFeedback(a.setSessionPin(ref, true)) }})
 		}
-		if a.wide && (ref.DeviceID != a.model.Snapshot.DeviceID || a.model.SessionID != ref.SessionID) {
+		if a.wide && (ref.DeviceID != focus.model.Snapshot.DeviceID || focus.model.SessionID != ref.SessionID) {
 			commands = append(commands, contextMenuCommand{ID: "parallel", Title: "在右侧查看", Symbol: "rectangle.split.2x1",
 				run: func() {
 					if err := a.openParallelSession(ref); err != nil {
@@ -661,7 +663,7 @@ func (a *mobileApp) sessionRowCommands(target sessionListTarget, row mobileSessi
 			operation.action = "manage"
 			a.openSessionListTarget(operation)
 		}})
-	if !row.workspace.Archived && (ref.DeviceID != a.model.Snapshot.DeviceID || a.model.Connected) {
+	if !row.workspace.Archived && (live == nil || live.model.Connected) {
 		title, icon := "归档会话", "archivebox"
 		if row.session.Archived {
 			title, icon = "恢复会话", "arrow.uturn.backward"
@@ -678,11 +680,11 @@ func (a *mobileApp) sessionRowCommands(target sessionListTarget, row mobileSessi
 }
 
 func (a *mobileApp) sessionCompletionUnread(catalog mobileclient.DeviceCatalog, session domain.Session) bool {
-	if catalog.Snapshot.DeviceID == a.model.Snapshot.DeviceID {
-		return a.model.Connected && a.model.HasCompletedReply(session.ID)
+	if live := a.poolDevice(catalog.Snapshot.DeviceID); live != nil {
+		return live.model.Connected && live.model.HasCompletedReply(session.ID)
 	}
 	if catalog.RequestedAt.IsZero() {
 		return false
 	}
-	return mobileclient.UnreadReplySince(session, a.model.CompletionCutoffForSnapshot(catalog.Snapshot, catalog.RequestedAt))
+	return mobileclient.UnreadReplySince(session, a.focusDevice().model.CompletionCutoffForSnapshot(catalog.Snapshot, catalog.RequestedAt))
 }
