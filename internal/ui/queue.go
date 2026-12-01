@@ -188,7 +188,7 @@ func (v *View) syncQueuedMotions() {
 				}
 			}
 		}
-		if source.motion != nil && source.motion.phase == sentAnimating && v.frameTime.Sub(source.motion.started) >= sentScrollDuration+60*time.Millisecond {
+		if source.motion != nil && source.motion.phase == sentAnimating && v.frameTime.Sub(source.motion.started) >= source.motion.animation().Duration+60*time.Millisecond {
 			source.motion = nil
 		}
 		if !present && source.preview == nil && source.motion == nil {

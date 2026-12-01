@@ -475,7 +475,11 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 		shown.Status = domain.ExecutionInterrupted
 		pending = 0
 	}
-	description := sessionNavigationDescription(shown, pending, selected, finishing)
+	stopLabel := "已停止"
+	if stopping && v.pendingToolStop(s.ID) != nil {
+		stopLabel = "正在停止"
+	}
+	description := sessionNavigationDescription(shown, pending, selected, finishing, stopLabel)
 	leftInset, gap := float32(20), float32(6)
 	if r.pinned {
 		leftInset, gap = 0, sidebarIconLabelGap
@@ -509,7 +513,7 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 				}
 				marker = inlineSymbol(c, check, s.Title, font, markerSize, color).Tooltip("已完成")
 			} else if shown.Status == "interrupted" || s.Status == "abandoned" {
-				marker = inlineSymbol(c, sessionStopMarker, s.Title, font, markerSize, t.TextMuted).Label("已停止").Tooltip("已停止")
+				marker = inlineSymbol(c, sessionStopMarker, s.Title, font, markerSize, t.TextMuted).Label(stopLabel).Tooltip(stopLabel)
 			} else {
 				glyph, label, ink := "Ⅱ", "已暂停", t.TextMuted
 				if s.Status == "failed" {
@@ -577,7 +581,7 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 	}
 }
 
-func sessionNavigationDescription(s domain.Session, pending int, selected, finishing bool) string {
+func sessionNavigationDescription(s domain.Session, pending int, selected, finishing bool, stopLabel string) string {
 	status := "已暂停"
 	switch {
 	case s.ReadOnlyHistory():
@@ -589,7 +593,7 @@ func sessionNavigationDescription(s domain.Session, pending int, selected, finis
 	case s.Status == domain.ExecutionCompleted:
 		status = "已完成"
 	case s.Status == domain.ExecutionInterrupted || s.Status == domain.ExecutionAbandoned:
-		status = "已停止"
+		status = stopLabel
 	case s.Status == domain.ExecutionFailed:
 		status = "执行失败"
 	case s.Status == domain.ExecutionUnknown:

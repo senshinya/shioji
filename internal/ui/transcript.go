@@ -57,6 +57,7 @@ type toolArrivalState struct {
 	standalone    map[string]standaloneReasoningSnapshot
 	steerFooter   *steerFooterHandoff
 	heldSteerTurn string
+	toolStop      *toolStopMotion
 }
 
 type standaloneReasoningSnapshot struct {
@@ -669,7 +670,8 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		// another item takes over. The status renderer checks the current owner.
 		progress := v.runningProgress
 		outgoing := v.runningGroup == key || progress != nil && progress.handoff != nil && progress.handoff.group == key
-		if show && v.Model.Connected && (liveTail || outgoing && v.toolMotions[key] != nil) {
+		h := v.outgoingSteerTool(key)
+		if show && v.Model.Connected && (liveTail || h != nil || outgoing && v.toolMotions[key] != nil) {
 			statusOpacity := min(opacity, heading.opacity)
 			if morph != nil && morph.keepStatus {
 				if !disclosure.Closed() {
@@ -739,6 +741,14 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 	} else if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.group == row.group && h.tool.inline {
 		inline = 1 - h.fraction(c.Now())
 		phase, elapsed, shimmerAt = h.tool.label, h.tool.elapsed, h.tool.shimmerAt
+	}
+	stoppingExtent := float32(0)
+	stopLabel := "正在停止"
+	if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == row.group {
+		stoppingExtent = max(0, 1-motion.fraction(c.Now())/.75)
+		if v.pendingToolStop(v.Model.SessionID) == nil {
+			stopLabel = "已停止"
+		}
 	}
 	originLive := morph != nil && morph.origin.wasLive
 	closingMorph := morph != nil && morph.wasOpen && !opened
@@ -826,6 +836,12 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 			if inlineExtent > 0 {
 				v.toolProgressCaption(c.Key("inline"), t, phase, elapsed, inlineExtent, true)
 			}
+			if stoppingExtent > 0 {
+				width, _ := n.ShapeText(stopLabel, font, 0).Size()
+				n.Column(c.Key("stopping")).Width((width + toolSummaryGap) * stoppingExtent).Clip().Opacity(stoppingExtent).Children(func() {
+					n.Text(c, stopLabel).MarginStart(toolSummaryGap).SingleLine().FixedLineHeight(20).FontSize(transcriptCaptionSize).TextColor(t.TextMuted)
+				})
+			}
 			clockOpacity := float32(0)
 			if originLive && inline == 0 && morphProgress > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
 				clockOpacity = max(0, (morphProgress-.45)/.55)
@@ -864,6 +880,15 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 }
 
 func (v *View) toolGroupProgress(c *n.Context, t *n.Theme, row transcriptRow) {
+	if h := v.outgoingSteerTool(row.toolParent); h != nil && row.toolParent != v.runningGroup {
+		remaining := 1 - h.fraction(c.Now())
+		n.Column(c).Height(24 * remaining).FillWidth().Clip().Children(func() {
+			n.Column(c).Absolute().Top(0).Left(0).Right(0).Opacity(remaining).Children(func() {
+				v.toolProgressLine(c, t, h.tool.label, h.tool.elapsed, h.tool.shimmerAt, remaining)
+			})
+		})
+		return
+	}
 	progress := v.runningProgress
 	if progress == nil || v.runningGroup != row.toolParent {
 		return

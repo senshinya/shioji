@@ -18,6 +18,7 @@ type runningActivity struct {
 	sending         string
 	item            string
 	index           int
+	tool            bool
 	hiddenReasoning bool
 	waiting         bool
 	compaction      string
@@ -66,6 +67,7 @@ func (v *View) runningActivity(turn domain.Turn) runningActivity {
 			return a
 		case "tool":
 			if !item.Final {
+				a.tool = true
 				if item.Presentation == "command" || item.Presentation == "" {
 					a.label = "正在执行命令"
 				} else {
@@ -268,6 +270,10 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		return
 	}
 	if activity.sending != "" {
+		v.progressFor(c, turn)
+		return
+	}
+	if h := v.steerFooterTransition(); h != nil && h.tool != nil && !h.toolOnly && h.turn == turn.ID {
 		v.progressFor(c, turn)
 		return
 	}

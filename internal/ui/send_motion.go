@@ -31,6 +31,7 @@ type sentMessageMotion struct {
 	phase                                    sentMotionPhase
 	focused, departed, queued, steer         bool
 	fromNotice                               bool
+	afterToolFooter                          bool
 }
 
 type sentMotionPhase uint8
@@ -100,7 +101,7 @@ func (v *View) syncSendMotion() {
 		v.sent = nil
 		return
 	}
-	if s.phase == sentAnimating && v.frameTime.Sub(s.started) >= sentScrollDuration+60*time.Millisecond {
+	if s.phase == sentAnimating && v.frameTime.Sub(s.started) >= s.animation().Duration+60*time.Millisecond {
 		v.sent = nil
 	}
 }
@@ -184,18 +185,23 @@ func (s *sentMessageMotion) animation() n.Animation {
 	if s.steer {
 		ease = steerSpaceEase
 	}
-	return n.Animation{Duration: sentScrollDuration, Ease: ease}
+	duration := sentScrollDuration
+	if s.afterToolFooter {
+		duration -= steerFooterDuration
+	}
+	return n.Animation{Duration: duration, Ease: ease}
 }
 
 func (s *sentMessageMotion) progress(c *n.Context) float32 {
 	if s.phase != sentAnimating {
 		return 0
 	}
-	p := min(max(float32(c.Now().Sub(s.started))/float32(sentScrollDuration), 0), 1)
+	animation := s.animation()
+	p := min(max(float32(c.Now().Sub(s.started))/float32(animation.Duration), 0), 1)
 	if p < 1 {
 		c.AnimationFrame()
 	}
-	return s.animation().Ease(p)
+	return animation.Ease(p)
 }
 
 func (v *View) composerSendTransition(c *n.Context, composer n.Element, home bool) {

@@ -1350,6 +1350,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		state.FollowAnimation = nil
 	}
 	var heldSteer *domain.Item
+	v.syncToolStopMotion(c)
 	detail.Items, heldSteer = v.holdSteerMessage(c, detail)
 	detail.Items = withOrderedGoalContinuationItems(detail.Items)
 	rows := v.transcriptRows(detail.Items)
@@ -1357,7 +1358,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	rows = v.contextRows(rows)
 	v.syncRunningGroup(c, rows, detail)
 	rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {
-		return row.toolStatus && row.toolParent != v.runningGroup && v.toolMotions[row.toolParent] == nil
+		return row.toolStatus && row.toolParent != v.runningGroup && v.toolMotions[row.toolParent] == nil && v.outgoingSteerTool(row.toolParent) == nil
 	})
 	turns := make(map[string]domain.Turn, len(detail.Turns))
 	for _, turn := range detail.Turns {
@@ -1435,6 +1436,9 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		// Reveals own the frame-by-frame row height curve; keep the list
 		// locked directly to the bottom instead of stacking a lagging follow
 		// glide on top of the reveal animation.
+		state.FollowAnimation = nil
+	}
+	if v.toolStopTransition() != nil || heldSteer != nil {
 		state.FollowAnimation = nil
 	}
 	historyEndRow := len(rows) + 1
@@ -1587,6 +1591,18 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		if row < len(rows) && rows[row].toolGap {
 			bottom = 8
 		}
+		if entry.toolStatus && v.outgoingSteerTool(entry.toolParent) != nil && entry.toolParent != v.runningGroup {
+			// The outgoing row carries its clearance on the same clock.
+			bottom = 0
+		}
+		if entry.toolTitle {
+			if motion := v.toolStopTransition(); motion != nil && motion.folded && motion.stop.toolGroup == entry.group {
+				bottom = 4 + 4*motion.fraction(c.Now())
+			}
+			if h := v.steerFooterTransition(); h != nil && h.tool != nil && h.tool.inline && h.tool.group == entry.group {
+				bottom = 4 + 4*h.fraction(c.Now())
+			}
+		}
 		if hasNewer && row == len(rows) && v.historyPage != nil && v.historyPage.error != "" && v.historyPage.readNewer {
 			bottom = 8
 		}
@@ -1614,6 +1630,14 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			}
 			if entry.group != "" || entry.toolStatus || entry.toolParent == "" && !entry.restarting && entry.opacity < 1 {
 				content.Opacity(entry.opacity)
+			}
+			if motion := v.sent; motion != nil && motion.afterToolFooter && motion.phase == sentAnimating &&
+				entry.footerAfter == motion.input && entry.replyBefore == nil && turns[entry.footer].Status.Active() && !v.reduceMotion {
+				// Its layout is already part of the flight destination. Reveal
+				// the new running caption only once the bubble reaches it.
+				elapsed := c.Now().Sub(motion.started) - motion.animation().Duration
+				content.Opacity(n.EaseOut(min(1, max(0, float32(elapsed)/float32(60*time.Millisecond)))))
+				c.AnimationFrame()
 			}
 			content.DrawOver(func(_ *n.Painter, r n.Rect) { rowBounds[entry.key] = r })
 			v.historySuffixPose(c, content, entry)
@@ -1745,6 +1769,9 @@ func (v *View) turnFooter(c *n.Context, t *n.Theme, turn domain.Turn) {
 // Receipt and turn status share their full native subtree, so hydration can
 // replace the label without restarting row entrance or content animation.
 func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing string) {
+	if v.toolStopFooter(c, t, turn) {
+		return
+	}
 	if (turn.Status.Active() || preparing != "") && v.stoppingTurn(turn.ID) {
 		turn.Status = domain.ExecutionInterrupted
 		preparing = ""
@@ -1766,6 +1793,13 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	liveEmptyReasoning := v.runningReasoning != "" && activity.hiddenReasoning && v.activityTurn == turn.ID
 	delegated := activity.sending == "" && turn.Status.Active() && ((v.runningGroup != "" && v.activityTurn == turn.ID) || liveEmptyReasoning || v.Model.Connected && standaloneCompaction)
 	waiting := activity.sending == "" && turn.Status.Active() && v.Model.Connected && activity.waiting
+	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
+		p := h.fraction(c.Now())
+		frame.MinHeight(0).Height(frame.Jump("height", 24*p)).Children(func() {
+			replyFooterRow(c, "running").Opacity(p).Children(func() { v.runningStatus(c, t, turn) })
+		})
+		return
+	}
 	if preparing != "" || turn.Status == "running" || turn.Status == "starting" {
 		frame.MinHeight(0)
 	}
@@ -1899,6 +1933,17 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 
 func (v *View) replyBeforeInputFooter(c *n.Context, t *n.Theme, turn domain.Turn, boundary *replyBoundary) {
 	frame := n.Column(c.Key("reply-footer")).Label("回复信息").FillWidth().MinHeight(24).Clip()
+	handoff := v.steerFooterTransition()
+	if handoff != nil && handoff.input == boundary.inputID && handoff.tool != nil && handoff.tool.inline {
+		p := handoff.fraction(c.Now())
+		frame.MinHeight(0).Height(24 * p)
+		frame.Children(func() {
+			replyFooterRow(c, "reply-before-input").Opacity(p).IgnoreInput(true).Children(func() {
+				v.replyFooterSummary(c, t, turn, boundary, "")
+			})
+		})
+		return
+	}
 	v.transcriptContentHeight(c, frame, true, true, steerFooterDuration, func() float32 {
 		row := replyFooterRow(c, "reply-before-input")
 		if h := v.steerFooterTransition(); h != nil && h.input == boundary.inputID {

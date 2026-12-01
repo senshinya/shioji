@@ -19,6 +19,8 @@ type sessionStop struct {
 	sessionRevision              int64
 	items                        map[string]domain.Item
 	problem, details             string
+	toolGroup                    string
+	duringTool                   bool
 }
 
 func (v *View) interrupt() {
@@ -50,6 +52,12 @@ func (v *View) interrupt() {
 	connection := m.ConnectionID()
 	detail := m.Details[id]
 	stop := &sessionStop{connection: connection, generation: root.deviceState(connection).ConversationGeneration(), turn: turn, sessionRevision: detail.Session.Revision}
+	if turn != "" && v.activityTurn == turn {
+		stop.toolGroup = v.runningGroup
+	}
+	if current, ok := v.activeConversationTurn(); ok && current.ID == turn {
+		stop.duringTool = v.runningActivity(current).tool
+	}
 	if turn != "" {
 		stop.items = make(map[string]domain.Item)
 		for _, item := range detail.Items {
@@ -133,6 +141,19 @@ func (stop *sessionStop) awaitingSettlement(session domain.Session, turns []doma
 func (v *View) stoppingTurn(turn string) bool {
 	stop := v.splitRoot().sessionStops[v.Model.SessionID]
 	return stop != nil && stop.problem == "" && (stop.turn == turn || stop.turn == "")
+}
+
+func (v *View) pendingToolStop(session string) *sessionStop {
+	stop := v.splitRoot().sessionStops[session]
+	if stop == nil || stop.problem != "" || !(stop.duringTool || stop.toolGroup != "") || stop.connection != v.Model.ConnectionID() {
+		return nil
+	}
+	for _, turn := range v.Model.Details[session].Turns {
+		if turn.ID == stop.turn && turn.Status.Active() {
+			return stop
+		}
+	}
+	return nil
 }
 
 func (v *View) stoppingReplyDetail(detail domain.SessionDetail) domain.SessionDetail {
