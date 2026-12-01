@@ -47,30 +47,59 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 	}
 	frame := n.Column(c.Key("user-message:" + item.ID)).FillWidth().Label("用户消息")
 	natural := n.Local(frame, "height", func() float32 { return 0 })
-	shown := *natural
-	if shown > 0 {
-		if v.reduceMotion {
-			frame.Jump("height", shown)
-		} else {
-			shown = frame.AnimateTo("height", shown, n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase})
-		}
-		frame.Height(shown)
+	type historyEditMorph struct {
+		wasEditing bool
+		until      time.Time
+		flowing    bool
 	}
-	// Ordinary sends lift their bubble from the composer. Clip only the local
-	// editor resize, otherwise that existing flight is cut off at this row.
-	if editing || math.Abs(float64(shown-*natural)) > .5 {
-		frame.Clip()
+	editMorph := n.Local(frame, "edit-morph", func() historyEditMorph { return historyEditMorph{} })
+	if editing {
+		editMorph.wasEditing = true
+	} else if editMorph.wasEditing {
+		editMorph.wasEditing = false
+		if !v.reduceMotion {
+			editMorph.until = c.Now().Add(280 * time.Millisecond)
+		}
+	}
+	morphing := editing || (!v.reduceMotion && c.Now().Before(editMorph.until))
+	if editMorph.flowing && morphing {
+		if lb := frame.LayoutBounds(); lb.H > 0 {
+			*natural = lb.H
+			frame.Jump("height", lb.H)
+		}
+	}
+	shown := *natural
+	pinHeight := morphing || (shown > 0 && !frame.Settled("height"))
+	if !pinHeight {
+		editMorph.flowing = true
+	} else {
+		editMorph.flowing = false
+		if shown > 0 {
+			if v.reduceMotion {
+				frame.Jump("height", shown)
+			} else {
+				shown = frame.AnimateTo("height", shown, n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+			}
+			frame.Height(shown)
+		}
+		// Ordinary sends lift their bubble from the composer. Clip only the local
+		// editor resize, otherwise that existing flight is cut off at this row.
+		if editing || math.Abs(float64(shown-*natural)) > .5 {
+			frame.Clip()
+		}
 	}
 	frame.Children(func() {
 		row := n.Column(c.Key("user-content")).FillWidth().AlignItems(n.End).Gap(4)
-		if *natural > 0 {
+		if pinHeight && *natural > 0 {
 			row.Absolute().Left(0).Right(0).Top(0)
 		}
 		invalidate := c.Services().Invalidate
 		row.DrawOver(func(_ *n.Painter, r n.Rect) {
 			if math.Abs(float64(*natural-r.H)) > .5 {
 				*natural = r.H
-				invalidate()
+				if pinHeight {
+					invalidate()
+				}
 			}
 		})
 		rowIndex := v.currentTranscriptRow
@@ -114,7 +143,15 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 				v.historyAttachments(c, t, item)
 			})
 			if v.motionForInput(item.ID) == nil {
-				bubble.Transition(n.ElementTransition{Position: true, Size: true, Colors: true, Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+				if morphing {
+					bubble.Transition(n.ElementTransition{Position: true, Size: true, Colors: true, Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+				} else {
+					// Keep the shared user-surface transition record registered so
+					// entering inline edit still morphs from this bubble, without
+					// stacking a 280ms Position+Size ease on top of conversation-pane's
+					// sidebar transition.
+					bubble.Transition(n.ElementTransition{Colors: true, Duration: -1})
+				}
 			}
 			if item.Kind == "user" {
 				bubble.ContextMenu(func(menu *n.Menu) {

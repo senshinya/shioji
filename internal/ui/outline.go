@@ -288,7 +288,7 @@ func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock
 	if !c.Preferences().ReduceMotion {
 		motion.Enter.Y, motion.Exit.Y = 4, 4
 	}
-	button := control(c, 14).KeepFocus().Height(28).PaddingX(10).Clip().Radius(14).Background(raised(t)).Border(1, t.Border.Alpha(.65)).
+	button := control(c.Key("return-to-latest"), 14).KeepFocus().Height(28).PaddingX(10).Clip().Radius(14).Background(raised(t)).Border(1, t.Border.Alpha(.65)).
 		Label("回到最新").Tooltip("回到最新消息").AttachTo(dock, n.AnchorTop, n.AnchorBottom).Margin(0, 0, 12, 0).Transition(motion)
 	color := textHoverColor(c, button, t.TextMuted)
 	width := float32(20) // Horizontal capsule insets; child glyphs keep natural widths.

@@ -1657,7 +1657,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		v.conversationOutline(c, t, state, rows)
 	}
 	v.prefetchHistory(c, state, rows)
-	n.Column(c).Absolute().Left(0).Right(0).Top(0).Height(mainToolbarHeight).Padding(0, conversationScrollbarGutter, 0, 0).Label("会话顶栏").Draw(func(p *n.Painter, r n.Rect) {
+	n.Column(c.Key("conversation-toolbar")).Absolute().Left(0).Right(0).Top(0).Height(mainToolbarHeight).Padding(0, conversationScrollbarGutter, 0, 0).Label("会话顶栏").Draw(func(p *n.Painter, r n.Rect) {
 		// History is clipped to its reading column, so the gutter contains
 		// only the pane background and native thumb, never overflowing text.
 		p.Fill(n.Rect{X: r.X, Y: r.Y, W: max(0, r.W-conversationScrollbarGutter), H: r.H}, t.Background, 0)

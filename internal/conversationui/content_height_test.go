@@ -90,3 +90,118 @@ func TestAnimatedContentHeightChildDeltaPreservesParentEasing(t *testing.T) {
 		t.Fatalf("child delta interrupted and delayed parent easing: got height %g at 198ms, want ~280", frameH)
 	}
 }
+
+func TestAnimatedContentHeightSettledReflowsSynchronouslyAndCollapsesFromLiveHeight(t *testing.T) {
+	colWidth := float32(420)
+	visible := true
+	duration := time.Duration(0)
+	text := "This settled reply wraps across multiple lines as the conversation column narrows and widens during sidebar transitions without clipping or leaving blank gaps."
+	var frameH, textH float32
+
+	tester := n.NewTester(func(c *n.Context) {
+		n.Column(c).Fill().Children(func() {
+			wrap := n.Column(c.Key("wrap")).Width(colWidth)
+			wrap.Children(func() {
+				frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
+				AnimatedContentHeight(c, frame, visible, true, duration, func() float32 {
+					txt := n.Text(c.Key("body"), text).FillWidth().FontSize(14).FixedLineHeight(24)
+					txt.DrawOver(func(_ *n.Painter, r n.Rect) { textH = r.H })
+					return 0
+				})
+				frame.DrawOver(func(_ *n.Painter, r n.Rect) { frameH = r.H })
+			})
+		})
+	}, 500, 400)
+
+	if frameH <= 0 || frameH != textH {
+		t.Fatalf("initial settled height mismatch: frame=%g text=%g", frameH, textH)
+	}
+	wideH := frameH
+
+	// Narrow step by step (simulating sidebar open): frame must match wrapped text on the exact same frame.
+	for _, w := range []float32{360, 300, 240, 180} {
+		colWidth = w
+		tester.Frame()
+		if frameH != textH {
+			t.Fatalf("width=%g clipped or lagged on narrowing: frame=%g text=%g", w, frameH, textH)
+		}
+	}
+	if frameH <= wideH {
+		t.Fatalf("narrowed text did not wrap taller: wide=%g narrow=%g", wideH, frameH)
+	}
+
+	// Widen back (simulating sidebar close): frame must shrink on the exact same frame with zero blank tail.
+	for _, w := range []float32{240, 300, 360, 420} {
+		colWidth = w
+		tester.Frame()
+		if frameH != textH {
+			t.Fatalf("width=%g lagged on widening: frame=%g text=%g", w, frameH, textH)
+		}
+	}
+	if frameH != wideH {
+		t.Fatalf("widened height did not restore baseline: got=%g want=%g", frameH, wideH)
+	}
+
+	// Transitioning out of natural flow to collapse must animate smoothly from the live height.
+	visible = false
+	duration = 180 * time.Millisecond
+	tester.Frame()
+	tester.Advance(60 * time.Millisecond)
+	if frameH <= 0 || frameH >= wideH {
+		t.Fatalf("collapse after natural flow did not animate from live height: mid=%g wide=%g", frameH, wideH)
+	}
+	tester.Advance(300 * time.Millisecond)
+	if frameH > 0.5 {
+		t.Fatalf("collapse did not settle to zero: end=%g", frameH)
+	}
+}
+
+func TestAnimatedContentHeightAnimatedWidthReflowJumpsAndRecoversWhenCulled(t *testing.T) {
+	colWidth := float32(360)
+	offsetY := float32(0)
+	text := "Streaming or disclosed content must jump to its reflowed height on width changes instead of easing, and recover even when culled above the viewport."
+	var frameLB, contentLB n.Rect
+
+	tester := n.NewTester(func(c *n.Context) {
+		n.Column(c).Fill().Clip().Children(func() {
+			wrap := n.Column(c.Key("wrap")).Absolute().Left(0).Top(offsetY).Width(colWidth)
+			wrap.Children(func() {
+				frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
+				AnimatedContentHeight(c, frame, true, true, 180*time.Millisecond, func() float32 {
+					txt := n.Text(c.Key("body"), text).FillWidth().FontSize(14).FixedLineHeight(24)
+					contentLB = txt.LayoutBounds()
+					return 0
+				})
+				frameLB = frame.LayoutBounds()
+			})
+		})
+	}, 500, 200)
+	tester.Advance(200 * time.Millisecond)
+	wideH := frameLB.H
+	if wideH <= 0 {
+		t.Fatalf("expected positive wide height, got %g", wideH)
+	}
+
+	// Narrow width: height must converge immediately rather than taking 180ms to ease.
+	colWidth = 180
+	tester.Frame()
+	tester.Frame()
+	narrowH := contentLB.H
+	if narrowH <= wideH {
+		t.Fatalf("expected narrow content taller than wide: wide=%g narrow=%g", wideH, narrowH)
+	}
+	if frameLB.H < narrowH-0.5 || frameLB.H > narrowH+0.5 {
+		t.Fatalf("width reflow started slow ease instead of jumping: frame=%g content=%g", frameLB.H, narrowH)
+	}
+
+	// Push content completely above the viewport so DrawOver is culled, then widen back.
+	offsetY = -narrowH - 200
+	tester.Frame()
+	colWidth = 360
+	tester.Frame()
+	tester.Frame()
+	tester.Frame()
+	if frameLB.H < wideH-0.5 || frameLB.H > wideH+0.5 {
+		t.Fatalf("culled width reflow left stale height: frame=%g want=%g (content=%g)", frameLB.H, wideH, contentLB.H)
+	}
+}
