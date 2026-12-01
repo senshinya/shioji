@@ -116,6 +116,12 @@ func (r *runtime) observeToolResults(t *activeTurn, in frame) error {
 		if block.Type != "tool_result" || block.ToolUseID == "" {
 			continue
 		}
+		if r.hasTaskCall(block.ToolUseID) {
+			if err := r.observeTaskToolResult(t, "", block, sidecar, detaches); err != nil {
+				return err
+			}
+			continue
+		}
 		if t != nil && t.ownsFrame(in) {
 			if item, ok := t.items[t.tools[block.ToolUseID]]; ok {
 				if !item.Final {

@@ -69,6 +69,7 @@ type runtime struct {
 	settledWork        map[string]settledWorkInfo
 	settledWorkOrder   []string
 	lateToolTurns      []lateToolTurn
+	taskList           taskListState
 }
 
 var _ harness.LivePermissionRuntime = (*runtime)(nil)
@@ -1162,6 +1163,16 @@ func (r *runtime) block(t *activeTurn, message string, index int, c content, fin
 	case "thinking":
 		item.Kind, item.Presentation, item.Text = "reasoning", "reasoning", c.Thinking
 	case "tool_use":
+		if isChecklistTool(c.Name) {
+			if !final {
+				return nil
+			}
+			if c.Name == "TodoWrite" {
+				return r.publishTodoWrite(t, c.Input)
+			}
+			r.rememberTaskCall(c.ID, t.turn.ID, c.Name, c.Input)
+			return nil
+		}
 		if t.items[id].Final {
 			return nil
 		}

@@ -43,6 +43,9 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 		}
 		return r.reply(p.native, false, nil)
 	}
+	if isChecklistTool(in.ToolName) {
+		return r.reply(p.native, true, nil)
+	}
 	readOnlyTool := in.ToolName == "AskUserQuestion" || in.ToolName == "Read" || in.ToolName == "Glob" || in.ToolName == "Grep"
 	if (plan || permission == permissionReadOnly) && !readOnlyTool {
 		return r.reply(p.native, false, nil)

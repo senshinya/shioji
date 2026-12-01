@@ -133,12 +133,38 @@ func (r *runtime) settleWork(taskID string, work domain.WorkActivity) error {
 }
 
 func (r *runtime) observeWorkItem(in frame) error {
+	if len(in.ErrorCode) != 0 && string(in.ErrorCode) != "null" {
+		return nil
+	}
 	agent := in.AgentID
 	if agent == "" {
 		agent = r.workCalls[in.ParentToolUseID]
 	}
 	work, exists := r.work[agent]
-	if !exists || len(in.ErrorCode) != 0 && string(in.ErrorCode) != "null" {
+	fallbackTurnID := work.TurnID
+	if fallbackTurnID == "" && r.turn != nil {
+		fallbackTurnID = r.turn.turn.ID
+	}
+	if in.Type == "user" || in.Type == "assistant" {
+		sidecar := singleToolResultSidecar(in.Message.Content, in.ToolUseResult)
+		detaches := sidecarDetachesTool(sidecar)
+		for _, result := range in.Message.Content {
+			if result.Type != "tool_result" || result.ToolUseID == "" || !r.hasTaskCall(result.ToolUseID) {
+				continue
+			}
+			if err := r.observeTaskToolResult(r.turn, fallbackTurnID, result, sidecar, detaches); err != nil {
+				return err
+			}
+		}
+	}
+	if !exists {
+		if in.Type == "assistant" {
+			for _, block := range in.Message.Content {
+				if block.Type == "tool_use" && isTrackedTaskTool(block.Name) {
+					r.rememberTaskCall(block.ID, fallbackTurnID, block.Name, block.Input)
+				}
+			}
+		}
 		return nil
 	}
 	tools := r.workTools[agent]
@@ -167,6 +193,12 @@ func (r *runtime) observeWorkItem(in frame) error {
 		source = in.Message.ID
 	}
 	for i, block := range in.Message.Content {
+		if block.Type == "tool_use" && isChecklistTool(block.Name) {
+			if isTrackedTaskTool(block.Name) {
+				r.rememberTaskCall(block.ID, fallbackTurnID, block.Name, block.Input)
+			}
+			continue
+		}
 		item := domain.Item{ID: work.ID + ":" + source + ":" + strconv.Itoa(i), WorkID: work.ID,
 			TurnID: work.TurnID, Status: "completed", Final: true}
 		switch block.Type {

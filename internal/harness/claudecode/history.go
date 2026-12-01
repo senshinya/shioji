@@ -259,6 +259,7 @@ func (r *runtime) ActivateHistory(ctx context.Context, s domain.Session, prepare
 	r.workRunIDs = nil
 	r.mcp = nil
 	r.mcpRevision = ""
+	r.resetTaskState()
 	// The next prompt is ordered behind activation in the bridge. A pipe
 	// failure here cannot undo a committed history change or replay its input.
 	if err := r.send(map[string]any{"type": "activate_history", "thread": prepared, "resume": !record.Empty}); err != nil {

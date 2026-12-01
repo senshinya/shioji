@@ -34,8 +34,8 @@ async function run() {
   };
   lines.once("close", close);
 
-  const defaultTools = ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "AskUserQuestion", "ExitPlanMode", "Agent"];
-  const readOnlyTools = ["Read", "Glob", "Grep", "AskUserQuestion", "ExitPlanMode", "Agent"];
+  const defaultTools = ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "AskUserQuestion", "ExitPlanMode", "Agent", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"];
+  const readOnlyTools = ["Read", "Glob", "Grep", "AskUserQuestion", "ExitPlanMode", "Agent", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"];
   const permissionModeFor = (config) => {
     if (config?.plan) return "plan";
     if (config?.permission === "yolo") return "bypassPermissions";
