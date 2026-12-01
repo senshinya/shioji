@@ -14,6 +14,7 @@ import (
 func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 	const leadingSummary = "先查看会话记录。"
 	const middleSummary = "确认 transcript.go 的渲染顺序。\n检查换行和图标对齐，再运行回归。"
+	const middleSummaryRendered = "确认 transcript.go 的渲染顺序。 检查换行和图标对齐，再运行回归。"
 	const trailingSummary = "核对测试结果后准备回复。"
 	const command = "go test ./internal/ui"
 	m := layoutModel()
@@ -64,7 +65,7 @@ func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 			t.Errorf("reasoning summary outside the tool group: %+v", r)
 		}
 	}
-	if groupCount != 1 || !ui.HasText("2 次工具调用") || ui.HasText("思考摘要") || !ui.HasText(leadingSummary) || !ui.HasText(middleSummary) || !ui.HasText(trailingSummary) || ui.HasText("允许执行此命令？") {
+	if groupCount != 1 || !ui.HasText("2 次工具调用") || ui.HasText("思考摘要") || !ui.HasText(leadingSummary) || !ui.HasText(middleSummaryRendered) || !ui.HasText(trailingSummary) || ui.HasText("允许执行此命令？") {
 		t.Fatalf("expected leading and following summaries inside one tool group, got %d groups: %v", groupCount, ui.Texts())
 	}
 	afterHeading, ok := ui.Find("2 次工具调用")
@@ -114,14 +115,14 @@ func TestToolGroupMergesLeadingAndFollowingReasoningSummaries(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "tool-reasoning-collapsed.png")
-	if !m.ToolDisclosure("tool-group:s/read").Closed() || ui.HasText(leadingSummary) || ui.HasText(middleSummary) || ui.HasText(trailingSummary) {
+	if !m.ToolDisclosure("tool-group:s/read").Closed() || ui.HasText(leadingSummary) || ui.HasText(middleSummaryRendered) || ui.HasText(trailingSummary) {
 		t.Fatal("assistant reply did not fold the merged tool group")
 	}
 	if err := ui.Click("2 次工具调用"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if !ui.HasText(leadingSummary) || !ui.HasText(middleSummary) || !ui.HasText(trailingSummary) {
+	if !ui.HasText(leadingSummary) || !ui.HasText(middleSummaryRendered) || !ui.HasText(trailingSummary) {
 		t.Fatal("merged tool group failed to reopen with leading and following summaries")
 	}
 }

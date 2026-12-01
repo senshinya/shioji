@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -215,11 +216,17 @@ type mobileReasoningLiveState struct {
 }
 
 type mobileReasoningState struct {
-	stream          conversationui.ReasoningTextStream
-	partStreams     map[int]*conversationui.ReasoningTextStream
+	presented       string
+	partPresented   map[int]string
 	wasLive         bool
 	collapsedByUser bool
 	expandedByUser  bool
+}
+
+type mobileReasoningMarkdownState struct {
+	options   markdown.Options
+	mounted   bool
+	streaming bool
 }
 
 const mobileReasoningMorph = 260 * time.Millisecond
@@ -235,16 +242,112 @@ func mobileReasoningStatus(item domain.Item) string {
 	}[item.Status]
 }
 
-func mobileReasoningStreamText(c *ui.Context, stream *conversationui.ReasoningTextStream, text string, live, fresh bool, color ui.Color, font ui.Font, lineHeight float32, mark *markdown.RangeDecoration) ui.Element {
-	frame := stream.Advance(c.Now(), text, live, fresh, c.Preferences().ReduceMotion)
-	if frame.Animating {
-		c.AnimationFrame()
+func (a *mobileApp) reasoningMarkdownTheme(c *ui.Context, color ui.Color, font ui.Font, lineHeight float32) *markdown.Theme {
+	scale := c.Preferences().TextScale
+	if scale <= 0 {
+		scale = 1
 	}
-	value := ui.RichText(c, conversationui.ReasoningSpans(frame, color)...).Wrap().
-		Font(font.Family).FontSize(font.Size).FixedLineHeight(lineHeight).
-		TextColor(color).Selectable().Label(frame.Visible)
-	decorateTranscriptText(c, value, frame.Visible, mark, nil)
-	return value
+	size := font.Size
+	if size <= 0 {
+		size = controlTextSize * scale
+	}
+	lh := lineHeight / size
+	if lh <= 0 {
+		lh = 1.45
+	}
+	codeSize := float32(11) * scale / size
+	if codeSize > 1 || codeSize <= 0 {
+		codeSize = 1
+	}
+	compact := size <= mobileToolTextSize*scale+0.5
+	blockSpacing := float32(7) / size
+	headingScale := [6]float32{1.15, 1.1, 1.05, 1, 1, 1}
+	if compact {
+		blockSpacing = float32(6) / size
+		headingScale = [6]float32{1.08, 1.05, 1, 1, 1, 1}
+	}
+	th := &markdown.Theme{
+		Font:          font.Family,
+		FontSize:      size,
+		CodeFont:      a.codeFont(),
+		CodeSize:      codeSize,
+		LineHeight:    lh,
+		Text:          color,
+		Muted:         color,
+		Strong:        color,
+		StrongWeight:  600,
+		Code:          color,
+		LinkWeight:    500,
+		LinkUnderline: true,
+		BlockSpacing:  blockSpacing,
+		ItemSpacing:   0.15,
+	}
+	for i := range th.Headings {
+		th.Headings[i] = markdown.HeadingStyle{
+			Size:   headingScale[i],
+			Weight: 600,
+			Color:  color,
+			Top:    0.55,
+			Bottom: 0.25,
+		}
+	}
+	th.Headings[0].Weight = 650
+	return th
+}
+
+func (a *mobileApp) reasoningMarkdown(c *ui.Context, parent *mygo.Window, session domain.Session, presented *string, text string, live, fresh bool, color ui.Color, font ui.Font, lineHeight float32, mark *markdown.RangeDecoration) ui.Element {
+	body := c.Key("reasoning-markdown")
+	frame := ui.Column(body).FillWidth()
+	state := ui.Local(frame, "reasoning-md", func() mobileReasoningMarkdownState {
+		return mobileReasoningMarkdownState{options: markdown.Options{WrapCode: true}}
+	})
+	options := &state.options
+	options.WrapCode, options.DecorateRange = true, mark
+	options.OnRevealState = nil
+	options.AnchorScroll = ui.ScrollIntoViewOptions{Block: ui.ScrollStart}
+	options.Theme = a.reasoningMarkdownTheme(c, color, font, lineHeight)
+	a.bindMobileFileLinks(parent, session, "", options)
+	a.bindMobileMarkdownImages(parent, session, "", options, nil)
+	a.bindMobileDiagrams(body, c.Root(), "", options, nil)
+
+	reduceMotion := c.Preferences().ReduceMotion
+	inherited := !state.mounted && presented != nil && *presented != "" && strings.HasPrefix(text, *presented)
+	streamThisFrame := false
+	switch {
+	case reduceMotion:
+		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		state.streaming = false
+	case live:
+		if !state.mounted && (!fresh || inherited) {
+			options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		} else {
+			options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true}
+			streamThisFrame = true
+		}
+		state.streaming = true
+	default:
+		if state.streaming {
+			options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true}
+		} else {
+			options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		}
+	}
+	frame.Children(func() {
+		var el ui.Element
+		if streamThisFrame {
+			el = markdown.Stream(body.Key("md"), text, options).FillWidth().Selectable()
+		} else {
+			el = markdown.View(body.Key("md"), text, options).FillWidth().Selectable()
+		}
+		if !live && markdown.Revealed(el) {
+			state.streaming = false
+		}
+	})
+	state.mounted = true
+	if presented != nil {
+		*presented = text
+	}
+	return frame
 }
 
 func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, open *bool, mark *markdown.RangeDecoration, live bool, phaseLabel string, started *time.Time, list *ui.ListState, timeline *mobileToolTimeline, freshArg ...bool) {
@@ -438,10 +541,10 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		ui.Column(c).FillWidth().Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(4, 0, 8, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
 			if item.Text != "" {
 				row := c.Key("tool-summary")
-				block := ui.Column(row)
+				block := ui.Column(row).FillWidth()
 				animateToolResultBlock(c, block)
 				block.Children(func() {
-					mobileReasoningStreamText(row, &rs.stream, item.Text, live, fresh, p.ink, bodyFont, bodyLineHeight, mark)
+					a.reasoningMarkdown(row, parent, session, &rs.presented, item.Text, live, fresh, p.ink, bodyFont, bodyLineHeight, mark)
 				})
 			}
 			type fileKey struct {
@@ -459,23 +562,20 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			var nonTextParts []domain.ContentPart
 			for i, part := range item.Parts {
 				if part.Attachment == nil && (part.Kind == "" || part.Kind == "text") && part.Text != "" {
-					if rs.partStreams == nil {
-						rs.partStreams = make(map[int]*conversationui.ReasoningTextStream)
+					if rs.partPresented == nil {
+						rs.partPresented = make(map[int]string)
 					}
-					partStream := rs.partStreams[i]
-					if partStream == nil {
-						partStream = &conversationui.ReasoningTextStream{}
-						rs.partStreams[i] = partStream
-					}
+					prev := rs.partPresented[i]
 					row := c.Key(fmt.Sprintf("reasoning-part:%d", i))
-					block := ui.Column(row).Gap(3)
+					block := ui.Column(row).FillWidth().Gap(3)
 					animateToolResultBlock(c, block)
 					block.Children(func() {
 						if part.Label != "" {
 							label(row, part.Label, captionTextSize, p.secondary).Selectable()
 						}
-						mobileReasoningStreamText(row, partStream, part.Text, live, fresh, p.ink, bodyFont, bodyLineHeight, mark)
+						a.reasoningMarkdown(row, parent, session, &prev, part.Text, live, fresh, p.ink, bodyFont, bodyLineHeight, mark)
 					})
+					rs.partPresented[i] = prev
 				} else {
 					nonTextParts = append(nonTextParts, part)
 				}
@@ -714,13 +814,22 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 			block.Padding(4, 0, 8, 10).BorderStartWidth(1).BorderColor(p.line)
 		}
 		block.Children(func() {
+			reasoning := domain.ReasoningSummary(item)
+			bodyFont := mobileStatusFont(c, controlTextSize)
+			bodyLineHeight := mobileStatusLineHeight(bodyFont)
 			if command != nil {
 				command.render(c.Key("command-output"), item, true, mark, name, a.codeFont())
 			} else if text != "" {
 				row := c.Key("tool-summary")
-				block := ui.Column(row)
+				block := ui.Column(row).FillWidth()
 				animateToolResultBlock(c, block)
-				block.Children(func() { toolResultText(row, text, mark) })
+				if reasoning {
+					block.Children(func() {
+						a.reasoningMarkdown(row, parent, session, nil, text, false, false, p.ink, bodyFont, bodyLineHeight, mark)
+					})
+				} else {
+					block.Children(func() { toolResultText(row, text, mark) })
+				}
 			}
 			type fileKey struct {
 				path       string
@@ -734,7 +843,27 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 				animateToolResultBlock(c, block)
 				block.Children(func() { a.transcriptFile(row, file, inlineFile != "") })
 			}
-			a.contentParts(c, parent, session, parts)
+			if reasoning {
+				var nonTextParts []domain.ContentPart
+				for i, part := range parts {
+					if part.Attachment == nil && (part.Kind == "" || part.Kind == "text") && part.Text != "" {
+						row := c.Key(fmt.Sprintf("reasoning-part:%d", i))
+						block := ui.Column(row).FillWidth().Gap(3)
+						animateToolResultBlock(c, block)
+						block.Children(func() {
+							if part.Label != "" {
+								label(row, part.Label, captionTextSize, p.secondary).Selectable()
+							}
+							a.reasoningMarkdown(row, parent, session, nil, part.Text, false, false, p.ink, bodyFont, bodyLineHeight, mark)
+						})
+					} else {
+						nonTextParts = append(nonTextParts, part)
+					}
+				}
+				a.contentParts(c, parent, session, nonTextParts)
+			} else {
+				a.contentParts(c, parent, session, parts)
+			}
 			if len(raw) != 0 {
 				rawContext := c.Key("raw-tool-result")
 				rawPanel := ui.Column(rawContext).FillWidth()

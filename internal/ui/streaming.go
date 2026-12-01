@@ -52,10 +52,10 @@ func (s *replyStream) mount()              { s.phase = replyPhaseFor(s.live(), f
 func (s *replyStream) replace(prefix bool) { s.phase = replyPhaseFor(prefix, s.fresh()) }
 
 type reasoningStreamEntry struct {
-	stream          conversationui.ReasoningTextStream
 	fresh           bool
 	wasLive         bool
 	collapsedByUser bool
+	presented       string
 }
 
 func (v *View) reasoningStreamEntry(key string) *reasoningStreamEntry {

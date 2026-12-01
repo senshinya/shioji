@@ -381,6 +381,9 @@ func (a *mobileApp) importPreviewItem(c *ui.Context, item domain.Item) {
 			if item.Text != "" {
 				if item.Presentation == "command" {
 					toolResultText(c, item.Text, nil)
+				} else if domain.ReasoningSummary(item) {
+					font := mobileStatusFont(c, controlTextSize)
+					a.reasoningMarkdown(c.Key("reasoning-text"), nil, domain.Session{}, nil, item.Text, false, false, p.secondary, font, mobileStatusLineHeight(font), nil)
 				} else {
 					label(c, item.Text, controlTextSize, p.secondary).Selectable()
 				}
@@ -404,7 +407,12 @@ func (a *mobileApp) importPreviewItem(c *ui.Context, item domain.Item) {
 			case "code":
 				a.codeResult(row, part.Text)
 			default:
-				label(row, part.Text, controlTextSize, p.ink).Selectable()
+				if domain.ReasoningSummary(item) {
+					font := mobileStatusFont(c, controlTextSize)
+					a.reasoningMarkdown(row.Key("reasoning-part"), nil, domain.Session{}, nil, part.Text, false, false, p.secondary, font, mobileStatusLineHeight(font), nil)
+				} else {
+					label(row, part.Text, controlTextSize, p.ink).Selectable()
+				}
 			}
 		}
 		for index, file := range item.Attachments {

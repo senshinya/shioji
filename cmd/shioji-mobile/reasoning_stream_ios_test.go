@@ -78,9 +78,10 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	m.Details[sid] = d
 	tester.Frame()
 	tester.Advance(time.Second)
-	wantFull := chunk1 + "\n\n\n" + chunk2
-	if !tester.HasText(wantFull) {
-		t.Fatalf("second chunk with intermediate newlines missing: %v", tester.Texts())
+	p1, has1 := tester.Find(chunk1)
+	p2, has2 := tester.Find(chunk2)
+	if !has1 || !has2 || p1.Y+p1.H > p2.Y+1 {
+		t.Fatalf("second chunk with intermediate newlines missing: p1=%+v p2=%+v texts=%v", p1, p2, tester.Texts())
 	}
 
 	d = m.Details[sid]
@@ -90,14 +91,14 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	m.Details[sid] = d
 	tester.Frame()
 	tester.Advance(time.Second)
-	if !tester.HasText("思考摘要") || tester.HasText("正在思考") || tester.HasText(wantFull) || tester.HasText(chunk1) {
+	if !tester.HasText("思考摘要") || tester.HasText("正在思考") || tester.HasText(chunk1) || tester.HasText(chunk2) {
 		t.Fatalf("completed reasoning did not auto-collapse: %v", tester.Texts())
 	}
 	if err := tester.Click("思考摘要"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Advance(time.Second)
-	if !tester.HasText(wantFull) {
+	if !tester.HasText(chunk1) || !tester.HasText(chunk2) {
 		t.Fatalf("tapping settled 思考摘要 did not reopen full body: %v", tester.Texts())
 	}
 }
@@ -167,7 +168,53 @@ func TestMobileToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *test
 	m.Details[sid] = d
 	tester.Frame()
 	tester.Advance(time.Second)
-	if !tester.HasText(chunk1 + "\n\n\n" + chunk2) {
+	if !tester.HasText(chunk1) || !tester.HasText(chunk2) {
 		t.Fatalf("second chunk inside expanded mobile tool group missing: %v", tester.Texts())
+	}
+}
+
+func TestMobileReasoningRendersMarkdown(t *testing.T) {
+	const md = "### 核对步骤\n\n检查 **移动端摘要** 与 `transcript_content_ios.go`。\n\n- 段落渲染\n- 流式修复"
+	m := app.NewModel()
+	sid := "s-reasoning-md"
+	session := domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "t1", Status: domain.ExecutionCompleted}
+	m.Snapshot = domain.Snapshot{DeviceID: "device", Sessions: []domain.Session{session}}
+	m.SessionID = sid
+	m.Connected = true
+	m.Details[sid] = domain.SessionDetail{
+		Session:  session,
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: 2},
+		Turns:    []domain.Turn{{ID: "turn-1", Status: domain.ExecutionCompleted}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "turn-1", Order: 1, Kind: "user", Text: "检查 Markdown", Status: "sent", Final: true},
+			{ID: "r1", TurnID: "turn-1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: md, Status: "completed", Final: true, ActivityOrder: 1},
+		},
+	}
+	a := &mobileApp{
+		model:   m,
+		history: make(map[string]*ui.ListState),
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tester.Advance(time.Second)
+	if err := tester.Click("思考摘要"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(time.Second)
+	for _, want := range []string{"核对步骤", "检查 移动端摘要 与 transcript_content_ios.go。", "段落渲染", "流式修复"} {
+		if !tester.HasText(want) {
+			t.Errorf("expected formatted mobile markdown %q, got %v", want, tester.Texts())
+		}
+	}
+	for _, raw := range []string{"### 核对步骤", "**移动端摘要**", "`transcript_content_ios.go`"} {
+		if tester.HasText(raw) {
+			t.Errorf("raw markdown syntax %q leaked in mobile reasoning: %v", raw, tester.Texts())
+		}
 	}
 }

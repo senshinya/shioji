@@ -103,8 +103,16 @@ func TestReasoningSummaryHidesTrailingNewlines(t *testing.T) {
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("reasoning-parts-%t-final-%t.png", structured, update.final))
 				after, found := ui.Find(next)
-				_, sameText := ui.Find(summary)
-				if !found || !sameText || after.Y < before.Y-1 || after.Y > before.Y+1 {
+				_, hasFirst := ui.Find("检查约束。")
+				_, hasSecond := ui.Find("核对历史。")
+				trailingNewline := false
+				for _, txt := range ui.Texts() {
+					if strings.HasSuffix(txt, "\n") || strings.HasSuffix(txt, "\r") {
+						trailingNewline = true
+						break
+					}
+				}
+				if !found || !hasFirst || !hasSecond || trailingNewline || after.Y < before.Y-1 || after.Y > before.Y+1 {
 					t.Errorf("trailing newlines changed visible text or reply position: final=%t text=%q y=%.1f → %.1f", update.final, ui.Texts(), before.Y, after.Y)
 				}
 			}
@@ -243,11 +251,11 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 				}
 			}
 			ui.Advance(time.Second)
-			wantFull := chunk1 + "\n\n\n" + chunk2
-			fullBody, ok := ui.Find(wantFull)
+			para1, ok1 := ui.Find(chunk1)
+			para2, ok2 := ui.Find(chunk2)
 			thinkingAfter, hasThinkingAfter := ui.Find("正在思考")
-			if !ok || !hasThinkingAfter || fullBody.Y+fullBody.H > thinkingAfter.Y+1 {
-				t.Fatalf("second chunk with intermediate newlines not shown above 正在思考: body=%+v thinking=%+v texts=%v", fullBody, thinkingAfter, ui.Texts())
+			if !ok1 || !ok2 || !hasThinkingAfter || para1.Y+para1.H > para2.Y+1 || para2.Y+para2.H > thinkingAfter.Y+1 {
+				t.Fatalf("second chunk with intermediate newlines not shown above 正在思考: para1=%+v para2=%+v thinking=%+v texts=%v", para1, para2, thinkingAfter, ui.Texts())
 			}
 			if !reduced {
 				saveNativeSkillImage(t, ui, "reasoning-streaming-expanded-light.png")
@@ -265,7 +273,7 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 			m.Details["s"] = d
 			ui.Frame()
 			ui.Advance(time.Second)
-			if !ui.HasText("思考摘要") || ui.HasText("正在思考") || ui.HasText("已完成") || ui.HasText(wantFull) || ui.HasText(chunk1) {
+			if !ui.HasText("思考摘要") || ui.HasText("正在思考") || ui.HasText("已完成") || ui.HasText(chunk1) || ui.HasText(chunk2) {
 				t.Fatalf("completed reasoning did not auto-collapse into summary without 已完成: %v", ui.Texts())
 			}
 			settled, ok := ui.Find("思考摘要")
@@ -279,9 +287,10 @@ func TestStandaloneReasoningShowsOnlyThinkingThenMorphsInPlace(t *testing.T) {
 				t.Fatal(err)
 			}
 			ui.Advance(time.Second)
-			reopened, ok := ui.Find(wantFull)
-			if !ok || reopened.X <= settled.X+16 {
-				t.Fatalf("clicking settled 思考摘要 did not reveal indented full body: settled=%+v body=%+v", settled, reopened)
+			reopened1, ok1 := ui.Find(chunk1)
+			reopened2, ok2 := ui.Find(chunk2)
+			if !ok1 || !ok2 || reopened1.X <= settled.X+16 || reopened2.X <= settled.X+16 {
+				t.Fatalf("clicking settled 思考摘要 did not reveal indented full body: settled=%+v para1=%+v para2=%+v", settled, reopened1, reopened2)
 			}
 		})
 	}
@@ -427,7 +436,7 @@ func TestStandaloneReasoningManualCollapseDuringStreamingRespected(t *testing.T)
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if !ui.HasText(chunk1 + "\n\n" + chunk2) {
+	if !ui.HasText(chunk1) || !ui.HasText(chunk2) {
 		t.Fatalf("reopening after completion did not show full summary: %v", ui.Texts())
 	}
 }
@@ -535,14 +544,75 @@ func TestToolGroupRespectsCollapsePreferenceAndStreamsWhenExpanded(t *testing.T)
 	m.Details["s"] = d
 	ui.Frame()
 	ui.Advance(32 * time.Millisecond)
-	wantFull := chunk1 + "\n\n\n" + chunk2
-	if ui.HasText(wantFull) {
+	if ui.HasText(chunk2) {
 		t.Fatalf("second chunk inside expanded tool group should stream progressively: texts=%v", ui.Texts())
 	}
 	ui.Advance(time.Second)
-	if !ui.HasText(wantFull) {
-		t.Fatalf("second chunk with intermediate newlines missing inside expanded tool group: texts=%v", ui.Texts())
+	p1, ok1 := ui.Find(chunk1)
+	p2, ok2 := ui.Find(chunk2)
+	if !ok1 || !ok2 || p1.Y+p1.H > p2.Y+1 {
+		t.Fatalf("second chunk with intermediate newlines missing inside expanded tool group: p1=%+v p2=%+v texts=%v", p1, p2, ui.Texts())
 	}
+}
+
+func TestReasoningSummaryRendersMarkdown(t *testing.T) {
+	const md = "### 核对方案\n\n先检查 **关键路径** 与 `content.go`。\n\n- 第一项\n- 第二项\n\n```go\nfmt.Println(\"ok\")\n```"
+	for _, structured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("standalone/parts=%t", structured), func(t *testing.T) {
+			m := layoutModel()
+			d := m.Details["s"]
+			reason := domain.Item{ID: "reason", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "completed", Final: true}
+			if structured {
+				reason.Parts = []domain.ContentPart{{Kind: "text", Text: md}}
+			} else {
+				reason.Text = md
+			}
+			d.Items = []domain.Item{reason}
+			m.Details["s"] = d
+			ui := n.NewTester(New(m, nil, "").View, 1100, 720)
+			ui.SetPreferences(n.Preferences{ReduceMotion: true})
+			if err := ui.Click("思考摘要"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			texts := ui.Texts()
+			for _, want := range []string{"核对方案", "先检查 关键路径 与 content.go。", "第一项", "第二项", `fmt.Println("ok")`} {
+				if !ui.HasText(want) {
+					t.Errorf("expected formatted markdown text %q, got %v", want, texts)
+				}
+			}
+			for _, raw := range []string{"### 核对方案", "**关键路径**", "`content.go`", "```go"} {
+				if ui.HasText(raw) {
+					t.Errorf("raw markdown syntax %q leaked into rendered reasoning: %v", raw, texts)
+				}
+			}
+		})
+	}
+
+	t.Run("tool-group-and-streaming-heal", func(t *testing.T) {
+		m := layoutModel()
+		d := m.Details["s"]
+		d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionRunning}}
+		d.Items = []domain.Item{
+			{ID: "prompt", TurnID: "t", Kind: "user", Text: "检查", Status: "sent", Final: true},
+			{ID: "read", TurnID: "t", Kind: "tool", Presentation: "files", Name: "读取 content.go", Status: "completed", Final: true, ActivityOrder: 1},
+			{ID: "reason", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: "正在核对 **未闭合加粗", Status: "running", ActivityOrder: 2},
+		}
+		m.Details["s"] = d
+		ui := n.NewTester(New(m, nil, "").View, 1100, 720)
+		ui.Advance(time.Second)
+		if !ui.HasText("正在核对 未闭合加粗") || ui.HasText("**未闭合加粗") {
+			t.Fatalf("streaming reasoning should heal unclosed markdown instead of showing raw syntax: %v", ui.Texts())
+		}
+		d.Items[2].Text = "已完成 **关键路径** 与 `transcript.go` 检查。"
+		d.Items[2].Status, d.Items[2].Final = "completed", true
+		m.Details["s"] = d
+		ui.Frame()
+		ui.Advance(time.Second)
+		if !ui.HasText("已完成 关键路径 与 transcript.go 检查。") || ui.HasText("**关键路径**") || ui.HasText("`transcript.go`") {
+			t.Fatalf("tool-group reasoning should render formatted markdown: %v", ui.Texts())
+		}
+	})
 }
 
 func TestFileAndMCPToolsKeepTheExpandedRowsConcise(t *testing.T) {

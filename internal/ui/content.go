@@ -567,10 +567,7 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 	stack.Children(func() {
 		if text != "" {
 			if reasoning {
-				v.reasoningStreamText(c.Key("summary"), item.ID, text, liveReasoning, freshReasoning, t.TextMuted, func(text n.Element) {
-					text.FontSize(12).FixedLineHeight(20).Wrap().Selectable()
-					v.decoratePlainFind(c, text, item, nil)
-				})
+				innerHeightDelta += v.reasoningMarkdown(c.Key("summary"), item.ID, item, text, 12, 20, liveReasoning, freshReasoning)
 			} else {
 				resultText(c.Key("summary"), text, t.TextMuted, func(text n.Element) { v.decoratePlainFind(c, text, item, nil) }).
 					Transition(resultBlockMotion(c)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
@@ -643,9 +640,7 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 					*mounted = true
 				default:
 					if reasoning {
-						v.reasoningStreamText(c.Key("part-text"), fmt.Sprintf("%s:part:%d", item.ID, i), part.Text, liveReasoning, freshReasoning, t.TextMuted, func(text n.Element) {
-							text.FontSize(12).FixedLineHeight(20).Wrap().Selectable()
-						})
+						innerHeightDelta += v.reasoningMarkdown(c.Key("part-text"), fmt.Sprintf("%s:part:%d", item.ID, i), domain.Item{}, part.Text, 12, 20, liveReasoning, freshReasoning)
 					} else {
 						resultText(c.Key("part-text"), part.Text, t.TextMuted).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
 					}
@@ -690,17 +685,106 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 	return innerHeightDelta
 }
 
-func (v *View) reasoningStreamText(c *n.Context, streamKey, text string, live, fresh bool, color n.Color, decorate ...func(n.Element)) n.Element {
+type reasoningMarkdownState struct {
+	options   markdown.Options
+	mounted   bool
+	streaming bool
+}
+
+func (v *View) reasoningMarkdownTheme(t *n.Theme, fontSize, lineHeight float32) *markdown.Theme {
+	codeSize := float32(11) / fontSize
+	if fontSize <= 11 {
+		codeSize = 1
+	}
+	blockSpacing := float32(8) / fontSize
+	if fontSize <= 11 {
+		blockSpacing = float32(6) / fontSize
+	}
+	headingScale := [6]float32{1.15, 1.1, 1.05, 1, 1, 1}
+	if fontSize <= 11 {
+		headingScale = [6]float32{1.08, 1.05, 1, 1, 1, 1}
+	}
+	th := &markdown.Theme{
+		Font:          t.Font,
+		FontSize:      fontSize,
+		CodeFont:      v.Model.Preferences.CodeFont,
+		CodeSize:      codeSize,
+		LineHeight:    lineHeight / fontSize,
+		Text:          t.TextMuted,
+		Muted:         t.TextMuted,
+		Strong:        t.TextMuted,
+		StrongWeight:  600,
+		Code:          t.TextMuted,
+		LinkWeight:    500,
+		LinkUnderline: true,
+		BlockSpacing:  blockSpacing,
+		ItemSpacing:   2 / fontSize,
+	}
+	for i := range th.Headings {
+		th.Headings[i] = markdown.HeadingStyle{
+			Size:   headingScale[i],
+			Weight: 600,
+			Color:  t.TextMuted,
+			Top:    0.55,
+			Bottom: 0.25,
+		}
+	}
+	th.Headings[0].Weight = 650
+	return th
+}
+
+func (v *View) reasoningMarkdown(c *n.Context, streamKey string, item domain.Item, text string, fontSize, lineHeight float32, live, fresh bool) float32 {
+	root := n.Column(c).FillWidth()
+	state := n.Local(root, "reasoning-md", func() reasoningMarkdownState {
+		return reasoningMarkdownState{options: markdown.Options{ShareSelection: true, WrapCode: true}}
+	})
 	entry := v.reasoningStreamEntry(streamKey)
-	frame := entry.stream.Advance(c.Now(), text, live, fresh, c.Preferences().ReduceMotion)
-	if frame.Animating {
-		c.AnimationFrame()
+	t := c.Theme()
+	state.options.Theme = v.reasoningMarkdownTheme(t, fontSize, lineHeight)
+	v.bindMarkdownLinks(c, &state.options)
+	state.options.DecorateRange = nil
+	if item.ID != "" && item.Text != "" {
+		state.options.DecorateRange = v.findDecoration(item, t.Dark)
 	}
-	e := n.RichText(c, conversationui.ReasoningSpans(frame, color)...).FillWidth().TextColor(color)
-	for _, apply := range decorate {
-		apply(e)
+	reduceMotion := c.Preferences().ReduceMotion
+	inherited := !state.mounted && entry.presented != "" && strings.HasPrefix(text, entry.presented)
+	streamThisFrame := false
+	switch {
+	case reduceMotion:
+		state.options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		state.streaming = false
+	case live:
+		if !state.mounted && (!fresh || inherited) {
+			state.options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		} else {
+			state.options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
+			streamThisFrame = true
+		}
+		state.streaming = true
+	default:
+		if state.streaming {
+			state.options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
+		} else {
+			state.options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+		}
 	}
-	return e
+	var delta float32
+	root.Children(func() {
+		delta = v.markdownHeightDelta(func() {
+			var el n.Element
+			if streamThisFrame {
+				el = markdown.Stream(c.Key("md"), text, &state.options).FillWidth()
+			} else {
+				el = markdown.View(c.Key("md"), text, &state.options).FillWidth()
+			}
+			if !live && markdown.Revealed(el) {
+				state.streaming = false
+			}
+		})
+	})
+	state.mounted = true
+	entry.presented = text
+	return delta
 }
 
 // Fade received suffixes in place. Earlier bytes keep their original ink;

@@ -938,7 +938,7 @@ func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session do
 		call.Children(func() {
 			if domain.ReasoningSummary(tool) {
 				fresh := freshReasoning != nil && freshReasoning(tool.ID)
-				mobileToolReasoning(row, session.ID, tool, font, mark, fresh, leadMorphP)
+				a.mobileToolReasoning(row, parent, session, tool, font, mark, fresh, leadMorphP)
 				return
 			}
 			if domain.ContextCompaction(tool) {
@@ -988,15 +988,15 @@ func (a *mobileApp) toolGroupStatus(c *ui.Context, d mobileTranscriptDisplayRow)
 	})
 }
 
-func mobileToolReasoning(c *ui.Context, sessionID string, item domain.Item, font ui.Font, mark *markdown.RangeDecoration, fresh bool, morphP ...float32) ui.Element {
+func (a *mobileApp) mobileToolReasoning(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, font ui.Font, mark *markdown.RangeDecoration, fresh bool, morphP ...float32) ui.Element {
 	body := conversationui.ReasoningSummaryText(item)
 	firstLine, _, _ := strings.Cut(body, "\n")
-	rs := ui.Local(c.Root(), "reasoning-state:"+sessionID+":"+item.ID, func() mobileReasoningState { return mobileReasoningState{} })
+	rs := ui.Local(c.Root(), "reasoning-state:"+session.ID+":"+item.ID, func() mobileReasoningState { return mobileReasoningState{} })
 	p := float32(0)
 	if len(morphP) > 0 {
 		p = morphP[0]
 	}
-	text := mobileReasoningStreamText(c.Key("reasoning"), &rs.stream, body, !item.Final, fresh, palette(c).secondary, font, mobileStatusLineHeight(font), mark).
+	text := a.reasoningMarkdown(c.Key("reasoning"), parent, session, &rs.presented, body, !item.Final, fresh, palette(c).secondary, font, mobileStatusLineHeight(font), mark).
 		FillWidth().MinWidth(0).MarginStart(mobileToolTextColumn)
 	if p > 0 {
 		const indentDelta = mobileToolTextColumn - (mobileToolGlyphSlot + 6)

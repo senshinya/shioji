@@ -1143,10 +1143,7 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 			bodySlot.Transform(n.Translation(-indentDelta*morphP, 0))
 		}
 		bodySlot.Children(func() {
-			v.reasoningStreamText(c.Key("reasoning"), row.item.ID, body, !row.item.Final, entry.fresh, t.TextMuted, func(text n.Element) {
-				text.Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).Wrap().Selectable()
-				v.decoratePlainFind(c, text, row.item, nil)
-			})
+			v.reasoningMarkdown(c.Key("reasoning"), row.item.ID, row.item, body, font.Size, 20, !row.item.Final, entry.fresh)
 		})
 	} else if domain.ContextCompaction(row.item) {
 		live := !row.item.Final && row.item.WorkID == "" && v.currentCompaction() == row.item.ID
