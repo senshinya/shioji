@@ -22,6 +22,18 @@ func TranscriptScrollable(list *n.ListState) bool {
 	return before > .5 || after > .5
 }
 
+// SyncAnimatedContentHeight primes AnimatedContentHeight's tracked height when
+// an external handoff directly drives frame height on the same element.
+func SyncAnimatedContentHeight(frame n.Element, height, naturalHeight float32) {
+	natural := n.Local(frame, "natural-height", func() float32 { return naturalHeight })
+	previous := n.Local(frame, "reported-height", func() float32 { return height })
+	flowing := n.Local(frame, "natural-flow", func() bool { return false })
+	*natural = naturalHeight
+	*previous = height
+	*flowing = false
+	frame.Jump("height", height)
+}
+
 // AnimatedContentHeight eases the actual layout height. Live replies enter from zero; history and virtual-row remounts establish
 // their measured baseline without replaying the content's entrance.
 func AnimatedContentHeight(c *n.Context, frame n.Element, visible, initiallyVisible bool, duration time.Duration, build func() float32) float32 {

@@ -62,12 +62,19 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 		return items, nil
 	}
 	if handoff := arrivals.steerFooter; handoff != nil {
-		if handoff.toolOnly && !v.reduceMotion && handoff.fraction(c.Now()) < 1 && !v.stoppingTurn(handoff.turn) {
-			c.AnimationFrame()
-			return items, nil
-		}
 		at := slices.IndexFunc(items, func(item domain.Item) bool { return item.ID == handoff.input })
-		if !handoff.toolOnly && at >= 0 && acceptedReplyInput(items[at]) && !v.stoppingTurn(handoff.turn) {
+		turnActive := slices.ContainsFunc(detail.Turns, func(turn domain.Turn) bool {
+			return turn.ID == handoff.turn && turn.Status.Active()
+		})
+		if handoff.toolOnly && at >= 0 && turnActive && !v.reduceMotion && handoff.fraction(c.Now()) < 1 && !v.stoppingTurn(handoff.turn) {
+			item := items[at]
+			pending := item.Status == "dispatching" && detail.Session.Status.Active() && !m.UncertainSubmissions[strings.TrimPrefix(item.ID, "input:")]
+			if acceptedReplyInput(item) || pending {
+				c.AnimationFrame()
+				return items, nil
+			}
+		}
+		if !handoff.toolOnly && at >= 0 && turnActive && acceptedReplyInput(items[at]) && !v.stoppingTurn(handoff.turn) {
 			if !v.reduceMotion && handoff.fraction(c.Now()) < 1 {
 				c.AnimationFrame()
 				return items[:at], &items[at]

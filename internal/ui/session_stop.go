@@ -145,7 +145,10 @@ func (v *View) stoppingTurn(turn string) bool {
 
 func (v *View) pendingToolStop(session string) *sessionStop {
 	stop := v.splitRoot().sessionStops[session]
-	if stop == nil || stop.problem != "" || !(stop.duringTool || stop.toolGroup != "") || stop.connection != v.Model.ConnectionID() {
+	if stop == nil || stop.problem != "" || !(stop.duringTool || stop.toolGroup != "") {
+		return nil
+	}
+	if connection := v.sessionConnection(session); connection != "" && stop.connection != connection {
 		return nil
 	}
 	for _, turn := range v.Model.Details[session].Turns {
@@ -154,6 +157,27 @@ func (v *View) pendingToolStop(session string) *sessionStop {
 		}
 	}
 	return nil
+}
+
+func (v *View) sessionConnection(session string) string {
+	m := v.Model
+	if ws := m.Details[session].Session.WorkspaceID; ws != "" {
+		if key := m.WorkspaceConnection(ws); key != "" {
+			return key
+		}
+	}
+	for _, s := range m.Snapshot.Sessions {
+		if s.ID == session {
+			if key := m.WorkspaceConnection(s.WorkspaceID); key != "" {
+				return key
+			}
+			break
+		}
+	}
+	if session == m.SessionID {
+		return m.ConnectionID()
+	}
+	return ""
 }
 
 func (v *View) stoppingReplyDetail(detail domain.SessionDetail) domain.SessionDetail {

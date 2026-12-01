@@ -1795,8 +1795,12 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	waiting := activity.sending == "" && turn.Status.Active() && v.Model.Connected && activity.waiting
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
 		p := h.fraction(c.Now())
-		frame.MinHeight(0).Height(frame.Jump("height", 24*p)).Children(func() {
-			replyFooterRow(c, "running").Opacity(p).Children(func() { v.runningStatus(c, t, turn) })
+		height := 24 * p
+		conversationui.SyncAnimatedContentHeight(frame, height, 24)
+		frame.MinHeight(0).Height(height).Children(func() {
+			n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Absolute().Left(0).Right(0).Top(0).Children(func() {
+				replyFooterRow(c, "running").Opacity(p).Children(func() { v.runningStatus(c, t, turn) })
+			})
 		})
 		return
 	}
@@ -1936,10 +1940,13 @@ func (v *View) replyBeforeInputFooter(c *n.Context, t *n.Theme, turn domain.Turn
 	handoff := v.steerFooterTransition()
 	if handoff != nil && handoff.input == boundary.inputID && handoff.tool != nil && handoff.tool.inline {
 		p := handoff.fraction(c.Now())
-		frame.MinHeight(0).Height(24 * p)
-		frame.Children(func() {
-			replyFooterRow(c, "reply-before-input").Opacity(p).IgnoreInput(true).Children(func() {
-				v.replyFooterSummary(c, t, turn, boundary, "")
+		height := 24 * p
+		conversationui.SyncAnimatedContentHeight(frame, height, 24)
+		frame.MinHeight(0).Height(height).Children(func() {
+			n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Absolute().Left(0).Right(0).Top(0).Children(func() {
+				replyFooterRow(c, "reply-before-input").Opacity(p).IgnoreInput(true).Children(func() {
+					v.replyFooterSummary(c, t, turn, boundary, "")
+				})
 			})
 		})
 		return

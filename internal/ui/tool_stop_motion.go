@@ -63,7 +63,7 @@ func (v *View) toolStopFooter(c *n.Context, t *n.Theme, turn domain.Turn) bool {
 	if !isPending && (motion == nil || turn.Status != domain.ExecutionInterrupted) {
 		return false
 	}
-	frame := n.Column(c.Key("tool-stop-footer")).Label("回复信息").FillWidth().Clip()
+	frame := n.Column(c.Key("interrupted-reply-footer")).Label("回复信息").FillWidth().Clip()
 	opacity := float32(1)
 	if motion != nil && motion.folded {
 		p := motion.fraction(c.Now())
@@ -71,13 +71,16 @@ func (v *View) toolStopFooter(c *n.Context, t *n.Theme, turn domain.Turn) bool {
 		opacity = max(0, (p-.25)/.75)
 	}
 	frame.Children(func() {
-		row := replyFooterRow(c, "tool-stop").Opacity(opacity)
-		row.Children(func() {
+		n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Children(func() {
 			if isPending {
-				n.Text(c, "正在停止").Label("回复状态：正在停止").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+				replyFooterRow(c, "tool-stop").Opacity(opacity).Children(func() {
+					n.Text(c, "正在停止").Label("回复状态：正在停止").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+				})
 				return
 			}
-			v.replyFooterSummary(c, t, turn, nil, "已停止")
+			replyFooterRow(c, "interrupted").Opacity(opacity).Children(func() {
+				v.replyFooterSummary(c, t, turn, nil, "已停止")
+			})
 		})
 	})
 	return true

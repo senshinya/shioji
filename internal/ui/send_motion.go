@@ -122,7 +122,7 @@ func (v *View) anchorSentMessage(c *n.Context, state *n.ListState, rows []transc
 			state.ScrollToEnd(s.animation())
 		} else if !s.queued || state.AtEnd() {
 			// Automatic queue dispatch only follows an existing bottom reader.
-			animation := n.Animation{Duration: sentScrollDuration, Ease: sentScrollEase}
+			animation := s.animation()
 			if s.origin != "" {
 				// Existing conversations settle at their measured end. Only a
 				// newly created session reserves top reading space on entry.
@@ -328,7 +328,7 @@ func (v *View) syncHomeSend() {
 		// A second send can start after the command receipt but before the
 		// first input reaches the transcript. Keep that input until it hydrates.
 		return v.devices || v.workspaceEditor != nil || h.session != m.SessionID || h.in.WorkspaceID != m.WorkspaceID ||
-			h.hydrated && (previous.motion == nil || v.frameTime.Sub(previous.motion.started) >= sentScrollDuration+60*time.Millisecond)
+			h.hydrated && (previous.motion == nil || v.frameTime.Sub(previous.motion.started) >= previous.motion.animation().Duration+60*time.Millisecond)
 	})
 	h := v.homeSend
 	if h == nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -162,9 +163,17 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			if outgoing, ok := ui.Find("工具组运行状态"); !ok || math.Abs(float64(outgoing.Y-source.Y)) > 1 {
 				t.Errorf("source dropped or moved in the first frame: before=%+v after=%+v", source, outgoing)
 			}
+			maxFooterH := float32(0)
 			for frame := 2; frame <= 60; frame++ {
 				ui.Advance(time.Second / 60)
 				capture(frame)
+				if !tc.prose {
+					footerH := v.historyRowBounds["turn-footer:active"].H
+					if footerH+0.5 < maxFooterH {
+						t.Errorf("frame %d: tool-only steer footer shrank from %g to %g", frame, maxFooterH, footerH)
+					}
+					maxFooterH = max(maxFooterH, footerH)
+				}
 				if tc.prose && frame == 5 && v.historyRowBounds[input.ID].H != 0 {
 					t.Error("message entered before the reply info handoff")
 				}
@@ -176,6 +185,196 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 				t.Errorf("copy action present=%v, want %v", got, tc.prose)
 			}
 		})
+	}
+}
+
+func TestToolOnlySteerCancelsHandoffOnRejectionAndCompletion(t *testing.T) {
+	t.Run("rejected", func(t *testing.T) {
+		v, ui, group := toolFooterFixture(t, true, false, false)
+		heading := v.historyRowBounds[group]
+		feedbackClick(t, ui, "消息输入")
+		ui.Type("这条插入会被拒绝。")
+		ui.Advance(time.Second)
+		ui.Key(n.Cmd, n.KeyEnter)
+		job := feedbackJob(t, v, "turn.steer")
+		if v.steerFooterTransition() == nil {
+			t.Fatal("expected tool-only steer handoff during dispatching")
+		}
+		ui.Advance(60 * time.Millisecond)
+		job.Apply(v.Model, nil, &protocol.RemoteError{Code: "notSent", Message: "steer rejected"})
+		ui.Frame()
+		if v.steerFooterTransition() != nil {
+			t.Fatal("rejected tool-only steer left handoff active")
+		}
+		if _, ok := ui.Find("工具组运行状态"); !ok {
+			t.Fatalf("rejected steer did not restore live tool status: %v", ui.Texts())
+		}
+		if restored := v.historyRowBounds[group]; math.Abs(float64(restored.H-heading.H)) > 0.5 {
+			t.Errorf("rejected steer kept altered heading clearance: before=%+v after=%+v", heading, restored)
+		}
+	})
+
+	for _, collapsed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("completed/collapsed=%v", collapsed), func(t *testing.T) {
+			v, ui, _ := toolFooterFixture(t, collapsed, false, false)
+			now := ui.Now()
+			input := domain.Item{ID: "input:other-client", TurnID: "active", Kind: "user", Text: "检查现有结果", Status: "sent", SentAt: &now, Final: true}
+			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &input}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			if v.steerFooterTransition() == nil {
+				t.Fatal("expected tool-only steer handoff")
+			}
+			ui.Advance(60 * time.Millisecond)
+			turn := v.Model.Details["s"].Turns[0]
+			ended := ui.Now()
+			turn.Status, turn.CompletedAt = domain.ExecutionCompleted, &ended
+			if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "turn", SessionID: "s", Turn: &turn}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			if v.steerFooterTransition() != nil {
+				t.Fatal("completed turn kept tool-only steer handoff active")
+			}
+			if _, ok := ui.Find("工具组运行状态"); ok {
+				t.Fatalf("completed turn still rendered outgoing tool status: %v", ui.Texts())
+			}
+		})
+	}
+}
+
+func TestFoldedToolStopSettlesMidTransition(t *testing.T) {
+	for _, status := range []domain.ExecutionState{domain.ExecutionInterrupted, domain.ExecutionCompleted} {
+		t.Run(string(status), func(t *testing.T) {
+			v, ui, _ := toolFooterFixture(t, true, true, false)
+			feedbackClick(t, ui, "停止当前轮")
+			job := historyJob(t, v, "turn.interrupt")
+			job.Apply(v.Model, nil, nil)
+			ui.Advance(60 * time.Millisecond)
+			if v.toolStopTransition() == nil {
+				t.Fatal("expected active tool stop transition")
+			}
+			turn := v.Model.Details["s"].Turns[0]
+			ended := ui.Now()
+			usage := int64(88)
+			turn.Status, turn.CompletedAt, turn.InputTokens = status, &ended, &usage
+			if err := v.Model.ApplyEvent(domain.Event{Type: "turn", SessionID: "s", Sequence: v.Model.Sequence + 1, Turn: &turn}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			if status == domain.ExecutionInterrupted {
+				if v.toolStopTransition() == nil {
+					t.Fatal("interrupted event prematurely aborted folded stop transition")
+				}
+				if ui.HasText("正在停止") || !ui.HasText("已停止") {
+					t.Fatalf("mid-transition interruption did not update label to 已停止: %v", ui.Texts())
+				}
+			} else {
+				if v.toolStopTransition() != nil {
+					t.Fatal("completed turn left tool stop transition active")
+				}
+			}
+			maxH := v.historyRowBounds["turn-footer:active"].H
+			for range 20 {
+				ui.Advance(time.Second / 60)
+				got := v.historyRowBounds["turn-footer:active"].H
+				if got+0.5 < maxH {
+					t.Errorf("footer height shrank during mid-transition settlement: %g -> %g", maxH, got)
+				}
+				maxH = max(maxH, got)
+			}
+			if !ui.HasText("输入 88") || ui.HasText("正在停止") {
+				t.Fatalf("mid-transition terminal event did not settle: %v", ui.Texts())
+			}
+		})
+	}
+}
+
+func TestSidebarPendingToolStopSurvivesDeviceSwitch(t *testing.T) {
+	m := deviceUIModel()
+	m.Readiness.Capabilities.Interrupt = true
+	if state := m.DeviceStates["local"]; state != nil {
+		state.Readiness.Capabilities.Interrupt = true
+	}
+	localSession := domain.Session{ID: "local-s", WorkspaceID: "w", Title: "本地工具会话", Status: domain.ExecutionRunning}
+	remoteSession := domain.Session{ID: "remote-s", WorkspaceID: "wb", Title: "远端会话", Status: domain.ExecutionCompleted, Context: domain.LaunchContext{DeviceID: "B"}}
+	m.ApplyDeviceUpdate("local", func(p *app.Model) {
+		p.ApplySnapshot(domain.Snapshot{
+			DeviceID:   "A",
+			Generation: "a",
+			Workspaces: []domain.Workspace{{ID: "w", DeviceID: "A", Name: "Local"}},
+			Sessions:   []domain.Session{localSession},
+		})
+	})
+	m.ApplyDeviceUpdate("air", func(p *app.Model) {
+		p.ApplySnapshot(domain.Snapshot{
+			DeviceID:   "B",
+			Generation: "b",
+			Workspaces: []domain.Workspace{{ID: "wb", DeviceID: "B", Name: "Remote"}},
+			Sessions:   []domain.Session{remoteSession},
+		})
+	})
+	m.WorkspaceID = "w"
+	m.SessionID = "local-s"
+	m.Details["local-s"] = domain.SessionDetail{
+		Session: localSession,
+		Turns:   []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning}},
+		Items: []domain.Item{
+			{ID: "prompt", TurnID: "t1", Kind: "user", Text: "run test", Status: "sent", Final: true},
+			{ID: "tool", TurnID: "t1", Kind: "tool", Presentation: "command", Name: "go test", Status: "running"},
+		},
+	}
+	m.Details["remote-s"] = domain.SessionDetail{Session: remoteSession}
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	feedbackClick(t, ui, "停止当前轮")
+	_ = historyJob(t, v, "turn.interrupt")
+	if v.pendingToolStop("local-s") == nil {
+		t.Fatal("expected pending tool stop for local session")
+	}
+
+	// Switch focus to a session on another device; the sidebar row for local-s
+	// must still report "正在停止" rather than degrading to "已停止".
+	m.WorkspaceID = "wb"
+	m.SessionID = "remote-s"
+	ui.Frame()
+	if m.ConnectionID() != "air" {
+		t.Fatalf("expected active connection air, got %q", m.ConnectionID())
+	}
+	if v.pendingToolStop("local-s") == nil {
+		t.Fatal("pendingToolStop lost local session when another device was selected")
+	}
+	if _, ok := ui.Find("正在停止"); !ok {
+		t.Fatalf("sidebar degraded pending tool stop after device switch: %v", ui.Texts())
+	}
+}
+
+func TestRemoteClientSteerAfterToolFooterUsesShortenedDuration(t *testing.T) {
+	v, ui, _ := toolFooterFixture(t, true, true, false)
+	now := ui.Now()
+	input := domain.Item{ID: "input:remote-steer", TurnID: "active", Kind: "user", Text: "来自另一端的插入消息", Status: "sent", SentAt: &now, Final: true}
+	if err := v.Model.ApplyEvent(domain.Event{Sequence: v.Model.Sequence + 1, Type: "submission", SessionID: "s", Item: &input}); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	if v.steerFooterTransition() == nil {
+		t.Fatal("expected steer footer handoff for remote client insertion")
+	}
+	ui.Advance(steerFooterDuration + 30*time.Millisecond)
+	if v.sent == nil || !v.sent.afterToolFooter {
+		t.Fatalf("expected remote steer motion with afterToolFooter=true, got sent=%+v handoff=%+v", v.sent, v.steerFooterTransition())
+	}
+	want := sentScrollDuration - steerFooterDuration
+	if got := v.sent.animation().Duration; got != want {
+		t.Fatalf("remote steer animation duration=%v, want %v", got, want)
+	}
+	ui.Advance(time.Second)
+	if v.historyRowBounds[input.ID].H == 0 || !ui.HasText("正在执行命令") || !ui.HasText("复制回复") {
+		t.Fatalf("remote client steer did not settle: %v", ui.Texts())
 	}
 }
 
