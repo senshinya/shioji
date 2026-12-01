@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -96,11 +97,23 @@ func (a *mobileApp) changeWorkspaceArchive(w *mygo.Window, req *mobileRequest, s
 		if result.ID != current.ID || result.DeviceID != current.DeviceID || result.Revision <= current.Revision || result.Archived != archived {
 			return errors.New("归档状态回执不属于当前工作区")
 		}
+		a.applyWorkspaceArchiveResult(result)
 		if done != nil {
 			done()
 		}
 		return nil
 	}))
+}
+
+func (a *mobileApp) applyWorkspaceArchiveResult(result domain.Workspace) {
+	workspaces := slices.Clone(a.model.Snapshot.Workspaces)
+	if i := slices.IndexFunc(workspaces, func(w domain.Workspace) bool { return w.ID == result.ID && w.DeviceID == result.DeviceID }); i >= 0 &&
+		workspaces[i].Revision <= result.Revision {
+		workspaces[i] = result
+		a.model.Snapshot.Workspaces = workspaces
+	}
+	a.splitRoot().updateArchivedBrowseScope(a.model.Snapshot)
+	a.refresh()
 }
 
 func (a *mobileApp) archivedConversationFooter(c *ui.Context, parent *mygo.Window, session domain.Session, workspace domain.Workspace) {

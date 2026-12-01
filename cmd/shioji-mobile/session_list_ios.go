@@ -31,6 +31,13 @@ type sessionListScope struct {
 	archive   bool
 }
 
+const sessionListBusyDelay = 250 * time.Millisecond
+
+type sessionListBusyDelayState struct {
+	label string
+	since time.Time
+}
+
 var sessionListItemTransition = ui.ElementTransition{
 	Position: true,
 	Duration: 240 * time.Millisecond,
@@ -43,6 +50,12 @@ var sessionListFoldTransition = ui.ElementTransition{
 	Duration: 240 * time.Millisecond,
 	Enter:    &ui.Motion{Collapse: true},
 	Exit:     &ui.Motion{Collapse: true},
+}
+
+var sessionListStatusTransition = ui.ElementTransition{
+	Duration: 180 * time.Millisecond,
+	Enter:    &ui.Motion{},
+	Exit:     &ui.Motion{},
 }
 
 func sessionWorkspaceChoices(catalogs []mobileclient.DeviceCatalog) []sessionWorkspaceChoice {
@@ -74,25 +87,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 	}
 	a.sessionListToolbar(c, workspaces, global)
 	groups, count := a.sessionListRows(catalogs, workspaces, global, now, false)
-	status := a.sessionListNotice
-	if status == "" {
-		switch {
-		case a.workspaceArchiveRequest.busy:
-			status = "正在归档工作区…"
-		case a.sessionArchiveRequest.busy:
-			status = "正在更新会话归档…"
-		case a.workspaceArchiveRequest.err != "":
-			status = a.workspaceArchiveRequest.err
-		default:
-			status = a.sessionArchiveRequest.err
-		}
-	}
-	if status == "" && count == 0 && a.hasSavedDevices() && a.sessionOpening == nil {
-		status = mobileConnectionLabel(a.focusDevice().connectionPhase())
-	}
-	if status != "" {
-		label(c, status, captionTextSize, p.secondary).Role(ui.RoleStatus).Padding(4, 16, 8)
-	}
+	status := a.sessionListStatus(c, count)
 	menu := contextMenuFrame{zoom: c.Zoom()}
 	if !a.prominentCompose {
 		menu.excludeRect(a.homeComposeBounds)
@@ -102,8 +97,8 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 	if !a.prominentCompose {
 		bottom = max(bottom, mobileTapSize(c)+20)
 	}
-	ui.Column(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
-		scroll := ui.Scroll(c).Fill().Padding(top, 16, bottom)
+	ui.Column(c.Key("session-list-body")).Grow(1).Basis(0).MinHeight(0).Children(func() {
+		scroll := ui.Scroll(c.Key("session-list-scroll")).Fill().Padding(top, 16, bottom)
 		mobilePullToRefresh(c, scroll, "sessions", false, func() {
 			a.refreshSessionCatalogs()
 			a.retryDisconnectedPoolDevices()
@@ -127,32 +122,90 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 				}
 			})
 		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
-			if !a.searching {
+			if !a.searching && a.home != nil {
 				a.sessionListMenu.publish(a, a.home, menu, viewport)
 			}
 		})
-		if count != 0 {
-			return
-		}
-		noDevice := !a.hasSavedDevices() && !a.preview
-		message := "暂无会话"
-		if noDevice {
-			message = "尚未添加执行设备"
-		}
-		empty := ui.Column(c.Key("session-list-empty")).Absolute().Fill().PaddingX(16).Gap(12).
-			AlignItems(ui.Center).Justify(ui.Center).
-			Transition(ui.ElementTransition{Position: true, Duration: 240 * time.Millisecond, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
-		if !noDevice {
-			empty.IgnoreInput(true)
-		}
-		empty.Children(func() {
-			ui.Icon(c, emptyInboxSymbol).Size(36, 36).TextColor(p.secondary).PassThrough()
-			oneLine(c, message, 15, p.secondary).Role(ui.RoleStatus)
+		if count == 0 {
+			noDevice := !a.hasSavedDevices() && !a.preview
+			message := "暂无会话"
 			if noDevice {
-				primaryAction(c.Key("first-run-connect"), "添加执行设备", func() { a.openPair(a.home, mobileclient.Endpoint{}) })
+				message = "尚未添加执行设备"
 			}
-		})
+			empty := ui.Column(c.Key("session-list-empty")).Absolute().Fill().PaddingX(16).Gap(12).
+				AlignItems(ui.Center).Justify(ui.Center).
+				Transition(ui.ElementTransition{Position: true, Duration: 240 * time.Millisecond, Enter: &ui.Motion{}, Exit: &ui.Motion{}})
+			if !noDevice {
+				empty.IgnoreInput(true)
+			}
+			empty.Children(func() {
+				ui.Icon(c, emptyInboxSymbol).Size(36, 36).TextColor(p.secondary).PassThrough()
+				oneLine(c, message, 15, p.secondary).Role(ui.RoleStatus)
+				if noDevice {
+					primaryAction(c.Key("first-run-connect"), "添加执行设备", func() { a.openPair(a.home, mobileclient.Endpoint{}) })
+				}
+			})
+		}
+		if status != "" {
+			insetRight := float32(16)
+			if !a.prominentCompose {
+				insetRight = max(insetRight, 16+mobileTapSize(c)+12)
+			}
+			overlay := ui.Row(c.Key("session-list-status")).Absolute().Left(16).Right(insetRight).Bottom(16).
+				ZIndex(2).IgnoreInput(true).Transition(sessionListStatusTransition)
+			if a.prominentCompose {
+				overlay.Justify(ui.Center)
+			}
+			overlay.Children(func() {
+				pill := floatingSurface(c, ui.Row(c.Key("session-list-status-pill")).
+					Padding(7, 12).AlignItems(ui.Center).MaxWidthPercent(100), cardRadius)
+				pill.Children(func() {
+					label(c, status, captionTextSize, p.secondary).Role(ui.RoleStatus)
+				})
+			})
+		}
 	})
+}
+
+func (a *mobileApp) sessionListStatus(c *ui.Context, count int) string {
+	status := a.sessionListNotice
+	if status == "" {
+		switch {
+		case a.workspaceArchiveRequest.err != "":
+			status = a.workspaceArchiveRequest.err
+		case a.sessionArchiveRequest.err != "":
+			status = a.sessionArchiveRequest.err
+		}
+	}
+	busyStatus := ""
+	switch {
+	case a.workspaceArchiveRequest.busy:
+		busyStatus = "正在归档工作区…"
+	case a.sessionArchiveRequest.busy:
+		busyStatus = "正在更新会话归档…"
+	}
+	busyTimer := ui.Local(c.Root(), "session-list-busy-delay", func() sessionListBusyDelayState {
+		return sessionListBusyDelayState{}
+	})
+	if busyStatus == "" {
+		busyTimer.label, busyTimer.since = "", time.Time{}
+	} else {
+		if busyTimer.label != busyStatus || busyTimer.since.IsZero() {
+			busyTimer.label, busyTimer.since = busyStatus, c.Now()
+		}
+		if status == "" {
+			elapsed := c.Now().Sub(busyTimer.since)
+			if elapsed >= sessionListBusyDelay {
+				status = busyStatus
+			} else {
+				c.After(sessionListBusyDelay - elapsed)
+			}
+		}
+	}
+	if status == "" && count == 0 && a.hasSavedDevices() && a.sessionOpening == nil {
+		status = mobileConnectionLabel(a.focusDevice().connectionPhase())
+	}
+	return status
 }
 
 func (a *mobileApp) sessionSearchResults(c *ui.Context) {
@@ -203,7 +256,7 @@ func (a *mobileApp) sessionSearchResults(c *ui.Context) {
 			a.sessionRow(c, &menu, row)
 		}
 	}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
-		if a.searching && strings.TrimSpace(search.query) == "" {
+		if a.searching && a.home != nil && strings.TrimSpace(search.query) == "" {
 			a.sessionListMenu.publish(a, a.home, menu, viewport)
 		}
 	})
@@ -250,7 +303,7 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 	}
 	attentionCount := a.totalAttentionCount()
 	size := mobileHeaderSize(c)
-	ui.Row(c).Height(size).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("session-list-toolbar")).Height(size).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center).Children(func() {
 		floatingSurface(c, iconAction(c, title, "切换会话范围", scopeIcon, inlineIconSize, pickerSymbol, pickerIconSize, 15, 650, nil).
 			MinHeight(size).Height(size).Shrink(1), size/2).
 			Menu(func(m *ui.Menu) {
@@ -495,10 +548,10 @@ func (a *mobileApp) sessionGroup(c *ui.Context, menu *contextMenuFrame, group mo
 				oneLine(section, group.device, 11.5, p.secondary).MaxWidth(130).PassThrough()
 			}
 			if pending != 0 {
-				oneLine(section, fmt.Sprint(pending), 12, p.warning).PassThrough()
+				oneLine(section.Key("group-pending"), fmt.Sprint(pending), 12, p.warning).PassThrough()
 			}
 			angle := -90 * (1 - disclosure.Progress())
-			ui.Icon(section, downSymbol).Size(12, 12).Shrink(0).Transform(ui.Rotation(angle)).TextColor(p.secondary).PassThrough()
+			ui.Icon(section.Key("group-chevron"), downSymbol).Size(12, 12).Shrink(0).Transform(ui.Rotation(angle)).TextColor(p.secondary).PassThrough()
 		})
 		if group.workspace.WorkspaceID != "" {
 			menu.add(header.Description("长按显示工作区操作"), group.key, contextMenuTarget{

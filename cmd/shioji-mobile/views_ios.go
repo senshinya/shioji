@@ -42,7 +42,7 @@ func (a *mobileApp) homeView(c *ui.Context) {
 			if !a.prominentCompose {
 				noDevice := !a.hasSavedDevices() && !a.preview
 				size := mobileTapSize(c)
-				button := iconButton(c, "新建会话", composeSymbol, toolbarIconSize, func() {
+				button := iconButton(c.Key("home-compose"), "新建会话", composeSymbol, toolbarIconSize, func() {
 					if noDevice {
 						a.openPair(a.home, mobileclient.Endpoint{})
 						return

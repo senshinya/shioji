@@ -263,8 +263,19 @@ func (a *mobileApp) changeSessionArchive(w *mygo.Window, req *mobileRequest, sou
 		if result.ID != current.ID || result.WorkspaceID != current.WorkspaceID || result.Revision <= current.Revision || result.Archived != archived {
 			return errors.New("归档状态回执不属于当前会话")
 		}
+		a.applySessionArchiveResult(result)
 		return nil
 	}))
+}
+
+func (a *mobileApp) applySessionArchiveResult(result domain.Session) {
+	sessions := slices.Clone(a.model.Snapshot.Sessions)
+	if i := slices.IndexFunc(sessions, func(s domain.Session) bool { return s.ID == result.ID }); i >= 0 &&
+		sessions[i].Revision <= result.Revision {
+		sessions[i] = result
+		a.model.Snapshot.Sessions = sessions
+	}
+	a.refresh()
 }
 
 func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
