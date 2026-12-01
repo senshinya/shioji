@@ -419,10 +419,13 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 reply(.failure(PluginFailure("MissingPage", "找不到远程终端页面")))
                 return
             }
+            let bgColor = Self.adaptiveColor(args["background"], fallback: canvasColor)
             if let screen = page as? WindowController {
+                screen.loadViewIfNeeded()
                 screen.barAtRoot = false
-                screen.view.backgroundColor = canvasColor
-                screen.window.backgroundColor = canvasColor
+                screen.titles?.contentInsetAdjustmentBehavior = .never
+                screen.view.backgroundColor = bgColor
+                screen.window.backgroundColor = bgColor
                 screen.window.usesSceneSafeTop = screen.traitCollection.userInterfaceIdiom == .phone
                 observeTextDismissal(screen)
             }
@@ -433,8 +436,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 page.modalTransitionStyle = .coverVertical
             }
             immersivePages[id] = page
-            PluginHost.present(page)
-            reply(.success(nil))
+            Host.shared.present(page) {
+                reply(.success(nil))
+            }
         case "dismissImmersive":
             if let id = args["window"] as? Int { dismissImmersive(id) }
             reply(.success(nil))

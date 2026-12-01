@@ -48,6 +48,10 @@ func TestScreenHandlesColorsWideCharsScrollbackAndTitle(t *testing.T) {
 	if scrolled.VisibleRows[0].Spans[1].Text != " 你好" || scrolled.VisibleRows[0].Spans[1].Cols != 5 {
 		t.Fatalf("expected wide CJK span with 5 cols (' ' + 2 + 2), got %+v", scrolled.VisibleRows[0].Spans[1])
 	}
+	cells := scrolled.VisibleRows[0].Cells
+	if len(cells) != 7 || cells[0].Rune != 'O' || cells[2].Rune != ' ' || cells[3].Rune != '你' || cells[3].Width != 2 || cells[4].Width != 0 || cells[5].Rune != '好' || cells[6].Width != 0 {
+		t.Fatalf("expected exact cell grid with space and wide CJK continuation, got %+v", cells)
+	}
 }
 
 func TestScreenAlternateScreenAndScrollRegion(t *testing.T) {

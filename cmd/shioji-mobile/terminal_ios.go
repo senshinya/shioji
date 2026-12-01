@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -47,11 +47,78 @@ type mobileTerminalSession struct {
 	rows         int
 
 	// UI state accessed only on the main thread.
+	renderer        mobileTerminalRenderer
 	imeBuffer       string
+	imeFocused      bool
 	focusRequested  bool
+	refocusPending  bool
 	blurRequested   bool
 	scrollOffset    int
 	showTitleDetail bool
+
+	// Touch scrollback / tap state on the terminal canvas.
+	touchActive    bool
+	touchDidDrag   bool
+	touchDownY     float32
+	touchLastY     float32
+	touchDragAccum float32
+}
+
+type terminalDockPalette struct {
+	canvas     ui.Color
+	barBG      ui.Color
+	stripBG    ui.Color
+	line       ui.Color
+	segTrack   ui.Color
+	segActive  ui.Color
+	segInk     ui.Color
+	segMuted   ui.Color
+	keyBG      ui.Color
+	modKeyBG   ui.Color
+	activeBG   ui.Color
+	activeInk  ui.Color
+	ink        ui.Color
+	muted      ui.Color
+	iconActive ui.Color
+}
+
+func terminalPalette(dark bool) terminalDockPalette {
+	if dark {
+		return terminalDockPalette{
+			canvas:     ui.Hex("#151515"),
+			barBG:      ui.Hex("#1b1b1f"),
+			stripBG:    ui.Hex("#1e1e22"),
+			line:       ui.RGBA(255, 255, 255, 0.09),
+			segTrack:   ui.Hex("#2a2a2f"),
+			segActive:  ui.Hex("#48484f"),
+			segInk:     ui.Hex("#ffffff"),
+			segMuted:   ui.Hex("#9b9ba2"),
+			keyBG:      ui.Hex("#2f2f35"),
+			modKeyBG:   ui.Hex("#25252a"),
+			activeBG:   ui.Hex("#e9e9ec"),
+			activeInk:  ui.Hex("#151515"),
+			ink:        ui.Hex("#ececef"),
+			muted:      ui.Hex("#9b9ba2"),
+			iconActive: ui.RGBA(255, 255, 255, 0.12),
+		}
+	}
+	return terminalDockPalette{
+		canvas:     ui.Hex("#f5f5f5"),
+		barBG:      ui.Hex("#eceef1"),
+		stripBG:    ui.Hex("#f2f3f6"),
+		line:       ui.RGBA(0, 0, 0, 0.09),
+		segTrack:   ui.Hex("#dfe2e7"),
+		segActive:  ui.Hex("#ffffff"),
+		segInk:     ui.Hex("#18181b"),
+		segMuted:   ui.Hex("#6b7280"),
+		keyBG:      ui.Hex("#ffffff"),
+		modKeyBG:   ui.Hex("#dfe3e8"),
+		activeBG:   ui.Hex("#1c1c1e"),
+		activeInk:  ui.Hex("#ffffff"),
+		ink:        ui.Hex("#18181b"),
+		muted:      ui.Hex("#6b7280"),
+		iconActive: ui.RGBA(0, 0, 0, 0.08),
+	}
 }
 
 func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
@@ -65,16 +132,15 @@ func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
 	}
 
 	s := &mobileTerminalSession{
-		app:            a,
-		endpoint:       endpoint,
-		device:         a.deviceName(),
-		route:          routeLabel,
-		screen:         terminalvt.New(80, 24),
-		input:          mobileclient.NewTerminalInputState(),
-		phase:          mobileTerminalConnecting,
-		cols:           80,
-		rows:           24,
-		focusRequested: true,
+		app:      a,
+		endpoint: endpoint,
+		device:   a.deviceName(),
+		route:    routeLabel,
+		screen:   terminalvt.New(80, 24),
+		input:    mobileclient.NewTerminalInputState(),
+		phase:    mobileTerminalConnecting,
+		cols:     80,
+		rows:     24,
 	}
 	s.screen.OnReply = func(reply []byte) { s.sendBytes(reply) }
 	s.screen.OnTitle = func(title string) {
@@ -97,9 +163,13 @@ func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
 		}
 	})
 
+	// Start connecting immediately in parallel with the modal transition.
+	s.connect()
+
 	a.callUIKit("presentImmersive", map[string]any{
 		"window":       w.NativeHandle(),
 		"reduceMotion": a.preferences.ReduceMotion,
+		"background":   [2]int{0xf5f5f5, 0x151515},
 	}, func(err error) {
 		if err != nil {
 			s.shutdown()
@@ -109,7 +179,12 @@ func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
 			w.Close()
 			return
 		}
-		s.connect()
+		// Focus the native IME input once the modal presentation has completed
+		// and the view is mounted in the key window.
+		if s.input.Mode == mobileclient.TerminalInputSystem {
+			s.focusRequested = true
+			s.invalidate()
+		}
 	})
 }
 
@@ -269,19 +344,10 @@ func (s *mobileTerminalSession) sendBytes(data []byte) {
 	}()
 }
 
-func (s *mobileTerminalSession) syncSize(width, height float32) {
-	if width < 40 || height < 40 {
+func (s *mobileTerminalSession) syncGridSize(cols, rows int) {
+	if cols <= 0 || rows <= 0 {
 		return
 	}
-	fontSize := s.input.FontSize
-	if fontSize <= 0 {
-		fontSize = mobileclient.DefaultMobileTerminalFontSize
-	}
-	cellW := fontSize * 0.61
-	cellH := fontSize * 1.38
-	cols := max(24, min(200, int(math.Floor(float64((width-20)/cellW)))))
-	rows := max(8, min(100, int(math.Floor(float64((height-8)/cellH)))))
-
 	s.mu.Lock()
 	if s.cols == cols && s.rows == rows {
 		s.mu.Unlock()
@@ -295,6 +361,7 @@ func (s *mobileTerminalSession) syncSize(width, height float32) {
 	if stream != nil {
 		go func() { _ = stream.Resize(cols, rows) }()
 	}
+	s.invalidate()
 }
 
 func (s *mobileTerminalSession) statusSnapshot() (mobileTerminalPhase, string, string, int, string) {
@@ -303,46 +370,171 @@ func (s *mobileTerminalSession) statusSnapshot() (mobileTerminalPhase, string, s
 	return s.phase, s.transportTag, s.errMessage, s.exitCode, s.title
 }
 
+func (s *mobileTerminalSession) requestKeyboard(keyboardOpen bool) {
+	if s.input.Mode != mobileclient.TerminalInputSystem {
+		s.input.Mode = mobileclient.TerminalInputSystem
+	}
+	s.blurRequested = false
+	if s.imeFocused && !keyboardOpen {
+		// Force Active true -> false -> true so UIKit resets keyboardDismissed
+		// and reopens the system keyboard reliably.
+		s.refocusPending = true
+	} else {
+		s.focusRequested = true
+	}
+	s.invalidate()
+}
+
+func (s *mobileTerminalSession) scrollByPixels(dy float32, snap terminalvt.Snapshot) {
+	stepH := s.renderer.cellH
+	if stepH <= 0 {
+		stepH = 18
+	}
+	s.touchDragAccum += dy
+	lines := int(s.touchDragAccum / stepH)
+	if lines == 0 {
+		return
+	}
+	s.touchDragAccum -= float32(lines) * stepH
+	if snap.AltScreen {
+		// In alternate screen apps (less, vim, tmux), map vertical drags to arrow keys.
+		key := terminalvt.KeyDown
+		count := lines
+		if lines > 0 {
+			key = terminalvt.KeyUp
+		} else {
+			count = -lines
+		}
+		for range min(count, 6) {
+			s.sendBytes(terminalvt.EncodeSpecialKey(key, false, false, false, snap.AppCursor))
+		}
+		return
+	}
+	if snap.ScrollbackLen <= 0 {
+		s.scrollOffset = 0
+		return
+	}
+	next := s.scrollOffset + lines
+	if next < 0 {
+		next = 0
+	}
+	if next > snap.ScrollbackLen {
+		next = snap.ScrollbackLen
+	}
+	if next != s.scrollOffset {
+		s.scrollOffset = next
+		s.invalidate()
+	}
+}
+
+func (s *mobileTerminalSession) pasteFromClipboard(snap terminalvt.Snapshot) {
+	if text := mygo.Clipboard.ReadText(); text != "" {
+		s.sendBytes(s.input.EncodePaste(text, snap.BracketedPaste))
+	}
+}
+
 func (s *mobileTerminalSession) draw(c *ui.Context) {
 	p := palette(c)
 	dark := c.Theme().Dark
-	termBG := ui.Hex("#f5f5f5")
-	if dark {
-		termBG = ui.Hex("#151515")
+	tp := terminalPalette(dark)
+
+	// Unify c.Root() with the terminal canvas so there is zero color seam
+	// behind the status bar or home indicator.
+	c.Root().Background(tp.canvas)
+
+	// MyGo's engine.padInsets already pads c.Root() by (topSafe, rightSafe,
+	// max(bottomSafe, keyboardHeight), leftSafe). Only use bottomSafe to
+	// distinguish keyboard-open vs home-indicator-only for the bottom dock.
+	_, _, bottomSafe, _ := c.SafeArea()
+	keyboardOpen := mobileclient.ComposerKeyboardVisible(bottomSafe * c.Zoom())
+	if s.window != nil && !keyboardOpen && s.app.composerKeyboardDismissed == s.window.NativeHandle() {
+		s.app.composerKeyboardDismissed = 0
 	}
-	topSafe, _, bottomSafe, _ := c.SafeArea()
+
 	phase, transportTag, errMsg, exitCode, oscTitle := s.statusSnapshot()
 	snap := s.screen.Snapshot(s.scrollOffset)
 	if s.scrollOffset > snap.ScrollbackLen {
 		s.scrollOffset = snap.ScrollbackLen
 	}
 
-	root := ui.Box(c.Key("mobile-terminal-root")).Fill().Background(termBG)
+	fontSize := s.input.FontSize
+	if fontSize <= 0 {
+		fontSize = mobileclient.DefaultMobileTerminalFontSize
+	}
+
+	btnSize := min(float32(36), mobileHeaderSize(c))
+	canvasTop := btnSize + 10
+	activeCursor := s.input.Mode == mobileclient.TerminalInputKeys || (s.imeFocused && keyboardOpen)
+
+	root := ui.Box(c.Key("mobile-terminal-root")).Fill().Background(tp.canvas)
 	root.Children(func() {
-		// Main vertical layout: edge-to-edge VT canvas + bottom IME/shortcut dock or Keys keyboard.
+		// Main vertical layout: edge-to-edge VT canvas + bottom dock.
 		ui.Column(c.Key("mobile-terminal-layout")).Fill().Children(func() {
-			// Viewport area with generous top clearance for floating glass controls.
-			canvasTop := max(float32(58), topSafe+54)
+			// Direct Painter cell-grid terminal viewport with touch scrollback & tap-to-focus.
 			viewport := ui.Box(c.Key("mobile-terminal-viewport")).FillWidth().Grow(1).Basis(0).MinHeight(0).
-				Padding(canvasTop, 10, 6).Clip()
-			viewport.DrawOver(func(_ *ui.Painter, r ui.Rect) {
-				s.syncSize(r.W, r.H-canvasTop-6)
-			})
-			viewport.OnClick(func() {
-				if s.input.Mode == mobileclient.TerminalInputSystem {
-					s.focusRequested = true
-					if s.window != nil {
-						s.window.Invalidate()
-					}
+				Clip().KeepFocus()
+			viewport.Draw(func(painter *ui.Painter, r ui.Rect) {
+				cols, rows := s.renderer.paint(
+					painter, r, snap, s.app.codeFont(), fontSize, canvasTop,
+					dark, tp.canvas, activeCursor, s.scrollOffset,
+				)
+				if cols > 0 && rows > 0 {
+					s.syncGridSize(cols, rows)
 				}
 			})
-			viewport.Children(func() {
-				s.drawTerminalScreen(c, snap, dark, termBG)
+			viewport.HandleInput(func(ev ui.InputEvent) bool {
+				switch ev.Kind {
+				case ui.InputPointerDown:
+					if ev.Button != 0 {
+						return false
+					}
+					s.touchActive = true
+					s.touchDidDrag = false
+					s.touchDownY = ev.Y
+					s.touchLastY = ev.Y
+					s.touchDragAccum = 0
+					return true
+				case ui.InputPointerMove:
+					if !s.touchActive {
+						return false
+					}
+					dy := ev.Y - s.touchLastY
+					s.touchLastY = ev.Y
+					if !s.touchDidDrag {
+						delta := ev.Y - s.touchDownY
+						if delta < 0 {
+							delta = -delta
+						}
+						if delta > 6 {
+							s.touchDidDrag = true
+						}
+					}
+					if s.touchDidDrag {
+						s.scrollByPixels(dy, snap)
+					}
+					return true
+				case ui.InputPointerUp:
+					if !s.touchActive {
+						return false
+					}
+					wasDrag := s.touchDidDrag
+					s.touchActive = false
+					s.touchDidDrag = false
+					s.touchDragAccum = 0
+					if !ev.Canceled && !wasDrag && s.input.Mode == mobileclient.TerminalInputSystem && !keyboardOpen {
+						s.requestKeyboard(keyboardOpen)
+					}
+					return true
+				case ui.InputScroll:
+					s.scrollByPixels(-ev.DY, snap)
+					return true
+				}
+				return false
 			})
 
 			// Floating scroll-to-bottom pill when reading scrollback history.
 			if s.scrollOffset > 0 {
-				ui.Row(c.Key("scroll-bottom-row")).FillWidth().Justify(ui.Center).Padding(0, 12, 6).Children(func() {
+				ui.Row(c.Key("scroll-bottom-row")).FillWidth().Shrink(0).Justify(ui.Center).Padding(0, 12, 6).Children(func() {
 					pill := floatingSurface(c, mobileButton(c.Key("jump-bottom"), "回到底部", func() {
 						s.scrollOffset = 0
 					}).KeepFocus().Padding(5, 12), 16)
@@ -357,31 +549,31 @@ func (s *mobileTerminalSession) draw(c *ui.Context) {
 				s.drawStatusBanner(c, phase, errMsg, exitCode)
 			}
 
-			// Bottom input surface: System IME + collapsible shortcut bar OR 6-row Keys keyboard.
+			// Bottom input surface: System IME + shortcut dock OR 6-row Keys keyboard.
 			if s.input.Mode == mobileclient.TerminalInputKeys {
-				s.drawKeysKeyboard(c, snap, bottomSafe)
+				s.drawKeysDock(c, tp, snap, bottomSafe, keyboardOpen)
 			} else {
-				s.drawSystemIMEDock(c, snap, bottomSafe)
+				s.drawSystemIMEDock(c, tp, snap, bottomSafe, keyboardOpen)
 			}
 		})
 
-		// Immersive floating glass top bar (no opaque navigation bar seam).
-		s.drawFloatingTopBar(c, topSafe, phase, transportTag, oscTitle)
+		// Immersive floating glass top bar anchored directly inside c.Root() (below status bar).
+		s.drawFloatingTopBar(c, btnSize, phase, transportTag, oscTitle)
 	})
 }
 
-func (s *mobileTerminalSession) drawFloatingTopBar(c *ui.Context, topSafe float32, phase mobileTerminalPhase, transportTag, oscTitle string) {
+func (s *mobileTerminalSession) drawFloatingTopBar(c *ui.Context, btnSize float32, phase mobileTerminalPhase, transportTag, oscTitle string) {
 	p := palette(c)
-	barTop := max(float32(10), topSafe+6)
-	bar := ui.Row(c.Key("floating-top-bar")).Absolute().Top(barTop).Left(12).Right(12).ZIndex(30).
+	radius := btnSize / 2
+	bar := ui.Row(c.Key("floating-top-bar")).Absolute().Top(4).Left(12).Right(12).ZIndex(30).
 		AlignItems(ui.Center).Gap(8)
 	bar.Children(func() {
 		// Left: circular floating glass Back button.
 		backBtn := floatingSurface(c, mobileButton(c.Key("terminal-back"), "关闭远程终端", func() {
 			s.dismiss()
-		}).Size(38, 38).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).KeepFocus(), 19)
+		}).Size(btnSize, btnSize).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).KeepFocus(), radius)
 		backBtn.Children(func() {
-			ui.Icon(c, backSymbol).Size(17, 17).TextColor(p.ink).PassThrough()
+			ui.Icon(c, backSymbol).Size(16, 16).TextColor(p.ink).PassThrough()
 		})
 
 		// Center: folded floating glass device & status pill.
@@ -397,14 +589,14 @@ func (s *mobileTerminalSession) drawFloatingTopBar(c *ui.Context, topSafe float3
 			}
 			pill := floatingSurface(c, mobileButton(c.Key("terminal-device-pill"), s.device+" 终端状态", func() {
 				s.showTitleDetail = !s.showTitleDetail
-			}).MinHeight(36).MaxWidthPercent(96).Padding(6, 13).AlignItems(ui.Center).Gap(7).KeepFocus(), 18)
+			}).Height(btnSize-2).MaxWidthPercent(96).Padding(0, 12).AlignItems(ui.Center).Gap(7).KeepFocus(), (btnSize-2)/2)
 			pill.Children(func() {
 				ui.Box(c.Key("status-dot")).Size(7, 7).Radius(3.5).Shrink(0).Background(dotColor).PassThrough()
 				title := s.device + " · " + s.route
 				if s.showTitleDetail && oscTitle != "" {
 					title = oscTitle
 				}
-				oneLine(c, title, 12.5, p.ink).Bold()
+				oneLine(c, title, 12, p.ink).Bold()
 				if s.showTitleDetail && transportTag != "" {
 					oneLine(c, transportTag, 10.5, p.secondary).Shrink(0)
 				}
@@ -413,13 +605,10 @@ func (s *mobileTerminalSession) drawFloatingTopBar(c *ui.Context, topSafe float3
 
 		// Right: circular floating glass More menu button.
 		moreBtn := floatingSurface(c, mobileButton(c.Key("terminal-more"), "终端更多操作", nil).
-			Size(38, 38).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).KeepFocus(), 19)
+			Size(btnSize, btnSize).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).KeepFocus(), radius)
 		moreBtn.Menu(func(m *ui.Menu) {
 			if m.Item("粘贴").Chosen() {
-				if text := mygo.Clipboard.ReadText(); text != "" {
-					snap := s.screen.Snapshot(0)
-					s.sendBytes(s.input.EncodePaste(text, snap.BracketedPaste))
-				}
+				s.pasteFromClipboard(s.screen.Snapshot(0))
 			}
 			if m.Item("复制全部输出").Chosen() {
 				copyTextWithFeedback(c, "copy-terminal", s.screen.PlainText(), "已复制终端输出")
@@ -457,87 +646,22 @@ func (s *mobileTerminalSession) drawFloatingTopBar(c *ui.Context, topSafe float3
 			}
 		})
 		moreBtn.Children(func() {
-			ui.Icon(c, moreSymbol).Size(17, 17).TextColor(p.ink).PassThrough()
+			ui.Icon(c, moreSymbol).Size(16, 16).TextColor(p.ink).PassThrough()
 		})
 	})
 }
 
-func (s *mobileTerminalSession) drawTerminalScreen(c *ui.Context, snap terminalvt.Snapshot, dark bool, termBG ui.Color) {
-	fontSize := s.input.FontSize
-	if fontSize <= 0 {
-		fontSize = mobileclient.DefaultMobileTerminalFontSize
-	}
-	lineH := fontSize * 1.38
-	font := s.app.codeFont()
-	cursorBG := ui.Hex("#252525")
-	if dark {
-		cursorBG = ui.Hex("#e4e4e7")
-	}
-
-	ui.Column(c.Key("vt-rows")).Fill().Children(func() {
-		for rowIdx, row := range snap.VisibleRows {
-			r := ui.Row(c.Key(rowIdx)).FillWidth().Height(lineH).AlignItems(ui.Center).Clip()
-			r.Children(func() {
-				colOffset := 0
-				if len(row.Spans) == 0 && !(snap.CursorVisible && snap.CursorRow == rowIdx) {
-					return
-				}
-				for spanIdx, span := range row.Spans {
-					fgR, fgG, fgB, _ := span.Style.FG.ResolveRGB(dark, true)
-					bgR, bgG, bgB, bgDefault := span.Style.BG.ResolveRGB(dark, false)
-					if span.Style.Inverse {
-						fgR, fgG, fgB, bgR, bgG, bgB = bgR, bgG, bgB, fgR, fgG, fgB
-						bgDefault = false
-					}
-					fgColor := ui.RGB(fgR, fgG, fgB)
-					if span.Style.Dim {
-						fgColor = fgColor.Alpha(0.62)
-					}
-					t := ui.Text(c.Key(spanIdx), span.Text).Font(font).FontSize(fontSize).
-						TextColor(fgColor).Shrink(0)
-					if !bgDefault {
-						t.Background(ui.RGB(bgR, bgG, bgB))
-					}
-					if span.Style.Bold {
-						t.Bold()
-					}
-					if span.Style.Italic {
-						t.Italic()
-					}
-					if span.Style.Underline {
-						t.Underline()
-					}
-					if span.Style.Strike {
-						t.Strikethrough()
-					}
-					colOffset += span.Cols
-				}
-				// Draw live cursor block at cursor column when on this row.
-				if snap.CursorVisible && snap.CursorRow == rowIdx {
-					padCols := max(0, snap.CursorCol-colOffset)
-					if padCols > 0 {
-						ui.Box(c.Key("cursor-gap")).Width(float32(padCols) * fontSize * 0.61).Height(lineH)
-					}
-					ui.Box(c.Key("cursor-block")).Width(max(2, fontSize*0.58)).Height(fontSize * 1.15).
-						Radius(1.5).Background(cursorBG.Alpha(0.82))
-				}
-			})
-		}
-	})
-	_ = termBG
-}
-
 func (s *mobileTerminalSession) drawStatusBanner(c *ui.Context, phase mobileTerminalPhase, errMsg string, exitCode int) {
 	p := palette(c)
-	ui.Row(c.Key("terminal-status-banner")).FillWidth().Padding(4, 12, 6).Children(func() {
+	ui.Row(c.Key("terminal-status-banner")).FillWidth().Shrink(0).Padding(4, 12, 6).Children(func() {
 		banner := floatingSurface(c, ui.Row(c.Key("banner-card")).FillWidth().Padding(8, 12).
 			AlignItems(ui.Center).Gap(10), 12)
 		banner.Children(func() {
 			switch phase {
 			case mobileTerminalConnecting:
-				oneLine(c, "正在建立远程 PTY 连接…", 12.5, p.secondary).Grow(1)
+				oneLine(c, "正在建立远程 PTY 连接…", 12, p.secondary).Grow(1)
 			case mobileTerminalExited:
-				oneLine(c, fmt.Sprintf("终端会话已退出（退出码 %d）", exitCode), 12.5, p.ink).Grow(1)
+				oneLine(c, fmt.Sprintf("终端会话已退出（退出码 %d）", exitCode), 12, p.ink).Grow(1)
 				action(c.Key("reconnect"), "重新连接", func() { s.connect() }).KeepFocus()
 			case mobileTerminalFailed:
 				msg := errMsg
@@ -551,17 +675,120 @@ func (s *mobileTerminalSession) drawStatusBanner(c *ui.Context, phase mobileTerm
 	})
 }
 
-func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, snap terminalvt.Snapshot, bottomSafe float32) {
-	p := palette(c)
-	dockBottom := max(float32(4), bottomSafe)
+func (s *mobileTerminalSession) drawDockControlRow(
+	c *ui.Context,
+	tp terminalDockPalette,
+	snap terminalvt.Snapshot,
+	keyboardOpen bool,
+	extraBottom float32,
+	marginBottom float32,
+) {
+	inKeys := s.input.Mode == mobileclient.TerminalInputKeys
+	row := ui.Row(c.Key("terminal-control-row")).FillWidth().Shrink(0).Background(tp.barBG).
+		BorderWidth(1, 0, 0, 0).BorderColor(tp.line).
+		Padding(5, 8, extraBottom+5, 8).
+		Margin(0, 0, marginBottom, 0).
+		AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6)
+	row.Children(func() {
+		// Left utility buttons: Paste + Shortcut strip toggle (in text mode).
+		ui.Row(c.Key("ctrl-left")).Width(68).AlignItems(ui.Center).Gap(4).Children(func() {
+			s.dockIconButton(c.Key("dock-paste"), "粘贴", copySymbol, false, func() {
+				s.pasteFromClipboard(snap)
+			}, tp)
+			if !inKeys {
+				s.dockIconButton(c.Key("dock-strip-toggle"), "切换快捷按键栏", terminalSymbol, !s.input.ShortcutsCollapsed, func() {
+					s.input.ToggleShortcuts()
+				}, tp)
+			}
+		})
 
-	// Heeler-style native system IME capture: unobtrusive when idle, reveals a
-	// crisp floating composition bar only while Pinyin/IME preedit is active.
-	imeRow := ui.Row(c.Key("ime-capture-row")).FillWidth().Padding(0, 12, 0).AlignItems(ui.Center)
+		// Center segmented mode switch: 文字 (System IME) | 按键 (6-row Keys).
+		ui.Row(c.Key("mode-seg")).Height(28).Width(132).Padding(2).Radius(8).Background(tp.segTrack).AlignItems(ui.Center).Children(func() {
+			s.modeSegmentButton(c.Key("seg-text"), "文字", !inKeys, tp, func() {
+				if inKeys {
+					s.input.Mode = mobileclient.TerminalInputSystem
+					s.requestKeyboard(keyboardOpen)
+				} else if !keyboardOpen {
+					s.requestKeyboard(keyboardOpen)
+				}
+			})
+			s.modeSegmentButton(c.Key("seg-keys"), "按键", inKeys, tp, func() {
+				if !inKeys {
+					s.input.Mode = mobileclient.TerminalInputKeys
+					s.blurRequested = true
+					s.refocusPending = false
+					s.focusRequested = false
+				}
+			})
+		})
+
+		// Right keyboard control: Dismiss keyboard / Keys OR Reopen keyboard.
+		ui.Row(c.Key("ctrl-right")).Width(68).Justify(ui.End).AlignItems(ui.Center).Gap(4).Children(func() {
+			if inKeys {
+				s.dockIconButton(c.Key("dock-hide-keys"), "收起按键键盘", downSymbol, false, func() {
+					s.input.Mode = mobileclient.TerminalInputSystem
+					s.blurRequested = true
+					s.focusRequested = false
+					s.refocusPending = false
+				}, tp)
+			} else if keyboardOpen {
+				s.dockIconButton(c.Key("dock-hide-kb"), "收起键盘", downSymbol, false, func() {
+					s.blurRequested = true
+					s.focusRequested = false
+					s.refocusPending = false
+				}, tp)
+			} else {
+				s.dockIconButton(c.Key("dock-show-kb"), "打开键盘", keyboardSymbol, false, func() {
+					s.requestKeyboard(keyboardOpen)
+				}, tp)
+			}
+		})
+	})
+}
+
+func (s *mobileTerminalSession) modeSegmentButton(c *ui.Context, title string, active bool, tp terminalDockPalette, onClick func()) {
+	bg := ui.Color{}
+	ink := tp.segMuted
+	if active {
+		bg = tp.segActive
+		ink = tp.segInk
+	}
+	btn := mobileButton(c, title, onClick).KeepFocus().Grow(1).Basis(0).MinWidth(0).Height(24).
+		Radius(6).Background(bg).AlignItems(ui.Center).Justify(ui.Center)
+	btn.Children(func() {
+		t := oneLine(c, title, 11.5, ink)
+		if active {
+			t.Bold()
+		}
+	})
+}
+
+func (s *mobileTerminalSession) dockIconButton(c *ui.Context, title string, symbol *ui.SVG, active bool, onClick func(), tp terminalDockPalette) {
+	bg := ui.Color{}
+	ink := tp.ink
+	if active {
+		bg = tp.iconActive
+	}
+	btn := mobileButton(c, title, onClick).KeepFocus().Size(32, 30).Radius(7).Background(bg).
+		AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+	btn.Children(func() {
+		ui.Icon(c, symbol).Size(15, 15).TextColor(ink).PassThrough()
+	})
+}
+
+func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, tp terminalDockPalette, snap terminalvt.Snapshot, bottomSafe float32, keyboardOpen bool) {
+	p := palette(c)
+
+	// Native system IME capture: disables autocapitalization and autocorrection
+	// for terminal commands while preserving full Chinese/CJK IME composition.
+	imeRow := ui.Row(c.Key("ime-capture-row")).FillWidth().Shrink(0).Padding(0, 12, 0).AlignItems(ui.Center)
 	var composing bool
 	imeRow.Children(func() {
-		field := ui.TextInputBase(c.Key("terminal-ime-input"), &s.imeBuffer).
+		var field ui.Element
+		field = ui.TextInputBase(c.Key("terminal-ime-input"), &s.imeBuffer).
 			Label("终端键盘输入").
+			Capitalize(ui.CapitalizeNone).
+			Autocorrect(false).
 			Grow(1).MinWidth(0).FontSize(13).TextColor(p.ink).
 			OnPaste(func(text string) bool {
 				if text == "" {
@@ -584,13 +811,14 @@ func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, snap terminalvt
 				return false
 			}).
 			OnChange(func() {
-				if s.imeBuffer != "" {
+				if s.imeBuffer != "" && !field.Composing() {
 					committed := s.imeBuffer
 					s.imeBuffer = ""
 					s.sendBytes(s.input.EncodeText(committed))
 				}
 			})
 
+		s.imeFocused = field.Focused()
 		composing = field.Composing()
 		if s.imeBuffer != "" && !composing {
 			committed := s.imeBuffer
@@ -600,10 +828,15 @@ func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, snap terminalvt
 		if composing {
 			field.Height(30).Padding(4, 10).Radius(8).Background(p.floating).Border(1, p.floatingEdge)
 		} else {
-			// Keep the native input live for iOS IME without taking visual space.
+			// Keep the native input mounted for iOS UITextInput without consuming visible space.
 			field.Height(1).Opacity(0.01)
 		}
-		if s.focusRequested {
+		if s.refocusPending {
+			c.Root().Focus(ui.FocusOptions{PreventScroll: true})
+			s.refocusPending = false
+			s.focusRequested = true
+			c.After(16 * time.Millisecond)
+		} else if s.focusRequested {
 			field.Focus(ui.FocusOptions{PreventScroll: true})
 			s.focusRequested = false
 		}
@@ -616,140 +849,146 @@ func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, snap terminalvt
 		imeRow.Padding(0, 12, 6)
 	}
 
-	// Collapsible shortcut bar pinned above the iOS keyboard (all .KeepFocus()).
-	if s.input.ShortcutsCollapsed {
-		ui.Row(c.Key("collapsed-shortcut-row")).FillWidth().Justify(ui.End).
-			Padding(2, 12, dockBottom+4).Gap(6).Children(func() {
-			floatingSurface(c, mobileButton(c.Key("expand-shortcuts"), "展开快捷栏", func() {
-				s.input.ToggleShortcuts()
-			}).KeepFocus().Padding(6, 12).AlignItems(ui.Center).Gap(5), 16).Children(func() {
-				ui.Icon(c, keyboardSymbol).Size(14, 14).TextColor(p.ink).PassThrough()
-				oneLine(c, "快捷栏", 11.5, p.ink)
+	// Optional horizontally scrollable terminal shortcut strip above the control row.
+	if !s.input.ShortcutsCollapsed {
+		strip := ui.Row(c.Key("shortcut-strip-bar")).FillWidth().Shrink(0).Background(tp.stripBG).
+			BorderWidth(1, 0, 0, 0).BorderColor(tp.line).Padding(5, 8, 5, 8).AlignItems(ui.Center).Gap(6)
+		strip.Children(func() {
+			ui.ScrollHorizontal(c.Key("shortcut-strip")).Grow(1).Basis(0).MinWidth(0).Scrollbars(false).Children(func() {
+				ui.Row(c.Key("shortcut-keys")).AlignItems(ui.Center).Gap(5).Children(func() {
+					s.shortcutPill(c.Key("k-esc"), "Esc", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEsc, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-tab"), "Tab", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyTab, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-ctrl"), "Ctrl", s.input.CtrlLatched, tp, func() {
+						s.input.ToggleCtrl()
+					})
+					s.shortcutPill(c.Key("k-alt"), "Alt", s.input.AltLatched, tp, func() {
+						s.input.ToggleAlt()
+					})
+					s.shortcutPill(c.Key("k-up"), "↑", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyUp, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-down"), "↓", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyDown, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-left"), "←", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyLeft, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-right"), "→", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyRight, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-ctrlc"), "^C", false, tp, func() {
+						s.sendBytes([]byte{0x03})
+					})
+					s.shortcutPill(c.Key("k-ctrld"), "^D", false, tp, func() {
+						s.sendBytes([]byte{0x04})
+					})
+					s.shortcutPill(c.Key("k-pipe"), "|", false, tp, func() {
+						s.sendBytes(s.input.EncodeText("|"))
+					})
+					s.shortcutPill(c.Key("k-slash"), "/", false, tp, func() {
+						s.sendBytes(s.input.EncodeText("/"))
+					})
+					s.shortcutPill(c.Key("k-dash"), "-", false, tp, func() {
+						s.sendBytes(s.input.EncodeText("-"))
+					})
+					s.shortcutPill(c.Key("k-tilde"), "~", false, tp, func() {
+						s.sendBytes(s.input.EncodeText("~"))
+					})
+					s.shortcutPill(c.Key("k-home"), "Home", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyHome, snap.AppCursor))
+					})
+					s.shortcutPill(c.Key("k-end"), "End", false, tp, func() {
+						s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEnd, snap.AppCursor))
+					})
+				})
 			})
 		})
-		return
 	}
 
-	bar := ui.Row(c.Key("shortcut-bar")).FillWidth().Background(p.panel).
-		BorderWidth(1, 0, 0, 0).BorderColor(p.line).Padding(6, 8, dockBottom+6).AlignItems(ui.Center).Gap(6)
-	bar.Children(func() {
-		// Mode switch button: System IME <-> 6-row Keys keyboard.
-		s.shortcutPill(c.Key("mode-keys"), "Keys", false, func() {
-			s.input.ToggleMode()
-			s.blurRequested = true
-		})
-
-		// Horizontally scrollable shortcut strip.
-		ui.ScrollHorizontal(c.Key("shortcut-strip")).Grow(1).Basis(0).MinWidth(0).Scrollbars(false).Children(func() {
-			ui.Row(c.Key("shortcut-keys")).AlignItems(ui.Center).Gap(5).Children(func() {
-				s.shortcutPill(c.Key("k-esc"), "Esc", false, func() {
-					s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEsc, snap.AppCursor))
-				})
-				s.shortcutPill(c.Key("k-tab"), "Tab", false, func() {
-					s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyTab, snap.AppCursor))
-				})
-				s.shortcutPill(c.Key("k-ctrl"), "Ctrl", s.input.CtrlLatched, func() {
-					s.input.ToggleCtrl()
-				})
-				s.shortcutPill(c.Key("k-alt"), "Alt", s.input.AltLatched, func() {
-					s.input.ToggleAlt()
-				})
-				s.shortcutPill(c.Key("k-up"), "↑", false, func() {
-					s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyUp, snap.AppCursor))
-				})
-				s.shortcutPill(c.Key("k-down"), "↓", false, func() {
-					s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyDown, snap.AppCursor))
-				})
-				s.shortcutPill(c.Key("k-left"), "←", false, func() {
-					s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyLeft, snap.AppCursor))
-				})
-				s.shortcutPill(c.Key("k-right"), "→", false, func() {
-					s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyRight, snap.AppCursor))
-				})
-				s.shortcutPill(c.Key("k-ctrlc"), "^C", false, func() {
-					s.sendBytes([]byte{0x03})
-				})
-				s.shortcutPill(c.Key("k-pipe"), "|", false, func() {
-					s.sendBytes(s.input.EncodeText("|"))
-				})
-				s.shortcutPill(c.Key("k-slash"), "/", false, func() {
-					s.sendBytes(s.input.EncodeText("/"))
-				})
-				s.shortcutPill(c.Key("k-dash"), "-", false, func() {
-					s.sendBytes(s.input.EncodeText("-"))
-				})
-				s.shortcutPill(c.Key("k-tilde"), "~", false, func() {
-					s.sendBytes(s.input.EncodeText("~"))
-				})
-			})
-		})
-
-		// Collapse shortcut bar button.
-		s.shortcutPill(c.Key("collapse-shortcuts"), "⌄", false, func() {
-			s.input.ToggleShortcuts()
-		})
-	})
+	// When keyboard is open, c.Root() already pads above the keyboard, so add
+	// zero extra bottom padding/margin. When closed, extend the control row
+	// seamlessly under the home indicator using MyGo's full-bleed bar idiom.
+	var extraBottom, marginBottom float32
+	if !keyboardOpen && bottomSafe > 0 {
+		extraBottom = bottomSafe
+		marginBottom = -bottomSafe
+	}
+	s.drawDockControlRow(c, tp, snap, keyboardOpen, extraBottom, marginBottom)
 }
 
-func (s *mobileTerminalSession) shortcutPill(c *ui.Context, title string, active bool, onClick func()) {
-	p := palette(c)
-	bg := p.inset
-	ink := p.ink
+func (s *mobileTerminalSession) shortcutPill(c *ui.Context, title string, active bool, tp terminalDockPalette, onClick func()) {
+	bg := tp.keyBG
+	ink := tp.ink
 	if active {
-		bg = p.ink
-		ink = p.canvas
+		bg = tp.activeBG
+		ink = tp.activeInk
 	}
-	btn := mobileButton(c, title, onClick).KeepFocus().MinHeight(32).MinWidth(34).
-		Padding(0, 9).Radius(8).Background(bg).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+	btn := mobileButton(c, title, onClick).KeepFocus().Height(28).MinWidth(32).
+		Padding(0, 8).Radius(7).Background(bg).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
 	btn.Children(func() {
-		oneLine(c, title, 12, ink).Bold()
+		oneLine(c, title, 11.5, ink).Bold()
 	})
 }
 
-func (s *mobileTerminalSession) drawKeysKeyboard(c *ui.Context, snap terminalvt.Snapshot, bottomSafe float32) {
-	p := palette(c)
-	kb := ui.Column(c.Key("keys-keyboard")).FillWidth().Background(p.panel).
-		BorderWidth(1, 0, 0, 0).BorderColor(p.line).Padding(6, 5, max(float32(10), bottomSafe+4)).Gap(5)
+func (s *mobileTerminalSession) drawKeysDock(c *ui.Context, tp terminalDockPalette, snap terminalvt.Snapshot, bottomSafe float32, keyboardOpen bool) {
+	if s.blurRequested {
+		c.Root().Focus(ui.FocusOptions{PreventScroll: true})
+		s.blurRequested = false
+	}
+	s.imeFocused = false
+
+	// Control row sits cleanly on top of the 6-row Keys keyboard.
+	s.drawDockControlRow(c, tp, snap, keyboardOpen, 0, 0)
+
+	var extraBottom, marginBottom float32
+	if !keyboardOpen && bottomSafe > 0 {
+		extraBottom = bottomSafe
+		marginBottom = -bottomSafe
+	}
+
+	kb := ui.Column(c.Key("keys-keyboard")).FillWidth().Shrink(0).Background(tp.barBG).
+		Padding(6, 5, extraBottom+6, 5).Margin(0, 0, marginBottom, 0).Gap(5)
 	kb.Children(func() {
-		// Row 1: Toolbar (System IME switch + Esc, Tab, Ctrl, Alt, Home, End, PgUp, PgDn).
+		// Row 1: Navigation & editing keys.
 		ui.Row(c.Key("kb-row-1")).FillWidth().Gap(4).Children(func() {
-			s.keyCap(c.Key("to-ime"), "中文/IME", 1.7, true, func() {
-				s.input.ToggleMode()
-				s.focusRequested = true
-			})
-			s.keyCap(c.Key("esc"), "Esc", 1, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEsc, snap.AppCursor)) })
-			s.keyCap(c.Key("tab"), "Tab", 1, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyTab, snap.AppCursor)) })
-			s.keyCap(c.Key("ctrl"), "Ctrl", 1.1, s.input.CtrlLatched, func() { s.input.ToggleCtrl() })
-			s.keyCap(c.Key("alt"), "Alt", 1, s.input.AltLatched, func() { s.input.ToggleAlt() })
-			s.keyCap(c.Key("home"), "Home", 1.1, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyHome, snap.AppCursor)) })
-			s.keyCap(c.Key("end"), "End", 1, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEnd, snap.AppCursor)) })
+			s.keyCap(c.Key("esc"), "Esc", 1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEsc, snap.AppCursor)) })
+			s.keyCap(c.Key("tab"), "Tab", 1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyTab, snap.AppCursor)) })
+			s.keyCap(c.Key("home"), "Home", 1.1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyHome, snap.AppCursor)) })
+			s.keyCap(c.Key("end"), "End", 1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEnd, snap.AppCursor)) })
+			s.keyCap(c.Key("pgup"), "PgUp", 1.1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyPageUp, snap.AppCursor)) })
+			s.keyCap(c.Key("pgdn"), "PgDn", 1.1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyPageDown, snap.AppCursor)) })
+			s.keyCap(c.Key("del"), "Del", 1, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyDelete, snap.AppCursor)) })
 		})
 
 		// Row 2: Numbers & punctuation + Backspace.
-		s.drawRuneRow(c.Key("kb-row-2"), [][2]string{
+		s.drawRuneRow(c.Key("kb-row-2"), tp, [][2]string{
 			{"`", "~"}, {"1", "!"}, {"2", "@"}, {"3", "#"}, {"4", "$"}, {"5", "%"},
 			{"6", "^"}, {"7", "&"}, {"8", "*"}, {"9", "("}, {"0", ")"}, {"-", "_"}, {"=", "+"},
 		}, func() {
-			s.keyCap(c.Key("bs"), "⌫", 1.4, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyBackspace, snap.AppCursor)) })
+			s.keyCap(c.Key("bs"), "⌫", 1.4, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyBackspace, snap.AppCursor)) })
 		})
 
 		// Row 3: QWERTY + brackets.
-		s.drawRuneRow(c.Key("kb-row-3"), [][2]string{
+		s.drawRuneRow(c.Key("kb-row-3"), tp, [][2]string{
 			{"q", "Q"}, {"w", "W"}, {"e", "E"}, {"r", "R"}, {"t", "T"}, {"y", "Y"},
 			{"u", "U"}, {"i", "I"}, {"o", "O"}, {"p", "P"}, {"[", "{"}, {"]", "}"}, {"\\", "|"},
 		}, nil)
 
 		// Row 4: ASDF + Enter.
-		s.drawRuneRow(c.Key("kb-row-4"), [][2]string{
+		s.drawRuneRow(c.Key("kb-row-4"), tp, [][2]string{
 			{"a", "A"}, {"s", "S"}, {"d", "D"}, {"f", "F"}, {"g", "G"}, {"h", "H"},
 			{"j", "J"}, {"k", "K"}, {"l", "L"}, {";", ":"}, {"'", "\""},
 		}, func() {
-			s.keyCap(c.Key("ret"), "⏎", 1.7, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEnter, snap.AppCursor)) })
+			s.keyCap(c.Key("ret"), "⏎", 1.7, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyEnter, snap.AppCursor)) })
 		})
 
 		// Row 5: Shift + ZXCV + Up arrow.
 		ui.Row(c.Key("kb-row-5")).FillWidth().Gap(3.5).Children(func() {
-			s.keyCap(c.Key("shift"), "⇧", 1.3, s.input.ShiftLatched, func() { s.input.ToggleShift() })
+			s.keyCap(c.Key("shift"), "⇧", 1.3, true, s.input.ShiftLatched, tp, func() { s.input.ToggleShift() })
 			for _, pair := range [][2]string{
 				{"z", "Z"}, {"x", "X"}, {"c", "C"}, {"v", "V"}, {"b", "B"},
 				{"n", "N"}, {"m", "M"}, {",", "<"}, {".", ">"}, {"/", "?"},
@@ -759,26 +998,27 @@ func (s *mobileTerminalSession) drawKeysKeyboard(c *ui.Context, snap terminalvt.
 				if s.input.ShiftLatched {
 					shown = shifted
 				}
-				s.keyCap(c.Key(lower), shown, 1, false, func() {
+				s.keyCap(c.Key(lower), shown, 1, false, false, tp, func() {
 					s.sendBytes(s.input.EncodeKeyRune(lower, shifted))
 				})
 			}
-			s.keyCap(c.Key("up"), "↑", 1.2, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyUp, snap.AppCursor)) })
+			s.keyCap(c.Key("up"), "↑", 1.2, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyUp, snap.AppCursor)) })
 		})
 
-		// Row 6: Quick signals + Space + Left/Down/Right arrows.
+		// Row 6: Modifiers + ^C + Space + Arrows.
 		ui.Row(c.Key("kb-row-6")).FillWidth().Gap(4).Children(func() {
-			s.keyCap(c.Key("ctrl-c"), "^C", 1.3, false, func() { s.sendBytes([]byte{0x03}) })
-			s.keyCap(c.Key("ctrl-d"), "^D", 1.3, false, func() { s.sendBytes([]byte{0x04}) })
-			s.keyCap(c.Key("space"), "Space", 4.0, false, func() { s.sendBytes(s.input.EncodeText(" ")) })
-			s.keyCap(c.Key("left"), "←", 1.2, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyLeft, snap.AppCursor)) })
-			s.keyCap(c.Key("down"), "↓", 1.2, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyDown, snap.AppCursor)) })
-			s.keyCap(c.Key("right"), "→", 1.2, false, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyRight, snap.AppCursor)) })
+			s.keyCap(c.Key("ctrl"), "Ctrl", 1.25, true, s.input.CtrlLatched, tp, func() { s.input.ToggleCtrl() })
+			s.keyCap(c.Key("alt"), "Alt", 1.15, true, s.input.AltLatched, tp, func() { s.input.ToggleAlt() })
+			s.keyCap(c.Key("ctrl-c"), "^C", 1.1, true, false, tp, func() { s.sendBytes([]byte{0x03}) })
+			s.keyCap(c.Key("space"), "Space", 3.4, false, false, tp, func() { s.sendBytes(s.input.EncodeText(" ")) })
+			s.keyCap(c.Key("left"), "←", 1.15, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyLeft, snap.AppCursor)) })
+			s.keyCap(c.Key("down"), "↓", 1.15, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyDown, snap.AppCursor)) })
+			s.keyCap(c.Key("right"), "→", 1.15, true, false, tp, func() { s.sendBytes(s.input.EncodeSpecial(terminalvt.KeyRight, snap.AppCursor)) })
 		})
 	})
 }
 
-func (s *mobileTerminalSession) drawRuneRow(c *ui.Context, pairs [][2]string, trailing func()) {
+func (s *mobileTerminalSession) drawRuneRow(c *ui.Context, tp terminalDockPalette, pairs [][2]string, trailing func()) {
 	ui.Row(c).FillWidth().Gap(3.5).Children(func() {
 		for _, pair := range pairs {
 			lower, shifted := pair[0], pair[1]
@@ -786,7 +1026,7 @@ func (s *mobileTerminalSession) drawRuneRow(c *ui.Context, pairs [][2]string, tr
 			if s.input.ShiftLatched {
 				shown = shifted
 			}
-			s.keyCap(c.Key(lower), shown, 1, false, func() {
+			s.keyCap(c.Key(lower), shown, 1, false, false, tp, func() {
 				s.sendBytes(s.input.EncodeKeyRune(lower, shifted))
 			})
 		}
@@ -796,18 +1036,23 @@ func (s *mobileTerminalSession) drawRuneRow(c *ui.Context, pairs [][2]string, tr
 	})
 }
 
-func (s *mobileTerminalSession) keyCap(c *ui.Context, label string, weight float32, active bool, onClick func()) {
-	p := palette(c)
-	bg := p.inset
-	ink := p.ink
-	if active {
-		bg = p.ink
-		ink = p.canvas
+func (s *mobileTerminalSession) keyCap(c *ui.Context, title string, weight float32, modifier, active bool, tp terminalDockPalette, onClick func()) {
+	bg := tp.keyBG
+	if modifier {
+		bg = tp.modKeyBG
 	}
-	btn := mobileButton(c, label, onClick).KeepFocus().Grow(weight).Basis(0).MinWidth(0).Height(36).
-		Radius(7).Background(bg).AlignItems(ui.Center).Justify(ui.Center)
+	ink := tp.ink
+	if active {
+		bg = tp.activeBG
+		ink = tp.activeInk
+	}
+	btn := mobileButton(c, title, onClick).KeepFocus().Grow(weight).Basis(0).MinWidth(0).Height(34).
+		Radius(6).Background(bg).AlignItems(ui.Center).Justify(ui.Center)
 	btn.Children(func() {
-		oneLine(c, label, 12.5, ink)
+		t := oneLine(c, title, 12, ink)
+		if active {
+			t.Bold()
+		}
 	})
 }
 

@@ -57,6 +57,7 @@ type Span struct {
 
 type RowSnapshot struct {
 	Spans []Span
+	Cells []Cell
 }
 
 type Snapshot struct {
@@ -968,7 +969,9 @@ func buildRowSnapshot(cells []Cell) RowSnapshot {
 		curCols += int(c.Width)
 	}
 	flush()
-	return RowSnapshot{Spans: spans}
+	rowCells := make([]Cell, end)
+	copy(rowCells, cells[:end])
+	return RowSnapshot{Spans: spans, Cells: rowCells}
 }
 
 // PlainText returns all scrollback + current screen text joined with newlines.
