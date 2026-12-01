@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"shioji/internal/background"
+	"shioji/internal/diagram"
 	"shioji/internal/domain"
 	"shioji/internal/runtimebuild"
 	"shioji/internal/tailnet"
@@ -87,6 +88,9 @@ func RegisterNetworkClient(directory string) (func(), error) {
 func legacyNetworkOwner(p WorkerProcessIdentity, directory string) bool {
 	name := filepath.Base(p.Executable)
 	if p.UID != uint32(os.Getuid()) || !strings.HasPrefix(name, "shioji") || strings.Contains(name, "worker") || strings.Contains(name, "runtime") {
+		return false
+	}
+	if len(p.Arguments) > 1 && (background.IsHelper(p.Arguments[1:]) || diagram.IsHelper(p.Arguments[1:])) {
 		return false
 	}
 	home, err := os.UserHomeDir()
@@ -398,20 +402,15 @@ func verifyInstalledNetworkHost(ctx context.Context, binary string) error {
 	return nil
 }
 
+func legacyNetworkExecutable(directory string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(directory)), "Runtime", runtimeBundleName, "Contents", "MacOS", "shioji-runtime")
+}
+
 // ServiceManagement can still associate a registered network agent with the
 // old shared Runtime path. Only explicit reconnect may move that registration.
 // Use the last verified network bundle for unregister, since the shared
 // bundle may have been replaced by an execution update since launch.
-func legacyNetworkRegistration(ctx context.Context, directory string, owner WorkerProcessIdentity) (networkHostSelection, error) {
-	root := filepath.Join(filepath.Dir(filepath.Dir(directory)), "Runtime")
-	bundle := filepath.Join(root, runtimeBundleName)
-	if owner.Executable != filepath.Join(bundle, "Contents", "MacOS", "shioji-runtime") ||
-		owner.UID != uint32(os.Getuid()) || !networkHostProcess(owner, directory) {
-		return networkHostSelection{}, errors.New("网络服务进程身份不匹配")
-	}
-	if err := verifyRuntimeBundle(ctx, bundle); err != nil {
-		return networkHostSelection{}, err
-	}
+func legacyNetworkRegistration(ctx context.Context, directory string) (networkHostSelection, error) {
 	registration, err := readNetworkHostSelection(directory)
 	if err != nil {
 		return networkHostSelection{}, fmt.Errorf("无法核对旧 Tailnet 后台注册：%w", err)
@@ -488,7 +487,7 @@ func stopNetworkHost(ctx context.Context, owner WorkerProcessIdentity, registrat
 	}
 	return nil
 }
-func networkOperations(directory, workerBinary, developmentHost string) (func(int) error, func(context.Context, bool) error) {
+func networkOperations(directory, workerBinary, developmentHost string, verifyLegacy func(context.Context, int) error) (func(int) error, func(context.Context, bool) error) {
 	var mu sync.Mutex
 	known := map[int]WorkerProcessIdentity{}
 	productionDir, _ := networkDefaultDirectory()
@@ -508,7 +507,15 @@ func networkOperations(directory, workerBinary, developmentHost string) (func(in
 		}
 		call, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if production {
+		if production && p.Executable == legacyNetworkExecutable(directory) {
+			err = verifyLegacy(call, pid)
+			if err == nil {
+				current, e := WorkerProcess(pid)
+				if e != nil || current.Sec != p.Sec || current.Usec != p.Usec || current.Executable != p.Executable || current.UID != p.UID || !networkHostProcess(current, directory) {
+					return errors.New("网络服务进程身份已改变")
+				}
+			}
+		} else if production {
 			err = verifyInstalledNetworkHost(call, p.Executable)
 		} else {
 			err = inspectNetworkRuntime(call, p.Executable)
@@ -545,21 +552,21 @@ func networkOperations(directory, workerBinary, developmentHost string) (func(in
 				return e
 			}
 			old = &owner
-			if e = verify(pid); e == nil {
+			if e = verify(pid); e != nil {
+				return e
+			}
+			if production && explicit && owner.Executable == legacyNetworkExecutable(directory) {
+				legacy, legacyErr := legacyNetworkRegistration(ctx, directory)
+				if legacyErr != nil {
+					return legacyErr
+				}
+				oldRegistration, oldInfo.BuildID = legacy.Binary, legacy.Digest
+			} else {
 				oldRegistration = owner.Executable
 				oldInfo, e = tailnet.InspectService(ctx, directory, verify)
 				if e != nil {
 					return e
 				}
-			} else {
-				if !production || !explicit {
-					return e
-				}
-				legacy, legacyErr := legacyNetworkRegistration(ctx, directory, owner)
-				if legacyErr != nil {
-					return legacyErr
-				}
-				oldRegistration, oldInfo.BuildID = legacy.Binary, legacy.Digest
 			}
 			if !explicit {
 				if !oldInfo.Compatible {
@@ -681,11 +688,11 @@ func networkOperations(directory, workerBinary, developmentHost string) (func(in
 // PrepareNetworkHost runs inside the detached signed preparation host. GUI
 // cancellation cannot interrupt the stop/start/rollback critical section.
 func PrepareNetworkHost(ctx context.Context, directory, workerBinary, candidate string) error {
-	_, ensure := networkOperations(directory, workerBinary, candidate)
+	_, ensure := networkOperations(directory, workerBinary, candidate, verifyLegacyNetworkProcess)
 	return ensure(ctx, true)
 }
 func NewNetworkClient(directory, workerBinary, developmentHost string) *tailnet.Client {
-	verify, direct := networkOperations(directory, workerBinary, developmentHost)
+	verify, direct := networkOperations(directory, workerBinary, developmentHost, verifyLegacyNetworkProcess)
 	ensure := func(ctx context.Context, explicit bool) error {
 		if !explicit {
 			return direct(ctx, false)

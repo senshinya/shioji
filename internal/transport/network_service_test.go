@@ -31,7 +31,7 @@ func TestReconnectPreflightsBeforeMovingLegacyNetworkRegistration(t *testing.T) 
 	}
 	source := filepath.Join(home, "fixture.go")
 	program := `package main
-import ("fmt"; "io"; "net"; "os")
+import ("encoding/json"; "fmt"; "net"; "os")
 func main() {
 	switch os.Args[1] {
 	case "--network-preflight":
@@ -50,7 +50,10 @@ func main() {
 		if err != nil { return }
 		go func() {
 			defer conn.Close()
-			_, _ = io.Copy(io.Discard, conn)
+			var req struct{ Kind string }
+			if json.NewDecoder(conn).Decode(&req) == nil {
+				fmt.Fprintln(conn, "{\"Version\":1,\"Client\":\"fixture\",\"Instance\":\"legacy\",\"Snapshot\":{\"State\":\"Running\",\"Address\":\"100.64.0.1\"}}")
+			}
 		}()
 	}
 }`
@@ -130,15 +133,46 @@ func main() {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Replace the on-disk path while the old launchd child still holds its socket.
+	// macOS keeps the process's original launch path in kern.procargs2.
+	if err = os.Rename(legacyBundle, filepath.Join(runtimeRoot, "replaced.app")); err != nil {
+		t.Fatal(err)
+	}
+	if out, e := exec.Command("/usr/bin/ditto", registeredBundle, legacyBundle).CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
+	untrusted, _ := networkOperations(dir, "", registeredBinary, verifyLegacyNetworkProcess)
+	if info, e := tailnet.InspectService(t.Context(), dir, untrusted); e == nil || info.Compatible {
+		t.Fatalf("untrusted process inherited the legacy path's trust: %+v, %v", info, e)
+	}
+	verify, ensure := networkOperations(dir, "", registeredBinary, func(_ context.Context, pid int) error {
+		if pid != host.Process.Pid {
+			return errors.New("fixture signer did not recognize the socket owner")
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	info, err := tailnet.InspectService(ctx, dir, verify)
+	if err != nil || !info.Compatible || info.Instance != "legacy" {
+		t.Fatalf("upgraded client lost the running legacy host: %+v, %v", info, err)
+	}
+	if err = ensure(t.Context(), false); err != nil {
+		t.Fatal("ordinary startup could not reuse the running host:", err)
+	}
+	client := tailnet.NewClient(dir, ensure, verify)
+	clientCtx, stopClient := context.WithCancel(ctx)
+	defer stopClient()
+	var snapshot tailnet.Snapshot
+	client.Run(clientCtx, func(s tailnet.Snapshot) {
+		snapshot = s
+		stopClient()
+	})
+	if snapshot.State != "Running" || snapshot.Address != "100.64.0.1" || snapshot.Error != "" {
+		t.Fatalf("upgraded GUI client did not recover the existing node: %+v", snapshot)
+	}
 	// The signed candidate fixture fails preflight. Its failure must leave the
 	// working legacy owner of the private socket untouched.
-	verify, ensure := networkOperations(dir, "", registeredBinary)
-	if err = verify(host.Process.Pid); err == nil {
-		t.Fatal("ordinary GUI attached to the legacy path")
-	}
-	if err = ensure(t.Context(), false); err == nil {
-		t.Fatal("automatic startup attempted legacy migration")
-	}
 	if err = ensure(t.Context(), true); !errors.Is(err, tailnet.ErrUserAction) || !strings.Contains(err.Error(), "网络身份预检未完成") {
 		t.Fatalf("explicit reconnect failed before candidate identity preflight: %v", err)
 	}
@@ -184,6 +218,13 @@ func TestLegacyGUIProfileMatchingAndNewClientMarker(t *testing.T) {
 	other.Arguments = []string{"shioji", "--client-state", filepath.Join(t.TempDir(), "state.json")}
 	if legacyNetworkOwner(other, dir) {
 		t.Fatal("unrelated preview was treated as node owner")
+	}
+	for _, arg := range []string{"--background-service", "--render-diagram"} {
+		helper := old
+		helper.Arguments = []string{"shioji", arg}
+		if legacyNetworkOwner(helper, filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "Shioji", "client", "tailnet")) {
+			t.Errorf("Shioji helper %s was treated as a GUI node owner", arg)
+		}
 	}
 	cleanup, err := registerNetworkClient(dir, old)
 	if err != nil {
