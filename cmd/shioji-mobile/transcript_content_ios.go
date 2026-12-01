@@ -34,7 +34,10 @@ func (a *mobileApp) drawTranscriptMarkdown(c *ui.Context, parent *mygo.Window, s
 	options.WrapCode, options.DecorateRange = true, mark
 	options.Reveal, options.OnRevealState = nil, nil
 	options.AnchorScroll = ui.ScrollIntoViewOptions{Block: ui.ScrollStart}
-	options.Theme = &markdown.Theme{
+	if options.Theme == nil {
+		options.Theme = &markdown.Theme{}
+	}
+	*options.Theme = markdown.Theme{
 		FontSize:     size * c.Preferences().TextScale,
 		CodeFont:     a.codeFont(),
 		BlockSpacing: transcriptItemGap / float32(bodyTextSize),

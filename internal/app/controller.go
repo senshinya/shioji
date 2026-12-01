@@ -63,6 +63,7 @@ type Controller struct {
 	networkWG                    sync.WaitGroup
 	epoch                        string
 	invalidate                   func()
+	historyPool                  historyPeerPool
 }
 
 func NewController(dir string) *Controller {
@@ -862,6 +863,7 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 	}
 	defer cancelHistory(nil)
+	defer c.historyPool.closeAll()
 	disconnected := func() {
 		if c.paths != nil {
 			// Resetting a client is not a failed path observation. Actual dial,
@@ -870,6 +872,7 @@ func (c *Controller) Run(ctx context.Context) {
 				return
 			}
 		}
+		c.historyPool.closeAll()
 		catalogReady, catalogResults, catalogControls = false, nil, false
 		readinessResults = nil
 		replayThrough = 0

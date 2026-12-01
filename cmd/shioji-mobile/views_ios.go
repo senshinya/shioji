@@ -604,7 +604,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			transcript = append(slices.Clone(transcript), mobileclient.TranscriptRow{Footer: viewKey})
 		}
 	}
-	timeline.observeTranscript(c, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate)
+	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 
 	offset := 0
@@ -659,7 +659,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		}
 	}
 	displayRows, baseToDisplay, toolReveals := timeline.buildDisplayRows(
-		c, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, liveCompaction, target != "", offset,
+		c, projection, transcript, items, groups, state, dock, workCaption, workStart, toolsShowProgress, liveCompaction, target != "", offset,
 	)
 	rows := len(displayRows) + offset
 	if newer {
@@ -758,7 +758,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					itemIdx = d.itemIndex
 				}
 				item := items[itemIdx]
-				if slices.ContainsFunc(detail.Items, func(source domain.Item) bool { return source.ID == item.ID }) {
+				if _, ok := projection.detailItemIDs[item.ID]; ok {
 					a.model.HistoryAnchors[sid] = item.ID
 					break
 				}
@@ -869,6 +869,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	endGap := float32(2)
 	if draft != nil || initial.key != "" {
 		endGap = 8
+	}
+	var userEditSource domain.Session
+	userEditBase := false
+	if historyActions {
+		userEditSource = a.sessionByID(sid)
+		userEditBase = !userEditSource.Archived && a.historyActionAvailable(userEditSource) &&
+			a.model.SessionReadiness(userEditSource).Capabilities.Restart &&
+			a.model.HistoryActions[sid].OperationID == "" && !detachedEdit
 	}
 	frame.Children(func() {
 		list := ui.List(c.Key(viewKey), state, rows, func(index int) {
@@ -1112,10 +1120,9 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						}
 						var edit func()
 						canEdit := false
-						source := a.sessionByID(sid)
-						if item.Kind == "user" && historyActions && !source.Archived {
-							canEdit = item.Status == "sent" && item.TurnID != "" && a.historyActionAvailable(source) &&
-								a.model.SessionReadiness(source).Capabilities.Restart && a.model.HistoryActions[sid].OperationID == "" && !detachedEdit
+						if item.Kind == "user" && historyActions && !userEditSource.Archived {
+							source := userEditSource
+							canEdit = item.Status == "sent" && item.TurnID != "" && userEditBase
 							edit = func() {
 								if !a.visibleLinkSource(parent, source) || a.detachedHistoryEdit(sid).ItemID != "" {
 									return

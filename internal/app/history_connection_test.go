@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,5 +137,74 @@ func TestHistoryReadCancellationClosesTransport(t *testing.T) {
 				t.Fatal("abandoned history request left its transport open")
 			}
 		})
+	}
+}
+
+func TestHistoryReadReusesPooledConnectionAndRecoversFromStalePeer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var dials atomic.Int32
+	var serverConns chan net.Conn = make(chan net.Conn, 4)
+	c := NewController("")
+	c.Dial = func(lifetime context.Context) (net.Conn, error) {
+		dials.Add(1)
+		client, server := net.Pipe()
+		serverConns <- server
+		stop := context.AfterFunc(lifetime, func() { client.Close() })
+		go func() {
+			defer stop()
+			defer server.Close()
+			codec, _, err := protocol.Welcome(server, "device")
+			if err != nil {
+				return
+			}
+			for {
+				var f protocol.Frame
+				if codec.Read(&f) != nil {
+					return
+				}
+				result(codec, f, domain.SessionDetail{
+					Session: domain.Session{ID: "s"},
+					History: &domain.HistoryWindow{First: 1, Last: 1},
+					Items:   []domain.Item{{ID: "i1", Kind: "user", Text: "hello"}},
+				})
+			}
+		}()
+		return client, nil
+	}
+	defer c.historyPool.closeAll()
+
+	runRead := func() {
+		t.Helper()
+		var readErr error
+		c.startHistoryRead(ctx, &protocol.Client{Epoch: "epoch", DeviceID: "device", Minor: 37}, Job{
+			epoch: "epoch", Method: "session.history", Input: domain.HistoryQuery{SessionID: "s", Rounds: 3},
+			Apply: func(_ *Model, _ json.RawMessage, err error) { readErr = err },
+		})
+		select {
+		case update := <-c.Updates:
+			update(NewModel())
+		case <-time.After(3 * time.Second):
+			t.Fatal("history read timed out")
+		}
+		if readErr != nil {
+			t.Fatalf("unexpected history read error: %v", readErr)
+		}
+	}
+
+	// First two reads should share a single dialed history connection.
+	runRead()
+	runRead()
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("expected 1 dial across 2 sequential history reads, got %d", got)
+	}
+
+	// Close the idle peer on the server side; the next read must recover transparently.
+	firstServer := <-serverConns
+	_ = firstServer.Close()
+	runRead()
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("expected transparent redial after stale pooled peer closed, got %d dials", got)
 	}
 }

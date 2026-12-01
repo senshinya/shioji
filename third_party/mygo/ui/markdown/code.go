@@ -248,6 +248,17 @@ func (st *viewState) highlight(cs *codeState, i int) {
 		return
 	}
 	cs.lines, cs.ends, cs.toks = cs.lines[:k0], cs.ends[:k0], cs.toks[:k0]
+	blockOpen := d.Block(i).Open
+	fromCache := false
+	if k0 == 0 && cs.tok != nil && !blockOpen && n > 0 {
+		if cached, ok := lookupCachedCode(cs.lang, d.Lines(i)); ok && len(cached.lines) == n {
+			cs.lines = append(cs.lines[:0], cached.lines...)
+			cs.ends = append(cs.ends[:0], cached.ends...)
+			cs.toks = append(cs.toks[:0], cached.toks...)
+			k0 = n
+			fromCache = true
+		}
+	}
 	state := uint64(0)
 	if k0 > 0 {
 		state = cs.ends[k0-1]
@@ -261,6 +272,13 @@ func (st *viewState) highlight(cs *codeState, i int) {
 		cs.lines = append(cs.lines, line)
 		cs.ends = append(cs.ends, state)
 		cs.toks = append(cs.toks, toks)
+	}
+	if !fromCache && !blockOpen && cs.tok != nil && n > 0 {
+		storeCachedCode(cs.lang, d.Lines(i), codeCacheValue{
+			lines: cs.lines,
+			ends:  cs.ends,
+			toks:  cs.toks,
+		})
 	}
 	chunks := (n + chunkLines - 1) / chunkLines
 	if n == 0 {

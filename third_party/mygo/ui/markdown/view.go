@@ -237,10 +237,11 @@ type stateKey struct{}
 
 // viewState is what a view keeps from frame to frame.
 type viewState struct {
-	o     *Options
-	doc   *parser.Document
-	ext   parser.Extensions
-	uiTh  ui.Theme
+	o         *Options
+	doc       *parser.Document
+	ext       parser.Extensions
+	sharedDoc bool
+	uiTh      ui.Theme
 	def   *Theme
 	th    Theme
 	paras []paraCache
@@ -345,24 +346,37 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 	if ext == 0 {
 		ext = parser.Default
 	}
-	documentChanged := st.doc == nil || st.ext != ext
-	if documentChanged {
-		st.doc, st.ext = parser.New(ext), ext
-		st.paras, st.tasks = st.paras[:0], st.tasks[:0]
-		clear(st.blockBorn)
+	shown, revealing := st.reveal.step(c, src, streaming, o.Reveal)
+	documentChanged := false
+	static := !streaming && !revealing && shown == len(src)
+	if static {
+		if st.doc == nil || st.ext != ext || st.doc.Source() != src {
+			st.doc = cachedDocument(src, ext)
+			st.ext = ext
+			st.sharedDoc = true
+			st.forget()
+			documentChanged = true
+		} else if !st.sharedDoc {
+			st.doc.SetStreaming(false)
+			st.doc.Set(src)
+		}
+	} else {
+		if st.doc == nil || st.ext != ext || st.sharedDoc {
+			st.doc, st.ext, st.sharedDoc = parser.New(ext), ext, false
+			st.forget()
+			documentChanged = true
+		}
+		st.doc.SetStreaming(true)
+		if !strings.HasPrefix(src[:shown], st.doc.Source()) {
+			// Another text, not more of it: blocks where blocks were may
+			// show other text.
+			st.forget()
+			documentChanged = true
+		}
+		st.doc.Set(src[:shown])
 	}
 	st.theme(c)
 	th := &st.th
-
-	shown, revealing := st.reveal.step(c, src, streaming, o.Reveal)
-	st.doc.SetStreaming(streaming || revealing)
-	if !strings.HasPrefix(src[:shown], st.doc.Source()) {
-		// Another text, not more of it: blocks where blocks were may
-		// show other text.
-		st.forget()
-		documentChanged = true
-	}
-	st.doc.Set(src[:shown])
 	if o.Anchor != "" && (documentChanged || st.anchor != o.Anchor || st.anchorVersion != o.AnchorVersion) {
 		st.scrollTo = st.anchorNamed(strings.TrimPrefix(o.Anchor, "#"))
 	}

@@ -97,6 +97,7 @@ type mobileShared struct {
 	setupError               string
 	archive                  bool
 	archivePages             map[uintptr]*mygo.Window
+	archivePreviewCache      *archivePreviewCache
 	archiveConfirmation      *mygo.Window
 	archiveDeletion          *mobileArchiveDeletion
 	filter                   mobileclient.WorkspaceLocation

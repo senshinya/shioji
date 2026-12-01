@@ -182,19 +182,27 @@ func sameLayout(e *node, parent uint64, index int, changed bool) bool {
 	// keep nothing: the next layout finds their states not seen by this
 	// one.
 	self := e.kind == kindInput || e.attach != 0 || e.ghosts
-	tree := e.special ||
+	listRows := e.list != nil && !e.list.flat && !e.list.grid
+	tree := e.special && !listRows ||
 		e.leaving != 0 || e.kind == kindText && e.first != nil
 	if tree {
 		keepNoLayout(e)
 	} else {
 		inner := changed || !sameText
 		for c, i := e.first, 0; c != nil; c, i = c.next, i+1 {
-			if !sameLayout(c, e.id, i, inner) {
+			childIndex := i
+			if listRows && c.listRow {
+				// List rows are laid out independently by layoutList; rows
+				// scrolling off above shift sibling positions without changing
+				// any remaining row's own layout.
+				childIndex = 0
+			}
+			if !sameLayout(c, e.id, childIndex, inner) {
 				same = false
 			}
 		}
 	}
-	if !same || self || tree {
+	if !same || self || tree || listRows {
 		r.sized, r.boxed, r.measuredOK = false, false, false
 		return false
 	}

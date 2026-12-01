@@ -655,22 +655,64 @@ func (r *Renderer) initGPU() error {
 	return nil
 }
 
+type basePipeKey struct {
+	device     id
+	format     uint
+	coresBlend bool
+}
+
+type basePipes struct {
+	pipeline, holePipe, opaquePipe, downPipe, blurPipe id
+}
+
+// basePipeCache shares the compiled default shader library and base pipelines
+// across renderers on the same Metal device (matching pipeCache in pipelines.go),
+// so opening a new window does not reload or recompile base pipelines.
+var basePipeCache = struct {
+	sync.Mutex
+	libs  map[id]id
+	pipes map[basePipeKey]basePipes
+}{
+	libs:  map[id]id{},
+	pipes: map[basePipeKey]basePipes{},
+}
+
 // makePipelines makes the pipelines of f's format, or none.
 func (r *Renderer) makePipelines(f *formatState) (err error) {
+	cacheable := r.source == ""
 	if r.lib == 0 {
-		var errObj id
 		var lib id
-		src := shaderSource
-		if r.source != "" {
-			src = r.source // a test's, never the compiled library
-		} else {
-			lib = r.compiledLibrary()
+		if cacheable {
+			basePipeCache.Lock()
+			if cached := basePipeCache.libs[r.device]; cached != 0 {
+				lib = send(cached, "retain")
+			}
+			basePipeCache.Unlock()
 		}
 		if lib == 0 {
-			lib = send(r.device, "newLibraryWithSource:options:error:", nsString(src), 0, uintptr(unsafe.Pointer(&errObj)))
-		}
-		if lib == 0 {
-			return fmt.Errorf("metal: cannot compile the shader: %s", describe(errObj))
+			var errObj id
+			src := shaderSource
+			if r.source != "" {
+				src = r.source // a test's, never the compiled library
+			} else {
+				lib = r.compiledLibrary()
+			}
+			if lib == 0 {
+				lib = send(r.device, "newLibraryWithSource:options:error:", nsString(src), 0, uintptr(unsafe.Pointer(&errObj)))
+			}
+			if lib == 0 {
+				return fmt.Errorf("metal: cannot compile the shader: %s", describe(errObj))
+			}
+			if cacheable {
+				basePipeCache.Lock()
+				if cached := basePipeCache.libs[r.device]; cached != 0 {
+					release(&lib)
+					lib = send(cached, "retain")
+				} else {
+					basePipeCache.libs[r.device] = send(lib, "retain")
+				}
+				basePipeCache.Unlock()
+			}
 		}
 		r.lib = lib
 	}
@@ -680,6 +722,22 @@ func (r *Renderer) makePipelines(f *formatState) (err error) {
 			r.startPipelines(f)
 		}
 	}()
+	pk := basePipeKey{device: r.device, format: f.format, coresBlend: r.coresBlend(f.format)}
+	if cacheable {
+		basePipeCache.Lock()
+		cached, ok := basePipeCache.pipes[pk]
+		if ok {
+			f.pipeline = send(cached.pipeline, "retain")
+			f.holePipe = send(cached.holePipe, "retain")
+			f.opaquePipe = send(cached.opaquePipe, "retain")
+			f.downPipe = send(cached.downPipe, "retain")
+			f.blurPipe = send(cached.blurPipe, "retain")
+		}
+		basePipeCache.Unlock()
+		if ok {
+			return nil
+		}
+	}
 	defer func() {
 		if err != nil {
 			release(&f.pipeline)
@@ -695,7 +753,7 @@ func (r *Renderer) makePipelines(f *formatState) (err error) {
 	if f.holePipe, err = r.newPipeline(lib, "ps", f.format, blendHole); err != nil {
 		return err
 	}
-	if r.coresBlend(f.format) {
+	if pk.coresBlend {
 		// The cores draw with the pipeline the frame already uses (see
 		// coresBlend); what they lose is the tile-based win of writing
 		// without blending.
@@ -706,8 +764,23 @@ func (r *Renderer) makePipelines(f *formatState) (err error) {
 	if f.downPipe, err = r.passPipeline(lib, "down", f.format); err != nil {
 		return err
 	}
-	f.blurPipe, err = r.passPipeline(lib, "blur", f.format)
-	return err
+	if f.blurPipe, err = r.passPipeline(lib, "blur", f.format); err != nil {
+		return err
+	}
+	if cacheable {
+		basePipeCache.Lock()
+		if _, ok := basePipeCache.pipes[pk]; !ok {
+			basePipeCache.pipes[pk] = basePipes{
+				pipeline:   send(f.pipeline, "retain"),
+				holePipe:   send(f.holePipe, "retain"),
+				opaquePipe: send(f.opaquePipe, "retain"),
+				downPipe:   send(f.downPipe, "retain"),
+				blurPipe:   send(f.blurPipe, "retain"),
+			}
+		}
+		basePipeCache.Unlock()
+	}
+	return nil
 }
 
 // SetWide has the frames drawn from now on show the colors of scenes

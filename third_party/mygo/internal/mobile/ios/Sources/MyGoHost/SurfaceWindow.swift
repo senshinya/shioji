@@ -135,7 +135,16 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         super.close()
     }
 
-    func requestFrame() { link?.isPaused = false }
+    private var frameRequested = false
+    private var idleTicks = 0
+
+    func requestFrame() {
+        frameRequested = true
+        idleTicks = 0
+        if link?.isPaused == true {
+            link?.isPaused = false
+        }
+    }
 
     func didPresentFirstFrame() {
         hasPresentedFirstFrame = true
@@ -145,9 +154,19 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     }
 
     @objc private func tick() {
-        // One frame per request: Go asks again while it animates.
-        link?.isPaused = true
-        Go.send(Event.frame(id: id))
+        if frameRequested {
+            frameRequested = false
+            idleTicks = 0
+            Go.send(Event.frame(id: id))
+            return
+        }
+        // Keep the display link alive across a brief grace window while Go
+        // finishes the active frame and asks for the next, avoiding per-frame
+        // pause/unpause churn on 120 Hz ProMotion displays during scrolling.
+        idleTicks += 1
+        if idleTicks >= 2 {
+            link?.isPaused = true
+        }
     }
 
     // The views it holds, as web views: under its layer, whose frames are

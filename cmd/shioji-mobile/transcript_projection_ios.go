@@ -29,6 +29,7 @@ type mobileTranscriptProjection struct {
 	rows           []mobileclient.TranscriptRow
 	groups         map[int]mobileclient.ToolGroup
 	turns          map[string]domain.Turn
+	detailItemIDs  map[string]struct{}
 	liveCompaction string
 	replyOrder     int64
 	lastReply      domain.Item
@@ -63,6 +64,10 @@ func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.S
 	p.turns = make(map[string]domain.Turn, len(detail.Turns))
 	for _, turn := range detail.Turns {
 		p.turns[turn.ID] = turn
+	}
+	p.detailItemIDs = make(map[string]struct{}, len(detail.Items))
+	for _, item := range detail.Items {
+		p.detailItemIDs[item.ID] = struct{}{}
 	}
 	p.hasQuestions = slices.ContainsFunc(p.items, func(item domain.Item) bool { return len(item.Questions) != 0 })
 	for _, item := range p.items {

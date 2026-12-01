@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,115 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
+
+const (
+	archivePreviewCacheLimit         = 24
+	archivePreviewInitialMaxRounds   = 3
+	archivePreviewFillMaxRounds      = 4
+)
+
+type archivePreviewCacheKey struct {
+	deviceID   string
+	sessionID  string
+	threadID   string
+	generation string
+}
+
+type archivePreviewStamp struct {
+	revision        int64
+	status          domain.ExecutionState
+	completionID    string
+	completionOrder int64
+}
+
+func makeArchivePreviewStamp(session domain.Session) archivePreviewStamp {
+	stamp := archivePreviewStamp{
+		revision: session.Revision,
+		status:   session.Status,
+	}
+	if session.Completion != nil {
+		stamp.completionID = session.Completion.ID
+		stamp.completionOrder = session.Completion.Order
+	}
+	return stamp
+}
+
+type archivePreviewCacheEntry struct {
+	key    archivePreviewCacheKey
+	stamp  archivePreviewStamp
+	detail domain.SessionDetail
+}
+
+type archivePreviewCache struct {
+	limit int
+	ll    *list.List
+	items map[archivePreviewCacheKey]*list.Element
+}
+
+func newArchivePreviewCache(limit int) *archivePreviewCache {
+	if limit <= 0 {
+		limit = archivePreviewCacheLimit
+	}
+	return &archivePreviewCache{
+		limit: limit,
+		ll:    list.New(),
+		items: make(map[archivePreviewCacheKey]*list.Element, limit),
+	}
+}
+
+func (c *archivePreviewCache) lookup(key archivePreviewCacheKey) (domain.SessionDetail, archivePreviewStamp, bool) {
+	if c == nil || key.deviceID == "" || key.sessionID == "" {
+		return domain.SessionDetail{}, archivePreviewStamp{}, false
+	}
+	el, ok := c.items[key]
+	if !ok {
+		return domain.SessionDetail{}, archivePreviewStamp{}, false
+	}
+	c.ll.MoveToFront(el)
+	entry := el.Value.(*archivePreviewCacheEntry)
+	return entry.detail, entry.stamp, true
+}
+
+func (c *archivePreviewCache) store(key archivePreviewCacheKey, stamp archivePreviewStamp, detail domain.SessionDetail) {
+	if c == nil || key.deviceID == "" || key.sessionID == "" {
+		return
+	}
+	if el, ok := c.items[key]; ok {
+		entry := el.Value.(*archivePreviewCacheEntry)
+		entry.stamp = stamp
+		entry.detail = detail
+		c.ll.MoveToFront(el)
+		return
+	}
+	entry := &archivePreviewCacheEntry{key: key, stamp: stamp, detail: detail}
+	c.items[key] = c.ll.PushFront(entry)
+	for c.ll.Len() > c.limit {
+		back := c.ll.Back()
+		if back == nil {
+			break
+		}
+		ev := c.ll.Remove(back).(*archivePreviewCacheEntry)
+		delete(c.items, ev.key)
+	}
+}
+
+func (a *mobileApp) previewHistoryCache() *archivePreviewCache {
+	if a.archivePreviewCache == nil {
+		a.archivePreviewCache = newArchivePreviewCache(archivePreviewCacheLimit)
+	}
+	return a.archivePreviewCache
+}
+
+func previewHistoryRounds(configured int, before int64) int {
+	if configured <= 0 {
+		configured = domain.DefaultHistoryRounds
+	}
+	limit := archivePreviewInitialMaxRounds
+	if before > 0 {
+		limit = archivePreviewFillMaxRounds
+	}
+	return max(1, min(configured, limit))
+}
 
 type archiveConversationPreview struct {
 	window  *mygo.Window
@@ -123,36 +233,25 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			"window": owner.NativeHandle(), "request": request, "height": height,
 		}, nil)
 	}
-	preview.window = a.page(session.Title, func(c *ui.Context) {
-		p := palette(c)
-		zoom := c.Zoom()
-		ui.Column(c).Fill().Background(p.canvas).Children(func() {
-			label(c.Key("title"), session.Title, bodyTextSize, p.ink).FontWeight(640).MaxLines(2).Padding(14, pageInset, 8).
-				Role(ui.RoleHeading)
-			if detail, loaded := history.Details[session.ID]; loaded {
-				renderer.renderTranscript(c, preview.window, session, detail, false, nil, &transcript, nil, ui.Element{}, firstSubmissionView{})
-			} else {
-				label(c.Key("status"), status, controlTextSize, p.secondary).Padding(4, pageInset, transcriptItemGap).Role(ui.RoleStatus).
-					DrawOver(func(_ *ui.Painter, r ui.Rect) { transcript.fitHeight((r.Y + r.H) * zoom) })
-			}
-		})
-	})
-	a.callUIKit("mountContextPreview", map[string]any{
-		"window": owner.NativeHandle(), "preview": preview.window.NativeHandle(), "request": request,
-	}, nil)
-
 	belongs := func(detail domain.SessionDetail) bool {
 		return detail.Session.ID == session.ID && detail.Session.WorkspaceID == session.WorkspaceID &&
 			detail.Session.ThreadID == session.ThreadID &&
 			(detail.Session.Context.DeviceID == "" || detail.Session.Context.DeviceID == location.DeviceID)
 	}
+	cacheKey := archivePreviewCacheKey{
+		deviceID:   location.DeviceID,
+		sessionID:  session.ID,
+		threadID:   session.ThreadID,
+		generation: generation,
+	}
+	previewStamp := makeArchivePreviewStamp(session)
 	read := func(before int64) {
 		if pending || !canRead() {
 			return
 		}
 		pending = true
 		query := domain.HistoryQuery{SessionID: session.ID, ThreadID: session.ThreadID, Generation: generation,
-			Before: before, Rounds: a.preferences.Normalized().HistoryPageRounds}
+			Before: before, Rounds: previewHistoryRounds(a.preferences.Normalized().HistoryPageRounds, before)}
 		apply := func(page domain.SessionDetail, err error) {
 			if !canRead() {
 				return
@@ -166,9 +265,12 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 				status = "无法读取记录，轻点可打开会话"
 			} else {
 				history.Connected = true
+				a.previewHistoryCache().store(cacheKey, previewStamp, history.Details[session.ID])
 				transcript.list.ScrollToEnd()
 			}
-			preview.window.Invalidate()
+			if preview.window != nil {
+				preview.window.Invalidate()
+			}
 		}
 		if remote {
 			go func() {
@@ -203,17 +305,45 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 	if m != nil {
 		detail = m.Details[session.ID]
 	}
+	cachedDetail, cachedStamp, cachedOK := a.previewHistoryCache().lookup(cacheKey)
+	needRead := false
 	switch {
 	case local && belongs(detail) && detail.HasLoadedHistory() &&
 		(detail.History == nil || !detail.History.Newer && !detail.History.Invalidated):
 		history.Details[session.ID] = detail
+		history.Connected = true
 		transcript.list.ScrollToEnd()
-		preview.window.Invalidate()
+	case cachedOK && belongs(cachedDetail) && cachedDetail.HasLoadedHistory():
+		history.Details[session.ID] = cachedDetail
+		history.Connected = true
+		transcript.list.ScrollToEnd()
+		if (session.Status.Active() || cachedStamp != previewStamp) && canRead() {
+			needRead = true
+		}
 	case !canRead():
 		status = "连接设备后可预览会话记录"
-		preview.window.Invalidate()
 	default:
+		needRead = true
+	}
+	preview.window = a.page(session.Title, func(c *ui.Context) {
+		p := palette(c)
+		zoom := c.Zoom()
+		ui.Column(c).Fill().Background(p.canvas).Children(func() {
+			label(c.Key("title"), session.Title, bodyTextSize, p.ink).FontWeight(640).MaxLines(2).Padding(14, pageInset, 8).
+				Role(ui.RoleHeading)
+			if detail, loaded := history.Details[session.ID]; loaded {
+				renderer.renderTranscript(c, preview.window, session, detail, false, nil, &transcript, nil, ui.Element{}, firstSubmissionView{})
+			} else {
+				label(c.Key("status"), status, controlTextSize, p.secondary).Padding(4, pageInset, transcriptItemGap).Role(ui.RoleStatus).
+					DrawOver(func(_ *ui.Painter, r ui.Rect) { transcript.fitHeight((r.Y + r.H) * zoom) })
+			}
+		})
+	})
+	if needRead {
 		read(0)
 	}
+	a.callUIKit("mountContextPreview", map[string]any{
+		"window": owner.NativeHandle(), "preview": preview.window.NativeHandle(), "request": request,
+	}, nil)
 	return preview
 }

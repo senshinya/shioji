@@ -165,11 +165,52 @@ type mobileToolTrailingProgress struct {
 	started *time.Time
 }
 
+type mobileObserveStamp struct {
+	projection         *mobileTranscriptProjection
+	transcriptFirst    *mobileclient.TranscriptRow
+	transcriptLen      int
+	itemsFirst         *domain.Item
+	itemsLen           int
+	groupCount         int
+	disclosureVersion  uint64
+	toolsShowProgress  bool
+	liveReasoning      string
+	liveEmptyReasoning bool
+	liveCompaction     string
+	canAnimate         bool
+	reduceMotion       bool
+}
+
+type mobileDisplayRowsStamp struct {
+	projection        *mobileTranscriptProjection
+	transcriptFirst   *mobileclient.TranscriptRow
+	transcriptLen     int
+	itemsFirst        *domain.Item
+	itemsLen          int
+	groupCount        int
+	disclosureVersion uint64
+	phase             string
+	hasStarted        bool
+	startedUnixNano   int64
+	observed          bool
+	liveCompaction    string
+	immediate         bool
+	offset            int
+	reduceMotion      bool
+}
+
 type mobileToolTimeline struct {
 	thread            string
 	bodies            map[string]*bool
 	disclosureVersion uint64
 	projection        *mobileTranscriptProjection
+	observeStamp      mobileObserveStamp
+	observeValid      bool
+	displayStamp      mobileDisplayRowsStamp
+	displayValid      bool
+	cachedDisplay     []mobileTranscriptDisplayRow
+	cachedBaseToDisp  []int
+	hasLiveOpenGroup  bool
 	groupKeys         map[string]string
 	morphs            map[string]*mobileToolGroupMorph
 	standalone        map[string]mobileStandaloneReasoning
@@ -228,9 +269,34 @@ func (t *mobileToolTimeline) activeMorph(c *ui.Context, groupKey string) (*mobil
 	return m, p
 }
 
-func (t *mobileToolTimeline) observeTranscript(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate bool) {
+func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate bool) {
 	now := c.Now()
 	reduce := c.Preferences().ReduceMotion
+	stamp := mobileObserveStamp{
+		projection:         projection,
+		transcriptFirst:    firstTranscriptEntry(transcript),
+		transcriptLen:      len(transcript),
+		itemsFirst:         firstTranscriptEntry(items),
+		itemsLen:           len(items),
+		groupCount:         len(groups),
+		disclosureVersion:  t.disclosureVersion,
+		toolsShowProgress:  toolsShowProgress,
+		liveReasoning:      liveReasoning,
+		liveEmptyReasoning: liveEmptyReasoning,
+		liveCompaction:     liveCompaction,
+		canAnimate:         canAnimate,
+		reduceMotion:       reduce,
+	}
+	if t.observeValid && t.observeStamp == stamp {
+		for key, morph := range t.morphs {
+			if morph.progress(now, reduce) <= 0 {
+				delete(t.morphs, key)
+			} else {
+				c.AnimationFrame()
+			}
+		}
+		return
+	}
 	presentGroups := make(map[string]bool, len(groups))
 	var nextStandalone map[string]mobileStandaloneReasoning
 	for _, row := range transcript {
@@ -353,11 +419,14 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, transcript []mobil
 			c.AnimationFrame()
 		}
 	}
+	t.observeStamp = stamp
+	t.observeValid = true
 }
 
 func (t *mobileToolTimeline) Toggle(key string) {
 	t.ToolTimeline.Toggle(key)
 	t.disclosureVersion++
+	t.displayValid = false
 }
 
 func (t *mobileToolTimeline) ToggleAnimated(c *ui.Context, key string, toOpen bool, maxHeight float32) {
@@ -509,9 +578,34 @@ func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclie
 	return progress, maxHeight
 }
 
-func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item,
+func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item,
 	groups map[int]mobileclient.ToolGroup, list *ui.ListState, dock ui.Element, phase string, started *time.Time,
 	observed bool, liveCompaction string, immediate bool, offset int) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
+	var startedUnix int64
+	hasStarted := started != nil && !started.IsZero()
+	if hasStarted {
+		startedUnix = started.UnixNano()
+	}
+	stamp := mobileDisplayRowsStamp{
+		projection:        projection,
+		transcriptFirst:   firstTranscriptEntry(transcript),
+		transcriptLen:     len(transcript),
+		itemsFirst:        firstTranscriptEntry(items),
+		itemsLen:          len(items),
+		groupCount:        len(groups),
+		disclosureVersion: t.disclosureVersion,
+		phase:             phase,
+		hasStarted:        hasStarted,
+		startedUnixNano:   startedUnix,
+		observed:          observed,
+		liveCompaction:    liveCompaction,
+		immediate:         immediate,
+		offset:            offset,
+		reduceMotion:      c.Preferences().ReduceMotion,
+	}
+	if len(t.morphs) == 0 && len(t.motions) == 0 && t.displayValid && t.displayStamp == stamp {
+		return t.cachedDisplay, t.cachedBaseToDisp, nil
+	}
 	display := make([]mobileTranscriptDisplayRow, 0, len(transcript))
 	baseToDisplay := make([]int, len(transcript))
 	var reveals []ui.ListReveal
@@ -523,6 +617,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 		t.sweepStarts = make(map[string]time.Time)
 	}
 	now := c.Now()
+	hasLiveOpen := false
 	for baseIdx, row := range transcript {
 		baseToDisplay[baseIdx] = len(display)
 		if row.Footer != "" {
@@ -533,6 +628,9 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 		if !ok {
 			display = append(display, mobileTranscriptDisplayRow{kind: mobileRowNormal, row: row, baseIndex: baseIdx})
 			continue
+		}
+		if group.Open && group.Live {
+			hasLiveOpen = true
 		}
 		morph, morphP := t.activeMorph(c, group.Key)
 		progress, maxHeight := t.groupRevealProgress(c, group, morph, immediate, defaultBudget)
@@ -653,12 +751,23 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, transcript []mobile
 			})
 		}
 	}
+	t.hasLiveOpenGroup = hasLiveOpen
+	if len(t.morphs) == 0 && len(t.motions) == 0 && len(reveals) == 0 {
+		t.displayStamp = stamp
+		t.displayValid = true
+		t.cachedDisplay = display
+		t.cachedBaseToDisp = baseToDisplay
+	} else {
+		t.displayValid = false
+		t.cachedDisplay = nil
+		t.cachedBaseToDisp = nil
+	}
 	return display, baseToDisplay, reveals
 }
 
 func (t *mobileToolTimeline) observeLiveArrivals(c *ui.Context, transcript []mobileclient.TranscriptRow, items []domain.Item,
 	groups map[int]mobileclient.ToolGroup, canAnimate, immediate bool, arrivingGroup func(string) bool) {
-	if !canAnimate || immediate {
+	if !canAnimate || immediate || (!t.hasLiveOpenGroup && len(t.morphs) == 0) {
 		return
 	}
 	now := c.Now()
