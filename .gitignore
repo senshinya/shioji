@@ -9,6 +9,7 @@ Desktop.ini
 # Local artifact-tool state and duplicate publication exports.
 # Only the selected design/spec/schema inputs below remain versioned.
 /.ryugi/
+/.artideck/
 /publish/
 
 # Editor-local configuration
