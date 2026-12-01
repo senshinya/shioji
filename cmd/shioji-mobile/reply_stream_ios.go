@@ -185,19 +185,21 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 	}
 	measured := c.Key("reply-height")
 	frame := ui.Column(measured).FillWidth().Clip()
-	duration := time.Duration(0)
-	if stream.live {
-		duration = mobileReplyFade
+	var heightAnimation *ui.Animation
+	if stream.live && !conversationui.TranscriptScrollable(list) {
+		heightAnimation = &conversationui.TranscriptFollowAnimation
 	}
-	delta := conversationui.AnimatedContentHeight(measured, frame, true, !stream.live, duration, func() float32 {
+	var childDelta float32
+	conversationui.AnimatedContentHeightWith(measured, frame, true, true, heightAnimation, func() float32 {
 		*embedDelta = 0
 		stream.draw(measured.Key("text"), item, options)
 		if item.Text == "" && options.OnRevealState != nil {
 			options.OnRevealState(false)
 		}
-		return *embedDelta
+		childDelta = *embedDelta
+		return childDelta
 	})
-	if delta != 0 {
+	if childDelta != 0 && list != nil {
 		list.FollowAnimation = nil
 	}
 }

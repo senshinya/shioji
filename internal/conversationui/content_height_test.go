@@ -205,3 +205,95 @@ func TestAnimatedContentHeightAnimatedWidthReflowJumpsAndRecoversWhenCulled(t *t
 		t.Fatalf("culled width reflow left stale height: frame=%g want=%g (content=%g)", frameLB.H, wideH, contentLB.H)
 	}
 }
+
+func TestAnimatedContentHeightWithSpringPreservesContinuityAndHandsOffToNaturalFlow(t *testing.T) {
+	bodyH := float32(48)
+	scrollable := false
+	var frameH float32
+	var lastDelta float32
+
+	tester := n.NewTester(func(c *n.Context) {
+		n.Column(c).Fill().Children(func() {
+			frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
+			var anim *n.Animation
+			if !scrollable {
+				anim = &TranscriptFollowAnimation
+			}
+			lastDelta = AnimatedContentHeightWith(c, frame, true, true, anim, func() float32 {
+				n.Box(c.Key("body")).FillWidth().Height(bodyH)
+				return 0
+			})
+			frame.DrawOver(func(_ *n.Painter, r n.Rect) { frameH = r.H })
+		})
+	}, 320, 600)
+
+	if frameH < 47.5 || frameH > 48.5 {
+		t.Fatalf("initial baseline height = %g, want 48", frameH)
+	}
+
+	// Stream consecutive line-wrap increments while pre-overflow: height must
+	// advance monotonically with bounded per-frame steps rather than jumping.
+	prevH := frameH
+	maxStep := float32(0)
+	for chunk := 0; chunk < 4; chunk++ {
+		bodyH += 24
+		tester.Frame()
+		for f := 0; f < 10; f++ {
+			tester.Advance(time.Second / 60)
+			step := frameH - prevH
+			if step < -0.5 {
+				t.Fatalf("spring height regressed on chunk %d frame %d: %g -> %g", chunk, f, prevH, frameH)
+			}
+			if step > maxStep {
+				maxStep = step
+			}
+			prevH = frameH
+		}
+	}
+	if maxStep <= 0 || maxStep > 10 {
+		t.Fatalf("unexpected pre-overflow spring step: maxStep=%g finalH=%g", maxStep, frameH)
+	}
+
+	// Once the list becomes scrollable, passing nil animation switches immediately
+	// to natural flow on the same layout pass and returns zero parent delta.
+	scrollable = true
+	bodyH += 48
+	tester.Frame()
+	if frameH < bodyH-0.5 || frameH > bodyH+0.5 {
+		t.Fatalf("natural flow did not match full height synchronously: got=%g want=%g", frameH, bodyH)
+	}
+	if lastDelta != 0 {
+		t.Fatalf("natural flow without child embeds reported non-zero delta %g", lastDelta)
+	}
+}
+
+func TestTranscriptScrollableDetectsOverflow(t *testing.T) {
+	if TranscriptScrollable(nil) {
+		t.Fatal("nil list should not be scrollable")
+	}
+
+	count := 2
+	list := n.ListState{FollowEnd: true}
+	tester := n.NewTester(func(c *n.Context) {
+		n.List(c, &list, count, func(i int) {
+			n.Box(c.Key(i)).FillWidth().Height(60)
+		}).Fill()
+	}, 320, 300)
+	tester.Frame()
+
+	if TranscriptScrollable(&list) {
+		t.Fatal("short list fitting inside viewport reported scrollable")
+	}
+
+	count = 12
+	tester.Frame()
+	if !TranscriptScrollable(&list) {
+		t.Fatal("overflowing list at end did not report scrollable")
+	}
+
+	list.ScrollTo(0, n.Start)
+	tester.Frame()
+	if !TranscriptScrollable(&list) {
+		t.Fatal("overflowing list scrolled to top did not report scrollable")
+	}
+}

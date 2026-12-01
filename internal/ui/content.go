@@ -545,7 +545,23 @@ func (v *View) activityBodyDisclosure(c *n.Context, t *n.Theme, item domain.Item
 		animatedContentHeight(c, frame, open, 180*time.Millisecond, build)
 	} else {
 		baseline := open && !(liveReasoning && freshReasoning)
-		v.transcriptContentHeight(c, frame, open, baseline, 180*time.Millisecond, build)
+		if liveReasoning && open {
+			list := v.lists[v.Model.SessionID]
+			var animation *n.Animation
+			if !conversationui.TranscriptScrollable(list) {
+				animation = &conversationFollowAnimation
+			}
+			var childDelta float32
+			conversationui.AnimatedContentHeightWith(c, frame, open, baseline, animation, func() float32 {
+				childDelta = build()
+				return childDelta
+			})
+			if childDelta != 0 && list != nil {
+				list.FollowAnimation = nil
+			}
+		} else {
+			v.transcriptContentHeight(c, frame, open, baseline, 180*time.Millisecond, build)
+		}
 	}
 }
 

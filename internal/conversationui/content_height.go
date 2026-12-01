@@ -8,11 +8,34 @@ import (
 )
 
 // TranscriptFollowAnimation preserves velocity as the measured tail grows.
-var TranscriptFollowAnimation = n.Animation{Spring: n.SpringOptions{Duration: 240 * time.Millisecond}}
+// A 360ms critically damped spring carries momentum smoothly across typical
+// streaming line-wrap intervals instead of braking to a stop between lines.
+var TranscriptFollowAnimation = n.Animation{Spring: n.SpringOptions{Duration: 360 * time.Millisecond}}
+
+// TranscriptScrollable reports whether the transcript list currently overflows
+// its viewport so ListState.FollowAnimation can own vertical scroll motion.
+func TranscriptScrollable(list *n.ListState) bool {
+	if list == nil {
+		return false
+	}
+	before, after := list.ScrollEdges()
+	return before > .5 || after > .5
+}
 
 // AnimatedContentHeight eases the actual layout height. Live replies enter from zero; history and virtual-row remounts establish
 // their measured baseline without replaying the content's entrance.
 func AnimatedContentHeight(c *n.Context, frame n.Element, visible, initiallyVisible bool, duration time.Duration, build func() float32) float32 {
+	var animation *n.Animation
+	if duration > 0 {
+		a := n.Animation{Duration: duration, Ease: n.EaseOut}
+		animation = &a
+	}
+	return AnimatedContentHeightWith(c, frame, visible, initiallyVisible, animation, build)
+}
+
+// AnimatedContentHeightWith eases the actual layout height using animation.
+// A nil animation (or Reduce Motion) keeps visible content in natural flow.
+func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initiallyVisible bool, animation *n.Animation, build func() float32) float32 {
 	natural := n.Local(frame, "natural-height", func() float32 { return 0 })
 	baseline := n.Local(frame, "initially-visible", func() bool { return initiallyVisible })
 	probing := n.Local(frame, "probe-empty", func() bool { return false })
@@ -30,10 +53,11 @@ func AnimatedContentHeight(c *n.Context, frame n.Element, visible, initiallyVisi
 			*previous = lb.H
 		}
 	}
-	// Visible non-animated content (such as settled replies or Reduce Motion)
-	// stays in normal flow so container width changes reflow on the same layout
-	// pass without 1-frame clipping, blank gaps, or culled-DrawOver deadlocks.
-	if visible && (duration <= 0 || c.Preferences().ReduceMotion) {
+	// Visible non-animated content (such as settled replies, scrollable live
+	// replies owned by ListState.FollowAnimation, or Reduce Motion) stays in
+	// normal flow so container width changes and streaming lines reflow on the
+	// same layout pass without 1-frame clipping, blank gaps, or culled-DrawOver deadlocks.
+	if visible && (animation == nil || c.Preferences().ReduceMotion) {
 		*flowing = true
 		*probing = false
 		*childOffset = 0
@@ -72,8 +96,12 @@ func AnimatedContentHeight(c *n.Context, frame n.Element, visible, initiallyVisi
 	if visible {
 		target = *natural
 	}
-	animation := n.Animation{Duration: duration, Ease: n.EaseOut}
-	baseShown := frame.AnimateTo("height", target, animation)
+	var baseShown float32
+	if animation == nil {
+		baseShown = frame.Jump("height", target)
+	} else {
+		baseShown = frame.AnimateTo("height", target, *animation)
+	}
 	shown := max(0, baseShown+*childOffset)
 	if *natural > 0 || *childOffset > 0 || !*baseline {
 		frame.Height(shown)

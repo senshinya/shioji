@@ -195,7 +195,6 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	v.md.DecorateRange = v.findDecoration(item, c.Theme().Dark)
 	root := n.Column(c.Key(item.ID)).FillWidth().Clip()
 	stream := v.replyStreams[item.ID]
-	fresh := stream != nil && stream.live() && stream.fresh()
 	// Receive all deltas normally, but let the preceding receipt finish its
 	// entrance before mounting Markdown and starting its own reveal clock.
 	if stream != nil && stream.live() && !v.reduceMotion && c.Now().Before(stream.revealAfter) {
@@ -229,13 +228,15 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	if v.reduceMotion || stream == nil || !stream.live() {
 		v.md.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
-	duration := 180 * time.Millisecond
-	if stream == nil || !stream.live() {
-		duration = 0
+	list := v.lists[v.Model.SessionID]
+	var heightAnimation *n.Animation
+	if stream != nil && stream.live() && !conversationui.TranscriptScrollable(list) {
+		// Before the transcript overflows its viewport, ListState.FollowAnimation
+		// cannot glide rows below a growing reply (such as the live progress row).
+		// Use a velocity-preserving spring rather than EaseOut; once scrollable,
+		// render in natural flow so ListState.FollowAnimation is the sole scroll owner.
+		heightAnimation = &conversationFollowAnimation
 	}
-	// The existing tool-to-prose handoff establishes the first reply's final
-	// slot before fading in its footer; do not add another entrance clock.
-	baseline := !fresh || v.runningProgress != nil && v.runningProgress.handoff != nil
 	detail := v.Model.Details[v.Model.SessionID]
 	text := item.Text
 	if !v.loadingBlocksComposer() {
@@ -250,8 +251,9 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			}
 		}
 	}
-	v.transcriptContentHeight(c, root, true, baseline, duration, func() float32 {
-		return v.markdownHeightDelta(func() {
+	var childDelta float32
+	conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
+		childDelta = v.markdownHeightDelta(func() {
 			if text != "" || text == item.Text {
 				if streaming {
 					markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
@@ -262,7 +264,15 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 				v.md.OnRevealState(false)
 			}
 		})
+		return childDelta
 	})
+	// Only embedded media (images/Mermaid) that own their own height animation
+	// suppress ListState.FollowAnimation. Keeping FollowAnimation armed during
+	// pre-overflow streaming preserves ListState's follow anchor so handing off
+	// to natural flow at the overflow boundary never jumps.
+	if childDelta != 0 && list != nil {
+		list.FollowAnimation = nil
+	}
 }
 
 // Markdown embeds may already animate their real height. Pass their current
