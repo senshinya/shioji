@@ -61,26 +61,31 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 		}
 	}
 	ts.widths = append(ts.widths[:0], widths...)
+	chromeAlpha := st.blockEntrance(b)
+	tableBorder := th.TableBorder.Alpha(chromeAlpha)
+	tableHeader := th.TableHeader.Alpha(chromeAlpha)
 	scroll := ui.ScrollHorizontal(c).AlignSelf(ui.Stretch)
 	return scroll.Children(func() {
-		grid := ui.Column(c).Border(1, th.TableBorder).Radius(th.em(0.3)).Clip().Shrink(0).Role(ui.RoleTable)
+		grid := ui.Column(c).Border(1, tableBorder).Radius(th.em(0.3)).Clip().Shrink(0).Role(ui.RoleTable)
 		grid.Children(func() {
 			n := 0
 			for r := i + 1; r < d.Block(i).Next; r = d.Block(r).Next {
 				row := d.Block(r)
 				rowEl := ui.Row(c).Role(ui.RoleRow).AlignItems(ui.Stretch)
+				rowChrome := chromeAlpha
+				if !row.Header && st.fade != nil {
+					if a := st.fade(row.Start); a < 1 {
+						rowChrome *= a
+					}
+				}
+				rowBorder := th.TableBorder.Alpha(rowChrome)
 				if row.Header {
-					rowEl.Background(th.TableHeader)
+					rowEl.Background(tableHeader)
 				} else if n%2 == 1 && th.TableStripe.A > 0 {
-					rowEl.Background(th.TableStripe)
+					rowEl.Background(th.TableStripe.Alpha(rowChrome))
 				}
 				if n > 0 {
-					rowEl.BorderWidth(1, 0, 0, 0).BorderColor(th.TableBorder)
-				}
-				if st.fade != nil && b.Open {
-					if a := st.fade(row.Start); a < 1 {
-						rowEl.Opacity(a)
-					}
+					rowEl.BorderWidth(1, 0, 0, 0).BorderColor(rowBorder)
 				}
 				header := row.Header
 				rowEl.Children(func() {
@@ -97,7 +102,7 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 						}
 						box := ui.Column(c).Width(widths[k]).Padding(padY, padX).Role(role)
 						if k > 0 {
-							box.BorderWidth(0, 0, 0, 1).BorderColor(th.TableBorder)
+							box.BorderWidth(0, 0, 0, 1).BorderColor(rowBorder)
 						}
 						align := ui.Start
 						switch b.Align[k] {

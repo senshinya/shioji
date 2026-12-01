@@ -96,6 +96,12 @@ type spanBuilder struct {
 	// and CodeLink), and resolvers says which of those are set.
 	resolve   func(in parser.Inline) (string, bool)
 	resolvers uint8
+	// RestyleMatch state for the paragraph currently being built while fading.
+	prevRunes  []rune
+	prevAlphas []float32
+	prevPos    int
+	curRunes   []rune
+	curAlphas  []float32
 }
 
 // build makes the paragraph of block i, of base style s.
@@ -106,6 +112,9 @@ func (sb *spanBuilder) build(p *para, base spanStyle) {
 	sb.html = sb.html[:0]
 	sb.style = base
 	sb.cur = nil
+	sb.prevPos = 0
+	sb.curRunes = sb.curRunes[:0]
+	sb.curAlphas = sb.curAlphas[:0]
 	sb.inlines(0, len(sb.in), base)
 	// A paragraph's pieces keep their own slices: they outlive the build.
 	for i := range p.pieces {
@@ -127,31 +136,83 @@ func (sb *spanBuilder) add(text string, src, end int, exact bool, s spanStyle, l
 	if text == "" {
 		return
 	}
-	if sb.fade != nil && exact {
-		// Text revealed at different times fades in on its own: cut it
-		// where its opacity changes.
-		for len(text) > 0 {
-			a := sb.fade(src)
-			n := len(text)
-			for k := 1; k < len(text); k++ {
-				if sb.fade(src+k) != a {
-					n = k
-					break
-				}
-			}
-			for n < len(text) && !utf8.RuneStart(text[n]) {
-				n++
-			}
-			sb.addSpan(text[:n], src, src+n, exact, s, link, a)
-			text, src = text[n:], src+n
-		}
+	if sb.fade == nil {
+		sb.addSpan(text, src, end, exact, s, link, 1)
 		return
 	}
-	a := float32(1)
-	if sb.fade != nil {
-		a = sb.fade(src)
+	// Text revealed at different times fades in on its own, and RestyleMatch
+	// preserves monotonic opacity when inline syntax closes or re-parses:
+	// cut text only where its effective opacity changes.
+	runStart := 0
+	var runAlpha float32
+	hasRun := false
+	for j, r := range text {
+		a := sb.fade(src)
+		if exact {
+			a = sb.fade(src + j)
+		}
+		if prevA := sb.matchPrevAlpha(r); prevA > a {
+			a = prevA
+		}
+		sb.curRunes = append(sb.curRunes, r)
+		sb.curAlphas = append(sb.curAlphas, a)
+		if hasRun && a != runAlpha {
+			if exact {
+				sb.addSpan(text[runStart:j], src+runStart, src+j, true, s, link, runAlpha)
+			} else {
+				sb.addSpan(text[runStart:j], src, end, false, s, link, runAlpha)
+			}
+			runStart = j
+			runAlpha = a
+		} else if !hasRun {
+			runStart = j
+			runAlpha = a
+			hasRun = true
+		}
 	}
-	sb.addSpan(text, src, end, exact, s, link, a)
+	if hasRun {
+		if exact {
+			sb.addSpan(text[runStart:], src+runStart, src+len(text), true, s, link, runAlpha)
+		} else {
+			sb.addSpan(text[runStart:], src, end, false, s, link, runAlpha)
+		}
+	}
+}
+
+// matchPrevAlpha aligns rune r against the previous frame's rendered runes
+// of the same paragraph so closing inline Markdown syntax (e.g. **bold**,
+// [label](url), `code`, entities) never dims already-revealed characters.
+func (sb *spanBuilder) matchPrevAlpha(r rune) float32 {
+	if sb.prevPos >= len(sb.prevRunes) {
+		return 0
+	}
+	if sb.prevRunes[sb.prevPos] == r {
+		a := sb.prevAlphas[sb.prevPos]
+		sb.prevPos++
+		return a
+	}
+	// Look ahead past a short run of markdown syntax delimiters that may have
+	// been visible before an inline construct closed and consumed them.
+	limit := min(len(sb.prevRunes), sb.prevPos+8)
+	for k := sb.prevPos + 1; k < limit; k++ {
+		if !isSyntaxRune(sb.prevRunes[k-1]) {
+			break
+		}
+		if sb.prevRunes[k] == r {
+			a := sb.prevAlphas[k]
+			sb.prevPos = k + 1
+			return a
+		}
+	}
+	return 0
+}
+
+func isSyntaxRune(r rune) bool {
+	switch r {
+	case '*', '_', '`', '~', '[', ']', '(', ')', '!', '\\', '$', '<', '>', '&', ';', '#', ' ', '\t':
+		return true
+	}
+	return false
 }
 
 // addAligned adds text that comes from the source's [src, end) written
@@ -315,11 +376,22 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			cs := sb.htmlStyle(s)
 			cs.code = true
 			// The code's text is its source's bytes but for the spaces
-			// stripped at its ends and line endings as spaces.
-			a, z := codeStart(sb.d.Source(), n), n.End-(codeStart(sb.d.Source(), n)-n.Start)
-			if z-a == len(n.Text)+2 && sb.d.Source()[a] == ' ' {
-				a++
+			// stripped at its ends and line endings as spaces. While streaming,
+			// an open healed code span has no closing backticks yet; avoid
+			// subtracting ticks unless they are actually present at n.End so
+			// per-character fade stays exact before and after closing.
+			src := sb.d.Source()
+			a := codeStart(src, n)
+			ticks := a - n.Start
+			z := n.End
+			if ticks > 0 && z-a >= ticks && isAllByte(src[z-ticks:z], '`') {
+				z -= ticks
 			}
+			if z-a == len(n.Text)+2 && src[a] == ' ' && src[z-1] == ' ' {
+				a++
+				z--
+			}
+			exact := z-a == len(n.Text)
 			dest := ""
 			if sb.resolve != nil && sb.resolvers&2 != 0 {
 				if d, ok := sb.resolve(*n); ok {
@@ -329,12 +401,12 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 				sb.p.resolved = append(sb.p.resolved, dest)
 			}
 			if dest == "" || s.inLink {
-				sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs, link)
+				sb.add(n.Text, a, min(a+len(n.Text), z), exact, cs, link)
 				continue
 			}
 			// A link of its own that keeps the code's look.
 			cs.inLink = true
-			sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs, k)
+			sb.add(n.Text, a, min(a+len(n.Text), z), exact, cs, k)
 			sb.cur.dest = dest
 		case parser.Emphasis:
 			cs := s
@@ -394,7 +466,11 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			if !cs.italic {
 				cs.size = sb.th.em(sb.th.CodeSize)
 			}
-			sb.add(n.Text, mathStart(sb.d.Source(), n), n.End, false, cs, link)
+			src := sb.d.Source()
+			a := mathStart(src, n)
+			z := mathEnd(src, n, a)
+			exact := z-a == len(n.Text) && src[a:z] == n.Text
+			sb.add(n.Text, a, min(a+len(n.Text), z), exact, cs, link)
 		case parser.FootnoteRef:
 			cs := s
 			cs.sub = true
@@ -493,6 +569,32 @@ func mathStart(src string, n *parser.Inline) int {
 		i++
 	}
 	return i
+}
+
+func mathEnd(src string, n *parser.Inline, a int) int {
+	z := n.End
+	delim := a - n.Start
+	if delim <= 0 || z-a < delim {
+		return z
+	}
+	if src[n.Start] == '$' && isAllByte(src[z-delim:z], '$') {
+		return z - delim
+	}
+	if delim == 2 && src[n.Start] == '\\' && src[z-2] == '\\' {
+		if (src[n.Start+1] == '(' && src[z-1] == ')') || (src[n.Start+1] == '[' && src[z-1] == ']') {
+			return z - 2
+		}
+	}
+	return z
+}
+
+func isAllByte(s string, b byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != b {
+			return false
+		}
+	}
+	return true
 }
 
 func itoa(n int) string {

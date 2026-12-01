@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/ui"
@@ -217,7 +218,18 @@ func Stream(c *ui.Context, src string, o *Options) ui.Element {
 // until View shows it. It is false for an element neither returned.
 func Revealed(el ui.Element) bool {
 	st := ui.Local(el, stateKey{}, func() *viewState { return nil })
-	return st != nil && *st != nil && (*st).reveal.revealed()
+	return st != nil && *st != nil && (*st).reveal.revealed() && !(*st).blockFading
+}
+
+// blockEntranceMinFade is the minimum entrance fade duration for newly
+// appearing rich container blocks (code blocks, tables, math/HTML blocks,
+// quotes, thematic breaks) during streaming so their chrome glides in
+// smoothly instead of snapping into place.
+const blockEntranceMinFade = 220 * time.Millisecond
+
+type blockFadeKey struct {
+	start int
+	kind  parser.Kind
 }
 
 // stateKey keys a view's state among its root's.
@@ -248,6 +260,11 @@ type viewState struct {
 	notes         map[string]int
 	sb            spanBuilder
 	fade          func(src int) float32
+	blockBorn     map[blockFadeKey]time.Time
+	blockFadeDur  time.Duration
+	blockNow      time.Time
+	blockLive     bool
+	blockFading   bool
 	// nested are the views with ShareSelection built within this one's
 	// blocks, whose text this one's selection holds, for copying it as
 	// Markdown; cur is the block being built, which a nested view is
@@ -302,6 +319,11 @@ type paraCache struct {
 	base       spanStyle
 	ok         bool
 	p          para
+	// prevRunes and prevAlphas remember the paragraph's rendered visible runes
+	// and opacities across streaming frames so inline syntax closure or healing
+	// transitions never dim or re-flash already-revealed characters.
+	prevRunes  []rune
+	prevAlphas []float32
 }
 
 type elemInfo struct {
@@ -327,6 +349,7 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 	if documentChanged {
 		st.doc, st.ext = parser.New(ext), ext
 		st.paras, st.tasks = st.paras[:0], st.tasks[:0]
+		clear(st.blockBorn)
 	}
 	st.theme(c)
 	th := &st.th
@@ -345,6 +368,24 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 	}
 	st.anchor, st.anchorVersion = o.Anchor, o.AnchorVersion
 	st.fade = st.reveal.fader(c, o.Reveal)
+	r := o.Reveal
+	if r == nil {
+		r = &DefaultReveal
+	}
+	fadeDur := r.Fade
+	if fadeDur == 0 {
+		fadeDur = 300 * time.Millisecond
+	}
+	st.blockNow = c.Now()
+	st.blockFading = false
+	if fadeDur < 0 || c.Preferences().ReduceMotion || r.Unit == AtOnce {
+		st.blockFadeDur = 0
+		st.blockLive = false
+		clear(st.blockBorn)
+	} else {
+		st.blockFadeDur = max(fadeDur, blockEntranceMinFade)
+		st.blockLive = streaming || revealing
+	}
 
 	root.FontSize(th.FontSize).LineHeight(th.LineHeight).TextColor(th.Text)
 	if th.Font != "" {
@@ -378,7 +419,7 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		st.blocks(c, 0, false, spanStyle{})
 		st.footnotes(c)
 	})
-	active := revealing || st.reveal.fading()
+	active := revealing || st.reveal.fading() || st.blockFading
 	if active {
 		c.AnimationFrame()
 	}
@@ -414,6 +455,7 @@ func (st *viewState) forget() {
 	clear(st.codes)
 	clear(st.tables)
 	clear(st.tasks)
+	clear(st.blockBorn)
 }
 
 func (st *viewState) note(id uint64, block, line int) {
@@ -569,18 +611,46 @@ func (st *viewState) alert(c *ui.Context, i int, a parser.Alert, base spanStyle)
 	})
 }
 
-// fadeIn fades in a block revealed a moment ago: text fades by its
-// spans, and the rest of blocks, as a code block's box or a table's
-// lines, by their opacity.
+// blockEntrance returns the smooth entrance opacity of a rich container
+// block when it first appears during streaming (including when a paragraph
+// turns into a table), or 1 once its entrance completes or on static views.
+func (st *viewState) blockEntrance(b *parser.Block) float32 {
+	if st.blockFadeDur <= 0 {
+		return 1
+	}
+	key := blockFadeKey{start: b.Start, kind: b.Kind}
+	born, ok := st.blockBorn[key]
+	if !ok {
+		if !st.blockLive {
+			return 1
+		}
+		if st.blockBorn == nil {
+			st.blockBorn = map[blockFadeKey]time.Time{}
+		}
+		born = st.blockNow
+		st.blockBorn[key] = born
+	}
+	age := st.blockNow.Sub(born)
+	if age >= st.blockFadeDur {
+		return 1
+	}
+	if age < 0 {
+		age = 0
+	}
+	st.blockFading = true
+	return max(0.02, easeOut(float32(age)/float32(st.blockFadeDur)))
+}
+
+// fadeIn fades in a rich container block as it enters during streaming:
+// prose blocks fade per span, tables fade their chrome in table() so
+// already-visible header text never dips, and other containers (code blocks,
+// math/HTML blocks, quotes, thematic breaks) ease their opacity in.
 func (st *viewState) fadeIn(el ui.Element, b *parser.Block) {
-	if st.fade == nil {
-		return
-	}
 	switch b.Kind {
-	case parser.Paragraph, parser.Heading, parser.List:
+	case parser.Paragraph, parser.Heading, parser.List, parser.Table:
 		return
 	}
-	if a := st.fade(b.Start); a < 1 {
+	if a := st.blockEntrance(b); a < 1 {
 		el.Opacity(a)
 	}
 }
@@ -596,12 +666,21 @@ func (st *viewState) para(i int, base spanStyle) *para {
 	pc := &st.paras[i]
 	fading := st.fade != nil && st.fade(max(b.End-1, b.Start)) < 1
 	if pc.ok && pc.start == b.Start && pc.end == b.End && pc.kind == b.Kind && pc.rev == b.Revision() && pc.base == base && !pc.p.fading && !fading && !b.Healed() && st.sameResolved(i, &pc.p) {
+		if st.fade == nil && len(pc.prevRunes) > 0 {
+			pc.prevRunes, pc.prevAlphas = nil, nil
+		}
 		return &pc.p
 	}
+	samePara := pc.ok && pc.start == b.Start && pc.kind == b.Kind
 	pc.start, pc.end, pc.kind, pc.rev, pc.base, pc.ok = b.Start, b.End, b.Kind, b.Revision(), base, true
 	sb := &st.sb
 	sb.block = i
 	sb.fade = st.fade
+	if st.fade != nil && samePara && len(pc.prevRunes) > 0 {
+		sb.prevRunes, sb.prevAlphas = pc.prevRunes, pc.prevAlphas
+	} else {
+		sb.prevRunes, sb.prevAlphas = nil, nil
+	}
 	sb.notes = st.noteNumber
 	sb.math = st.o.InlineMath
 	sb.linkIcon = st.o.LinkIcon
@@ -610,6 +689,12 @@ func (st *viewState) para(i int, base spanStyle) *para {
 		sb.resolve = st.o.resolveInline
 	}
 	sb.build(&pc.p, base)
+	if st.fade != nil {
+		pc.prevRunes = append(pc.prevRunes[:0], sb.curRunes...)
+		pc.prevAlphas = append(pc.prevAlphas[:0], sb.curAlphas...)
+	} else if len(pc.prevRunes) > 0 {
+		pc.prevRunes, pc.prevAlphas = nil, nil
+	}
 	return &pc.p
 }
 
