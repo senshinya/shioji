@@ -203,9 +203,93 @@ func (a *mobileApp) sessionListStatus(c *ui.Context, count int) string {
 		}
 	}
 	if status == "" && count == 0 && a.hasSavedDevices() && a.sessionOpening == nil {
-		status = mobileConnectionLabel(a.focusDevice().connectionPhase())
+		status = a.emptySessionListConnectionStatus()
 	}
 	return status
+}
+
+func (a *mobileApp) emptySessionListConnectionStatus() string {
+	root := a.splitRoot()
+	var devices []savedMobileDevice
+	if a.filter.DeviceID != "" {
+		if saved := root.savedDevice(a.filter.DeviceID); saved.Endpoint.DeviceID != "" {
+			devices = []savedMobileDevice{saved}
+		}
+	} else {
+		devices = root.savedDevices.Devices
+	}
+	if len(devices) == 0 {
+		return mobileConnectionLabel(a.focusDevice().connectionPhase())
+	}
+	var syncing, connecting, waitingNetwork, connected, syncFailed, unavailable bool
+	var pausedLabel string
+	for _, saved := range devices {
+		id := saved.Endpoint.DeviceID
+		if id == "" {
+			continue
+		}
+		live := root.poolDevice(id)
+		if live != nil && live.model.Connected {
+			if live.connectionPhase() == app.ConnectionSyncing {
+				syncing = true
+			} else {
+				connected = true
+			}
+			continue
+		}
+		switch root.deviceTailnetState(saved) {
+		case deviceTailnetStarting:
+			waitingNetwork = true
+			continue
+		case deviceTailnetPaused:
+			if pausedLabel == "" {
+				pausedLabel = root.tailnetPausedRowLabel()
+			}
+			continue
+		case deviceTailnetPeerOffline:
+			unavailable = true
+			continue
+		}
+		if live != nil {
+			switch live.connectionPhase() {
+			case app.ConnectionSyncing:
+				syncing = true
+			case app.ConnectionOpening, app.ConnectionReconnecting, app.ConnectionSwitching:
+				connecting = true
+			case app.ConnectionSyncFailed:
+				syncFailed = true
+			case app.ConnectionUnavailable:
+				unavailable = true
+			}
+			continue
+		}
+		catalog := root.sessionCatalogs[id]
+		if root.sessionCatalogCancels[id] != nil || catalog.CheckedAt.IsZero() {
+			connecting = true
+		} else if catalog.RequestedAt.IsZero() {
+			unavailable = true
+		} else {
+			connected = true
+		}
+	}
+	switch {
+	case syncing:
+		return "正在同步会话"
+	case connecting:
+		return "正在连接"
+	case waitingNetwork:
+		return "等待网络"
+	case connected:
+		return ""
+	case pausedLabel != "":
+		return pausedLabel
+	case syncFailed:
+		return "会话同步受阻"
+	case unavailable:
+		return "连接不可用"
+	default:
+		return mobileConnectionLabel(a.focusDevice().connectionPhase())
+	}
 }
 
 func (a *mobileApp) sessionSearchResults(c *ui.Context) {

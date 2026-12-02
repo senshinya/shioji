@@ -529,3 +529,61 @@ func TestDisconnectedPoolDeviceIgnoresStaleCatalogFresh(t *testing.T) {
 		t.Fatalf("paused overflow peer with fresh catalog = (%q, %v), want (网络已暂停, warning)", status, ink)
 	}
 }
+
+func TestEmptySessionListConnectionStatusAggregatesDevicesAndTailnet(t *testing.T) {
+	root := newTestPoolApp(t)
+	root.sessionCatalogs = make(map[string]mobileclient.DeviceCatalog)
+
+	lanEP := mobileclient.Endpoint{DeviceID: "lan", Address: "192.168.1.10:22", User: "alice"}
+	tnEP := mobileclient.Endpoint{DeviceID: "tn", Address: "100.64.0.10:22", User: "alice", TailnetPeerID: "peer-tn"}
+	lanSaved := savedMobileDevice{Slot: "lan", Name: "LAN", Endpoint: lanEP}
+	tnSaved := savedMobileDevice{Slot: "tn", Name: "TN", Endpoint: tnEP}
+	root.savedDevices.Devices = []savedMobileDevice{tnSaved}
+
+	tnDev := attachTestPoolDevice(root, "tn", "TN", false)
+	tnDev.endpoint = tnEP
+	tnDev.model.ConnectionPhase = app.ConnectionOpening
+	root.focusedDeviceID = "tn"
+
+	// Tailnet starting -> 等待网络 instead of generic 正在连接.
+	root.tailnetStatus = tailnet.Snapshot{State: "Starting"}
+	if got := root.emptySessionListConnectionStatus(); got != "等待网络" {
+		t.Fatalf("Tailnet starting empty list status = %q, want 等待网络", got)
+	}
+
+	// Tailnet paused -> 网络已暂停.
+	root.tailnetStatus = tailnet.Snapshot{State: "Stopped"}
+	if got := root.emptySessionListConnectionStatus(); got != "网络已暂停" {
+		t.Fatalf("Tailnet stopped empty list status = %q, want 网络已暂停", got)
+	}
+
+	// Multi-device: focused LAN device is offline, while Tailnet device is waiting on network -> 等待网络.
+	root.savedDevices.Devices = []savedMobileDevice{lanSaved, tnSaved}
+	lanDev := attachTestPoolDevice(root, "lan", "LAN", false)
+	lanDev.endpoint = lanEP
+	lanDev.model.ConnectionPhase = app.ConnectionUnavailable
+	root.focusedDeviceID = "lan"
+	root.tailnetStatus = tailnet.Snapshot{State: "Starting"}
+	if got := root.emptySessionListConnectionStatus(); got != "等待网络" {
+		t.Fatalf("multi-device offline+waitingNetwork status = %q, want 等待网络", got)
+	}
+
+	// Multi-device: focused LAN device connected with 0 sessions, second device still connecting -> 正在连接.
+	lanDev.model.Connected = true
+	lanDev.model.ConnectionPhase = app.ConnectionIdle
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-tn", Address: "100.64.0.10", Online: true}},
+	}
+	if got := root.emptySessionListConnectionStatus(); got != "正在连接" {
+		t.Fatalf("multi-device connected+connecting status = %q, want 正在连接", got)
+	}
+
+	// Filtered to the offline LAN device -> scoped to LAN only.
+	lanDev.model.Connected = false
+	lanDev.model.ConnectionPhase = app.ConnectionUnavailable
+	root.filter = mobileclient.WorkspaceLocation{DeviceID: "lan", WorkspaceID: "w1"}
+	if got := root.emptySessionListConnectionStatus(); got != "连接不可用" {
+		t.Fatalf("scoped offline device status = %q, want 连接不可用", got)
+	}
+}
