@@ -138,6 +138,16 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 	})
 }
 
+func (a *mobileApp) wakeConnection() {
+	if a.preview {
+		a.model.Connected, a.model.ConnectionPhase = true, app.ConnectionIdle
+		a.model.ConnectionError = ""
+	} else if (a.controller == nil || !a.controller.WakeConnect()) && a.endpoint.Address != "" {
+		a.connect(a.endpoint)
+	}
+	a.refresh()
+}
+
 func (a *mobileApp) retryConnection() {
 	if a.preview {
 		a.model.Connected, a.model.ConnectionPhase = true, app.ConnectionIdle

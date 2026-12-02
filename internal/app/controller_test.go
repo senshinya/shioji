@@ -350,3 +350,182 @@ func TestQueuedJobRetainsEpochOfTheVisibleUIState(t *testing.T) {
 		t.Fatal("new connection silently rebound a stale UI action")
 	}
 }
+
+func TestWakeConnectDoesNotDisconnectInFlightOrConnectedClient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	dialing, admit := make(chan struct{}), make(chan struct{})
+	var dials atomic.Int32
+	c := NewController(t.TempDir())
+	c.ExpectedDeviceID = "worker"
+	c.Dial = func(call context.Context) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			close(dialing)
+			select {
+			case <-admit:
+			case <-call.Done():
+				return nil, call.Err()
+			}
+		}
+		return handoffPipe(ctx, "ssh"), nil
+	}
+	go c.Run(ctx)
+	m := NewModel()
+
+	select {
+	case <-dialing:
+	case <-ctx.Done():
+		t.Fatal("controller did not start initial dial")
+	}
+
+	// Simulate repeated startup wakeups (foreground activation, Tailnet Running,
+	// multiple peers coming online) while the initial dial is still in flight.
+	for range 4 {
+		if !c.WakeConnect() {
+			t.Fatal("WakeConnect rejected on running controller")
+		}
+	}
+	close(admit)
+
+	sawConnected := false
+	for !m.Connected || m.ConnectionPhase != ConnectionIdle {
+		select {
+		case u := <-c.Updates:
+			u(m)
+			if m.Connected {
+				sawConnected = true
+			} else if sawConnected {
+				t.Fatalf("connected state bounced back to false (phase=%v)", m.ConnectionPhase)
+			}
+		case <-ctx.Done():
+			t.Fatal("controller did not finish connecting")
+		}
+	}
+
+	// Another wake after becoming connected must also be a no-op.
+	initialEpoch := m.ConnectionEpoch
+	if initialEpoch == "" {
+		t.Fatal("expected non-empty ConnectionEpoch after connecting")
+	}
+	if !c.WakeConnect() {
+		t.Fatal("WakeConnect rejected while connected")
+	}
+	settle := time.NewTimer(350 * time.Millisecond)
+	defer settle.Stop()
+	for {
+		select {
+		case u := <-c.Updates:
+			u(m)
+			if !m.Connected {
+				t.Fatalf("WakeConnect dropped healthy connection (phase=%v)", m.ConnectionPhase)
+			}
+			if m.ConnectionEpoch != initialEpoch {
+				t.Fatalf("WakeConnect changed connection epoch from %q to %q", initialEpoch, m.ConnectionEpoch)
+			}
+		case <-settle.C:
+			return
+		}
+	}
+}
+
+func TestStaleReconnectQueuedDuringDialDoesNotBounceNewConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	dialing, admit := make(chan struct{}), make(chan struct{})
+	var dials atomic.Int32
+	c := NewController(t.TempDir())
+	c.ExpectedDeviceID = "worker"
+	c.Dial = func(call context.Context) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			close(dialing)
+			select {
+			case <-admit:
+			case <-call.Done():
+				return nil, call.Err()
+			}
+		}
+		return handoffPipe(ctx, "ssh"), nil
+	}
+	go c.Run(ctx)
+	m := NewModel()
+
+	select {
+	case <-dialing:
+	case <-ctx.Done():
+		t.Fatal("controller did not start initial dial")
+	}
+
+	// Queue multiple $reconnect jobs while the first dial is still in flight.
+	for range 3 {
+		if !c.Do(Job{Method: "$reconnect"}) {
+			t.Fatal("$reconnect rejected while controller was running")
+		}
+	}
+	close(admit)
+
+	sawConnected := false
+	for !m.Connected || m.ConnectionPhase != ConnectionIdle {
+		select {
+		case u := <-c.Updates:
+			u(m)
+			if m.Connected {
+				sawConnected = true
+			} else if sawConnected {
+				t.Fatalf("stale $reconnect bounced newly connected state (phase=%v)", m.ConnectionPhase)
+			}
+		case <-ctx.Done():
+			t.Fatal("controller did not reach idle")
+		}
+	}
+	initialEpoch := m.ConnectionEpoch
+
+	settle := time.NewTimer(350 * time.Millisecond)
+	defer settle.Stop()
+	for {
+		select {
+		case u := <-c.Updates:
+			u(m)
+			if !m.Connected {
+				t.Fatalf("stale $reconnect disconnected healthy session (phase=%v)", m.ConnectionPhase)
+			}
+			if m.ConnectionEpoch != initialEpoch {
+				t.Fatalf("stale $reconnect replaced epoch %q with %q", initialEpoch, m.ConnectionEpoch)
+			}
+		case <-settle.C:
+			goto explicitReconnect
+		}
+	}
+
+explicitReconnect:
+	// An explicit $reconnect issued against the live connection must still
+	// reconnect, while a duplicate second one queued back-to-back must not
+	// bounce the replacement connection.
+	prevEpoch := m.ConnectionEpoch
+	c.Do(Job{Method: "$reconnect"})
+	c.Do(Job{Method: "$reconnect"})
+	for !m.Connected || m.ConnectionPhase != ConnectionIdle || m.ConnectionEpoch == prevEpoch {
+		select {
+		case u := <-c.Updates:
+			u(m)
+		case <-ctx.Done():
+			t.Fatal("explicit $reconnect did not re-establish connection")
+		}
+	}
+	replacedEpoch := m.ConnectionEpoch
+	settle2 := time.NewTimer(350 * time.Millisecond)
+	defer settle2.Stop()
+	for {
+		select {
+		case u := <-c.Updates:
+			u(m)
+			if !m.Connected {
+				t.Fatalf("duplicate $reconnect bounced replacement connection (phase=%v)", m.ConnectionPhase)
+			}
+			if m.ConnectionEpoch != replacedEpoch {
+				t.Fatalf("duplicate $reconnect replaced epoch %q with %q", replacedEpoch, m.ConnectionEpoch)
+			}
+		case <-settle2.C:
+			return
+		}
+	}
+}

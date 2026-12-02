@@ -1,16 +1,21 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
+	"shioji/internal/protocol"
 	"shioji/internal/tailnet"
 )
 
@@ -290,5 +295,165 @@ func TestTailnetPeerOnlineDeltaDetection(t *testing.T) {
 	}
 	if !tailnetPeersWentOffline(next, next2) {
 		t.Fatal("expected peer b online->offline to trigger wentOffline")
+	}
+}
+
+func TestTailnetStartupSnapshotsDoNotBounceOnlineDevice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	p := testMobilePalette()
+	root := newTestPoolApp(t)
+
+	tnEndpoint := mobileclient.Endpoint{
+		DeviceID:      "studio",
+		Address:       "100.64.0.10:22",
+		User:          "alice",
+		TailnetPeerID: "peer-studio",
+	}
+	tnSaved := savedMobileDevice{Slot: "studio", Name: "Studio 主机", Endpoint: tnEndpoint}
+	root.savedDevices.Devices = append(root.savedDevices.Devices, tnSaved)
+
+	dialing, admit := make(chan struct{}), make(chan struct{})
+	var dials, snapshots atomic.Int32
+	ctrl := app.NewController(t.TempDir())
+	ctrl.ExpectedDeviceID = "studio"
+	ctrl.Dial = func(call context.Context) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			close(dialing)
+			select {
+			case <-admit:
+			case <-call.Done():
+				return nil, call.Err()
+			}
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			stop := context.AfterFunc(ctx, func() { server.Close() })
+			defer stop()
+			codec, _, err := protocol.WelcomeWorker(server, "studio", "gen-1", domain.WorkerBuild{})
+			if err != nil {
+				return
+			}
+			for {
+				var f protocol.Frame
+				if codec.Read(&f) != nil {
+					return
+				}
+				switch f.Method {
+				case "snapshot":
+					snapshots.Add(1)
+					_ = codec.Write(protocol.Frame{
+						Type: "result",
+						ID:   f.ID,
+						Body: []byte(`{"deviceId":"studio","generation":"gen-1","sequence":1}`),
+					})
+				case "readiness":
+					_ = codec.Write(protocol.Frame{
+						Type: "result",
+						ID:   f.ID,
+						Body: []byte(`{"state":"ready"}`),
+					})
+				default:
+					_ = codec.Write(protocol.Frame{
+						Type: "result",
+						ID:   f.ID,
+						Body: []byte(`{}`),
+					})
+				}
+			}
+		}()
+		return client, nil
+	}
+
+	dev := &mobileApp{
+		mobileShared: root.mobileShared,
+		owner:        root,
+		endpoint:     tnEndpoint,
+		model:        app.NewModel(),
+		controller:   ctrl,
+	}
+	dev.model.Snapshot.DeviceID = "studio"
+	dev.model.ConnectionPhase = app.ConnectionOpening
+	root.poolDevices["studio"] = dev
+	go ctrl.Run(ctx)
+
+	// Stage 0: Starting -> 等待网络.
+	root.applyTailnetSnapshot(tailnet.Snapshot{State: "Starting"})
+	if _, _, status, _ := root.deviceRowPresentation(tnSaved, p, now); status != "等待网络" {
+		t.Fatalf("Starting status = %q, want 等待网络", status)
+	}
+
+	select {
+	case <-dialing:
+	case <-ctx.Done():
+		t.Fatal("controller did not start dialing")
+	}
+
+	// Stage 1: Tailnet reaches Running, followed by multiple peers coming online
+	// and foreground activation while the initial dial is still in flight.
+	root.applyTailnetSnapshot(tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-studio", Address: "100.64.0.10", Online: true}},
+	})
+	if _, _, status, _ := root.deviceRowPresentation(tnSaved, p, now); status != "正在连接" {
+		t.Fatalf("Running+Opening status = %q, want 正在连接", status)
+	}
+	root.applyTailnetSnapshot(tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{
+			{ID: "peer-studio", Address: "100.64.0.10", Online: true},
+			{ID: "peer-other-1", Address: "100.64.0.11", Online: true},
+		},
+	})
+	root.applyTailnetSnapshot(tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{
+			{ID: "peer-studio", Address: "100.64.0.10", Online: true},
+			{ID: "peer-other-1", Address: "100.64.0.11", Online: true},
+			{ID: "peer-other-2", Address: "100.64.0.12", Online: true},
+		},
+	})
+	root.retryDisconnectedPoolDevices()
+
+	// Complete dial and verify the row transitions monotonically to 在线 without
+	// bouncing back to 正在连接.
+	close(admit)
+	var transitions []string
+	recordStatus := func() {
+		_, _, s, _ := root.deviceRowPresentation(tnSaved, p, now)
+		if len(transitions) == 0 || transitions[len(transitions)-1] != s {
+			transitions = append(transitions, s)
+		}
+	}
+	recordStatus()
+
+	for !dev.model.Connected || dev.model.ConnectionPhase != app.ConnectionIdle {
+		select {
+		case u := <-ctrl.Updates:
+			u(dev.model)
+			recordStatus()
+		case <-ctx.Done():
+			t.Fatalf("device did not reach idle online state; transitions=%v", transitions)
+		}
+	}
+
+	settle := time.NewTimer(350 * time.Millisecond)
+	defer settle.Stop()
+	for {
+		select {
+		case u := <-ctrl.Updates:
+			u(dev.model)
+			recordStatus()
+		case <-settle.C:
+			if len(transitions) != 2 || transitions[0] != "正在连接" || transitions[1] != "在线" {
+				t.Fatalf("unexpected status transitions after Tailnet Running: %v (want [正在连接 在线])", transitions)
+			}
+			if got := snapshots.Load(); got != 1 {
+				t.Fatalf("expected 1 snapshot (no reconnect bounce), got %d", got)
+			}
+			return
+		}
 	}
 }

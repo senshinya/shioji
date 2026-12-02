@@ -31,6 +31,7 @@ type Job struct {
 	Apply           func(*Model, json.RawMessage, error)
 	SearchProgress  func(*Model, SearchProgress)
 	epoch           string
+	connectSeq      uint64
 }
 type Controller struct {
 	forwardSnapshot              []portforward.Mapping
@@ -56,6 +57,7 @@ type Controller struct {
 	Jobs                         chan Job
 	priorityJobs                 chan Job
 	resumeSignals                chan struct{}
+	wakeSignals                  chan struct{}
 	workerRepairs                chan Job
 	workerControlJobs            chan Job
 	Updates                      chan Update
@@ -64,6 +66,7 @@ type Controller struct {
 	deviceWG                     sync.WaitGroup
 	networkWG                    sync.WaitGroup
 	epoch                        string
+	connectSeq                   uint64
 	invalidate                   func()
 	historyPool                  historyPeerPool
 }
@@ -88,6 +91,7 @@ func NewController(dir string) *Controller {
 		Jobs:                  make(chan Job, 16),
 		priorityJobs:          make(chan Job, 8),
 		resumeSignals:         make(chan struct{}, 1),
+		wakeSignals:           make(chan struct{}, 1),
 		Updates:               make(chan Update, 256),
 	}
 }
@@ -102,6 +106,31 @@ func (c *Controller) ResumeFromBackground() {
 	case c.resumeSignals <- struct{}{}:
 	default:
 	}
+}
+
+// WakeConnect nudges a disconnected controller (or one awaiting a catalog
+// retry) to proceed immediately without interrupting a healthy or syncing
+// connection.
+func (c *Controller) WakeConnect() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	stopped := c.runContext != nil && c.runContext.Err() != nil
+	c.mu.Unlock()
+	if stopped {
+		return false
+	}
+	if c.paths != nil {
+		c.paths.wakeRoutes()
+	}
+	if c.wakeSignals != nil {
+		select {
+		case c.wakeSignals <- struct{}{}:
+		default:
+		}
+	}
+	return true
 }
 
 func (c *Controller) localRuntimeHostHealth(ctx context.Context) transport.RuntimeHostHealth {
@@ -142,6 +171,7 @@ func (c *Controller) Do(job Job) bool {
 	if job.epoch == "" {
 		job.epoch = c.epoch
 	}
+	job.connectSeq = c.connectSeq
 	running := c.runContext != nil
 	c.mu.Unlock()
 	queue := c.Jobs
@@ -1642,6 +1672,16 @@ func (c *Controller) Run(ctx context.Context) {
 		case <-c.resumeSignals:
 			resumeAfterSuspend()
 			continue
+		case <-c.wakeSignals:
+			if client == nil {
+				lastAttempt = time.Time{}
+				if c.paths != nil {
+					c.paths.wakeRoutes()
+				}
+			} else if !catalogReady && catalogResults == nil {
+				lastAttempt = time.Time{}
+			}
+			continue
 		case phase := <-uploadProgress:
 			state := *service
 			state.UploadPhase = phase
@@ -2309,6 +2349,12 @@ func (c *Controller) Run(ctx context.Context) {
 				continue
 			}
 			if job.Method == "$reconnect" {
+				c.mu.Lock()
+				currentSeq := c.connectSeq
+				c.mu.Unlock()
+				if client != nil && job.connectSeq != currentSeq {
+					continue
+				}
 				disconnected()
 				lastAttempt = time.Time{}
 				if c.paths != nil {
@@ -2442,6 +2488,9 @@ func (c *Controller) Run(ctx context.Context) {
 					continue
 				}
 				nextWorkerStart = time.Time{}
+				c.mu.Lock()
+				c.connectSeq++
+				c.mu.Unlock()
 				publishConnectionPhase(ConnectionSyncing)
 				if client.Generation != "" && client.Minor >= protocol.RecoveryMinor {
 					// A verified connection is shown while its catalog is
