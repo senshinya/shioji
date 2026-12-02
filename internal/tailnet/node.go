@@ -57,8 +57,9 @@ type Node struct {
 	server       *tsnet.Server
 	status       Snapshot
 	bridges      map[routeKey]*bridge
-	outbound     map[*outboundStream]routeKey
-	bridgeDir    string
+	outbound      map[*outboundStream]routeKey
+	bridgeDir     string
+	startOverride func(hostname string, staging bool) (*local.Client, error)
 }
 
 func New(directory string, secret func() ([]byte, error)) *Node {
@@ -320,6 +321,9 @@ func measurementFromPing(p *ipnstate.PingResult, now time.Time) *Measurement {
 	return m
 }
 func (n *Node) start(hostname string, staging bool) (*local.Client, error) {
+	if n.startOverride != nil {
+		return n.startOverride(hostname, staging)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.server != nil {
@@ -649,7 +653,22 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				n.wakeNetworkStack()
 				wakeFresh = true
 				if lc == nil {
-					n.publish(last, changed)
+					if intent.Mode == "connected" && retry.pending() {
+						retry.clear()
+						last = Snapshot{State: "Starting", Hostname: hostname, OperationID: operation}
+						n.publish(last, changed)
+						started, startErr := n.start(hostname, false)
+						if startErr != nil {
+							retry.fail(startErr, time.Now())
+							last.State, last.Error = "Offline", startErr.Error()
+							n.publish(last, changed)
+						} else {
+							operationError = ""
+							setClient(started)
+						}
+					} else {
+						n.publish(last, changed)
+					}
 				}
 			case "join":
 				// A new browser enrollment gets its own provisional keys. A canceled URL

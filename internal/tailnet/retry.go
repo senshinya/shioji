@@ -12,6 +12,7 @@ type startupRetry struct {
 }
 
 func (r *startupRetry) clear()                 { r.at = time.Time{}; r.attempts = 0 }
+func (r *startupRetry) pending() bool          { return !r.at.IsZero() }
 func (r *startupRetry) due(now time.Time) bool { return !r.at.IsZero() && !now.Before(r.at) }
 func (r *startupRetry) fail(err error, now time.Time) {
 	if errors.Is(err, ErrUserAction) || errors.Is(err, ErrOwned) {
