@@ -69,11 +69,11 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 		occurrences[key]++
 		key.occurrence = occurrence
 		row := c.Key(key)
-		result := ui.Column(row).Gap(3)
+		result := ui.Column(row).FillWidth().Gap(4)
 		animateToolResultBlock(c, result)
 		result.Children(func() {
 			if part.Label != "" && !(part.Kind == "audio" && part.Attachment != nil) {
-				label(row, part.Label, captionTextSize, p.secondary).Selectable()
+				label(row, part.Label, mobileToolTextSize, p.secondary).FixedLineHeight(18 * c.Preferences().TextScale).Selectable()
 			}
 			if part.Attachment != nil {
 				item := *part.Attachment
@@ -114,7 +114,7 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 					})
 					item := domain.Item{Text: part.Text, Final: true}
 					stream.prepare(c.Now(), item, !c.Preferences().ReduceMotion, true, false)
-					a.drawTranscriptMarkdown(row, parent, session, controlTextSize, nil, func(body *ui.Context, options *markdown.Options) {
+					a.drawTranscriptMarkdown(row, parent, session, captionTextSize, nil, func(body *ui.Context, options *markdown.Options) {
 						stream.draw(body, item, options)
 					})
 				}
@@ -141,16 +141,18 @@ func animateToolResultBlock(c *ui.Context, block ui.Element) {
 }
 
 func toolResultText(c *ui.Context, text string, mark *markdown.RangeDecoration) {
-	root := ui.Column(c)
+	root := ui.Column(c).FillWidth()
 	state := ui.Local(root, "result-text", func() mobileOutputText { return mobileOutputText{text: text} })
 	state.update(c, text, true)
 	root.Children(func() {
-		color := palette(c).ink
+		scale := c.Preferences().TextScale
+		color := palette(c).secondary
 		spans := state.spans(c, text, color)
 		if len(spans) == 0 {
 			spans = []ui.Span{{Text: text}}
 		}
-		value := ui.RichText(c, spans...).Wrap().FontSize(controlTextSize * c.Preferences().TextScale).
+		value := ui.RichText(c, spans...).FillWidth().Wrap().
+			FontSize(captionTextSize * scale).FixedLineHeight(20 * scale).
 			TextColor(color).Selectable().Label(text)
 		decorateTranscriptText(c, value, text, mark, nil)
 	})
@@ -820,15 +822,17 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 	var rawHeightDelta float32
 	build := func(c *ui.Context) {
 		rawHeightDelta = 0
-		block := ui.Column(c).FillWidth().Gap(7)
+		block := ui.Column(c).FillWidth().Gap(8)
 		if grouped {
 			block.Padding(8, 0, 0, mobileToolTextColumn)
+		} else if isCommand {
+			block.Padding(8, 0, 0, 0)
 		} else {
 			block.Padding(4, 0, 8, 10).BorderStartWidth(1).BorderColor(p.line)
 		}
 		block.Children(func() {
 			reasoning := domain.ReasoningSummary(item)
-			bodyFont := mobileStatusFont(c, controlTextSize)
+			bodyFont := mobileStatusFont(c, captionTextSize)
 			bodyLineHeight := mobileStatusLineHeight(bodyFont)
 			if command != nil {
 				command.render(c.Key("command-output"), item, true, mark, name, a.codeFont())
@@ -838,7 +842,7 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 				animateToolResultBlock(c, block)
 				if reasoning {
 					block.Children(func() {
-						a.reasoningMarkdown(row, parent, session, nil, text, false, false, p.ink, bodyFont, bodyLineHeight, mark)
+						a.reasoningMarkdown(row, parent, session, nil, text, false, false, p.secondary, bodyFont, bodyLineHeight, mark)
 					})
 				} else {
 					block.Children(func() { toolResultText(row, text, mark) })
@@ -861,13 +865,13 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 				for i, part := range parts {
 					if part.Attachment == nil && (part.Kind == "" || part.Kind == "text") && part.Text != "" {
 						row := c.Key(fmt.Sprintf("reasoning-part:%d", i))
-						block := ui.Column(row).FillWidth().Gap(3)
+						block := ui.Column(row).FillWidth().Gap(4)
 						animateToolResultBlock(c, block)
 						block.Children(func() {
 							if part.Label != "" {
-								label(row, part.Label, captionTextSize, p.secondary).Selectable()
+								label(row, part.Label, mobileToolTextSize, p.secondary).FixedLineHeight(18 * c.Preferences().TextScale).Selectable()
 							}
-							a.reasoningMarkdown(row, parent, session, nil, part.Text, false, false, p.ink, bodyFont, bodyLineHeight, mark)
+							a.reasoningMarkdown(row, parent, session, nil, part.Text, false, false, p.secondary, bodyFont, bodyLineHeight, mark)
 						})
 					} else {
 						nonTextParts = append(nonTextParts, part)

@@ -26,7 +26,6 @@ type mobileCommandOutput struct {
 	live       bool
 	tail       bool
 	following  bool
-	expanded   bool
 	lastScroll float32
 }
 
@@ -71,12 +70,17 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 
 	p := palette(c)
 	spans := s.spans(c, display, p.secondary)
-	maxH := commandOutputHeight
-	if s.expanded {
-		maxH = 420
+	view := codeViewportSurface(c, "命令输出："+name, display, commandOutputHeight, spans, mark, &s.codeViewport,
+		p.panel, p.secondary, font, mobileToolTextSize)
+	copyLabel, copyFeedback := "复制输出", "已复制命令输出"
+	if item.Name == "Bash" && strings.TrimSpace(display) == conversationui.ToolCommand(item) {
+		copyLabel, copyFeedback = "复制命令", "已复制命令"
 	}
-	view := codeViewportSurface(c, "命令输出："+name, display, maxH, spans, mark, &s.codeViewport,
-		p.panel, p.secondary, font, mobileToolTextSize).Radius(6)
+	view.ContextMenu(func(menu *ui.Menu) {
+		if menu.Item(copyLabel).Chosen() {
+			copyTextWithFeedback(c, "cmd-output-copied", display, copyFeedback)
+		}
+	})
 	view.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
 		s.lastScroll = s.scroll.Y
 		if !s.tail || bounds.H <= 0 {
@@ -88,24 +92,6 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 			c.Services().Invalidate()
 		}
 	})
-	if display != "" {
-		ui.Row(c.Key("command-output-actions")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			if strings.Count(display, "\n") >= 6 {
-				toggle := "展开输出"
-				if s.expanded {
-					toggle = "收起输出"
-				}
-				action(c.Key("toggle"), toggle, func() {
-					s.expanded = !s.expanded
-					c.Services().Invalidate()
-				}).PaddingX(0)
-			}
-			ui.Spacer(c)
-			action(c.Key("copy"), "复制输出", func() {
-				copyTextWithFeedback(c, "cmd-output-copied", display, "已复制命令输出")
-			}).PaddingX(0)
-		})
-	}
 }
 
 func (s *mobileOutputText) update(c *ui.Context, text string, animate bool) {
@@ -159,12 +145,12 @@ type codeViewport struct {
 
 func (a *mobileApp) codeViewportView(c *ui.Context, title, text string, height float32, spans []ui.Span, mark *markdown.RangeDecoration, state *codeViewport) ui.Element {
 	p := palette(c)
-	return codeViewportSurface(c, title, text, height, spans, mark, state, p.inset, p.ink, a.codeFont(), captionTextSize)
+	return codeViewportSurface(c, title, text, height, spans, mark, state, p.panel, p.ink, a.codeFont(), mobileToolTextSize)
 }
 
 func codeViewportSurface(c *ui.Context, title, text string, height float32, spans []ui.Span, mark *markdown.RangeDecoration,
 	state *codeViewport, surface, ink ui.Color, font string, fontSize float32) ui.Element {
-	view := ui.Scroll(c).FillWidth().Radius(8).Background(surface)
+	view := ui.Scroll(c).FillWidth().Radius(6).Background(surface)
 	if height > 0 {
 		view.MaxHeight(height)
 	} else {
