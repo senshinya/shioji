@@ -269,3 +269,52 @@ func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *
 		t.Fatal("selectSession did not synchronously mark FoldToolHistory for cached reopen")
 	}
 }
+
+func TestOpenConversationShowsHistoryRefreshErrorBannerWhenInvalidated(t *testing.T) {
+	sess := domain.Session{
+		ID:          "s1",
+		WorkspaceID: "w1",
+		ThreadID:    "th1",
+		Title:       "已打开会话",
+		Revision:    5,
+		Status:      domain.ExecutionCompleted,
+	}
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionPhase = app.ConnectionIdle
+	m.WorkerMinor = 38
+	m.SessionID = sess.ID
+	m.Snapshot = domain.Snapshot{
+		DeviceID: "dev", Generation: "gen-1", Sequence: 20,
+		Workspaces: []domain.Workspace{{ID: "w1", DeviceID: "dev", Name: "Shioji"}},
+		Sessions:   []domain.Session{sess},
+	}
+	m.Details[sess.ID] = domain.SessionDetail{
+		Session:       sess,
+		Sequence:      10,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 1, Invalidated: true},
+		Items:         []domain.Item{{ID: "old-1", Order: 1, Kind: "assistant", Text: "旧消息", Final: true}},
+	}
+	m.HistoryReads[sess.ID] = &app.HistoryRead{Error: "context deadline exceeded"}
+
+	ctrl := app.NewController(t.TempDir())
+	a := &mobileApp{
+		mobileShared: newMobileShared(),
+		model:        m,
+		controller:   ctrl,
+		history:      make(map[string]*ui.ListState),
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.historyRefreshNotice(c.Key("history-refresh"), s, a.model.Details[s.ID], true)
+		})
+	}, 390, 640)
+	tester.Frame()
+
+	if !tester.HasText("会话历史同步失败") || !tester.HasText("重试") {
+		t.Fatalf("expected inline history refresh failure banner with retry action, got %v", tester.Texts())
+	}
+}

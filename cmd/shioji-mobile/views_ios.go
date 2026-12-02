@@ -175,6 +175,7 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 				func() { a.openDevice(parent) }, func() { a.openActivity(parent, s.ID) })
 		}
 		a.connectionNotice(c.Key("connection"), parent)
+		a.historyRefreshNotice(c.Key("history-refresh"), s, detail, true)
 		find := a.conversationFind(c, parent, s, detail, false, func(mods ui.Modifiers, key ui.Key) bool {
 			rightVisible := split && a.review == nil && (a.parallelDevice != nil || a.parallel != "")
 			return (!rightVisible || !a.parallelFindHandle.FocusWithin(c)) && c.Shortcut(mods, key)

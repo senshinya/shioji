@@ -904,6 +904,7 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 			return
 		}
 		detail := a.model.Details[s.ID]
+		a.historyRefreshNotice(c.Key("history-refresh"), s, detail, false)
 		if read := a.model.HistoryReads[s.ID]; !detail.HasLoadedHistory() && read != nil {
 			if read.Pending {
 				oneLine(c, "正在读取历史…", captionTextSize, p.secondary).Padding(4, pageInset)

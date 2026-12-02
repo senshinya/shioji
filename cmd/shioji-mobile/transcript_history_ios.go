@@ -42,6 +42,43 @@ func (p *transcriptPrefetch) stop() {
 	}
 }
 
+func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, detail domain.SessionDetail, interactive bool) {
+	sid := session.ID
+	if sid == "" || a.preview || a.controller == nil || !a.model.Connected ||
+		a.latestSessionEntry == sid || a.sessionLoadingTarget == sid ||
+		len(detail.Items) == 0 || detail.History == nil || !detail.History.Invalidated {
+		return
+	}
+	read := a.model.HistoryReads[sid]
+	if read == nil || read.Pending || read.Error == "" {
+		return
+	}
+	p := palette(c)
+	reason := friendlyMobileError(read.Error)
+	ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
+		Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+		ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
+			label(c, "会话历史同步失败", captionTextSize, p.warning).Role(ui.RoleStatus)
+			if reason != "" {
+				label(c, reason, captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+			}
+		})
+		action(c.Key("retry-history"), "重试", func() {
+			if a.controller == nil || !a.model.Connected {
+				return
+			}
+			delete(a.model.HistoryReads, sid)
+			if interactive || a.model.WorkerMinor < 37 {
+				a.controller.Select(sid)
+			} else {
+				a.readTranscriptHistory(sid, detail, domain.HistoryQuery{})
+			}
+			a.refresh()
+		}).PaddingX(2)
+	})
+}
+
 func (a *mobileApp) reloadInvalidatedTranscript(parent *mygo.Window, detail domain.SessionDetail, p *transcriptPrefetch,
 	current func() bool, allow bool) {
 	h := detail.History
