@@ -24,22 +24,30 @@ func TestNewToolsRevealTheirHeightAndFadeTheirInk(t *testing.T) {
 			ui := n.NewTester(v.View, 1200, 820)
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
+			progressPosition := func() n.Rect {
+				t.Helper()
+				r, ok := ui.Find("进行中状态")
+				if !ok {
+					t.Fatal("running progress missing during tool arrival")
+				}
+				return r
+			}
 			for i := 0; i < 2; i++ {
-				before := v.historyRowBounds["turn-footer:turn"]
+				before := progressPosition()
 				name := fmt.Sprint("stream command ", i)
 				d.Items = append(d.Items, domain.Item{ID: name, TurnID: "turn", Kind: "tool", Presentation: "command", Name: name, Status: "running"})
 				m.Details["s"] = d
 				ui.Frame()
-				first := v.historyRowBounds["turn-footer:turn"]
+				first := progressPosition()
 				ui.Advance(60 * time.Millisecond)
-				middle := v.historyRowBounds["turn-footer:turn"]
+				middle := progressPosition()
 				label, ok := ui.Find(name)
 				if !ok {
 					t.Fatal("tool label missing during reveal")
 				}
 				ink := toolLabelContrast(ui.Image(), label, dark)
 				ui.Advance(time.Second)
-				end := v.historyRowBounds["turn-footer:turn"]
+				end := progressPosition()
 				label, _ = ui.Find(name)
 				finalInk := toolLabelContrast(ui.Image(), label, dark)
 				if math.Abs(float64(first.Y-before.Y)) > 1 || middle.Y <= first.Y+1 || middle.Y >= end.Y-1 {

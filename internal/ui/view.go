@@ -1412,7 +1412,10 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 					previousOwner = rows[i-1].group
 				}
 			}
-			if len(state.Reveals) > 0 && owner == previousOwner && rows[i-1].opacity == row.opacity {
+			// When the status already has its full height, reveal the heading
+			// and tool body together so the heading cannot consume the whole reveal.
+			if len(state.Reveals) > 0 && owner == previousOwner && rows[i-1].opacity == row.opacity &&
+				(!rows[i-1].toolTitle || !v.toolArrivals.keepStatus[owner]) {
 				state.Reveals[len(state.Reveals)-1].End = i + 2
 			} else {
 				reveal := n.ListReveal{First: i + 1, End: i + 2, Progress: row.opacity}

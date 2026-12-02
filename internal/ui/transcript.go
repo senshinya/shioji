@@ -691,7 +691,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		if show && v.Model.Connected && (liveTail || h != nil || outgoing && v.toolMotions[key] != nil) {
 			statusOpacity := min(opacity, heading.opacity)
 			if freshGroup && liveTail && !disclosure.Closed() {
-				if sh := v.steerFooterTransition(); sh != nil && sh.toolOnly && sh.turn == item.TurnID {
+				// Keep the visible footer's full height while the heading
+				// and tool rows reveal above its new position.
+				fromReplyFooter := progress != nil && progress.turn == item.TurnID && v.runningGroup == "" && v.runningReasoning == ""
+				sh := v.steerFooterTransition()
+				if fromReplyFooter || sh != nil && sh.toolOnly && sh.turn == item.TurnID {
 					if arrivals.keepStatus == nil {
 						arrivals.keepStatus = map[string]bool{}
 					}

@@ -97,18 +97,27 @@ func TestConversationProgressMovesSmoothlyWhenFirstToolArrives(t *testing.T) {
 	v.Model.Details["s"] = d
 	ui := n.NewTester(v.View, 1200, 820)
 	ui.Advance(time.Second)
-	before, _ := ui.Find("进行中状态")
+	before, ok := ui.Find("进行中状态")
+	if !ok {
+		t.Fatal("running progress is missing before the first tool")
+	}
 	d.Items = append(d.Items, domain.Item{ID: "first", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go vet ./...", Text: "checking", Status: "running"})
 	v.Model.Details["s"] = d
 	ui.Frame()
-	first, _ := ui.Find("进行中状态")
+	first, ok := ui.Find("进行中状态")
+	if !ok || first.H < before.H-1 {
+		t.Fatalf("running progress is missing or clipped when the first tool arrives: %v", first)
+	}
 	if math.Abs(float64(first.Y-before.Y)) > 1 {
 		t.Fatal("first tool jumps the live progress slot", before, first)
 	}
 	previous, largest, moving := first.Y, float32(0), 0
 	for frame := 0; frame < 36; frame++ {
 		ui.Advance(time.Second / 60)
-		r, _ := ui.Find("进行中状态")
+		r, ok := ui.Find("进行中状态")
+		if !ok || r.H < before.H-1 {
+			t.Fatalf("running progress is missing or clipped on animation frame %d: %v", frame+1, r)
+		}
 		step := float32(math.Abs(float64(r.Y - previous)))
 		largest = max(largest, step)
 		if step > .1 {
@@ -118,6 +127,9 @@ func TestConversationProgressMovesSmoothlyWhenFirstToolArrives(t *testing.T) {
 	}
 	if previous-before.Y < 20 || moving < 4 || largest > (previous-before.Y)/2 {
 		t.Fatal("first tool moves live progress in discrete steps", before.Y, previous, moving, largest)
+	}
+	if _, ok := ui.Find("工具组运行状态"); !ok {
+		t.Fatal("running progress did not settle in the tool group")
 	}
 }
 
