@@ -22,6 +22,7 @@
 
 - 协调 macOS App 更新与后台执行服务切换；符合条件的远程执行服务可在无 GUI 的情况下自动修复运行环境注册。
 - 修复 Git 分支核对失败后提示与重试、首次工具调用的进度过渡，以及 iPhone／iPad 会话正文拖动选区。
+- 修复 iPhone／iPad 长时间在后台后恢复时的会话状态重放和重复通知；短暂重连时减少连接提示造成的界面跳动。
 - iPhone／iPad 内置与同版本 macOS 正式版一致的已签名执行服务，供远程设备升级使用。
 
 GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。更新所属设备的执行服务以获得运行环境自动修复。本版沿用协议 2.66 与 schema 17。
