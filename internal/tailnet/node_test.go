@@ -150,3 +150,36 @@ func TestWakeNetworkQueuesWakeAction(t *testing.T) {
 		t.Fatal("expected queued wake action")
 	}
 }
+
+func TestPollFailureTrackerToleratesTransientRunningErrors(t *testing.T) {
+	var tracker pollFailureTracker
+	transient := context.DeadlineExceeded
+
+	// Transient failures while Running must not immediately demote to Offline.
+	for i := 1; i < pollOfflineThreshold; i++ {
+		if tracker.shouldMarkOffline("Running", transient) {
+			t.Fatalf("attempt %d prematurely demoted Running node to Offline", i)
+		}
+	}
+
+	// A successful poll resets the consecutive failure counter.
+	if tracker.shouldMarkOffline("Running", nil) {
+		t.Fatal("nil error should never mark Offline")
+	}
+	for i := 1; i < pollOfflineThreshold; i++ {
+		if tracker.shouldMarkOffline("Running", transient) {
+			t.Fatalf("post-reset attempt %d prematurely demoted Running node", i)
+		}
+	}
+
+	// Reaching the consecutive failure threshold demotes to Offline.
+	if !tracker.shouldMarkOffline("Running", transient) {
+		t.Fatalf("attempt %d did not demote Running node to Offline", pollOfflineThreshold)
+	}
+
+	// Non-Running states still surface poll errors immediately.
+	tracker.reset()
+	if !tracker.shouldMarkOffline("Starting", transient) {
+		t.Fatal("non-Running state should surface poll errors immediately")
+	}
+}

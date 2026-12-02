@@ -86,9 +86,34 @@ var (
 )
 
 const (
-	maxConcurrentPings  = 4
-	pingRefreshInterval = 15 * time.Second
+	maxConcurrentPings   = 4
+	pingRefreshInterval  = 15 * time.Second
+	pollOfflineThreshold = 3
 )
+
+type pollFailureTracker struct {
+	consecutive int
+}
+
+func (t *pollFailureTracker) reset() {
+	t.consecutive = 0
+}
+
+// shouldMarkOffline gates demoting a Running node to Offline (which detaches
+// all active outbound streams) behind consecutive status failures so a single
+// post-wake timeout does not drop every Tailnet session at once.
+func (t *pollFailureTracker) shouldMarkOffline(currentState string, err error) bool {
+	if err == nil {
+		t.consecutive = 0
+		return false
+	}
+	if currentState != "Running" {
+		t.consecutive = 0
+		return true
+	}
+	t.consecutive++
+	return t.consecutive >= pollOfflineThreshold
+}
 
 // DialPeer opens an authorized SSH transport directly through the embedded node.
 func (n *Node) DialPeer(ctx context.Context, peerID, address string) (net.Conn, error) {
@@ -392,6 +417,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 	login := false
 	measurements := map[string]peerMeasurement{}
 	var retry startupRetry
+	var pollFailures pollFailureTracker
 	watchEvents := make(chan struct{}, 1)
 	var watchCancel context.CancelFunc
 	stopWatch := func() {
@@ -418,6 +444,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		stopWatch()
 		clientGen++
 		clear(pingInFlight)
+		pollFailures.reset()
 		lc = next
 		if lc != nil {
 			wctx, cancel := context.WithCancel(ctx)
@@ -504,12 +531,19 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		defer cancel()
 		st, e := lc.Status(call)
 		if e != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if !pollFailures.shouldMarkOffline(last.State, e) {
+				return
+			}
 			last.State = "Offline"
 			last.AuthURL = ""
 			last.Error = "无法读取网络状态"
 			n.publish(last, changed)
 			return
 		}
+		pollFailures.reset()
 		s := snapshotFromStatus(st, measurements)
 		s.OperationID = operation
 		s.Error = operationError
