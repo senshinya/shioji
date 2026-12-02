@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -17,7 +18,7 @@ type mobileSubmissionProgress struct {
 	settled          time.Time
 }
 
-func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mobileDraftEditor, items []domain.Item) {
+func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mobileDraftEditor, detail domain.SessionDetail, items []domain.Item) {
 	m := a.model
 	send := &draft.sendScroll
 	if s.epoch != m.ConnectionEpoch {
@@ -26,6 +27,14 @@ func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mo
 	if !send.queued && send.epoch == m.ConnectionEpoch && send.operation != "" && send.operation != s.operation &&
 		!(send.started && send.progress >= 1) {
 		*s = mobileSubmissionProgress{operation: send.operation, epoch: m.ConnectionEpoch}
+	} else if s.operation == "" && send.provisional != nil {
+		// Under ReduceMotion or when flight finishes immediately, keep tracking the
+		// pending provisional operation so its row and status stay visible until ack.
+		if op := send.provisionalOperation(); op != "" && (send.provisionalEpoch == "" || send.provisionalEpoch == m.ConnectionEpoch) {
+			if _, pending := m.Pending[op]; pending && !m.UncertainSubmissions[op] {
+				*s = mobileSubmissionProgress{operation: op, epoch: m.ConnectionEpoch}
+			}
+		}
 	}
 	s.caption = ""
 	if s.operation == "" {
@@ -36,16 +45,35 @@ func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mo
 		s.operation = ""
 		return
 	}
+	itemSent := false
 	for _, item := range items {
-		if item.ID == "input:"+id && (item.Status == "" || item.Status == "sent" || item.Status == "failed") {
-			// Keep the handoff scoped to this insertion until its message motion ends.
-			if send.operation != id || send.started && send.progress >= 1 {
-				s.operation = ""
-			}
+		if item.ID != "input:"+id {
+			continue
+		}
+		if item.Status == "failed" {
+			s.operation = ""
 			return
 		}
+		if item.Status == "" || item.Status == "sent" {
+			itemSent = true
+			// CompleteInput commits item.Status = "sent" with TurnID before the
+			// harness emits turn.started. Keep the progress row alive until that
+			// turn appears in detail.Turns so the footer never blinks out and back.
+			turnPresent := item.TurnID != "" && slices.ContainsFunc(detail.Turns, func(t domain.Turn) bool {
+				return t.ID == item.TurnID
+			})
+			turnSettled := item.TurnID == "" && !detail.Session.Status.Active()
+			if turnPresent || turnSettled {
+				// Keep the handoff scoped to this insertion until its message motion ends.
+				if send.operation != id || send.started && send.progress >= 1 {
+					s.operation = ""
+				}
+				return
+			}
+		}
+		break
 	}
-	if _, pending := m.Pending[id]; pending {
+	if _, pending := m.Pending[id]; pending && !itemSent {
 		s.caption = mobileWaitingCaption(m)
 		s.settled = time.Time{}
 		return
@@ -58,7 +86,7 @@ func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mo
 			return
 		}
 	}
-	if !m.Resolved[id] {
+	if !m.Resolved[id] && !itemSent {
 		s.operation = ""
 		return
 	}

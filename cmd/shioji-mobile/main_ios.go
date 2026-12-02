@@ -1058,13 +1058,14 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 			if in.SessionID == "" {
 				motion := editor.sendScroll
 				motion.workspace = in.WorkspaceID
+				motion.began = time.Now()
 				a.newSessionSend = &mobileFirstSubmission{mobileSendScroll: motion, input: in, list: ui.ListState{FollowEnd: true}}
 				editor.sendScroll.finishCurrent()
 			} else if !in.Continue && !send.steer {
-				send.provisional = &domain.Item{
+				send.setProvisional(&domain.Item{
 					ID: "input:" + in.OperationID, TurnID: turn, Kind: "user", Status: "dispatching", Final: true,
 					Text: in.Text, Attachments: in.Attachments, Skills: in.Skills, ReferencePositions: in.ReferencePositions,
-				}
+				}, m.ConnectionEpoch)
 			}
 		}
 	}

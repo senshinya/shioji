@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -62,7 +63,7 @@ func (a *mobileApp) selectAcceptedFirstSubmission() {
 	}
 }
 
-func (a *mobileApp) initialSubmissionDetail(parent *mygo.Window, session domain.Session, detail *domain.SessionDetail) firstSubmissionView {
+func (a *mobileApp) initialSubmissionDetail(parent *mygo.Window, now time.Time, session domain.Session, detail *domain.SessionDetail) firstSubmissionView {
 	first := a.newSessionSend
 	key := ""
 	promoted := (parent == a.chat || parent == a.detail) && session.ID != "" && session.ID == a.promotedDraftSession
@@ -82,7 +83,7 @@ func (a *mobileApp) initialSubmissionDetail(parent *mygo.Window, session domain.
 		if slices.ContainsFunc(detail.Items, func(item domain.Item) bool { return item.ID == "input:"+key }) &&
 			(!pending || session.Status == domain.ExecutionRunning) {
 			a.history[session.ID] = &first.list
-			if first.progress >= 1 {
+			if first.settled(now) {
 				a.newSessionSend = nil
 				return firstSubmissionView{key: key}
 			}
@@ -90,6 +91,9 @@ func (a *mobileApp) initialSubmissionDetail(parent *mygo.Window, session domain.
 		}
 	}
 	first.previewed = true
+	if first.began.IsZero() {
+		first.began = now
+	}
 	in := first.input
 	if key == "" {
 		key = first.operation

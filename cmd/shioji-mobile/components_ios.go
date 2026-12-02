@@ -65,7 +65,7 @@ func mobileComposerSurface(c *ui.Context, key string, home, expanded bool, send 
 	}
 	channel := "composer-progress:" + key
 	var progress float32
-	if send != nil && send.operation != "" && !send.queued && !send.keyboardComposer {
+	if send != nil && send.operation != "" && !send.queued && !send.keyboardComposer && (!send.started || send.progress < 1) {
 		// Without a keyboard transition, flight also releases the input space.
 		progress = send.from + (target-send.from)*send.progress
 		surface.Jump(channel, progress)
@@ -81,9 +81,6 @@ func mobileComposerSurface(c *ui.Context, key string, home, expanded bool, send 
 	}
 	if send != nil {
 		send.composerProgress = progress
-		if send.started && send.progress >= 1 {
-			send.finishCurrent()
-		}
 	}
 	geometry := mobileclient.ComposerGeometry(progress, home, composerLineHeight(c), mobileTapSize(c))
 	return surface.Height(geometry.Height), geometry

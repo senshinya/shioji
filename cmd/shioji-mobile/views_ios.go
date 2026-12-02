@@ -168,7 +168,7 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 		a.openConversationFind(parent, s, false)
 	}
 	detail := a.model.Details[s.ID]
-	initial := a.initialSubmissionDetail(parent, s, &detail)
+	initial := a.initialSubmissionDetail(parent, c.Now(), s, &detail)
 	ui.Column(c).Fill().Background(p.canvas).Children(func() {
 		if split {
 			a.conversationHeader(c, s.Title, a.conversationHeaderScope(s),
@@ -425,14 +425,15 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	var submission *mobileSubmissionProgress
 	if draft != nil && preview == nil && !newer {
 		submission = ui.Local(frame, "submission-progress", func() mobileSubmissionProgress { return mobileSubmissionProgress{} })
-		submission.update(c, a, draft, items)
+		submission.update(c, a, draft, detail, items)
+		draft.sendScroll.awaitingTurn = submission.caption != "" && !draft.sendScroll.steer && !draft.sendScroll.queued
 	}
 	submissionCaption := initial.caption
 	if submission != nil && submission.caption != "" {
 		submissionCaption = submission.caption
-		pending := draft.sendScroll.provisional
-		if submissionCaption != "" && pending != nil && pending.ID == "input:"+submission.operation &&
-			!slices.ContainsFunc(items, func(item domain.Item) bool { return item.ID == pending.ID }) {
+	}
+	if draft != nil && preview == nil && !newer {
+		if pending := draft.sendScroll.syncProvisional(a.model, items, submission); pending != nil {
 			// The worker's item uses the same key and takes over this row.
 			if pending.SentAt == nil || pending.SentAt.IsZero() {
 				now := c.Now()
@@ -733,16 +734,40 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	sendMotion := initial.motion
 	if sendMotion != nil {
+		if sendMotion.began.IsZero() {
+			sendMotion.began = c.Now()
+		}
 		if !front || c.Preferences().ReduceMotion || sendMotion.source.W <= 0 {
 			sendMotion.progress = 1
+			sendMotion.settledAt = c.Now().Add(-mobileSendSettleGrace)
 		} else if sendMotion.progress < 1 {
 			sendMotion.advance(frame)
+			if sendMotion.progress >= 1 && sendMotion.settledAt.IsZero() {
+				sendMotion.settledAt = c.Now()
+			}
+		} else if !sendMotion.settled(c.Now()) {
+			c.After(mobileSendSettleGrace - c.Now().Sub(sendMotion.settledAt))
 		}
 	}
 	if draft != nil && sendMotion == nil {
 		sendMotion = &draft.sendScroll
 		if initial := a.newSessionSend; initial != nil {
-			if initial.epoch != a.model.ConnectionEpoch || c.Now().Sub(initial.began) > 15*time.Second {
+			if initial.began.IsZero() {
+				initial.began = c.Now()
+			}
+			_, initialPending := a.model.Pending[initial.operation]
+			initialExpired := false
+			if !initialPending {
+				if a.model.Resolved[initial.operation] {
+					if initial.receiptWithoutRow.IsZero() {
+						initial.receiptWithoutRow = c.Now()
+					}
+					initialExpired = c.Now().Sub(initial.receiptWithoutRow) > mobileSendJournalWait
+				} else {
+					initialExpired = c.Now().Sub(initial.began) > mobileSendJournalWait
+				}
+			}
+			if initial.epoch != a.model.ConnectionEpoch || initialExpired {
 				a.newSessionSend = nil
 			} else if session.WorkspaceID == initial.workspace && slices.ContainsFunc(items, func(item domain.Item) bool {
 				return item.ID == "input:"+initial.operation
@@ -757,7 +782,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 		draft.queueMotion.observe(c, detail.Queue, items, a.model.ConnectionEpoch, sendMotion, canAnimate)
-		sendMotion.reveal(c, frame, state, a.model, items, transcript, baseToDisplay, offset, motionAllowed, steer.holding(c.Now()))
+		sendFailed := sendMotion.operation != "" && slices.ContainsFunc(a.operationFeedbackRecords(draft.target.workspace, draft.target.session), func(feedback app.Feedback) bool {
+			return feedback.ID == sendMotion.operation && feedback.Kind == app.FeedbackSubmissionFailed
+		})
+		sendMotion.reveal(c, frame, state, a.model, items, transcript, baseToDisplay, offset, motionAllowed, steer.holding(c.Now()), sendFailed)
 	}
 	state.SkipAnchor = func(index int) bool {
 		if index < offset || index-offset >= len(displayRows) {
@@ -1551,7 +1579,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 				}
 				placeholder = "与 " + harness + " 一起工作…"
 			}
-			if send.flying("input:" + send.operation) {
+			if send.hidingPlaceholder() {
 				placeholder = ""
 			}
 			ui.Column(c).Margin(geometry.TextTop, geometry.TextRight, 0, geometry.TextInset).
@@ -1596,7 +1624,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 						title = "执行右侧压缩命令"
 					}
 					sendButton(c, title, sendSymbol, home, !canSubmit(), func() { submit(false) })
-				case (sending || firstPending && !firstUncertain) && connected:
+				case (sending || !home && !active && !stopping && editor.sendScroll.awaitingTurn || firstPending && !firstUncertain) && connected:
 					title := "正在发送"
 					if right {
 						title = "正在发送右侧消息"

@@ -892,3 +892,381 @@ func TestAuditMobileFirstToolArrivalFromReplyFooterKeepsStatusUnclipped(t *testi
 		t.Fatalf("expected split heading + tool-item reveals while leaving status row unclipped, got %+v", list.Reveals)
 	}
 }
+
+// T11: Weak-network send keeps the provisional user message visible after the
+// 480ms flight and 60ms settle grace finish while awaiting worker receipt, across
+// RPC confirmation before journal delivery, and cleans up on rejection or handoff.
+func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testing.T) {
+	sid := "s-audit-weak-send"
+	detail := makeFilledAuditDetail(sid, 4, false)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	const opID = "op-weak-send-1"
+	const sentText = "弱网下发送的消息不能在动画结束后消失"
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(c, nil, s, editor, false, false)
+		})
+	}, 390, 720)
+	tester.Advance(200 * time.Millisecond)
+
+	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 44}, false, false)
+	editor.sendScroll.setProvisional(&domain.Item{
+		ID:     "input:" + opID,
+		Kind:   "user",
+		Text:   sentText,
+		Status: "dispatching",
+		Final:  true,
+	}, a.model.ConnectionEpoch)
+	a.model.Pending[opID] = domain.Submission{
+		OperationID: opID,
+		WorkspaceID: "work",
+		SessionID:   sid,
+		Text:        sentText,
+	}
+	tester.Frame()
+
+	// Run well past the 480ms flight + 60ms settle grace (2.5 seconds) with NO worker ack yet.
+	for step := 0; step < 50; step++ {
+		tester.Advance(50 * time.Millisecond)
+		if !tester.HasText(sentText) {
+			t.Fatalf("provisional sent message disappeared at %dms while still pending (texts=%v)", (step+1)*50, tester.Texts())
+		}
+		if !tester.HasText("正在发送") {
+			t.Fatalf("expected 正在发送 caption to remain visible at %dms (texts=%v)", (step+1)*50, tester.Texts())
+		}
+	}
+	if editor.sendScroll.operation != "" {
+		t.Fatalf("expected ephemeral flight motion to have finished after 2.5s, got operation=%q", editor.sendScroll.operation)
+	}
+	if editor.sendScroll.provisional == nil {
+		t.Fatalf("expected provisional item to remain retained independently of finished flight")
+	}
+
+	// Simulate RPC confirmation arriving 600ms before the event stream delivers the item.
+	delete(a.model.Pending, opID)
+	a.model.Resolved[opID] = true
+	tester.Frame()
+	for step := 0; step < 12; step++ {
+		tester.Advance(50 * time.Millisecond)
+		if !tester.HasText(sentText) {
+			t.Fatalf("provisional message vanished between RPC confirmation and journal arrival at step %d", step)
+		}
+		if !tester.HasText("进行中") {
+			t.Fatalf("expected 进行中 caption while awaiting journal after RPC confirmation at step %d", step)
+		}
+	}
+
+	// Now worker delivers the authoritative item and active turn.
+	d := a.model.Details[sid]
+	sentAt := time.Now()
+	d.Session.Status = domain.ExecutionRunning
+	d.Turns = append(d.Turns, domain.Turn{ID: "turn-5", Status: domain.ExecutionRunning, StartedAt: &sentAt})
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:" + opID,
+		TurnID: "turn-5",
+		Order:  d.History.Last + 1,
+		Kind:   "user",
+		Text:   sentText,
+		Status: "sent",
+		SentAt: &sentAt,
+		Final:  true,
+	})
+	d.History.Last++
+	a.model.Details[sid] = d
+	a.model.Snapshot.Sessions[0] = d.Session
+
+	tester.Frame()
+	if !tester.HasText(sentText) {
+		t.Fatalf("authoritative message should stay visible on handoff")
+	}
+	if editor.sendScroll.provisional != nil {
+		t.Fatalf("provisional item should clear once authoritative item is present")
+	}
+}
+
+// T12: Strong-network CompleteInput -> turn.started gap keeps the progress row
+// continuously mounted and keeps the composer send button from flashing back to
+// a disabled send arrow before session.Status becomes active.
+func TestAuditMobileStrongNetworkCompleteInputToTurnStartedNoFlicker(t *testing.T) {
+	sid := "s-audit-strong-gap"
+	detail := makeFilledAuditDetail(sid, 3, false)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	const opID = "op-strong-gap-1"
+	const sentText = "强网下回执早于 turn.started 不能闪烁"
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(c, nil, s, editor, false, false)
+		})
+	}, 390, 720)
+	tester.Advance(200 * time.Millisecond)
+
+	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 44}, false, false)
+	editor.sendScroll.setProvisional(&domain.Item{
+		ID:     "input:" + opID,
+		Kind:   "user",
+		Text:   sentText,
+		Status: "dispatching",
+		Final:  true,
+	}, a.model.ConnectionEpoch)
+	a.model.Pending[opID] = domain.Submission{OperationID: opID, WorkspaceID: "work", SessionID: sid, Text: sentText}
+
+	tester.Frame()
+	if !tester.HasText("正在发送") {
+		t.Fatalf("expected initial 正在发送 caption")
+	}
+
+	// Stage 1: CompleteInput commits item.Status="sent" with TurnID="turn-4" and
+	// resolves Pending BEFORE turn.started adds turn-4 to detail.Turns and BEFORE
+	// session.Status flips from completed to running.
+	d := a.model.Details[sid]
+	sentAt := time.Now()
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:" + opID,
+		TurnID: "turn-4",
+		Order:  d.History.Last + 1,
+		Kind:   "user",
+		Text:   sentText,
+		Status: "sent",
+		SentAt: &sentAt,
+		Final:  true,
+	})
+	d.History.Last++
+	a.model.Details[sid] = d
+	delete(a.model.Pending, opID)
+	a.model.Resolved[opID] = true
+
+	tester.Frame()
+	if !tester.HasText("进行中") {
+		t.Fatalf("progress row must stay mounted with 进行中 during CompleteInput->turn.started gap, texts=%v", tester.Texts())
+	}
+	if !editor.sendScroll.awaitingTurn {
+		t.Fatalf("expected awaitingTurn=true while session.Status is not yet active and turn-4 is not yet in detail.Turns")
+	}
+
+	// Stage 2: turn.started arrives and session.Status flips to running.
+	d = a.model.Details[sid]
+	d.Session.Status = domain.ExecutionRunning
+	d.Turns = append(d.Turns, domain.Turn{ID: "turn-4", Status: domain.ExecutionRunning, StartedAt: &sentAt})
+	a.model.Details[sid] = d
+	a.model.Snapshot.Sessions[0] = d.Session
+
+	tester.Frame()
+	if !tester.HasText("进行中") {
+		t.Fatalf("progress row must transition seamlessly into live turn-4 progress, texts=%v", tester.Texts())
+	}
+	if editor.sendScroll.awaitingTurn {
+		t.Fatalf("expected awaitingTurn=false once turn-4 is present in detail.Turns")
+	}
+}
+
+// T13: Weak-network steer survives >15s pending without losing its flight motion,
+// hides the composer placeholder before ack, and survives a >180ms confirmation->journal gap.
+func TestAuditMobileWeakNetworkSteerSurvivesSlowAckAndHidesPlaceholder(t *testing.T) {
+	sid := "s-audit-weak-steer"
+	detail := makeFilledAuditDetail(sid, 3, true)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	const opID = "op-weak-steer-1"
+	const steerText = "弱网下的插话消息"
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			a.drawComposer(c, nil, s, editor, false, false)
+		})
+	}, 390, 720)
+	tester.Advance(200 * time.Millisecond)
+
+	editor.sendScroll.begin(opID, a.model.ConnectionEpoch, ui.Rect{X: 24, Y: 620, W: 300, H: 44}, true, false)
+	a.model.Pending[opID] = domain.Submission{OperationID: opID, WorkspaceID: "work", SessionID: sid, Text: steerText}
+
+	tester.Frame()
+	if !editor.sendScroll.hidingPlaceholder() {
+		t.Fatalf("expected steer awaiting ack to hide composer placeholder")
+	}
+
+	// Simulate 20 seconds of slow weak-network ack while Pending is active.
+	tester.Advance(20 * time.Second)
+	tester.Frame()
+	if editor.sendScroll.operation != opID {
+		t.Fatalf("expected pending steer motion to survive >15s while Pending is active, got operation=%q", editor.sendScroll.operation)
+	}
+
+	// RPC confirms 500ms before journal item arrives (previously wiped after 180ms).
+	delete(a.model.Pending, opID)
+	a.model.Resolved[opID] = true
+	tester.Frame()
+	tester.Advance(500 * time.Millisecond)
+	tester.Frame()
+	if editor.sendScroll.operation != opID {
+		t.Fatalf("expected confirmed steer motion to survive 500ms receipt-before-journal gap, got operation=%q", editor.sendScroll.operation)
+	}
+
+	// Journal delivers the accepted steer item -> after the 180ms reply footer
+	// handoff finishes, steer flight starts and completes cleanly.
+	d := a.model.Details[sid]
+	now := time.Now()
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:" + opID,
+		TurnID: "turn-3",
+		Order:  d.History.Last + 1,
+		Kind:   "user",
+		Text:   steerText,
+		Status: "sent",
+		SentAt: &now,
+		Final:  true,
+	})
+	d.History.Last++
+	a.model.Details[sid] = d
+
+	tester.Frame()
+	tester.Advance(mobileReplyFade + 32*time.Millisecond)
+	if !editor.sendScroll.started {
+		t.Fatalf("expected steer flight to start once reply footer handoff completes")
+	}
+	tester.Advance(600 * time.Millisecond)
+	if editor.sendScroll.operation != "" {
+		t.Fatalf("expected steer flight to finish cleanly after settle grace, got operation=%q", editor.sendScroll.operation)
+	}
+	if editor.sendScroll.hidingPlaceholder() {
+		t.Fatalf("expected composer placeholder to restore after steer finishes")
+	}
+}
+
+// T14: First submission stamps a non-zero began clock, survives slow ack >15s while
+// Pending, and respects the settle grace before clearing a.newSessionSend.
+func TestAuditMobileFirstSubmissionSlowAckAndTimestamp(t *testing.T) {
+	sid := "s-audit-first"
+	detail := makeFilledAuditDetail(sid, 1, false)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	const opID = "op-first-1"
+	const text = "新会话首条慢回执消息"
+	sub := domain.Submission{OperationID: opID, WorkspaceID: "work", Text: text}
+	a.model.Pending[opID] = sub
+	a.newSessionSend = &mobileFirstSubmission{
+		mobileSendScroll: mobileSendScroll{
+			operation: opID,
+			epoch:     a.model.ConnectionEpoch,
+			workspace: "work",
+			source:    ui.Rect{X: 24, Y: 620, W: 300, H: 44},
+		},
+		input: sub,
+		list:  ui.ListState{FollowEnd: true},
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			d := a.model.Details[s.ID]
+			a.renderTranscript(c, nil, s, d, true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 720)
+
+	tester.Frame()
+	if a.newSessionSend == nil || a.newSessionSend.began.IsZero() {
+		t.Fatalf("expected first submission began timestamp to be initialized lazily when zero")
+	}
+	tester.Advance(20 * time.Second)
+	tester.Frame()
+	if a.newSessionSend == nil {
+		t.Fatalf("expected pending first submission to survive >15s slow ack")
+	}
+}
+
+// T16: Send bubble retains From/Lift for the 60ms settle grace when mounted
+// during flight, syncs bubbleDuration to remaining flight time on late mount,
+// and never starts a late flight if it never mounted while progress < 1.
+func TestAuditMobileSendBubbleSettleGraceAndLateMountDuration(t *testing.T) {
+	var s mobileSendScroll
+	s.begin("op-grace", "epoch-1", ui.Rect{X: 20, Y: 600, W: 280, H: 44}, false, false)
+	s.started = true
+	s.elapsed = 0.5
+	s.progress = 0.7
+
+	if !s.bubbleActive("input:op-grace") {
+		t.Fatalf("expected bubbleActive=true while progress < 1")
+	}
+
+	// Late mount at elapsed=0.5 should compute ~240ms remaining duration.
+	tester := ui.NewTester(func(c *ui.Context) {
+		b := ui.Column(c).Size(100, 40)
+		s.bubble(c, b, "input:op-grace")
+	}, 390, 720)
+	tester.Frame()
+	if s.bubbleDuration < 200*time.Millisecond || s.bubbleDuration > 280*time.Millisecond {
+		t.Fatalf("expected late-mounted bubbleDuration near 240ms, got %v", s.bubbleDuration)
+	}
+
+	// Once progress reaches 1, bubbleActive stays true during the 60ms settle grace
+	// while flying() is already false, and settled() flips true after 60ms.
+	now := time.Now()
+	s.progress = 1
+	s.settledAt = now
+	if s.flying("input:op-grace") {
+		t.Fatalf("expected flying() to be false once progress == 1")
+	}
+	if !s.bubbleActive("input:op-grace") {
+		t.Fatalf("expected bubbleActive() to stay true during 60ms settle grace")
+	}
+	if s.settled(now.Add(30 * time.Millisecond)) {
+		t.Fatalf("expected settled()=false at 30ms into settle grace")
+	}
+	if !s.settled(now.Add(mobileSendSettleGrace)) {
+		t.Fatalf("expected settled()=true after 60ms settle grace")
+	}
+
+	// If a row never mounted while flying (bubbleDuration == 0), bubbleActive must
+	// be false at progress == 1 so it never starts a bogus late flight.
+	var unmounted mobileSendScroll
+	unmounted.begin("op-unmounted", "epoch-1", ui.Rect{X: 20, Y: 600, W: 280, H: 44}, false, false)
+	unmounted.started = true
+	unmounted.progress = 1
+	if unmounted.bubbleActive("input:op-unmounted") {
+		t.Fatalf("expected unmounted row with progress == 1 not to activate bubble transition")
+	}
+	if !unmounted.settled(now) {
+		t.Fatalf("expected unmounted row with progress == 1 to settle immediately")
+	}
+}
+
+// T15: History visual clears on weak-network reconnect (ConnectionEpoch change)
+// even after visual.sent == true, preventing permanently wedged suffix hiding.
+func TestAuditMobileHistoryVisualClearsOnReconnectEpoch(t *testing.T) {
+	sid := "s-audit-history-epoch"
+	detail := makeFilledAuditDetail(sid, 2, false)
+	a, _ := newAuditMobileApp(sid, detail)
+
+	key := a.model.WorkKey(sid, "")
+	req := a.historyRequest(key)
+	req.busy = true
+	req.visual = &mobileHistoryVisual{
+		input:  domain.HistoryChange{OperationID: "op-hist-1", SessionID: sid, Restart: true, ItemID: "u-2"},
+		epoch:  "epoch-1",
+		suffix: map[string]bool{"turn-2": true},
+		sent:   true,
+	}
+
+	// Same epoch: visual remains active while request is in flight.
+	if _, vis := a.historyVisualDetail(detail, sid); vis == nil {
+		t.Fatalf("expected history visual to stay active on same connection epoch")
+	}
+
+	// Weak-network reconnect advances ConnectionEpoch -> visual must clear.
+	a.model.ConnectionEpoch = "epoch-2"
+	if _, vis := a.historyVisualDetail(detail, sid); vis != nil {
+		t.Fatalf("expected history visual to clear after ConnectionEpoch change")
+	}
+	if req.visual != nil {
+		t.Fatalf("expected req.visual to be cleared on epoch mismatch")
+	}
+}

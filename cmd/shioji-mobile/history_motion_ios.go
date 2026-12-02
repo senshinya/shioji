@@ -14,6 +14,7 @@ import (
 
 type mobileHistoryVisual struct {
 	input               domain.HistoryChange
+	epoch               string
 	started             time.Time
 	suffix              map[string]bool
 	preview             domain.Item
@@ -26,7 +27,7 @@ func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Sessi
 		return
 	}
 	detail := a.model.Details[session.ID]
-	visual := &mobileHistoryVisual{input: in, suffix: make(map[string]bool)}
+	visual := &mobileHistoryVisual{input: in, epoch: a.model.ConnectionEpoch, suffix: make(map[string]bool)}
 	target := in.TurnID
 	if in.Restart {
 		for _, item := range detail.Items {
@@ -88,7 +89,8 @@ func (a *mobileApp) historyVisualDetail(detail domain.SessionDetail, sid string)
 		return detail, nil
 	}
 	visual := req.visual
-	if req.err != "" {
+	if req.err != "" || (visual.epoch != "" && a.model.ConnectionEpoch != visual.epoch) ||
+		(visual.sent && !visual.input.Restart && !req.busy && a.model.HistoryActions[sid].OperationID == "") {
 		req.visual = nil
 		return detail, nil
 	}

@@ -292,13 +292,25 @@ func (a *mobileApp) queueContextTarget(parent *mygo.Window, source domain.Sessio
 	in := protocol.QueueInput{SessionID: source.ID, Revision: q.Revision, ID: entry.ID}
 	if canSend {
 		add("send", "立即发送", "arrow.up.circle", false, func() {
-			if position, ok := editor.queueMotion.sources[entry.Input.OperationID]; ok {
+			opID := entry.Input.OperationID
+			previousTurn := ""
+			hadPosition := false
+			if position, ok := editor.queueMotion.sources[opID]; ok {
+				hadPosition, previousTurn = true, position.turn
 				position.turn = turn
-				editor.queueMotion.sources[entry.Input.OperationID] = position
+				editor.queueMotion.sources[opID] = position
 			}
 			send := in
 			send.TurnID = turn
-			a.mutateQueue(parent, source, req, "queue.send", send)
+			a.mutateQueue(parent, source, req, "queue.send", send, func() {
+				if !hadPosition {
+					return
+				}
+				if position, ok := editor.queueMotion.sources[opID]; ok && position.turn == turn {
+					position.turn = previousTurn
+					editor.queueMotion.sources[opID] = position
+				}
+			})
 		})
 	}
 	add("edit", "编辑", "pencil", false, func() { a.beginQueueEdit(parent, source, editor, req, entry.ID) })
@@ -407,7 +419,7 @@ func (a *mobileApp) beginQueueEdit(parent *mygo.Window, session domain.Session, 
 	parent.Invalidate()
 }
 
-func (a *mobileApp) mutateQueue(parent *mygo.Window, session domain.Session, req *mobileRequest, method string, in protocol.QueueInput) {
+func (a *mobileApp) mutateQueue(parent *mygo.Window, session domain.Session, req *mobileRequest, method string, in protocol.QueueInput, onFail ...func()) {
 	if !a.visibleLinkSource(parent, session) {
 		return
 	}
@@ -415,13 +427,29 @@ func (a *mobileApp) mutateQueue(parent *mygo.Window, session domain.Session, req
 		a.previewDispatchMotion(in.SessionID, in.ID, in.TurnID)
 		return
 	}
-	a.pageJob(parent, req, method, in, decodePage(func(q domain.QueueState) error {
+	rollback := func() {
+		for _, fn := range onFail {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+	decode := decodePage(func(q domain.QueueState) error {
 		if q.SessionID != in.SessionID || q.Revision < in.Revision {
 			return fmt.Errorf("设备返回的队列状态与操作不一致")
 		}
 		a.model.SetQueue(q)
 		return nil
-	}))
+	})
+	a.runPageJobResult(nil, parent, req, method, in, nil, func(data json.RawMessage, err error) error {
+		if err == nil {
+			err = decode(data)
+		}
+		if err != nil {
+			rollback()
+		}
+		return err
+	})
 }
 
 func (a *mobileApp) saveQueueEdit(parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest) {

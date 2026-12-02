@@ -38,7 +38,7 @@ type mobileQueueMotion struct {
 	editID              string
 }
 
-const queueSourceLifetime = 5 * time.Second
+const queueSourceLifetime = 15 * time.Second
 
 func (m *mobileQueueMotion) enqueue(operation string, source ui.Rect) {
 	if operation == "" {
