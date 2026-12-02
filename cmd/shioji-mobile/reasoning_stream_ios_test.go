@@ -21,6 +21,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	m.Snapshot = domain.Snapshot{DeviceID: "device", Sessions: []domain.Session{session}}
 	m.SessionID = sid
 	m.Connected = true
+	m.Sequence = 1
 	m.Details[sid] = domain.SessionDetail{
 		Session:  session,
 		Sequence: 1,
@@ -49,7 +50,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	}
 
 	d := m.Details[sid]
-	d.Sequence++
+	m.Sequence++
 	d.Items[1].Text = chunk1 + "\n\n\n"
 	m.Details[sid] = d
 	tester.Frame()
@@ -74,7 +75,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	}
 
 	d = m.Details[sid]
-	d.Sequence++
+	m.Sequence++
 	d.Items[1].Text = chunk1 + "\n\n\n" + chunk2 + "\n\n\n"
 	m.Details[sid] = d
 	tester.Frame()
@@ -86,7 +87,7 @@ func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	}
 
 	d = m.Details[sid]
-	d.Sequence++
+	m.Sequence++
 	d.Items[1].Status = "completed"
 	d.Items[1].Final = true
 	m.Details[sid] = d

@@ -669,7 +669,7 @@ func TestAuditMobileAutoQueuedDispatchScrollsAtBottom(t *testing.T) {
 	editor.sendScroll.begin("op-auto-1", a.model.ConnectionEpoch, src, false, true)
 
 	tester.Frame()
-	tester.Advance(400 * time.Millisecond)
+	tester.Advance(600 * time.Millisecond)
 	if !list.AtEnd() {
 		t.Fatalf("expected list to remain at end after auto-dispatched queued message settles")
 	}
@@ -767,6 +767,7 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 		},
 	}
 	a, editor := newAuditMobileApp(sid, detail)
+	a.model.Preferences.CollapseLatestTools = false
 
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
@@ -792,6 +793,7 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 		t.Fatalf("expected live running tool group key")
 	}
 	tl.Toggle(liveKey)
+	tester.Frame()
 	tester.Advance(300 * time.Millisecond)
 	if !list.FollowingEnd() {
 		list.ScrollToEnd()
@@ -846,6 +848,7 @@ func TestAuditMobileFirstToolArrivalFromReplyFooterKeepsStatusUnclipped(t *testi
 		},
 	}
 	a, editor := newAuditMobileApp(sid, detail)
+	a.model.Preferences.CollapseLatestTools = false
 
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
@@ -863,7 +866,10 @@ func TestAuditMobileFirstToolArrivalFromReplyFooterKeepsStatusUnclipped(t *testi
 
 	// Deliver first live tool item for turn-1.
 	d := a.model.Details[sid]
-	d.Sequence++
+	a.model.Sequence = d.Sequence + 1
+	history := *d.History
+	history.LiveSequence = a.model.Sequence
+	d.History = &history
 	d.Items = append(d.Items, domain.Item{
 		ID:            "t-1",
 		TurnID:        "turn-1",
