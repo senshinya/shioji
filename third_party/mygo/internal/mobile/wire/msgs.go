@@ -140,21 +140,22 @@ const (
 	EventSurfaceChanged      = 45
 	EventSurfaceDestroyed    = 46
 	EventTouch               = 47
-	EventScroll              = 48
-	EventKey                 = 49
-	EventTextReplace         = 50
-	EventTextMark            = 51
-	EventTextUnmark          = 52
-	EventTextDelete          = 53
-	EventTextSelect          = 54
-	EventTextCommand         = 55
-	EventTextState           = 56
-	EventTextRange           = 57
-	EventTextBounds          = 58
-	EventTextIndexAt         = 59
-	EventTextInputEnded      = 60
-	EventAccessibilityTree   = 61
-	EventAccessibilityAction = 62
+	EventTouchBackPolicy     = 48
+	EventScroll              = 49
+	EventKey                 = 50
+	EventTextReplace         = 51
+	EventTextMark            = 52
+	EventTextUnmark          = 53
+	EventTextDelete          = 54
+	EventTextSelect          = 55
+	EventTextCommand         = 56
+	EventTextState           = 57
+	EventTextRange           = 58
+	EventTextBounds          = 59
+	EventTextIndexAt         = 60
+	EventTextInputEnded      = 61
+	EventAccessibilityTree   = 62
+	EventAccessibilityAction = 63
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -2319,6 +2320,27 @@ func (m *TouchEvent) Decode(r *Reader) {
 	m.Time = r.Float()
 }
 
+// TouchBackPolicyEvent is how strongly a finger landing at X, Y claims horizontal drags against the system back-navigation gesture (0=allow, 1=watch, 2=claim non-edge, 3=claim all).
+type TouchBackPolicyEvent struct {
+	ID int
+	X  float64
+	Y  float64
+}
+
+func (m *TouchBackPolicyEvent) Decode(r *Reader) {
+	m.ID = r.Int()
+	m.X = r.Float()
+	m.Y = r.Float()
+}
+
+type TouchBackPolicyReply struct {
+	Policy int
+}
+
+func (m *TouchBackPolicyReply) Encode(w *Writer) {
+	w.Int(m.Policy)
+}
+
 // ScrollEvent is a mouse's or a trackpad's scrolling, in DIPs.
 type ScrollEvent struct {
 	ID      int
@@ -2653,7 +2675,7 @@ func (m *AccessibilityActionReply) Encode(w *Writer) {
 // EventWaits reports whether the host waits for the reply of event op.
 func EventWaits(op uint64) bool {
 	switch op {
-	case EventBackground, EventTerminating, EventBackPressed, EventWillNavigate, EventNewWindow, EventPermissionRequested, EventSurfaceDestroyed, EventKey, EventTextReplace, EventTextMark, EventTextUnmark, EventTextDelete, EventTextSelect, EventTextCommand, EventTextState, EventTextRange, EventTextBounds, EventTextIndexAt, EventAccessibilityTree, EventAccessibilityAction:
+	case EventBackground, EventTerminating, EventBackPressed, EventWillNavigate, EventNewWindow, EventPermissionRequested, EventSurfaceDestroyed, EventTouchBackPolicy, EventKey, EventTextReplace, EventTextMark, EventTextUnmark, EventTextDelete, EventTextSelect, EventTextCommand, EventTextState, EventTextRange, EventTextBounds, EventTextIndexAt, EventAccessibilityTree, EventAccessibilityAction:
 		return true
 	}
 	return false

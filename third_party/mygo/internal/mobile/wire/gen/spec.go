@@ -240,6 +240,8 @@ var events = []msg{
 	{name: "Touch", doc: `a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"`,
 		args: []field{f("ID", "int"), f("Pointer", "int"), f("Phase", "string"), f("Kind", "string"), f("X", "float"), f("Y", "float"),
 			f("Pressure", "float"), f("Buttons", "int"), f("Time", "float")}},
+	{name: "TouchBackPolicy", doc: "how strongly a finger landing at X, Y claims horizontal drags against the system back-navigation gesture (0=allow, 1=watch, 2=claim non-edge, 3=claim all)", wait: true,
+		args: []field{f("ID", "int"), f("X", "float"), f("Y", "float")}, reply: []field{f("Policy", "int")}},
 	{name: "Scroll", doc: "a mouse's or a trackpad's scrolling, in DIPs", args: []field{f("ID", "int"), f("X", "float"), f("Y", "float"),
 		f("DX", "float"), f("DY", "float"), f("Precise", "bool"), f("Phase", "string")}},
 	{name: "Key", doc: "a hardware keyboard's key: Down, its name (as ui names keys) and the text it types",

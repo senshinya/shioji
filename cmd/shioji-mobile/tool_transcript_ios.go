@@ -1341,7 +1341,7 @@ func (a *mobileApp) mobileToolReasoning(c *ui.Context, parent *mygo.Window, sess
 		p = morphP[0]
 	}
 	text := a.reasoningMarkdown(c.Key("reasoning"), parent, session, &rs.presented, body, !item.Final, fresh, palette(c).secondary, font, mobileStatusLineHeight(font), mark).
-		FillWidth().MinWidth(0).MarginStart(mobileToolTextColumn)
+		AlignSelf(ui.Stretch).MinWidth(0).MarginStart(mobileToolTextColumn)
 	if p > 0 {
 		const indentDelta = mobileToolTextColumn - (mobileToolGlyphSlot + 6)
 		text.Transform(ui.Translation(-indentDelta*p, 0))
@@ -1359,7 +1359,7 @@ func mobileToolCompaction(c *ui.Context, item domain.Item, live bool, font ui.Fo
 	title := mobileCompactionTitle(item, live)
 	text := ui.Text(c.Key("compaction"), title).Font(font.Family).FontSize(font.Size).
 		FixedLineHeight(mobileStatusLineHeight(font)).TextColor(palette(c).secondary).
-		MaxLines(2).FillWidth().MinWidth(0).MarginStart(mobileToolTextColumn).
+		MaxLines(2).AlignSelf(ui.Stretch).MinWidth(0).MarginStart(mobileToolTextColumn).
 		ContentTransition(ui.ContentTransition{Animation: &ui.Animation{Duration: mobileReplyFade}})
 	mobileToolGlyph(c.Key("timeline-icon"), toolCompactSymbol, title, font).Absolute().Left(mobileToolTimelineInset).Top(0)
 	return text

@@ -664,6 +664,14 @@ func (ed *editor) Selection() ui.TextInputSelection {
 	return ui.TextInputSelection{Range: ui.TextInputRange{Start: t.UTF16(p.start()), End: t.UTF16(p.end())}, Reversed: p.head < p.anchor}
 }
 
+func (ed *editor) SetTextSelection(r ui.TextInputRange) {
+	ed.sync()
+	ed.UnmarkText()
+	t := &ed.view.text
+	a, z := t.FromUTF16(min(r.Start, r.End)), t.FromUTF16(max(r.Start, r.End))
+	ed.setSels([]sel{ed.newSel(a, z)}, revealNone)
+}
+
 func (ed *editor) MarkedRange() (ui.TextInputRange, bool) {
 	if !ed.markedActive || len(ed.marked) == 0 {
 		return ui.TextInputRange{}, false

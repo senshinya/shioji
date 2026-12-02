@@ -616,6 +616,16 @@ func (b *Backend) handleSurface(op uint64, r *wire.Reader, w *wire.Writer) bool 
 		if s := sf(e.ID); s != nil {
 			s.touch(&e)
 		}
+	case wire.EventTouchBackPolicy:
+		var e wire.TouchBackPolicyEvent
+		e.Decode(r)
+		reply := wire.TouchBackPolicyReply{}
+		if s := sf(e.ID); s != nil {
+			policy := platform.TouchBackAllow
+			s.send(platform.SurfaceEvent{Kind: platform.TouchBackPolicyAt, X: e.X, Y: e.Y, BackPolicy: &policy})
+			reply.Policy = policy
+		}
+		reply.Encode(w)
 	case wire.EventScroll:
 		var e wire.ScrollEvent
 		e.Decode(r)

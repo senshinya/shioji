@@ -22,6 +22,15 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		rt.fromWindow(&ev)
 		return rt.dragRegionAt(float32(ev.X), float32(ev.Y))
 	}
+	if ev.Kind == platform.TouchBackPolicyAt {
+		// Asking whether a touch claims against system back navigation changes nothing.
+		rt.fromWindow(&ev)
+		policy := rt.touchBackPolicy(float32(ev.X), float32(ev.Y))
+		if ev.BackPolicy != nil {
+			*ev.BackPolicy = policy
+		}
+		return policy != platform.TouchBackAllow
+	}
 	if ev.Kind >= platform.TouchDown && ev.Kind <= platform.TouchCancel {
 		// Fingers, which only views that ask follow (Touches): the
 		// pointer events the backend makes of them come on their own.

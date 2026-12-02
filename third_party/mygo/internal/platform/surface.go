@@ -582,6 +582,27 @@ const (
 	// SurfaceInsetsChanged updates the content layout without changing
 	// the native surface size or invalidating the GPU renderer.
 	SurfaceInsetsChanged
+	// TouchBackPolicyAt asks how strongly a finger landing at X, Y claims
+	// horizontal gestures against the system's interactive back-navigation
+	// gesture, writing a TouchBack* constant into *BackPolicy without
+	// mutating UI state.
+	TouchBackPolicyAt
+)
+
+// TouchBackPolicyAt answers.
+const (
+	// TouchBackAllow leaves horizontal gestures to the system back recognizer.
+	TouchBackAllow = 0
+	// TouchBackWatch allows immediate back swipes, but claims the touch if the
+	// finger is held still long enough to trigger a long-press interaction.
+	TouchBackWatch = 1
+	// TouchBackClaimContent claims non-edge horizontal drags (e.g. a horizontal
+	// scroller currently at its leading edge) while keeping left-edge back.
+	TouchBackClaimContent = 2
+	// TouchBackClaimAll claims all horizontal drags including from the screen
+	// edge (e.g. scrolled horizontal containers, text selection handles, or
+	// editable inputs).
+	TouchBackClaimAll = 3
 )
 
 // EditCommands are the menu roles of edit commands, which native UI takes as
@@ -661,6 +682,8 @@ type SurfaceEvent struct {
 	// once the display can take it, which it tells by returning true from
 	// SurfaceEvent; the refreshes go on meanwhile.
 	Paced bool
+	// BackPolicy receives the TouchBack* result of TouchBackPolicyAt.
+	BackPolicy *int
 }
 
 // PointerKind is the kind of device of a pointer event.

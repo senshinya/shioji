@@ -1968,10 +1968,19 @@ public enum Event {
         w.float(time)
         return w.buf
     }
+    /// how strongly a finger landing at X, Y claims horizontal drags against the system back-navigation gesture (0=allow, 1=watch, 2=claim non-edge, 3=claim all)
+    public static func touchBackPolicy(id: Int, x: Double, y: Double) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(48)
+        w.int(id)
+        w.float(x)
+        w.float(y)
+        return w.buf
+    }
     /// a mouse's or a trackpad's scrolling, in DIPs
     public static func scroll(id: Int, x: Double, y: Double, dx: Double, dy: Double, precise: Bool, phase: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(48)
+        w.uvarint(49)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -1984,7 +1993,7 @@ public enum Event {
     /// a hardware keyboard's key: Down, its name (as ui names keys) and the text it types
     public static func key(id: Int, down: Bool, key: String, text: String, mods: Int, repeated: Bool) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(49)
+        w.uvarint(50)
         w.int(id)
         w.bool(down)
         w.string(key)
@@ -1996,7 +2005,7 @@ public enum Event {
     /// the keyboard put Text in Start to End of the document, or with no range in place of the marked text or the selection; answers TextStateReply
     public static func textReplace(id: Int, hasRange: Bool, start: Int, end: Int, text: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(50)
+        w.uvarint(51)
         w.int(id)
         w.bool(hasRange)
         w.int(start)
@@ -2007,7 +2016,7 @@ public enum Event {
     /// the input method composes Text over Start to End, or with no range over the marked text or the selection; SelStart and SelEnd are in Text; answers TextStateReply
     public static func textMark(id: Int, hasRange: Bool, start: Int, end: Int, text: String, selStart: Int, selEnd: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(51)
+        w.uvarint(52)
         w.int(id)
         w.bool(hasRange)
         w.int(start)
@@ -2020,14 +2029,14 @@ public enum Event {
     /// the marked text stays as text; answers TextStateReply
     public static func textUnmark(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(52)
+        w.uvarint(53)
         w.int(id)
         return w.buf
     }
     /// the keyboard deleted Before units before the selection and After after it; answers TextStateReply
     public static func textDelete(id: Int, before: Int, after: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(53)
+        w.uvarint(54)
         w.int(id)
         w.int(before)
         w.int(after)
@@ -2036,7 +2045,7 @@ public enum Event {
     /// the keyboard moved the selection; answers TextStateReply
     public static func textSelect(id: Int, start: Int, end: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(54)
+        w.uvarint(55)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2045,7 +2054,7 @@ public enum Event {
     /// an editing action of the keyboard or the edit menu: "newline", "tab", "deleteBackward", "deleteForward", "cut", "copy", "paste", "selectAll", "left", …; answers TextStateReply
     public static func textCommand(id: Int, command: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(55)
+        w.uvarint(56)
         w.int(id)
         w.string(command)
         return w.buf
@@ -2053,14 +2062,14 @@ public enum Event {
     /// the text around the selection, and the selection
     public static func textState(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(56)
+        w.uvarint(57)
         w.int(id)
         return w.buf
     }
     /// a part of the document outside the text the host has
     public static func textRange(id: Int, start: Int, end: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(57)
+        w.uvarint(58)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2069,7 +2078,7 @@ public enum Event {
     /// where the range is on screen: its first line's rectangle
     public static func textBounds(id: Int, start: Int, end: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(58)
+        w.uvarint(59)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2078,7 +2087,7 @@ public enum Event {
     /// the offset nearest a point of the window
     public static func textIndexAt(id: Int, x: Double, y: Double) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(59)
+        w.uvarint(60)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2087,21 +2096,21 @@ public enum Event {
     /// the keyboard went away
     public static func textInputEnded(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(60)
+        w.uvarint(61)
         w.int(id)
         return w.buf
     }
     /// the accessible elements, encoded as Nodes: for each, its ID, parent, role, label, value, hint, frame and actions
     public static func accessibilityTree(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(61)
+        w.uvarint(62)
         w.int(id)
         return w.buf
     }
     /// an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", …
     public static func accessibilityAction(id: Int, node: Int, action: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(62)
+        w.uvarint(63)
         w.int(id)
         w.int(node)
         w.string(action)
@@ -2156,6 +2165,14 @@ public struct PermissionRequestedReply {
 public struct SurfaceDestroyedReply {
     public init() {}
     init(_ r: inout WireReader) {
+    }
+}
+
+public struct TouchBackPolicyReply {
+    public var policy: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        policy = r.int()
     }
 }
 

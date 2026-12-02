@@ -16,7 +16,7 @@ import (
 // handleReach is how far from a handle, in DIPs, a finger takes it, and
 // caretHandleFor how long Android's caret handle shows after the caret moved.
 const (
-	handleReach    = 22
+	handleReach    = 24
 	caretHandleFor = 4 * time.Second
 )
 
@@ -37,6 +37,9 @@ type touchText struct {
 	caretAt time.Time
 	// held is the handle a finger holds.
 	held int
+	// grabDY is the vertical offset from the initial touch point to the
+	// dragged handle's line center, in window DIPs.
+	grabDY float64
 }
 
 // handles returns the selection or caret endpoints in window coordinates.
@@ -63,17 +66,29 @@ func (rt *engine) handles() (start, end platform.RectF, collapsed, ok bool) {
 	}
 	a := s.textAdapter
 	sel := a.Selection().Range
-	var got bool
-	if start, _, got = a.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
-		return start, end, false, false
+	start, _, startOK := a.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start})
+	end, _, endOK := a.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End})
+	if !startOK {
+		start = platform.RectF{}
 	}
-	if end, _, got = a.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End}); !got {
+	if !endOK {
+		end = platform.RectF{}
+	}
+	if !startOK && !endOK {
 		return start, end, false, false
 	}
 	// Hidden as what holds the text scrolled it away.
 	r := transformRect(s.world, Rect{s.x, s.y, s.w, s.h})
 	w := rt.toWindow(platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)})
-	if end.Y+end.H < w.Y-1 || start.Y > w.Y+w.H+1 {
+	if startOK && (start.Y+start.H < w.Y-1 || start.Y > w.Y+w.H+1) {
+		start = platform.RectF{}
+		startOK = false
+	}
+	if endOK && (end.Y+end.H < w.Y-1 || end.Y > w.Y+w.H+1) {
+		end = platform.RectF{}
+		endOK = false
+	}
+	if !startOK && !endOK {
 		return start, end, false, false
 	}
 	return start, end, sel.Start == sel.End, true
@@ -187,18 +202,27 @@ func (rt *engine) handleAt(x, y float32) int {
 	}
 	const reachSquared = handleReach * handleReach
 	if collapsed {
-		if rt.caretHandle(rt.now()) && distance(b.X, b.Y+b.H+9) < reachSquared {
+		if b.H > 0 && rt.caretHandle(rt.now()) && distance(b.X, b.Y+b.H+9) < reachSquared {
 			return handleCaret
 		}
 		return handleNone
 	}
+	cupertino := runtime.GOOS == "ios" || overscrollKind == overscrollBounce
 	// Adjacent handles can overlap, especially for a single ideograph.
 	from, to := float64(reachSquared), float64(reachSquared)
 	if a.H > 0 {
-		from = min(distance(a.X, a.Y), distance(a.X, a.Y+a.H))
+		if cupertino {
+			from = min(distance(a.X, a.Y-4), distance(a.X, a.Y), distance(a.X, a.Y+a.H/2))
+		} else {
+			from = min(distance(a.X-9, a.Y+a.H+9), distance(a.X, a.Y+a.H))
+		}
 	}
 	if b.H > 0 {
-		to = distance(b.X, b.Y+b.H)
+		if cupertino {
+			to = min(distance(b.X, b.Y+b.H+4), distance(b.X, b.Y+b.H), distance(b.X, b.Y+b.H/2))
+		} else {
+			to = min(distance(b.X+9, b.Y+b.H+9), distance(b.X, b.Y+b.H))
+		}
 	}
 	if to < reachSquared && to <= from {
 		return handleEnd
@@ -207,6 +231,26 @@ func (rt *engine) handleAt(x, y float32) int {
 		return handleStart
 	}
 	return handleNone
+}
+
+// startHandleDrag records which handle a finger grabbed and preserves its
+// vertical offset from that handle's line center so dragging either top or
+// bottom Cupertino knobs stays aligned with the line under the handle.
+func (rt *engine) startHandleDrag(h int, x, y float32) {
+	rt.touchText.held = h
+	rt.touchText.grabDY = -12
+	a, b, collapsed, ok := rt.handles()
+	if !ok {
+		return
+	}
+	_, wy := rt.windowPoint(x, y)
+	target := b
+	if !collapsed && h == handleStart {
+		target = a
+	}
+	if target.H > 0 {
+		rt.touchText.grabDY = (target.Y + target.H/2) - wy
+	}
 }
 
 // dragHandle moves the selection's end a finger holds to under it.
@@ -225,9 +269,8 @@ func (rt *engine) dragHandle(x, y float32) {
 	}
 	a := s.textAdapter
 	sel := a.Selection().Range
-	// The line above the finger, which hides what is under it.
 	wx, wy := rt.windowPoint(x, y)
-	i, found := a.IndexForPoint(wx, wy-12)
+	i, found := a.IndexForPoint(wx, wy+t.grabDY)
 	if !found {
 		return
 	}
@@ -236,21 +279,19 @@ func (rt *engine) dragHandle(x, y float32) {
 	case handleCaret:
 		to = platform.TextRange{Start: i, End: i}
 	case handleStart:
-		if i >= sel.End {
-			i = sel.End - 1
+		if i < sel.End {
+			to.Start = i
 		}
-		to.Start = i
 	case handleEnd:
-		if i <= sel.Start {
-			i = sel.Start + 1
+		if i > sel.Start {
+			to.End = i
 		}
-		to.End = i
 	}
 	if to != sel {
 		a.SetTextSelection(to)
 		rt.haptic("selection")
 	}
-	rt.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(wx, wy) })
+	rt.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(wx, wy+t.grabDY) })
 	t.caretAt = rt.now()
 	rt.requestFrame()
 }
@@ -260,12 +301,12 @@ func (rt *engine) dragReadOnlyHandle(s *state, x, y float32) {
 	if !selected {
 		return
 	}
-	yAboveFinger := y - 12/rt.zoomFactor()
+	yTarget := y + float32(rt.touchText.grabDY)/rt.zoomFactor()
 	var point textPoint
 	if s.textScope != 0 {
-		point = rt.textSelectionAt(s.textScope, x, yAboveFinger)
+		point = rt.textSelectionAt(s.textScope, x, yTarget)
 	} else {
-		point = textHit(s, x, yAboveFinger)
+		point = textHit(s, x, yTarget)
 	}
 	if point.id == 0 {
 		return
@@ -337,12 +378,17 @@ func (rt *engine) showEditMenu(s *state) {
 }
 
 // textTapped notes a finger's tap on the text input s, which it placed the
-// caret of: tapped again on the caret, the menu shows what can be done there.
+// caret of: tapped again on the caret, or double-tapped to select a word, the
+// menu shows what can be done there.
 func (rt *engine) textTapped(s *state, focused bool, sel platform.TextRange) {
 	t := &rt.touchText
 	t.id = s.id
 	t.caretAt = rt.now()
-	if focused && s.textAdapter != nil && s.textAdapter.Selection().Range == sel && sel.Start == sel.End {
+	if s.textAdapter == nil {
+		return
+	}
+	cur := s.textAdapter.Selection().Range
+	if cur.Start != cur.End || (focused && cur == sel && sel.Start == sel.End) {
 		rt.showEditMenu(s)
 	}
 }

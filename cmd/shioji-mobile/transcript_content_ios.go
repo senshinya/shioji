@@ -309,7 +309,7 @@ func (a *mobileApp) reasoningMarkdownTheme(c *ui.Context, color ui.Color, font u
 
 func (a *mobileApp) reasoningMarkdown(c *ui.Context, parent *mygo.Window, session domain.Session, presented *string, text string, live, fresh bool, color ui.Color, font ui.Font, lineHeight float32, mark *markdown.RangeDecoration) ui.Element {
 	body := c.Key("reasoning-markdown")
-	frame := ui.Column(body).FillWidth()
+	frame := ui.Column(body).AlignSelf(ui.Stretch).MinWidth(0)
 	state := ui.Local(frame, "reasoning-md", func() mobileReasoningMarkdownState {
 		return mobileReasoningMarkdownState{options: markdown.Options{WrapCode: true}}
 	})
@@ -546,7 +546,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	bodyFont := font
 	bodyLineHeight := lineHeight
 	if delta := toolResultPanel(c.Key("body"), visible, mark != nil, nil, func(c *ui.Context) {
-		ui.Column(c).FillWidth().Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
+		ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
 			if item.Text != "" {
 				row := c.Key("tool-summary")
 				block := ui.Column(row).FillWidth()

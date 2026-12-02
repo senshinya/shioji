@@ -4,6 +4,7 @@
 // methods) and the questions of VoiceOver.
 
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import QuartzCore
 
 final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate {
@@ -13,6 +14,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     var onTextInputDismissed: (() -> Void)?
     private var fingers: [ObjectIdentifier: Int] = [:]
     private var nextFinger = 1
+    private lazy var touchClaim = SurfaceTouchClaimRecognizer(surface: self)
 
     // The input being edited, as Go last told it: the text around the
     // selection, from base, and offsets in UTF-16 units of the document,
@@ -72,6 +74,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         wheel.allowedTouchTypes = []
         wheel.maximumNumberOfTouches = 0
         addGestureRecognizer(wheel)
+        addGestureRecognizer(touchClaim)
         addInteraction(UIPointerInteraction(delegate: self))
     }
 
@@ -129,6 +132,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     }
 
     override func close() {
+        touchClaim.cancelPendingClaim()
         link?.invalidate()
         link = nil
         if isFirstResponder { resignFirstResponder() }
@@ -692,6 +696,170 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     func hideMagnifier() {
         loupe?.invalidate()
         loupe = nil
+    }
+
+    fileprivate func touchBackPolicy(at point: CGPoint) -> Int {
+        Go.answer(Event.touchBackPolicy(id: id, x: Double(point.x), y: Double(point.y))) {
+            TouchBackPolicyReply(&$0).policy
+        } ?? 0
+    }
+
+    fileprivate func isNavigationPopGesture(_ other: UIGestureRecognizer) -> Bool {
+        var r: UIResponder? = next
+        var nav: UINavigationController?
+        while let cur = r {
+            if let n = cur as? UINavigationController {
+                nav = n
+                break
+            }
+            if let vc = cur as? UIViewController, let n = vc.navigationController {
+                nav = n
+                break
+            }
+            r = cur.next
+        }
+        guard let nav else { return false }
+        if other === nav.interactivePopGestureRecognizer { return true }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), other === nav.interactiveContentPopGestureRecognizer { return true }
+        #endif
+        if let navView = nav.view, other.view === navView, other is UIPanGestureRecognizer {
+            return true
+        }
+        return false
+    }
+}
+
+/// Arbitrates touches on a MyGo surface against UINavigationController's
+/// interactive pop gestures so scrolled horizontal tables, text selection
+/// handles, editable inputs, and post-long-press drags are never hijacked by
+/// back navigation, while normal back-swipes still work with zero lag.
+private final class SurfaceTouchClaimRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private static let allow = 0
+    private static let watch = 1
+    private static let claimContent = 2
+    private static let claimAll = 3
+    private static let edgeReach: CGFloat = 24
+    private static let directionSlop: CGFloat = 6
+    private static let longPressClaimDelay: TimeInterval = 0.45
+
+    private weak var surface: SurfaceWindow?
+    private var trackedTouches: Set<UITouch> = []
+    private var primaryTouch: UITouch?
+    private var startPoint: CGPoint = .zero
+    private var timerToken: UInt64 = 0
+
+    init(surface: SurfaceWindow) {
+        self.surface = surface
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    func cancelPendingClaim() {
+        timerToken &+= 1
+    }
+
+    private func scheduleLongPressClaim() {
+        timerToken &+= 1
+        let token = timerToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.longPressClaimDelay) { [weak self] in
+            guard let self, self.timerToken == token, self.state == .possible else { return }
+            self.state = .began
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        trackedTouches.formUnion(touches)
+        if state == .began || state == .changed { return }
+        if trackedTouches.count > 1 {
+            cancelPendingClaim()
+            state = .began
+            return
+        }
+        guard let surface, let touch = touches.first else {
+            state = .failed
+            return
+        }
+        primaryTouch = touch
+        let p = touch.location(in: surface)
+        startPoint = p
+        let policy = surface.touchBackPolicy(at: p)
+        let rtl = surface.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let fromEdge = rtl ? (p.x >= surface.bounds.width - Self.edgeReach) : (p.x <= Self.edgeReach)
+        if policy == Self.claimAll || (policy == Self.claimContent && !fromEdge) {
+            state = .began
+            return
+        }
+        if policy == Self.watch || (policy == Self.claimContent && fromEdge) {
+            scheduleLongPressClaim()
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if state == .began || state == .changed {
+            state = .changed
+            return
+        }
+        guard state == .possible, let surface, let primary = primaryTouch, touches.contains(primary) else { return }
+        let p = primary.location(in: surface)
+        let dx = p.x - startPoint.x
+        let dy = p.y - startPoint.y
+        let adx = abs(dx)
+        let ady = abs(dy)
+        if max(adx, ady) < Self.directionSlop { return }
+        cancelPendingClaim()
+        let rtl = surface.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let backDelta = rtl ? -dx : dx
+        if backDelta > 0 && adx > ady {
+            state = .failed
+        } else {
+            state = .began
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        trackedTouches.subtract(touches)
+        if !trackedTouches.isEmpty { return }
+        cancelPendingClaim()
+        if state == .began || state == .changed {
+            state = .ended
+        } else if state == .possible {
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        trackedTouches.subtract(touches)
+        if !trackedTouches.isEmpty { return }
+        cancelPendingClaim()
+        if state == .began || state == .changed {
+            state = .cancelled
+        } else if state == .possible {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        cancelPendingClaim()
+        trackedTouches.removeAll()
+        primaryTouch = nil
+        startPoint = .zero
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        surface?.isNavigationPopGesture(otherGestureRecognizer) ?? false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        !(surface?.isNavigationPopGesture(otherGestureRecognizer) ?? false)
     }
 }
 

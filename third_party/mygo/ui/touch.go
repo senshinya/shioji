@@ -143,9 +143,11 @@ type touchPan struct {
 	target uint64
 	axes   Orientation
 	// holds is the element waiting for a long press; dragging says a long
-	// press gave the finger to the mouse's handling, to drag what it holds.
-	holds    uint64
-	dragging bool
+	// press gave the finger to the mouse's handling, to drag what it holds;
+	// longPressed marks a finger whose long press fired without starting a drag.
+	holds       uint64
+	dragging    bool
+	longPressed bool
 	// edge says it swipes back from the screen's edge.
 	edge bool
 	// aimX and aimY are how far from the finger what it took is (aimTouch).
@@ -189,7 +191,7 @@ func (rt *engine) touchEvent(ev platform.SurfaceEvent, x, y float32) bool {
 		t.sample(sampleAt, x, y)
 		rt.catchBounces()
 		if h := rt.handleAt(x, y); h != handleNone {
-			rt.touchText.held = h
+			rt.startHandleDrag(h, x, y)
 			return true
 		}
 		t.textBefore = rt.focused
@@ -230,6 +232,9 @@ func (rt *engine) touchEvent(ev platform.SurfaceEvent, x, y float32) bool {
 		}
 		if t.dragging {
 			return false
+		}
+		if t.longPressed {
+			return true
 		}
 		if t.edge {
 			rt.moveEdgeSwipe(t, x)
@@ -289,6 +294,7 @@ func (rt *engine) touchEvent(ev platform.SurfaceEvent, x, y float32) bool {
 		rt.releaseCaught(&was)
 		if rt.touchText.held != handleNone {
 			rt.touchText.held = handleNone
+			rt.touchText.grabDY = 0
 			rt.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 			if s := rt.states[rt.touchText.id]; s != nil {
 				rt.showEditMenu(s)
@@ -356,7 +362,11 @@ const touchReach = 14
 func (rt *engine) aimTouch(kind platform.SurfaceEventKind, x, y float32) (float32, float32) {
 	t := &rt.touch
 	if kind == platform.PointerDown {
-		t.aimX, t.aimY = rt.nearestPressable(x, y)
+		if rt.handleAt(x, y) != handleNone {
+			t.aimX, t.aimY = 0, 0
+		} else {
+			t.aimX, t.aimY = rt.nearestPressable(x, y)
+		}
 	} else if !t.down && kind != platform.PointerUp {
 		t.aimX, t.aimY = 0, 0
 	}
@@ -400,6 +410,7 @@ func (rt *engine) cancelTouch() {
 	rt.releaseCaught(&was)
 	if rt.touchText.held != handleNone {
 		rt.touchText.held = handleNone
+		rt.touchText.grabDY = 0
 		rt.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 	}
 	if r := rt.swipeRouter; was.edge && r != nil {
@@ -919,7 +930,7 @@ func (rt *engine) longPressTarget(x, y float32) uint64 {
 		if s == nil || s.flags&flagDisabled != 0 {
 			continue
 		}
-		if s.longPress || s.drags() || s.flags&(flagContextMenu|flagEditable|flagSelectable) != 0 {
+		if s.longPress || s.drags() || s.textClient != nil || s.flags&(flagContextMenu|flagEditable|flagSelectable) != 0 {
 			return id
 		}
 	}
@@ -941,13 +952,14 @@ func (rt *engine) longPress(t *touchPan) {
 		// It takes the press: no click as the finger lifts.
 		rt.cancelPress()
 		t.swallow = true
+		t.longPressed = true
 		rt.requestFrame()
 	case s.drags():
 		// What it holds now follows it (dragFrom): moves go to the mouse's
 		// handling.
 		t.dragging = true
 		rt.pointerMove(x, y)
-	case s.flags&flagEditable != 0 || s.flags&flagSelectable != 0:
+	case s.textClient != nil || s.flags&(flagEditable|flagSelectable) != 0:
 		// A word chosen, as a double click does.
 		rt.cancelPress()
 		// As the second press of two on it, whatever it was pressed before.
@@ -955,6 +967,7 @@ func (rt *engine) longPress(t *touchPan) {
 		rt.pointerDown(x, y, 0, rt.mods, 2)
 		rt.pointerUp(0, 2, false)
 		t.swallow = true
+		t.longPressed = true
 		if focused := rt.states[rt.focused]; focused != nil {
 			rt.touchText.id = focused.id
 			rt.showEditMenu(focused)
@@ -963,6 +976,7 @@ func (rt *engine) longPress(t *touchPan) {
 		// The context menu, as the secondary button does.
 		rt.cancelPress()
 		t.swallow = true
+		t.longPressed = true
 		rt.pointerDown(x, y, 1, rt.mods, 1)
 		rt.pointerUp(1, 1, false)
 	}

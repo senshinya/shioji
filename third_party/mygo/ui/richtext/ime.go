@@ -14,7 +14,10 @@ import (
 // with the composition, which is a virtual insertion at the caret until it
 // is committed, as one step of undo with its start.
 
-var _ ui.TextInputClient = (*view)(nil)
+var (
+	_ ui.TextInputClient          = (*view)(nil)
+	_ ui.TextInputSelectionSetter = (*view)(nil)
+)
 
 // units returns the UTF-16 offset of rune i of the text shown.
 func (v *view) units(i int) int {
@@ -93,6 +96,21 @@ func (v *view) Selection() ui.TextInputSelection {
 	}
 	a, z := v.selection()
 	return ui.TextInputSelection{Range: ui.TextInputRange{Start: v.units(a), End: v.units(z)}, Reversed: v.caret == a && a != z}
+}
+
+func (v *view) SetTextSelection(r ui.TextInputRange) {
+	v.sync()
+	v.commitCompose()
+	if r.Start > r.End {
+		r.Start, r.End = r.End, r.Start
+	}
+	a, z := v.runeOfUnits(r.Start), v.runeOfUnits(r.End)
+	v.selAnchor, v.caret = a, z
+	v.affinity = ui.TextDownstream
+	v.hasDesired = false
+	v.coalesce = false
+	v.reveal = true
+	v.publish()
 }
 
 func (v *view) MarkedRange() (ui.TextInputRange, bool) {

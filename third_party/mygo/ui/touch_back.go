@@ -3,6 +3,8 @@ package ui
 import (
 	"math"
 	"time"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // Going back with a gesture, in a Router: iOS's swipe from the left edge,
@@ -43,6 +45,9 @@ func (rt *engine) startEdgeSwipe(t *touchPan) bool {
 	if r == nil || t.x0 > edgeReach || overscrollKind != overscrollBounce || rt.layoutDir() {
 		return false
 	}
+	if t.longPressed || rt.touchBackPolicy(t.x0, t.y0) == platform.TouchBackClaimAll {
+		return false
+	}
 	if t.waiting {
 		t.waiting = false // it never pressed
 	} else {
@@ -51,6 +56,58 @@ func (rt *engine) startEdgeSwipe(t *touchPan) bool {
 	t.edge = true
 	r.swiping, r.settling = true, false
 	return true
+}
+
+// touchBackPolicy reports how strongly a touch at content point x, y claims
+// horizontal gestures against the system's interactive back-navigation gesture.
+// It inspects current layout and touch state without mutating anything.
+func (rt *engine) touchBackPolicy(x, y float32) int {
+	// Active or targeted text selection handles always claim the gesture,
+	// even when a handle sits near the left edge of the screen.
+	if rt.touchText.held != handleNone || rt.handleAt(x, y) != handleNone {
+		return platform.TouchBackClaimAll
+	}
+	// An active long-press or drag already owns the finger.
+	if rt.touch.down && (rt.touch.longPressed || rt.touch.dragging) {
+		return platform.TouchBackClaimAll
+	}
+	policy := platform.TouchBackAllow
+	for _, id := range rt.hitChain(x, y) {
+		s := rt.states[id]
+		if s == nil || s.flags&flagDisabled != 0 {
+			continue
+		}
+		// Editable text inputs own horizontal drags for selection/caret editing.
+		if s.textClient != nil || s.flags&flagEditable != 0 {
+			return platform.TouchBackClaimAll
+		}
+		// Horizontal draggables and sliders own horizontal drags.
+		if s.flags&flagDraggable != 0 && (s.dragRec == nil || s.dragRec.axes == 0 || s.dragRec.axes&Horizontal != 0) {
+			return platform.TouchBackClaimAll
+		}
+		if s.flags&flagTrackPointer != 0 && s.w >= s.h {
+			return platform.TouchBackClaimAll
+		}
+		// Horizontally scrollable content (e.g. markdown tables, code blocks):
+		// once scrolled away from the leading edge (or overscrolling/flinging),
+		// dragging back left-to-right must scroll the container rather than pop
+		// the navigation stack, even from the left edge. At scrollX == 0, still
+		// claim non-edge horizontal drags so full-screen content pop (iOS 26+)
+		// does not steal table gestures while preserving standard left-edge back.
+		if s.flags&flagScrollX != 0 && s.contentW > float64(s.w) {
+			flingingX := rt.flinging.on && rt.flinging.target == id && rt.flinging.vx != 0
+			if s.scrollX > 0.5 || s.overRaw[0] != 0 || flingingX {
+				return platform.TouchBackClaimAll
+			}
+			if policy < platform.TouchBackClaimContent {
+				policy = platform.TouchBackClaimContent
+			}
+		}
+	}
+	if policy < platform.TouchBackWatch && rt.longPressTarget(x, y) != 0 {
+		return platform.TouchBackWatch
+	}
+	return policy
 }
 
 // layoutDir reports whether the window lays out right to left, whose edge
