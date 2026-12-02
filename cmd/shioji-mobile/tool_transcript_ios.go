@@ -18,13 +18,19 @@ import (
 )
 
 const (
-	mobileToolTextSize      = 11
-	mobileToolGlyphSlot     = transcriptGlyphSlot
-	mobileToolTimelineInset = 10
-	mobileToolTextColumn    = mobileToolTimelineInset + mobileToolGlyphSlot + 8
-	mobileToolRowGap        = 8
-	mobileToolSummaryGap    = 6
+	mobileToolTextSize          = 11
+	mobileToolGlyphSlot         = transcriptGlyphSlot
+	mobileToolTimelineInset     = 10
+	mobileToolTextColumn        = mobileToolTimelineInset + mobileToolGlyphSlot + 8
+	mobileToolRowGap            = 8
+	mobileToolSummaryGap        = 6
+	mobileToolRevealBottomInset = 8
 )
+
+func mobileToolDisclosureEase(t float32) float32 {
+	u := 1 - max(0, min(1, t))
+	return 1 - u*u
+}
 
 var (
 	toolThinkingSymbol = mobileToolTimelineSymbol(conversationui.ThinkingIconPath)
@@ -179,6 +185,7 @@ type mobileObserveStamp struct {
 	liveEmptyReasoning bool
 	liveCompaction     string
 	canAnimate         bool
+	fromReplyFooter    bool
 	reduceMotion       bool
 }
 
@@ -244,6 +251,13 @@ func (t *mobileToolTimeline) syncToolStopMotion(c *ui.Context, stop *mobileSessi
 	}
 }
 
+type mobilePendingToolReveal struct {
+	group    string
+	headingY float32
+	start    time.Time
+	duration time.Duration
+}
+
 type mobileToolTimeline struct {
 	thread            string
 	bodies            map[string]*bool
@@ -256,9 +270,12 @@ type mobileToolTimeline struct {
 	cachedDisplay     []mobileTranscriptDisplayRow
 	cachedBaseToDisp  []int
 	hasLiveOpenGroup  bool
+	activeTurn        string
 	runningGroup      string
 	runningTurn       string
+	runningReasoning  string
 	toolStop          *mobileToolStopMotion
+	pendingReveal     *mobilePendingToolReveal
 	keepStatus        map[string]bool
 	groupKeys         map[string]string
 	morphs            map[string]*mobileToolGroupMorph
@@ -323,7 +340,7 @@ func (t *mobileToolTimeline) activeMorph(c *ui.Context, groupKey string) (*mobil
 	return m, p
 }
 
-func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate bool, rawItems ...[]domain.Item) {
+func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate, fromReplyFooter bool, rawItems ...[]domain.Item) {
 	now := c.Now()
 	reduce := c.Preferences().ReduceMotion
 	stamp := mobileObserveStamp{
@@ -339,6 +356,7 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 		liveEmptyReasoning: liveEmptyReasoning,
 		liveCompaction:     liveCompaction,
 		canAnimate:         canAnimate,
+		fromReplyFooter:    fromReplyFooter,
 		reduceMotion:       reduce,
 	}
 	if t.observeValid && t.observeStamp == stamp {
@@ -411,7 +429,7 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 			continue
 		}
 		presentGroups[group.Key] = true
-		if t.seenGroups != nil && !t.seenGroups[group.Key] && toolsShowProgress && group.Live && group.Open {
+		if t.seenGroups != nil && !t.seenGroups[group.Key] && toolsShowProgress && group.Live && group.Open && fromReplyFooter {
 			if t.keepStatus == nil {
 				t.keepStatus = make(map[string]bool)
 			}
@@ -510,7 +528,7 @@ func (t *mobileToolTimeline) Toggle(key string) {
 	t.displayValid = false
 }
 
-func (t *mobileToolTimeline) ToggleAnimated(c *ui.Context, key string, toOpen bool, maxHeight float32) {
+func (t *mobileToolTimeline) ToggleAnimated(c *ui.Context, key string, toOpen bool, maxHeight float32, fromEnd bool) time.Duration {
 	t.Toggle(key)
 	target := float32(0)
 	if toOpen {
@@ -533,7 +551,7 @@ func (t *mobileToolTimeline) ToggleAnimated(c *ui.Context, key string, toOpen bo
 	}
 	if c.Preferences().ReduceMotion {
 		delete(t.motions, key)
-		return
+		return 0
 	}
 	distance := max(target-from, from-target)
 	duration := time.Duration(float32(mobileToolDisclosureDuration) * distance)
@@ -543,8 +561,10 @@ func (t *mobileToolTimeline) ToggleAnimated(c *ui.Context, key string, toOpen bo
 		start:     now,
 		duration:  duration,
 		maxHeight: maxHeight,
+		fromEnd:   fromEnd,
 	}
 	c.AnimationFrame()
+	return duration
 }
 
 type mobileToolDisclosure struct {
@@ -552,6 +572,7 @@ type mobileToolDisclosure struct {
 	start     time.Time
 	duration  time.Duration
 	maxHeight float32
+	fromEnd   bool
 }
 
 func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
@@ -564,11 +585,10 @@ func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
 
 func (m *mobileToolDisclosure) sample(now time.Time) (float32, bool) {
 	position, active := m.position(now)
-	u := 1 - position
-	return 1 - u*u, active
+	return mobileToolDisclosureEase(position), active
 }
 
-func mobileToolRevealBudget(c *ui.Context, list *ui.ListState, dock ui.Element, heading ui.Rect) float32 {
+func mobileToolRevealBudget(c *ui.Context, list *ui.ListState, dock ui.Element, heading ui.Rect, clampedReveal bool, startInset float32) float32 {
 	if list == nil {
 		return 0
 	}
@@ -585,13 +605,86 @@ func mobileToolRevealBudget(c *ui.Context, list *ui.ListState, dock ui.Element, 
 	if heading.H <= 0 {
 		return max(120, visibleBottom-bounds.Y)
 	}
+	headingTop := heading.Y
+	if clampedReveal {
+		// Opening with a clamped reveal can lift the heading up to the top safe
+		// inset; budget the post-glide visible height so newly uncovered rows are
+		// not clipped during the disclosure animation.
+		headingTop = min(headingTop, bounds.Y+startInset)
+	}
 	// Cover the visible room below the tapped heading plus a small buffer so
 	// trailing rows glide smoothly behind the composer without dead frames.
-	room := visibleBottom - (heading.Y + heading.H + mobileToolRowGap) + 12
+	room := visibleBottom - (headingTop + heading.H + mobileToolRowGap) + 12
 	return min(bounds.H, max(120, room))
 }
 
-func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclient.ToolGroup, morph *mobileToolGroupMorph, immediate bool, defaultMaxHeight float32) (float32, float32) {
+func (t *mobileToolTimeline) applyPendingToolReveal(c *ui.Context, state *ui.ListState, displayRows []mobileTranscriptDisplayRow, offset int, startInset float32, newer bool) {
+	pending := t.pendingReveal
+	if pending == nil {
+		return
+	}
+	t.pendingReveal = nil
+	if state == nil {
+		return
+	}
+	headingIdx := -1
+	for i, d := range displayRows {
+		if d.kind == mobileRowToolHeading && d.group.Key == pending.group {
+			if !d.group.Open {
+				return
+			}
+			headingIdx = i
+			break
+		}
+	}
+	if headingIdx < 0 {
+		return
+	}
+	firstChild := headingIdx + 1
+	endChild := firstChild
+	for endChild < len(displayRows) {
+		d := displayRows[endChild]
+		if d.group.Key != pending.group || (d.kind != mobileRowToolItem && d.kind != mobileRowToolStatus) {
+			break
+		}
+		endChild++
+	}
+	if endChild <= firstChild {
+		return
+	}
+	// When the expanded group sits at the tail of the transcript with only its
+	// turn footer (and optional separator gap) below it, include that trailing
+	// footer in the reveal span so short tail groups land cleanly at the true
+	// transcript end without clipping the footer or flashing "最新消息".
+	revealEnd := endChild
+	if !newer {
+		tail := endChild
+		for tail < len(displayRows) && (displayRows[tail].kind == mobileRowToolGap || displayRows[tail].row.Footer != "") {
+			tail++
+		}
+		if tail == len(displayRows) {
+			revealEnd = tail
+		}
+	}
+	remaining := pending.duration
+	if !pending.start.IsZero() {
+		remaining = max(0, pending.duration-max(0, c.Now().Sub(pending.start)))
+	}
+	if c.Preferences().ReduceMotion {
+		remaining = 0
+	}
+	state.KeepRowRevealWithinContent(
+		headingIdx+offset,
+		pending.headingY,
+		firstChild+offset,
+		revealEnd+offset,
+		startInset,
+		mobileToolRevealBottomInset,
+		ui.Animation{Duration: remaining, Ease: mobileToolDisclosureEase},
+	)
+}
+
+func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclient.ToolGroup, morph *mobileToolGroupMorph, immediate bool, defaultMaxHeight float32) (float32, float32, bool) {
 	target := float32(0)
 	if group.Open {
 		target = 1
@@ -602,7 +695,7 @@ func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclie
 	if immediate || c.Preferences().ReduceMotion {
 		delete(t.motions, group.Key)
 		t.lastOpen[group.Key] = group.Open
-		return target, 0
+		return target, 0, false
 	}
 	now := c.Now()
 	m := t.motions[group.Key]
@@ -644,19 +737,20 @@ func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclie
 	}
 	t.lastOpen[group.Key] = group.Open
 	if m == nil {
-		return target, 0
+		return target, 0, false
 	}
 	progress, active := m.sample(now)
 	maxHeight := m.maxHeight
 	if maxHeight <= 0 {
 		maxHeight = defaultMaxHeight
 	}
+	fromEnd := m.fromEnd
 	if active {
 		c.AnimationFrame()
 	} else {
 		delete(t.motions, group.Key)
 	}
-	return progress, maxHeight
+	return progress, maxHeight, fromEnd
 }
 
 func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item,
@@ -690,7 +784,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 	display := make([]mobileTranscriptDisplayRow, 0, len(transcript))
 	baseToDisplay := make([]int, len(transcript))
 	var reveals []ui.ListReveal
-	defaultBudget := mobileToolRevealBudget(c, list, dock, ui.Rect{})
+	defaultBudget := mobileToolRevealBudget(c, list, dock, ui.Rect{}, false, 0)
 	if t.trailing == nil {
 		t.trailing = make(map[string]mobileToolTrailingProgress)
 	}
@@ -714,7 +808,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 			hasLiveOpen = true
 		}
 		morph, morphP := t.activeMorph(c, group.Key)
-		progress, maxHeight := t.groupRevealProgress(c, group, morph, immediate, defaultBudget)
+		progress, maxHeight, fromEnd := t.groupRevealProgress(c, group, morph, immediate, defaultBudget)
 		live := observed && group.Live
 		outgoingOpacity := float32(0)
 		outgoingPhase := ""
@@ -854,6 +948,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 					End:       bodyEnd + offset,
 					Progress:  progress,
 					MaxHeight: maxHeight,
+					FromEnd:   fromEnd,
 				})
 			}
 		}
@@ -964,7 +1059,7 @@ func (a *mobileApp) toolTimeline(s domain.Session) *mobileToolTimeline {
 }
 
 func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow, timeline *mobileToolTimeline,
-	list *ui.ListState, dock ui.Element, rowIndex int, phase string, started *time.Time, observed bool) {
+	list *ui.ListState, dock ui.Element, rowIndex int, startInset float32, phase string, started *time.Time, observed bool) {
 	group := d.group
 	title := fmt.Sprintf("%d 次工具调用", group.Count)
 	live := observed && group.Live
@@ -1013,10 +1108,38 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 		}
 	}
 	button.Value(value).OnClick(func() {
-		headingBounds := button.Bounds()
-		list.KeepRowWithinContent(rowIndex, headingBounds.Y-list.Bounds(c).Y-float32(transcriptItemGap)/2)
-		budget := mobileToolRevealBudget(c, list, dock, headingBounds)
-		timeline.ToggleAnimated(c, group.Key, !group.Open, budget)
+		opening := !group.Open
+		timeline.pendingReveal = nil
+		var budget float32
+		var fromEnd bool
+		var clampedReveal bool
+		var headingY float32
+		if list != nil {
+			if opening && live && list.FollowingEnd() {
+				// Live running groups keep bottom-follow active while expanding,
+				// exposing their latest calls and trailing status above the composer.
+				budget = mobileToolRevealBudget(c, list, dock, ui.Rect{}, false, startInset)
+				fromEnd = true
+			} else {
+				headingBounds := button.Bounds()
+				headingY = headingBounds.Y - list.Bounds(c).Y - float32(transcriptItemGap)/2
+				// Hold the clicked heading steady on the tap frame (and strictly
+				// on collapse). When opening, applyPendingToolReveal upgrades this
+				// anchor to a clamped reveal once the child rows enter layout.
+				list.KeepRowWithinContent(rowIndex, headingY)
+				clampedReveal = opening
+				budget = mobileToolRevealBudget(c, list, dock, headingBounds, clampedReveal, startInset)
+			}
+		}
+		duration := timeline.ToggleAnimated(c, group.Key, opening, budget, fromEnd)
+		if clampedReveal {
+			timeline.pendingReveal = &mobilePendingToolReveal{
+				group:    group.Key,
+				headingY: headingY,
+				start:    c.Now(),
+				duration: duration,
+			}
+		}
 	}).Children(func() {
 		line := header.Key("line")
 		row := ui.Row(line).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()

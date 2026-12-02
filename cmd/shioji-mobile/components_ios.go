@@ -73,11 +73,11 @@ func mobileComposerSurface(c *ui.Context, key string, home, expanded bool, send 
 		progress = *keyboardProgress
 		surface.Jump(channel, progress)
 	} else {
-		duration := mobileReplyFade
+		animation := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
 		if len(editingQueue) > 0 && editingQueue[0] {
-			duration = 360 * time.Millisecond
+			animation = ui.Animation{Duration: mobileQueueArrivalDuration, Ease: mobileComposerMotionEase}
 		}
-		progress = surface.AnimateTo(channel, target, ui.Animation{Duration: duration, Ease: ui.EaseOut})
+		progress = surface.AnimateTo(channel, target, animation)
 	}
 	if send != nil {
 		send.composerProgress = progress

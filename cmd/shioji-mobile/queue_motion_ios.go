@@ -7,15 +7,18 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
 const mobileQueueArrivalDuration = 360 * time.Millisecond
 
 type mobileQueueArrival struct {
-	operation string
-	source    ui.Rect
-	started   time.Time
+	operation              string
+	input                  domain.Submission
+	source                 ui.Rect
+	started                time.Time
+	provisional, confirmed bool
 }
 
 type mobileQueueSource struct {
@@ -25,12 +28,14 @@ type mobileQueueSource struct {
 }
 
 type mobileQueueMotion struct {
-	epoch     string
-	arrivals  []*mobileQueueArrival
-	display   domain.QueueState
-	sources   map[string]mobileQueueSource
-	consumed  string
-	following bool
+	epoch               string
+	arrivals            []*mobileQueueArrival
+	display             domain.QueueState
+	sources             map[string]mobileQueueSource
+	consumed            string
+	following           bool
+	composerHeightUntil time.Time
+	editID              string
 }
 
 const queueSourceLifetime = 5 * time.Second
@@ -51,6 +56,35 @@ func (m *mobileQueueMotion) enqueue(operation string, source ui.Rect) {
 	})
 }
 
+func (m *mobileQueueMotion) enqueueSubmission(in domain.Submission, source ui.Rect) *mobileQueueArrival {
+	if in.OperationID == "" {
+		return nil
+	}
+	for _, a := range m.arrivals {
+		if a.operation == in.OperationID {
+			a.input = in
+			a.source = source
+			a.provisional = true
+			return a
+		}
+	}
+	a := &mobileQueueArrival{
+		operation:   in.OperationID,
+		input:       in,
+		source:      source,
+		provisional: true,
+	}
+	m.arrivals = append(m.arrivals, a)
+	return a
+}
+
+func (a *mobileQueueArrival) matches(item domain.QueueItem) bool {
+	if a == nil || a.operation == "" {
+		return false
+	}
+	return item.ID == a.operation || item.Input.OperationID == a.operation
+}
+
 func (m *mobileQueueMotion) arrivalFor(operation string) *mobileQueueArrival {
 	for _, a := range m.arrivals {
 		if a.operation == operation {
@@ -60,7 +94,38 @@ func (m *mobileQueueMotion) arrivalFor(operation string) *mobileQueueArrival {
 	return nil
 }
 
-func (m *mobileQueueMotion) syncArrivals(c *ui.Context, q domain.QueueState) bool {
+func (m *mobileQueueMotion) arrivalForItem(item domain.QueueItem) *mobileQueueArrival {
+	for _, a := range m.arrivals {
+		if a.matches(item) {
+			return a
+		}
+	}
+	return nil
+}
+
+func (m *mobileQueueMotion) projectQueue(sid string, q domain.QueueState) domain.QueueState {
+	if sid == "" || len(m.arrivals) == 0 {
+		return q
+	}
+	cloned := false
+	for _, a := range m.arrivals {
+		if a == nil || !a.provisional || a.operation == "" {
+			continue
+		}
+		if slices.ContainsFunc(q.Items, a.matches) {
+			continue
+		}
+		if !cloned {
+			q.Items = slices.Clone(q.Items)
+			q.SessionID = sid
+			cloned = true
+		}
+		q.Items = append(q.Items, domain.QueueItem{ID: a.operation, Input: a.input})
+	}
+	return q
+}
+
+func (m *mobileQueueMotion) syncArrivals(c *ui.Context, model *app.Model, q domain.QueueState) bool {
 	if len(m.arrivals) == 0 {
 		return false
 	}
@@ -71,24 +136,41 @@ func (m *mobileQueueMotion) syncArrivals(c *ui.Context, q domain.QueueState) boo
 		if a == nil || a.operation == "" {
 			return true
 		}
-		present := slices.ContainsFunc(q.Items, func(item domain.QueueItem) bool {
-			return item.Input.OperationID == a.operation
-		})
-		if !present {
+		hasRow := slices.ContainsFunc(q.Items, a.matches)
+		var pending, uncertain, streamReceipt bool
+		if model != nil {
+			_, pending = model.Pending[a.operation]
+			uncertain = model.UncertainSubmissions[a.operation]
+			streamReceipt = model.Resolved[a.operation] && slices.ContainsFunc(model.Snapshot.Operations, func(op domain.Operation) bool {
+				return op.ID == a.operation && op.State == domain.OperationConfirmed
+			})
+		}
+		if hasRow {
+			a.provisional = false
+		} else if a.provisional {
+			// The event stream delivers the queue write before its receipt. If
+			// both arrive with a removal, never bring the departed row back.
+			if streamReceipt || !a.confirmed && (!pending || uncertain) {
+				return true
+			}
+		} else {
 			// Keep awaiting while not yet started only briefly; once started and gone, drop it.
 			return !a.started.IsZero()
 		}
 		if reduce {
-			return true
-		}
-		if a.started.IsZero() {
+			a.started = now.Add(-mobileQueueArrivalDuration)
+		} else if a.started.IsZero() {
+			// Input callbacks can run after a long idle. Start on the first drawn frame.
 			a.started = now
+			m.composerHeightUntil = now.Add(mobileQueueArrivalDuration)
 		}
-		if now.Sub(a.started) >= mobileQueueArrivalDuration {
+		if !a.provisional && now.Sub(a.started) >= mobileQueueArrivalDuration {
 			return true
 		}
-		active = true
-		c.AnimationFrame()
+		if !reduce && now.Sub(a.started) < mobileQueueArrivalDuration {
+			active = true
+			c.AnimationFrame()
+		}
 		return false
 	})
 	return active
@@ -104,7 +186,7 @@ func (a *mobileQueueArrival) progress(c *ui.Context) float32 {
 	}
 	p := max(float32(elapsed)/float32(mobileQueueArrivalDuration), 0)
 	c.AnimationFrame()
-	return mobileSendEase(p)
+	return mobileComposerMotionEase(p)
 }
 
 func (m *mobileQueueMotion) remember(item domain.QueueItem, bounds ui.Rect) {

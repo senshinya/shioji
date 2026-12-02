@@ -479,7 +479,7 @@ func TestAuditMobileToolGapAndToolStopMotion(t *testing.T) {
 	detail := domain.SessionDetail{
 		Session:  session,
 		Sequence: 1,
-		History: &domain.HistoryWindow{First: 1, Last: 5},
+		History:  &domain.HistoryWindow{First: 1, Last: 5},
 		Turns: []domain.Turn{
 			{ID: "turn-1", Status: domain.ExecutionRunning, StartedAt: &now},
 		},
@@ -619,5 +619,271 @@ func TestAuditMobileQueueMultiArrivalMotion(t *testing.T) {
 	}
 	if !tester.HasText("第一条待发消息") || !tester.HasText("第二条待发消息") {
 		t.Fatalf("expected both queued items visible after arrival settles, texts=%v", tester.Texts())
+	}
+}
+
+// T7: Queued items that auto-dispatch while the reader is at the bottom scroll to
+// the end smoothly, matching macOS send_motion.go (!s.queued || list.AtEnd()).
+func TestAuditMobileAutoQueuedDispatchScrollsAtBottom(t *testing.T) {
+	sid := "s-audit-auto-dispatch"
+	detail := makeFilledAuditDetail(sid, 12, false)
+	a, editor := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.Advance(200 * time.Millisecond)
+
+	list := a.history[sid]
+	if list == nil || !list.AtEnd() {
+		t.Fatalf("expected initial transcript list to sit at end")
+	}
+
+	// Simulate an auto-dispatched queued item entering the transcript while at bottom.
+	now := time.Now()
+	d := a.model.Details[sid]
+	d.Sequence++
+	d.Items = append(d.Items, domain.Item{
+		ID:     "input:op-auto-1",
+		TurnID: "turn-auto",
+		Order:  int64(len(d.Items) + 1),
+		Kind:   "user",
+		Text:   "自动派发的待发消息\n第二行\n第三行\n第四行",
+		Status: "sent",
+		SentAt: &now,
+		Final:  true,
+	})
+	d.History.Last = d.Items[len(d.Items)-1].Order
+	a.model.Details[sid] = d
+
+	src := ui.Rect{X: 20, Y: 520, W: 300, H: 40}
+	if editor.queueMotion.sources == nil {
+		editor.queueMotion.sources = make(map[string]mobileQueueSource)
+	}
+	editor.queueMotion.sources["op-auto-1"] = mobileQueueSource{
+		bounds: src,
+		seen:   time.Now(),
+	}
+	editor.sendScroll.begin("op-auto-1", a.model.ConnectionEpoch, src, false, true)
+
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	if !list.AtEnd() {
+		t.Fatalf("expected list to remain at end after auto-dispatched queued message settles")
+	}
+}
+
+// T8: Enqueue projects a provisional queued item immediately before worker confirmation,
+// holds composerHeightUntil for 360ms, and matches worker QueueItem.ID == operationID
+// even when worker assigns a fresh dispatch Input.OperationID.
+func TestAuditMobileQueueProvisionalProjectionAndWorkerIDMatch(t *testing.T) {
+	sid := "s-audit-provisional-queue"
+	detail := makeFilledAuditDetail(sid, 2, true)
+	a, editor := newAuditMobileApp(sid, detail)
+	src := ui.Rect{X: 20, Y: 620, W: 300, H: 40}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			req := a.queueRequest(c, sid)
+			a.queue(c, nil, s, editor, req, false)
+		})
+	}, 390, 640)
+
+	// Project locally before worker snapshot arrives.
+	sub := domain.Submission{OperationID: "op-enqueue-1", Text: "即时投影的待发消息"}
+	if a.model.Pending == nil {
+		a.model.Pending = make(map[string]domain.Submission)
+	}
+	a.model.Pending[sub.OperationID] = sub
+	arr := editor.queueMotion.enqueueSubmission(sub, src)
+	if arr == nil || !arr.provisional {
+		t.Fatalf("expected provisional arrival to be recorded immediately")
+	}
+
+	tester.Frame()
+	if !tester.HasText("即时投影的待发消息") {
+		t.Fatalf("expected provisional queued item to render before worker snapshot, texts=%v", tester.Texts())
+	}
+	if editor.queueMotion.composerHeightUntil.IsZero() {
+		t.Fatalf("expected composerHeightUntil to be held during queue arrival")
+	}
+
+	tester.Advance(80 * time.Millisecond)
+	startedBefore := arr.started
+
+	// Worker confirms with QueueItem{ID: "op-enqueue-1", Input: Submission{OperationID: "dispatch-new-id"}}.
+	d := a.model.Details[sid]
+	d.Queue = domain.QueueState{
+		SessionID: sid,
+		Revision:  1,
+		Items: []domain.QueueItem{
+			{ID: "op-enqueue-1", Input: domain.Submission{OperationID: "dispatch-new-id", Text: "即时投影的待发消息"}},
+		},
+	}
+	a.model.Details[sid] = d
+	delete(a.model.Pending, sub.OperationID)
+	arr.confirmed = true
+	arr.provisional = false
+
+	tester.Frame()
+	matched := editor.queueMotion.arrivalForItem(d.Queue.Items[0])
+	if matched == nil {
+		t.Fatalf("expected worker-confirmed queue item to match arrival by QueueItem.ID")
+	}
+	if !matched.started.Equal(startedBefore) {
+		t.Fatalf("expected arrival animation start to remain continuous across worker confirmation")
+	}
+
+	tester.Advance(360 * time.Millisecond)
+	if len(editor.queueMotion.arrivals) != 0 {
+		t.Fatalf("expected arrival to finish cleanly after 360ms, got %d remaining", len(editor.queueMotion.arrivals))
+	}
+}
+
+// T9: Live tool group expand while following end keeps bottom-follow active with FromEnd=true;
+// folded completed tool group expand schedules pendingReveal and applies KeepRowRevealWithinContent.
+func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
+	sid := "s-audit-tool-disclosure"
+	now := time.Now().Add(-20 * time.Second)
+	session := domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "t1", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{
+		Session:  session,
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: 6},
+		Turns: []domain.Turn{
+			{ID: "turn-0", Status: domain.ExecutionCompleted, StartedAt: &now},
+			{ID: "turn-1", Status: domain.ExecutionRunning, StartedAt: &now},
+		},
+		Items: []domain.Item{
+			{ID: "u-0", TurnID: "turn-0", Order: 1, Kind: "user", Text: "历史问题", Status: "sent", SentAt: &now, Final: true},
+			{ID: "t-0a", TurnID: "turn-0", Order: 2, Kind: "tool", Presentation: "files", Name: "读取 a.go", Status: "completed", Final: true, ActivityOrder: 1},
+			{ID: "t-0b", TurnID: "turn-0", Order: 3, Kind: "tool", Presentation: "files", Name: "读取 b.go", Status: "completed", Final: true, ActivityOrder: 2},
+			{ID: "a-0", TurnID: "turn-0", Order: 4, Kind: "assistant", Text: "第一轮完成。", Status: "completed", Final: true},
+			{ID: "u-1", TurnID: "turn-1", Order: 5, Kind: "user", Text: "运行中问题", Status: "sent", SentAt: &now, Final: true},
+			{ID: "t-1a", TurnID: "turn-1", Order: 6, Kind: "tool", Presentation: "files", Name: "执行构建", Status: "running", ActivityOrder: 1},
+		},
+	}
+	a, editor := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.Advance(200 * time.Millisecond)
+
+	key := a.model.WorkKey(sid, "")
+	tl := a.toolTimelines[key]
+	list := a.history[sid]
+	if tl == nil || list == nil {
+		t.Fatalf("expected timeline and list state to be initialized")
+	}
+	if !list.FollowingEnd() {
+		t.Fatalf("expected list to follow end initially")
+	}
+
+	// Fold the live group first, settle, then expand it while FollowingEnd() is true.
+	liveKey := tl.runningGroup
+	if liveKey == "" {
+		t.Fatalf("expected live running tool group key")
+	}
+	tl.Toggle(liveKey)
+	tester.Advance(300 * time.Millisecond)
+	if !list.FollowingEnd() {
+		list.FollowEnd()
+		tester.Frame()
+	}
+
+	// Expanding live group while following end must set fromEnd=true and preserve FollowingEnd().
+	if err := tester.Click("1 次工具调用"); err != nil {
+		t.Fatalf("click live tool group heading: %v", err)
+	}
+	m := tl.motions[liveKey]
+	if m == nil || !m.fromEnd {
+		t.Fatalf("expected live group expand at bottom to animate with fromEnd=true, got %+v", m)
+	}
+	if !list.FollowingEnd() {
+		t.Fatalf("expected live group expand to preserve FollowingEnd()")
+	}
+	if tl.pendingReveal != nil {
+		t.Fatalf("expected live bottom-follow expand not to schedule clamped pendingReveal")
+	}
+	tester.Advance(300 * time.Millisecond)
+
+	// Expanding the folded completed group must schedule and consume pendingReveal on layout.
+	if err := tester.Click("2 次工具调用"); err != nil {
+		t.Fatalf("click completed tool group heading: %v", err)
+	}
+	if tl.pendingReveal != nil {
+		t.Fatalf("expected pendingReveal to be consumed by applyPendingToolReveal during layout")
+	}
+	tester.Advance(300 * time.Millisecond)
+	if !tester.HasText("读取 a.go") || !tester.HasText("读取 b.go") {
+		t.Fatalf("expected completed tool group items to be visible after expand, texts=%v", tester.Texts())
+	}
+}
+
+// T10: When the first live open tool group arrives replacing a reply footer,
+// keepStatus is set and revealEvents reveals heading and tool items in parallel
+// while leaving the trailing status row unclipped.
+func TestAuditMobileFirstToolArrivalFromReplyFooterKeepsStatusUnclipped(t *testing.T) {
+	sid := "s-audit-first-tool"
+	now := time.Now().Add(-5 * time.Second)
+	session := domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "t1", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{
+		Session:  session,
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: 1},
+		Turns: []domain.Turn{
+			{ID: "turn-1", Status: domain.ExecutionRunning, StartedAt: &now},
+		},
+		Items: []domain.Item{
+			{ID: "u-1", TurnID: "turn-1", Order: 1, Kind: "user", Text: "检查一下代码", Status: "sent", SentAt: &now, Final: true},
+		},
+	}
+	a, editor := newAuditMobileApp(sid, detail)
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.Advance(200 * time.Millisecond)
+
+	key := a.model.WorkKey(sid, "")
+	tl := a.toolTimelines[key]
+	if tl == nil || tl.activeTurn != "turn-1" || tl.runningGroup != "" {
+		t.Fatalf("expected turn-1 active on reply footer before first tool arrives, got %+v", tl)
+	}
+
+	// Deliver first live tool item for turn-1.
+	d := a.model.Details[sid]
+	d.Sequence++
+	d.Items = append(d.Items, domain.Item{
+		ID:            "t-1",
+		TurnID:        "turn-1",
+		Order:         2,
+		Kind:          "tool",
+		Presentation:  "files",
+		Name:          "读取 main.go",
+		Status:        "running",
+		ActivityOrder: 1,
+	})
+	d.History.Last = 2
+	a.model.Details[sid] = d
+
+	tester.Frame()
+	if !tl.keepStatus[tl.runningGroup] {
+		t.Fatalf("expected keepStatus=true for first live tool group arriving from reply footer")
+	}
+	list := a.history[sid]
+	if list == nil || len(list.Reveals) < 2 {
+		t.Fatalf("expected split heading + tool-item reveals while leaving status row unclipped, got %+v", list.Reveals)
 	}
 }

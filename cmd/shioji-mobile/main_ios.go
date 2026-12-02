@@ -28,110 +28,110 @@ import (
 )
 
 type mobileShared struct {
-	rootDirectory            string
-	preferences              app.ClientPreferences
-	prefsWriter              *app.StateWriter
-	prefsEncodingFailed      bool
-	devicePool               *mobileclient.ConnectionPool
-	poolDevices              map[string]*mobileApp
-	focusedDeviceID          string
-	savedDevices             savedMobileDevices
-	legacyMigrations         map[string]mobileLegacyReceipt
-	legacyMigrationLoadError error
-	workerPreparations       map[string]mobileServicePreparation
-	workerPreparationError   error
-	sessionPins              []app.SessionLocation
-	pinLoadError             error
-	navigationOrder          mobileclient.NavigationOrder
-	navigationOrderLoadError error
-	navigationOrderingOpen   bool
-	sessionCatalogs          map[string]mobileclient.DeviceCatalog
-	sessionCatalogCancel     context.CancelFunc
-	catalogNextRefresh       time.Time
-	sessionListNotice        string
-	workspaceArchiveRequest  mobileRequest
-	sessionArchiveRequest    mobileRequest
-	operationHistory         mobileclient.OperationFeedbackHistory
-	sessionListOpening       *sessionListTarget
-	sessionOpening           *sessionListTarget
-	sessionLoadingTarget     string
-	attentionShortcut        *attentionShortcutScan
-	attentionFeedback        attentionShortcutFeedback
-	sessionGroupings         sessionGroupingSettings
-	sessionListMenu          mobileContextMenu
-	detailQueueMenu          mobileContextMenu
-	previewLinkedResource    app.LinkedFile
-	previewLatestHistory     *domain.SessionDetail
-	notifications            mobileNotifications
-	tailnetNode              *tailnet.Node
-	tailnetStatus            tailnet.Snapshot
-	tailnetLastPeers         []tailnet.Peer
-	tailnetPending           string
-	forwards                 *portforward.Manager
-	forwardedPageOpen        bool
-	linkExport               *mobileLinkExport
-	sessionReloads           map[mobileclient.SessionReloadTarget]*mobileSessionReload
-	reloadStorageError       string
-	windows                  map[*mygo.Window]bool
-	windowOwner              map[*mygo.Window]*mobileApp
-	home                     *mygo.Window
-	devices                  *mygo.Window
-	settings                 *mygo.Window
-	settingsQuery            string
-	detail                   *mygo.Window
-	chat                     *mygo.Window
-	chatOwner                *mobileApp
-	chatPending              bool
-	chatTitle, chatScope     string
-	homeComposeBounds        ui.Rect
-	ipadEmptyShownSidebar    bool
-	inlineSearchScope        string // "" = all, "workspace" = current workspace, "active" = exclude archive
-	lastConversation         app.SessionLocation
-	previousConversation     app.SessionLocation
-	draftPage                *mygo.Window
-	terminalPage             *mygo.Window
-	terminalSession          *mobileTerminalSession
-	draftOwner               *mobileApp
-	draftReturnSession       string
-	draftReturnOwner         *mobileApp
-	parallelDevice           *mobileApp
-	signer                   ssh.Signer
-	setupError               string
-	archive                  bool
-	archivePages             map[uintptr]*mygo.Window
-	archivePreviewCache      *archivePreviewCache
-	archiveConfirmation      *mygo.Window
-	archiveDeletion          *mobileArchiveDeletion
-	filter                   mobileclient.WorkspaceLocation
-	inlineSearch             mobileContentSearch
-	searching                bool
-	searchAfterDetailBlur    bool
-	prominentCompose         bool
-	reduceConversationMotion bool
+	rootDirectory             string
+	preferences               app.ClientPreferences
+	prefsWriter               *app.StateWriter
+	prefsEncodingFailed       bool
+	devicePool                *mobileclient.ConnectionPool
+	poolDevices               map[string]*mobileApp
+	focusedDeviceID           string
+	savedDevices              savedMobileDevices
+	legacyMigrations          map[string]mobileLegacyReceipt
+	legacyMigrationLoadError  error
+	workerPreparations        map[string]mobileServicePreparation
+	workerPreparationError    error
+	sessionPins               []app.SessionLocation
+	pinLoadError              error
+	navigationOrder           mobileclient.NavigationOrder
+	navigationOrderLoadError  error
+	navigationOrderingOpen    bool
+	sessionCatalogs           map[string]mobileclient.DeviceCatalog
+	sessionCatalogCancel      context.CancelFunc
+	catalogNextRefresh        time.Time
+	sessionListNotice         string
+	workspaceArchiveRequest   mobileRequest
+	sessionArchiveRequest     mobileRequest
+	operationHistory          mobileclient.OperationFeedbackHistory
+	sessionListOpening        *sessionListTarget
+	sessionOpening            *sessionListTarget
+	sessionLoadingTarget      string
+	attentionShortcut         *attentionShortcutScan
+	attentionFeedback         attentionShortcutFeedback
+	sessionGroupings          sessionGroupingSettings
+	sessionListMenu           mobileContextMenu
+	detailQueueMenu           mobileContextMenu
+	previewLinkedResource     app.LinkedFile
+	previewLatestHistory      *domain.SessionDetail
+	notifications             mobileNotifications
+	tailnetNode               *tailnet.Node
+	tailnetStatus             tailnet.Snapshot
+	tailnetLastPeers          []tailnet.Peer
+	tailnetPending            string
+	forwards                  *portforward.Manager
+	forwardedPageOpen         bool
+	linkExport                *mobileLinkExport
+	sessionReloads            map[mobileclient.SessionReloadTarget]*mobileSessionReload
+	reloadStorageError        string
+	windows                   map[*mygo.Window]bool
+	windowOwner               map[*mygo.Window]*mobileApp
+	home                      *mygo.Window
+	devices                   *mygo.Window
+	settings                  *mygo.Window
+	settingsQuery             string
+	detail                    *mygo.Window
+	chat                      *mygo.Window
+	chatOwner                 *mobileApp
+	chatPending               bool
+	chatTitle, chatScope      string
+	homeComposeBounds         ui.Rect
+	ipadEmptyShownSidebar     bool
+	inlineSearchScope         string // "" = all, "workspace" = current workspace, "active" = exclude archive
+	lastConversation          app.SessionLocation
+	previousConversation      app.SessionLocation
+	draftPage                 *mygo.Window
+	terminalPage              *mygo.Window
+	terminalSession           *mobileTerminalSession
+	draftOwner                *mobileApp
+	draftReturnSession        string
+	draftReturnOwner          *mobileApp
+	parallelDevice            *mobileApp
+	signer                    ssh.Signer
+	setupError                string
+	archive                   bool
+	archivePages              map[uintptr]*mygo.Window
+	archivePreviewCache       *archivePreviewCache
+	archiveConfirmation       *mygo.Window
+	archiveDeletion           *mobileArchiveDeletion
+	filter                    mobileclient.WorkspaceLocation
+	inlineSearch              mobileContentSearch
+	searching                 bool
+	searchAfterDetailBlur     bool
+	prominentCompose          bool
+	reduceConversationMotion  bool
 	composerKeyboardDismissed uintptr
-	keyboardMotion           mobileKeyboardMotion
-	searchAnchor             ui.Rect
-	replyActivation          uint64
-	findShortcutPage         *mygo.Window
-	parallelFindHandle       ui.Handle
-	preview                  bool
-	previewRoute             string
-	previewDeviceName        string
-	previewSessionOpening    bool
+	keyboardMotion            mobileKeyboardMotion
+	searchAnchor              ui.Rect
+	replyActivation           uint64
+	findShortcutPage          *mygo.Window
+	parallelFindHandle        ui.Handle
+	preview                   bool
+	previewRoute              string
+	previewDeviceName         string
+	previewSessionOpening     bool
 	previewConversationMotion string
-	previewReviewBoard       bool
-	previewDisabledSkills    map[string]bool
-	previewSkillRevision     int
-	previewSkillFailure      bool
-	previewHooks             *mobilePreviewHooks
-	previewCompaction        *mobilePreviewCompaction
-	previewReload            *mobilePreviewReload
-	previewFind              bool
-	previewReferenceKeyboard bool
-	uiConfigured             bool
-	widthReported            bool
-	wide                     bool
-	zoomFeedback             *mygo.Window
+	previewReviewBoard        bool
+	previewDisabledSkills     map[string]bool
+	previewSkillRevision      int
+	previewSkillFailure       bool
+	previewHooks              *mobilePreviewHooks
+	previewCompaction         *mobilePreviewCompaction
+	previewReload             *mobilePreviewReload
+	previewFind               bool
+	previewReferenceKeyboard  bool
+	uiConfigured              bool
+	widthReported             bool
+	wide                      bool
+	zoomFeedback              *mygo.Window
 }
 
 type mobileApp struct {
@@ -1014,10 +1014,11 @@ func (a *mobileApp) submit(steer bool, editor *mobileDraftEditor) {
 
 func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in domain.Submission, method, turn string, source ui.Rect) {
 	m := a.model
+	var arrival *mobileQueueArrival
 	if editor != nil {
 		switch method {
 		case "turn.enqueue":
-			editor.queueMotion.enqueue(in.OperationID, editor.inputBounds)
+			arrival = editor.queueMotion.enqueueSubmission(in, editor.inputBounds)
 		case "turn.steer", "session.submit":
 			send := &editor.sendScroll
 			send.begin(in.OperationID, m.ConnectionEpoch, editor.inputBounds, method == "turn.steer", false)
@@ -1046,23 +1047,34 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 		a.previewAcceptMotion(in, method, turn)
 		return
 	}
-	a.deliverSubmission(in, method, turn)
+	a.deliverSubmissionWithArrival(in, method, turn, arrival)
 }
 
 func (a *mobileApp) deliverSubmission(in domain.Submission, method, turn string) {
+	a.deliverSubmissionWithArrival(in, method, turn, nil)
+}
+
+func (a *mobileApp) deliverSubmissionWithArrival(in domain.Submission, method, turn string, arrival *mobileQueueArrival) {
 	var input any = in
 	if method == "turn.steer" {
 		input = protocol.SteerInput{Input: in, TurnID: turn}
 	}
-	a.deliverInput(in, method, input, "消息未发送，草稿已保留")
+	a.deliverInputWithArrival(in, method, input, "消息未发送，草稿已保留", arrival)
 }
 
 func (a *mobileApp) deliverInput(in domain.Submission, method string, input any, unsent string) {
+	a.deliverInputWithArrival(in, method, input, unsent, nil)
+}
+
+func (a *mobileApp) deliverInputWithArrival(in domain.Submission, method string, input any, unsent string, arrival *mobileQueueArrival) {
 	m := a.model
 	a.splitRoot().operationHistory.AcknowledgeSubmissionFailures(app.SessionLocation{
 		DeviceID: a.endpoint.DeviceID, WorkspaceID: in.WorkspaceID, SessionID: in.SessionID,
 	})
 	if err := a.save(); err != nil {
+		if arrival != nil {
+			arrival.provisional = false
+		}
 		m.Reject(in, unsent)
 		a.refresh()
 		return
@@ -1073,9 +1085,18 @@ func (a *mobileApp) deliverInput(in domain.Submission, method string, input any,
 			err = json.Unmarshal(data, &operation)
 		}
 		if err != nil {
+			if arrival != nil {
+				arrival.provisional = false
+			}
 			m.SubmissionError(in, err)
 		} else {
 			m.Accepted(in, operation)
+			if arrival != nil {
+				arrival.confirmed = operation.State == domain.OperationConfirmed
+				if operation.State.ReceiptObserved() && !arrival.confirmed {
+					arrival.provisional = false
+				}
+			}
 			if m == a.model {
 				a.noteFirstSubmissionReceipt(operation)
 			}
@@ -1083,6 +1104,9 @@ func (a *mobileApp) deliverInput(in domain.Submission, method string, input any,
 	}}
 	controller, writer := a.controller, a.stateWriter
 	if controller == nil || writer == nil {
+		if arrival != nil {
+			arrival.provisional = false
+		}
 		m.Reject(in, "执行设备暂时无法接纳提交")
 		a.save()
 		a.refresh()
@@ -1094,8 +1118,14 @@ func (a *mobileApp) deliverInput(in domain.Submission, method string, input any,
 		mygo.RunOnMain(func() {
 			switch {
 			case err != nil:
+				if arrival != nil {
+					arrival.provisional = false
+				}
 				m.Reject(in, unsent)
 			case a.controller != controller || !m.Connected || !controller.Do(job):
+				if arrival != nil {
+					arrival.provisional = false
+				}
 				m.Reject(in, "执行设备暂时无法接纳提交")
 			default:
 				return

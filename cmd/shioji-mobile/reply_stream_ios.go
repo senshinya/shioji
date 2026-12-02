@@ -228,7 +228,8 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 
 // New event rows get real space as they enter. Replies grow inside their own
 // measured clip, and accepted local inputs use the composer handoff.
-func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) {
+func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item,
+	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) {
 	if c.Preferences().ReduceMotion {
 		clear(s.arrivals)
 		return
@@ -253,11 +254,12 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 				continue // prose already animates its measured content height
 			}
 		}
+		displayIdx := index
 		if index < len(baseToDisplay) {
-			index = baseToDisplay[index]
+			displayIdx = baseToDisplay[index]
 		}
-		index += offset
-		key := state.Key(index)
+		listIdx := displayIdx + offset
+		key := state.Key(listIdx)
 		start, entering := s.arrivals[key]
 		if !entering {
 			if !fresh || item.Order <= s.previousOrder {
@@ -284,7 +286,34 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			delete(s.arrivals, key)
 			continue
 		}
-		state.Reveals = append(state.Reveals, ui.ListReveal{First: index, End: index + 1, Progress: ui.EaseOut(progress)})
+		p := ui.EaseOut(progress)
+		if displayIdx >= 0 && displayIdx < len(displayRows) && displayRows[displayIdx].kind == mobileRowToolHeading {
+			heading := displayRows[displayIdx]
+			bodyEnd := displayIdx + 1
+			for bodyEnd < len(displayRows) {
+				d := displayRows[bodyEnd]
+				if d.group.Key != heading.group.Key {
+					break
+				}
+				if d.kind == mobileRowToolItem || (d.kind == mobileRowToolStatus && !heading.keepStatus) {
+					bodyEnd++
+					continue
+				}
+				break
+			}
+			if heading.keepStatus && bodyEnd > displayIdx+1 {
+				// When the status already has its full height, reveal the heading
+				// and tool body in parallel so the heading cannot consume the whole reveal.
+				state.Reveals = append(state.Reveals,
+					ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p},
+					ui.ListReveal{First: listIdx + 1, End: bodyEnd + offset, Progress: p},
+				)
+			} else {
+				state.Reveals = append(state.Reveals, ui.ListReveal{First: listIdx, End: bodyEnd + offset, Progress: p})
+			}
+		} else {
+			state.Reveals = append(state.Reveals, ui.ListReveal{First: listIdx, End: listIdx + 1, Progress: p})
+		}
 		c.AnimationFrame()
 	}
 	for key, start := range s.arrivals {

@@ -144,11 +144,11 @@ func mobileComposerExtraHeight(c *ui.Context, surface ui.Element, draft *mobileD
 		}
 		shown = surface.Jump("draft-extra-height", target)
 	} else {
-		duration := mobileReplyFade
+		animation := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
 		if queued {
-			duration = 360 * time.Millisecond
+			animation = ui.Animation{Duration: mobileQueueArrivalDuration, Ease: mobileComposerMotionEase}
 		}
-		shown = surface.AnimateTo("draft-extra-height", extra, ui.Animation{Duration: duration, Ease: ui.EaseOut})
+		shown = surface.AnimateTo("draft-extra-height", extra, animation)
 	}
 	send.extraHeight = shown
 	return shown * progress

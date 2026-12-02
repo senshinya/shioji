@@ -533,6 +533,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 	}
+	prevActiveTurn, prevRunningGroup, prevRunningReasoning := timeline.activeTurn, timeline.runningGroup, timeline.runningReasoning
 	timeline.syncToolStopMotion(c, stop, detail.Turns, groupOpen, canAnimate)
 	if toolsShowProgress {
 		timeline.runningGroup, timeline.runningTurn = liveToolGroupKey, workTurn.ID
@@ -591,6 +592,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 	}
+	if workLive && workTurn.ID != "" {
+		timeline.activeTurn = workTurn.ID
+	} else {
+		timeline.activeTurn = ""
+	}
+	timeline.runningReasoning = liveReasoning
 	if workLive {
 		caption := ui.Local(frame, "activity:"+workTurn.ID, func() mobileActivityCaption { return mobileActivityCaption{} })
 		workCaption = caption.update(c, workCaption)
@@ -629,7 +636,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			transcript = append(slices.Clone(transcript), mobileclient.TranscriptRow{Footer: viewKey})
 		}
 	}
-	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate, detail.Items)
+	fromReplyFooter := workLive && workTurn.ID != "" &&
+		((prevActiveTurn == workTurn.ID && prevRunningGroup == "" && prevRunningReasoning == "") ||
+			(steer.active(c.Now()) && steer.toolOnly && steer.turn == workTurn.ID))
+	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate, fromReplyFooter, detail.Items)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 
 	offset := 0
@@ -702,7 +712,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	state.FollowAnimation = nil
 	// Measure the cached tail while disconnected or awaiting history, so a
 	// background refresh has a starting position. Item entrances remain live-only.
-	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) {
+	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil {
 		state.FollowAnimation = &conversationui.TranscriptFollowAnimation
 	}
 	sendMotion := initial.motion
@@ -839,9 +849,9 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	tail.observe(c.Now(), scope, replyOrder, items,
 		canReveal && turns[lastReply.TurnID].Status != domain.ExecutionInterrupted, projection, steer.itemHeld)
-	tail.revealEvents(c, state, transcript, items, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
+	tail.revealEvents(c, state, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 		group, ok := groups[row.First]
-		return ok && timeline.groupKeys[group.Key] != ""
+		return ok && (timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil)
 	})
 	timeline.observeLiveArrivals(c, transcript, items, groups, canAnimate && (tail.continuous || !interactive && preview == nil), target != "", func(key string) bool {
 		return !tail.arrivals[key].IsZero()
@@ -896,6 +906,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		// Leave room below the header in addition to the half-row gap.
 		startGap = 4 + transcriptItemGap/2
 	}
+	timeline.applyPendingToolReveal(c, state, displayRows, offset, startGap, newer)
 	endGap := float32(2)
 	if draft != nil || initial.key != "" {
 		endGap = 8
@@ -987,7 +998,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					}
 					switch d.kind {
 					case mobileRowToolHeading:
-						a.toolGroupHeading(row, d, timeline, state, dock, index, workCaption, workStart, toolsShowProgress)
+						a.toolGroupHeading(row, d, timeline, state, dock, index, startGap, workCaption, workStart, toolsShowProgress)
 					case mobileRowToolItem:
 						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, lastInGroup, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
 					case mobileRowToolStatus:
@@ -1488,9 +1499,14 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 		}
 		send := &editor.sendScroll
 		releasing := send.operation != "" && !send.queued && send.started && send.progress < 1
-		surface, geometry := mobileComposerSurface(c, key, home, expanded, send, keyboardProgress, queueEdit.ID != "")
+		if editor.queueMotion.editID != queueEdit.ID {
+			editor.queueMotion.editID = queueEdit.ID
+			editor.queueMotion.composerHeightUntil = c.Now().Add(mobileQueueArrivalDuration)
+		}
+		queueResize := c.Now().Before(editor.queueMotion.composerHeightUntil) || queueEdit.ID != ""
+		surface, geometry := mobileComposerSurface(c, key, home, expanded, send, keyboardProgress, queueResize)
 		growth := mobileComposerExtraHeight(c, surface, editor, draftText, geometry.EditorHeight,
-			geometry.ControlsProgress, queueEdit.ID != "")
+			geometry.ControlsProgress, queueResize)
 		geometry.Height += growth
 		geometry.EditorHeight += growth
 		geometry.ControlsY += growth

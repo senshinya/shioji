@@ -22,9 +22,11 @@ func (a *mobileApp) queueRequest(c *ui.Context, sid string) *mobileRequest {
 func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Session, editor *mobileDraftEditor, req *mobileRequest, compact bool) {
 	p := palette(c)
 	sid := session.ID
-	q := a.model.Details[sid].Queue
+	workerQueue := a.model.Details[sid].Queue
 	motion := &editor.queueMotion
-	a.queueEditRecovery(c, parent, editor, req, q)
+	a.queueEditRecovery(c, parent, editor, req, workerQueue)
+	arriving := motion.syncArrivals(c, a.model, workerQueue)
+	q := motion.projectQueue(sid, workerQueue)
 	panel := ui.Column(c.Key("queue:"+sid)).Background(p.panel).Radius(16).Border(1, p.line).Clip().Shrink(0)
 	present := q.SessionID == sid && len(q.Items) > 0
 	if present && len(q.Items) == 1 && motion.consumed != "" && q.Items[0].Input.OperationID == motion.consumed {
@@ -57,7 +59,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	if present {
 		target = viewport(len(q.Items)) + headerHeight
 	}
-	arriving := present && motion.syncArrivals(c, q)
+	arriving = arriving && present
 	height := float32(0)
 	var remaining float32
 	var lifting, departing bool
@@ -69,10 +71,14 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	} else if arriving {
 		var rowsHeight float32
 		maxP := float32(0)
+		arrivingCount := 0
 		for _, entry := range q.Items {
 			p := float32(1)
-			if arr := motion.arrivalFor(entry.Input.OperationID); arr != nil {
+			if arr := motion.arrivalForItem(entry); arr != nil {
 				p = arr.progress(c)
+				if p < 1 {
+					arrivingCount++
+				}
 				if p > maxP {
 					maxP = p
 				}
@@ -80,7 +86,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 			rowsHeight += rowHeight * p
 		}
 		headerScale := float32(1)
-		if len(q.Items) == len(motion.arrivals) {
+		if len(q.Items) == arrivingCount {
 			headerScale = maxP
 		}
 		desired := min(viewport(len(q.Items)), rowsHeight) + headerHeight*headerScale
@@ -88,10 +94,8 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	} else {
 		height = panel.AnimateTo("queue-height", target, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	}
-	if height <= 0 {
-		if !present {
-			motion.display = domain.QueueState{}
-		}
+	if !present && height <= 0 {
+		motion.display = domain.QueueState{}
 		panel.Hidden(true)
 		return
 	}
@@ -134,7 +138,8 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 						title = "附件"
 					}
 					slotHeight := rowHeight
-					arr := motion.arrivalFor(entry.Input.OperationID)
+					arr := motion.arrivalForItem(entry)
+					local := arr != nil && arr.provisional
 					newRow := arriving && arr != nil
 					if newRow {
 						slotHeight *= arr.progress(c)
@@ -156,7 +161,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 							item := ui.ButtonBase(row).Grow(1).MinWidth(0).Height(rowHeight).
 								Padding(0, 4, 0, 12).AlignItems(ui.Center).KeepFocus().Label(title).Role(ui.RoleButton).
 								Description("轻点查看操作，长按预览完整消息")
-							if present {
+							if present && !local {
 								key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
 								menu := a.queueContextTarget(parent, session, editor, req, q, index, input)
 								if len(menu.commands) > 0 {
@@ -174,10 +179,10 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 								preview := ui.Column(row).Grow(1).MinWidth(0).Gap(2).PassThrough()
 								if newRow && arr.source.W > 0 && !c.Preferences().ReduceMotion {
 									preview.Transition(ui.ElementTransition{From: &arr.source, Duration: mobileQueueArrivalDuration,
-										Ease: mobileSendEase, Position: true, Lift: true})
+										Ease: mobileComposerMotionEase, Position: true, Lift: true})
 								}
 								preview.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-									if present {
+									if present && !local {
 										motion.remember(entry, bounds)
 									}
 								}).Children(func() {
@@ -199,7 +204,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 									}
 								})
 							})
-							if present && available && !entry.State.Reserved() {
+							if present && !local && available && !entry.State.Reserved() {
 								editBtn := iconButton(row.Key("quick-edit"), "编辑待发消息", pencilSymbol, 14, func() {
 									a.beginQueueEdit(parent, session, editor, req, entry.ID)
 								}).KeepFocus()
