@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.11.2`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.11.3`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.11.3 支持从工作区直接打开终端并进入主目录，优化 macOS 超长工具组滚动及 iPhone／iPad 的 Tailnet 连接反馈和会话动效，并协调 macOS App 更新与后台执行服务切换。更新所属设备的执行服务以获得无 GUI 的运行环境注册修复。本版沿用协议 2.66 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发并内置同版本正式签名的 macOS 执行服务。
 
 v0.11.2 在桌面端（macOS）「设置」新增「终端」分组以自定义终端字体与字号（10–24 pt，实时预览并即时生效于已打开标签页及 SSH 设置终端），修复桌面端远程终端顶栏按钮悬停双重 Tooltip 浮层；同时统一移动端（iOS）远程终端原生 Liquid Glass 顶栏与底栏 Dock 风格，修复「文字／按键」切换与 `>_` 激活按钮比例，并内置 `Maple Mono NF`（Regular／Bold）等宽字体以支持 Nerd Font／Powerline 图标显示。本版沿用协议 2.66 和 schema 17，无需更新远程执行服务。GitHub Release 分发 Apple Silicon macOS 安装包。
 

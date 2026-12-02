@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-02
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.3) · [与上一正式版 v0.11.2 比较](https://github.com/senshinya/shioji/compare/v0.11.2...v0.11.3)
+
+### Added
+
+- 在 macOS 与 iPhone／iPad 上可从工作区直接打开终端，并进入工作区的主目录。macOS 本机工作区使用系统默认终端，远程工作区使用 Shioji 的远程终端。
+
+### Changed
+
+- iPhone／iPad 在内置 Tailnet 启动时分阶段显示设备连接状态；Tailnet 就绪后自动发起连接，暂停时可直接前往 Tailnet 设置恢复连接。
+- 优化 macOS 超长工具组展开后的滚动性能，并改善 iPhone／iPad 会话跟底、待发送队列和工具组展开收起的动画。
+
+### Fixed
+
+- 协调 macOS App 更新与后台执行服务切换；符合条件的远程执行服务可在无 GUI 的情况下自动修复运行环境注册。
+- 修复 Git 分支核对失败后提示与重试、首次工具调用的进度过渡，以及 iPhone／iPad 会话正文拖动选区。
+- iPhone／iPad 内置与同版本 macOS 正式版一致的已签名执行服务，供远程设备升级使用。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。更新所属设备的执行服务以获得运行环境自动修复。本版沿用协议 2.66 与 schema 17。
+
 ## [0.11.2] - 2026-12-02
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.2) · [与上一正式版 v0.11.1 比较](https://github.com/senshinya/shioji/compare/v0.11.1...v0.11.2)
