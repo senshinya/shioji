@@ -263,3 +263,76 @@ func TestGitStatusFailureAfterSendWaitShowsErrorAndClearsWait(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedHomeBranchReadFailureOffersRetryBeforeSending(t *testing.T) {
+	m := deviceUIModel()
+	m.DeviceStates["local"].Readiness = domain.Readiness{State: "ready"}
+	m.SessionID, m.WorkspaceID = "", "w"
+	m.GitRepositories["w"] = "/Users/test/Downloads/repo"
+	m.GitDrafts["w"] = domain.GitChoice{Branch: "main"}
+	m.Drafts[m.DraftKey()] = "keep this draft"
+	m.RefreshDevices()
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1100, 680)
+	failed := feedbackJob(t, v, "git.status")
+	failed.Apply(m, nil, &protocol.RemoteError{Message: "open /Users/test/Downloads/repo: operation not permitted"})
+	ui.Frame()
+	ui.Advance(250 * time.Millisecond)
+	if !ui.HasText("无法读取分支") || !ui.HasText("重新读取分支") {
+		t.Fatalf("cached branch hid the current connection's read failure: %v", ui.Texts())
+	}
+	feedbackClick(t, ui, "重新读取分支")
+	retry := feedbackJob(t, v, "git.status")
+	if retry.ConnectionID != "local" || retry.Input != failed.Input {
+		t.Fatalf("retry changed the owning workspace: %+v", retry)
+	}
+	retry.Apply(m, json.RawMessage(`{"applicable":true,"repository":"/Users/test/Downloads/repo","branch":"main","branches":["main"]}`), nil)
+	ui.Frame()
+	ui.Advance(250 * time.Millisecond)
+	if ui.HasText("无法读取分支") || !ui.HasText("选择分支") || m.GitEpochs["workspace:w"] != "a" {
+		t.Fatalf("successful retry did not restore fresh branch state: %v", ui.Texts())
+	}
+	if m.Drafts[m.DraftKey()] != "keep this draft" || len(m.Pending) != 0 {
+		t.Fatal("branch retry changed or submitted the draft")
+	}
+}
+
+func TestHomeSendRetriesFailedBranchReadWithoutSubmittingStaleChoice(t *testing.T) {
+	m := deviceUIModel()
+	m.DeviceStates["local"].Readiness = domain.Readiness{State: "ready"}
+	m.SessionID, m.WorkspaceID = "", "w"
+	m.GitRepositories["w"] = "/repo"
+	m.GitDrafts["w"] = domain.GitChoice{Branch: "main"}
+	m.Drafts[m.DraftKey()] = "keep this draft"
+	m.RefreshDevices()
+	c := app.NewController("")
+	v := New(m, c, "")
+	ui := n.NewTester(v.View, 1100, 680)
+	feedbackJob(t, v, "git.status").Apply(m, nil, &protocol.RemoteError{Message: "operation not permitted"})
+	ui.Frame()
+	v.sendMessage(false)
+	retry := feedbackJob(t, v, "git.status")
+	if retry.ConnectionID != "local" || retry.ConnectionEpoch != "a" {
+		t.Fatalf("retry was not bound to the current owning connection: %+v", retry)
+	}
+	if m.Error != "" || len(m.Pending) != 0 || m.Drafts[m.DraftKey()] != "keep this draft" {
+		t.Fatalf("send bypassed the failed branch read or reported a fake pending check: error=%q pending=%d", m.Error, len(m.Pending))
+	}
+	v.sendMessage(false)
+	for len(c.Jobs) > 0 {
+		job := <-c.Jobs
+		if job.Method == "git.status" || job.Method == "session.submit" {
+			t.Fatalf("submission duplicated an in-flight check or sent stale Git intent: %s", job.Method)
+		}
+	}
+	retry.Apply(m, json.RawMessage(`{"applicable":true,"repository":"/repo","branch":"main","branches":["main"]}`), nil)
+	ui.Frame()
+	if len(m.Pending) != 0 || m.Drafts[m.DraftKey()] != "keep this draft" {
+		t.Fatal("branch check automatically replayed the user's submission")
+	}
+	v.sendMessage(false)
+	sub := feedbackJob(t, v, "session.submit")
+	if in := sub.Input.(domain.Submission); in.Git.Branch != "main" || in.Text != "keep this draft" {
+		t.Fatalf("explicit submission lost the confirmed branch or draft: %+v", in)
+	}
+}

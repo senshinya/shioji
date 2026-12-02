@@ -65,10 +65,10 @@ func (v *View) gitLoading(key string) bool {
 }
 
 func (v *View) gitBlocksSend(key string) bool {
-	if !v.gitLoading(key) || v.Model.Active() || len(v.Model.Queue().Items) > 0 {
+	if v.Model.Active() || len(v.Model.Queue().Items) > 0 {
 		return false
 	}
-	if load := v.gitLoads[key]; load != nil && load.recheckCheckout {
+	if load := v.gitLoads[key]; load != nil && load.recheckCheckout && v.gitLoading(key) {
 		return true
 	}
 	if v.Model.SessionID != "" {
@@ -172,7 +172,7 @@ func (v *View) requestGit(force bool) {
 			err = json.Unmarshal(b, &status)
 		}
 		if err != nil {
-			if waiting {
+			if waiting || m.GitEpochs[key] != epoch {
 				state.showProblem = true
 			}
 			state.problem, state.details = "无法读取分支", gitFeedbackDetail(err)

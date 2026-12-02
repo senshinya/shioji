@@ -2210,7 +2210,10 @@ func (v *View) sendMessage(steer bool) {
 	}
 	key, _ := v.gitQuery()
 	if v.gitBlocksSend(key) {
-		v.feedbackGitWait = key
+		v.requestGit(true)
+		if v.gitLoading(key) {
+			v.feedbackGitWait = key
+		}
 		return
 	}
 	if v.Controller == nil {
