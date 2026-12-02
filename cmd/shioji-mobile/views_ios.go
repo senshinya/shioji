@@ -638,7 +638,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	fromReplyFooter := workLive && workTurn.ID != "" &&
 		((prevActiveTurn == workTurn.ID && prevRunningGroup == "" && prevRunningReasoning == "") ||
-			(steer.active(c.Now()) && steer.toolOnly && steer.turn == workTurn.ID))
+			(steer.active(c.Now()) && steer.toolOnly && steer.insertionTurn == workTurn.ID))
 	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate, fromReplyFooter, detail.Items)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 

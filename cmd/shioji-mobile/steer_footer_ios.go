@@ -24,6 +24,7 @@ type steerFooterHandoff struct {
 	runningTool         *steerToolStatus
 	runningReasoning    *steerToolStatus
 	insertion, released string
+	insertionTurn       string
 	toolOnly            bool
 	tool                *steerToolStatus
 	reasoning           *steerToolStatus
@@ -120,6 +121,7 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 	clear(s.heldItems)
 	if s.insertion != "" && c.Now().Sub(s.started) >= mobileReplyFade {
 		s.released, s.insertion = s.insertion, ""
+		s.insertionTurn = ""
 		s.toolOnly, s.tool, s.reasoning = false, nil, nil
 		s.recordSeen(rows, items)
 		return rows
@@ -133,6 +135,7 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 			if row.Footer == turn && row.Receipt.AfterInput == after && row.Receipt.BeforeInput != "" && row.Receipt.BeforeInput != s.released &&
 				(!delegated || len(row.Receipt.Reply) != 0) {
 				s.insertion, s.started = row.Receipt.BeforeInput, c.Now()
+				s.insertionTurn = turn
 				s.toolOnly, s.tool, s.reasoning = false, nil, nil
 				if onHandoff != nil {
 					onHandoff(s.insertion)
@@ -158,6 +161,7 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 				if item.Kind == "user" && item.WorkID == "" && !s.seen[item.ID] {
 					if (item.Status == "" || item.Status == "sent") && item.ID != s.released {
 						s.insertion, s.started = item.ID, c.Now()
+						s.insertionTurn = turn
 						s.toolOnly, s.tool, s.reasoning = true, tool, reasoning
 						break
 					}
@@ -222,7 +226,8 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 			s.recordSeen(kept, items)
 			return kept
 		}
-		s.insertion, s.toolOnly, s.tool, s.reasoning = "", false, nil, nil
+		s.insertion, s.insertionTurn = "", ""
+		s.toolOnly, s.tool, s.reasoning = false, nil, nil
 	}
 	s.recordSeen(rows, items)
 	return rows

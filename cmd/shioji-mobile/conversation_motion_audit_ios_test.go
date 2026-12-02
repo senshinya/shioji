@@ -665,7 +665,6 @@ func TestAuditMobileAutoQueuedDispatchScrollsAtBottom(t *testing.T) {
 	}
 	editor.queueMotion.sources["op-auto-1"] = mobileQueueSource{
 		bounds: src,
-		seen:   time.Now(),
 	}
 	editor.sendScroll.begin("op-auto-1", a.model.ConnectionEpoch, src, false, true)
 
@@ -795,7 +794,7 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 	tl.Toggle(liveKey)
 	tester.Advance(300 * time.Millisecond)
 	if !list.FollowingEnd() {
-		list.FollowEnd()
+		list.ScrollToEnd()
 		tester.Frame()
 	}
 
