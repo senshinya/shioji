@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"shioji/internal/domain"
 )
@@ -13,6 +14,10 @@ const (
 	DefaultMobileMaxConnections = 5
 	MinMobileMaxConnections     = 1
 	MaxMobileMaxConnections     = 20
+
+	DefaultTerminalFontSize = 13
+	MinTerminalFontSize     = 10
+	MaxTerminalFontSize     = 24
 )
 
 // ClientPreferences are local presentation and input choices, never worker policy.
@@ -22,6 +27,8 @@ type ClientPreferences struct {
 	InterfaceZoom           float32                  `json:"interfaceZoom"`
 	ReplySize               int                      `json:"replySize"`
 	CodeFont                string                   `json:"codeFont"`
+	TerminalFont            string                   `json:"terminalFont,omitempty"`
+	TerminalFontSize        int                      `json:"terminalFontSize,omitempty"`
 	ReduceMotion            bool                     `json:"reduceMotion"`
 	CollapseLatestTools     bool                     `json:"collapseLatestTools"`
 	HistoryPageRounds       int                      `json:"historyPageRounds"`
@@ -185,6 +192,10 @@ func (p ClientPreferences) Normalized() ClientPreferences {
 	if p.CodeFont == "" {
 		p.CodeFont = "SF Mono"
 	}
+	p.TerminalFont = strings.TrimSpace(p.TerminalFont)
+	if p.TerminalFontSize < MinTerminalFontSize || p.TerminalFontSize > MaxTerminalFontSize {
+		p.TerminalFontSize = DefaultTerminalFontSize
+	}
 	if !p.Shortcuts.valid() {
 		p.Shortcuts = DefaultShortcuts()
 	}
@@ -192,6 +203,14 @@ func (p ClientPreferences) Normalized() ClientPreferences {
 		p.MobileComposerShortcuts = nil
 	}
 	return p
+}
+
+// EffectiveTerminalFont returns the terminal font family, falling back to CodeFont when unset.
+func (p ClientPreferences) EffectiveTerminalFont() string {
+	if font := strings.TrimSpace(p.TerminalFont); font != "" {
+		return font
+	}
+	return p.Normalized().CodeFont
 }
 
 func (p ClientPreferences) MobileConnectionLimit() int {

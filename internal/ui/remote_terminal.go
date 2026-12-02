@@ -38,6 +38,7 @@ const (
 
 type remoteTerminalBackend interface {
 	View(c *n.Context, label string, autoFocus bool) n.Element
+	SetFont(font terminal.Font)
 	Search(text string)
 	SearchNext()
 	SearchPrevious()
@@ -58,6 +59,7 @@ func (b *ghosttyTerminalBackend) View(c *n.Context, label string, autoFocus bool
 	}
 	return el
 }
+func (b *ghosttyTerminalBackend) SetFont(font terminal.Font)          { b.term.SetFont(font) }
 func (b *ghosttyTerminalBackend) Search(text string)                  { b.term.Search(text) }
 func (b *ghosttyTerminalBackend) SearchNext()                         { b.term.SearchNext() }
 func (b *ghosttyTerminalBackend) SearchPrevious()                     { b.term.SearchPrevious() }
@@ -72,11 +74,42 @@ type remoteTerminalOpenParams struct {
 	DeviceName   string
 	Workdir      string
 	Font         string
+	FontSize     float32
 	OnTitle      func(string)
 	OnExit       func(int)
 	OnSearch     func(terminal.SearchStatus)
 	OpenLink     func(string) bool
 	OnKey        func(n.Modifiers, n.Key) bool
+}
+
+func remoteTerminalFont(p app.ClientPreferences) terminal.Font {
+	p = p.Normalized()
+	family := strings.TrimSpace(p.EffectiveTerminalFont())
+	if family != "" {
+		family += ", "
+	}
+	family += "monospace"
+	return terminal.Font{
+		Family:     family,
+		Size:       float32(p.TerminalFontSize),
+		LineHeight: 1.18,
+	}
+}
+
+func remoteTerminalFontFromParams(family string, size float32) terminal.Font {
+	family = strings.TrimSpace(family)
+	if family != "" {
+		family += ", "
+	}
+	family += "monospace"
+	if size < float32(app.MinTerminalFontSize) || size > float32(app.MaxTerminalFontSize) {
+		size = float32(app.DefaultTerminalFontSize)
+	}
+	return terminal.Font{
+		Family:     family,
+		Size:       size,
+		LineHeight: 1.18,
+	}
 }
 
 type remoteTerminalOpener func(params remoteTerminalOpenParams) (remoteTerminalBackend, app.RemoteTerminalRoute, error)
@@ -150,6 +183,8 @@ type RemoteTerminalWindow struct {
 	findQuery      string
 	findApplied    string
 	findAppliedTab string
+	appliedFontSet bool
+	appliedFont    terminal.Font
 }
 
 func newRemoteTerminalWindow(owner *View) *RemoteTerminalWindow {
@@ -169,11 +204,7 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 	if !ok {
 		return nil, app.RemoteTerminalRoute{}, errors.New("未找到该远程设备的连接配置")
 	}
-	font := strings.TrimSpace(params.Font)
-	if font != "" {
-		font += ", "
-	}
-	font += "monospace"
+	termFont := remoteTerminalFontFromParams(params.Font, params.FontSize)
 
 	// Phase 2: prefer worker-proxied PTY over the authenticated Shioji tunnel.
 	// Falls back transparently to Phase 1 direct interactive SSH on older workers.
@@ -189,7 +220,7 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 			onExit := params.OnExit
 			term, terr := terminal.New(terminal.Options{
 				Conn:          stream,
-				Font:          terminal.Font{Family: font, Size: 13, LineHeight: 1.18},
+				Font:          termFont,
 				Padding:       terminal.Padding{X: 14, Y: 10},
 				Theme:         sshTerminalLight,
 				DarkTheme:     sshTerminalDark,
@@ -246,7 +277,7 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 	}
 	term, err := terminal.New(terminal.Options{
 		Command:       command,
-		Font:          terminal.Font{Family: font, Size: 13, LineHeight: 1.18},
+		Font:          termFont,
 		Padding:       terminal.Padding{X: 14, Y: 10},
 		Theme:         sshTerminalLight,
 		DarkTheme:     sshTerminalDark,
@@ -279,6 +310,27 @@ func (w *RemoteTerminalWindow) invalidate() {
 }
 
 func (w *RemoteTerminalWindow) Invalidate() {
+	w.invalidate()
+}
+
+// SyncPreferences updates font family and font size across all open terminal tabs
+// whenever the user changes terminal typography preferences.
+func (w *RemoteTerminalWindow) SyncPreferences() {
+	font := remoteTerminalFont(w.owner.splitRoot().Model.Preferences)
+	w.mu.Lock()
+	changed := !w.appliedFontSet || w.appliedFont.Family != font.Family || w.appliedFont.Size != font.Size
+	w.appliedFontSet = true
+	w.appliedFont = font
+	tabs := append([]*remoteTerminalTab(nil), w.tabs...)
+	w.mu.Unlock()
+	if !changed {
+		return
+	}
+	for _, tab := range tabs {
+		if backend, _, _, _, _, _, _, _ := tab.snapshot(); backend != nil {
+			backend.SetFont(font)
+		}
+	}
 	w.invalidate()
 }
 
@@ -345,7 +397,16 @@ func (w *RemoteTerminalWindow) startTab(tab *remoteTerminalTab) {
 	}
 	w.invalidate()
 
-	font := w.owner.splitRoot().Model.Preferences.CodeFont
+	prefs := w.owner.splitRoot().Model.Preferences.Normalized()
+	font := prefs.EffectiveTerminalFont()
+	fontSize := float32(prefs.TerminalFontSize)
+	initialFont := remoteTerminalFont(prefs)
+	w.mu.Lock()
+	if !w.appliedFontSet {
+		w.appliedFontSet = true
+		w.appliedFont = initialFont
+	}
+	w.mu.Unlock()
 	opener := w.ensureOpener()
 	params := remoteTerminalOpenParams{
 		ConnectionID: connectionID,
@@ -353,6 +414,7 @@ func (w *RemoteTerminalWindow) startTab(tab *remoteTerminalTab) {
 		DeviceName:   deviceName,
 		Workdir:      workdir,
 		Font:         font,
+		FontSize:     fontSize,
 		OnTitle: func(title string) {
 			tab.mu.Lock()
 			if tab.generation == gen && tab.phase != remoteTermClosed {
@@ -420,6 +482,9 @@ func (w *RemoteTerminalWindow) startTab(tab *remoteTerminalTab) {
 			tab.phase = remoteTermRunning
 		}
 		tab.mu.Unlock()
+		if current := remoteTerminalFont(w.owner.splitRoot().Model.Preferences); current.Family != initialFont.Family || current.Size != initialFont.Size {
+			backend.SetFont(current)
+		}
 		w.invalidate()
 	}()
 }
@@ -748,8 +813,11 @@ func (w *RemoteTerminalWindow) revealDeviceDetails(connectionID string) {
 	root.services.Invalidate()
 }
 
-func remoteTerminalBarButton(c *n.Context, icon *n.SVG, iconSize float32, label string) n.Element {
-	btn := control(c, 6).Size(26, 26).Label(label).Tooltip(label)
+func remoteTerminalBarButton(c *n.Context, icon *n.SVG, iconSize float32, label, tooltip string) n.Element {
+	if tooltip == "" {
+		tooltip = label
+	}
+	btn := control(c, 6).Size(26, 26).Label(label).Tooltip(tooltip)
 	ink := c.Theme().TextMuted
 	if btn.Hovered() || btn.Pressed() {
 		ink = c.Theme().Text
@@ -777,6 +845,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 
 	root := w.owner.splitRoot()
 	p := root.Model.Preferences.Normalized()
+	w.SyncPreferences()
 	c.ReduceMotion(p.ReduceMotion)
 	t := *applyAppearance(c, p)
 	termBg := sshTerminalLight.Background
@@ -904,7 +973,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 				// New tab launcher: opens directly when 1 remote device is online, or shows picker menu.
 				connected := root.connectedRemoteConnections()
 				if len(connected) == 1 {
-					if remoteTerminalBarButton(c.Key("new-tab"), plus, 13, "新建远程终端标签").Margin(0, 0, 0, 2).Tooltip("新建标签 (⌘T)").Clicked() {
+					if remoteTerminalBarButton(c.Key("new-tab"), plus, 13, "新建远程终端标签", "新建标签 (⌘T)").Margin(0, 0, 0, 2).Clicked() {
 						workdir := ""
 						if active != nil && active.connectionID == connected[0].ID {
 							workdir = active.workdir
@@ -912,7 +981,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 						w.Open(connected[0].ID, workdir)
 					}
 				} else if len(connected) > 1 {
-					addBtn := remoteTerminalBarButton(c.Key("new-tab-menu"), plus, 13, "新建远程终端标签").Margin(0, 0, 0, 2).Tooltip("选择远程设备新建标签")
+					addBtn := remoteTerminalBarButton(c.Key("new-tab-menu"), plus, 13, "新建远程终端标签", "选择远程设备新建标签").Margin(0, 0, 0, 2)
 					choices := make([]menuChoice, 0, len(connected))
 					for _, conn := range connected {
 						id := conn.ID
@@ -947,7 +1016,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 						})
 						n.Box(c).Size(1, 14).Margin(0, 6).Background(hairline).Shrink(0).Role(n.RoleNone)
 					}
-					findBtn := remoteTerminalBarButton(c.Key("term-find"), searchIcon, 14, "查找终端输出").Tooltip("查找 (⌘F)")
+					findBtn := remoteTerminalBarButton(c.Key("term-find"), searchIcon, 14, "查找终端输出", "查找 (⌘F)")
 					if findOpen {
 						findBtn.Background(tabActiveBg).TextColor(t.Text)
 					}
@@ -961,10 +1030,10 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 							findFocus = true
 						}
 					}
-					if remoteTerminalBarButton(c.Key("term-reconnect"), refreshIcon, 14, "重新连接终端").Tooltip("重新连接").Clicked() {
+					if remoteTerminalBarButton(c.Key("term-reconnect"), refreshIcon, 14, "重新连接终端", "重新连接").Clicked() {
 						w.startTab(active)
 					}
-					if remoteTerminalBarButton(c.Key("term-clear"), terminalClearIcon, 14, "清屏").Tooltip("清屏 (⌘K)").Clicked() {
+					if remoteTerminalBarButton(c.Key("term-clear"), terminalClearIcon, 14, "清屏", "清屏 (⌘K)").Clicked() {
 						if b, _, _, _, _, _, _, _ := active.snapshot(); b != nil {
 							b.ClearScreen()
 						}
@@ -1086,7 +1155,7 @@ func (w *RemoteTerminalWindow) View(c *n.Context) {
 			n.Column(c).FillWidth().Grow(1).AlignItems(n.Center).Justify(n.Center).Gap(6).Children(func() {
 				n.Text(c, "正在建立安全的 SSH 终端通道…").FontSize(12).TextColor(t.TextMuted)
 				if targetLabel != "" {
-					n.Text(c, targetLabel).Font(p.CodeFont+", monospace").FontSize(11).TextColor(t.TextMuted)
+					n.Text(c, targetLabel).Font(p.EffectiveTerminalFont() + ", monospace").FontSize(11).TextColor(t.TextMuted)
 				}
 			})
 		} else if phase == remoteTermFailed {

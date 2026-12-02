@@ -98,6 +98,28 @@ func TestClientPreferencesSurviveRestartAlongsideDrafts(t *testing.T) {
 	}
 }
 
+func TestTerminalFontAndSizePreferencesNormalizeAndPersist(t *testing.T) {
+	p := (ClientPreferences{CodeFont: "Menlo", TerminalFont: "  ", TerminalFontSize: 4}).Normalized()
+	if p.TerminalFont != "" || p.EffectiveTerminalFont() != "Menlo" || p.TerminalFontSize != DefaultTerminalFontSize {
+		t.Fatalf("unexpected normalized terminal defaults: %+v", p)
+	}
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	m := NewModel()
+	m.Preferences.TerminalFont = "Maple Mono NF CN"
+	m.Preferences.TerminalFontSize = 15
+	if err := m.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	restored := NewModel()
+	if err := restored.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Preferences.TerminalFont != "Maple Mono NF CN" || restored.Preferences.EffectiveTerminalFont() != "Maple Mono NF CN" || restored.Preferences.TerminalFontSize != 15 {
+		t.Fatalf("terminal font preferences did not survive restart: %+v", restored.Preferences)
+	}
+}
+
 func TestForegroundNotificationsDefaultOnAndPreserveExplicitOptOut(t *testing.T) {
 	m := NewModel()
 	if !m.Preferences.Notifications.Foreground {

@@ -16,6 +16,7 @@ import (
 
 type fakeRemoteTerminalBackend struct {
 	mu           sync.Mutex
+	fonts        []terminal.Font
 	searchQuery  string
 	searchNext   int
 	searchPrev   int
@@ -32,6 +33,11 @@ func (f *fakeRemoteTerminalBackend) View(c *n.Context, label string, _ bool) n.E
 	f.label = label
 	f.mu.Unlock()
 	return n.Box(c).FillWidth().Grow(1).MinHeight(0).Label(label)
+}
+func (f *fakeRemoteTerminalBackend) SetFont(font terminal.Font) {
+	f.mu.Lock()
+	f.fonts = append(f.fonts, font)
+	f.mu.Unlock()
 }
 func (f *fakeRemoteTerminalBackend) Search(text string) {
 	f.mu.Lock()
@@ -480,3 +486,121 @@ func TestRemoteTerminalTitlebarAlignmentAndFullscreenInsets(t *testing.T) {
 	rt.Close()
 }
 
+func TestRemoteTerminalToolbarButtonsShowSingleTooltipOnHover(t *testing.T) {
+	v, h := remoteTerminalTestView()
+	rt := v.ensureRemoteTerminal()
+	if !rt.Open("air", "") {
+		t.Fatal("expected tab to open")
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 1 })
+
+	win := n.NewTester(rt.View, 960, 620)
+	win.Frame()
+
+	for _, tc := range []struct {
+		button  string
+		tooltip string
+	}{
+		{button: "新建远程终端标签", tooltip: "新建标签 (⌘T)"},
+		{button: "查找终端输出", tooltip: "查找 (⌘F)"},
+		{button: "重新连接终端", tooltip: "重新连接"},
+		{button: "清屏", tooltip: "清屏 (⌘K)"},
+	} {
+		rect, ok := win.Find(tc.button)
+		if !ok {
+			t.Fatalf("missing toolbar button %q", tc.button)
+		}
+		win.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		win.Advance(800 * time.Millisecond)
+
+		var tips []n.AccessInfo
+		for _, node := range win.AccessAll() {
+			if node.Role == n.RoleTooltip {
+				tips = append(tips, node)
+			}
+		}
+		if len(tips) != 1 {
+			t.Fatalf("hovering %q produced %d tooltip overlays, want 1: %+v", tc.button, len(tips), tips)
+		}
+		if tips[0].Name != tc.tooltip {
+			t.Fatalf("hovering %q showed tooltip %q, want %q", tc.button, tips[0].Name, tc.tooltip)
+		}
+	}
+	rt.Close()
+}
+
+func TestRemoteTerminalFontAndSizeSettingsApplyLiveToOpenTabs(t *testing.T) {
+	v, h := remoteTerminalTestView()
+	v.Model.Preferences.CodeFont = "Menlo"
+	v.Model.Preferences.TerminalFont = ""
+	v.Model.Preferences.TerminalFontSize = 15
+
+	rt := v.ensureRemoteTerminal()
+	if !rt.Open("air", "") {
+		t.Fatal("expected tab to open")
+	}
+	waitForCondition(t, time.Second, func() bool { return h.count() == 1 })
+	if got := h.call(0); got.Font != "Menlo" || got.FontSize != 15 {
+		t.Fatalf("expected initial terminal params Font=Menlo FontSize=15, got Font=%q FontSize=%v", got.Font, got.FontSize)
+	}
+
+	s := NewSettings(v)
+	s.fonts = []n.FontFamily{
+		{Name: "Menlo", Monospaced: true},
+		{Name: "Maple Mono NF CN", Monospaced: true},
+		{Name: "JetBrainsMono Nerd Font", Monospaced: false},
+		{Name: "Helvetica", Monospaced: false},
+	}
+	s.fontResults = make(chan []n.FontFamily)
+
+	settingsUI := n.NewTester(s.View, 968, 920)
+	settingsUI.Frame()
+
+	// Pick custom Nerd Font in Settings -> 外观 -> 终端字体.
+	if err := settingsUI.Click("设置终端字体"); err != nil {
+		t.Fatalf("terminal font picker missing: %v", err)
+	}
+	settingsUI.Advance(150 * time.Millisecond)
+	if !settingsUI.HasText("JetBrainsMono Nerd Font") {
+		t.Fatalf("expected Nerd Font candidate even without monospace trait, texts: %v", settingsUI.Texts())
+	}
+	if err := settingsUI.Click("Maple Mono NF CN"); err != nil {
+		t.Fatalf("failed to select Maple Mono NF CN: %v", err)
+	}
+	settingsUI.Advance(150 * time.Millisecond)
+
+	// Pick custom terminal font size in Settings -> 外观 -> 终端字号.
+	if err := settingsUI.Click("设置终端字号"); err != nil {
+		t.Fatalf("terminal font size picker missing: %v", err)
+	}
+	settingsUI.Advance(150 * time.Millisecond)
+	if err := settingsUI.Click("16 px"); err != nil {
+		t.Fatalf("failed to select 16 px terminal font size: %v", err)
+	}
+	settingsUI.Advance(150 * time.Millisecond)
+
+	if v.Model.Preferences.TerminalFont != "Maple Mono NF CN" || v.Model.Preferences.TerminalFontSize != 16 {
+		t.Fatalf("unexpected terminal preferences: font=%q size=%d", v.Model.Preferences.TerminalFont, v.Model.Preferences.TerminalFontSize)
+	}
+
+	b := h.backend(0)
+	b.mu.Lock()
+	fonts := append([]terminal.Font(nil), b.fonts...)
+	b.mu.Unlock()
+	if len(fonts) == 0 {
+		t.Fatal("expected live SetFont call on open terminal tab")
+	}
+	last := fonts[len(fonts)-1]
+	if last.Family != "Maple Mono NF CN, monospace" || last.Size != 16 {
+		t.Fatalf("unexpected live terminal font update: %+v", last)
+	}
+
+	// Verify Settings search indexes both terminal font and terminal font size.
+	settingsUI.Click("搜索设置")
+	settingsUI.Type("终端")
+	settingsUI.Advance(200 * time.Millisecond)
+	if !settingsUI.HasText("外观 · 终端字体") || !settingsUI.HasText("外观 · 终端字号") {
+		t.Fatalf("expected terminal font settings in search results, got: %v", settingsUI.Texts())
+	}
+	rt.Close()
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/transport"
 )
 
@@ -45,14 +46,21 @@ var sshTerminalLight, sshTerminalDark = func() (*terminal.Theme, *terminal.Theme
 }()
 
 func newSSHSetupTerminal(command []string, font string, invalidate func()) *sshSetupTerminal {
+	return newSSHSetupTerminalWithSize(command, font, float32(app.DefaultTerminalFontSize), invalidate)
+}
+
+func newSSHSetupTerminalWithSize(command []string, font string, fontSize float32, invalidate func()) *sshSetupTerminal {
 	s := &sshSetupTerminal{}
 	font = strings.TrimSpace(font)
 	if font != "" {
 		font += ", "
 	}
 	font += "monospace"
+	if fontSize < float32(app.MinTerminalFontSize) || fontSize > float32(app.MaxTerminalFontSize) {
+		fontSize = float32(app.DefaultTerminalFontSize)
+	}
 	go func() {
-		t, err := terminal.New(terminal.Options{Command: command, Font: terminal.Font{Family: font, Size: 13, LineHeight: 1.15}, Padding: terminal.Padding{X: 14, Y: 12}, Theme: sshTerminalLight, DarkTheme: sshTerminalDark, Cursor: terminal.CursorBlock, Scrollback: 128 << 10, ImageLimit: -1, NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny, OnExit: func(code int) {
+		t, err := terminal.New(terminal.Options{Command: command, Font: terminal.Font{Family: font, Size: fontSize, LineHeight: 1.15}, Padding: terminal.Padding{X: 14, Y: 12}, Theme: sshTerminalLight, DarkTheme: sshTerminalDark, Cursor: terminal.CursorBlock, Scrollback: 128 << 10, ImageLimit: -1, NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny, OnExit: func(code int) {
 			s.mu.Lock()
 			if s.phase != sshTerminalClosed {
 				s.phase = sshTerminalFinished
@@ -152,7 +160,8 @@ func (v *View) startSSHKeySetup() {
 	}
 	v.sshError = ""
 	v.sshCheck = sshConfiguring
-	v.sshTerminal = newSSHSetupTerminal(command, v.Model.Preferences.CodeFont, v.services.Invalidate)
+	prefs := v.Model.Preferences.Normalized()
+	v.sshTerminal = newSSHSetupTerminalWithSize(command, prefs.EffectiveTerminalFont(), float32(prefs.TerminalFontSize), v.services.Invalidate)
 }
 func (v *View) syncSSHSetupTerminal() {
 	if v.sshTerminal == nil || v.sshCheck != sshConfiguring {

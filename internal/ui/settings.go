@@ -109,6 +109,7 @@ func (s *Settings) changed() {
 	root.services.Invalidate()
 	s.services.Invalidate()
 	if root.remoteTerminal != nil {
+		root.remoteTerminal.SyncPreferences()
 		root.remoteTerminal.Invalidate()
 	}
 	if root.Saver != nil {
@@ -470,6 +471,43 @@ func (s *Settings) appearance(c *n.Context, t *n.Theme) {
 		})
 	})
 	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
+		settingsHeading(c, t, "终端")
+		settingsGroup(c, t, func() {
+			s.row(c, "终端字体", func() { s.terminalFontPicker(c, t) })
+			s.row(c, "终端字号", func() {
+				choices := []menuChoice{}
+				for size := app.MinTerminalFontSize; size <= app.MaxTerminalFontSize; size++ {
+					size := size
+					choices = append(choices, menuChoice{
+						id:      fmt.Sprint(size),
+						name:    fmt.Sprintf("%d px", size),
+						checked: p.TerminalFontSize == size,
+						choose:  func() { p.TerminalFontSize = size; s.changed() },
+					})
+				}
+				s.picker(c, t, "终端字号", fmt.Sprintf("%d px", p.TerminalFontSize), choices)
+			})
+		})
+	})
+	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Radius(8).Background(t.Surface).Border(1, t.Border).Clip().Children(func() {
+		termFont := p.EffectiveTerminalFont()
+		termFamily := termFont + ", monospace"
+		termSize := float32(p.TerminalFontSize)
+		termLine := termSize * 1.45
+		termPalette := sshTerminalLight
+		if t.Dark {
+			termPalette = sshTerminalDark
+		}
+		n.Row(c).Height(32).PaddingX(14).FillWidth().AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+			n.Text(c, "终端预览").FontSize(11).TextColor(t.TextMuted).Grow(1)
+			n.Text(c, fmt.Sprintf("%s %d px", termFont, p.TerminalFontSize)).FontSize(11).TextColor(t.TextMuted)
+		})
+		n.Column(c).FillWidth().Padding(12, 16, 14, 16).Gap(2).Background(termPalette.Background).Children(func() {
+			n.Text(c, " ~/shioji  main").Font(termFamily).FontSize(termSize).FixedLineHeight(termLine).TextColor(termPalette.Foreground).SingleLine().Ellipsis("…")
+			n.Text(c, "❯ git status -sb  # 终端字体与图标预览").Font(termFamily).FontSize(termSize).FixedLineHeight(termLine).TextColor(termPalette.Foreground).SingleLine().Ellipsis("…")
+		})
+	})
+	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
 		settingsHeading(c, t, "动态效果")
 		settingsGroup(c, t, func() {
 			s.row(c, "减少动态效果", func() {
@@ -591,6 +629,59 @@ func (s *Settings) fontPicker(c *n.Context, t *n.Theme, code bool) {
 		value = "系统字体"
 	}
 	s.picker(c, t, label, value, choices)
+}
+
+func isTerminalFontCandidate(font n.FontFamily) bool {
+	if font.Monospaced {
+		return true
+	}
+	lower := strings.ToLower(font.Name)
+	for _, hint := range []string{"nerd", " nf", "nf ", "mono", "code", "console", "terminal", "powerline", "meslo", "maple", "fira", "hack", "sarasa", "jetbrains", "cascadia", "iosevka", "geist"} {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Settings) terminalFontPicker(c *n.Context, t *n.Theme) {
+	p := &s.owner.Model.Preferences
+	value := p.TerminalFont
+	choices := []menuChoice{}
+	seen := map[string]bool{}
+	add := func(id, name string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		choices = append(choices, menuChoice{
+			id:      id,
+			name:    name,
+			checked: value == id,
+			choose: func() {
+				p.TerminalFont = id
+				s.changed()
+			},
+		})
+	}
+	add("", "跟随代码字体")
+	add("SF Mono", "SF Mono")
+	for _, font := range s.fonts {
+		if font.Name == "" || font.Name == "system-ui" {
+			continue
+		}
+		if isTerminalFontCandidate(font) {
+			add(font.Name, font.Name)
+		}
+	}
+	if value != "" && !seen[value] {
+		add(value, value)
+	}
+	display := value
+	if display == "" {
+		display = "跟随代码字体"
+	}
+	s.picker(c, t, "终端字体", display, choices)
 }
 
 func bindingLabel(binding string) string {
@@ -729,6 +820,8 @@ func (s *Settings) search(c *n.Context, t *n.Theme) {
 		{"appearance", "界面字体", "font ui typography 字体"},
 		{"appearance", "回复字号", "font size text 字号 大小"},
 		{"appearance", "代码字体", "code mono monospace 等宽 字体"},
+		{"appearance", "终端字体", "terminal ssh font nerd mono 等宽 字体 终端"},
+		{"appearance", "终端字号", "terminal ssh font size 字号 大小 终端"},
 		{"appearance", "减少动态效果", "motion animation reduce 动画 动效"},
 		{"conversation", "每次加载轮次", "history rounds page 历史 对话 轮次"},
 		{"conversation", "自动展开最新工具调用", "tool expand collapse 工具 调用 展开"},
