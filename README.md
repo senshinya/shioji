@@ -29,8 +29,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/hero-macos-light.png" alt="Shioji macOS 主界面" width="100%" /><br />
-  <sub>macOS · 并行会话、待发队列与非阻塞审批</sub>
+  <img src="docs/assets/readme/macos-conversation-queue.png" alt="macOS 并排会话，左侧运行测试并保留两条待发消息，右侧独立审阅" width="100%" /><br />
+  <sub>macOS · 并排会话与待发队列</sub>
 </p>
 
 ---
@@ -47,48 +47,101 @@ Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji
 
 ## 界面预览
 
+截图中的会话、设备与任务使用演示数据。iPhone 和 iPad 画面取自模拟器。
+
 ### macOS
+
+<p align="center">
+  <img src="docs/assets/readme/macos-long-conversation.png" alt="macOS 深色长会话，显示历史轮次导航、悬停预览与回到最新按钮" width="100%" /><br />
+  <sub>长会话 · 按轮次浏览历史，预览旧消息并跳回最新回复</sub>
+</p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/macos-conversation-queue.png" alt="并行会话与待发送队列" width="100%" />
-      <p align="center"><b>并行会话</b><br /><sub>工作区组织、状态标记、待发队列与分支切换</sub></p>
+      <img src="docs/assets/readme/macos-inspector.png" alt="在会话旁查看 Go 文件的原生 Diff" width="100%" />
+      <p align="center"><b>代码审阅</b><br /><sub>在对话旁查看逐行 Diff</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/macos-inspector.png" alt="更改检查器与 Diff 审阅" width="100%" />
-      <p align="center"><b>更改检查器</b><br /><sub>Diff 行内评论、任务计划、子 Agent 与后台活动</sub></p>
+      <img src="docs/assets/readme/hero-macos-dark.png" alt="深色会话里的多问题表单" width="100%" />
+      <p align="center"><b>待处理问题</b><br /><sub>在当前会话中逐项查看和回答</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/macos-tailnet.png" alt="内置 Tailscale 网络管理" width="100%" />
-      <p align="center"><b>内置 Tailnet</b><br /><sub>节点、连接路径与实时 RTT 观测</sub></p>
+      <img src="docs/assets/readme/macos-tailnet.png" alt="内置 Tailnet 的在线节点、DERP 路径和往返延迟" width="100%" />
+      <p align="center"><b>内置 Tailnet</b><br /><sub>查看在线节点、连接路径和往返延迟</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/hero-macos-dark.png" alt="深色模式与非阻塞审批" width="100%" />
-      <p align="center"><b>深色外观</b><br /><sub>非阻塞审批、多问题分页与待处理跳转</sub></p>
+      <img src="docs/assets/readme/macos-appearance.png" alt="macOS 外观设置与原生 Markdown 预览" width="100%" />
+      <p align="center"><b>外观设置</b><br /><sub>即时预览字体、字号和代码样式</sub></p>
     </td>
   </tr>
 </table>
 
-### iOS / iPadOS
-
-原生 UIKit 导航，支持多设备连接、iPad 横屏双栏与独立检查器。
+### iOS
 
 <table>
   <tr>
     <td width="33.3%" align="center" valign="top">
       <img src="docs/assets/readme/ios-sessions.png" alt="iOS 会话列表" width="100%" />
-      <p><b>会话总览</b><br /><sub>工作区切换、搜索与状态分组</sub></p>
+      <p><b>会话总览</b><br /><sub>按状态查看工作区会话</sub></p>
     </td>
     <td width="33.3%" align="center" valign="top">
       <img src="docs/assets/readme/ios-conversation-light.png" alt="iOS 浅色会话与待发队列" width="100%" />
-      <p><b>原生对话 · 浅色</b><br /><sub>Markdown、工具组与待发队列</sub></p>
+      <p><b>会话与队列</b><br /><sub>阅读回复、展开工具调用和查看待发消息</sub></p>
     </td>
     <td width="33.3%" align="center" valign="top">
-      <img src="docs/assets/readme/ios-conversation-dark.png" alt="iOS 深色会话" width="100%" />
-      <p><b>原生对话 · 深色</b><br /><sub>与 macOS 一致的排版和交互</sub></p>
+      <img src="docs/assets/readme/ios-conversation-dark.png" alt="iOS 深色会话中的命令审批" width="100%" />
+      <p><b>命令审批</b><br /><sub>在会话中核对命令并授权</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-new-conversation.png" alt="iOS 新建会话，选择工作区、分支和 Git worktree" width="100%" />
+      <p><b>新建会话</b><br /><sub>选择工作区、分支和 worktree</sub></p>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-references.png" alt="iOS 文件和 Skill 引用选择器" width="100%" />
+      <p><b>插入引用</b><br /><sub>从远程工作区选择文件或 Skill</sub></p>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-diff.png" alt="iOS 原生代码 Diff，显示修改行和文件切换" width="100%" />
+      <p><b>代码审阅</b><br /><sub>查看逐行 Diff，在变更文件之间切换</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-message-search.png" alt="iOS 会话全文搜索结果" width="100%" />
+      <p><b>全文搜索</b><br /><sub>按关键字查找历史消息</sub></p>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-history.png" alt="iOS 跳转到长会话的旧消息，仍保留待发队列和输入草稿" width="100%" />
+      <p><b>长会话定位</b><br /><sub>跳到旧消息，保留草稿并随时回到最新</sub></p>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-device-detail.png" alt="iOS 远程设备详情，执行服务已连接且 Agent 就绪" width="100%" />
+      <p><b>设备详情</b><br /><sub>查看连接路径、Worker 和 Agent 状态</sub></p>
+    </td>
+  </tr>
+</table>
+
+### iPadOS
+
+<p align="center">
+  <img src="docs/assets/readme/ipados-parallel.png" alt="iPad 横屏并排打开两个会话，左侧保留会话列表" width="100%" /><br />
+  <sub>并排会话 · 左侧保留导航，两个会话各有自己的输入框</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/ipados-conversation.png" alt="iPad 横屏会话列表与对话详情双栏" width="100%" />
+      <p align="center"><b>双栏阅读</b><br /><sub>切换会话时保留侧栏</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/ipados-changes.png" alt="iPad 横屏对话右侧的更改检查器" width="100%" />
+      <p align="center"><b>更改检查器</b><br /><sub>在对话旁检查文件变更</sub></p>
     </td>
   </tr>
 </table>
