@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/text"
 )
 
 // A finger edits text as phones have it: a word chosen by holding it, handles
@@ -38,33 +39,69 @@ type touchText struct {
 	held int
 }
 
-// handles returns the input whose handles show and the places of its selection
-// or caret, in the window: where it starts and ends.
-func (rt *engine) handles() (a *textInputAdapter, start, end platform.RectF, sel platform.TextRange, ok bool) {
+// handles returns the selection or caret endpoints in window coordinates.
+func (rt *engine) handles() (start, end platform.RectF, collapsed, ok bool) {
 	t := &rt.touchText
 	if t.id == 0 || t.id != rt.focused {
-		return nil, start, end, sel, false
+		return start, end, false, false
 	}
 	s := rt.states[t.id]
-	if s == nil || s.textAdapter == nil || s.textClient == nil || s.editor != nil && s.editor.password {
-		return nil, start, end, sel, false
+	if s == nil || s.editor != nil && s.editor.password {
+		return start, end, false, false
 	}
-	a = s.textAdapter
-	sel = a.Selection().Range
+	if s.textAdapter == nil {
+		a, b, selected := rt.readOnlyTouchSelection(s)
+		if !selected {
+			return start, end, false, false
+		}
+		start, ok = rt.readOnlyHandleRect(a, text.Downstream)
+		end, endOK := rt.readOnlyHandleRect(b, text.Upstream)
+		return start, end, false, ok || endOK
+	}
+	if s.textClient == nil {
+		return start, end, false, false
+	}
+	a := s.textAdapter
+	sel := a.Selection().Range
 	var got bool
 	if start, _, got = a.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
-		return nil, start, end, sel, false
+		return start, end, false, false
 	}
 	if end, _, got = a.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End}); !got {
-		return nil, start, end, sel, false
+		return start, end, false, false
 	}
 	// Hidden as what holds the text scrolled it away.
 	r := transformRect(s.world, Rect{s.x, s.y, s.w, s.h})
 	w := rt.toWindow(platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)})
 	if end.Y+end.H < w.Y-1 || start.Y > w.Y+w.H+1 {
-		return nil, start, end, sel, false
+		return start, end, false, false
 	}
-	return a, start, end, sel, true
+	return start, end, sel.Start == sel.End, true
+}
+
+func (rt *engine) readOnlyTouchSelection(s *state) (textPoint, textPoint, bool) {
+	if s.flags&flagSelectable == 0 || s.editor == nil || !s.editor.readOnly || !rt.textSelectionVisible(s) {
+		return textPoint{}, textPoint{}, false
+	}
+	if s.textScope != 0 {
+		return rt.textSelectionBounds()
+	}
+	a, b := s.editor.anchor, s.editor.caret
+	return textPoint{s.id, min(a, b)}, textPoint{s.id, max(a, b)}, a != b
+}
+
+func (rt *engine) readOnlyHandleRect(p textPoint, affinity text.Affinity) (platform.RectF, bool) {
+	s := rt.states[p.id]
+	if s == nil || s.editor == nil || s.vw <= 0 || s.vh <= 0 || !s.editor.laidOut() {
+		return platform.RectF{}, false
+	}
+	ed := s.editor
+	x, y, h := ed.layout.CaretAt(text.CaretPosition{Index: p.at, Affinity: affinity})
+	r := transformRect(s.world, Rect{s.x + ed.originX + x, s.y + ed.originY + y, 1, h})
+	if r.Y+r.H < s.vy || r.Y > s.vy+s.vh {
+		return platform.RectF{}, false
+	}
+	return rt.toWindow(platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)}), true
 }
 
 // caretHandles reports whether a caret, with nothing selected, has a handle:
@@ -76,13 +113,19 @@ func (rt *engine) caretHandle(now time.Time) bool {
 
 // paintHandles draws the selection's handles over what the window shows.
 func (rt *engine) paintHandles(p *Painter) {
-	_, a, b, sel, ok := rt.handles()
+	a, b, collapsed, ok := rt.handles()
 	if !ok {
 		return
 	}
+	// The painter applies content zoom. The same endpoints stay in window
+	// coordinates for the system edit menu and finger hit testing.
+	z := float64(rt.zoomFactor())
+	for _, r := range []*platform.RectF{&a, &b} {
+		r.X, r.Y, r.H = r.X/z, r.Y/z, r.H/z
+	}
 	color := p.Theme().Accent
 	cupertino := runtime.GOOS == "ios" || overscrollKind == overscrollBounce
-	if sel.Start == sel.End {
+	if collapsed {
 		if rt.caretHandle(p.Now()) || rt.touchText.held == handleCaret {
 			drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 0)
 			p.After(time.Second)
@@ -92,6 +135,9 @@ func (rt *engine) paintHandles(p *Painter) {
 	if cupertino {
 		// A bar along the line, with a knob at its outer end.
 		bar := func(r platform.RectF, top bool) {
+			if r.H <= 0 {
+				return
+			}
 			x, y0, y1 := float32(r.X), float32(r.Y), float32(r.Y+r.H)
 			p.Fill(Rect{x - 1, y0, 2, y1 - y0}, color, 1)
 			cy := y1 + 4
@@ -105,8 +151,12 @@ func (rt *engine) paintHandles(p *Painter) {
 		return
 	}
 	// Android's teardrops under the line, leaning out of the selection.
-	drawTeardrop(p, float32(a.X), float32(a.Y+a.H), color, -1)
-	drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 1)
+	if a.H > 0 {
+		drawTeardrop(p, float32(a.X), float32(a.Y+a.H), color, -1)
+	}
+	if b.H > 0 {
+		drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 1)
+	}
 }
 
 // drawTeardrop draws Android's text handle with its point at x, y: straight
@@ -126,25 +176,34 @@ func drawTeardrop(p *Painter, x, y float32, c Color, lean float32) {
 
 // handleAt returns the handle a finger going down at x, y takes.
 func (rt *engine) handleAt(x, y float32) int {
-	_, a, b, sel, ok := rt.handles()
+	a, b, collapsed, ok := rt.handles()
 	if !ok {
 		return handleNone
 	}
-	near := func(px, py float64) bool {
-		dx, dy := float64(x)-px, float64(y)-py
-		return dx*dx+dy*dy < handleReach*handleReach
+	wx, wy := rt.windowPoint(x, y)
+	distance := func(px, py float64) float64 {
+		dx, dy := wx-px, wy-py
+		return dx*dx + dy*dy
 	}
-	if sel.Start == sel.End {
-		if rt.caretHandle(rt.now()) && near(b.X, b.Y+b.H+9) {
+	const reachSquared = handleReach * handleReach
+	if collapsed {
+		if rt.caretHandle(rt.now()) && distance(b.X, b.Y+b.H+9) < reachSquared {
 			return handleCaret
 		}
 		return handleNone
 	}
-	// The nearer one, as they may touch.
-	if near(b.X, b.Y+b.H) {
+	// Adjacent handles can overlap, especially for a single ideograph.
+	from, to := float64(reachSquared), float64(reachSquared)
+	if a.H > 0 {
+		from = min(distance(a.X, a.Y), distance(a.X, a.Y+a.H))
+	}
+	if b.H > 0 {
+		to = distance(b.X, b.Y+b.H)
+	}
+	if to < reachSquared && to <= from {
 		return handleEnd
 	}
-	if near(a.X, a.Y) || near(a.X, a.Y+a.H) {
+	if from < reachSquared {
 		return handleStart
 	}
 	return handleNone
@@ -152,11 +211,20 @@ func (rt *engine) handleAt(x, y float32) int {
 
 // dragHandle moves the selection's end a finger holds to under it.
 func (rt *engine) dragHandle(x, y float32) {
-	a, _, _, sel, ok := rt.handles()
-	if !ok {
+	t := &rt.touchText
+	s := rt.states[t.id]
+	if s == nil || rt.focused != s.id {
 		return
 	}
-	t := &rt.touchText
+	if s.textAdapter == nil {
+		rt.dragReadOnlyHandle(s, x, y)
+		return
+	}
+	if _, _, _, ok := rt.handles(); !ok {
+		return
+	}
+	a := s.textAdapter
+	sel := a.Selection().Range
 	// The line above the finger, which hides what is under it.
 	wx, wy := rt.windowPoint(x, y)
 	i, found := a.IndexForPoint(wx, wy-12)
@@ -184,6 +252,34 @@ func (rt *engine) dragHandle(x, y float32) {
 	}
 	rt.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(wx, wy) })
 	t.caretAt = rt.now()
+	rt.requestFrame()
+}
+
+func (rt *engine) dragReadOnlyHandle(s *state, x, y float32) {
+	from, to, selected := rt.readOnlyTouchSelection(s)
+	if !selected {
+		return
+	}
+	yAboveFinger := y - 12/rt.zoomFactor()
+	var point textPoint
+	if s.textScope != 0 {
+		point = rt.textSelectionAt(s.textScope, x, yAboveFinger)
+	} else {
+		point = textHit(s, x, yAboveFinger)
+	}
+	if point.id == 0 {
+		return
+	}
+	if rt.touchText.held == handleStart && rt.compareTextPoints(point, to) < 0 {
+		from = point
+	} else if rt.touchText.held == handleEnd && rt.compareTextPoints(point, from) > 0 {
+		to = point
+	}
+	if s.textScope != 0 {
+		rt.selection.anchor, rt.selection.caret = from, to
+	} else {
+		s.editor.anchor, s.editor.caret = from.at, to.at
+	}
 	rt.requestFrame()
 }
 
@@ -223,8 +319,15 @@ func (rt *engine) showEditMenu(s *state) {
 		return
 	}
 	var x, y float64
-	if _, a, b, _, ok := rt.handles(); ok {
-		x, y = (a.X+b.X)/2, a.Y
+	if a, b, _, ok := rt.handles(); ok {
+		switch {
+		case a.H <= 0:
+			x, y = b.X, b.Y
+		case b.H <= 0:
+			x, y = a.X, a.Y
+		default:
+			x, y = (a.X+b.X)/2, a.Y
+		}
 	} else {
 		r := transformRect(s.world, Rect{s.x, s.y, s.w, s.h})
 		w := rt.toWindow(platform.RectF{X: float64(r.X + r.W/2), Y: float64(r.Y)})

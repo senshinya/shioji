@@ -7066,6 +7066,7 @@ final class ShiojiMobileUITests: XCTestCase {
         let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Copy", "复制"])).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 4), app.debugDescription)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
+        capture("Conversation text selection and Copy menu", app: app)
         copy.tap()
         app.textFields["消息"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))

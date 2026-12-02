@@ -955,8 +955,10 @@ func (rt *engine) longPress(t *touchPan) {
 		rt.pointerDown(x, y, 0, rt.mods, 2)
 		rt.pointerUp(0, 2, false)
 		t.swallow = true
-		rt.touchText.id = s.id
-		rt.showEditMenu(s)
+		if focused := rt.states[rt.focused]; focused != nil {
+			rt.touchText.id = focused.id
+			rt.showEditMenu(focused)
+		}
 	default:
 		// The context menu, as the secondary button does.
 		rt.cancelPress()

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import worker_release
 from worker_release import matching_tags
 
 
@@ -45,6 +46,15 @@ class WorkerReleaseTests(unittest.TestCase):
         (self.root / "shared/replacement.go").write_text("package shared\nconst Version = 3\n")
         self.commit()
         self.assertEqual(matching_tags(self.root, "0.7.10"), [])
+
+    def test_mobile_can_reuse_the_desktop_worker_across_app_only_changes(self):
+        revision = subprocess.check_output(
+            ["git", "-C", str(self.root), "rev-parse", "v0.7.8"], text=True,
+        ).strip()
+        (self.root / "shared/version_test.go").write_text("package shared\n")
+        self.assertTrue(worker_release.worker_inputs_match(self.root, revision))
+        self.shared.write_text("package shared\nconst Version = 3\n")
+        self.assertFalse(worker_release.worker_inputs_match(self.root, revision))
 
 
 if __name__ == "__main__":
