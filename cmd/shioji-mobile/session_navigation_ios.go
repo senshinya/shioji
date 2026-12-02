@@ -22,6 +22,7 @@ const (
 )
 
 const (
+	workspaceTerminalAction = "workspace-terminal"
 	workspaceSettingsAction = "workspace-settings"
 	workspaceImportAction   = "workspace-import"
 	workspaceArchiveAction  = "workspace-archive"
@@ -403,6 +404,8 @@ func (a *mobileApp) presentSessionListTarget(target sessionListTarget) {
 			parent = a.detail
 		}
 		switch target.action {
+		case workspaceTerminalAction:
+			a.openRemoteTerminalInDir(parent, workspacePrimaryFolder(workspace))
 		case workspaceSettingsAction:
 			a.openWorkspace(parent, workspace)
 		case workspaceImportAction:

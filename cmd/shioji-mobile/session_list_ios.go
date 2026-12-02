@@ -319,7 +319,7 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 					if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
 						m.Separator()
 						for _, command := range commands {
-							if command.ID == workspaceSettingsAction || command.ID == workspaceImportAction {
+							if command.ID == workspaceTerminalAction || command.ID == workspaceSettingsAction || command.ID == workspaceImportAction {
 								if m.Item(command.Title).Disabled(command.Disabled).Chosen() {
 									command.run()
 								}
@@ -588,6 +588,7 @@ func (a *mobileApp) workspaceListCommands(scope mobileclient.WorkspaceLocation) 
 	live := a.poolDevice(workspace.DeviceID)
 	return []contextMenuCommand{
 		{ID: "workspace-compose", Title: "新建会话", Symbol: "square.and.pencil", run: open("")},
+		{ID: workspaceTerminalAction, Title: "打开终端", Symbol: "terminal", run: open(workspaceTerminalAction)},
 		{ID: workspaceSettingsAction, Title: "工作区设置", Symbol: "gearshape", run: open(workspaceSettingsAction)},
 		{ID: workspaceImportAction, Title: "导入会话", Symbol: "square.and.arrow.down", run: open(workspaceImportAction)},
 		{ID: workspaceArchiveAction, Title: "归档工作区", Symbol: "archivebox", run: open(workspaceArchiveAction),

@@ -157,6 +157,9 @@ func (v *View) workspaceMenu(menu *n.Menu, w domain.Workspace) {
 		v.Model.WorkspaceID = w.ID
 		v.home()
 	}
+	if menu.Item("打开终端").Disabled(!v.canOpenWorkspaceTerminal(w)).Chosen() {
+		v.openWorkspaceTerminal(w)
+	}
 	if menu.Item("工作区设置").Chosen() {
 		v.editWorkspace(w)
 	}

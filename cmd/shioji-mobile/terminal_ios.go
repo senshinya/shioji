@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"path"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
 	"shioji/internal/terminalvt"
@@ -36,6 +39,7 @@ type mobileTerminalSession struct {
 	window   *mygo.Window
 	endpoint mobileclient.Endpoint
 	device   string
+	workdir  string
 	route    string
 
 	screen *terminalvt.Screen
@@ -132,15 +136,41 @@ func terminalPalette(dark bool) terminalDockPalette {
 	}
 }
 
+func workspacePrimaryFolder(w domain.Workspace) string {
+	for _, folder := range w.Folders {
+		if dir := strings.TrimSpace(folder); dir != "" {
+			return dir
+		}
+	}
+	return ""
+}
+
 func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
+	a.openRemoteTerminalInDir(parent, "")
+}
+
+func (a *mobileApp) openRemoteTerminalInDir(parent *mygo.Window, workdir string) {
 	if parent == nil || !a.pageCurrent(parent) {
 		return
 	}
+	workdir = strings.TrimSpace(workdir)
+	endpoint := a.activeEndpoint()
 	root := a.splitRoot()
 	if root.terminalPage != nil && a.pageCurrent(root.terminalPage) {
-		return
+		if root.terminalSession != nil &&
+			root.terminalSession.endpoint.DeviceID == endpoint.DeviceID &&
+			root.terminalSession.workdir == workdir {
+			return
+		}
+		prevPage := root.terminalPage
+		prevSession := root.terminalSession
+		root.terminalPage = nil
+		root.terminalSession = nil
+		if prevSession != nil {
+			prevSession.shutdown()
+		}
+		prevPage.Close()
 	}
-	endpoint := a.activeEndpoint()
 	routeLabel := "直连"
 	if endpoint.TailnetPeerID != "" {
 		routeLabel = "Tailnet"
@@ -150,6 +180,7 @@ func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
 		app:      a,
 		endpoint: endpoint,
 		device:   a.deviceName(),
+		workdir:  workdir,
 		route:    routeLabel,
 		screen:   terminalvt.New(80, 24),
 		input:    mobileclient.NewTerminalInputState(),
@@ -165,7 +196,9 @@ func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
 		s.invalidate()
 	}
 
-	w := a.page(s.device, func(c *ui.Context) {
+	initialHeader := s.navHeader(mobileTerminalConnecting, "", "")
+	s.lastNavHeader = initialHeader
+	w := a.page(initialHeader.title, func(c *ui.Context) {
 		s.draw(c)
 	})
 	s.window = w
@@ -185,8 +218,6 @@ func (a *mobileApp) openRemoteTerminal(parent *mygo.Window) {
 	// Start connecting immediately in parallel with the navigation push.
 	s.connect()
 
-	initialHeader := s.navHeader(mobileTerminalConnecting, "", "")
-	s.lastNavHeader = initialHeader
 	a.callUIKit("configureTerminalPage", map[string]any{
 		"window":     w.NativeHandle(),
 		"background": [2]int{0xf5f5f5, 0x151515},
@@ -238,10 +269,18 @@ func (s *mobileTerminalSession) navHeader(phase mobileTerminalPhase, transportTa
 	if title == "" {
 		title = "远程终端"
 	}
+	if s.workdir != "" {
+		base := path.Base(strings.TrimRight(s.workdir, "/"))
+		if base != "" && base != "." && base != "/" {
+			title = title + " · " + base
+		}
+	}
 	subtitle := s.route
 	if s.showTitleDetail {
 		if oscTitle != "" {
 			title = oscTitle
+		} else if s.workdir != "" {
+			title = s.workdir
 		}
 		if transportTag != "" {
 			if subtitle != "" {
@@ -390,9 +429,10 @@ func (s *mobileTerminalSession) connect() {
 
 	go func() {
 		stream, tag, err := endpoint.OpenTerminal(ctx, signer, routeDial, protocol.TerminalOpenRequest{
-			Cols: cols,
-			Rows: rows,
-			Term: "xterm-256color",
+			Workdir: s.workdir,
+			Cols:    cols,
+			Rows:    rows,
+			Term:    "xterm-256color",
 		})
 		if err != nil {
 			if ctx.Err() != nil {

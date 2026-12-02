@@ -1107,6 +1107,14 @@ func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspac
 				})
 			}).Disabled(req.busy)
 			if !newWorkspace {
+				mobileGroupHeading(c, "终端")
+				terminalDir := workspacePrimaryFolder(workspace)
+				if terminalDir == "" {
+					terminalDir = workspacePrimaryFolder(current)
+				}
+				mobileRow(c, "打开终端", terminalDir, "", terminalSymbol, func() {
+					a.openRemoteTerminalInDir(w, terminalDir)
+				})
 				mobileGroupHeading(c, "会话")
 				mobileRow(c, "导入会话", "浏览该设备上的历史", "", filesSymbol, func() { a.openConversationImport(w, workspace) })
 				mobileDetailRow(c.Key("archive-workspace"), "归档工作区", "", "归档工作区", filesSymbol, func() {

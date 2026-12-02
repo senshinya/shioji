@@ -67,3 +67,25 @@ func TestTerminalInputStateModifiersModesAndIME(t *testing.T) {
 		t.Fatalf("expected reset font size %v, got %v", DefaultMobileTerminalFontSize, st.FontSize)
 	}
 }
+
+func TestDirectSSHShellCommand(t *testing.T) {
+	cmd, err := directSSHShellCommand("")
+	if err != nil || cmd != "" {
+		t.Fatalf("empty workdir: got (%q, %v), want (\"\", nil)", cmd, err)
+	}
+
+	cmd, err = directSSHShellCommand("  /srv/it's a repo  ")
+	if err != nil {
+		t.Fatalf("quoted workdir error = %v", err)
+	}
+	want := `cd -- '/srv/it'\''s a repo' || cd ~; exec "${SHELL:-/bin/sh}" -l`
+	if cmd != want {
+		t.Fatalf("cmd = %q, want %q", cmd, want)
+	}
+
+	for _, bad := range []string{"/srv/a\nb", "/srv/a\rb", "/srv/a\x00b"} {
+		if _, err := directSSHShellCommand(bad); err == nil {
+			t.Fatalf("expected error for invalid workdir %q", bad)
+		}
+	}
+}

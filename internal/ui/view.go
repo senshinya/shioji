@@ -98,6 +98,8 @@ type View struct {
 	sshHostKey                                                                                                      *transport.SSHHostKey
 	sshTerminal                                                                                                     *sshSetupTerminal
 	remoteTerminal                                                                                                  *RemoteTerminalWindow
+	localTerminalOpener                                                                                             func(string) error
+	localTerminalErrors                                                                                             chan error
 	agentSignIns                                                                                                    map[string]*agentSignInUI
 	welcome                                                                                                         *welcomeFlow
 	composerDocuments                                                                                               map[string]*composerDocument
@@ -404,6 +406,7 @@ func (v *View) View(c *n.Context) {
 	v.syncToolServiceAuthorizations(c)
 	v.syncWorkerMigrations(c)
 	v.syncServicePreparation(c)
+	v.syncLocalTerminal()
 	// Keep the overlay parent alive so popup entrance and exit both have a
 	// persistent parent, even when no popup is currently open.
 	n.Overlay(c, func() {})

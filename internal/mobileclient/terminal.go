@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,21 @@ import (
 	"shioji/internal/protocol"
 	"shioji/internal/terminalvt"
 )
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func directSSHShellCommand(workdir string) (string, error) {
+	workdir = strings.TrimSpace(workdir)
+	if workdir == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(workdir, "\x00\r\n") {
+		return "", errors.New("远端工作区路径无效")
+	}
+	return "cd -- " + shellQuote(workdir) + " || cd ~; exec \"${SHELL:-/bin/sh}\" -l", nil
+}
 
 // TerminalStream is the unified mobile remote PTY transport implemented by both
 // Worker-proxied protocol streams (Minor >= 66) and direct SSH PTY fallback.
@@ -28,6 +44,10 @@ type TerminalStream interface {
 func (e Endpoint) OpenTerminal(ctx context.Context, signer ssh.Signer, route RouteDial, req protocol.TerminalOpenRequest) (TerminalStream, string, error) {
 	if err := e.Validate(); err != nil {
 		return nil, "", err
+	}
+	req.Workdir = strings.TrimSpace(req.Workdir)
+	if strings.ContainsAny(req.Workdir, "\x00\r\n") {
+		return nil, "", errors.New("远端工作区路径无效")
 	}
 	if req.Cols <= 0 {
 		req.Cols = 80
@@ -58,6 +78,10 @@ func (e Endpoint) OpenTerminal(ctx context.Context, signer ssh.Signer, route Rou
 }
 
 func (e Endpoint) openDirectSSHPTY(ctx context.Context, signer ssh.Signer, route RouteDial, req protocol.TerminalOpenRequest) (TerminalStream, error) {
+	shellCmd, err := directSSHShellCommand(req.Workdir)
+	if err != nil {
+		return nil, err
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	client, stop, err := e.authenticate(dialCtx, signer, route)
@@ -100,7 +124,12 @@ func (e Endpoint) openDirectSSHPTY(ctx context.Context, signer ssh.Signer, route
 		client.Close()
 		return nil, err
 	}
-	if err := session.Shell(); err != nil {
+	if shellCmd != "" {
+		err = session.Start(shellCmd)
+	} else {
+		err = session.Shell()
+	}
+	if err != nil {
 		session.Close()
 		client.Close()
 		return nil, err
