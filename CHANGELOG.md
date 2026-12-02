@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-12-02
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.5) · [与上一正式版 v0.11.4 比较](https://github.com/senshinya/shioji/compare/v0.11.4...v0.11.5)
+
+### Added
+
+- macOS 会话侧栏可按工作区、状态或时间分组，方便查看进行中、待处理或近期的会话。
+
+### Fixed
+
+- macOS App 和后台服务更新后，沿用稳定的应用身份，减少局域网访问权限失效和 Tailnet 重连中断。
+- iPhone／iPad 在弱网或服务响应较慢时保留刚发送的消息和进度提示，减少闪烁。断线恢复后可重新核对 Git 分支。
+- 修复 iPhone／iPad 的思考摘要裁切、边缘返回手势冲突和输入选区手柄问题。
+- 缩小 iPad 横屏分栏中会话侧栏顶部的多余留白。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。本版沿用协议 2.66 与 schema 17。
+
 ## [0.11.4] - 2026-12-02
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.4) · [与上一正式版 v0.11.3 比较](https://github.com/senshinya/shioji/compare/v0.11.3...v0.11.4)
