@@ -222,6 +222,25 @@ func TestApplySessionCatalogResultPreservesCheckedAtOnTailnetStartingAndPaused(t
 	if root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
 		t.Fatal("connection error did not stamp CheckedAt")
 	}
+
+	// Right after a long background resume, a transient Tailnet dial error must NOT
+	// immediately stamp CheckedAt as offline, and should pull catalogNextRefresh closer.
+	delete(root.sessionCatalogs, "overflow")
+	root.backgroundResyncAt = time.Now()
+	root.catalogNextRefresh = time.Now().Add(sessionCatalogInterval)
+	root.applySessionCatalogResult(device, mobileclient.DeviceCatalog{}, errors.New("i/o timeout"))
+	if !root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
+		t.Fatal("transient post-resume Tailnet error falsely stamped CheckedAt")
+	}
+	if time.Until(root.catalogNextRefresh) > backgroundCatalogGrace+time.Second {
+		t.Fatalf("expected catalogNextRefresh pulled within grace retry window, got %v", time.Until(root.catalogNextRefresh))
+	}
+
+	// Authoritative ErrTailnetPeerOffline MUST still stamp CheckedAt even within post-resume grace.
+	root.applySessionCatalogResult(device, mobileclient.DeviceCatalog{}, tailnet.ErrTailnetPeerOffline)
+	if root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
+		t.Fatal("ErrTailnetPeerOffline did not stamp CheckedAt during post-resume grace")
+	}
 }
 
 func TestTailnetLastPeersPersistenceAndMerge(t *testing.T) {

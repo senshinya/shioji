@@ -181,35 +181,93 @@ func (a *mobileApp) browseCatalogs() []mobileclient.DeviceCatalog {
 	return catalogs
 }
 
+const backgroundCatalogGrace = 3 * time.Second
+
+func (a *mobileApp) cancelSessionCatalogRefreshes() {
+	root := a.splitRoot()
+	for id, cancel := range root.sessionCatalogCancels {
+		if cancel != nil {
+			cancel()
+		}
+		delete(root.sessionCatalogCancels, id)
+	}
+}
+
+func deviceHasDirectRoute(device savedMobileDevice) bool {
+	for _, ep := range device.Endpoints() {
+		if ep.TailnetPeerID == "" && ep.Address != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func deviceHasTailnetRoute(device savedMobileDevice) bool {
+	for _, ep := range device.Endpoints() {
+		if ep.TailnetPeerID != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *mobileApp) refreshSessionCatalogs() {
 	root := a.splitRoot()
 	if root.signer == nil || root.sessionCatalogs == nil {
 		return
 	}
 	root.catalogNextRefresh = time.Now().Add(sessionCatalogInterval)
-	if root.sessionCatalogCancel != nil {
-		root.sessionCatalogCancel()
+	if root.sessionCatalogCancels == nil {
+		root.sessionCatalogCancels = make(map[string]context.CancelFunc)
 	}
-	refresh, cancel := context.WithCancel(context.Background())
-	root.sessionCatalogCancel = cancel
+	if root.sessionCatalogSeq == nil {
+		root.sessionCatalogSeq = make(map[string]uint64)
+	}
+	activeOverflow := make(map[string]bool, len(root.savedDevices.Devices))
+	for _, device := range root.savedDevices.Devices {
+		id := device.Endpoint.DeviceID
+		if id != "" && root.poolDevice(id) == nil {
+			activeOverflow[id] = true
+		}
+	}
+	for id, cancel := range root.sessionCatalogCancels {
+		if !activeOverflow[id] {
+			if cancel != nil {
+				cancel()
+			}
+			delete(root.sessionCatalogCancels, id)
+		}
+	}
 	signer, route := root.signer, root.routeDial()
 	for _, device := range root.savedDevices.Devices {
 		id := device.Endpoint.DeviceID
-		if root.poolDevice(id) != nil {
+		if id == "" || root.poolDevice(id) != nil {
 			continue
 		}
-		if root.deviceTailnetState(device) == deviceTailnetPaused {
+		if root.sessionCatalogCancels[id] != nil {
 			continue
 		}
+		tnState := root.deviceTailnetState(device)
+		if tnState == deviceTailnetPaused || (tnState == deviceTailnetStarting && !deviceHasDirectRoute(device)) {
+			continue
+		}
+		refresh, cancel := context.WithCancel(context.Background())
+		root.sessionCatalogSeq[id]++
+		seq := root.sessionCatalogSeq[id]
+		root.sessionCatalogCancels[id] = cancel
+		dev := device
 		go func() {
-			ctx, cancel := context.WithTimeout(refresh, sessionCatalogTimeout)
-			defer cancel()
-			catalog, err := mobileclient.ReadDeviceCatalog(ctx, device, signer, route)
+			ctx, stop := context.WithTimeout(refresh, sessionCatalogTimeout)
+			defer stop()
+			catalog, err := mobileclient.ReadDeviceCatalog(ctx, dev, signer, route)
 			mygo.RunOnMain(func() {
+				if root.sessionCatalogSeq[id] == seq {
+					delete(root.sessionCatalogCancels, id)
+				}
 				if refresh.Err() != nil || root.poolDevice(id) != nil {
 					return
 				}
-				root.applySessionCatalogResult(device, catalog, err)
+				root.applySessionCatalogResult(dev, catalog, err)
 				root.refresh()
 			})
 		}()
@@ -229,6 +287,16 @@ func (a *mobileApp) applySessionCatalogResult(device savedMobileDevice, catalog 
 	}
 	// Local Tailnet starting or paused is not evidence that the remote device is offline.
 	if errors.Is(err, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetPaused) {
+		return
+	}
+	// Right after a long background resume, Tailnet ReSTUN / interface recovery may
+	// still be settling; avoid stamping a false offline verdict and retry shortly.
+	if deviceHasTailnetRoute(device) && !errors.Is(err, tailnet.ErrTailnetPeerOffline) &&
+		!root.backgroundResyncAt.IsZero() && time.Since(root.backgroundResyncAt) < backgroundCatalogGrace {
+		retryAt := time.Now().Add(backgroundCatalogGrace)
+		if root.catalogNextRefresh.IsZero() || retryAt.Before(root.catalogNextRefresh) {
+			root.catalogNextRefresh = retryAt
+		}
 		return
 	}
 	last := root.sessionCatalogs[id]

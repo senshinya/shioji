@@ -46,7 +46,8 @@ type mobileShared struct {
 	navigationOrderLoadError  error
 	navigationOrderingOpen    bool
 	sessionCatalogs           map[string]mobileclient.DeviceCatalog
-	sessionCatalogCancel      context.CancelFunc
+	sessionCatalogCancels     map[string]context.CancelFunc
+	sessionCatalogSeq         map[string]uint64
 	catalogNextRefresh        time.Time
 	sessionListNotice         string
 	workspaceArchiveRequest   mobileRequest
@@ -256,6 +257,7 @@ func (a *mobileApp) start() {
 		}
 		if away >= mobileBackgroundResyncThreshold {
 			a.backgroundResyncAt = time.Now()
+			a.cancelSessionCatalogRefreshes()
 			a.wakeTailnetForForeground()
 			a.resyncPoolDevicesAfterBackground()
 		}
