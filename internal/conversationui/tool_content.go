@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"shioji/internal/domain"
 )
@@ -28,6 +29,11 @@ type ToolTitleInfo struct {
 	Command          string // Normalized executable command for IsGitCommand and "copy command" actions.
 	IconPresentation string // Optional semantic icon override (e.g. "file-read" / "search" for Codex commandActions).
 	HideInput        bool   // True when raw JSON input in item.Text is redundant once readable output exists.
+
+	bashParsed     bool
+	bashValidJSON  bool
+	bashRawCommand string
+	bashHasDesc    bool
 }
 
 // Primary returns Verb + Separator + Target without secondary Meta.
@@ -79,8 +85,8 @@ func isPreservedSystemActivity(item domain.Item) bool {
 // item across Claude Code (JSON input), Codex, and Antigravity.
 func ToolCommand(item domain.Item) string {
 	if item.Name == "Bash" {
-		if obj, ok := parseJSONObject(item.Text); ok {
-			return strings.TrimSpace(jsonString(obj, "command"))
+		if in, ok := parseBashInput(item.Text); ok {
+			return strings.TrimSpace(string(in.Command))
 		}
 		return ""
 	}
@@ -97,28 +103,42 @@ func ToolCommand(item domain.Item) string {
 // when the heading already displays the full single-line command alongside output.
 func CommandOutputText(item domain.Item) string {
 	if item.Name == "Bash" {
-		obj, ok := parseJSONObject(item.Text)
-		if !ok {
-			// Streaming incomplete JSON input: never dump partial JSON as stdout.
-			if strings.HasPrefix(strings.TrimSpace(item.Text), "{") {
-				return ""
-			}
-			return strings.TrimRight(item.Text, "\r\n")
-		}
-		cmd := strings.TrimRight(jsonString(obj, "command"), "\r\n")
-		if cmd == "" {
-			return ""
-		}
-		desc := strings.TrimSpace(jsonString(obj, "description"))
-		multiline := strings.ContainsAny(strings.TrimSpace(cmd), "\r\n")
-		hasParts := len(item.Parts) > 0 || len(item.Files) > 0
-		// With description-first headings, keep the real command visible when expanded.
-		if desc != "" || multiline || utf8.RuneCountInString(cmd) > 120 || !hasParts {
-			return cmd
-		}
-		return ""
+		in, ok := parseBashInput(item.Text)
+		return bashCommandOutputText(item, strings.TrimRight(string(in.Command), "\r\n"), strings.TrimSpace(string(in.Description)) != "", ok)
 	}
 	return strings.TrimRight(item.Text, "\r\n")
+}
+
+// CommandOutputTextFor behaves like CommandOutputText but reuses the Bash input
+// already parsed into info when available, avoiding redundant JSON decoding.
+func CommandOutputTextFor(item domain.Item, info *ToolTitleInfo) string {
+	if item.Name == "Bash" {
+		if info != nil && info.bashParsed {
+			return bashCommandOutputText(item, info.bashRawCommand, info.bashHasDesc, info.bashValidJSON)
+		}
+		return CommandOutputText(item)
+	}
+	return strings.TrimRight(item.Text, "\r\n")
+}
+
+func bashCommandOutputText(item domain.Item, rawCmd string, hasDesc bool, validJSON bool) string {
+	if !validJSON {
+		// Streaming incomplete JSON input: never dump partial JSON as stdout.
+		if strings.HasPrefix(strings.TrimSpace(item.Text), "{") {
+			return ""
+		}
+		return strings.TrimRight(item.Text, "\r\n")
+	}
+	if rawCmd == "" {
+		return ""
+	}
+	multiline := strings.ContainsAny(strings.TrimSpace(rawCmd), "\r\n")
+	hasParts := len(item.Parts) > 0 || len(item.Files) > 0
+	// With description-first headings, keep the real command visible when expanded.
+	if hasDesc || multiline || utf8.RuneCountInString(rawCmd) > 120 || !hasParts {
+		return rawCmd
+	}
+	return ""
 }
 
 // ParseToolTitle derives a structured single-line title for any tool or activity
@@ -181,10 +201,20 @@ func ParseToolTitle(item domain.Item) ToolTitleInfo {
 // duplicate file basenames with the shortest distinguishing parent directory
 // (e.g. claudecode/output.go vs codex/output.go).
 func DisambiguateToolTitles(items []domain.Item) map[string]ToolTitleInfo {
+	return DisambiguateToolTitlesWith(items, ParseToolTitle)
+}
+
+// DisambiguateToolTitlesWith behaves like DisambiguateToolTitles but obtains
+// each item's base ToolTitleInfo from parse, allowing callers to reuse cached
+// per-item title parses across frames and incremental streaming updates.
+func DisambiguateToolTitlesWith(items []domain.Item, parse func(domain.Item) ToolTitleInfo) map[string]ToolTitleInfo {
+	if parse == nil {
+		parse = ParseToolTitle
+	}
 	result := make(map[string]ToolTitleInfo, len(items))
 	byBase := map[string]map[string]struct{}{}
 	for _, item := range items {
-		info := ParseToolTitle(item)
+		info := parse(item)
 		result[item.ID] = info
 		if info.InlinePath != "" && info.Target != "" {
 			clean := cleanSlashPath(info.InlinePath)
@@ -275,12 +305,13 @@ func ToolResult(item domain.Item) (string, []domain.ContentPart, []domain.Conten
 }
 
 func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
-	obj, hasObj := parseJSONObject(item.Text)
 	switch item.Name {
 	case "Bash":
-		cmd := strings.TrimSpace(jsonString(obj, "command"))
-		desc := strings.TrimSpace(jsonString(obj, "description"))
-		bg := jsonBool(obj, "run_in_background")
+		in, hasObj := parseBashInput(item.Text)
+		rawCmd := strings.TrimRight(string(in.Command), "\r\n")
+		cmd := strings.TrimSpace(string(in.Command))
+		desc := strings.TrimSpace(string(in.Description))
+		bg := bool(in.RunInBackground)
 		multiline := strings.ContainsAny(cmd, "\r\n")
 		var metaParts []string
 		if desc != "" && multiline {
@@ -297,28 +328,49 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 				tooltip = desc
 			}
 			return ToolTitleInfo{
-				Target:     singleLine(desc),
-				Meta:       meta,
-				CodeTarget: false,
-				Tooltip:    tooltip,
-				Command:    cmd,
-				HideInput:  true,
+				Target:         singleLine(desc),
+				Meta:           meta,
+				CodeTarget:     false,
+				Tooltip:        tooltip,
+				Command:        cmd,
+				HideInput:      true,
+				bashParsed:     true,
+				bashValidJSON:  hasObj,
+				bashRawCommand: rawCmd,
+				bashHasDesc:    true,
 			}, true
 		}
 		if cmd != "" {
 			return ToolTitleInfo{
-				Target:     singleLine(cmd),
-				Meta:       meta,
-				CodeTarget: true,
-				Tooltip:    cmd,
-				Command:    cmd,
-				HideInput:  true,
+				Target:         singleLine(cmd),
+				Meta:           meta,
+				CodeTarget:     true,
+				Tooltip:        cmd,
+				Command:        cmd,
+				HideInput:      true,
+				bashParsed:     true,
+				bashValidJSON:  hasObj,
+				bashRawCommand: rawCmd,
 			}, true
 		}
-		return ToolTitleInfo{Verb: "执行命令", Meta: meta, HideInput: hasObj}, true
+		return ToolTitleInfo{
+			Verb:           "执行命令",
+			Meta:           meta,
+			HideInput:      hasObj,
+			bashParsed:     true,
+			bashValidJSON:  hasObj,
+			bashRawCommand: rawCmd,
+		}, true
 
 	case "Read":
-		filePath := jsonString(obj, "file_path")
+		var in struct {
+			FilePath jsonScalarString `json:"file_path"`
+			Pages    jsonScalarString `json:"pages"`
+			Offset   jsonLooseInt     `json:"offset"`
+			Limit    jsonLooseInt     `json:"limit"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		filePath := string(in.FilePath)
 		if filePath == "" && len(item.Files) == 1 {
 			filePath = item.Files[0].Path
 		}
@@ -326,11 +378,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 			return ToolTitleInfo{Verb: "读取文件", HideInput: hasObj}, true
 		}
 		meta := ""
-		if pages := strings.TrimSpace(jsonString(obj, "pages")); pages != "" {
+		if pages := strings.TrimSpace(string(in.Pages)); pages != "" {
 			meta = fmt.Sprintf("第 %s 页", pages)
 		} else {
-			offset, hasOffset := jsonInt(obj, "offset")
-			limit, hasLimit := jsonInt(obj, "limit")
+			offset, hasOffset := in.Offset.val, in.Offset.ok
+			limit, hasLimit := in.Limit.val, in.Limit.ok
 			switch {
 			case hasOffset && offset > 0 && hasLimit && limit > 0:
 				meta = fmt.Sprintf("%d-%d 行", offset, offset+limit-1)
@@ -351,7 +403,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Edit":
-		filePath := jsonString(obj, "file_path")
+		var in struct {
+			FilePath jsonScalarString `json:"file_path"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		filePath := string(in.FilePath)
 		if filePath == "" && len(item.Files) == 1 {
 			filePath = item.Files[0].Path
 		}
@@ -368,7 +424,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Write":
-		filePath := jsonString(obj, "file_path")
+		var in struct {
+			FilePath jsonScalarString `json:"file_path"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		filePath := string(in.FilePath)
 		if filePath == "" && len(item.Files) == 1 {
 			filePath = item.Files[0].Path
 		}
@@ -385,7 +445,12 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "MultiEdit":
-		filePath := jsonString(obj, "file_path")
+		var in struct {
+			FilePath jsonScalarString `json:"file_path"`
+			Edits    jsonArrayLen     `json:"edits"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		filePath := string(in.FilePath)
 		if filePath == "" && len(item.Files) == 1 {
 			filePath = item.Files[0].Path
 		}
@@ -393,8 +458,8 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 			return ToolTitleInfo{Verb: "批量编辑", HideInput: hasObj}, true
 		}
 		meta := ""
-		if edits, ok := obj["edits"].([]any); ok && len(edits) > 0 {
-			meta = fmt.Sprintf("%d 处", len(edits))
+		if in.Edits > 0 {
+			meta = fmt.Sprintf("%d 处", int(in.Edits))
 		}
 		return ToolTitleInfo{
 			Verb:       "编辑",
@@ -407,7 +472,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "NotebookEdit":
-		nbPath := jsonString(obj, "notebook_path")
+		var in struct {
+			NotebookPath jsonScalarString `json:"notebook_path"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		nbPath := string(in.NotebookPath)
 		if nbPath == "" && len(item.Files) == 1 {
 			nbPath = item.Files[0].Path
 		}
@@ -424,8 +493,13 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Glob":
-		pattern := strings.TrimSpace(jsonString(obj, "pattern"))
-		dir := strings.TrimSpace(jsonString(obj, "path"))
+		var in struct {
+			Pattern jsonScalarString `json:"pattern"`
+			Path    jsonScalarString `json:"path"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		pattern := strings.TrimSpace(string(in.Pattern))
+		dir := strings.TrimSpace(string(in.Path))
 		if pattern == "" {
 			return ToolTitleInfo{Verb: "查找文件", HideInput: hasObj}, true
 		}
@@ -443,13 +517,20 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Grep":
-		pattern := strings.TrimSpace(jsonString(obj, "pattern"))
+		var in struct {
+			Pattern jsonScalarString `json:"pattern"`
+			Path    jsonScalarString `json:"path"`
+			Glob    jsonScalarString `json:"glob"`
+			Type    jsonScalarString `json:"type"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		pattern := strings.TrimSpace(string(in.Pattern))
 		if pattern == "" {
 			return ToolTitleInfo{Verb: "搜索代码", HideInput: hasObj}, true
 		}
-		dir := strings.TrimSpace(jsonString(obj, "path"))
-		glob := strings.TrimSpace(jsonString(obj, "glob"))
-		fileType := strings.TrimSpace(jsonString(obj, "type"))
+		dir := strings.TrimSpace(string(in.Path))
+		glob := strings.TrimSpace(string(in.Glob))
+		fileType := strings.TrimSpace(string(in.Type))
 		meta := shortDir(dir)
 		if meta == "" {
 			meta = glob
@@ -471,7 +552,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "ToolSearch":
-		query := strings.TrimSpace(jsonString(obj, "query"))
+		var in struct {
+			Query jsonScalarString `json:"query"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		query := strings.TrimSpace(string(in.Query))
 		if query == "" {
 			return ToolTitleInfo{Verb: "查找工具", HideInput: hasObj}, true
 		}
@@ -484,7 +569,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "WebSearch":
-		query := strings.TrimSpace(jsonString(obj, "query"))
+		var in struct {
+			Query jsonScalarString `json:"query"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		query := strings.TrimSpace(string(in.Query))
 		if query == "" {
 			return ToolTitleInfo{Verb: "搜索网页", HideInput: hasObj}, true
 		}
@@ -496,7 +585,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "WebFetch":
-		rawURL := strings.TrimSpace(jsonString(obj, "url"))
+		var in struct {
+			URL jsonScalarString `json:"url"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		rawURL := strings.TrimSpace(string(in.URL))
 		if rawURL == "" {
 			return ToolTitleInfo{Verb: "读取网页", HideInput: hasObj}, true
 		}
@@ -509,10 +602,17 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Agent", "Task":
-		desc := strings.TrimSpace(jsonString(obj, "description"))
-		prompt := strings.TrimSpace(jsonString(obj, "prompt"))
-		agentType := strings.TrimSpace(jsonString(obj, "subagent_type"))
-		bg := jsonBool(obj, "run_in_background")
+		var in struct {
+			Description     jsonScalarString `json:"description"`
+			Prompt          jsonScalarString `json:"prompt"`
+			SubagentType    jsonScalarString `json:"subagent_type"`
+			RunInBackground jsonLooseBool    `json:"run_in_background"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		desc := strings.TrimSpace(string(in.Description))
+		prompt := strings.TrimSpace(string(in.Prompt))
+		agentType := strings.TrimSpace(string(in.SubagentType))
+		bg := bool(in.RunInBackground)
 		var metaParts []string
 		if agentType != "" {
 			metaParts = append(metaParts, agentType)
@@ -540,8 +640,13 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Skill":
-		skill := strings.TrimSpace(jsonString(obj, "skill"))
-		args := strings.TrimSpace(jsonString(obj, "args"))
+		var in struct {
+			Skill jsonScalarString `json:"skill"`
+			Args  jsonScalarString `json:"args"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		skill := strings.TrimSpace(string(in.Skill))
+		args := strings.TrimSpace(string(in.Args))
 		if skill == "" {
 			return ToolTitleInfo{Verb: "调用技能", HideInput: hasObj}, true
 		}
@@ -559,6 +664,7 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "TodoWrite":
+		obj, hasObj := parseJSONObject(item.Text)
 		todos, _ := obj["todos"].([]any)
 		if len(todos) == 0 {
 			return ToolTitleInfo{Verb: "更新任务清单", HideInput: hasObj}, true
@@ -581,7 +687,11 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "TaskCreate":
-		subject := strings.TrimSpace(jsonString(obj, "subject"))
+		var in struct {
+			Subject jsonScalarString `json:"subject"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		subject := strings.TrimSpace(string(in.Subject))
 		return ToolTitleInfo{
 			Verb:      "创建任务",
 			Target:    truncateRunes(singleLine(subject), 40),
@@ -590,15 +700,22 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "TaskUpdate":
-		subject := strings.TrimSpace(jsonString(obj, "subject"))
-		id := strings.TrimSpace(firstNonEmpty(jsonString(obj, "taskId"), jsonString(obj, "task_id")))
+		var in struct {
+			Subject jsonScalarString `json:"subject"`
+			TaskID  jsonScalarString `json:"taskId"`
+			TaskID2 jsonScalarString `json:"task_id"`
+			Status  jsonScalarString `json:"status"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		subject := strings.TrimSpace(string(in.Subject))
+		id := strings.TrimSpace(firstNonEmpty(string(in.TaskID), string(in.TaskID2)))
 		target := truncateRunes(singleLine(subject), 40)
 		codeTarget := false
 		if target == "" && id != "" {
 			target = "#" + id
 			codeTarget = true
 		}
-		meta := taskStatusLabel(strings.TrimSpace(jsonString(obj, "status")))
+		meta := taskStatusLabel(strings.TrimSpace(string(in.Status)))
 		return ToolTitleInfo{
 			Verb:       "更新任务",
 			Target:     target,
@@ -609,10 +726,16 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "TaskList":
+		hasObj := isJSONObject(item.Text)
 		return ToolTitleInfo{Verb: "查看任务列表", HideInput: hasObj}, true
 
 	case "TaskGet":
-		id := strings.TrimSpace(firstNonEmpty(jsonString(obj, "taskId"), jsonString(obj, "task_id")))
+		var in struct {
+			TaskID  jsonScalarString `json:"taskId"`
+			TaskID2 jsonScalarString `json:"task_id"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		id := strings.TrimSpace(firstNonEmpty(string(in.TaskID), string(in.TaskID2)))
 		target := ""
 		if id != "" {
 			target = "#" + id
@@ -625,7 +748,12 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "TaskOutput":
-		id := strings.TrimSpace(firstNonEmpty(jsonString(obj, "task_id"), jsonString(obj, "taskId")))
+		var in struct {
+			TaskID  jsonScalarString `json:"task_id"`
+			TaskID2 jsonScalarString `json:"taskId"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		id := strings.TrimSpace(firstNonEmpty(string(in.TaskID), string(in.TaskID2)))
 		target := ""
 		if id != "" {
 			target = "#" + id
@@ -638,7 +766,12 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "TaskStop":
-		id := strings.TrimSpace(firstNonEmpty(jsonString(obj, "task_id"), jsonString(obj, "taskId")))
+		var in struct {
+			TaskID  jsonScalarString `json:"task_id"`
+			TaskID2 jsonScalarString `json:"taskId"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		id := strings.TrimSpace(firstNonEmpty(string(in.TaskID), string(in.TaskID2)))
 		target := ""
 		if id != "" {
 			target = "#" + id
@@ -651,12 +784,15 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "EnterPlanMode":
+		hasObj := isJSONObject(item.Text)
 		return ToolTitleInfo{Verb: "进入计划模式", HideInput: hasObj}, true
 
 	case "ExitPlanMode":
+		hasObj := isJSONObject(item.Text)
 		return ToolTitleInfo{Verb: "提交实施计划", HideInput: hasObj}, true
 
 	case "AskUserQuestion":
+		obj, hasObj := parseJSONObject(item.Text)
 		question := ""
 		if questions, ok := obj["questions"].([]any); ok && len(questions) > 0 {
 			if first, ok := questions[0].(map[string]any); ok {
@@ -671,8 +807,13 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 		}, true
 
 	case "Monitor":
-		desc := strings.TrimSpace(jsonString(obj, "description"))
-		cmd := strings.TrimSpace(jsonString(obj, "command"))
+		var in struct {
+			Description jsonScalarString `json:"description"`
+			Command     jsonScalarString `json:"command"`
+		}
+		hasObj := unmarshalJSONObject(item.Text, &in)
+		desc := strings.TrimSpace(string(in.Description))
+		cmd := strings.TrimSpace(string(in.Command))
 		if desc != "" {
 			return ToolTitleInfo{
 				Verb:      "监听",
@@ -695,13 +836,19 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 
 	if strings.HasPrefix(item.Name, "mcp__") {
 		if item.Name == "mcp__shioji_goal__report_goal" {
-			summary := strings.TrimSpace(firstNonEmpty(jsonString(obj, "summary"), jsonString(obj, "status")))
+			var in struct {
+				Summary jsonScalarString `json:"summary"`
+				Status  jsonScalarString `json:"status"`
+			}
+			unmarshalJSONObject(item.Text, &in)
+			summary := strings.TrimSpace(firstNonEmpty(string(in.Summary), string(in.Status)))
 			return ToolTitleInfo{
 				Verb:    "汇报目标进度",
 				Meta:    truncateRunes(singleLine(summary), 28),
 				Tooltip: summary,
 			}, true
 		}
+		hint := extractShortArgHintFromJSON(item.Text)
 		rest := strings.TrimPrefix(item.Name, "mcp__")
 		server, tool, ok := strings.Cut(rest, "__")
 		if ok && server != "" && tool != "" {
@@ -709,7 +856,7 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 				Verb:       server,
 				Separator:  " · ",
 				Target:     tool,
-				Meta:       extractShortArgHint(obj),
+				Meta:       hint,
 				CodeTarget: true,
 				Tooltip:    server + " · " + tool,
 			}, true
@@ -718,7 +865,7 @@ func parseClaudeToolTitle(item domain.Item) (ToolTitleInfo, bool) {
 			Verb:       "MCP",
 			Separator:  " · ",
 			Target:     rest,
-			Meta:       extractShortArgHint(obj),
+			Meta:       hint,
 			CodeTarget: true,
 			Tooltip:    rest,
 		}, true
@@ -1146,13 +1293,141 @@ func splitChineseVerbTitle(name, presentation string) (ToolTitleInfo, bool) {
 	return ToolTitleInfo{}, false
 }
 
-func parseJSONObject(raw string) (map[string]any, bool) {
+type bashToolInput struct {
+	Command         jsonScalarString `json:"command"`
+	Description     jsonScalarString `json:"description"`
+	RunInBackground jsonLooseBool    `json:"run_in_background"`
+}
+
+func parseBashInput(raw string) (bashToolInput, bool) {
+	var in bashToolInput
+	ok := unmarshalJSONObject(raw, &in)
+	return in, ok
+}
+
+// jsonScalarString matches jsonString's permissive conversion: JSON strings
+// and numbers become strings, while null/bool/object/array decode to "".
+type jsonScalarString string
+
+func (s *jsonScalarString) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 {
+		*s = ""
+		return nil
+	}
+	switch b[0] {
+	case '"':
+		var v string
+		if err := json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		*s = jsonScalarString(v)
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var f float64
+		if err := json.Unmarshal(b, &f); err != nil {
+			return err
+		}
+		*s = jsonScalarString(strconv.FormatFloat(f, 'f', -1, 64))
+	default:
+		*s = ""
+	}
+	return nil
+}
+
+// jsonLooseInt matches jsonInt's permissive conversion from JSON numbers or
+// integer strings, ignoring other value types.
+type jsonLooseInt struct {
+	val int
+	ok  bool
+}
+
+func (i *jsonLooseInt) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 {
+		i.val, i.ok = 0, false
+		return nil
+	}
+	switch b[0] {
+	case '"':
+		var v string
+		if err := json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			i.val, i.ok = 0, false
+			return nil
+		}
+		i.val, i.ok = n, true
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var f float64
+		if err := json.Unmarshal(b, &f); err != nil {
+			return err
+		}
+		i.val, i.ok = int(f), true
+	default:
+		i.val, i.ok = 0, false
+	}
+	return nil
+}
+
+// jsonLooseBool matches jsonBool's conversion: only JSON true yields true.
+type jsonLooseBool bool
+
+func (v *jsonLooseBool) UnmarshalJSON(b []byte) error {
+	*v = len(b) == 4 && b[0] == 't' && b[1] == 'r' && b[2] == 'u' && b[3] == 'e'
+	return nil
+}
+
+type jsonDiscard struct{}
+
+func (*jsonDiscard) UnmarshalJSON([]byte) error { return nil }
+
+// jsonArrayLen counts elements of a JSON array without allocating element payloads.
+type jsonArrayLen int
+
+func (n *jsonArrayLen) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || b[0] != '[' {
+		*n = 0
+		return nil
+	}
+	var elems []jsonDiscard
+	if err := json.Unmarshal(b, &elems); err != nil {
+		return err
+	}
+	*n = jsonArrayLen(len(elems))
+	return nil
+}
+
+func trimmedJSONObjectBytes(raw string) ([]byte, bool) {
 	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '{' {
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, false
+	}
+	return unsafe.Slice(unsafe.StringData(trimmed), len(trimmed)), true
+}
+
+func isJSONObject(raw string) bool {
+	b, ok := trimmedJSONObjectBytes(raw)
+	if !ok {
+		return false
+	}
+	return json.Valid(b)
+}
+
+func unmarshalJSONObject[T any](raw string, dst *T) bool {
+	b, ok := trimmedJSONObjectBytes(raw)
+	if !ok {
+		return false
+	}
+	return json.Unmarshal(b, dst) == nil
+}
+
+func parseJSONObject(raw string) (map[string]any, bool) {
+	b, ok := trimmedJSONObjectBytes(raw)
+	if !ok {
 		return nil, false
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+	if err := json.Unmarshal(b, &obj); err != nil || obj == nil {
 		return nil, false
 	}
 	return obj, true
@@ -1178,35 +1453,6 @@ func jsonString(obj map[string]any, key string) string {
 	}
 }
 
-func jsonInt(obj map[string]any, key string) (int, bool) {
-	if obj == nil {
-		return 0, false
-	}
-	v, ok := obj[key]
-	if !ok || v == nil {
-		return 0, false
-	}
-	switch x := v.(type) {
-	case float64:
-		return int(x), true
-	case int:
-		return x, true
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(x))
-		return n, err == nil
-	default:
-		return 0, false
-	}
-}
-
-func jsonBool(obj map[string]any, key string) bool {
-	if obj == nil {
-		return false
-	}
-	b, _ := obj[key].(bool)
-	return b
-}
-
 func findPartText(parts []domain.ContentPart, labels ...string) string {
 	for _, want := range labels {
 		for _, p := range parts {
@@ -1219,32 +1465,60 @@ func findPartText(parts []domain.ContentPart, labels ...string) string {
 }
 
 func extractMCPPartArgHint(item domain.Item) string {
-	if obj, ok := parseJSONObject(item.Text); ok {
-		if hint := extractShortArgHint(obj); hint != "" {
-			return hint
-		}
+	if hint := extractShortArgHintFromJSON(item.Text); hint != "" {
+		return hint
 	}
 	for _, part := range item.Parts {
 		if part.Kind == "code" && part.Label == "参数" {
-			if obj, ok := parseJSONObject(part.Text); ok {
-				return extractShortArgHint(obj)
+			if hint := extractShortArgHintFromJSON(part.Text); hint != "" {
+				return hint
 			}
 		}
 	}
 	return ""
 }
 
-func extractShortArgHint(obj map[string]any) string {
-	if len(obj) == 0 {
+func extractShortArgHintFromJSON(raw string) string {
+	var in struct {
+		Query    jsonScalarString `json:"query"`
+		Q        jsonScalarString `json:"q"`
+		Path     jsonScalarString `json:"path"`
+		FilePath jsonScalarString `json:"file_path"`
+		Repo     jsonScalarString `json:"repo"`
+		Name     jsonScalarString `json:"name"`
+		ID       jsonScalarString `json:"id"`
+		Issue    jsonScalarString `json:"issue"`
+		PR       jsonScalarString `json:"pr"`
+		URL      jsonScalarString `json:"url"`
+		Title    jsonScalarString `json:"title"`
+		Branch   jsonScalarString `json:"branch"`
+	}
+	if !unmarshalJSONObject(raw, &in) {
 		return ""
 	}
-	keys := []string{"query", "q", "path", "file_path", "repo", "name", "id", "issue", "pr", "url", "title", "branch"}
-	for _, k := range keys {
-		val := strings.TrimSpace(jsonString(obj, k))
+	candidates := [12]struct {
+		key string
+		val string
+	}{
+		{"query", string(in.Query)},
+		{"q", string(in.Q)},
+		{"path", string(in.Path)},
+		{"file_path", string(in.FilePath)},
+		{"repo", string(in.Repo)},
+		{"name", string(in.Name)},
+		{"id", string(in.ID)},
+		{"issue", string(in.Issue)},
+		{"pr", string(in.PR)},
+		{"url", string(in.URL)},
+		{"title", string(in.Title)},
+		{"branch", string(in.Branch)},
+	}
+	for _, c := range candidates {
+		val := strings.TrimSpace(c.val)
 		if val == "" || strings.ContainsAny(val, "\r\n") {
 			continue
 		}
-		switch k {
+		switch c.key {
 		case "path", "file_path":
 			val = pathBase(val)
 		case "url":

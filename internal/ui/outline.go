@@ -43,7 +43,23 @@ func outlineEntries(rows []transcriptRow) []outlineEntry {
 	}
 	return entries
 }
-func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState, rows []transcriptRow) {
+func mergeHistoryOutline(base []outlineEntry, rows []transcriptRow, index domain.HistoryOutline) []outlineEntry {
+	positions := make(map[string]int, len(rows))
+	replies := make(map[string]string, len(base))
+	for _, entry := range base {
+		replies[entry.ID] = entry.Reply
+	}
+	for i, row := range rows {
+		positions[row.item.ID] = i + 1
+	}
+	entries := make([]outlineEntry, 0, len(index.Prompts))
+	for _, p := range index.Prompts {
+		entries = append(entries, outlineEntry{ID: p.ID, Prompt: p.Text, Reply: replies[p.ID], Row: positions[p.ID], Order: p.Order})
+	}
+	return entries
+}
+
+func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState, rows []transcriptRow, proj *transcriptProjection) {
 	bounds := state.Bounds(c)
 	if bounds.W == 0 {
 		c.AnimationFrame()
@@ -52,19 +68,14 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 	if bounds.W < 880 {
 		return
 	}
-	entries := outlineEntries(rows)
-	if index, ok := v.Model.HistoryOutlines[v.Model.SessionID]; ok {
-		positions := map[string]int{}
-		replies := map[string]string{}
-		for _, entry := range entries {
-			replies[entry.ID] = entry.Reply
-		}
-		for i, row := range rows {
-			positions[row.item.ID] = i + 1
-		}
-		entries = nil
-		for _, p := range index.Prompts {
-			entries = append(entries, outlineEntry{ID: p.ID, Prompt: p.Text, Reply: replies[p.ID], Row: positions[p.ID], Order: p.Order})
+	index, hasIndex := v.Model.HistoryOutlines[v.Model.SessionID]
+	var entries []outlineEntry
+	if proj != nil {
+		entries = proj.outlineEntriesFor(index, hasIndex)
+	} else {
+		entries = outlineEntries(rows)
+		if hasIndex {
+			entries = mergeHistoryOutline(entries, rows, index)
 		}
 	}
 	if len(entries) < 4 {
@@ -77,9 +88,10 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 	first, _ := state.Visible()
 	current := 0
 	var order int64
-	for i := 0; i < len(rows) && i < first; i++ {
+	for i := min(len(rows), first) - 1; i >= 0; i-- {
 		if rows[i].item.Order > 0 {
 			order = rows[i].item.Order
+			break
 		}
 	}
 	for i, e := range entries {
@@ -300,7 +312,7 @@ func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock
 			a = v.runningActivity(turn)
 		}
 		if !active || !v.Model.Connected || a.waiting && a.sending == "" {
-			textWidth, _ := n.ShapeText("最新消息", font, 0).Size()
+			textWidth := v.singleLineTextWidth("最新消息", font)
 			width += 14 + 5 + textWidth
 			inlineIconText(c.Key("latest-idle"), latestIcon, "最新消息", font, 14, 5, color).Shrink(0).Transition(fadeMotion(c, 160*time.Millisecond))
 			return
@@ -318,7 +330,7 @@ func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock
 			label = p.activityCaption(c, label)
 		}
 		font.Size = 11
-		textWidth, _ := n.ShapeText(label, font, 0).Size()
+		textWidth := v.singleLineTextWidth(label, font)
 		width += 12 + textWidth + 6 + 14
 		line := n.Row(c.Key("latest-activity")).Height(20).Shrink(0).AlignItems(n.Baseline).Label("最新运行状态").Transition(fadeMotion(c, 160*time.Millisecond))
 		phase := *n.Local(line, "phase", c.Now)

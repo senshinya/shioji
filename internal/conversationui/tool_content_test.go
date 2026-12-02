@@ -1,6 +1,7 @@
 package conversationui
 
 import (
+	"strings"
 	"testing"
 
 	"shioji/internal/domain"
@@ -974,6 +975,34 @@ func TestCommandOutputTextAndToolResultDeduplication(t *testing.T) {
 		t.Fatalf("CommandOutputText(codexCmd) = %q, want %q", got, "ok shioji/...")
 	}
 
+	// CommandOutputTextFor must match CommandOutputText for every command item
+	// while reusing the already parsed ToolTitleInfo.
+	for _, sample := range []domain.Item{
+		bashWithDesc,
+		bashNoDesc,
+		bashStreaming,
+		codexCmd,
+		{
+			Kind:         "tool",
+			Presentation: "command",
+			Name:         "Bash",
+			Text:         `{"command":"echo line1\necho line2"}`,
+			Parts:        []domain.ContentPart{{Kind: "text", Text: "line1\nline2"}},
+		},
+		{
+			Kind:         "tool",
+			Presentation: "command",
+			Name:         "Bash",
+			Text:         `{"command":"echo short"}`,
+		},
+	} {
+		info := ParseToolTitle(sample)
+		want := CommandOutputText(sample)
+		if got := CommandOutputTextFor(sample, &info); got != want {
+			t.Fatalf("CommandOutputTextFor(%q) = %q, want %q", sample.Text, got, want)
+		}
+	}
+
 	// Claude Read with readable output parts hides raw JSON input.
 	readWithOutput := domain.Item{
 		Kind:         "tool",
@@ -999,3 +1028,94 @@ func TestCommandOutputTextAndToolResultDeduplication(t *testing.T) {
 		t.Fatal("ToolResult(readNoOutput) stripped text when no parts/files exist")
 	}
 }
+
+func TestParseToolTitleSelectiveJSONEdgeCases(t *testing.T) {
+	// Permissive scalar conversions match map[string]any jsonString/jsonInt/jsonBool.
+	readStringOffset := domain.Item{
+		Kind:         "tool",
+		Presentation: "file-read",
+		Name:         "Read",
+		Text:         `{"file_path":"/repo/a.go","offset":"10","limit":20}`,
+	}
+	if got := ParseToolTitle(readStringOffset); got.Full() != "读取 a.go · 10-29 行" {
+		t.Fatalf("Read with string offset = %q, want 读取 a.go · 10-29 行", got.Full())
+	}
+
+	// Non-matching JSON value types for fields must not break parsing of valid objects.
+	mismatchedTypes := domain.Item{
+		Kind:         "tool",
+		Presentation: "command",
+		Name:         "Bash",
+		Text:         `{"command":["ls"],"description":null,"run_in_background":"true"}`,
+	}
+	if got := ParseToolTitle(mismatchedTypes); got.Verb != "执行命令" || !got.HideInput || got.Meta != "" {
+		t.Fatalf("Bash with mismatched types = %+v, want Verb=执行命令 HideInput=true Meta=''", got)
+	}
+
+	// MultiEdit with large unused edit strings still counts edits accurately.
+	big := strings.Repeat("x", 16*1024)
+	multiEdit := domain.Item{
+		Kind:         "tool",
+		Presentation: "file-edit",
+		Name:         "MultiEdit",
+		Text:         `{"file_path":"/repo/large.go","edits":[{"old_string":"` + big + `","new_string":"` + big + `"},{"old_string":"a","new_string":"b"}]}`,
+	}
+	if got := ParseToolTitle(multiEdit); got.Full() != "编辑 large.go · 2 处" {
+		t.Fatalf("MultiEdit large payload = %q, want 编辑 large.go · 2 处", got.Full())
+	}
+
+	// Numeric scalar fields (e.g. TaskGet taskId as number) convert cleanly.
+	taskGetNum := domain.Item{
+		Kind: "tool",
+		Name: "TaskGet",
+		Text: `{"taskId":42}`,
+	}
+	if got := ParseToolTitle(taskGetNum); got.Full() != "查看任务 #42" {
+		t.Fatalf("TaskGet numeric id = %q, want 查看任务 #42", got.Full())
+	}
+
+	// DisambiguateToolTitlesWith delegates parsing while qualifying duplicates.
+	items := []domain.Item{
+		{ID: "1", Kind: "tool", Presentation: "file-edit", Name: "Edit", Text: `{"file_path":"/repo/a/view.go","old_string":"` + big + `"}`},
+		{ID: "2", Kind: "tool", Presentation: "file-edit", Name: "Edit", Text: `{"file_path":"/repo/b/view.go","old_string":"` + big + `"}`},
+	}
+	calls := 0
+	cache := map[string]ToolTitleInfo{}
+	parseCached := func(item domain.Item) ToolTitleInfo {
+		if info, ok := cache[item.ID]; ok {
+			return info
+		}
+		calls++
+		info := ParseToolTitle(item)
+		cache[item.ID] = info
+		return info
+	}
+	first := DisambiguateToolTitlesWith(items, parseCached)
+	if calls != 2 || first["1"].Target != "a/view.go" || first["2"].Target != "b/view.go" {
+		t.Fatalf("first DisambiguateToolTitlesWith calls=%d targets=(%q,%q)", calls, first["1"].Target, first["2"].Target)
+	}
+	second := DisambiguateToolTitlesWith(items, parseCached)
+	if calls != 2 || second["1"].Target != "a/view.go" || second["2"].Target != "b/view.go" {
+		t.Fatalf("second DisambiguateToolTitlesWith calls=%d targets=(%q,%q)", calls, second["1"].Target, second["2"].Target)
+	}
+}
+
+func BenchmarkParseToolTitleLargeEdit(b *testing.B) {
+	big := strings.Repeat("line of code for edit payload\\n", 256)
+	item := domain.Item{
+		ID:           "edit-1",
+		Kind:         "tool",
+		Presentation: "file-edit",
+		Name:         "Edit",
+		Text:         `{"file_path":"/repo/internal/ui/transcript.go","old_string":"` + big + `","new_string":"` + big + `"}`,
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		info := ParseToolTitle(item)
+		if info.Target != "transcript.go" {
+			b.Fatalf("unexpected target %q", info.Target)
+		}
+	}
+}
+

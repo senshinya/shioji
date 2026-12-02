@@ -444,7 +444,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 					label = "正在思考"
 				}
 				actKey := "activity:" + v.Model.SessionID + "/" + item.ID
-				wasOpen := hasBody && !v.Model.Collapsed[actKey]
+				wasOpen := hasBody && !v.activityCollapsed(actKey)
 				if liveReasoningID == item.ID && hasBody && item.TurnID == activeTurn && item.WorkID == "" {
 					wasOpen = !v.reasoningStreamEntry(item.ID).collapsedByUser
 				}
@@ -660,9 +660,9 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		rows = append(rows, heading)
 		morph, morphP := v.activeToolGroupMorph(key)
 		closingMorph := morph != nil && morph.wasOpen && disclosure.Closed()
-		var disambiguated map[string]conversationui.ToolTitleInfo
+		var disambiguated map[string]*conversationui.ToolTitleInfo
 		if show {
-			disambiguated = conversationui.DisambiguateToolTitles(items[i:end])
+			disambiguated = v.disambiguateToolTitles(key, items[i:end])
 		}
 		for j := i; show && j < end; j++ {
 			if domain.HistorySpacer(items[j]) || (liveTail && liveCompactionID != "" && items[j].ID == liveCompactionID) {
@@ -676,11 +676,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				continue
 			}
 			progress := min(opacity, arrival(items[j].ID))
-			var titleInfo *conversationui.ToolTitleInfo
-			if info, ok := disambiguated[items[j].ID]; ok {
-				infoCopy := info
-				titleInfo = &infoCopy
-			}
+			titleInfo := disambiguated[items[j].ID]
 			rows = append(rows, transcriptRow{key: items[j].ID, item: items[j], end: j, toolParent: key, toolTitleInfo: titleInfo, opacity: progress})
 		}
 		// Keep the outgoing status slot in the same height reveal when
@@ -1201,7 +1197,7 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 	if info.IconPresentation != "" {
 		icon = activityIcon(info.IconPresentation)
 	} else if commandItem(row.item) {
-		icon = commandActivityIcon(conversationui.ToolCommand(row.item))
+		icon = commandActivityIcon(toolCommandForTitle(row.item, info))
 	}
 	morphP := float32(0)
 	if domain.ReasoningSummary(row.item) {

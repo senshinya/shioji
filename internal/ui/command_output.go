@@ -62,25 +62,33 @@ type commandOutputState struct {
 }
 
 func commandHasBody(item domain.Item) bool {
-	return conversationui.CommandOutputText(item) != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0 || item.Truncated
+	return commandHasBodyText(item, conversationui.CommandOutputText(item))
+}
+
+func commandHasBodyText(item domain.Item, display string) bool {
+	return display != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0 || item.Truncated
 }
 
 func (v *View) commandOutput(c *n.Context, t *n.Theme, item domain.Item, heading n.Element) {
-	const height = 160
 	display := conversationui.CommandOutputText(item)
+	v.commandOutputWithText(c, t, item, heading, display, commandHasBodyText(item, display))
+}
+
+func (v *View) commandOutputWithText(c *n.Context, t *n.Theme, item domain.Item, heading n.Element, display string, hasBody bool) {
+	const height = 160
 	key := v.commandOutputKey(item.ID, "")
 	// The heading exists before stdout does. Preserve the running state there,
 	// including a short command whose start/completion share one UI frame.
 	state := n.Local(heading, "command-output", func() commandOutputState {
 		arriving := v.toolArrivals != nil && v.toolArrivals.motions[item.ID] != nil
-		return commandOutputState{text: display, following: arriving, open: commandHasBody(item) && !v.Model.Collapsed[key]}
+		return commandOutputState{text: display, following: arriving, open: hasBody && !v.Model.Collapsed[key]}
 	})
 	live := !item.Final && (item.Status == "running" || item.Status == "starting")
 	if live {
 		state.following = true
 	}
 	follow := state.following // Finish laying out/scrolling the final batch too.
-	open := commandHasBody(item) && !v.Model.Collapsed[key]
+	open := hasBody && !v.Model.Collapsed[key]
 	wasOpen := state.open
 	state.open = open
 	if !open {

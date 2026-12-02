@@ -163,6 +163,16 @@ func (v *View) activityItem(c *n.Context, t *n.Theme, item domain.Item, transcri
 	v.activityItemWithTitle(c, t, item, nil, transcriptAnchor...)
 }
 
+// activityCollapsed reports whether an activity/tool disclosure is collapsed.
+// Unseen activity items default to collapsed without mutating Model.Collapsed
+// during scrolling, avoiding state persistence churn and state.json bloat.
+func (v *View) activityCollapsed(key string) bool {
+	if collapsed, ok := v.Model.Collapsed[key]; ok {
+		return collapsed
+	}
+	return true
+}
+
 func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo, transcriptAnchor ...bool) {
 	if domain.ContinuationPresentation(item.Presentation) {
 		icon := transcriptGoalIcon
@@ -197,28 +207,27 @@ func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item,
 	item = conversationui.ReasoningForDisplay(item)
 	key := "activity:" + v.Model.SessionID + "/" + item.ID
 	inlineWait := isInlineWaitItem(item)
-	if _, seen := v.Model.Collapsed[key]; !seen && !inlineWait {
-		v.Model.Collapsed[key] = true
-	}
 	hasBody := !inlineWait && activityHasBody(item)
 	if domain.ReasoningSummary(item) {
 		v.reasoningActivityItem(c, t, item, key, hasBody, transcriptAnchor...)
 		return
 	}
-	button := v.activityHeading(c, t, item, key, hasBody, titleInfo)
+	collapsed := !inlineWait && v.activityCollapsed(key)
+	button := v.activityHeading(c, t, item, collapsed, hasBody, titleInfo)
 	if button.Clicked() && hasBody {
 		if list := v.lists[v.Model.SessionID]; list != nil && (len(transcriptAnchor) == 0 || transcriptAnchor[0]) {
 			list.KeepRowWithinContent(v.currentTranscriptRow, button.Bounds().Y-list.Bounds(c).Y)
 		}
-		v.Model.Collapsed[key] = !v.Model.Collapsed[key]
+		collapsed = !collapsed
+		v.Model.Collapsed[key] = collapsed
 	}
 	if inlineWait {
 		return
 	}
-	v.activityBodyDisclosure(c, t, item, key, hasBody && !v.Model.Collapsed[key], false, false, transcriptAnchor...)
+	v.activityBodyDisclosure(c, t, item, key, hasBody && !collapsed, false, false, transcriptAnchor...)
 }
 
-func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key string, hasBody bool, titleInfo ...*conversationui.ToolTitleInfo) n.Element {
+func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, collapsed bool, hasBody bool, titleInfo ...*conversationui.ToolTitleInfo) n.Element {
 	duration := ""
 	inlineWait := isInlineWaitItem(item)
 	if inlineWait {
@@ -241,20 +250,22 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key s
 		info.Target = label
 	}
 	command := item.Presentation == "command"
-	cmd := conversationui.ToolCommand(item)
+	cmd := toolCommandForTitle(item, info)
 	heading := c.Key("activity-heading")
 	var button n.Element
 	if hasBody {
-		button = n.ButtonBase(heading).Expanded(!v.Model.Collapsed[key])
+		button = n.ButtonBase(heading).Expanded(!collapsed)
 	} else {
 		button = n.Row(heading)
 	}
 	twoTone := item.Kind == "tool" && !inlineWait
-	verbColor := textHoverColor(c, button, t.TextMuted)
-	targetColor := verbColor
+	var verbColor, targetColor n.Color
 	if twoTone {
 		verbColor = namedTextHoverColor(c, button, "tool-verb-hover", toolVerbColor(t))
 		targetColor = namedTextHoverColor(c, button, "tool-target-hover", toolTargetColor(t))
+	} else {
+		verbColor = textHoverColor(c, button, t.TextMuted)
+		targetColor = verbColor
 	}
 	button.AlignSelf(n.Start).MinHeight(20).Justify(n.Start)
 	accessibleLabel := label
@@ -282,7 +293,8 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key s
 			if item.Kind == "activity" {
 				transcriptSymbol(c, activityIcon(item.Presentation), label, font, verbColor)
 			}
-			var spans []n.Span
+			var spanBuf [4]n.Span
+			spans := spanBuf[:0]
 			if info.Verb != "" {
 				vColor := verbColor
 				if info.Target == "" {
@@ -341,7 +353,7 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, key s
 			}
 			if hasBody {
 				angle := float32(0)
-				if v.Model.Collapsed[key] {
+				if collapsed {
 					angle = -90
 				}
 				inlineSymbol(c.Key("activity-chevron"), transcriptChevron, label, font, 14, verbColor, angle).Shrink(0).Transition(metadataMotion)
@@ -384,9 +396,11 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 	} else if entry.wasLive {
 		entry.wasLive = false
 		entry.collapsedByUser = false
-		v.Model.Collapsed[key] = true
+		if collapsed, ok := v.Model.Collapsed[key]; ok && !collapsed {
+			v.Model.Collapsed[key] = true
+		}
 	}
-	open := hasBody && !v.Model.Collapsed[key]
+	open := hasBody && !v.activityCollapsed(key)
 	if streaming {
 		open = !entry.collapsedByUser
 	}
@@ -536,8 +550,9 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 			entry.collapsedByUser = !entry.collapsedByUser
 			open = !entry.collapsedByUser
 		} else {
-			v.Model.Collapsed[key] = !v.Model.Collapsed[key]
-			open = !v.Model.Collapsed[key]
+			next := !v.activityCollapsed(key)
+			v.Model.Collapsed[key] = next
+			open = !next
 		}
 	}
 	v.activityBodyDisclosure(c, t, item, key, open, streaming, entry.fresh, transcriptAnchor...)
@@ -682,14 +697,13 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 			root := c.Key("raw-tool-result")
 			details := domain.Item{ID: item.ID + ":raw", Name: "查看原始结果", Parts: raw, Final: item.Final}
 			rawKey := key + "/raw"
-			if _, seen := v.Model.Collapsed[rawKey]; !seen {
-				v.Model.Collapsed[rawKey] = true
-			}
+			collapsed := v.activityCollapsed(rawKey)
 			n.Column(root).FillWidth().Gap(8).Children(func() {
-				if v.activityHeading(root, t, details, rawKey, true).Clicked() {
-					v.Model.Collapsed[rawKey] = !v.Model.Collapsed[rawKey]
+				if v.activityHeading(root, t, details, collapsed, true).Clicked() {
+					collapsed = !collapsed
+					v.Model.Collapsed[rawKey] = collapsed
 				}
-				open := !v.Model.Collapsed[rawKey]
+				open := !collapsed
 				frame := n.Column(root.Key("body")).FillWidth().Clip()
 				innerHeightDelta += conversationui.AnimatedContentHeight(root, frame, open, open, 180*time.Millisecond, func() float32 {
 					return v.activityResultContents(root, t, details, rawKey, false, false)

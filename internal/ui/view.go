@@ -125,6 +125,10 @@ type View struct {
 	recoveries                                                                                                      map[string]*recoveryState
 	paneFocusVersion                                                                                                uint64
 	outline                                                                                                         *conversationOutline
+	toolTitles                                                                                                      *toolTitleCache
+	transcriptCache                                                                                                 *transcriptProjection
+	bodyGapCache                                                                                                    bodyMetadataGapCache
+	labelWidthCache                                                                                                 map[textWidthKey]float32
 	parent, secondary                                                                                               *View
 	visibleSessions                                                                                                 map[string]string
 	visibleCompletions                                                                                              map[string]app.CompletedReply
@@ -1356,47 +1360,16 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	var heldSteer *domain.Item
 	v.syncToolStopMotion(c)
 	detail.Items, heldSteer = v.holdSteerMessage(c, detail)
-	detail.Items = withOrderedGoalContinuationItems(detail.Items)
-	rows := v.transcriptRows(detail.Items)
-	rows = v.revealFindTarget(rows, reopening)
-	rows = v.contextRows(rows)
-	v.syncRunningGroup(c, rows, detail)
-	rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {
-		return row.toolStatus && row.toolParent != v.runningGroup && v.toolMotions[row.toolParent] == nil && v.outgoingSteerTool(row.toolParent) == nil
-	})
-	turns := make(map[string]domain.Turn, len(detail.Turns))
-	for _, turn := range detail.Turns {
-		turns[turn.ID] = turn
-	}
-	if heldSteer != nil {
-		// Project the worker's cutoff without mounting its message or the next
-		// running footer in the same frame as the old footer's transition.
-		rows = append(rows, transcriptRow{item: *heldSteer, end: len(detail.Items)})
-	}
-	rows = withTurnFooters(rows, turns)
-	if heldSteer != nil {
-		rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {
-			return row.item.ID == heldSteer.ID || row.footer == heldSteer.TurnID && row.replyBefore == nil
-		})
-	}
-	for i := range rows {
-		if rows[i].footer != "" {
-			if motion := v.toolArrivals.motions[rows[i].key]; motion != nil && !v.reduceMotion {
-				rows[i].opacity, _ = motion.sample(v.frameTime)
-			}
-		}
-	}
-	rows = v.historyBridgeRows(rows)
-	rows = v.historyRunningRows(rows)
-	rows = v.homeSendRows(rows)
-	rows = v.queuedSendStatusRows(rows)
-	rows = withToolUserGaps(rows)
+	var rows []transcriptRow
+	var turns map[string]domain.Turn
+	var projection *transcriptProjection
+	detail.Items, rows, turns, projection = v.buildTranscriptProjection(c, detail, reopening, heldSteer)
 	v.positionHistoryTarget(state, rows)
 	if v.toolsAnimating {
 		c.AnimationFrame()
 	}
 	state.Reveals = state.Reveals[:0]
-	if !v.reduceMotion {
+	if !v.reduceMotion && (projection == nil || !projection.allOpaque) {
 		for i, row := range rows {
 			if row.opacity >= 1 || row.restarting || v.historySuffixRow(row) {
 				continue
@@ -1709,7 +1682,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		return "", false
 	})
 	if !v.loadingBlocksComposer() {
-		v.conversationOutline(c, t, state, rows)
+		v.conversationOutline(c, t, state, rows, projection)
 	}
 	v.prefetchHistory(c, state, rows)
 	n.Column(c.Key("conversation-toolbar")).Absolute().Left(0).Right(0).Top(0).Height(mainToolbarHeight).Padding(0, conversationScrollbarGutter, 0, 0).Label("会话顶栏").Draw(func(p *n.Painter, r n.Rect) {
@@ -1773,15 +1746,16 @@ func (v *View) itemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleIn
 		item = conversationui.ToolForDisplay(item)
 		n.Column(c).FillWidth().Children(func() {
 			key := v.commandOutputKey(item.ID, "")
-			hasBody := commandHasBody(item)
-			heading := v.activityHeading(c, t, item, key, hasBody, titleInfo)
+			display := conversationui.CommandOutputTextFor(item, titleInfo)
+			hasBody := commandHasBodyText(item, display)
+			heading := v.activityHeading(c, t, item, v.Model.Collapsed[key], hasBody, titleInfo)
 			if heading.Clicked() && hasBody {
 				if list := v.lists[v.Model.SessionID]; len(item.Parts)+len(item.Files) > 0 && list != nil {
 					list.KeepRowWithinContent(v.currentTranscriptRow, heading.Bounds().Y-list.Bounds(c).Y)
 				}
 				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
 			}
-			v.commandOutput(c, t, item, heading)
+			v.commandOutputWithText(c, t, item, heading, display, hasBody)
 		})
 	case "activity", "reasoning":
 		v.activityItemWithTitle(c, t, item, titleInfo)

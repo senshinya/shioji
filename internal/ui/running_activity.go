@@ -510,16 +510,46 @@ func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *ru
 	})
 }
 
+type bodyMetadataGapCache struct {
+	valid     bool
+	font      string
+	replySize int
+	gap       float32
+}
+
+type textWidthKey struct {
+	font n.Font
+	text string
+}
+
+func (v *View) singleLineTextWidth(text string, font n.Font) float32 {
+	key := textWidthKey{font: font, text: text}
+	if w, ok := v.labelWidthCache[key]; ok {
+		return w
+	}
+	w, _ := n.ShapeText(text, font, 0).Size()
+	if v.labelWidthCache == nil || len(v.labelWidthCache) >= 64 {
+		v.labelWidthCache = make(map[textWidthKey]float32, 8)
+	}
+	v.labelWidthCache[key] = w
+	return w
+}
+
 // Both are nominally separated by 8 DIP. Smaller metadata has less leading
 // above its glyphs, so compensate using the same stable Chinese reference as
 // inline typography, including the actual font fallback and configured size.
 func (v *View) bodyMetadataGap() float32 {
 	prefs := v.Model.Preferences
+	if v.bodyGapCache.valid && v.bodyGapCache.font == prefs.InterfaceFont && v.bodyGapCache.replySize == prefs.ReplySize {
+		return v.bodyGapCache.gap
+	}
 	inkTop := func(size, lineHeight float32) float32 {
 		font := n.Font{Family: prefs.InterfaceFont, Size: size, Weight: 400, LineHeight: lineHeight / size}
 		line := n.ShapeText("国", font, 0).Lines()[0]
 		return line.Baseline + font.InkBounds("国").Y
 	}
 	bodySize := float32(prefs.ReplySize)
-	return 8 + max(0, float32(math.Round(float64(inkTop(bodySize, bodySize*24/14)-inkTop(11, 20)))))
+	gap := 8 + max(0, float32(math.Round(float64(inkTop(bodySize, bodySize*24/14)-inkTop(11, 20)))))
+	v.bodyGapCache = bodyMetadataGapCache{valid: true, font: prefs.InterfaceFont, replySize: prefs.ReplySize, gap: gap}
+	return gap
 }
