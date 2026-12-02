@@ -24,7 +24,7 @@ func TestMobileEmptyLiveReasoningMergesIntoToolGroupWithoutRowSwapOrHeightJump(t
 	m.Details["s1"] = domain.SessionDetail{
 		Session:  sess,
 		Sequence: 1,
-		Turns:    []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: started}},
+		Turns:    []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: &started}},
 		Items: []domain.Item{
 			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "检查仓库", Status: "sent", Final: true},
 			{ID: "r1", TurnID: "t1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Status: "running", ActivityOrder: 1},
@@ -114,7 +114,7 @@ func TestMobileExpandedReasoningMergesIntoToolGroupWithoutGeometryJump(t *testin
 	m.Details["s1"] = domain.SessionDetail{
 		Session:  sess,
 		Sequence: 1,
-		Turns:    []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: started}},
+		Turns:    []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: &started}},
 		Items: []domain.Item{
 			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "分析问题", Status: "sent", Final: true},
 			{ID: "r1", TurnID: "t1", Order: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: "正在核对工具调用状态。", Status: "running", ActivityOrder: 1},
@@ -165,10 +165,9 @@ func TestMobileExpandedReasoningMergesIntoToolGroupWithoutGeometryJump(t *testin
 }
 
 func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *testing.T) {
-	now := time.Now()
 	sess := domain.Session{
 		ID: "s-stale", WorkspaceID: "w1", ThreadID: "th1",
-		Revision: 5, Status: domain.ExecutionCompleted, UpdatedAt: now,
+		Revision: 5, Status: domain.ExecutionCompleted,
 	}
 	freshDetail := domain.SessionDetail{
 		Session:  sess,

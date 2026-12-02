@@ -26,8 +26,7 @@ func hasFreshLatestSessionHistory(detail domain.SessionDetail, session domain.Se
 	if session.ID != "" && detail.Session.ID != "" {
 		if detail.Session.ThreadID != session.ThreadID ||
 			detail.Session.Revision < session.Revision ||
-			detail.Session.Status != session.Status ||
-			session.UpdatedAt.After(detail.Session.UpdatedAt) {
+			detail.Session.Status != session.Status {
 			return false
 		}
 	}
