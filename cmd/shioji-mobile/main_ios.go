@@ -262,8 +262,8 @@ func (a *mobileApp) start() {
 	})
 	mygo.App.OnDidBecomeActive(func() {
 		a.replyActivation++
-		a.wakeTailnetForForeground()
 		if a.backgroundResyncAt.IsZero() || time.Since(a.backgroundResyncAt) >= 2*time.Second {
+			a.wakeTailnetForForeground()
 			a.retryDisconnectedPoolDevices()
 		}
 		a.refreshSessionCatalogs()

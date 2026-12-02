@@ -381,6 +381,11 @@ func (p *devicePaths) dialStream(ctx context.Context) (net.Conn, error) {
 
 var errDevicePathsWaiting = errors.New("正在检查连接路径")
 
+const (
+	probeAttemptTimeout  = 8 * time.Second
+	probeWakePingTimeout = 2 * time.Second
+)
+
 func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 	var endpoint transport.SSHEndpoint
 	var endpointErr error
@@ -415,11 +420,19 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 		}
 	}()
 	var startingSince time.Time
+	woke := false
 	for ctx.Err() == nil {
 		var err error
 		// A failed periodic probe is immediately rechecked on a fresh connection.
 		for attempt := 0; attempt < 2; attempt++ {
-			call, cancel := context.WithTimeout(ctx, 8*time.Second)
+			timeout := probeAttemptTimeout
+			if client != nil && woke {
+				// After foreground/network wake, fail fast on half-open sockets
+				// instead of stalling 8s before replacing the probe connection.
+				timeout = probeWakePingTimeout
+			}
+			woke = false
+			call, cancel := context.WithTimeout(ctx, timeout)
 			if client == nil {
 				client, err = protocol.Dial(call, func(_ context.Context) (net.Conn, error) { return p.dialRoute(ctx, r.ID) }, owner)
 			}
@@ -485,6 +498,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 			timer.Stop()
 			return
 		case <-wake:
+			woke = true
 			if !timer.Stop() {
 				select {
 				case <-timer.C:

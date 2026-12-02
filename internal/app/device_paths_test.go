@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"shioji/internal/tailnet"
 	"shioji/internal/transport"
@@ -368,5 +369,80 @@ func TestDevicePathsTailnetStartingStaysConnectingAndWakesImmediately(t *testing
 	}
 	if elapsed := time.Since(started); elapsed > 800*time.Millisecond {
 		t.Fatalf("WakeRoutes took too long: %v", elapsed)
+	}
+}
+
+func TestDevicePathsWakeRecoversStaleProbeClientQuickly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var dials atomic.Int32
+	firstPingDone := make(chan struct{})
+	freezeFirst := make(chan struct{})
+	c := NewAuthenticatedDeviceController(t.TempDir(), "worker", "tailnet", []AuthenticatedDevicePath{
+		{
+			ID: "tailnet",
+			Dial: func(context.Context) (net.Conn, error) {
+				n := dials.Add(1)
+				if n > 1 {
+					return handoffPipe(ctx, "worker"), nil
+				}
+				client, server := net.Pipe()
+				go func() {
+					defer server.Close()
+					stop := context.AfterFunc(ctx, func() { server.Close() })
+					defer stop()
+					codec, _, err := protocol.WelcomeWorker(server, "worker", "gen-1", domain.WorkerBuild{})
+					if err != nil {
+						return
+					}
+					pings := 0
+					for {
+						var f protocol.Frame
+						if codec.Read(&f) != nil {
+							return
+						}
+						pings++
+						if pings == 1 {
+							result(codec, f, map[string]string{"deviceId": "worker"})
+							close(firstPingDone)
+							continue
+						}
+						// Simulate a half-open TCP socket after mobile suspension:
+						// never reply until the client closes the stale stream.
+						<-freezeFirst
+						return
+					}
+				}()
+				return client, nil
+			},
+		},
+	})
+	done := make(chan struct{})
+	go func() { c.paths.run(ctx); close(done) }()
+	defer func() {
+		close(freezeFirst)
+		cancel()
+		<-done
+	}()
+
+	select {
+	case <-firstPingDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial probe ping did not complete")
+	}
+	// Let the probe settle into its sleep timer before waking.
+	time.Sleep(30 * time.Millisecond)
+
+	started := time.Now()
+	c.WakeRoutes()
+	deadline := time.Now().Add(4 * time.Second)
+	for dials.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("stale probe client took too long to replace after WakeRoutes (dials=%d)", dials.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if elapsed := time.Since(started); elapsed >= 4*time.Second {
+		t.Fatalf("stale probe recovery took %v, expected fast wake timeout (< 4s)", elapsed)
 	}
 }
