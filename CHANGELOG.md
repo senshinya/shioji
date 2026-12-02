@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-02
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.2) · [与上一正式版 v0.11.1 比较](https://github.com/senshinya/shioji/compare/v0.11.1...v0.11.2)
+
+### Added
+
+- 桌面端（macOS）「设置」新增「终端」分组，支持自定义终端字体（默认跟随代码字体，可选系统已安装的等宽与 Nerd Font 字体）与终端字号（10–24 pt，默认 13 pt），提供含 Nerd Font 图标与中英文混排的实时预览，修改后立即应用到已打开的远程终端标签页与 SSH 设置终端。
+
+### Changed
+
+- 统一移动端（iOS）远程终端页面的顶栏与底栏视觉及交互：顶栏改用原生 Liquid Glass 风格，统一底部快捷栏与「按键」模式 Dock 样式，并内置 `Maple Mono NF`（Regular／Bold）等宽字体以支持 Nerd Font 与 Powerline 图标显示。
+
+### Fixed
+
+- 修复桌面端（macOS）独立远程终端窗口顶栏按钮在鼠标悬停时叠加显示双重 Tooltip 浮层的问题。
+- 修复移动端（iOS）远程终端底栏「文字／按键」分段切换按钮选中态高度错位及 `>_` 激活按钮视觉比例问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。本版仅包含桌面端与移动端终端界面、字体与交互改进，无需更新远程执行服务；沿用协议 2.66 与 schema 17。
+
 ## [0.11.1] - 2026-12-02
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.1) · [与上一正式版 v0.11.0 比较](https://github.com/senshinya/shioji/compare/v0.11.0...v0.11.1)
