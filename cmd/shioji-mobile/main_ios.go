@@ -179,6 +179,8 @@ type mobileApp struct {
 	parallelFindQueries     map[mobileFindLocation]string
 	toolTimelines           map[app.WorkKey]*mobileToolTimeline
 	historyRequests         map[app.WorkKey]*mobileHistoryRequest
+	gitLoads                map[string]*mobileGitLoadState
+	gitSendWait             string
 	transcriptImages        *mobileImageCache
 	displayAttachmentCaches map[string]*app.AttachmentCache
 	requestReveal           mobileRequestReveal
@@ -652,6 +654,14 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 	a.closeConversationFind()
 	a.model.SessionID = ""
 	a.rebindHomeDraftAttachments()
+	a.gitSendWait = ""
+	if ws := a.model.WorkspaceID; ws != "" && !a.model.HasDraftContent("home") && !a.model.HasPendingInputForSession("") {
+		key := "workspace:" + ws
+		delete(a.model.GitEpochs, key)
+		if state := a.gitLoads[key]; state != nil {
+			state.tag = ""
+		}
+	}
 	a.loadGit(a.model.WorkspaceID)
 	var w *mygo.Window
 	w = a.splitRoot().page("新建会话", func(c *ui.Context) {
@@ -683,6 +693,7 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 			retOwner.selectSession(retSession)
 		}
 		if owner != nil && !owner.closed {
+			owner.gitSendWait = ""
 			owner.save()
 		}
 		a.refresh()
@@ -857,6 +868,8 @@ func (a *mobileApp) connect(endpoint mobileclient.Endpoint) {
 	a.releaseMarkdownImages("")
 	a.retireAgentSignIns()
 	a.queueSaves = nil
+	a.gitLoads = nil
+	a.gitSendWait = ""
 	a.model.Connected = false
 	a.model.ConnectionPhase = app.ConnectionOpening
 	a.model.ConnectionError = ""
@@ -910,6 +923,10 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 			a.model.Preferences = a.preferences.Normalized()
 			if oldEpoch != a.model.ConnectionEpoch {
 				a.releaseMarkdownImages("")
+				a.gitSendWait = ""
+			}
+			if a.draftPage != nil && (a.draftOwner == nil || a.draftOwner == a) && a.model.SessionID == "" && a.model.WorkspaceID != "" {
+				a.requestGit(a.model.WorkspaceID, false)
 			}
 			if oldID != "" && a.model.SessionID == "" && a.sessionByID(oldID).ID == "" {
 				controller.Select("")
@@ -1022,6 +1039,17 @@ func (a *mobileApp) submit(steer bool, editor *mobileDraftEditor) {
 			m.Error = "压缩期间可以将消息加入待发队列"
 			return
 		}
+	}
+	if !parallel && target.session == "" && m.Connected && a.controller != nil && m.HasDraftContent(target.key) && a.gitBlocksSend(target.workspace) {
+		a.requestGit(target.workspace, true)
+		if a.gitLoading(target.workspace) {
+			a.gitSendWait = "workspace:" + target.workspace
+		}
+		if m.Error == mobileGitCheckingSubmissionError {
+			m.Error = ""
+		}
+		a.refresh()
+		return
 	}
 	begin := m.BeginMessage
 	if parallel {

@@ -281,12 +281,15 @@ func (a *mobileApp) applySessionArchiveResult(result domain.Session) {
 func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
 	var w *mygo.Window
 	var status domain.GitStatus
-	var statusEpoch, selected string
+	var statusEpoch, requestedEpoch, selected string
 	var choseBranch bool
 	req := mobileRequest{}
 	q := protocol.GitQuery{SessionID: s.ID, WorkspaceID: s.WorkspaceID}
 	read := func() {
 		epoch := a.model.ConnectionEpoch
+		if a.model.Connected && epoch != "" {
+			requestedEpoch = epoch
+		}
 		a.pageJob(w, &req, "git.status", q, decodePage(func(in domain.GitStatus) error {
 			if a.model.ConnectionEpoch == epoch {
 				status, statusEpoch = in, epoch
@@ -296,6 +299,12 @@ func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
 	}
 	w = a.page("分支", func(c *ui.Context) {
 		m := a.model
+		phase := a.connectionPhase()
+		if !a.preview && !req.busy && m.Connected && m.ConnectionEpoch != "" &&
+			(phase == app.ConnectionIdle || phase == app.ConnectionSwitching) &&
+			requestedEpoch != m.ConnectionEpoch {
+			read()
+		}
 		current := a.sessionByID(s.ID)
 		workspace := a.workspace(s.WorkspaceID)
 		observed := status
@@ -374,8 +383,8 @@ func (a *mobileApp) openBranch(parent *mygo.Window, s domain.Session) {
 				mobileMessage(c, "切换会更新此会话所在设备的共享工作目录。")
 			}
 			req.status(c)
-			if !req.busy && (req.err != "" || status.Applicable && !fresh) {
-				action(c, "刷新分支", read)
+			if !req.busy && (req.err != "" || !fresh) {
+				action(c, "刷新分支", read).Disabled(!m.Connected)
 			}
 		}, func() {
 			if confirming {

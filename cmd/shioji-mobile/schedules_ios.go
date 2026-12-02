@@ -815,6 +815,7 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 			if branch == "" {
 				branch = "工作区默认分支"
 			}
+			a.loadGit(task.WorkspaceID)
 			git := a.model.GitStatuses["workspace:"+task.WorkspaceID]
 			if git.Applicable || task.Git.Branch != "" || task.Git.NewWorktree {
 				formChoice(c, "分支", branch, func(menu *ui.Menu) {

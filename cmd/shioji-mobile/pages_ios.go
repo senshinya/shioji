@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -197,6 +198,10 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 								m.WorkspaceID = item.ID
 								a.rebindHomeDraftAttachments()
 								a.save()
+								a.gitSendWait = ""
+								if m.Error == mobileGitCheckingSubmissionError {
+									m.Error = ""
+								}
 								a.loadGit(item.ID)
 								a.refresh()
 							})
@@ -224,6 +229,10 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 							m.WorkspaceID = selected.ID
 							a.rebindHomeDraftAttachments()
 							a.save()
+							a.gitSendWait = ""
+							if m.Error == mobileGitCheckingSubmissionError {
+								m.Error = ""
+							}
 							a.loadGit(selected.ID)
 							a.refresh()
 							return
@@ -236,88 +245,124 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 						}
 						editor.Publish(m, editor.target.key)
 						a.save()
+						a.gitSendWait = ""
 						a.draftOwner = dev
 						dev.model.WorkspaceID = entry.location.WorkspaceID
 						dev.model.SessionID = ""
 						dev.rebindHomeDraftAttachments()
 						dev.save()
+						dev.gitSendWait = ""
+						if dev.model.Error == mobileGitCheckingSubmissionError {
+							dev.model.Error = ""
+						}
 						dev.loadGit(entry.location.WorkspaceID)
 						a.refresh()
 					})
 				}
 			})
 			gitKey := "workspace:" + ws.ID
+			a.requestGit(ws.ID, false)
 			status := m.GitStatuses[gitKey]
-			if status.Applicable {
-				config := m.GitDrafts[ws.ID]
-				epoch := m.ConnectionEpoch
-				applyBranch := func(branch string) bool {
-					latest := m.GitStatuses[gitKey]
-					if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
-						!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
-						return false
-					}
-					updated := m.GitDrafts[ws.ID]
-					updated.Branch = branch
-					m.GitDrafts[ws.ID] = updated
-					a.save()
-					a.refresh()
-					return true
-				}
+			gitState := a.gitLoads[gitKey]
+			gitLoading := a.gitLoading(ws.ID)
+			gitBlocks := a.gitBlocksSend(ws.ID)
+			gitChecking := gitLoading && (a.gitSendWait == gitKey || gitBlocks || status.Applicable || gitState != nil && gitState.showProblem)
+			gitShowIssue := !gitLoading && m.Connected && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
+			if status.Applicable || gitChecking || gitShowIssue {
 				ui.Column(c.Key("git-options")).Gap(4).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(18).Children(func() {
-						ui.SwitchBase(c, &config.NewWorktree).MinHeight(mobileTapSize(c)).PaddingX(4).Label("新建 worktree").
-							AlignItems(ui.Center).Gap(12).OnChange(func() {
-							latest := m.GitDrafts[ws.ID]
-							latest.NewWorktree = config.NewWorktree
-							m.GitDrafts[ws.ID] = latest
+					if status.Applicable {
+						config := m.GitDrafts[ws.ID]
+						epoch := m.ConnectionEpoch
+						applyBranch := func(branch string) bool {
+							latest := m.GitStatuses[gitKey]
+							if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
+								!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
+								return false
+							}
+							updated := m.GitDrafts[ws.ID]
+							updated.Branch = branch
+							m.GitDrafts[ws.ID] = updated
 							a.save()
-						}).Children(func() {
-							fill, stroke := p.canvas, p.secondary
-							if config.NewWorktree {
-								fill, stroke = p.ink, p.ink
-							}
-							ui.Row(c).Size(16, 16).Radius(3).Background(fill).Border(1, stroke).AlignItems(ui.Center).Justify(ui.Center).
-								PassThrough().Children(func() {
+							a.refresh()
+							return true
+						}
+						ui.Row(c).AlignItems(ui.Center).Gap(18).Children(func() {
+							ui.SwitchBase(c, &config.NewWorktree).MinHeight(mobileTapSize(c)).PaddingX(4).Label("新建 worktree").
+								AlignItems(ui.Center).Gap(12).OnChange(func() {
+								latest := m.GitDrafts[ws.ID]
+								latest.NewWorktree = config.NewWorktree
+								m.GitDrafts[ws.ID] = latest
+								a.save()
+							}).Children(func() {
+								fill, stroke := p.canvas, p.secondary
 								if config.NewWorktree {
-									ui.Icon(c, checkSymbol).Size(13, 13).TextColor(p.canvas).PassThrough()
+									fill, stroke = p.ink, p.ink
 								}
+								ui.Row(c).Size(16, 16).Radius(3).Background(fill).Border(1, stroke).AlignItems(ui.Center).Justify(ui.Center).
+									PassThrough().Children(func() {
+									if config.NewWorktree {
+										ui.Icon(c, checkSymbol).Size(13, 13).TextColor(p.canvas).PassThrough()
+									}
+								})
+								oneLine(c, "新建 worktree", 15, p.secondary).PassThrough()
 							})
-							oneLine(c, "新建 worktree", 15, p.secondary).PassThrough()
-						})
-						ui.Spacer(c)
-						title := config.Branch
-						if title == "" {
-							title = "选择分支"
-						}
-						if len(status.Branches) > 0 && len(status.Branches) <= 12 {
-							iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, nil).
-								Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).
-								Disabled(editor.pending() || m.HasPendingInputForSession("")).Menu(func(menu *ui.Menu) {
-								for _, branch := range status.Branches {
-									menuChoice(menu, branch, branch == config.Branch, func() {
-										applyBranch(branch)
-									})
-								}
-							})
-						} else {
-							open := func() {
-								if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
-									return
-								}
-								if editor.Publish(m, editor.target.key) {
-									a.save()
-								}
-								a.openBranchPicker(parent, status.Branches, config.Branch, applyBranch)
+							ui.Spacer(c)
+							title := config.Branch
+							if title == "" {
+								title = "选择分支"
 							}
-							iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, open).
-								Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).Disabled(len(status.Branches) == 0)
+							if len(status.Branches) > 0 && len(status.Branches) <= 12 {
+								iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, nil).
+									Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).
+									Disabled(editor.pending() || m.HasPendingInputForSession("")).Menu(func(menu *ui.Menu) {
+									for _, branch := range status.Branches {
+										menuChoice(menu, branch, branch == config.Branch, func() {
+											applyBranch(branch)
+										})
+									}
+								})
+							} else {
+								open := func() {
+									if !editor.current(a, parent) || editor.pending() || m.HasPendingInputForSession("") {
+										return
+									}
+									if editor.Publish(m, editor.target.key) {
+										a.save()
+									}
+									a.openBranchPicker(parent, status.Branches, config.Branch, applyBranch)
+								}
+								iconAction(c, title, "选择分支", branchSymbol, inlineIconSize, pickerSymbol, 13, 15, 400, open).
+									Value(config.Branch).MinWidth(mobileTapSize(c)).PaddingX(4).Shrink(1).Justify(ui.End).Disabled(len(status.Branches) == 0)
+							}
+						})
+						if config.NewWorktree {
+							label(c.Key("worktree-hint"), "在独立分支与目录中运行，不影响当前工作区。", captionTextSize, p.secondary).PaddingX(4)
+						} else if status.Dirty {
+							label(c.Key("dirty-hint"), "当前工作区有未提交改动；勾选“新建 worktree”可在独立目录中隔离运行。", captionTextSize, p.secondary).PaddingX(4)
 						}
-					})
-					if config.NewWorktree {
-						label(c.Key("worktree-hint"), "在独立分支与目录中运行，不影响当前工作区。", captionTextSize, p.secondary).PaddingX(4)
-					} else if status.Dirty {
-						label(c.Key("dirty-hint"), "当前工作区有未提交改动；勾选“新建 worktree”可在独立目录中隔离运行。", captionTextSize, p.secondary).PaddingX(4)
+					}
+					if gitChecking {
+						checkingText := "正在读取分支…"
+						if a.gitSendWait == gitKey || gitBlocks {
+							checkingText = "正在核对当前分支…"
+						}
+						ui.Row(c.Key("git-checking")).AlignItems(ui.Center).Gap(6).PaddingX(4).Children(func() {
+							ui.Icon(c, branchSymbol).Size(inlineIconSize, inlineIconSize).TextColor(p.secondary).PassThrough()
+							label(c, checkingText, captionTextSize, p.secondary).Role(ui.RoleStatus)
+						})
+					} else if gitShowIssue {
+						ui.Column(c.Key("git-issue")).Gap(4).PaddingX(4).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+								label(c, gitState.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)
+								action(c.Key("retry-git"), "重新读取分支", func() {
+									a.requestGit(ws.ID, true)
+									a.refresh()
+								}).Disabled(!m.Connected)
+							})
+							if gitState.details != "" {
+								label(c, gitState.details, captionTextSize, p.secondary)
+							}
+						})
 					}
 				})
 			}
@@ -326,27 +371,145 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 	})
 }
 
+const mobileGitCheckingSubmissionError = "正在核对设备上的分支，请稍后提交"
+
+type mobileGitRequest struct {
+	epoch string
+}
+
+type mobileGitLoadState struct {
+	tag         string
+	active      *mobileGitRequest
+	problem     string
+	details     string
+	showProblem bool
+}
+
+func (a *mobileApp) gitWorkspaceTag(workspace string) string {
+	ws := a.workspace(workspace)
+	return fmt.Sprintf("%s:%d", a.model.ConnectionEpoch, ws.Revision)
+}
+
+func (a *mobileApp) gitLoading(workspace string) bool {
+	if a.preview || workspace == "" || !a.model.Connected || a.model.ConnectionEpoch == "" {
+		return false
+	}
+	state := a.gitLoads["workspace:"+workspace]
+	return state != nil && state.active != nil && state.active.epoch == a.model.ConnectionEpoch
+}
+
+func (a *mobileApp) gitBlocksSend(workspace string) bool {
+	if a.preview || workspace == "" {
+		return false
+	}
+	choice := a.model.GitDrafts[workspace]
+	if choice.Branch == "" && !choice.NewWorktree {
+		return false
+	}
+	return a.model.GitEpochs["workspace:"+workspace] != a.model.ConnectionEpoch
+}
+
 func (a *mobileApp) loadGit(workspace string) {
-	if workspace == "" || !a.model.Connected || a.controller == nil {
+	a.requestGit(workspace, false)
+}
+
+func (a *mobileApp) requestGit(workspace string, force bool) {
+	if a.preview || workspace == "" || a.controller == nil || !a.model.Connected || a.model.ConnectionEpoch == "" {
 		return
 	}
+	phase := a.connectionPhase()
+	if phase != app.ConnectionIdle && phase != app.ConnectionSwitching {
+		return
+	}
+	key := "workspace:" + workspace
+	if a.gitLoads == nil {
+		a.gitLoads = map[string]*mobileGitLoadState{}
+	}
+	state := a.gitLoads[key]
+	if state == nil {
+		state = &mobileGitLoadState{}
+		a.gitLoads[key] = state
+	}
+	tag := a.gitWorkspaceTag(workspace)
+	if force {
+		state.showProblem = true
+	}
+	if a.gitLoading(workspace) || (!force && state.tag == tag) {
+		return
+	}
+	model := a.model
+	controller := a.controller
+	epoch := model.ConnectionEpoch
+	req := &mobileGitRequest{epoch: epoch}
+	state.active = req
 	query := protocol.GitQuery{WorkspaceID: workspace}
-	if !a.controller.Do(app.Job{Method: "git.status", Input: query, ConnectionEpoch: a.model.ConnectionEpoch,
+	accepted := controller.Do(app.Job{Method: "git.status", Input: query, ConnectionEpoch: epoch,
 		Apply: func(m *app.Model, data json.RawMessage, err error) {
+			current := state.active == req
+			if current {
+				state.active = nil
+			}
+			waiting := a.gitSendWait == key
+			if waiting && (current || state.active == nil) {
+				a.gitSendWait = ""
+			}
+			if a.closed || a.model != model || a.controller != controller || !current || !m.Connected || m.ConnectionEpoch != epoch {
+				if !a.closed && a.model == model {
+					a.refresh()
+				}
+				return
+			}
+			state.tag = tag
 			var status domain.GitStatus
 			if err == nil {
 				err = json.Unmarshal(data, &status)
 			}
 			if err != nil {
+				if waiting || m.GitEpochs[key] != epoch {
+					state.showProblem = true
+				}
+				state.problem = "无法读取分支"
+				state.details = mobileGitErrorDetail(err)
 				m.ReportFeedback(app.Feedback{WorkspaceID: workspace, Title: "Git 操作未完成", Details: err.Error()})
+				a.refresh()
 				return
 			}
-			m.SetGitStatus("workspace:"+workspace, status)
+			state.problem, state.details, state.showProblem = "", "", false
+			m.SetGitStatus(key, status)
+			if m.Error == mobileGitCheckingSubmissionError {
+				m.Error = ""
+			}
+			a.refresh()
 		},
-	}) {
-		a.model.ReportFeedback(app.Feedback{WorkspaceID: workspace, Title: "Git 操作未完成", Body: "请求繁忙，请稍后重试。"})
+	})
+	if !accepted {
+		if state.active == req {
+			state.active = nil
+		}
+		if a.gitSendWait == key {
+			a.gitSendWait = ""
+		}
+		state.tag = tag
+		if force || model.GitEpochs[key] != epoch {
+			state.showProblem = true
+		}
+		state.problem = "无法读取分支"
+		state.details = "请求繁忙，请稍后重试。"
+		model.ReportFeedback(app.Feedback{WorkspaceID: workspace, Title: "Git 操作未完成", Body: "请求繁忙，请稍后重试。"})
 		a.refresh()
+		return
 	}
+	state.problem, state.details = "", ""
+}
+
+func mobileGitErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	if strings.Contains(err.Error(), exec.ErrWaitDelay.Error()) {
+		return "Git 未返回完整结果"
+	}
+	return friendlyMobileError(err.Error())
 }
 
 func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {

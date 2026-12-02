@@ -1,0 +1,239 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/protocol"
+)
+
+func newGitBranchTestApp(connected bool, epoch string) (*mobileApp, *app.Controller) {
+	m := app.NewModel()
+	m.Connected = connected
+	m.ConnectionEpoch = epoch
+	m.ConnectionPhase = app.ConnectionIdle
+	m.WorkspaceID = "w1"
+	m.SessionID = ""
+	m.Snapshot = domain.Snapshot{
+		DeviceID: "dev-1",
+		Workspaces: []domain.Workspace{{
+			ID:       "w1",
+			DeviceID: "dev-1",
+			Name:     "Shioji",
+			Folders:  []string{"/repo"},
+		}},
+	}
+	m.Readiness = domain.Readiness{
+		State:       domain.RuntimeReady,
+		HarnessID:   "codex",
+		Models:      []domain.Model{{ID: "gpt-5", Name: "GPT-5", Default: true}},
+		Permissions: []string{"default"},
+	}
+	c := app.NewController("")
+	a := &mobileApp{
+		mobileShared: newMobileShared(),
+		model:        m,
+		controller:   c,
+		history:      make(map[string]*ui.ListState),
+	}
+	return a, c
+}
+
+func drainMobileJob(t *testing.T, c *app.Controller, method string) app.Job {
+	t.Helper()
+	for len(c.Jobs) > 0 {
+		job := <-c.Jobs
+		if job.Method == method {
+			return job
+		}
+	}
+	t.Fatalf("expected queued job %q, none found", method)
+	return app.Job{}
+}
+
+func assertNoMobileJob(t *testing.T, c *app.Controller, method string) {
+	t.Helper()
+	for len(c.Jobs) > 0 {
+		job := <-c.Jobs
+		if job.Method == method {
+			t.Fatalf("unexpected queued job %q: %+v", method, job)
+		}
+	}
+}
+
+func TestMobileNewSessionWithoutBranchChoiceDoesNotBlockOnCheckingBranch(t *testing.T) {
+	a, c := newGitBranchTestApp(true, "epoch-1")
+	a.model.Drafts[a.model.DraftKey()] = "hello mobile"
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.newConversationView(c, false)
+	}, 390, 640)
+	tester.Frame()
+
+	// Keep git.status in flight.
+	_ = drainMobileJob(t, c, "git.status")
+	if tester.HasText("正在核对当前分支…") {
+		t.Fatalf("new session without branch choice should not show checking branch: %v", tester.Texts())
+	}
+
+	a.submit(false, nil)
+	tester.Frame()
+	if a.model.Error != "" {
+		t.Fatalf("expected submission without branch choice to succeed, got error %q", a.model.Error)
+	}
+	_ = drainMobileJob(t, c, "session.submit")
+}
+
+func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
+	a, c := newGitBranchTestApp(false, "")
+	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
+	a.model.Drafts[a.model.DraftKey()] = "continue on main"
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.newConversationView(c, false)
+	}, 390, 640)
+	tester.Frame()
+	assertNoMobileJob(t, c, "git.status")
+
+	// Device connects on epoch-1; draft automatically checks the branch.
+	a.model.Connected = true
+	a.model.ConnectionEpoch = "epoch-1"
+	tester.Frame()
+	first := drainMobileJob(t, c, "git.status")
+	if !tester.HasText("正在核对当前分支…") {
+		t.Fatalf("expected checking branch status while git.status is in flight, got %v", tester.Texts())
+	}
+
+	// Submitting while checking keeps waiting without trapping on PrepareSubmission error.
+	a.submit(false, nil)
+	if a.model.Error != "" {
+		t.Fatalf("expected no stale error while waiting for git.status, got %q", a.model.Error)
+	}
+	if a.gitSendWait != "workspace:w1" {
+		t.Fatalf("expected gitSendWait to track workspace:w1, got %q", a.gitSendWait)
+	}
+	assertNoMobileJob(t, c, "session.submit")
+
+	// Reconnect transitions to epoch-2 before epoch-1 settles.
+	a.model.ConnectionEpoch = "epoch-2"
+	a.gitSendWait = ""
+	tester.Frame()
+	second := drainMobileJob(t, c, "git.status")
+
+	// Late epoch-1 result must be ignored and must not mark epoch-2 fresh.
+	staleStatus, err := json.Marshal(domain.GitStatus{Applicable: true, Repository: "/repo", Branch: "old", Branches: []string{"old", "main"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Apply(a.model, staleStatus, nil)
+	if a.model.GitEpochs["workspace:w1"] == "epoch-2" {
+		t.Fatal("stale epoch-1 git.status erroneously satisfied epoch-2")
+	}
+
+	// Epoch-2 settles cleanly and unblocks sending.
+	freshStatus, err := json.Marshal(domain.GitStatus{Applicable: true, Repository: "/repo", Branch: "main", Branches: []string{"main", "dev"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Apply(a.model, freshStatus, nil)
+	tester.Frame()
+	if tester.HasText("正在核对当前分支…") {
+		t.Fatalf("expected checking branch indicator to clear after settle, got %v", tester.Texts())
+	}
+
+	a.submit(false, nil)
+	if a.model.Error != "" {
+		t.Fatalf("expected submission after fresh git.status to succeed, got %q", a.model.Error)
+	}
+	job := drainMobileJob(t, c, "session.submit")
+	sub, ok := job.Input.(domain.Submission)
+	if !ok || sub.Git.Branch != "main" {
+		t.Fatalf("unexpected submission payload: %#v", job.Input)
+	}
+}
+
+func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
+	a, c := newGitBranchTestApp(true, "epoch-1")
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.newConversationView(c, false)
+	}, 390, 640)
+	tester.Frame()
+
+	failed := drainMobileJob(t, c, "git.status")
+	failed.Apply(a.model, nil, errors.New("context deadline exceeded"))
+	tester.Frame()
+
+	// Redrawing must not spin-retry the same failed epoch/revision tag.
+	assertNoMobileJob(t, c, "git.status")
+	if !tester.HasText("无法读取分支") || !tester.HasText("重新读取分支") {
+		t.Fatalf("expected inline branch failure and retry button, got %v", tester.Texts())
+	}
+
+	if err := tester.Click("重新读取分支"); err != nil {
+		t.Fatal(err)
+	}
+	retry := drainMobileJob(t, c, "git.status")
+	if retry.Input != failed.Input {
+		t.Fatalf("retry targeted different workspace: got %#v want %#v", retry.Input, failed.Input)
+	}
+	tester.Frame()
+	if !tester.HasText("正在读取分支…") {
+		t.Fatalf("expected loading status after tapping retry, got %v", tester.Texts())
+	}
+
+	raw, err := json.Marshal(domain.GitStatus{Applicable: true, Repository: "/repo", Branch: "main", Branches: []string{"main", "feature"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Apply(a.model, raw, nil)
+	tester.Frame()
+	if tester.HasText("无法读取分支") || !tester.HasText("新建 worktree") {
+		t.Fatalf("expected branch controls restored after retry, got %v", tester.Texts())
+	}
+}
+
+func TestMobileSubmitOnFailedBranchReadForcesRetryAndRecovers(t *testing.T) {
+	a, c := newGitBranchTestApp(true, "epoch-1")
+	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
+	a.model.Drafts[a.model.DraftKey()] = "ship fix"
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.newConversationView(c, false)
+	}, 390, 640)
+	tester.Frame()
+
+	failed := drainMobileJob(t, c, "git.status")
+	failed.Apply(a.model, nil, errors.New("context deadline exceeded"))
+	tester.Frame()
+	if !tester.HasText("无法读取分支") {
+		t.Fatalf("expected failure notice before submit retry, got %v", tester.Texts())
+	}
+
+	// Submitting forces a retry rather than getting stuck on an unrecoverable error.
+	a.submit(false, nil)
+	retry := drainMobileJob(t, c, "git.status")
+	tester.Frame()
+	if !tester.HasText("正在核对当前分支…") {
+		t.Fatalf("expected checking branch status during forced submit retry, got %v", tester.Texts())
+	}
+	if q, ok := retry.Input.(protocol.GitQuery); !ok || q.WorkspaceID != "w1" {
+		t.Fatalf("unexpected retry query: %#v", retry.Input)
+	}
+
+	raw, err := json.Marshal(domain.GitStatus{Applicable: true, Repository: "/repo", Branch: "main", Branches: []string{"main"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry.Apply(a.model, raw, nil)
+	tester.Frame()
+	if a.gitSendWait != "" {
+		t.Fatalf("expected gitSendWait cleared after settle, got %q", a.gitSendWait)
+	}
+
+	a.submit(false, nil)
+	_ = drainMobileJob(t, c, "session.submit")
+}

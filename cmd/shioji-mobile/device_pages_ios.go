@@ -1035,8 +1035,13 @@ func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspac
 		}
 		a.pageJob(w, &req, method, input, func(_ json.RawMessage) error {
 			if !newWorkspace && draft.Folders[0] != originalPrimary {
-				delete(a.model.GitStatuses, "workspace:"+draft.ID)
-				a.loadGit(draft.ID)
+				key := "workspace:" + draft.ID
+				delete(a.model.GitStatuses, key)
+				delete(a.model.GitEpochs, key)
+				if state := a.gitLoads[key]; state != nil {
+					state.tag = ""
+				}
+				a.requestGit(draft.ID, true)
 			}
 			w.Pop()
 			return nil
