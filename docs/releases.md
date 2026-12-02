@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.11.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.11.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.11.1 优化桌面端独立远程终端窗口顶栏布局与视觉并对标 macOS 端重整移动端命令输出与工具结果展示，修复 macOS 升级后 Tailnet 网络后台服务自动接回，全面修复 iOS 远程终端安全区、等宽单元格网格绘制、触摸回滚与系统键盘／IME／底部 Dock 交互，同时解决 iOS 会话发送与插入消息动画反复、思考合并工具组与打开过期缓存会话闪烁以及会话列表归档重建跳动问题。本版沿用协议 2.66 和 schema 17，无需更新远程执行服务。GitHub Release 分发 Apple Silicon macOS 安装包。
 
 v0.11.0 新增跨平台远程设备终端（涵盖 macOS 独立多 Tab `libghostty-vt` 终端窗口、Protocol `2.66` Worker 代理 PTY 流与旧版直连 SSH 自动回退，以及 iOS 纯 Go VT100/TrueColor 全屏顶栏沉浸式终端、原生系统 IME、折叠快捷栏与 6 行 `Keys` 终端键盘），统一 macOS 后台执行服务注册至 `Shioji.app` 单一完全磁盘访问授权入口，补齐流式代码块与表格柔和淡入及防重闪保护，大幅优化 iOS 会话滚动帧率与长按预览加载，并修复 Claude Code 前台转后台及 `absorbed_mid_turn` 结算丢失、流式输出与插话动画闪烁回弹，以及阻塞目录探测导致分发与升级排空卡死的问题。使用本版 Worker 代理 PTY 流、Claude Code 后台任务修复与目录探测防护需要更新所属设备的执行服务。本版使用协议 2.66 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包。
 
