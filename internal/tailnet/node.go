@@ -46,17 +46,17 @@ type routeKey struct {
 	port          int
 }
 type Node struct {
-	inbound      *inboundForwarder
-	forwarding   bool
-	outboundOnly bool
-	staging      bool
-	directory    string
-	secret       func() ([]byte, error)
-	actions      chan Action
-	mu           sync.Mutex
-	server       *tsnet.Server
-	status       Snapshot
-	bridges      map[routeKey]*bridge
+	inbound       *inboundForwarder
+	forwarding    bool
+	outboundOnly  bool
+	staging       bool
+	directory     string
+	secret        func() ([]byte, error)
+	actions       chan Action
+	mu            sync.Mutex
+	server        *tsnet.Server
+	status        Snapshot
+	bridges       map[routeKey]*bridge
 	outbound      map[*outboundStream]routeKey
 	bridgeDir     string
 	startOverride func(hostname string, staging bool) (*local.Client, error)
@@ -72,6 +72,38 @@ func NewOutboundNode(directory string, secret func() ([]byte, error)) *Node {
 	n.outboundOnly = true
 	n.forwarding = false
 	return n
+}
+
+// InitialSnapshot derives the immediate startup snapshot from persisted intent
+// and identity files so UI callers can render the accurate initial phase on
+// frame 0 without waiting for Node.Run's goroutine to publish.
+func (n *Node) InitialSnapshot() Snapshot {
+	intent, err := readIntent(n.directory)
+	if err != nil {
+		return Snapshot{State: "Offline", Error: "无法读取网络连接设置"}
+	}
+	hostname := intent.Hostname
+	if hostname == "" {
+		hostname = "shioji-mac"
+	}
+	_, identityErr := os.Stat(filepath.Join(n.directory, "identity"))
+	hasIdentity := identityErr == nil
+	switch intent.Mode {
+	case "connected":
+		if hasIdentity {
+			return Snapshot{State: "Starting", Hostname: hostname}
+		}
+		return Snapshot{State: "Offline", Hostname: hostname}
+	case "paused":
+		return Snapshot{State: "Stopped", Hostname: hostname}
+	case "signed-out":
+		return Snapshot{State: "NotStarted"}
+	default:
+		if hasIdentity {
+			return Snapshot{State: "Stopped", Hostname: hostname}
+		}
+		return Snapshot{State: "NotStarted"}
+	}
 }
 
 var (

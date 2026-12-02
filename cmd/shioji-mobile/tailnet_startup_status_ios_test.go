@@ -476,3 +476,56 @@ func TestTailnetStartupSnapshotsDoNotBounceOnlineDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestDisconnectedPoolDeviceIgnoresStaleCatalogFresh(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	p := testMobilePalette()
+	root := newTestPoolApp(t)
+	root.sessionCatalogs = make(map[string]mobileclient.DeviceCatalog)
+
+	tnEndpoint := mobileclient.Endpoint{
+		DeviceID:      "studio",
+		Address:       "100.64.0.10:22",
+		User:          "alice",
+		TailnetPeerID: "peer-studio",
+	}
+	tnSaved := savedMobileDevice{Slot: "studio", Name: "Studio 主机", Endpoint: tnEndpoint}
+	root.savedDevices.Devices = append(root.savedDevices.Devices, tnSaved)
+
+	// Seed a fresh sessionCatalogs entry from 10s ago.
+	root.sessionCatalogs["studio"] = mobileclient.DeviceCatalog{
+		RequestedAt: now.Add(-10 * time.Second),
+		CheckedAt:   now.Add(-10 * time.Second),
+	}
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-studio", Address: "100.64.0.10", Online: true}},
+	}
+
+	// Pooled device disconnected and reconnecting (ConnectionOpening) must NOT
+	// display 在线 based on stale sessionCatalogs freshness.
+	dev := attachTestPoolDevice(root, "studio", "Studio 主机", false)
+	dev.endpoint = tnEndpoint
+	dev.model.ConnectionPhase = app.ConnectionOpening
+	_, _, status, ink := root.deviceRowPresentation(tnSaved, p, now)
+	if status != "正在连接" || ink != p.secondary {
+		t.Fatalf("reconnecting pooled device with fresh catalog = (%q, %v), want (正在连接, secondary)", status, ink)
+	}
+
+	// Overflow device (not in pool) with fresh catalog must still yield to
+	// authoritative Tailnet peer offline or paused states.
+	delete(root.poolDevices, "studio")
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-studio", Address: "100.64.0.10", Online: false}},
+	}
+	_, _, status, _ = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "离线" {
+		t.Fatalf("offline overflow peer with fresh catalog = %q, want 离线", status)
+	}
+	root.tailnetStatus = tailnet.Snapshot{State: "Stopped"}
+	_, _, status, ink = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "网络已暂停" || ink != p.warning {
+		t.Fatalf("paused overflow peer with fresh catalog = (%q, %v), want (网络已暂停, warning)", status, ink)
+	}
+}

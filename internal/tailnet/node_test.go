@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
@@ -181,5 +183,43 @@ func TestPollFailureTrackerToleratesTransientRunningErrors(t *testing.T) {
 	tracker.reset()
 	if !tracker.shouldMarkOffline("Starting", transient) {
 		t.Fatal("non-Running state should surface poll errors immediately")
+	}
+}
+
+func TestNodeInitialSnapshotMatchesPersistedIntent(t *testing.T) {
+	// Never joined -> NotStarted (no false "Starting" flash on frame 0).
+	emptyDir := t.TempDir()
+	if got := NewOutboundNode(emptyDir, nil).InitialSnapshot(); got.State != "NotStarted" {
+		t.Fatalf("empty dir InitialSnapshot = %+v, want NotStarted", got)
+	}
+
+	// Enrolled + connected intent -> Starting immediately on frame 0.
+	connectedDir := t.TempDir()
+	if err := writeIntent(connectedDir, nodeIntent{Mode: "connected", Hostname: "ios-phone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(connectedDir, "identity"), []byte("id"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewOutboundNode(connectedDir, nil).InitialSnapshot(); got.State != "Starting" || got.Hostname != "ios-phone" {
+		t.Fatalf("connected dir InitialSnapshot = %+v, want Starting/ios-phone", got)
+	}
+
+	// Paused intent -> Stopped immediately on frame 0.
+	pausedDir := t.TempDir()
+	if err := writeIntent(pausedDir, nodeIntent{Mode: "paused", Hostname: "ios-phone"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewOutboundNode(pausedDir, nil).InitialSnapshot(); got.State != "Stopped" {
+		t.Fatalf("paused dir InitialSnapshot = %+v, want Stopped", got)
+	}
+
+	// Signed out -> NotStarted.
+	signedOutDir := t.TempDir()
+	if err := writeIntent(signedOutDir, nodeIntent{Mode: "signed-out"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewOutboundNode(signedOutDir, nil).InitialSnapshot(); got.State != "NotStarted" {
+		t.Fatalf("signed-out dir InitialSnapshot = %+v, want NotStarted", got)
 	}
 }

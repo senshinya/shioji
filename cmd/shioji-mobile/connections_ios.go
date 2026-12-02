@@ -244,6 +244,9 @@ func (a *mobileApp) startTailnet() {
 		return mygo.Secrets.Service("ai.shioji.mobile").Get("tailnet-identity-key")
 	})
 	a.tailnetNode = node
+	if a.tailnetStatus.State == "" {
+		a.tailnetStatus = node.InitialSnapshot()
+	}
 	a.updatePoolAuthenticatedPaths()
 	go func() {
 		node.Run(context.Background(), func(snapshot tailnet.Snapshot) {
@@ -552,7 +555,7 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 		name, ep = live.deviceName(), live.activeEndpoint()
 		timing = live.activeDeviceTiming(ep.RouteID())
 		livePhase = live.connectionPhase()
-		online = live.model.Connected || fresh && (livePhase == app.ConnectionOpening || livePhase == app.ConnectionSyncing || livePhase == app.ConnectionSwitching)
+		online = live.model.Connected
 		if !online {
 			if livePhase == app.ConnectionUnavailable || livePhase == app.ConnectionSyncFailed {
 				status = "离线"
@@ -569,6 +572,9 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 		}
 	}
 	tnState := a.deviceTailnetState(saved)
+	if live == nil && (tnState == deviceTailnetPeerOffline || tnState == deviceTailnetPaused) {
+		online = false
+	}
 	if online {
 		status, statusInk = "在线", p.active
 	} else {
