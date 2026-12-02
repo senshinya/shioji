@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"shioji/internal/protocol"
+	"shioji/internal/tailnet"
 	"shioji/internal/transport"
 )
 
@@ -40,6 +41,7 @@ type pathHealth struct {
 	available bool
 	checked   bool
 	cancel    context.CancelFunc
+	wake      chan struct{}
 }
 
 // Only probes run concurrently. Business dispatch and handoff remain owned by
@@ -65,7 +67,7 @@ func newDevicePaths(c DeviceConnection, open func(context.Context, transport.SSH
 	p := &devicePaths{config: c.Normalized(), health: map[string]*pathHealth{}, open: open, changed: make(chan struct{}, 1), retiring: map[string]DeviceRoute{}}
 	p.activeID = p.config.ActiveRouteID
 	for _, r := range p.config.Routes {
-		p.health[r.ID] = &pathHealth{}
+		p.health[r.ID] = &pathHealth{wake: make(chan struct{}, 1)}
 	}
 	return p
 }
@@ -105,7 +107,7 @@ func (p *devicePaths) configureLocked(c DeviceConnection) {
 	for _, r := range c.Routes {
 		retained[r.ID] = true
 		if p.health[r.ID] == nil {
-			p.health[r.ID] = &pathHealth{}
+			p.health[r.ID] = &pathHealth{wake: make(chan struct{}, 1)}
 			if p.ctx != nil && p.ctx.Err() == nil {
 				p.startProbeLocked(r)
 			}
@@ -155,6 +157,37 @@ func (p *devicePaths) record(id string, elapsed time.Duration, now time.Time, er
 		}
 	}
 	p.signal()
+}
+
+func (p *devicePaths) recordWaiting(id string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h := p.health[id]
+	if h == nil {
+		return
+	}
+	h.checked = false
+	h.available = false
+	h.samples = nil
+	if err != nil {
+		h.err = err.Error()
+	} else {
+		h.err = ""
+	}
+	p.signal()
+}
+
+func (p *devicePaths) wakeRoutes() {
+	p.mu.Lock()
+	for _, h := range p.health {
+		if h != nil && h.wake != nil {
+			select {
+			case h.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	p.mu.Unlock()
 }
 func pathMedian(h *pathHealth, now time.Time) (time.Duration, time.Time, int) {
 	if h == nil || !h.available {
@@ -370,6 +403,10 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 	}
 	p.mu.Lock()
 	owner := p.config.DeviceID
+	var wake <-chan struct{}
+	if h := p.health[r.ID]; h != nil {
+		wake = h.wake
+	}
 	p.mu.Unlock()
 	var client *protocol.Client
 	defer func() {
@@ -377,6 +414,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 			client.Close()
 		}
 	}()
+	var startingSince time.Time
 	for ctx.Err() == nil {
 		var err error
 		// A failed periodic probe is immediately rechecked on a fresh connection.
@@ -413,14 +451,47 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 				client.Close()
 				client = nil
 			}
+			if errors.Is(err, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetPaused) {
+				break
+			}
 		}
-		if err != nil && ctx.Err() == nil {
-			p.record(r.ID, 0, time.Now(), err)
+		wait := 5 * time.Second
+		if err == nil {
+			startingSince = time.Time{}
+		} else if ctx.Err() == nil {
+			switch {
+			case errors.Is(err, tailnet.ErrTailnetStarting):
+				if startingSince.IsZero() {
+					startingSince = time.Now()
+				}
+				if time.Since(startingSince) < 12*time.Second {
+					p.recordWaiting(r.ID, err)
+					wait = 1500 * time.Millisecond
+				} else {
+					p.record(r.ID, 0, time.Now(), err)
+				}
+			case errors.Is(err, tailnet.ErrTailnetPaused):
+				startingSince = time.Time{}
+				p.record(r.ID, 0, time.Now(), err)
+				wait = 30 * time.Second
+			default:
+				startingSince = time.Time{}
+				p.record(r.ID, 0, time.Now(), err)
+			}
 		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(5 * time.Second):
+		case <-wake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
 		}
 	}
 }

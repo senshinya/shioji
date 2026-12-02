@@ -65,6 +65,14 @@ func (c *Controller) UpdateAuthenticatedDevicePaths(paths []AuthenticatedDeviceP
 	return true
 }
 
+// WakeRoutes breaks any idle probe backoff immediately (e.g., when Tailnet
+// reaches Running or a previously offline peer comes online).
+func (c *Controller) WakeRoutes() {
+	if c != nil && c.paths != nil {
+		c.paths.wakeRoutes()
+	}
+}
+
 func (c *Controller) CanRemoveAuthenticatedDevicePath(id string) bool {
 	p := c.paths
 	if p == nil || p.authenticated == nil {

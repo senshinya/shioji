@@ -257,21 +257,340 @@ func (a *mobileApp) startTailnet() {
 }
 
 func (a *mobileApp) applyTailnetSnapshot(snapshot tailnet.Snapshot) {
-	wasRunning := a.tailnetStatus.State == "Running"
+	prev := a.tailnetStatus
+	wasRunning := prev.State == "Running"
 	switch snapshot.State {
 	case "Running":
-		a.tailnetLastPeers = snapshot.Peers
+		merged := mergeTailnetLastPeers(a.tailnetLastPeers, snapshot.Peers)
+		changed := !tailnetPeersMeasurementsEqual(a.tailnetLastPeers, merged)
+		a.tailnetLastPeers = merged
+		if changed {
+			a.saveTailnetLastPeers(merged)
+		}
 	case "NotStarted":
 		a.tailnetLastPeers = nil
+		a.clearTailnetLastPeers()
 	}
 	a.tailnetStatus = snapshot
-	if snapshot.State == "Running" && !wasRunning {
+	becameRunning := snapshot.State == "Running" && !wasRunning
+	peerCameOnline := snapshot.State == "Running" && tailnetPeersCameOnline(prev.Peers, snapshot.Peers)
+	peerWentOffline := snapshot.State == "Running" && tailnetPeersWentOffline(prev.Peers, snapshot.Peers)
+	resuming := snapshot.State == "Starting" && prev.State != "" && prev.State != "Starting"
+	if becameRunning || peerCameOnline {
+		a.wakePoolRoutes()
+		a.retryDisconnectedPoolDevices()
 		a.refreshSessionCatalogs()
+	} else if peerWentOffline || resuming {
+		a.wakePoolRoutes()
 	}
 	if snapshot.OperationID == a.tailnetPending {
 		a.tailnetPending = ""
 	}
 	a.refresh()
+}
+
+func (a *mobileApp) wakePoolRoutes() {
+	for _, dev := range a.splitRoot().allPoolDevices() {
+		if dev.controller != nil {
+			dev.controller.WakeRoutes()
+		}
+	}
+}
+
+func (a *mobileApp) wakeTailnetForForeground() {
+	root := a.splitRoot()
+	if root.tailnetNode != nil {
+		root.tailnetNode.WakeNetwork()
+	}
+	root.wakePoolRoutes()
+}
+
+func (a *mobileApp) tailnetLastPeersPath() string {
+	return filepath.Join(a.rootDirectory, "tailnet-last-peers.json")
+}
+
+func (a *mobileApp) loadTailnetLastPeers() {
+	if a.preview || a.rootDirectory == "" {
+		return
+	}
+	data, err := os.ReadFile(a.tailnetLastPeersPath())
+	if err != nil {
+		return
+	}
+	var peers []tailnet.Peer
+	if json.Unmarshal(data, &peers) == nil {
+		a.tailnetLastPeers = peers
+	}
+}
+
+func (a *mobileApp) saveTailnetLastPeers(peers []tailnet.Peer) {
+	if a.preview || a.rootDirectory == "" {
+		return
+	}
+	if data, err := json.Marshal(peers); err == nil {
+		_ = app.WriteState(a.tailnetLastPeersPath(), data)
+	}
+}
+
+func (a *mobileApp) clearTailnetLastPeers() {
+	if a.preview || a.rootDirectory == "" {
+		return
+	}
+	_ = os.Remove(a.tailnetLastPeersPath())
+}
+
+// mergeTailnetLastPeers keeps a peer's last measurement when the initial Running
+// NetMap arrives before the first fresh PingDisco completes, while dropping any
+// stale measurement if the peer's Tailnet address changed.
+func mergeTailnetLastPeers(prev, next []tailnet.Peer) []tailnet.Peer {
+	if len(next) == 0 {
+		return nil
+	}
+	byID := make(map[string]tailnet.Peer, len(prev))
+	for _, p := range prev {
+		byID[p.ID] = p
+	}
+	out := make([]tailnet.Peer, len(next))
+	for i, p := range next {
+		if p.Measurement == nil {
+			if old, ok := byID[p.ID]; ok && old.Address == p.Address && old.Measurement != nil {
+				m := *old.Measurement
+				p.Measurement = &m
+			}
+		}
+		out[i] = p
+	}
+	return out
+}
+
+func tailnetPeersMeasurementsEqual(a, b []tailnet.Peer) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Address != b[i].Address || a[i].Online != b[i].Online {
+			return false
+		}
+		am, bm := a[i].Measurement, b[i].Measurement
+		if (am == nil) != (bm == nil) {
+			return false
+		}
+		if am != nil && *am != *bm {
+			return false
+		}
+	}
+	return true
+}
+
+func tailnetPeersCameOnline(prev, next []tailnet.Peer) bool {
+	wasOnline := make(map[string]bool, len(prev))
+	for _, p := range prev {
+		if p.Online {
+			wasOnline[p.ID] = true
+		}
+	}
+	for _, p := range next {
+		if p.Online && !wasOnline[p.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+func tailnetPeersWentOffline(prev, next []tailnet.Peer) bool {
+	nowOnline := make(map[string]bool, len(next))
+	for _, p := range next {
+		if p.Online {
+			nowOnline[p.ID] = true
+		}
+	}
+	for _, p := range prev {
+		if p.Online && !nowOnline[p.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+type tailnetLocalPhase int
+
+const (
+	tailnetLocalUnknown tailnetLocalPhase = iota
+	tailnetLocalStarting
+	tailnetLocalRunning
+	tailnetLocalPaused
+)
+
+func (a *mobileApp) tailnetLocalPhase() tailnetLocalPhase {
+	root := a.splitRoot()
+	switch root.tailnetStatus.State {
+	case "Running":
+		return tailnetLocalRunning
+	case "Starting", "NoState":
+		return tailnetLocalStarting
+	case "Stopped", "NotStarted", "NeedsLogin", "NeedsMachineAuth", "Offline":
+		return tailnetLocalPaused
+	case "":
+		if root.tailnetNode != nil {
+			return tailnetLocalStarting
+		}
+		return tailnetLocalUnknown
+	default:
+		return tailnetLocalUnknown
+	}
+}
+
+func (a *mobileApp) tailnetRowStatus(p colors) (string, ui.Color) {
+	root := a.splitRoot()
+	switch root.tailnetStatus.State {
+	case "Running":
+		return "已连接", p.active
+	case "Starting", "NoState":
+		return "连接中", p.secondary
+	case "Stopped":
+		return "已暂停", p.warning
+	case "NeedsLogin", "NeedsMachineAuth":
+		return "需登录", p.warning
+	case "Offline":
+		return "网络离线", p.warning
+	case "NotStarted":
+		return "未加入", p.secondary
+	case "":
+		if root.tailnetNode != nil {
+			return "连接中", p.secondary
+		}
+		return "", p.secondary
+	default:
+		return "", p.secondary
+	}
+}
+
+func (a *mobileApp) tailnetPausedRowLabel() string {
+	switch a.splitRoot().tailnetStatus.State {
+	case "NeedsLogin", "NeedsMachineAuth":
+		return "需登录"
+	case "NotStarted":
+		return "未加入网络"
+	case "Offline":
+		return "网络离线"
+	default:
+		return "网络已暂停"
+	}
+}
+
+type deviceTailnetAvailability int
+
+const (
+	deviceTailnetNotApplicable deviceTailnetAvailability = iota
+	deviceTailnetStarting
+	deviceTailnetPaused
+	deviceTailnetPeerOnline
+	deviceTailnetPeerOffline
+)
+
+func (a *mobileApp) deviceTailnetState(device savedMobileDevice) deviceTailnetAvailability {
+	endpoints := device.Endpoints()
+	hasTailnet := false
+	hasDirect := false
+	for _, ep := range endpoints {
+		if ep.TailnetPeerID != "" {
+			hasTailnet = true
+		} else if ep.Address != "" {
+			hasDirect = true
+		}
+	}
+	if !hasTailnet {
+		return deviceTailnetNotApplicable
+	}
+	root := a.splitRoot()
+	switch root.tailnetLocalPhase() {
+	case tailnetLocalStarting:
+		return deviceTailnetStarting
+	case tailnetLocalPaused:
+		if !hasDirect {
+			return deviceTailnetPaused
+		}
+		return deviceTailnetNotApplicable
+	case tailnetLocalRunning:
+		for _, ep := range endpoints {
+			if ep.TailnetPeerID == "" {
+				continue
+			}
+			host, _, err := net.SplitHostPort(ep.Address)
+			if err != nil {
+				continue
+			}
+			for _, peer := range root.tailnetStatus.Peers {
+				if peer.ID == ep.TailnetPeerID && peer.Address == host && peer.Online {
+					return deviceTailnetPeerOnline
+				}
+			}
+		}
+		if !hasDirect {
+			return deviceTailnetPeerOffline
+		}
+		return deviceTailnetNotApplicable
+	default:
+		return deviceTailnetNotApplicable
+	}
+}
+
+func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now time.Time) (name, subtitle, status string, statusInk ui.Color) {
+	ep := saved.Endpoint
+	live := a.poolDevice(ep.DeviceID)
+	name = mobileDeviceName(saved.Name, ep.Address)
+	catalog := a.sessionCatalogs[ep.DeviceID]
+	fresh := !catalog.RequestedAt.IsZero() && now.Sub(catalog.CheckedAt) < 2*sessionCatalogInterval
+	timing := catalog.Timing
+	status, statusInk = "正在检查", p.secondary
+	if !catalog.CheckedAt.IsZero() {
+		status = "离线"
+	}
+	online := fresh
+	var livePhase app.ConnectionPhase
+	if live != nil {
+		name, ep = live.deviceName(), live.activeEndpoint()
+		timing = live.activeDeviceTiming(ep.RouteID())
+		livePhase = live.connectionPhase()
+		online = live.model.Connected || fresh && (livePhase == app.ConnectionOpening || livePhase == app.ConnectionSyncing || livePhase == app.ConnectionSwitching)
+		if !online {
+			if livePhase == app.ConnectionUnavailable || livePhase == app.ConnectionSyncFailed {
+				status = "离线"
+			} else {
+				status = "正在检查"
+			}
+		}
+	} else {
+		for _, route := range saved.Endpoints() {
+			if route.RouteID() == catalog.RouteID {
+				ep = route
+				break
+			}
+		}
+	}
+	tnState := a.deviceTailnetState(saved)
+	if online {
+		status, statusInk = "在线", p.active
+	} else {
+		switch tnState {
+		case deviceTailnetStarting:
+			status, statusInk = "等待网络", p.secondary
+		case deviceTailnetPaused:
+			status, statusInk = a.tailnetPausedRowLabel(), p.warning
+		case deviceTailnetPeerOffline:
+			status, statusInk = "离线", p.secondary
+		case deviceTailnetPeerOnline:
+			if status == "正在检查" {
+				status = "正在连接"
+			}
+		}
+	}
+	route := a.deviceRouteDisplay(ep, timing, online, now)
+	subtitle = route.summary()
+	if !online && tnState == deviceTailnetPeerOffline && ep.TailnetPeerID != "" && !route.tailnet.Measured {
+		subtitle = "Tailnet · 节点离线"
+	}
+	return name, subtitle, status, statusInk
 }
 
 func (a *mobileApp) openTailnet(parent *mygo.Window) { a.openTailnetPage(parent, nil) }

@@ -1,0 +1,294 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/app"
+	"shioji/internal/mobileclient"
+	"shioji/internal/tailnet"
+)
+
+func testMobilePalette() colors {
+	return lightColors
+}
+
+func TestTailnetDeviceRowPresentationStages(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	p := testMobilePalette()
+	root := newTestPoolApp(t)
+
+	tnEndpoint := mobileclient.Endpoint{
+		DeviceID:      "studio",
+		Address:       "100.64.0.10:22",
+		User:          "alice",
+		TailnetPeerID: "peer-studio",
+	}
+	tnSaved := savedMobileDevice{Slot: "studio", Name: "Studio 主机", Endpoint: tnEndpoint}
+	root.savedDevices.Devices = append(root.savedDevices.Devices, tnSaved)
+
+	// Attach pooled device in initial ConnectionOpening state.
+	dev := &mobileApp{
+		mobileShared: root.mobileShared,
+		owner:        root,
+		endpoint:     tnEndpoint,
+		model:        app.NewModel(),
+	}
+	dev.model.Snapshot.DeviceID = "studio"
+	dev.model.ConnectionPhase = app.ConnectionOpening
+	root.poolDevices["studio"] = dev
+
+	// Stage 0: cold launch, Tailnet is Starting with persisted last-known measurement.
+	root.tailnetStatus = tailnet.Snapshot{State: "Starting"}
+	root.tailnetLastPeers = []tailnet.Peer{{
+		ID:      "peer-studio",
+		Address: "100.64.0.10",
+		Online:  true,
+		Measurement: &tailnet.Measurement{
+			Path:         "direct",
+			Milliseconds: 24,
+			ObservedAt:   now.Add(-5 * time.Minute),
+		},
+	}}
+	_, subtitle, status, ink := root.deviceRowPresentation(tnSaved, p, now)
+	if status != "等待网络" || ink != p.secondary {
+		t.Fatalf("Starting state = (%q, %v), want (等待网络, secondary)", status, ink)
+	}
+	if subtitle != "Tailnet · 上次 24 ms" {
+		t.Fatalf("Starting subtitle = %q, want %q", subtitle, "Tailnet · 上次 24 ms")
+	}
+
+	// Stage 1: Tailnet reaches Running, peer is Online in NetMap, SSH still connecting.
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-studio", Address: "100.64.0.10", Online: true}},
+	}
+	_, _, status, ink = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "正在连接" || ink != p.secondary {
+		t.Fatalf("Running+PeerOnline+Opening = (%q, %v), want (正在连接, secondary)", status, ink)
+	}
+
+	// Stage 2: SSH/Worker connects -> 在线 with live latency.
+	dev.model.Connected = true
+	dev.model.ConnectionPhase = app.ConnectionIdle
+	root.tailnetStatus.Peers[0].Measurement = &tailnet.Measurement{
+		Path:         "direct",
+		Milliseconds: 22,
+		ObservedAt:   now.Add(-2 * time.Second),
+	}
+	_, subtitle, status, ink = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "在线" || ink != p.active {
+		t.Fatalf("Connected state = (%q, %v), want (在线, active)", status, ink)
+	}
+	if subtitle != "Tailnet · 22 ms" {
+		t.Fatalf("Connected subtitle = %q, want %q", subtitle, "Tailnet · 22 ms")
+	}
+
+	// Stage 3: Tailnet peer goes offline in NetMap -> immediate 离线 verdict.
+	dev.model.Connected = false
+	dev.model.ConnectionPhase = app.ConnectionOpening
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-studio", Address: "100.64.0.10", Online: false}},
+	}
+	_, subtitle, status, ink = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "离线" || ink != p.secondary {
+		t.Fatalf("PeerOffline state = (%q, %v), want (离线, secondary)", status, ink)
+	}
+	if subtitle != "Tailnet · 节点离线" {
+		t.Fatalf("PeerOffline subtitle = %q, want %q", subtitle, "Tailnet · 节点离线")
+	}
+
+	// Stage 4: Tailnet peer is Online, but SSH/Worker handshake failed -> 离线.
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-studio", Address: "100.64.0.10", Online: true}},
+	}
+	dev.model.ConnectionPhase = app.ConnectionUnavailable
+	_, _, status, _ = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "离线" {
+		t.Fatalf("Handshake failed status = %q, want 离线", status)
+	}
+
+	// Stage 5: Local Tailnet paused -> 网络已暂停 with warning tint.
+	root.tailnetStatus = tailnet.Snapshot{State: "Stopped"}
+	_, _, status, ink = root.deviceRowPresentation(tnSaved, p, now)
+	if status != "网络已暂停" || ink != p.warning {
+		t.Fatalf("Stopped state = (%q, %v), want (网络已暂停, warning)", status, ink)
+	}
+}
+
+func TestDualRouteDevicePrefersDirectSSHAndRespectsTailnetStarting(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	p := testMobilePalette()
+	root := newTestPoolApp(t)
+
+	directEP := mobileclient.Endpoint{DeviceID: "mac", Address: "192.168.1.20:22", User: "alice"}
+	tnEP := mobileclient.Endpoint{DeviceID: "mac", Address: "100.64.0.20:22", User: "alice", TailnetPeerID: "peer-mac"}
+	saved := savedMobileDevice{Slot: "mac", Name: "MacBook Pro", Endpoint: directEP, Routes: []mobileclient.Endpoint{directEP, tnEP}}
+	dev := attachTestPoolDevice(root, "mac", "MacBook Pro", true)
+	dev.endpoint = directEP
+
+	root.tailnetStatus = tailnet.Snapshot{State: "Starting"}
+	_, _, status, ink := root.deviceRowPresentation(saved, p, now)
+	if status != "在线" || ink != p.active {
+		t.Fatalf("connected dual-route device = (%q, %v), want (在线, active)", status, ink)
+	}
+
+	// Direct SSH unavailable while Tailnet is starting -> 等待网络.
+	dev.model.Connected = false
+	dev.model.ConnectionPhase = app.ConnectionOpening
+	_, _, status, _ = root.deviceRowPresentation(saved, p, now)
+	if status != "等待网络" {
+		t.Fatalf("dual-route waiting on Tailnet = %q, want 等待网络", status)
+	}
+
+	// Direct SSH unavailable and Tailnet paused -> 离线 (not 网络已暂停 because direct route exists).
+	root.tailnetStatus = tailnet.Snapshot{State: "Stopped"}
+	dev.model.ConnectionPhase = app.ConnectionUnavailable
+	_, _, status, _ = root.deviceRowPresentation(saved, p, now)
+	if status != "离线" {
+		t.Fatalf("dual-route with paused Tailnet = %q, want 离线", status)
+	}
+}
+
+func TestTailnetRowStatusLabels(t *testing.T) {
+	p := testMobilePalette()
+	root := newTestPoolApp(t)
+	cases := []struct {
+		state string
+		want  string
+		ink   ui.Color
+	}{
+		{"Starting", "连接中", p.secondary},
+		{"Running", "已连接", p.active},
+		{"Stopped", "已暂停", p.warning},
+		{"NeedsLogin", "需登录", p.warning},
+		{"NeedsMachineAuth", "需登录", p.warning},
+		{"NotStarted", "未加入", p.secondary},
+	}
+	for _, tc := range cases {
+		root.tailnetStatus = tailnet.Snapshot{State: tc.state}
+		got, ink := root.tailnetRowStatus(p)
+		if got != tc.want || ink != tc.ink {
+			t.Errorf("state %q -> (%q, %v), want (%q, %v)", tc.state, got, ink, tc.want, tc.ink)
+		}
+	}
+}
+
+func TestApplySessionCatalogResultPreservesCheckedAtOnTailnetStartingAndPaused(t *testing.T) {
+	root := newTestPoolApp(t)
+	root.sessionCatalogs = make(map[string]mobileclient.DeviceCatalog)
+	device := savedMobileDevice{
+		Slot: "overflow",
+		Endpoint: mobileclient.Endpoint{
+			DeviceID:      "overflow",
+			Address:       "100.64.0.99:22",
+			TailnetPeerID: "peer-overflow",
+		},
+	}
+
+	// ErrTailnetStarting (including wrapped) must NOT stamp CheckedAt.
+	root.applySessionCatalogResult(device, mobileclient.DeviceCatalog{}, fmt.Errorf("Tailnet 网络尚未连接：%w", tailnet.ErrTailnetStarting))
+	if !root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
+		t.Fatal("ErrTailnetStarting stamped CheckedAt and falsely marked device offline")
+	}
+
+	// ErrTailnetPaused must NOT stamp CheckedAt.
+	root.applySessionCatalogResult(device, mobileclient.DeviceCatalog{}, tailnet.ErrTailnetPaused)
+	if !root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
+		t.Fatal("ErrTailnetPaused stamped CheckedAt")
+	}
+
+	// ErrTailnetPeerOffline IS an authoritative offline verdict and MUST stamp CheckedAt.
+	root.applySessionCatalogResult(device, mobileclient.DeviceCatalog{}, tailnet.ErrTailnetPeerOffline)
+	if root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
+		t.Fatal("ErrTailnetPeerOffline did not stamp CheckedAt")
+	}
+
+	// Generic dial failure MUST stamp CheckedAt.
+	delete(root.sessionCatalogs, "overflow")
+	root.applySessionCatalogResult(device, mobileclient.DeviceCatalog{}, errors.New("connection refused"))
+	if root.sessionCatalogs["overflow"].CheckedAt.IsZero() {
+		t.Fatal("connection error did not stamp CheckedAt")
+	}
+}
+
+func TestTailnetLastPeersPersistenceAndMerge(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	root := newTestPoolApp(t)
+	measured := []tailnet.Peer{{
+		ID:      "peer-a",
+		Address: "100.64.0.2",
+		Online:  true,
+		Measurement: &tailnet.Measurement{
+			Path:         "direct",
+			Milliseconds: 18,
+			ObservedAt:   now,
+		},
+	}}
+
+	root.applyTailnetSnapshot(tailnet.Snapshot{State: "Running", Peers: measured})
+	if _, err := os.Stat(root.tailnetLastPeersPath()); err != nil {
+		t.Fatalf("tailnet-last-peers.json not persisted: %v", err)
+	}
+
+	// Reload in a fresh app instance (simulating cold launch).
+	reloaded := newTestPoolApp(t)
+	reloaded.rootDirectory = root.rootDirectory
+	reloaded.loadTailnetLastPeers()
+	if len(reloaded.tailnetLastPeers) != 1 || reloaded.tailnetLastPeers[0].Measurement == nil || reloaded.tailnetLastPeers[0].Measurement.Milliseconds != 18 {
+		t.Fatalf("reloaded tailnetLastPeers = %+v, want 18ms measurement", reloaded.tailnetLastPeers)
+	}
+
+	// Initial Running NetMap arrives without PingDisco measurements yet -> preserves prior measurement for same address.
+	reloaded.applyTailnetSnapshot(tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-a", Address: "100.64.0.2", Online: true}},
+	})
+	if len(reloaded.tailnetLastPeers) != 1 || reloaded.tailnetLastPeers[0].Measurement == nil || reloaded.tailnetLastPeers[0].Measurement.Milliseconds != 18 {
+		t.Fatalf("initial Running snapshot dropped prior measurement: %+v", reloaded.tailnetLastPeers)
+	}
+
+	// Peer IP changes -> prior measurement MUST be dropped.
+	reloaded.applyTailnetSnapshot(tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-a", Address: "100.64.0.9", Online: true}},
+	})
+	if len(reloaded.tailnetLastPeers) != 1 || reloaded.tailnetLastPeers[0].Measurement != nil {
+		t.Fatalf("address change retained stale measurement: %+v", reloaded.tailnetLastPeers)
+	}
+
+	// NotStarted clears persisted last peers.
+	reloaded.applyTailnetSnapshot(tailnet.Snapshot{State: "NotStarted"})
+	if len(reloaded.tailnetLastPeers) != 0 {
+		t.Fatalf("NotStarted did not clear tailnetLastPeers: %+v", reloaded.tailnetLastPeers)
+	}
+	if _, err := os.Stat(reloaded.tailnetLastPeersPath()); !os.IsNotExist(err) {
+		t.Fatalf("NotStarted did not remove tailnet-last-peers.json: %v", err)
+	}
+}
+
+func TestTailnetPeerOnlineDeltaDetection(t *testing.T) {
+	prev := []tailnet.Peer{{ID: "a", Online: false}, {ID: "b", Online: true}}
+	next := []tailnet.Peer{{ID: "a", Online: true}, {ID: "b", Online: true}}
+	if !tailnetPeersCameOnline(prev, next) {
+		t.Fatal("expected peer a offline->online to trigger cameOnline")
+	}
+	if tailnetPeersWentOffline(prev, next) {
+		t.Fatal("unexpected wentOffline")
+	}
+
+	next2 := []tailnet.Peer{{ID: "a", Online: true}, {ID: "b", Online: false}}
+	if tailnetPeersCameOnline(next, next2) {
+		t.Fatal("unexpected cameOnline")
+	}
+	if !tailnetPeersWentOffline(next, next2) {
+		t.Fatal("expected peer b online->offline to trigger wentOffline")
+	}
+}

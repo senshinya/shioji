@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
+	"shioji/internal/tailnet"
 )
 
 const (
@@ -196,6 +198,9 @@ func (a *mobileApp) refreshSessionCatalogs() {
 		if root.poolDevice(id) != nil {
 			continue
 		}
+		if root.deviceTailnetState(device) == deviceTailnetPaused {
+			continue
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(refresh, sessionCatalogTimeout)
 			defer cancel()
@@ -204,22 +209,32 @@ func (a *mobileApp) refreshSessionCatalogs() {
 				if refresh.Err() != nil || root.poolDevice(id) != nil {
 					return
 				}
-				if err == nil && catalog.Snapshot.DeviceID == id {
-					catalog.Snapshot.Operations = nil
-					root.sessionCatalogs[id] = catalog
-					root.observeNavigationOrder(catalog.Snapshot)
-					root.updateArchivedBrowseScope(catalog.Snapshot)
-					root.saveBrowseCatalog(device, catalog.Snapshot)
-				} else {
-					last := root.sessionCatalogs[id]
-					last.RequestedAt = time.Time{}
-					last.CheckedAt = time.Now()
-					root.sessionCatalogs[id] = last
-				}
+				root.applySessionCatalogResult(device, catalog, err)
 				root.refresh()
 			})
 		}()
 	}
+}
+
+func (a *mobileApp) applySessionCatalogResult(device savedMobileDevice, catalog mobileclient.DeviceCatalog, err error) {
+	root := a.splitRoot()
+	id := device.Endpoint.DeviceID
+	if err == nil && catalog.Snapshot.DeviceID == id {
+		catalog.Snapshot.Operations = nil
+		root.sessionCatalogs[id] = catalog
+		root.observeNavigationOrder(catalog.Snapshot)
+		root.updateArchivedBrowseScope(catalog.Snapshot)
+		root.saveBrowseCatalog(device, catalog.Snapshot)
+		return
+	}
+	// Local Tailnet starting or paused is not evidence that the remote device is offline.
+	if errors.Is(err, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetPaused) {
+		return
+	}
+	last := root.sessionCatalogs[id]
+	last.RequestedAt = time.Time{}
+	last.CheckedAt = time.Now()
+	root.sessionCatalogs[id] = last
 }
 
 func (a *mobileApp) maintainSessionCatalogs(c *ui.Context) {

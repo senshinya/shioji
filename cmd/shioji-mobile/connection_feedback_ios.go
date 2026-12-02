@@ -53,6 +53,33 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		return
 	}
 	p := palette(c)
+	if !a.model.Connected {
+		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
+		case deviceTailnetStarting:
+			ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
+				Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+				ui.Spinner(c).Size(15, 15).TextColor(p.secondary).PassThrough()
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
+					label(c, "正在连接 Tailnet", captionTextSize, p.secondary).Role(ui.RoleStatus)
+					label(c, "内置 Tailnet 就绪后自动连接", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+				})
+			})
+			return
+		case deviceTailnetPaused:
+			ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
+				Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+				ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
+					label(c, a.tailnetPausedRowLabel(), captionTextSize, p.warning).Role(ui.RoleStatus)
+					label(c, "前往 Tailnet 恢复连接后可重新访问此设备", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+				})
+				if parent != nil {
+					action(c.Key("tailnet"), "Tailnet", func() { a.splitRoot().openTailnet(parent) }).PaddingX(2)
+				}
+			})
+			return
+		}
+	}
 	ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
 		Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
 		if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {

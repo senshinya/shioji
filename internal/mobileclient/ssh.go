@@ -16,6 +16,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"shioji/internal/tailnet"
 	"shioji/internal/transport"
 )
 
@@ -92,7 +93,7 @@ type RouteDial func(context.Context, string, string) (net.Conn, error)
 func (e Endpoint) open(ctx context.Context, route RouteDial) (net.Conn, error) {
 	if e.TailnetPeerID != "" {
 		if route == nil {
-			return nil, errors.New("Tailnet 网络尚未连接")
+			return nil, fmt.Errorf("Tailnet 网络尚未连接：%w", tailnet.ErrTailnetStarting)
 		}
 		return route(ctx, e.TailnetPeerID, e.Address)
 	}

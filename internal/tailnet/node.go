@@ -73,6 +73,23 @@ func NewOutboundNode(directory string, secret func() ([]byte, error)) *Node {
 	return n
 }
 
+var (
+	// ErrTailnetStarting indicates the embedded tsnet node is still starting or
+	// restoring connectivity rather than reporting that a remote peer is offline.
+	ErrTailnetStarting = errors.New("内嵌网络尚未就绪")
+	// ErrTailnetPaused indicates the local embedded tailnet node is paused or not
+	// joined, so Tailnet routes are intentionally unavailable.
+	ErrTailnetPaused = errors.New("Tailnet 已暂停或未连接")
+	// ErrTailnetPeerOffline indicates the local tailnet node is running with a
+	// current network map and the target peer is explicitly reported offline.
+	ErrTailnetPeerOffline = errors.New("Tailnet 节点离线")
+)
+
+const (
+	maxConcurrentPings  = 4
+	pingRefreshInterval = 15 * time.Second
+)
+
 // DialPeer opens an authorized SSH transport directly through the embedded node.
 func (n *Node) DialPeer(ctx context.Context, peerID, address string) (net.Conn, error) {
 	dst, err := netip.ParseAddrPort(address)
@@ -81,14 +98,14 @@ func (n *Node) DialPeer(ctx context.Context, peerID, address string) (net.Conn, 
 	}
 	host := dst.Addr().String()
 	n.mu.Lock()
-	server, allowed := n.server, n.canDialPeerLocked(peerID, host)
+	server, dialErr := n.server, n.dialErrorLocked(peerID, host)
 	n.mu.Unlock()
-	if server == nil || !allowed {
-		return nil, errors.New("Tailnet 设备不可达或地址已改变")
+	if dialErr != nil {
+		return nil, dialErr
 	}
 	sys := server.Sys()
 	if sys == nil {
-		return nil, errors.New("内嵌网络尚未就绪")
+		return nil, ErrTailnetStarting
 	}
 	dialer, _ := sys.Dialer.GetOK()
 	conn, err := dialNetstack(ctx, dialer, dst)
@@ -96,7 +113,7 @@ func (n *Node) DialPeer(ctx context.Context, peerID, address string) (net.Conn, 
 		return nil, err
 	}
 	n.mu.Lock()
-	allowed = n.server == server && n.canDialPeerLocked(peerID, host)
+	allowed := n.server == server && n.canDialPeerLocked(peerID, host)
 	if allowed {
 		conn = n.trackOutboundLocked(conn, routeKey{peer: peerID, address: host, port: int(dst.Port())})
 	}
@@ -159,6 +176,56 @@ func (n *Node) canDialPeerLocked(id, address string) bool {
 		}
 	}
 	return false
+}
+
+func (n *Node) dialErrorLocked(id, address string) error {
+	if id == "" {
+		return errors.New("Tailnet 设备不可达或地址已改变")
+	}
+	if n.server == nil || n.status.State != "Running" {
+		switch n.status.State {
+		case "", "Starting", "NoState":
+			return ErrTailnetStarting
+		case "Stopped", "NotStarted", "NeedsLogin", "NeedsMachineAuth":
+			return ErrTailnetPaused
+		default:
+			return errors.New("Tailnet 设备不可达或地址已改变")
+		}
+	}
+	for _, peer := range n.status.Peers {
+		if peer.ID == id && peer.Address == address {
+			if peer.Online {
+				return nil
+			}
+			return fmt.Errorf("Tailnet 设备不可达或地址已改变：%w", ErrTailnetPeerOffline)
+		}
+	}
+	return errors.New("Tailnet 设备不可达或地址已改变")
+}
+
+// WakeNetwork asks the embedded node to re-evaluate network interfaces and
+// DERP/direct paths, e.g. when iOS returns to the foreground after suspension.
+func (n *Node) WakeNetwork() bool {
+	return n.Do(Action{Kind: "wake"})
+}
+
+func (n *Node) wakeNetworkStack() {
+	n.mu.Lock()
+	s := n.server
+	n.mu.Unlock()
+	if s == nil {
+		return
+	}
+	sys := s.Sys()
+	if sys == nil {
+		return
+	}
+	if nm, ok := sys.NetMon.GetOK(); ok && nm != nil {
+		nm.InjectEvent()
+	}
+	if ms, ok := sys.MagicSock.GetOK(); ok && ms != nil {
+		ms.ReSTUN("foreground-wake")
+	}
 }
 
 func (n *Node) Do(a Action) bool {
@@ -325,6 +392,91 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 	login := false
 	measurements := map[string]peerMeasurement{}
 	var retry startupRetry
+	watchEvents := make(chan struct{}, 1)
+	var watchCancel context.CancelFunc
+	stopWatch := func() {
+		if watchCancel != nil {
+			watchCancel()
+			watchCancel = nil
+		}
+	}
+	defer stopWatch()
+
+	type pingObservation struct {
+		gen     uint64
+		peerID  string
+		address string
+		sample  *Measurement
+	}
+	pingResults := make(chan pingObservation, 16)
+	pingInFlight := map[string]bool{}
+	var clientGen uint64
+	setClient := func(next *local.Client) {
+		if next == lc {
+			return
+		}
+		stopWatch()
+		clientGen++
+		clear(pingInFlight)
+		lc = next
+		if lc != nil {
+			wctx, cancel := context.WithCancel(ctx)
+			watchCancel = cancel
+			go watchIPNBus(wctx, lc, watchEvents)
+		}
+	}
+	schedulePings := func(minAge time.Duration) {
+		if lc == nil || last.State != "Running" {
+			return
+		}
+		active := len(pingInFlight)
+		if active >= maxConcurrentPings {
+			return
+		}
+		client := lc
+		gen := clientGen
+		now := time.Now()
+		for _, p := range last.Peers {
+			if active >= maxConcurrentPings {
+				break
+			}
+			if !p.Online || pingInFlight[p.ID] {
+				continue
+			}
+			m := measurements[p.ID]
+			if m.address == p.Address && m.sample != nil && now.Sub(m.sample.ObservedAt) < minAge {
+				continue
+			}
+			ip, e := netip.ParseAddr(p.Address)
+			if e != nil {
+				continue
+			}
+			pingInFlight[p.ID] = true
+			active++
+			peerID, peerAddr := p.ID, p.Address
+			go func() {
+				call, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				defer cancel()
+				var sample *Measurement
+				if res, e := client.Ping(call, ip, tailcfg.PingDisco); e == nil {
+					if observed := measurementFromPing(res, time.Now()); observed != nil {
+						if observed.Path == "derp" {
+							if dm, e := client.CurrentDERPMap(call); e == nil {
+								if r := dm.Regions[res.DERPRegionID]; r != nil {
+									observed.RegionName = r.RegionName
+								}
+							}
+						}
+						sample = observed
+					}
+				}
+				select {
+				case pingResults <- pingObservation{gen: gen, peerID: peerID, address: peerAddr, sample: sample}:
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
 	stopped := func() Snapshot {
 		state := "NotStarted"
 		if intent.Mode == "paused" {
@@ -389,13 +541,20 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		n.publish(s, changed)
 	}
 	if intent.Mode == "connected" {
-		lc, err = n.start(hostname, false)
+		if _, statErr := os.Stat(filepath.Join(n.directory, "identity")); statErr == nil {
+			last = Snapshot{State: "Starting", Hostname: hostname}
+			n.publish(last, changed)
+		}
+		var started *local.Client
+		started, err = n.start(hostname, false)
 		if err != nil {
 			retry.fail(err, time.Now())
 			last = Snapshot{State: "Offline", Error: err.Error()}
 			n.publish(last, changed)
 		} else {
+			setClient(started)
 			poll()
+			schedulePings(pingRefreshInterval)
 		}
 	} else {
 		last = stopped()
@@ -410,6 +569,29 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-watchEvents:
+			poll()
+			schedulePings(pingRefreshInterval)
+		case obs := <-pingResults:
+			if obs.gen != clientGen {
+				continue
+			}
+			delete(pingInFlight, obs.peerID)
+			if obs.sample != nil {
+				measurements[obs.peerID] = peerMeasurement{address: obs.address, sample: obs.sample}
+				updated := false
+				for i := range last.Peers {
+					if last.Peers[i].ID == obs.peerID && last.Peers[i].Address == obs.address {
+						last.Peers[i].Measurement = obs.sample
+						updated = true
+						break
+					}
+				}
+				if updated {
+					n.publish(last, changed)
+				}
+			}
+			schedulePings(pingRefreshInterval)
 		case a := <-n.actions:
 			if a.ID != "" && a.ID == operation {
 				continue
@@ -421,9 +603,17 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			operationError = ""
 			call, cancel := context.WithTimeout(ctx, 8*time.Second)
 			err = nil
+			wakeFresh := false
 			switch a.Kind {
 			case "refresh":
 				// Refresh the existing owner below, without starting or reenrolling it.
+				if lc == nil {
+					n.publish(last, changed)
+				}
+			case "wake":
+				// Re-check interfaces and DERP/direct paths after mobile background suspension.
+				n.wakeNetworkStack()
+				wakeFresh = true
 				if lc == nil {
 					n.publish(last, changed)
 				}
@@ -432,7 +622,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				// can never authorize a later attempt or overwrite the old enrolled node.
 				if err = n.retirePending(); err == nil {
 					clear(measurements)
-					lc = nil
+					setClient(nil)
 					hostname = a.Hostname
 					if hostname == "" {
 						hostname = "shioji-mac"
@@ -440,7 +630,11 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 					last = Snapshot{State: "Starting", OperationID: operation, Authorizing: true}
 					n.publish(last, changed)
 					n.staging = true
-					lc, err = n.start(hostname, true)
+					var started *local.Client
+					started, err = n.start(hostname, true)
+					if err == nil {
+						setClient(started)
+					}
 				}
 				if err == nil {
 					login = true
@@ -450,7 +644,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				retry.clear()
 				if n.staging {
 					err = n.retirePending()
-					lc = nil
+					setClient(nil)
 				}
 				if err == nil {
 					hostname = intent.Hostname
@@ -460,7 +654,13 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 					intent = nodeIntent{Mode: "connected", Hostname: hostname, Forwarding: intent.Forwarding}
 					err = writeIntent(n.directory, intent)
 					if err == nil {
-						lc, err = n.start(hostname, false)
+						last = Snapshot{State: "Starting", Hostname: hostname, OperationID: operation}
+						n.publish(last, changed)
+						var started *local.Client
+						started, err = n.start(hostname, false)
+						if err == nil {
+							setClient(started)
+						}
 					}
 				}
 				if err == nil {
@@ -475,10 +675,14 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				login = false
 				if n.staging {
 					err = n.retirePending()
-					lc = nil
+					setClient(nil)
 				}
 				if err == nil && intent.Mode == "connected" {
-					lc, err = n.start(intent.Hostname, false)
+					var started *local.Client
+					started, err = n.start(intent.Hostname, false)
+					if err == nil {
+						setClient(started)
+					}
 				}
 				last = stopped()
 				n.publish(last, changed)
@@ -490,7 +694,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				} else {
 					n.closeServer()
 				}
-				lc = nil
+				setClient(nil)
 				intent = nodeIntent{Mode: "paused", Hostname: hostname, Forwarding: intent.Forwarding}
 				if err == nil {
 					err = writeIntent(n.directory, intent)
@@ -512,7 +716,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				} else {
 					n.closeServer()
 				}
-				lc = nil
+				setClient(nil)
 				intent = nodeIntent{Mode: "signed-out", Hostname: hostname, Forwarding: intent.Forwarding}
 				if err == nil {
 					err = writeIntent(n.directory, intent)
@@ -548,13 +752,19 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				fail(message)
 			} else if lc != nil {
 				poll()
+				if wakeFresh {
+					schedulePings(3 * time.Second)
+				} else {
+					schedulePings(pingRefreshInterval)
+				}
 			}
 		case <-ticker.C:
 			n.mu.Lock()
 			n.pruneBridgesLocked(time.Now())
 			n.mu.Unlock()
 			if lc == nil && intent.Mode == "connected" && retry.due(time.Now()) {
-				lc, err = n.start(hostname, false)
+				var started *local.Client
+				started, err = n.start(hostname, false)
 				if err != nil {
 					retry.fail(err, time.Now())
 					last.State, last.Error = "Offline", err.Error()
@@ -562,39 +772,52 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				} else {
 					retry.clear()
 					operationError = ""
+					setClient(started)
 				}
 			}
 			poll()
-			if lc != nil && last.State == "Running" {
-				for _, p := range last.Peers {
-					if !p.Online {
-						continue
-					}
-					m := measurements[p.ID]
-					if m.address == p.Address && m.sample != nil && time.Since(m.sample.ObservedAt) < 15*time.Second {
-						continue
-					}
-					call, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-					ip, e := netip.ParseAddr(p.Address)
-					if e == nil {
-						res, e := lc.Ping(call, ip, tailcfg.PingDisco)
-						if e == nil {
-							if sample := measurementFromPing(res, time.Now()); sample != nil {
-								if sample.Path == "derp" {
-									if dm, e := lc.CurrentDERPMap(call); e == nil {
-										if r := dm.Regions[res.DERPRegionID]; r != nil {
-											sample.RegionName = r.RegionName
-										}
-									}
-								}
-								measurements[p.ID] = peerMeasurement{address: p.Address, sample: sample}
-							}
-						}
-					}
-					cancel()
-					break
+			schedulePings(pingRefreshInterval)
+		}
+	}
+}
+
+func watchIPNBus(ctx context.Context, lc *local.Client, events chan<- struct{}) {
+	mask := ipn.NotifyInitialState | ipn.NotifyInitialStatus | ipn.NotifyPeerPatches
+	for ctx.Err() == nil {
+		watcher, err := lc.WatchIPNBus(ctx, mask)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+				continue
+			}
+		}
+		for {
+			notify, err := watcher.Next()
+			if err != nil {
+				_ = watcher.Close()
+				break
+			}
+			if notify.State != nil ||
+				notify.LoginFinished != nil ||
+				notify.SelfChange != nil ||
+				notify.BrowseToURL != nil ||
+				notify.InitialStatus != nil ||
+				notify.ErrMessage != nil ||
+				len(notify.PeersChanged) > 0 ||
+				len(notify.PeerChangedPatch) > 0 ||
+				len(notify.PeersRemoved) > 0 {
+				select {
+				case events <- struct{}{}:
+				default:
 				}
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"shioji/internal/protocol"
+	"shioji/internal/tailnet"
 	"shioji/internal/transport"
 	"sync/atomic"
 	"testing"
@@ -312,5 +313,60 @@ func TestDevicePathFailureBypassesTwentyMillisecondGainAndCooldown(t *testing.T)
 	p.record(active, 0, now, errors.New("connection lost"))
 	if got := p.preferred(now); got != standby {
 		t.Fatal("real failure waited for latency gain or cooldown", got)
+	}
+}
+
+func TestDevicePathsTailnetStartingStaysConnectingAndWakesImmediately(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var ready atomic.Bool
+	var attempts atomic.Int32
+	c := NewAuthenticatedDeviceController(t.TempDir(), "worker", "tailnet", []AuthenticatedDevicePath{
+		{
+			ID: "tailnet",
+			Dial: func(context.Context) (net.Conn, error) {
+				attempts.Add(1)
+				if !ready.Load() {
+					return nil, tailnet.ErrTailnetStarting
+				}
+				return handoffPipe(ctx, "worker"), nil
+			},
+		},
+	})
+	done := make(chan struct{})
+	go func() { c.paths.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.Now().Add(time.Second)
+	for attempts.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("probe did not attempt initial dial")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Give probe loop a brief moment to record ErrTailnetStarting.
+	time.Sleep(20 * time.Millisecond)
+	states := c.paths.states(time.Now())
+	if len(states) != 1 || states[0].Phase != PathConnecting {
+		t.Fatalf("Tailnet starting marked route unavailable: %+v", states)
+	}
+
+	// Now simulate Tailnet reaching Running and waking routes immediately.
+	ready.Store(true)
+	started := time.Now()
+	c.WakeRoutes()
+	deadline = time.Now().Add(time.Second)
+	for {
+		states = c.paths.states(time.Now())
+		if len(states) == 1 && (states[0].Phase == PathActive || states[0].Phase == PathReady) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("WakeRoutes did not break backoff promptly: %+v", states)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if elapsed := time.Since(started); elapsed > 800*time.Millisecond {
+		t.Fatalf("WakeRoutes took too long: %v", elapsed)
 	}
 }

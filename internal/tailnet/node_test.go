@@ -104,3 +104,49 @@ func TestPeersOutsideCurrentNetworkMapAreNotDiscoverable(t *testing.T) {
 		t.Fatal("stale peer was offered as a current target")
 	}
 }
+
+func TestDialPeerDistinguishesStartingPausedAndOfflinePeer(t *testing.T) {
+	n := NewOutboundNode(t.TempDir(), nil)
+	ctx := context.Background()
+
+	// Fresh node before tsnet starts should report starting, not offline.
+	if _, err := n.DialPeer(ctx, "mac", "100.64.0.2:22"); !errors.Is(err, ErrTailnetStarting) {
+		t.Fatalf("initial DialPeer error = %v, want ErrTailnetStarting", err)
+	}
+
+	n.status = Snapshot{State: "Starting"}
+	if _, err := n.DialPeer(ctx, "mac", "100.64.0.2:22"); !errors.Is(err, ErrTailnetStarting) {
+		t.Fatalf("Starting DialPeer error = %v, want ErrTailnetStarting", err)
+	}
+
+	for _, state := range []string{"Stopped", "NotStarted", "NeedsLogin"} {
+		n.status = Snapshot{State: state}
+		if _, err := n.DialPeer(ctx, "mac", "100.64.0.2:22"); !errors.Is(err, ErrTailnetPaused) {
+			t.Fatalf("state %q DialPeer error = %v, want ErrTailnetPaused", state, err)
+		}
+	}
+
+	n.server = &tsnet.Server{}
+	n.status = Snapshot{
+		State: "Running",
+		Peers: []Peer{{ID: "mac", Address: "100.64.0.2", Online: false}},
+	}
+	if _, err := n.DialPeer(ctx, "mac", "100.64.0.2:22"); !errors.Is(err, ErrTailnetPeerOffline) {
+		t.Fatalf("offline peer DialPeer error = %v, want ErrTailnetPeerOffline", err)
+	}
+}
+
+func TestWakeNetworkQueuesWakeAction(t *testing.T) {
+	n := NewOutboundNode(t.TempDir(), nil)
+	if !n.WakeNetwork() {
+		t.Fatal("WakeNetwork did not enqueue action")
+	}
+	select {
+	case a := <-n.actions:
+		if a.Kind != "wake" {
+			t.Fatalf("queued action kind = %q, want wake", a.Kind)
+		}
+	default:
+		t.Fatal("expected queued wake action")
+	}
+}

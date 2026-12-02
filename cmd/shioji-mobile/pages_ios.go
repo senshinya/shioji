@@ -61,36 +61,7 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 		}
 		for _, saved := range devices {
 			ep := saved.Endpoint
-			live := a.poolDevice(ep.DeviceID)
-			name := mobileDeviceName(saved.Name, ep.Address)
-			catalog := a.sessionCatalogs[ep.DeviceID]
-			fresh := !catalog.RequestedAt.IsZero() && c.Now().Sub(catalog.CheckedAt) < 2*sessionCatalogInterval
-			timing := catalog.Timing
-			status, statusInk := "正在检查", p.secondary
-			if !catalog.CheckedAt.IsZero() {
-				status = "离线"
-			}
-			online := fresh
-			if live != nil {
-				name, ep = live.deviceName(), live.activeEndpoint()
-				timing = live.activeDeviceTiming(ep.RouteID())
-				phase := live.connectionPhase()
-				online = live.model.Connected || fresh && (phase == app.ConnectionOpening || phase == app.ConnectionSyncing || phase == app.ConnectionSwitching)
-				if !online && (phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed) {
-					status = "离线"
-				}
-			} else {
-				for _, route := range saved.Endpoints() {
-					if route.RouteID() == catalog.RouteID {
-						ep = route
-						break
-					}
-				}
-			}
-			if online {
-				status, statusInk = "在线", p.active
-			}
-			subtitle := a.deviceRouteDisplay(ep, timing, online, c.Now()).summary()
+			name, subtitle, status, statusInk := a.deviceRowPresentation(saved, p, c.Now())
 			if a.preview && ep.DeviceID != a.endpoint.DeviceID {
 				switch ep.DeviceID {
 				case "preview-laptop":
@@ -120,13 +91,24 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 			a.openSchedules(a.devices, "")
 		})
 		mobileGroupHeading(c, "网络")
-		mobileRow(c.Key("tailnet"), "Tailnet", "设备发现与连接", "", networkSymbol, func() { a.openTailnet(a.devices) })
+		tnStatus, tnInk := a.tailnetRowStatus(p)
+		tnRow := mobileDetailRow(c.Key("tailnet"), "Tailnet", "设备发现与连接", "Tailnet", networkSymbol, func() {
+			a.openTailnet(a.devices)
+		}, func() {
+			if tnStatus != "" {
+				oneLine(c, tnStatus, 13, tnInk).PassThrough()
+			}
+		})
+		if tnStatus != "" {
+			tnRow.Value(tnStatus)
+		}
 		mobileRow(c.Key("forwards"), "端口转发", "", "", linkSymbol, func() { a.openPortForwards(a.devices) })
 		if a.setupError != "" {
 			label(c, a.setupError, 13, p.warning).Padding(6, 12)
 		}
 	})
 	mobilePullToRefresh(c, scroll, "devices", false, func() {
+		a.wakeTailnetForForeground()
 		a.refreshSessionCatalogs()
 		a.retryDisconnectedPoolDevices()
 		a.refresh()

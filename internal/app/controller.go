@@ -1590,6 +1590,9 @@ func (c *Controller) Run(ctx context.Context) {
 			finishUpload(result)
 		case <-pathChanges:
 			c.publishPaths()
+			if client == nil && c.paths != nil && c.paths.preferred(time.Now()) != "" {
+				lastAttempt = time.Time{}
+			}
 		case result := <-pathHandoffs:
 			pathHandoffs = nil
 			if commandReplies == nil && readinessResults == nil || result.err != nil {
@@ -2195,6 +2198,9 @@ func (c *Controller) Run(ctx context.Context) {
 			if job.Method == "$reconnect" {
 				disconnected()
 				lastAttempt = time.Time{}
+				if c.paths != nil {
+					c.paths.wakeRoutes()
+				}
 				continue
 			}
 			if job.Method == "$visible" {

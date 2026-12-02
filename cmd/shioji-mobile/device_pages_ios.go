@@ -32,6 +32,15 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 			if phase == app.ConnectionIdle {
 				status, statusInk = "已连接", p.active
 				diagnostic = ""
+			} else if !a.model.Connected {
+				switch a.deviceTailnetState(a.splitRoot().savedDevice(deviceID)) {
+				case deviceTailnetStarting:
+					status, statusInk = "等待网络", p.secondary
+					diagnostic = "内置 Tailnet 正在启动，就绪后自动连接"
+				case deviceTailnetPaused:
+					status, statusInk = a.tailnetPausedRowLabel(), p.warning
+					diagnostic = "前往 Tailnet 恢复连接后可重新访问此设备"
+				}
 			}
 			mobileDetailRow(c, "连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
 				oneLine(c, status, 13, statusInk)

@@ -12,6 +12,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"shioji/internal/tailnet"
 )
 
 type DeviceSearchHit struct {
@@ -67,7 +68,9 @@ func readVerifiedDevice[T any](ctx context.Context, device SavedDevice, preferre
 			}
 			err = queryErr
 		}
-		lastErr = err
+		if !errors.Is(lastErr, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetStarting) {
+			lastErr = err
+		}
 		if ctx.Err() != nil {
 			return zero, ctx.Err()
 		}

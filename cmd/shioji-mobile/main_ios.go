@@ -222,6 +222,7 @@ func main() {
 			a.loadWorkerPreparations()
 			a.loadSessionPins()
 			a.loadSessionBrowsing()
+			a.loadTailnetLastPeers()
 			a.loadSessionReloads()
 			a.loadNotificationRoutes()
 			if len(a.savedDevices.Devices) == 0 && a.endpoint.Address != "" {
@@ -239,8 +240,10 @@ func main() {
 }
 
 func (a *mobileApp) start() {
+	a.startTailnet()
 	mygo.App.OnDidBecomeActive(func() {
 		a.replyActivation++
+		a.wakeTailnetForForeground()
 		a.retryDisconnectedPoolDevices()
 		a.refreshSessionCatalogs()
 		a.refresh()
@@ -259,7 +262,6 @@ func (a *mobileApp) start() {
 	); err != nil {
 		log.Fatal(err)
 	}
-	a.startTailnet()
 	if !a.preview {
 		if len(a.savedDevices.Devices) > 0 {
 			a.fillConnectionPool()
