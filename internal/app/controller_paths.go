@@ -224,6 +224,9 @@ func (c *Controller) preparePath(ctx context.Context, id, generation string, aft
 			events = append(events, event)
 			snapshot.Sequence = event.Sequence
 		}
+		if page.Sequence > snapshot.Sequence {
+			return nil, snapshot, ready, nil, errors.New("连接交接落后过多，需要刷新快照")
+		}
 	} else if snapshot, err = client.ReadSnapshot(call); err != nil {
 		return nil, snapshot, ready, nil, err
 	}

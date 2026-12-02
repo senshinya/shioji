@@ -55,6 +55,7 @@ type Controller struct {
 	Dial                         func(context.Context) (net.Conn, error)
 	Jobs                         chan Job
 	priorityJobs                 chan Job
+	resumeSignals                chan struct{}
 	workerRepairs                chan Job
 	workerControlJobs            chan Job
 	Updates                      chan Update
@@ -67,8 +68,40 @@ type Controller struct {
 	historyPool                  historyPeerPool
 }
 
+var (
+	// suspendDetectThreshold detects OS app suspension (iOS background freeze)
+	// or system sleep across a select that always listens on the 250ms ticker.
+	suspendDetectThreshold = 15 * time.Second
+	// eventReconnectReplayThreshold suppresses historical notifications on the
+	// first event page after an event stream has been disconnected for at least
+	// this long.
+	eventReconnectReplayThreshold = 10 * time.Second
+	// maxLiveEventLag switches an event watch stream to a full snapshot instead
+	// of replaying large journal backlogs page by page.
+	maxLiveEventLag int64 = 200
+)
+
 func NewController(dir string) *Controller {
-	return &Controller{Directory: dir, workerUpdateDirectory: dir, Jobs: make(chan Job, 16), priorityJobs: make(chan Job, 8), Updates: make(chan Update, 256)}
+	return &Controller{
+		Directory:             dir,
+		workerUpdateDirectory: dir,
+		Jobs:                  make(chan Job, 16),
+		priorityJobs:          make(chan Job, 8),
+		resumeSignals:         make(chan struct{}, 1),
+		Updates:               make(chan Update, 256),
+	}
+}
+
+// ResumeFromBackground forces a clean snapshot resync after the process returns
+// from OS background suspension or sleep.
+func (c *Controller) ResumeFromBackground() {
+	if c == nil || c.resumeSignals == nil {
+		return
+	}
+	select {
+	case c.resumeSignals <- struct{}{}:
+	default:
+	}
 }
 
 func (c *Controller) localRuntimeHostHealth(ctx context.Context) transport.RuntimeHostHealth {
@@ -423,6 +456,9 @@ func (c *Controller) Run(ctx context.Context) {
 	var eventResults <-chan eventResult
 	var stopEvents context.CancelFunc
 	var retryEventsAt time.Time
+	var eventsReconnecting bool
+	var eventsDisconnectedAt time.Time
+	var lastResumeAt time.Time
 	var nextReceiptCheck time.Time
 	receiptInterval := time.Second
 	type receiptCheck struct {
@@ -945,6 +981,8 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		eventResults = nil
 		retryEventsAt = time.Time{}
+		eventsReconnecting = false
+		eventsDisconnectedAt = time.Time{}
 		if client != nil {
 			client.Close()
 		}
@@ -1159,6 +1197,8 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		eventResults = nil
 		retryEventsAt = time.Time{}
+		eventsReconnecting = false
+		eventsDisconnectedAt = time.Time{}
 		old := client
 		client = next
 		observeWorkerBuild()
@@ -1501,11 +1541,14 @@ func (c *Controller) Run(ctx context.Context) {
 			if canResume {
 				var page protocol.EventPage
 				err := current.Call(call, "events", protocol.EventsQuery{After: cursor, Generation: gen}, &page)
+				last := cursor
 				continuous := page.Generation == gen
 				for i, event := range page.Events {
 					continuous = continuous && event.Sequence == cursor+int64(i)+1
+					last = event.Sequence
 				}
-				if err == nil && continuous {
+				caughtUp := page.Sequence <= last
+				if err == nil && continuous && caughtUp {
 					out.resume = &page
 					out.snapshot = domain.Snapshot{DeviceID: device, Generation: gen}
 				} else {
@@ -1540,11 +1583,37 @@ func (c *Controller) Run(ctx context.Context) {
 			disconnected()
 			return
 		}
-		stopEvents()
+		if stopEvents != nil {
+			stopEvents()
+		}
 		eventResults, stopEvents = nil, nil
 		retryEventsAt = time.Time{}
+		eventsReconnecting = false
+		eventsDisconnectedAt = time.Time{}
 		catalogReady, catalogControls = false, true
 		startCatalog()
+	}
+	resumeAfterSuspend := func() {
+		if !lastResumeAt.IsZero() && time.Since(lastResumeAt) < 2*time.Second {
+			return
+		}
+		lastResumeAt = time.Now()
+		if preparedPath != nil {
+			if preparedPath.next != nil {
+				preparedPath.next.Close()
+			}
+			preparedPath = nil
+		}
+		pathHandoffs = nil
+		requireSnapshot = true
+		catalogReady = false
+		if client != nil || catalogResults != nil {
+			disconnected()
+		}
+		lastAttempt = time.Time{}
+		if c.paths != nil {
+			c.paths.wakeRoutes()
+		}
 	}
 	checkBackground("status", nil)
 	commandJobs := c.commandJobs(ctx)
@@ -1563,12 +1632,16 @@ func (c *Controller) Run(ctx context.Context) {
 		if client != nil && !catalogReady && !catalogControls {
 			jobs = nil
 		}
+		selectStart := time.Now().Round(0)
 		select {
 		case <-ctx.Done():
 			if preparedPath != nil && preparedPath.next != nil {
 				preparedPath.next.Close()
 			}
 			return
+		case <-c.resumeSignals:
+			resumeAfterSuspend()
+			continue
 		case phase := <-uploadProgress:
 			state := *service
 			state.UploadPhase = phase
@@ -1595,6 +1668,13 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 		case result := <-pathHandoffs:
 			pathHandoffs = nil
+			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
+				if result.next != nil {
+					result.next.Close()
+				}
+				resumeAfterSuspend()
+				continue
+			}
 			if commandReplies == nil && readinessResults == nil || result.err != nil {
 				adoptPath(result)
 			} else {
@@ -1645,6 +1725,10 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 		case result := <-catalogResults:
 			catalogResults = nil
+			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
+				resumeAfterSuspend()
+				continue
+			}
 			if result.client != client {
 				continue
 			}
@@ -1725,6 +1809,8 @@ func (c *Controller) Run(ctx context.Context) {
 				replayThrough = 0
 			}
 			if client.Minor >= 1 {
+				eventsReconnecting = false
+				eventsDisconnectedAt = time.Time{}
 				eventResults, stopEvents = c.observeEvents(ctx, snapshot.DeviceID, generation, sequence)
 				if stopHealth != nil {
 					stopHealth()
@@ -1736,8 +1822,25 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 			lastReadiness = time.Now()
 		case result := <-eventResults:
+			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
+				resumeAfterSuspend()
+				continue
+			}
 			if result.err == nil {
-				if !applyPage(result.page) {
+				last := sequence
+				if len(result.page.Events) > 0 {
+					last = result.page.Events[len(result.page.Events)-1].Sequence
+				}
+				lag := result.page.Sequence - last
+				if eventsReconnecting && lag > 0 || lag > maxLiveEventLag {
+					refreshCatalog()
+					continue
+				}
+				suppressReplay := eventsReconnecting && !eventsDisconnectedAt.IsZero() &&
+					time.Now().Round(0).Sub(eventsDisconnectedAt) >= eventReconnectReplayThreshold
+				eventsReconnecting = false
+				eventsDisconnectedAt = time.Time{}
+				if !applyPage(result.page, suppressReplay) {
 					refreshCatalog()
 				} else {
 					eventRetry = time.Second
@@ -1751,12 +1854,22 @@ func (c *Controller) Run(ctx context.Context) {
 				refreshCatalog()
 				continue
 			}
-			stopEvents()
+			if stopEvents != nil {
+				stopEvents()
+			}
 			eventResults, stopEvents = nil, nil
+			eventsReconnecting = true
+			if eventsDisconnectedAt.IsZero() {
+				eventsDisconnectedAt = time.Now().Round(0)
+			}
 			retryEventsAt = time.Now().Add(eventRetry)
 			eventRetry = min(15*time.Second, 2*eventRetry)
 		case observed := <-readinessResults:
 			readinessResults = nil
+			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
+				resumeAfterSuspend()
+				continue
+			}
 			if observed.client != client {
 				continue
 			}
@@ -2270,6 +2383,10 @@ func (c *Controller) Run(ctx context.Context) {
 				c.post(func(m *Model) { m.ConnectionError = err.Error() })
 			}
 		case <-ticker.C:
+			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
+				resumeAfterSuspend()
+				continue
+			}
 			if client == nil {
 				observeDetachedService()
 				if service != nil && service.Phase == WorkerUpdating && !updateStarted.IsZero() && time.Since(updateStarted) > 35*time.Second {

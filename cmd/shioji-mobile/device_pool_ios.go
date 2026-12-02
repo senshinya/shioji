@@ -666,6 +666,19 @@ func (a *mobileApp) retryDisconnectedPoolDevices() {
 	}
 }
 
+func (a *mobileApp) resyncPoolDevicesAfterBackground() {
+	for _, dev := range a.allPoolDevices() {
+		if dev.preview {
+			continue
+		}
+		if dev.controller != nil {
+			dev.controller.ResumeFromBackground()
+		} else if !dev.model.Connected && dev.endpoint.Address != "" {
+			dev.connect(dev.endpoint)
+		}
+	}
+}
+
 func (a *mobileApp) updatePoolAuthenticatedPaths() {
 	root := a.splitRoot()
 	for _, dev := range root.allPoolDevices() {

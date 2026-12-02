@@ -479,6 +479,11 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		snapshot: detail.Sequence, activation: a.replyActivation}
 	// UIKit keeps a pushed page mounted while another view is in front.
 	front := parent == nil || parent != a.chat || c.WindowActive()
+	refreshMotion := ui.Local(frame, "transcript-refresh-motion", func() conversationui.TranscriptRefreshMotion {
+		return conversationui.TranscriptRefreshMotion{}
+	})
+	refreshAllow := preview == nil && find == nil && front && initial.caption == "" && !*emergingFade && !c.Preferences().ReduceMotion
+	refreshMotion.Observe(c, frame, sid, detail, items, refreshAllow, emerging)
 	reopening := preview == nil && a.model.FoldToolHistory[sid]
 	if reopening && detail.Session.ID != "" {
 		delete(a.model.FoldToolHistory, sid)
@@ -712,7 +717,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	state.FollowAnimation = nil
 	// Measure the cached tail while disconnected or awaiting history, so a
 	// background refresh has a starting position. Item entrances remain live-only.
-	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil {
+	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil && !refreshMotion.Swapping() {
 		state.FollowAnimation = &conversationui.TranscriptFollowAnimation
 	}
 	sendMotion := initial.motion

@@ -9,9 +9,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
+
+const connectionNoticeBusyDelay = 450 * time.Millisecond
 
 func (a *mobileApp) connectionPhase() app.ConnectionPhase {
 	phase := a.model.ConnectionPhase
@@ -44,12 +47,26 @@ func mobileConnectionLabel(phase app.ConnectionPhase) string {
 }
 
 func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
+	delayKey := "connection-notice-delay:" + a.endpoint.DeviceID
 	if a.endpoint.Address == "" && !a.preview {
+		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
 		return
 	}
 	phase := a.connectionPhase()
 	message := mobileConnectionLabel(phase)
 	if message == "" {
+		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
+		return
+	}
+	tailnetPaused := false
+	if !a.model.Connected {
+		tailnetPaused = a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) == deviceTailnetPaused
+	}
+	// Defer transient reconnect/sync banners briefly when cached content is
+	// already on screen so fast background resumes do not push the transcript.
+	deferring := !a.preview && a.model.Snapshot.DeviceID != "" &&
+		phase != app.ConnectionUnavailable && phase != app.ConnectionSyncFailed && !tailnetPaused
+	if !conversationui.DeferredNoticeVisible(c, delayKey, true, deferring, connectionNoticeBusyDelay) {
 		return
 	}
 	p := palette(c)

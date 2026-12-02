@@ -112,6 +112,8 @@ type mobileShared struct {
 	keyboardMotion            mobileKeyboardMotion
 	searchAnchor              ui.Rect
 	replyActivation           uint64
+	backgroundedAt            time.Time
+	backgroundResyncAt        time.Time
 	findShortcutPage          *mygo.Window
 	parallelFindHandle        ui.Handle
 	preview                   bool
@@ -239,12 +241,31 @@ func main() {
 	mygo.App.Run()
 }
 
+const mobileBackgroundResyncThreshold = 10 * time.Second
+
 func (a *mobileApp) start() {
 	a.startTailnet()
+	mygo.Power.OnSuspend(func() {
+		a.backgroundedAt = time.Now().Round(0)
+	})
+	mygo.Power.OnResume(func() {
+		away := time.Duration(0)
+		if !a.backgroundedAt.IsZero() {
+			away = time.Now().Round(0).Sub(a.backgroundedAt)
+			a.backgroundedAt = time.Time{}
+		}
+		if away >= mobileBackgroundResyncThreshold {
+			a.backgroundResyncAt = time.Now()
+			a.wakeTailnetForForeground()
+			a.resyncPoolDevicesAfterBackground()
+		}
+	})
 	mygo.App.OnDidBecomeActive(func() {
 		a.replyActivation++
 		a.wakeTailnetForForeground()
-		a.retryDisconnectedPoolDevices()
+		if a.backgroundResyncAt.IsZero() || time.Since(a.backgroundResyncAt) >= 2*time.Second {
+			a.retryDisconnectedPoolDevices()
+		}
 		a.refreshSessionCatalogs()
 		a.refresh()
 	})
