@@ -111,12 +111,12 @@ Shioji 将执行权留在目标设备上——每台执行 Mac 运行独立的�
 
 Shioji 会动态探测所属设备上已安装的 Agent 版本与能力目录，不强绑定单一 CLI 版本，也不会静默安装或覆盖你本机的第三方工具。
 
-| Agent / Profile | 接入方式 | 特色能力 |
-| :--- | :--- | :--- |
-| **Codex** | 目标设备上的 `codex` app-server（基线 `0.166.0`，已通过 `0.167.0` 实测） | 多账号 Profile、Goal 模式（`/goal`）、结构化 `commandActions` 读/搜/列目录识别、实时思考摘要、账号额度监控、历史导入 |
-| **Claude Code** | 官方 Claude Agent SDK（账号 / 自定义 Anthropic API Profile） | `TodoWrite` / `Task*` 任务清单投影、子 Agent 与后台任务自动续跑、多问题分页交互、`~/.claude/skills` 发现、按模型推理档位 |
-| **Antigravity** | 目标设备已安装并授权的 `agy` CLI | 思考摘要、会话内切换权限模式、只读历史导入、账号额度轮询 |
-| **DeepSeek & 自定义 API** | Responses API / Anthropic API 兼容端点（支持公网 / 局域网 / 本机 HTTP） | 自定义图标与模型探测、DeepSeek 余额查询、按模型配置思考档位与 Fast Mode |
+| Agent / Profile | 接入方式 |
+| :--- | :--- |
+| **Codex** | 目标设备上的 `codex` app-server（支持多账号 Profile；协议基线 `0.166.0`，已实测 `0.167.0`） |
+| **Antigravity** | 目标设备已安装并授权的 `agy` CLI |
+| **DeepSeek** | API Key + 目标设备上的 `codex` app-server（Responses API） |
+| **自定义 API（含 Claude Code）** | **Anthropic API** 由官方 Claude Agent SDK / Claude Code 驱动（暂仅支持 API Profile，不含账号登录）；**Responses API** 由 Codex app-server 驱动；支持公网、局域网与本机 HTTP 端点 |
 
 ---
 
