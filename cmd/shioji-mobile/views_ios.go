@@ -411,6 +411,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		older, newer = false, false
 	}
 	frame := ui.Column(entryLayer.Key("transcript")).Grow(1).Basis(0).MinHeight(0)
+	prefetch := ui.Local(frame, "history-prefetch", func() transcriptPrefetch { return transcriptPrefetch{} })
+	current := func() bool {
+		if interactive || a.isParallelPane() {
+			return a.model.SessionID == sid
+		}
+		return parent == a.detail && a.parallel == sid && a.review == nil
+	}
+	a.reloadInvalidatedTranscript(parent, detail, prefetch, current, parent != nil && preview == nil && historyActions && historyVisual == nil)
 	var submission *mobileSubmissionProgress
 	if draft != nil && preview == nil && !newer {
 		submission = ui.Local(frame, "submission-progress", func() mobileSubmissionProgress { return mobileSubmissionProgress{} })
@@ -837,13 +845,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		if find != nil {
 			target, reveal = "", false
 		}
-	}
-	prefetch := ui.Local(frame, "history-prefetch", func() transcriptPrefetch { return transcriptPrefetch{} })
-	current := func() bool {
-		if interactive || a.isParallelPane() {
-			return a.model.SessionID == sid
-		}
-		return parent == a.detail && a.parallel == sid && a.review == nil
 	}
 	tail := ui.Local(frame, "reply-tail", func() replyTail { return replyTail{} })
 	readVisit := ui.Local(frame, "completion-read", func() [3]string { return [3]string{} })

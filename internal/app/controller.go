@@ -1613,6 +1613,10 @@ func (c *Controller) Run(ctx context.Context) {
 			disconnected()
 			return
 		}
+		cancelHistory(nil)
+		for id, phase := range history {
+			history[id] = phase.invalidated()
+		}
 		if stopEvents != nil {
 			stopEvents()
 		}

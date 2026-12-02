@@ -42,6 +42,24 @@ func (p *transcriptPrefetch) stop() {
 	}
 }
 
+func (a *mobileApp) reloadInvalidatedTranscript(parent *mygo.Window, detail domain.SessionDetail, p *transcriptPrefetch,
+	current func() bool, allow bool) {
+	h := detail.History
+	if !allow || a.preview || a.controller == nil || h == nil || !h.Invalidated ||
+		!a.model.Connected || a.model.ConnectionPhase != app.ConnectionIdle || a.model.WorkerMinor < 37 {
+		return
+	}
+	sid := detail.Session.ID
+	if sid == "" {
+		return
+	}
+	if read := a.model.HistoryReads[sid]; read != nil && (read.Pending || read.Error != "") {
+		return
+	}
+	p.stop()
+	p.cancel = a.beginTranscriptHistory(sid, detail, domain.HistoryQuery{}, parent, current, func(error) { p.cancel = nil })
+}
+
 func (a *mobileApp) prefetchTranscript(c *ui.Context, list ui.Element, state *ui.ListState, p *transcriptPrefetch,
 	parent *mygo.Window, detail domain.SessionDetail, current func() bool, allow bool) {
 	list.OnUnmount(p.stop)
