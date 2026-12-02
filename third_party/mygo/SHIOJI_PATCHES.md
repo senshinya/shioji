@@ -241,3 +241,14 @@ identity.
 
 The iOS host forwards notification responses from scene connection options
 and coalesces the matching notification delegate callback.
+
+The macOS self-updater stages updates under `~/Library/Caches/<bundleID>/updates`
+(instead of `/Applications/.mygo-update-*`), performs an atomic bundle swap via
+`unix.RenamexNp(..., unix.RENAME_SWAP)` in a detached helper binary
+(`--mygo-apply-update` via `RunUpdateHelper` / `IsUpdateHelper`) with no
+intermediate uninstall window, unregisters the displaced bundle with
+`lsregister -u`, refreshes the updated bundle with `lsregister -f` before
+relaunching via `/usr/bin/open` (without `-n`, preserving the Dock tile), and
+cleans up the staging directory. This avoids corrupting macOS Local Network
+privacy (`nehelper` UUID cache) across app upgrades. Covered by
+`updater_validation_test.go`.

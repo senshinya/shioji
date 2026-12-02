@@ -15,6 +15,7 @@ import (
 	"shioji/internal/background"
 	"shioji/internal/diagram"
 	"shioji/internal/permissionflow"
+	"shioji/internal/runtimehost"
 	"shioji/internal/transport"
 	presentation "shioji/internal/ui"
 )
@@ -26,6 +27,9 @@ func main() {
 	}
 }
 func run() error {
+	if mygo.IsUpdateHelper(os.Args[1:]) {
+		return mygo.RunUpdateHelper(os.Args[2:])
+	}
 	if diagram.IsHelper(os.Args[1:]) {
 		if len(os.Args) != 3 {
 			return fmt.Errorf("invalid diagram helper arguments")
@@ -34,6 +38,9 @@ func run() error {
 	}
 	if background.IsHelper(os.Args[1:]) {
 		return background.RunHelper(os.Args[2:])
+	}
+	if runtimehost.IsHelper(os.Args[1:]) {
+		return runtimehost.Run(os.Args[1:])
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -62,6 +69,7 @@ func run() error {
 	controller.AttachTailnet(transport.NewNetworkClient(nodeDir, *workerBin, *networkBin))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go transport.CleanupLegacyAppRuntimes(ctx, *dir, nodeDir, *workerBin)
 	controllerDone := make(chan struct{})
 	go func() {
 		defer close(controllerDone)

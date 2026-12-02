@@ -259,8 +259,44 @@ func TestIsAppHostGUIRunningDetectsExactBundleExecutable(t *testing.T) {
 		t.Fatal("matched a different bundle's shioji binary")
 	}
 
-	// Launching appHost's own Contents/MacOS/shioji must match.
-	guiProc := exec.Command(guiBin, "60")
+	// Single-binary background runtime/network helper invocations of
+	// Contents/MacOS/shioji must NOT be mistaken for a running desktop GUI.
+	// Build a small sleeper binary at guiBin that ignores all flags so we can
+	// verify real kern.procargs2 argument filtering for single-binary helpers.
+	sleeperSrc := filepath.Join(root, "sleeper.go")
+	if err := os.WriteFile(sleeperSrc, []byte("package main\nimport \"time\"\nfunc main(){time.Sleep(60*time.Second)}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(guiBin); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-o", guiBin, sleeperSrc).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", guiBin).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	for _, helperArgs := range [][]string{
+		{"--serve", "--state-dir", root},
+		{"--network-serve", "--network-dir", root},
+		{"--background-service", "--action", "status"},
+		{"--mygo-apply-update"},
+	} {
+		helperProc := exec.Command(guiBin, helperArgs...)
+		if err := helperProc.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if isAppHostGUIRunning(appHost) {
+			_ = helperProc.Process.Kill()
+			_ = helperProc.Wait()
+			t.Fatalf("helper invocation %v was mistaken for a running GUI", helperArgs)
+		}
+		_ = helperProc.Process.Kill()
+		_ = helperProc.Wait()
+	}
+
+	// Launching appHost's own Contents/MacOS/shioji without helper flags must match.
+	guiProc := exec.Command(guiBin)
 	if err := guiProc.Start(); err != nil {
 		t.Fatal(err)
 	}

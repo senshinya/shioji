@@ -281,10 +281,16 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	if err != nil {
 		return err
 	}
-	// Next to the app, so that it can be renamed into place.
-	work, err := os.MkdirTemp(filepath.Dir(target), workPattern(target))
+	stagingParent := filepath.Dir(target)
+	if runtime.GOOS == "darwin" {
+		stagingParent = darwinStagingParent(target)
+	}
+	// On macOS, stage outside /Applications (under ~/Library/Caches when on the
+	// same volume) so LaunchServices does not index temporary or retained bundles;
+	// on other platforms stage next to the app so renames stay on one volume.
+	work, err := os.MkdirTemp(stagingParent, workPattern(target))
 	if err != nil {
-		return fmt.Errorf("cannot write next to the app: %w", err)
+		return fmt.Errorf("cannot create update staging directory: %w", err)
 	}
 	staged := false
 	defer func() {
@@ -431,6 +437,31 @@ type stagedUpdate struct {
 // was, got a second tile.
 var pendingUpdate atomic.Pointer[stagedUpdate]
 
+// UpdateHelperArgument is the leading CLI flag used by macOS native update
+// helpers to atomically swap the staged bundle with RENAME_SWAP and refresh
+// LaunchServices after the GUI process exits.
+const UpdateHelperArgument = "--mygo-apply-update"
+
+var nativeUpdateHelper atomic.Bool
+
+// EnableNativeUpdateHelper opts into executing the staged bundle's own
+// executable with UpdateHelperArgument (handled via IsUpdateHelper /
+// RunUpdateHelper before GUI initialization) so macOS updates replace the app
+// atomically via RENAME_SWAP and refresh LaunchServices without /bin/sh mv.
+func EnableNativeUpdateHelper() { nativeUpdateHelper.Store(true) }
+
+// IsUpdateHelper reports whether args invoke the macOS native update helper.
+// Call this in main() before initializing GUI state or AppKit.
+func IsUpdateHelper(args []string) bool {
+	return len(args) > 0 && args[0] == UpdateHelperArgument
+}
+
+// RunUpdateHelper executes the macOS native update helper for args following
+// UpdateHelperArgument.
+func RunUpdateHelper(args []string) error {
+	return runDarwinUpdateHelper(args)
+}
+
 // appPid is the process whose exit a staged update waits for: the app's,
 // which tests replace.
 var appPid = os.Getpid()
@@ -446,7 +477,12 @@ func stageBundle(work, dir, target string) error {
 		return errors.New("the update holds no app bundle")
 	}
 	p := &stagedUpdate{work: work, bundle: filepath.Join(dir, entries[0].Name()), target: target}
-	p.helper = exec.Command("/bin/sh", "-c", installAfterExit, "mygo-update", strconv.Itoa(appPid), p.target, p.bundle, p.work)
+	if runtime.GOOS == "darwin" {
+		p.helper = darwinHelperCommand(appPid, p.target, p.bundle, p.work)
+	}
+	if p.helper == nil {
+		p.helper = exec.Command("/bin/sh", "-c", installAfterExit, "mygo-update", strconv.Itoa(appPid), p.target, p.bundle, p.work)
+	}
 	if err := p.helper.Start(); err != nil {
 		return err
 	}
@@ -458,28 +494,28 @@ func stageBundle(work, dir, target string) error {
 	return nil
 }
 
-// installAfterExit is the script of /bin/sh that installs a staged update:
-// with the pid of the app, the target, bundle and work of the update, it
-// waits for the app to exit, swaps the bundles, putting the old one back
-// if the new one cannot be moved in, and opens the app again when Relaunch
-// asked for it (relaunchUpdated), with the arguments of open that
-// work/relaunch sets: Relaunch's arguments are known only then. Through
-// Launch Services, as openBundle, but without -n: the app has exited, and
-// the Dock gives the new version the app's tile.
-//
-// The previous bundle is retained at $work/old.app (preserving its .app
-// structure) until no process is still executing from its Contents/MacOS
-// directory. Unlinking a still-running background host (such as a LaunchAgent
-// bundled inside the app) breaks macOS TCC proc_pidpath_audittoken() checks.
+// installAfterExit is the fallback /bin/sh script that installs a staged update
+// when the native Go helper is not enabled. It waits for the app to exit, swaps
+// the bundles, refreshes LaunchServices, opens the app again when Relaunch
+// asked for it, and retains $work/old.app until no process is executing from
+// its Contents/MacOS directory.
 const installAfterExit = `pid=$1 target=$2 new=$3 work=$4
 trap '' HUP
 while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 if mv "$target" "$work/old.app"; then
-	mv "$new" "$target" || mv "$work/old.app" "$target"
+	if mv "$new" "$target"; then
+		if [ -x "$lsreg" ] && [ -f "$target/Contents/Info.plist" ]; then
+			[ -f "$work/old.app/Contents/Info.plist" ] && "$lsreg" -u "$work/old.app" >/dev/null 2>&1 || true
+			"$lsreg" -f "$target" >/dev/null 2>&1 || true
+		fi
+	else
+		mv "$work/old.app" "$target"
+	fi
 fi
 relaunch=
 if [ -e "$work/relaunch" ]; then relaunch=1; . "$work/relaunch"; fi
-rm -rf "$work/relaunch" "$work/app" "$work/update.tar.gz" "$work/update.delta"
+rm -rf "$work/relaunch" "$work/relaunch.json" "$work/app" "$work/update.tar.gz" "$work/update.delta"
 if [ -n "$relaunch" ]; then /usr/bin/open "$@" >/dev/null 2>&1; fi
 if [ -d "$work/old.app/Contents/MacOS" ]; then
 	set --
@@ -495,6 +531,9 @@ if [ -d "$work/old.app/Contents/MacOS" ]; then
 		done
 	done
 fi
+if [ -x "$lsreg" ] && [ -f "$work/old.app/Contents/Info.plist" ]; then
+	"$lsreg" -u "$work/old.app" >/dev/null 2>&1 || true
+fi
 rm -rf "$work"
 `
 
@@ -502,7 +541,18 @@ rm -rf "$work"
 // it has installed the update, with args, reporting whether there is one.
 func relaunchUpdated(args []string) bool {
 	p := pendingUpdate.Load()
-	return p != nil && os.WriteFile(filepath.Join(p.work, "relaunch"), []byte(setArgs(openArgs(p.target, args))), 0o644) == nil
+	if p == nil {
+		return false
+	}
+	open := openArgs(p.target, args)
+	rawJSON, err := json.Marshal(open)
+	if err != nil {
+		return false
+	}
+	if err := os.WriteFile(filepath.Join(p.work, "relaunch.json"), rawJSON, 0o644); err != nil {
+		return false
+	}
+	return os.WriteFile(filepath.Join(p.work, "relaunch"), []byte(setArgs(open)), 0o644) == nil
 }
 
 // openArgs returns the arguments of /usr/bin/open that open the app bundle

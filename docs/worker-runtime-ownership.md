@@ -4,17 +4,17 @@ macOS 文件隐私权限以实际负责进程的应用身份核验。SSH、`sets
 
 ## 宿主与启动
 
-当设备已安装同签名团队的新版 `Shioji.app`（`dev.shioji.app`）时，执行服务的登录 LaunchAgent（`dev.shioji.app.agent.plist`）与 `shioji-runtime` 直接内嵌在 `Shioji.app` 中：
+当设备已安装同签名团队的新版 `Shioji.app`（`dev.shioji.app`）时，执行服务（`dev.shioji.app.agent.plist`）与 Tailnet 网络服务（`dev.shioji.app.network.plist`）均由 `Shioji.app` 主二进制 `Contents/MacOS/shioji` 统一承载，避免同 Bundle 内多二进制或嵌套 `.app` 破坏 macOS 本地网络权限（`nehelper` UUID 缓存）和完全磁盘访问权限：
 
-- 用户只需在系统设置中为 **Shioji** 授予一次完全磁盘访问权限，桌面应用与后台执行服务（含远程热更新到 `updates/<buildId>/shioji-worker` 的版本）共用同一权限身份。
-- `Shioji.app/Contents/MacOS/shioji --background-service --action <status|register|unregister>` 负责 `SMAppService` 注册管理，并在首次注册或 `RuntimeHostRegistrationRefresh` 升级接管期间自动注销旧版独立 `Shioji Runtime.app` 注册，避免双代理并存。
-- 后台托管模式由 `launchd` 以 `BundleProgram = Contents/MacOS/shioji-runtime` 直接启动，无 Dock 图标；本机非托管按需模式在 `Shioji.app` 进程内直接启动 `shioji-runtime --serve --on-demand` 继承 `dev.shioji.app` 权限且无 Dock 图标。
+- 用户只需在系统设置中为 **Shioji** 授予一次完全磁盘访问权限与本地网络权限；桌面应用、后台执行服务（含远程热更新到 `updates/<buildId>/shioji-worker` 的版本）与 Tailnet 网络服务共用同一 `dev.shioji.app` 身份与单一主可执行文件 Mach-O UUID。
+- `Shioji.app/Contents/MacOS/shioji --background-service [--plist <plist>] --action <status|register|unregister>` 负责 `SMAppService` 注册管理，并在首次注册或 `RuntimeHostRegistrationRefresh` 升级接管期间自动注销旧版独立 `Shioji Runtime.app` 注册，避免双代理并存。
+- 后台托管执行模式由 `launchd` 以 `BundleProgram = Contents/MacOS/shioji`（`--serve`，`Interactive`）直接启动，无 Dock 图标；Tailnet 网络服务以 `BundleProgram = Contents/MacOS/shioji`（`--network-serve`，`Background`）直接启动，并将节点私钥一次性迁移至 `dev.shioji.app` 专属 Keychain 条目（`Shioji.Tailnet.app`）；本机非托管按需模式在 `Shioji.app` 进程内直接启动 `shioji --serve --on-demand` 继承 `dev.shioji.app` 权限且无 Dock 图标。
+- `Shioji.app` 内置的独立运行时制品以纯 tar 归档（`Contents/Resources/shioji-runtime.tar`）存放，不在 `Shioji.app` 内保留展开的嵌套 `.app`，防止 LaunchServices 扫描到额外 bundle。
 
 未安装 `Shioji.app` 的远程无界面 Mac 以及非 `Shioji.app` 进程发起的非托管 SSH 按需启动，继续回退到独立签名的 `Shioji Runtime.app`（`dev.shioji.runtime`）：
 
-- 执行 Runtime 制品保存在设备用户的 `Runtime/Execution/<摘要>/Shioji Runtime.app`，所属 worker 的 `execution-host.json` 记录所选制品。制品经过摘要、签名、Bundle ID 和宿主协议核对后，才可用于接管。
-- 正式独立宿主使用 `Runtime/Shioji Runtime.app` 路径。更新采用签名完整包的原子替换，不注销后台项目，不停止运行中的执行或网络服务。
-- Tailnet 网络服务（`dev.shioji.network.agent.plist`）继续固定保留在 `Runtime/Network/<摘要>/Shioji Runtime.app`，以维持既有 `dev.shioji.runtime` Keychain 访问控制并避免重复密码弹窗。
+- 执行 Runtime 制品以纯归档形式保存在设备用户的 `Runtime/Execution/<摘要>/shioji-runtime.tar`，所属 worker 的 `execution-host.json` 记录所选归档及摘要，不在 `Runtime/Execution/` 下保留展开的 `.app` 目录。制品经过摘要、签名、Bundle ID 和宿主协议核对后，才可用于接管。
+- 正式独立宿主固定收敛在单一路径 `Runtime/Shioji Runtime.app`（同时承载无界面设备的执行与网络服务）。更新采用临时目录准备后 `RENAME_SWAP` 原子替换并刷新 LaunchServices（`lsregister -f`），不注销后台项目，不停止运行中的执行或网络服务，并自动清理旧版本遗留的 `Runtime/Network/<摘要>/` 与 `Runtime/Execution/<摘要>/Shioji Runtime.app`。
 
 Runtime 选择并核验实际 worker 构建，由该构建提供 supervisor 实现；宿主自身保持为负责应用。worker 的 `runtimeHost` 声明接管能力，`runtimeHosted` 表示当前运行代次由 Runtime 启动；二者不等同于登录服务开关 `managed`。
 

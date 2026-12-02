@@ -40,27 +40,26 @@ trap '/bin/rm -rf "$stage"' EXIT
 /bin/cat > "$stage/runtime.tar"
 actual=$(/usr/bin/shasum -a 256 "$stage/runtime.tar")
 [ "${actual%% *}" = ` + shellQuote(digest) + ` ]
-target="$root/` + digest + `/Shioji Runtime.app"
-if [ ! -e "$target" ]; then
-  /bin/mkdir "$stage/Shioji Runtime.app"
-  /usr/bin/tar -xf "$stage/runtime.tar" -C "$stage/Shioji Runtime.app"
-  /usr/bin/codesign --verify --deep --strict "$stage/Shioji Runtime.app"
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$stage/Shioji Runtime.app/Contents/Info.plist")" = dev.shioji.runtime ]
-  "$stage/Shioji Runtime.app/Contents/MacOS/shioji-runtime" --execution-describe > "$stage/description.json"
-  [ "$(/usr/bin/plutil -extract Version raw "$stage/description.json")" = 1 ]
-  [ "$(/usr/bin/plutil -extract Role raw "$stage/description.json")" = execution ]
-  /bin/mkdir -p "$root/` + digest + `"
-  /bin/mv -n "$stage/Shioji Runtime.app" "$target"
-fi
-[ -d "$target" ] && [ ! -L "$target" ]
-/usr/bin/codesign --verify --deep --strict "$target"
-[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" = dev.shioji.runtime ]
-"$target/Contents/MacOS/shioji-runtime" --execution-describe > "$stage/description.json"
+target_dir="$root/` + digest + `"
+target="$target_dir/shioji-runtime.tar"
+/bin/mkdir "$stage/Shioji Runtime.app"
+/usr/bin/tar -xf "$stage/runtime.tar" -C "$stage/Shioji Runtime.app"
+/usr/bin/codesign --verify --deep --strict "$stage/Shioji Runtime.app"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$stage/Shioji Runtime.app/Contents/Info.plist")" = dev.shioji.runtime ]
+"$stage/Shioji Runtime.app/Contents/MacOS/shioji-runtime" --execution-describe > "$stage/description.json"
 [ "$(/usr/bin/plutil -extract Version raw "$stage/description.json")" = 1 ]
 [ "$(/usr/bin/plutil -extract Role raw "$stage/description.json")" = execution ]
+/bin/mkdir -p "$target_dir"
+if [ ! -e "$target" ]; then
+  /bin/mv -n "$stage/runtime.tar" "$target"
+fi
+[ -f "$target" ] && [ ! -L "$target" ]
+verify=$(/usr/bin/shasum -a 256 "$target")
+[ "${verify%% *}" = ` + shellQuote(digest) + ` ]
 record=$(/usr/bin/mktemp "$worker/.execution-host.XXXXXX")
 printf '%s\n' '<?xml version="1.0"?><plist version="1.0"><dict/></plist>' > "$record"
-/usr/bin/plutil -insert Bundle -string "$target" "$record"
+/usr/bin/plutil -insert Archive -string "$target" "$record"
+/usr/bin/plutil -insert Digest -string ` + shellQuote(digest) + ` "$record"
 /usr/bin/plutil -convert json "$record"
 /bin/mv -f "$record" "$worker/execution-host.json"
 `

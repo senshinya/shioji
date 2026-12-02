@@ -36,6 +36,7 @@ type Snapshot struct {
 	OperationID                              string
 	Authorizing                              bool
 	AuthURL                                  string `json:"-"`
+	HostMigrationRequired                    bool   `json:"-"`
 	Peers                                    []Peer
 	Incoming                                 bool
 	InboundEnabled                           bool

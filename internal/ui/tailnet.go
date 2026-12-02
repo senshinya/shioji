@@ -80,7 +80,11 @@ func (v *View) tailnetAction(kind string) {
 	u.toggleError = ""
 	switch kind {
 	case "pause", "resume":
-		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.State != "Stopped", until: v.frameTime.Add(20 * time.Second)}
+		timeout := 20 * time.Second
+		if kind == "resume" {
+			timeout = 45 * time.Second
+		}
+		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.State != "Stopped", until: v.frameTime.Add(timeout)}
 	case "incoming-on", "incoming-off":
 		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.InboundEnabled, until: v.frameTime.Add(20 * time.Second)}
 	}
@@ -469,6 +473,14 @@ func (v *View) tailnetPage(c *n.Context, t *n.Theme) {
 					message = u.toggleError
 				}
 				v.welcomeError(c, message)
+				if s.HostMigrationRequired {
+					n.Column(c.Key("host-migration")).FillWidth().Margin(12, 0, 0).Gap(6).Children(func() {
+						n.Text(c, "网络服务仍在旧版宿主中运行，请完成一次性迁移以统一应用权限，迁移后后续升级不再重复弹窗。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+						if configurationAction(c, "迁移网络服务").MarginStart(-8).Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(v.Controller == nil || s.State == "Starting" || u.toggle != nil).Clicked() {
+							v.tailnetAction("resume")
+						}
+					})
+				}
 				if s.State != "Running" && s.State != "Stopped" {
 					if configurationAction(c, "重新连接").MarginStart(-8).Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(v.Controller == nil || s.State == "Starting" || u.toggle != nil).Clicked() {
 						v.tailnetAction("resume")
@@ -517,6 +529,9 @@ func (v *View) tailnetConnectionStatus(c *n.Context, t *n.Theme, s tailnet.Snaps
 			color := t.TextMuted
 			if s.State == "Running" {
 				color = t.Success
+				if s.HostMigrationRequired {
+					color = t.Warning
+				}
 			} else if s.Error != "" {
 				color = t.Danger
 			}

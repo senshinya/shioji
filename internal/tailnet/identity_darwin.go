@@ -3,10 +3,13 @@ package tailnet
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -14,6 +17,16 @@ import (
 )
 
 var ErrUserAction = errors.New("Tailnet 身份需要本机授权，请在这台 Mac 上重新连接")
+
+const (
+	legacyKeychainService = "Shioji.Tailnet"
+	appKeychainService    = "Shioji.Tailnet.app"
+
+	secSuccess         = 0
+	secDuplicateItem   = -25299
+	secItemNotFound    = -25300
+	appBundleIDForHost = "dev.shioji.app"
+)
 
 // The network host uses Security.framework directly. It does not initialize
 // MyGo, a renderer, or a GUI application merely to read a Keychain item.
@@ -96,10 +109,14 @@ func DisableKeychainInteraction() error {
 	return nil
 }
 
-func (k *identityKeychain) query(directory string) uintptr {
+func keychainAccount(directory string) string {
+	return fmt.Sprintf("identity-%x", sha256.Sum256([]byte(directory)))
+}
+
+func (k *identityKeychain) query(service, account string) uintptr {
 	q := k.dictCreate(0, 0, k.keys, k.values)
 	k.dictSet(q, k.constant["kSecClass"], k.constant["kSecClassGenericPassword"])
-	for name, value := range map[string]string{"kSecAttrService": "Shioji.Tailnet", "kSecAttrAccount": fmt.Sprintf("identity-%x", sha256.Sum256([]byte(directory)))} {
+	for name, value := range map[string]string{"kSecAttrService": service, "kSecAttrAccount": account} {
 		s := k.stringCreate(0, value, 0x08000100)
 		k.dictSet(q, k.constant[name], s)
 		k.release(s)
@@ -107,55 +124,185 @@ func (k *identityKeychain) query(directory string) uintptr {
 	return q
 }
 
-// IdentityKey preserves the historical service/account and encrypted file.
-// Creation is used only by a user-initiated new enrollment in the network host.
-func IdentityKey(directory string, create bool) ([]byte, error) {
-	k := identitySecurity()
-	if k.err != nil {
-		return nil, ErrUserAction
-	}
-	q := k.query(directory)
+func (k *identityKeychain) readKey(service, account string) ([]byte, int32) {
+	q := k.query(service, account)
 	defer k.release(q)
 	k.dictSet(q, k.constant["kSecReturnData"], k.constant["true"])
 	k.dictSet(q, k.constant["kSecMatchLimit"], k.constant["kSecMatchLimitOne"])
 	var data uintptr
 	status := k.copy(q, &data)
-	if status == 0 && data != 0 {
+	if status == secSuccess && data != 0 {
 		defer k.release(data)
 		n := k.dataLength(data)
 		if n != 32 {
+			return nil, -1
+		}
+		return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(k.dataBytes(data))), n)...), secSuccess
+	}
+	return nil, status
+}
+
+func (k *identityKeychain) writeKey(service, account string, key []byte) int32 {
+	add := k.query(service, account)
+	defer k.release(add)
+	d := k.dataCreate(0, key, len(key))
+	defer k.release(d)
+	k.dictSet(add, k.constant["kSecValueData"], d)
+	return k.add(add, nil)
+}
+
+type keychainOps struct {
+	read  func(service, account string) ([]byte, int32)
+	write func(service, account string, key []byte) int32
+}
+
+var currentBundleID = sync.OnceValue(func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	bundle := filepath.Clean(filepath.Join(filepath.Dir(exe), "..", ".."))
+	if !strings.HasSuffix(bundle, ".app") {
+		return ""
+	}
+	return readPlistString(filepath.Join(bundle, "Contents", "Info.plist"), "CFBundleIdentifier")
+})
+
+func readPlistString(path, key string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	dec := xml.NewDecoder(strings.NewReader(string(data)))
+	depth := 0
+	var currentKey string
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				return ""
+			}
+			return ""
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "dict":
+				depth++
+			case "key":
+				if depth == 1 {
+					var k string
+					if dec.DecodeElement(&k, &t) == nil {
+						currentKey = k
+					}
+				}
+			case "string":
+				if depth == 1 && currentKey == key {
+					var v string
+					if dec.DecodeElement(&v, &t) == nil {
+						return strings.TrimSpace(v)
+					}
+				}
+				if depth == 1 {
+					currentKey = ""
+				}
+			default:
+				if depth == 1 && currentKey != "" {
+					currentKey = ""
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "dict" && depth > 0 {
+				depth--
+			}
+		}
+	}
+}
+
+func keychainServicesForHost(bundleID string) (primary, legacy string) {
+	if bundleID == appBundleIDForHost {
+		return appKeychainService, legacyKeychainService
+	}
+	return legacyKeychainService, ""
+}
+
+func resolveIdentityKey(directory string, create bool, primary, legacy string, ops keychainOps) ([]byte, error) {
+	account := keychainAccount(directory)
+	key, status := ops.read(primary, account)
+	if status == secSuccess && len(key) == 32 {
+		return key, nil
+	}
+	if status != secItemNotFound {
+		return nil, ErrUserAction
+	}
+
+	// When hosted by Shioji.app (dev.shioji.app), transparently migrate any
+	// historical key previously stored under dev.shioji.runtime's service name
+	// into the app-owned service so future updates stay silent without losing
+	// the existing Tailnet node identity or encrypted state.
+	if legacy != "" {
+		legacyKey, legacyStatus := ops.read(legacy, account)
+		if legacyStatus == secSuccess && len(legacyKey) == 32 {
+			writeStatus := ops.write(primary, account, legacyKey)
+			if writeStatus != secSuccess && writeStatus != secDuplicateItem {
+				clear(legacyKey)
+				return nil, ErrUserAction
+			}
+			return legacyKey, nil
+		}
+		if legacyStatus != secItemNotFound {
 			return nil, ErrUserAction
 		}
-		return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(k.dataBytes(data))), n)...), nil
 	}
-	if status != -25300 || !create {
+
+	if !create {
 		return nil, ErrUserAction
 	}
 	if _, err := os.Lstat(filepath.Join(directory, "identity")); !os.IsNotExist(err) {
 		return nil, ErrUserAction
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
+	newKey := make([]byte, 32)
+	if _, err := rand.Read(newKey); err != nil {
 		return nil, err
 	}
-	add := k.query(directory)
-	defer k.release(add)
-	d := k.dataCreate(0, key, len(key))
-	defer k.release(d)
-	k.dictSet(add, k.constant["kSecValueData"], d)
-	status = k.add(add, nil)
-	if status == -25299 {
-		clear(key)
-		return IdentityKey(directory, false)
-	}
-	if status != 0 {
-		clear(key)
+	writeStatus := ops.write(primary, account, newKey)
+	if writeStatus == secDuplicateItem {
+		clear(newKey)
+		existing, retryStatus := ops.read(primary, account)
+		if retryStatus == secSuccess && len(existing) == 32 {
+			return existing, nil
+		}
 		return nil, ErrUserAction
 	}
-	return key, nil
+	if writeStatus != secSuccess {
+		clear(newKey)
+		return nil, ErrUserAction
+	}
+	return newKey, nil
 }
 
-// CheckIdentity never creates, rewrites, promotes or replaces credentials.
+// IdentityKey loads (or creates on initial enrollment) the 32-byte Tailnet
+// master key from macOS Keychain. When running inside Shioji.app, it stores
+// keys under Shioji.Tailnet.app and migrates any legacy Shioji.Tailnet item
+// once without losing the existing node identity.
+func IdentityKey(directory string, create bool) ([]byte, error) {
+	k := identitySecurity()
+	if k.err != nil {
+		return nil, ErrUserAction
+	}
+	primary, legacy := keychainServicesForHost(currentBundleID())
+	return resolveIdentityKey(directory, create, primary, legacy, keychainOps{
+		read:  k.readKey,
+		write: k.writeKey,
+	})
+}
+
+// CheckIdentity never creates, rewrites, promotes or replaces credentials,
+// except for one-time migration of an existing Keychain entry into the
+// Shioji.app-owned service name during authorized preflight.
 func CheckIdentity(directory string, secret func() ([]byte, error)) error {
 	_, err := os.Stat(filepath.Join(directory, "identity"))
 	if os.IsNotExist(err) {

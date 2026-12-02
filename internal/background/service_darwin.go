@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"shioji/internal/domain"
+	"strings"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -21,10 +22,36 @@ import (
 const PlistName = "dev.shioji.runtime.agent.plist"
 const AppPlistName = "dev.shioji.app.agent.plist"
 const NetworkPlistName = "dev.shioji.network.agent.plist"
+const AppNetworkPlistName = "dev.shioji.app.network.plist"
 const HelperArgument = "--background-service"
 
 // IsHelper must be checked before the GUI app opens user state or initializes AppKit.
 func IsHelper(args []string) bool { return len(args) > 0 && args[0] == HelperArgument }
+
+// IsRuntimeHostArgs reports whether CLI arguments invoke an embedded runtime
+// or network service mode (rather than the desktop GUI).
+func IsRuntimeHostArgs(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		clean := strings.TrimLeft(arg, "-")
+		if eq := strings.IndexByte(clean, '='); eq >= 0 {
+			clean = clean[:eq]
+		}
+		switch clean {
+		case "serve",
+			"execution-describe",
+			"network-serve",
+			"network-describe",
+			"network-preflight",
+			"network-prepare",
+			"action":
+			return true
+		}
+	}
+	return false
+}
 
 // RunHelper executes an SMAppService action from the main app executable so
 // backgroundtaskmanagementd attributes the LaunchAgent to Shioji.app.

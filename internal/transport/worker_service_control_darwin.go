@@ -127,7 +127,7 @@ func (s SSH) workerInstallerOperation(ctx context.Context, binary, device string
 			return cmd.ProcessState.ExitCode(), err
 		}}
 		if err := remote.PrepareExecutionRuntime(ctx, func(ctx context.Context) (io.ReadCloser, string, error) {
-			return archiveRuntimeBundle(ctx, bundledRuntime(binary))
+			return openRuntimeArtifact(ctx, binary)
 		}); err != nil {
 			return supervisor.Operation{}, &protocol.RemoteError{Code: "notSent", Message: err.Error()}
 		}

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type SSHHostKey struct {
@@ -232,22 +233,45 @@ func (*SSHHostVerificationRequired) Error() string { return "需要核对 SSH �
 type SSHAuthenticationRequired struct{}
 
 func (*SSHAuthenticationRequired) Error() string { return "需要设置 SSH 密钥" }
+// isTransientLocalNetworkError matches short-lived macOS Local Network privacy
+// rejections (EHOSTUNREACH / "No route to host") that can occur briefly right
+// after an app update while nehelper refreshes its policy or UUID cache.
+func isTransientLocalNetworkError(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "no route to host")
+}
+
 func (s SSH) CheckAuthentication(ctx context.Context) error {
-	cmd, err := s.command(ctx, "/usr/bin/true")
-	if err != nil {
-		return err
-	}
-	var diagnostic bytes.Buffer
-	cmd.Stderr = &boundedWriter{w: &diagnostic, remaining: 4096}
-	if err = cmd.Run(); err == nil {
-		return nil
-	}
-	text := diagnostic.String()
-	if strings.Contains(text, "Host key verification failed") || strings.Contains(text, "REMOTE HOST IDENTIFICATION HAS CHANGED") {
-		return &SSHHostVerificationRequired{}
-	}
-	if strings.Contains(text, "Permission denied (") || strings.Contains(text, "Authentication failed") {
-		return &SSHAuthenticationRequired{}
+	backoffs := []time.Duration{300 * time.Millisecond, 700 * time.Millisecond}
+	var text string
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		cmd, err := s.command(ctx, "/usr/bin/true")
+		if err != nil {
+			return err
+		}
+		var diagnostic bytes.Buffer
+		cmd.Stderr = &boundedWriter{w: &diagnostic, remaining: 4096}
+		if err = cmd.Run(); err == nil {
+			return nil
+		}
+		text = diagnostic.String()
+		if strings.Contains(text, "Host key verification failed") || strings.Contains(text, "REMOTE HOST IDENTIFICATION HAS CHANGED") {
+			return &SSHHostVerificationRequired{}
+		}
+		if strings.Contains(text, "Permission denied (") || strings.Contains(text, "Authentication failed") {
+			return &SSHAuthenticationRequired{}
+		}
+		if attempt < len(backoffs) && isTransientLocalNetworkError(text) && ctx.Err() == nil {
+			timer := time.NewTimer(backoffs[attempt])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		break
 	}
 	return fmt.Errorf("SSH 连接失败：%s", strings.TrimSpace(text))
 }

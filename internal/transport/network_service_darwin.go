@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/sys/unix"
 	"shioji/internal/background"
 	"shioji/internal/diagram"
@@ -90,8 +91,11 @@ func legacyNetworkOwner(p WorkerProcessIdentity, directory string) bool {
 	if p.UID != uint32(os.Getuid()) || !strings.HasPrefix(name, "shioji") || strings.Contains(name, "worker") || strings.Contains(name, "runtime") {
 		return false
 	}
-	if len(p.Arguments) > 1 && (background.IsHelper(p.Arguments[1:]) || diagram.IsHelper(p.Arguments[1:])) {
-		return false
+	if len(p.Arguments) > 1 {
+		args := p.Arguments[1:]
+		if background.IsHelper(args) || background.IsRuntimeHostArgs(args) || diagram.IsHelper(args) || mygo.IsUpdateHelper(args) {
+			return false
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -177,58 +181,175 @@ func inspectNetworkRuntime(ctx context.Context, binary string) error {
 	return nil
 }
 
-// Install the network host alongside, never over, the registered execution
-// bundle. This avoids unregistering or replacing a live worker during migration.
+// isAppHostNetworkBinary reports whether binary is the main executable of a
+// verified Shioji.app bundle that ships dev.shioji.app.network.plist and shares
+// this process's signing team.
+func isAppHostNetworkBinary(ctx context.Context, binary string) bool {
+	if filepath.Base(binary) != "shioji" {
+		return false
+	}
+	bundle := filepath.Clean(filepath.Join(filepath.Dir(binary), "..", ".."))
+	if binary != filepath.Join(bundle, "Contents", "MacOS", "shioji") || isTransientAppPath(bundle) {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	expectedTeam, err := bundleSigningTeam(ctx, exe)
+	if err != nil {
+		return false
+	}
+	if err := verifyAppHostBundle(ctx, bundle, expectedTeam, true); err != nil {
+		return false
+	}
+	return verifyAppHostNetworkSupport(ctx, bundle) == nil
+}
+
+// resolveNetworkHost prefers the installed Shioji.app single binary so Tailnet
+// background networking shares dev.shioji.app's Local Network privacy identity
+// without duplicating or scattering extra .app bundles. When no Shioji.app
+// with dev.shioji.app.network.plist is available, it falls back to installing
+// the standalone Shioji Runtime.app at the fixed Runtime path via RENAME_SWAP.
 func installNetworkRuntime(ctx context.Context, workerBinary string) (string, error) {
-	source := bundledRuntime(workerBinary)
-	if err := verifyRuntimeBundle(ctx, source); err != nil {
+	if appHost := resolveAppHost(ctx, workerBinary); appHost != "" && verifyAppHostNetworkSupport(ctx, appHost) == nil {
+		appBin := filepath.Join(appHost, "Contents", "MacOS", "shioji")
+		if err := inspectNetworkRuntime(ctx, appBin); err == nil {
+			return appBin, nil
+		}
+	}
+	source, cleanup, err := prepareBundledRuntimeSource(ctx, workerBinary)
+	if err != nil {
 		return "", err
 	}
+	defer cleanup()
 	sourceBin := filepath.Join(source, "Contents", "MacOS", "shioji-runtime")
 	if err := inspectNetworkRuntime(ctx, sourceBin); err != nil {
-		return "", err
-	}
-	digest, err := runtimebuild.Digest(sourceBin)
-	if err != nil {
 		return "", err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Network", digest)
-	target := filepath.Join(root, runtimeBundleName)
-	if _, e := os.Lstat(target); os.IsNotExist(e) {
-		if err = os.MkdirAll(root, 0700); err != nil {
-			return "", err
-		}
-		stage, err := os.MkdirTemp(root, ".install-")
-		if err != nil {
-			return "", err
-		}
-		defer os.RemoveAll(stage)
-		copy := filepath.Join(stage, runtimeBundleName)
-		if err = exec.CommandContext(ctx, "/usr/bin/ditto", source, copy).Run(); err != nil {
-			return "", err
-		}
-		if err = verifyRuntimeBundle(ctx, copy); err != nil {
-			return "", err
-		}
-		if err = os.Rename(copy, target); err != nil {
-			return "", err
-		}
-	} else if e != nil {
-		return "", e
-	}
-	if err = verifyRuntimeBundle(ctx, target); err != nil {
+	root := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime")
+	target, err := installStandaloneRuntimeBundle(ctx, root, source)
+	if err != nil {
 		return "", err
 	}
-	bin := filepath.Join(target, "Contents", "MacOS", "shioji-runtime")
-	actual, err := runtimebuild.Digest(bin)
-	if err != nil || actual != digest {
-		return "", errors.New("网络宿主安装内容已改变")
+	return filepath.Join(target, "Contents", "MacOS", "shioji-runtime"), nil
+}
+
+// prepareBundledRuntimeSource returns a verified Shioji Runtime.app directory
+// sourced either from an expanded Resources/Shioji Runtime.app (legacy/dev) or
+// extracted from Resources/shioji-runtime.tar into a temporary staging folder.
+func prepareBundledRuntimeSource(ctx context.Context, workerBinary string) (string, func(), error) {
+	dirSource := bundledRuntime(workerBinary)
+	if st, err := os.Lstat(dirSource); err == nil && st.IsDir() {
+		if err := verifyRuntimeBundle(ctx, dirSource); err != nil {
+			return "", nil, err
+		}
+		return dirSource, func() {}, nil
 	}
-	return bin, nil
+	archivePath := bundledRuntimeArchive(workerBinary)
+	st, err := os.Lstat(archivePath)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", nil, errors.New("缺少签名后台宿主，请更新 Shioji")
+	}
+	tmp, err := os.MkdirTemp("", "shioji-runtime-extract-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	bundle := filepath.Join(tmp, runtimeBundleName)
+	if err := os.Mkdir(bundle, 0700); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	if err := exec.CommandContext(ctx, "/usr/bin/tar", "-xf", archivePath, "-C", bundle).Run(); err != nil {
+		cleanup()
+		return "", nil, errors.New("无法解压签名后台宿主")
+	}
+	if err := verifyRuntimeBundle(ctx, bundle); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return bundle, cleanup, nil
+}
+
+// installStandaloneRuntimeBundle atomically installs or updates the single
+// fixed Runtime/Shioji Runtime.app bundle using RENAME_SWAP and refreshes
+// LaunchServices so macOS does not observe an uninstall window.
+func installStandaloneRuntimeBundle(ctx context.Context, root, source string) (string, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, runtimeBundleName)
+	fd, err := unix.Open(filepath.Join(root, "execution-install.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return "", err
+	}
+	lock := os.NewFile(uintptr(fd), "standalone runtime installation")
+	defer lock.Close()
+	for {
+		if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err == nil {
+			break
+		} else if !errors.Is(err, unix.EWOULDBLOCK) {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	cleanupIdleRuntimeReplaceStages(ctx, root)
+	sourceDigest, err := runtimebuild.Digest(filepath.Join(source, "Contents", "MacOS", "shioji-runtime"))
+	if err != nil {
+		return "", err
+	}
+	existing, err := os.Lstat(target)
+	if err == nil {
+		if !existing.IsDir() {
+			return "", errors.New("后台宿主路径不是普通应用目录")
+		}
+		if verifyRuntimeBundle(ctx, target) == nil {
+			if currentDigest, e := runtimebuild.Digest(filepath.Join(target, "Contents", "MacOS", "shioji-runtime")); e == nil && currentDigest == sourceDigest {
+				return target, nil
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(root, ".runtime-replace-")
+	if err != nil {
+		return "", err
+	}
+	retainStage := false
+	defer func() {
+		if !retainStage {
+			_ = os.RemoveAll(stage)
+		}
+	}()
+	copied := filepath.Join(stage, runtimeBundleName)
+	if err := exec.CommandContext(ctx, "/usr/bin/ditto", source, copied).Run(); err != nil {
+		return "", err
+	}
+	if err := verifyRuntimeBundle(ctx, copied); err != nil {
+		return "", err
+	}
+	if existing == nil {
+		err = os.Rename(copied, target)
+	} else {
+		err = unix.RenamexNp(copied, target, unix.RENAME_SWAP)
+		if err == nil && hasLiveProcessUnder(copied) {
+			retainStage = true
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	darwinLSRegister(ctx, "-f", target)
+	return target, nil
 }
 
 func networkPreflight(ctx context.Context, binary, directory string, explicit bool) error {
@@ -253,8 +374,21 @@ func networkPreflight(ctx context.Context, binary, directory string, explicit bo
 	return nil
 }
 
+func networkAgentPlistForBinary(binary string) string {
+	if filepath.Base(binary) == "shioji" {
+		return background.AppNetworkPlistName
+	}
+	return background.NetworkPlistName
+}
+
 func networkRegistration(ctx context.Context, binary, action string) (domain.BackgroundService, error) {
-	cmd := exec.CommandContext(ctx, binary, "--action", action, "--plist", background.NetworkPlistName)
+	var args []string
+	if filepath.Base(binary) == "shioji" {
+		args = []string{background.HelperArgument, "--action", action, "--plist", background.AppNetworkPlistName}
+	} else {
+		args = []string{"--action", action, "--plist", background.NetworkPlistName}
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	var output bytes.Buffer
 	cmd.Stdout = &boundedWriter{w: &output, remaining: 8192}
 	cmd.Stderr = io.Discard
@@ -344,7 +478,7 @@ type networkHostSelection struct {
 	Binary, Digest string
 }
 
-func readNetworkHostSelection(directory string) (networkHostSelection, error) {
+func readNetworkHostSelectionRaw(directory string) (networkHostSelection, error) {
 	var selected networkHostSelection
 	data, err := os.ReadFile(filepath.Join(directory, "network-host.json"))
 	if err != nil {
@@ -352,6 +486,14 @@ func readNetworkHostSelection(directory string) (networkHostSelection, error) {
 	}
 	if len(data) > 4096 || json.Unmarshal(data, &selected) != nil || selected.Version != 1 || !filepath.IsAbs(selected.Binary) {
 		return selected, errors.New("网络宿主记录无效")
+	}
+	return selected, nil
+}
+
+func readNetworkHostSelection(directory string) (networkHostSelection, error) {
+	selected, err := readNetworkHostSelectionRaw(directory)
+	if err != nil {
+		return selected, err
 	}
 	digest, err := runtimebuild.Digest(selected.Binary)
 	if err != nil || digest != selected.Digest {
@@ -383,11 +525,19 @@ func saveNetworkHostSelection(directory, binary string) error {
 	return os.Rename(f.Name(), filepath.Join(directory, "network-host.json"))
 }
 func verifyInstalledNetworkHost(ctx context.Context, binary string) error {
+	if isAppHostNetworkBinary(ctx, binary) {
+		return nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	root := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Network")
+	runtimeRoot := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime")
+	standaloneBin := filepath.Join(runtimeRoot, runtimeBundleName, "Contents", "MacOS", "shioji-runtime")
+	if filepath.Clean(binary) == standaloneBin {
+		return verifyRuntimeBundle(ctx, filepath.Join(runtimeRoot, runtimeBundleName))
+	}
+	root := filepath.Join(runtimeRoot, "Network")
 	if !strings.HasPrefix(binary, root+string(os.PathSeparator)) || !strings.HasSuffix(binary, "/Shioji Runtime.app/Contents/MacOS/shioji-runtime") {
 		return errors.New("网络服务程序身份不匹配")
 	}
@@ -400,6 +550,115 @@ func verifyInstalledNetworkHost(ctx context.Context, binary string) error {
 		return errors.New("网络服务版本身份不匹配")
 	}
 	return nil
+}
+
+// unregisterStaleLegacyNetworkAgents unregisters any lingering
+// dev.shioji.network.agent login item when migrating to Shioji.app's unified
+// dev.shioji.app.network agent while no legacy network process is running.
+func unregisterStaleLegacyNetworkAgents(ctx context.Context, directory string) {
+	seen := map[string]bool{}
+	tryUnregister := func(candidate string) {
+		clean := filepath.Clean(candidate)
+		if clean == "" || seen[clean] || filepath.Base(clean) != "shioji-runtime" {
+			return
+		}
+		seen[clean] = true
+		if verifyInstalledNetworkHost(ctx, clean) != nil {
+			return
+		}
+		state, err := networkRegistration(ctx, clean, "status")
+		if err != nil {
+			return
+		}
+		if state.State == "enabled" || state.State == "requiresApproval" {
+			_, _ = networkRegistration(ctx, clean, "unregister")
+		}
+	}
+	if selected, err := readNetworkHostSelectionRaw(directory); err == nil {
+		tryUnregister(selected.Binary)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	runtimeRoot := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime")
+	tryUnregister(filepath.Join(runtimeRoot, runtimeBundleName, "Contents", "MacOS", "shioji-runtime"))
+	if entries, err := os.ReadDir(filepath.Join(runtimeRoot, "Network")); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			tryUnregister(filepath.Join(runtimeRoot, "Network", entry.Name(), runtimeBundleName, "Contents", "MacOS", "shioji-runtime"))
+		}
+	}
+}
+
+// cleanupLegacyNetworkRuntimes unregisters from LaunchServices and deletes idle
+// Runtime/Network/<digest> directories once Shioji.app owns the network agent.
+func cleanupLegacyNetworkRuntimes(ctx context.Context) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	networkRoot := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Network")
+	entries, err := os.ReadDir(networkRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		entryPath := filepath.Join(networkRoot, entry.Name())
+		if hasLiveProcessUnder(entryPath) {
+			continue
+		}
+		bundle := filepath.Join(entryPath, runtimeBundleName)
+		if st, err := os.Lstat(bundle); err == nil && st.IsDir() {
+			darwinLSRegister(ctx, "-u", bundle)
+		}
+		_ = os.RemoveAll(entryPath)
+	}
+	if remaining, err := os.ReadDir(networkRoot); err == nil && len(remaining) == 0 {
+		_ = os.Remove(networkRoot)
+	}
+}
+
+// cleanupSupersededLegacyNetworkRuntimes removes idle Runtime/Network/<digest>
+// bundles that are neither currently selected nor holding an active legacy
+// dev.shioji.network.agent registration, even before one-time Tailnet migration.
+func cleanupSupersededLegacyNetworkRuntimes(ctx context.Context, directory string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	networkRoot := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Network")
+	entries, err := os.ReadDir(networkRoot)
+	if err != nil {
+		return
+	}
+	selectedBin := ""
+	if selected, err := readNetworkHostSelectionRaw(directory); err == nil {
+		selectedBin = filepath.Clean(selected.Binary)
+	}
+	for _, entry := range entries {
+		entryPath := filepath.Join(networkRoot, entry.Name())
+		if hasLiveProcessUnder(entryPath) {
+			continue
+		}
+		bundle := filepath.Join(entryPath, runtimeBundleName)
+		if selectedBin != "" && strings.HasPrefix(selectedBin, filepath.Clean(entryPath)+string(os.PathSeparator)) {
+			if verifyInstalledNetworkHost(ctx, selectedBin) == nil {
+				if state, err := networkRegistration(ctx, selectedBin, "status"); err == nil && (state.State == "enabled" || state.State == "requiresApproval") {
+					continue
+				}
+			}
+		}
+		if st, err := os.Lstat(bundle); err == nil && st.IsDir() {
+			darwinLSRegister(ctx, "-u", bundle)
+		}
+		_ = os.RemoveAll(entryPath)
+	}
+	if remaining, err := os.ReadDir(networkRoot); err == nil && len(remaining) == 0 {
+		_ = os.Remove(networkRoot)
+	}
 }
 
 func legacyNetworkExecutable(directory string) string {
@@ -436,6 +695,9 @@ func launchNetworkHost(ctx context.Context, binary, directory string, production
 		}
 		if state.State != "enabled" {
 			return nil, networkUserActionError("请在系统设置允许 Shioji 网络后台服务")
+		}
+		if !register {
+			_ = startLaunchdService(ctx, networkAgentPlistForBinary(binary), false)
 		}
 		return nil, nil
 	}
@@ -487,7 +749,13 @@ func stopNetworkHost(ctx context.Context, owner WorkerProcessIdentity, registrat
 	}
 	return nil
 }
+var errNeedDetachedSilentHandoff = errors.New("need detached silent network handoff")
+
 func networkOperations(directory, workerBinary, developmentHost string, verifyLegacy func(context.Context, int) error) (func(int) error, func(context.Context, bool) error) {
+	return networkOperationsWithOptions(directory, workerBinary, developmentHost, verifyLegacy, true)
+}
+
+func networkOperationsWithOptions(directory, workerBinary, developmentHost string, verifyLegacy func(context.Context, int) error, allowDirectCrossAgentSilent bool) (func(int) error, func(context.Context, bool) error) {
 	var mu sync.Mutex
 	known := map[int]WorkerProcessIdentity{}
 	productionDir, _ := networkDefaultDirectory()
@@ -529,6 +797,26 @@ func networkOperations(directory, workerBinary, developmentHost string, verifyLe
 		known[pid] = p
 		return nil
 	}
+	waitForHost := func(ctx context.Context, expectedDigest string, spawned *WorkerProcessIdentity) error {
+		for {
+			if info, e := tailnet.InspectService(ctx, directory, verify); e == nil && info.Compatible && (expectedDigest == "" || info.BuildID == expectedDigest) {
+				return nil
+			}
+			if spawned != nil {
+				p, e := WorkerProcess(spawned.PID)
+				if e != nil || p.Sec != spawned.Sec || p.Usec != spawned.Usec {
+					return errors.New("网络后台宿主启动失败")
+				}
+			}
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
 	ensure := func(ctx context.Context, explicit bool) error {
 		if err := CheckLegacyNetworkOwners(directory); err != nil {
 			return networkUserActionError(err.Error())
@@ -555,34 +843,129 @@ func networkOperations(directory, workerBinary, developmentHost string, verifyLe
 			if e = verify(pid); e != nil {
 				return e
 			}
-			if production && explicit && owner.Executable == legacyNetworkExecutable(directory) {
-				legacy, legacyErr := legacyNetworkRegistration(ctx, directory)
-				if legacyErr != nil {
-					return legacyErr
-				}
-				oldRegistration, oldInfo.BuildID = legacy.Binary, legacy.Digest
-			} else {
-				oldRegistration = owner.Executable
-				oldInfo, e = tailnet.InspectService(ctx, directory, verify)
-				if e != nil {
+			oldInfo, e = tailnet.InspectService(ctx, directory, verify)
+			if e != nil {
+				if production && explicit && owner.Executable == legacyNetworkExecutable(directory) {
+					legacy, legacyErr := legacyNetworkRegistration(ctx, directory)
+					if legacyErr != nil {
+						return legacyErr
+					}
+					oldRegistration, oldInfo.BuildID = legacy.Binary, legacy.Digest
+				} else {
 					return e
 				}
-			}
-			if !explicit {
-				if !oldInfo.Compatible {
-					return networkUserActionError("网络服务需要更新，请重新连接")
+			} else {
+				oldRegistration = owner.Executable
+				if production && isAppHostNetworkBinary(ctx, owner.Executable) {
+					if appHost := resolveAppHost(ctx, workerBinary); appHost != "" && verifyAppHostNetworkSupport(ctx, appHost) == nil {
+						oldRegistration = filepath.Join(appHost, "Contents", "MacOS", "shioji")
+					}
+				} else if production && owner.Executable == legacyNetworkExecutable(directory) {
+					if legacy, legacyErr := legacyNetworkRegistration(ctx, directory); legacyErr == nil {
+						oldRegistration = legacy.Binary
+					}
 				}
-				return nil
+			}
+		}
+		appBin := ""
+		if production {
+			if developmentHost != "" {
+				if isAppHostNetworkBinary(ctx, developmentHost) && inspectNetworkRuntime(ctx, developmentHost) == nil {
+					appBin = developmentHost
+				}
+			} else if appHost := resolveAppHost(ctx, workerBinary); appHost != "" && verifyAppHostNetworkSupport(ctx, appHost) == nil {
+				candidate := filepath.Join(appHost, "Contents", "MacOS", "shioji")
+				if inspectNetworkRuntime(ctx, candidate) == nil {
+					appBin = candidate
+				}
 			}
 		}
 		var bin string
-		if !explicit {
+		preflightDone := false
+		autoRegisterApp := false
+		fallbackLegacy := ""
+		if old != nil && !explicit {
+			if !oldInfo.Compatible {
+				return networkUserActionError("网络服务需要更新，请重新连接")
+			}
+			if !production || appBin == "" {
+				return nil
+			}
+			targetDigest, digestErr := runtimebuild.Digest(appBin)
+			if digestErr != nil {
+				return nil
+			}
+			sameApp := filepath.Clean(oldRegistration) == filepath.Clean(appBin)
+			if sameApp && oldInfo.BuildID == targetDigest {
+				_ = saveNetworkHostSelection(directory, appBin)
+				unregisterStaleLegacyNetworkAgents(ctx, directory)
+				cleanupLegacyNetworkRuntimes(ctx)
+				cleanupIdleLegacyRuntimeBundle(ctx)
+				return nil
+			}
+			if preflightErr := networkPreflight(ctx, appBin, directory, false); preflightErr != nil {
+				return tailnet.ErrHostMigrationRequired
+			}
+			preflightDone = true
+			if sameApp {
+				if state, stErr := networkRegistration(ctx, appBin, "status"); stErr != nil || state.State != "enabled" {
+					return tailnet.ErrHostMigrationRequired
+				}
+				bin = appBin
+			} else {
+				if !allowDirectCrossAgentSilent {
+					return errNeedDetachedSilentHandoff
+				}
+				bin = appBin
+				autoRegisterApp = true
+			}
+		}
+		if bin == "" && !explicit {
 			if selected, e := readNetworkHostSelection(directory); e == nil {
-				bin = selected.Binary
-				if production {
-					err = verifyInstalledNetworkHost(ctx, bin)
+				if production && appBin != "" && !isAppHostNetworkBinary(ctx, selected.Binary) {
+					if networkPreflight(ctx, appBin, directory, false) == nil {
+						if !allowDirectCrossAgentSilent {
+							return errNeedDetachedSilentHandoff
+						}
+						preflightDone = true
+						bin = appBin
+						autoRegisterApp = true
+						fallbackLegacy = selected.Binary
+					} else {
+						bin = selected.Binary
+						err = verifyInstalledNetworkHost(ctx, bin)
+						fallbackLegacy = selected.Binary
+					}
 				} else {
-					err = inspectNetworkRuntime(ctx, bin)
+					bin = selected.Binary
+					if production {
+						err = verifyInstalledNetworkHost(ctx, bin)
+					} else {
+						err = inspectNetworkRuntime(ctx, bin)
+					}
+				}
+			} else if production {
+				if rawSelected, rawErr := readNetworkHostSelectionRaw(directory); rawErr == nil {
+					if isAppHostNetworkBinary(ctx, rawSelected.Binary) {
+						bin = rawSelected.Binary
+						err = nil
+					} else if appBin != "" {
+						if networkPreflight(ctx, appBin, directory, false) == nil {
+							if !allowDirectCrossAgentSilent {
+								return errNeedDetachedSilentHandoff
+							}
+							preflightDone = true
+							bin = appBin
+							autoRegisterApp = true
+							if verifyInstalledNetworkHost(ctx, rawSelected.Binary) == nil {
+								fallbackLegacy = rawSelected.Binary
+							}
+						} else if verifyInstalledNetworkHost(ctx, rawSelected.Binary) == nil {
+							bin = rawSelected.Binary
+							err = nil
+							fallbackLegacy = rawSelected.Binary
+						}
+					}
 				}
 			}
 		}
@@ -597,7 +980,11 @@ func networkOperations(directory, workerBinary, developmentHost string, verifyLe
 			} else {
 				bin = developmentHost
 				if bin == "" {
-					bin = filepath.Join(bundledRuntime(workerBinary), "Contents", "MacOS", "shioji-runtime")
+					if appHost := resolveAppHost(ctx, workerBinary); appHost != "" && verifyAppHostNetworkSupport(ctx, appHost) == nil {
+						bin = filepath.Join(appHost, "Contents", "MacOS", "shioji")
+					} else {
+						bin = filepath.Join(bundledRuntime(workerBinary), "Contents", "MacOS", "shioji-runtime")
+					}
 				}
 				bin, err = filepath.Abs(bin)
 				if err == nil {
@@ -608,49 +995,91 @@ func networkOperations(directory, workerBinary, developmentHost string, verifyLe
 		if err != nil {
 			return err
 		}
-		if err = networkPreflight(ctx, bin, directory, explicit); err != nil {
-			return err
+		if !preflightDone {
+			if err = networkPreflight(ctx, bin, directory, explicit); err != nil {
+				return err
+			}
 		}
 		digest, err := runtimebuild.Digest(bin)
 		if err != nil {
 			return err
 		}
 		if old != nil && oldInfo.Compatible && oldInfo.BuildID == digest {
-			return saveNetworkHostSelection(directory, bin)
-		}
-		if old != nil {
-			if err = stopNetworkHost(ctx, *old, oldRegistration, directory, production); err != nil {
+			if err := saveNetworkHostSelection(directory, bin); err != nil {
 				return err
 			}
+			if production && isAppHostNetworkBinary(ctx, bin) {
+				unregisterStaleLegacyNetworkAgents(ctx, directory)
+				cleanupLegacyNetworkRuntimes(ctx)
+				cleanupIdleLegacyRuntimeBundle(ctx)
+			}
+			return nil
 		}
-		spawned, err := launchNetworkHost(ctx, bin, directory, production, explicit)
+		var spawned *WorkerProcessIdentity
+		sameAgent := production && old != nil && filepath.Clean(oldRegistration) == filepath.Clean(bin)
+		restartedInPlace := false
+		if sameAgent {
+			if state, stErr := networkRegistration(ctx, bin, "status"); stErr == nil && state.State == "enabled" {
+				if kickErr := startLaunchdService(ctx, networkAgentPlistForBinary(bin), true); kickErr == nil {
+					restartedInPlace = true
+				} else if !explicit {
+					// Never unregister an already-enabled app host during a
+					// non-interactive startup check if kickstart fails; keep the
+					// running service intact.
+					return kickErr
+				}
+			} else if !explicit {
+				return tailnet.ErrHostMigrationRequired
+			}
+		}
+		registerHost := explicit || autoRegisterApp
+		if !restartedInPlace {
+			if old != nil {
+				if err = stopNetworkHost(ctx, *old, oldRegistration, directory, production); err != nil {
+					return err
+				}
+			} else if explicit && production && isAppHostNetworkBinary(ctx, bin) {
+				unregisterStaleLegacyNetworkAgents(ctx, directory)
+			}
+			spawned, err = launchNetworkHost(ctx, bin, directory, production, registerHost)
+		}
 		if err == nil {
-			for {
-				if info, e := tailnet.InspectService(ctx, directory, verify); e == nil && info.Compatible && info.BuildID == digest {
-					return saveNetworkHostSelection(directory, bin)
-				}
-				if spawned != nil {
-					p, e := WorkerProcess(spawned.PID)
-					if e != nil || p.Sec != spawned.Sec || p.Usec != spawned.Usec {
-						err = errors.New("网络后台宿主启动失败")
-						break
+			err = waitForHost(ctx, digest, spawned)
+		}
+		if err == nil {
+			if err := saveNetworkHostSelection(directory, bin); err != nil {
+				return err
+			}
+			if production && isAppHostNetworkBinary(ctx, bin) {
+				unregisterStaleLegacyNetworkAgents(ctx, directory)
+				cleanupLegacyNetworkRuntimes(ctx)
+				cleanupIdleLegacyRuntimeBundle(ctx)
+			}
+			if fallbackLegacy != "" && filepath.Clean(bin) == filepath.Clean(fallbackLegacy) {
+				return tailnet.ErrHostMigrationRequired
+			}
+			return nil
+		}
+		// If silent auto-migration from an idle legacy selection failed (e.g.
+		// dev.shioji.app.network requires Login Items approval), fall back to
+		// waking the intact legacy registration so Tailnet still restores.
+		if old == nil && autoRegisterApp && fallbackLegacy != "" && !errors.Is(ctx.Err(), context.Canceled) {
+			fallbackCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			if fallbackDigest, dErr := runtimebuild.Digest(fallbackLegacy); dErr == nil {
+				if fallbackSpawned, lErr := launchNetworkHost(fallbackCtx, fallbackLegacy, directory, production, false); lErr == nil {
+					if waitForHost(fallbackCtx, fallbackDigest, fallbackSpawned) == nil {
+						return tailnet.ErrHostMigrationRequired
 					}
-				}
-				timer := time.NewTimer(50 * time.Millisecond)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					err = ctx.Err()
-				case <-timer.C:
-				}
-				if err != nil {
-					break
 				}
 			}
 		}
-		// Restoring the previous signed owner is only failure recovery for an
-		// explicit handoff. GUI cancellation and revoked OS approval are respected.
-		if old != nil && !errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, tailnet.ErrUserAction) {
+		// Restoring the previous signed owner is only failure recovery for a
+		// handoff to a distinct host path. GUI cancellation and in-place
+		// upgrades (sameAgent) skip rollback; explicit ErrUserAction skips
+		// rollback, while automatic silent migration (!explicit) always rolls
+		// back so startup never disconnects a working legacy host.
+		if old != nil && !sameAgent && !errors.Is(ctx.Err(), context.Canceled) && (!errors.Is(err, tailnet.ErrUserAction) || !explicit) {
 			rollback, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			candidate := WorkerProcessIdentity{Executable: bin}
@@ -668,6 +1097,9 @@ func networkOperations(directory, workerBinary, developmentHost string, verifyLe
 				if e == nil && (oldInfo.BuildID == "" || info.BuildID == oldInfo.BuildID) {
 					if e = saveNetworkHostSelection(directory, oldRegistration); e != nil {
 						return e
+					}
+					if !explicit {
+						return tailnet.ErrHostMigrationRequired
 					}
 					return errors.New("网络服务升级未完成，已恢复原版本")
 				}
@@ -691,11 +1123,23 @@ func PrepareNetworkHost(ctx context.Context, directory, workerBinary, candidate 
 	_, ensure := networkOperations(directory, workerBinary, candidate, verifyLegacyNetworkProcess)
 	return ensure(ctx, true)
 }
+
+// PrepareNetworkHostSilent runs a non-interactive legacy-to-app network host
+// handoff inside the detached signed preparation host without prompting Keychain.
+func PrepareNetworkHostSilent(ctx context.Context, directory, workerBinary, candidate string) error {
+	_, ensure := networkOperations(directory, workerBinary, candidate, verifyLegacyNetworkProcess)
+	return ensure(ctx, false)
+}
+
 func NewNetworkClient(directory, workerBinary, developmentHost string) *tailnet.Client {
-	verify, direct := networkOperations(directory, workerBinary, developmentHost, verifyLegacyNetworkProcess)
+	verify, direct := networkOperationsWithOptions(directory, workerBinary, developmentHost, verifyLegacyNetworkProcess, false)
 	ensure := func(ctx context.Context, explicit bool) error {
 		if !explicit {
-			return direct(ctx, false)
+			err := direct(ctx, false)
+			if errors.Is(err, errNeedDetachedSilentHandoff) {
+				return prepareNetworkDetachedWithMode(ctx, directory, workerBinary, developmentHost, true)
+			}
+			return err
 		}
 		return prepareNetworkDetached(ctx, directory, workerBinary, developmentHost)
 	}

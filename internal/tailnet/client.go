@@ -34,6 +34,12 @@ type HostInfo struct {
 	Compatible        bool
 }
 
+// ErrHostMigrationRequired indicates that a compatible legacy network host is
+// still serving Tailnet while a newer unified app host is installed and needs
+// one-time user authorization (e.g. Keychain migration or Login Items approval)
+// to complete the handoff without disrupting the active connection.
+var ErrHostMigrationRequired = errors.New("网络服务正在旧版宿主中运行，请完成一次性迁移")
+
 // InspectService is read-only and does not allocate a GUI authorization session.
 // A trusted older protocol can still be identified for an explicit handoff.
 func InspectService(ctx context.Context, directory string, verify func(int) error) (HostInfo, error) {
@@ -140,6 +146,9 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 	last := idle
 	restoreAllowed := intent.Mode == "connected"
 	var restoreError error
+	checkedHost := false
+	var checkedHostInstance string
+	hostMigrationRequired := false
 	wait := func() {
 		timer := time.NewTimer(2 * time.Second)
 		defer timer.Stop()
@@ -164,19 +173,57 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 			if pending != nil && (pending.Kind == "pause" || pending.Kind == "logout") {
 				restoreAllowed = false
 			}
-			if e != nil && c.ensure != nil && (pending == nil && restoreAllowed || explicitConnection) {
+			if e == nil && c.ensure != nil && !explicitConnection && (!checkedHost || (hello.Instance != "" && hello.Instance != checkedHostInstance)) {
 				startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				ensureErr := c.ensure(startCtx, false)
+				cancel()
+				switch {
+				case errors.Is(ensureErr, ErrHostMigrationRequired):
+					hostMigrationRequired = true
+					checkedHost = true
+					checkedHostInstance = hello.Instance
+				case ensureErr == nil:
+					hostMigrationRequired = false
+					if fresh, freshErr := c.call(ctx, c.sessionRequest("hello")); freshErr == nil {
+						hello = fresh
+						checkedHost = true
+						checkedHostInstance = hello.Instance
+					} else {
+						e = freshErr
+					}
+				default:
+					checkedHost = true
+					checkedHostInstance = hello.Instance
+				}
+			}
+			if e != nil && c.ensure != nil && (pending == nil && restoreAllowed || explicitConnection) {
+				timeout := 15 * time.Second
+				if explicitConnection {
+					timeout = 45 * time.Second
+				}
+				startCtx, cancel := context.WithTimeout(ctx, timeout)
 				e = c.ensure(startCtx, explicitConnection)
 				cancel()
-				if errors.Is(e, ErrUserAction) {
+				if errors.Is(e, ErrHostMigrationRequired) {
+					hostMigrationRequired = true
+					hello, e = c.call(ctx, c.sessionRequest("hello"))
+					if e == nil {
+						checkedHost = true
+						checkedHostInstance = hello.Instance
+					}
+				} else if errors.Is(e, ErrUserAction) {
 					restoreAllowed = false
 					restoreError = e
-				}
-				if e == nil {
+				} else if e == nil {
+					hostMigrationRequired = false
 					if pending != nil {
 						prepared = pending.ID
 					}
 					hello, e = c.call(ctx, c.sessionRequest("hello"))
+					if e == nil {
+						checkedHost = true
+						checkedHostInstance = hello.Instance
+					}
 				}
 			}
 			if e != nil {
@@ -209,7 +256,7 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 		}
 		if pending != nil {
 			if c.ensure != nil && prepared != pending.ID && (pending.Kind == "join" || pending.Kind == "resume") {
-				call, cancel := context.WithTimeout(ctx, 15*time.Second)
+				call, cancel := context.WithTimeout(ctx, 45*time.Second)
 				e := c.ensure(call, true)
 				cancel()
 				if e != nil {
@@ -218,11 +265,13 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 					s.OperationID = pending.ID
 					s.Authorizing = false
 					s.AuthURL = ""
+					s.HostMigrationRequired = hostMigrationRequired
 					pending = nil
 					changed(s)
 					wait()
 					continue
 				}
+				hostMigrationRequired = false
 				hello, e := c.call(ctx, c.sessionRequest("hello"))
 				if e != nil {
 					connected = false
@@ -231,6 +280,8 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 				c.mu.Lock()
 				c.session = hello
 				c.mu.Unlock()
+				checkedHost = true
+				checkedHostInstance = hello.Instance
 				sequence = hello.AcceptedSequence
 				revision = 0
 			}
@@ -273,11 +324,13 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 			default:
 			}
 			connected = false
+			checkedHost = false
 			s := last
 			s.State = "Offline"
 			s.Error = "无法连接 Tailnet 网络服务"
 			s.AuthURL = ""
 			s.Incoming = false
+			s.HostMigrationRequired = hostMigrationRequired
 			changed(s)
 			wait()
 			continue
@@ -285,6 +338,7 @@ func (c *Client) Run(ctx context.Context, changed func(Snapshot)) {
 		revision = reply.Revision
 		s := reply.Snapshot
 		s.AuthURL = reply.AuthorizationURL
+		s.HostMigrationRequired = hostMigrationRequired
 		if s.State == "" {
 			s.State = "Starting"
 		}

@@ -173,6 +173,9 @@ func (v *View) deviceView(c *n.Context, t *n.Theme) {
 					tailnetDot := t.TextMuted
 					if m.Tailnet.State == "Running" {
 						tailnetDot = t.Success
+						if m.Tailnet.HostMigrationRequired {
+							tailnetDot = t.Warning
+						}
 					} else if m.Tailnet.Error != "" {
 						tailnetDot = t.Danger
 					}

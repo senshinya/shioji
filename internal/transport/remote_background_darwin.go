@@ -53,11 +53,15 @@ verify_app() {
     [ "$(bundle_team "$app" || true)" = "$expected_team" ] || return 1
   fi
   [ -f "$app/Contents/MacOS/shioji" ] && [ -x "$app/Contents/MacOS/shioji" ] && [ ! -L "$app/Contents/MacOS/shioji" ] || return 1
-  [ -f "$app/Contents/MacOS/shioji-runtime" ] && [ -x "$app/Contents/MacOS/shioji-runtime" ] && [ ! -L "$app/Contents/MacOS/shioji-runtime" ] || return 1
   plist="$app/Contents/Library/LaunchAgents/dev.shioji.app.agent.plist"
   [ -f "$plist" ] && [ ! -L "$plist" ] || return 1
   [ "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist" 2>/dev/null || true)" = dev.shioji.app.agent ] || return 1
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$plist" 2>/dev/null || true)" = Contents/MacOS/shioji-runtime ] || return 1
+  prog="$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$plist" 2>/dev/null || true)"
+  case "$prog" in
+    Contents/MacOS/shioji|Contents/MacOS/shioji-runtime) ;;
+    *) return 1 ;;
+  esac
+  [ -f "$app/$prog" ] && [ -x "$app/$prog" ] && [ ! -L "$app/$prog" ] || return 1
   [ "$(/usr/libexec/PlistBuddy -c 'Print :ProcessType' "$plist" 2>/dev/null || true)" = Interactive ] || return 1
   return 0
 }
@@ -193,6 +197,8 @@ if [ ! -e "$target" ]; then
   /usr/bin/codesign --verify --deep --strict "$stage/Shioji Runtime.app"
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$stage/Shioji Runtime.app/Contents/Info.plist")" = dev.shioji.runtime ]
   /bin/mv -n "$stage/Shioji Runtime.app" "$target"
+  lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  if [ -x "$lsreg" ]; then "$lsreg" -f "$target" >/dev/null 2>&1 || true; fi
 fi
 `
 	return s.runBackgroundHelper(ctx, prefix+install+verify, content)

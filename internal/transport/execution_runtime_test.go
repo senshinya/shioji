@@ -161,8 +161,49 @@ func main(){if len(os.Args)!=2 || os.Args[1]!="--execution-describe"{os.Exit(91)
 	if content, err := os.ReadFile(marker); err != nil || string(content) != "keep registered host" {
 		t.Fatal("artifact staging replaced the registered host", string(content), err)
 	}
+	execRoot := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Execution")
+	var archiveCount int
+	if err := filepath.WalkDir(execRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && strings.HasSuffix(d.Name(), ".app") {
+			t.Fatalf("unexpected expanded .app bundle left under Runtime/Execution: %s", path)
+		}
+		if !d.IsDir() && d.Name() == runtimeArchiveName {
+			archiveCount++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if archiveCount != 1 {
+		t.Fatalf("expected 1 staged runtime archive, got %d", archiveCount)
+	}
 	t.Setenv("HOME", home)
 	if _, err := executionRuntime(t.Context(), worker); err != nil {
 		t.Fatal("prepared execution host is not usable", err)
+	}
+	// Seed a stale legacy expanded bundle under Runtime/Execution to verify cleanup
+	// and remove the fake canonical directory so prepareExecutionRuntimeHost installs fresh.
+	staleLegacy := filepath.Join(execRoot, strings.Repeat("b", 64), runtimeBundleName)
+	if err := os.MkdirAll(staleLegacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(canonical); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := prepareExecutionRuntimeHost(t.Context(), worker, "")
+	if err != nil {
+		t.Fatalf("prepareExecutionRuntimeHost failed: %v", err)
+	}
+	if installed != canonical {
+		t.Fatalf("installed bundle = %q, want %q", installed, canonical)
+	}
+	if err := verifyRuntimeBundle(t.Context(), installed); err != nil {
+		t.Fatalf("installed bundle failed verification: %v", err)
+	}
+	if _, err := os.Lstat(staleLegacy); !os.IsNotExist(err) {
+		t.Fatalf("expected stale legacy execution bundle %q to be cleaned up, got err=%v", staleLegacy, err)
 	}
 }

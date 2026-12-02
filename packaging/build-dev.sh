@@ -28,10 +28,10 @@ if [[ "${SHIOJI_RELEASE_UPDATES:-0}" == 1 ]]; then
   build_ldflags="-s -w $build_ldflags"
   app_ldflags="$build_ldflags -X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageUpdateFeed=https://github.com/senshinya/shioji/releases/latest/download/update-darwin-arm64.json -X github.com/egoist/mygo.packageUpdateKey=$SHIOJI_UPDATE_PUBLIC_KEY -X shioji/internal/appupdate.TeamID=$APPLE_TEAM_ID"
 fi
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$app/Contents/Resources"
+rm -f "$app/Contents/MacOS/shioji-runtime"
+rm -rf "$app/Contents/Resources/Shioji Runtime.app"
 env -u GOROOT CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$app_ldflags" -o "$app/Contents/MacOS/shioji" ./cmd/shioji
-env -u GOROOT CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$build_ldflags" -o "$app/Contents/MacOS/shioji-runtime" ./cmd/shioji-runtime
-codesign "${sign_options[@]}" "$app/Contents/MacOS/shioji-runtime"
 if [[ -n "${SHIOJI_REUSED_WORKER:-}" ]]; then
   cp "$SHIOJI_REUSED_WORKER" "$app/Contents/MacOS/shioji-worker"
 else
@@ -43,13 +43,27 @@ cat > "$app/Contents/Library/LaunchAgents/dev.shioji.app.agent.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>dev.shioji.app.agent</string>
-<key>BundleProgram</key><string>Contents/MacOS/shioji-runtime</string>
-<key>ProgramArguments</key><array><string>shioji-runtime</string><string>--serve</string></array>
+<key>BundleProgram</key><string>Contents/MacOS/shioji</string>
+<key>ProgramArguments</key><array><string>shioji</string><string>--serve</string></array>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 <key>ThrottleInterval</key><integer>10</integer>
 <key>LimitLoadToSessionType</key><string>Aqua</string>
 <key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+PLIST
+cat > "$app/Contents/Library/LaunchAgents/dev.shioji.app.network.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>dev.shioji.app.network</string>
+<key>BundleProgram</key><string>Contents/MacOS/shioji</string>
+<key>ProgramArguments</key><array><string>shioji</string><string>--network-serve</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>10</integer>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
+<key>ProcessType</key><string>Background</string>
 </dict></plist>
 PLIST
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -70,8 +84,19 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSLocalNetworkUsageDescription</key><string>连接你选择的开发设备。</string>
 </dict></plist>
 PLIST
-runtime_bundle="$app/Contents/Resources/Shioji Runtime.app"
+# Build the standalone Shioji Runtime.app in a temporary stage and store it as
+# a plain tar archive inside Resources so LaunchServices never indexes a nested
+# .app bundle inside Shioji.app.
+runtime_stage=$(mktemp -d)
+trap 'rm -rf "$runtime_stage"' EXIT
+runtime_bundle="$runtime_stage/Shioji Runtime.app"
 bash packaging/build-runtime.sh "$runtime_bundle" "$app/Contents/MacOS/shioji-worker" "$version" "$build_ldflags"
+cmp "$app/Contents/MacOS/shioji-worker" "$runtime_bundle/Contents/MacOS/shioji-worker"
+if [[ -n $(/usr/bin/find "$runtime_bundle" -type l -print -quit) ]]; then
+  echo 'The runtime bundle may not contain symbolic links.' >&2
+  exit 1
+fi
+/usr/bin/tar -cf "$app/Contents/Resources/shioji-runtime.tar" -C "$runtime_bundle" .
 # VERSION is authoritative for both bundles; quoted plist templates stay literal.
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
@@ -89,5 +114,4 @@ for library in "$app/Contents/Frameworks/"*.dylib; do
 done
 codesign "${sign_options[@]}" "$app"
 codesign --verify --deep --strict "$app"
-cmp "$app/Contents/MacOS/shioji-worker" "$runtime_bundle/Contents/MacOS/shioji-worker"
 echo "$PWD/$app"

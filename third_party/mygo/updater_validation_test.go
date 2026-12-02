@@ -23,6 +23,16 @@ import (
 	"github.com/egoist/mygo/internal/update"
 )
 
+func TestMain(m *testing.M) {
+	if IsUpdateHelper(os.Args[1:]) {
+		if err := RunUpdateHelper(os.Args[2:]); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 func TestUpdateValidationRejectsBeforeStaging(t *testing.T) {
 	root := t.TempDir()
 	bundle := filepath.Join(root, "new", "Shioji.app")
@@ -325,5 +335,200 @@ func TestCleanDarwinUpdateLeftoversSkipsActiveAndRemovesOrphanedOldBundle(t *tes
 	cleanDarwinUpdateLeftoversFor(target)
 	if _, err := os.Stat(activeWork); !os.IsNotExist(err) {
 		t.Fatalf("cleanup did not remove previously active bundle after exit: %v", err)
+	}
+}
+
+func TestDarwinStagingUsesCacheOutsideTargetDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	target := filepath.Join(root, "Shioji.app")
+	if err := os.MkdirAll(filepath.Join(target, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.shioji.app</string>
+<key>CFBundleExecutable</key><string>shioji</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(target, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staging := darwinStagingParent(target)
+	want := filepath.Join(home, "Library", "Caches", "dev.shioji.app", "updates")
+	if filepath.Clean(staging) != filepath.Clean(want) {
+		t.Fatalf("darwinStagingParent = %q, want %q", staging, want)
+	}
+}
+
+func TestNativeUpdateHelperAtomicSwapAndRetainedCleanup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	bundle := filepath.Join(root, "new", "Shioji.app")
+	if err := os.MkdirAll(filepath.Join(bundle, "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "candidate"), []byte("new-atomic"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	if err := update.WriteArchive(&archive, filepath.Dir(bundle), []string{"Shioji.app"}); err != nil {
+		t.Fatal(err)
+	}
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	digest := sha256.Sum256(archive.Bytes())
+	m := update.Manifest{Version: "2.0.0", URL: "archive", Size: int64(archive.Len()), Signature: update.Sign(key, digest[:])}
+
+	target := filepath.Join(root, "Shioji.app")
+	oldRuntime := filepath.Join(target, "Contents", "MacOS", "shioji")
+	makeSignedSleepExecutable(t, oldRuntime)
+
+	runtimeProc := exec.Command(oldRuntime, "60")
+	if err := runtimeProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if runtimeProc.Process != nil {
+			_ = runtimeProc.Process.Kill()
+			_ = runtimeProc.Wait()
+		}
+	}()
+
+	guiProc := exec.Command("/bin/sleep", "60")
+	if err := guiProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer guiProc.Process.Kill()
+
+	oldPID := appPid
+	appPid = guiProc.Process.Pid
+	defer func() { appPid = oldPID }()
+
+	// Point the native update helper at the test binary (handled in TestMain).
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevOverride := updateHelperExeOverride
+	updateHelperExeOverride = testExe
+	defer func() { updateHelperExeOverride = prevOverride }()
+
+	Updater.SetValidator(func(context.Context, string, string) error { return nil })
+	defer Updater.SetValidator(nil)
+	get := func(context.Context, string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(archive.Bytes())), nil
+	}
+	if err := installUpdate(context.Background(), get, m, base64.StdEncoding.EncodeToString(pub), "1.0.0", target, nil); err != nil {
+		t.Fatal(err)
+	}
+	staged := pendingUpdate.Load()
+	if staged == nil {
+		t.Fatal("valid update was not staged")
+	}
+	defer func() { staged.helper.Process.Kill(); pendingUpdate.Store(nil) }()
+
+	// Confirm staging happened in Cache, not alongside target.
+	if filepath.Dir(staged.work) == root {
+		t.Fatalf("staging directory should be outside target dir, got %s", staged.work)
+	}
+	if left, _ := filepath.Glob(filepath.Join(root, ".Shioji.app.update-*")); len(left) != 0 {
+		t.Fatalf("unexpected staging entries next to target: %v", left)
+	}
+
+	// Continuously probe target existence during the swap to verify RENAME_SWAP leaves zero disappearance window.
+	stopProbe := make(chan struct{})
+	probeDone := make(chan bool, 1)
+	go func() {
+		missing := false
+		for {
+			select {
+			case <-stopProbe:
+				probeDone <- missing
+				return
+			default:
+				if _, err := os.Lstat(target); err != nil {
+					missing = true
+				}
+			}
+		}
+	}()
+
+	_ = guiProc.Process.Kill()
+	_ = guiProc.Wait()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(filepath.Join(target, "candidate")); err == nil && string(data) == "new-atomic" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stopProbe)
+	if <-probeDone {
+		t.Fatal("target bundle disappeared during atomic RENAME_SWAP")
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "candidate")); err != nil || string(data) != "new-atomic" {
+		t.Fatalf("new app bundle not installed via native helper: %q %v", data, err)
+	}
+
+	// Old bundle must remain intact in Cache while background process runs.
+	time.Sleep(250 * time.Millisecond)
+	retainedExe := filepath.Join(staged.work, "old.app", "Contents", "MacOS", "shioji")
+	if _, err := os.Stat(retainedExe); err != nil {
+		t.Fatalf("old executable unlinked while still running: %v", err)
+	}
+	livePath, ok := darwinPIDPath(int32(runtimeProc.Process.Pid))
+	if !ok {
+		t.Fatal("proc_pidpath failed for running old process")
+	}
+	expectedResolved := retainedExe
+	if r, err := filepath.EvalSymlinks(expectedResolved); err == nil {
+		expectedResolved = r
+	}
+	if filepath.Clean(livePath) != filepath.Clean(expectedResolved) {
+		t.Fatalf("proc_pidpath = %q, want %q", livePath, expectedResolved)
+	}
+
+	// Once old process exits, helper cleans up staging work dir.
+	_ = runtimeProc.Process.Kill()
+	_ = runtimeProc.Wait()
+	runtimeProc.Process = nil
+
+	done := make(chan error, 1)
+	go func() { done <- staged.helper.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("native update helper did not clean up after old process exited")
+	}
+	if _, err := os.Stat(staged.work); !os.IsNotExist(err) {
+		t.Fatalf("retained work directory still exists after exit: %v", err)
+	}
+}
+
+func TestCleanDarwinUpdateLeftoversCleansBothCacheAndLegacyTargetDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	target := filepath.Join(root, "Shioji.app")
+
+	cacheDir := darwinStagingParent(target)
+	cacheOrphan := filepath.Join(cacheDir, ".Shioji.app.update-cache-orphan")
+	makeSignedSleepExecutable(t, filepath.Join(cacheOrphan, "old.app", "Contents", "MacOS", "shioji"))
+
+	legacyOrphan := filepath.Join(root, ".Shioji.app.update-legacy-orphan")
+	makeSignedSleepExecutable(t, filepath.Join(legacyOrphan, "old.app", "Contents", "MacOS", "shioji-runtime"))
+
+	cleanDarwinUpdateLeftoversFor(target)
+
+	if _, err := os.Stat(cacheOrphan); !os.IsNotExist(err) {
+		t.Fatalf("cache orphan not cleaned: %v", err)
+	}
+	if _, err := os.Stat(legacyOrphan); !os.IsNotExist(err) {
+		t.Fatalf("legacy target-dir orphan not cleaned: %v", err)
 	}
 }

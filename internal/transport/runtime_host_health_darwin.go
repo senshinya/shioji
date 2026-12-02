@@ -13,7 +13,10 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/egoist/mygo"
 	"golang.org/x/sys/unix"
+	"shioji/internal/background"
+	"shioji/internal/diagram"
 )
 
 const (
@@ -81,6 +84,62 @@ func isAppHostGUIRunning(appHost string) bool {
 		}
 		info, err := os.Stat(p)
 		if err != nil || !os.SameFile(info, expectedInfo) {
+			continue
+		}
+		proc, err := unix.SysctlKinfoProc("kern.proc.pid", int(pid))
+		if err != nil || proc.Eproc.Ucred.Uid != uid || proc.Proc.P_stat == 5 {
+			continue
+		}
+		if procInfo, err := WorkerProcess(int(pid)); err == nil && len(procInfo.Arguments) > 1 {
+			args := procInfo.Arguments[1:]
+			if background.IsHelper(args) || background.IsRuntimeHostArgs(args) || diagram.IsHelper(args) || mygo.IsUpdateHelper(args) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// hasLiveProcessUnder reports whether any live process owned by the current
+// user is executing an image located inside dir.
+func hasLiveProcessUnder(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	root := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	prefix := root + string(filepath.Separator)
+	listCall := processListPIDsCall()
+	if listCall == nil {
+		return false
+	}
+	size := listCall(procAllPIDs, 0, nil, 0)
+	if size <= 0 {
+		return false
+	}
+	pids := make([]int32, int(size)/4+64)
+	written := listCall(procAllPIDs, 0, unsafe.Pointer(&pids[0]), int32(len(pids)*4))
+	if written <= 0 {
+		return false
+	}
+	n := int(written) / 4
+	if n > len(pids) {
+		n = len(pids)
+	}
+	uid := uint32(os.Getuid())
+	for _, pid := range pids[:n] {
+		if pid <= 1 {
+			continue
+		}
+		p, ok := procPIDPath(int(pid))
+		if !ok {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if !strings.HasPrefix(clean, prefix) && clean != root {
 			continue
 		}
 		proc, err := unix.SysctlKinfoProc("kern.proc.pid", int(pid))
@@ -211,7 +270,7 @@ func checkWorkerPIDRuntimeHost(writerPID int, appHost string) RuntimeHostHealth 
 	if writerPID <= 1 || appHost == "" {
 		return RuntimeHostHealth{}
 	}
-	expectedRuntime := filepath.Join(appHost, "Contents", "MacOS", "shioji-runtime")
+	expectedRuntime := appHostExecutionBinary(appHost)
 	if resolved, err := filepath.EvalSymlinks(expectedRuntime); err == nil {
 		expectedRuntime = resolved
 	}
@@ -325,7 +384,7 @@ func checkWorkerPIDRuntimeHost(writerPID int, appHost string) RuntimeHostHealth 
 		reason = "Shioji 已更新，旧版后台 Runtime 将在空闲时安全切换"
 	case strings.Contains(runningPath, runtimeBundleName):
 		reason = "后台执行服务正在使用独立 Runtime，将在空闲时安全切换到 Shioji.app"
-	case filepath.Base(runningPath) != "shioji-runtime":
+	case filepath.Base(runningPath) != "shioji" && filepath.Base(runningPath) != "shioji-runtime":
 		reason = "后台执行服务未由当前 Shioji Runtime 托管，将在空闲时安全切换"
 	}
 	return RuntimeHostHealth{

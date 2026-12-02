@@ -20,10 +20,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Execution hosts are immutable signed bundles, separate from the registered
-// login host and the network host. Preparing one changes neither registration
-// nor a running process. All three preserve dev.shioji.runtime's signed identity.
+// Execution hosts are verified signed runtime archives, separate from the
+// registered login host and the network host. Preparing one changes neither
+// registration nor a running process and leaves no expanded .app copy under
+// Runtime/Execution/. When running inside or alongside a verified Shioji.app,
+// local upgrades use Shioji.app directly and skip standalone archive staging.
 func PrepareExecutionRuntime(ctx context.Context, directory, workerBinary string) error {
+	if appHost := resolveAppHost(ctx, workerBinary); appHost != "" && (isProcessInsideApp(appHost) || checkAppHostGUIRunning(appHost)) {
+		return nil
+	}
 	remote := RemoteWorker{Directory: directory, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, diagnostics
@@ -34,37 +39,124 @@ func PrepareExecutionRuntime(ctx context.Context, directory, workerBinary string
 		return cmd.ProcessState.ExitCode(), err
 	}}
 	return remote.PrepareExecutionRuntime(ctx, func(ctx context.Context) (io.ReadCloser, string, error) {
-		return archiveRuntimeBundle(ctx, bundledRuntime(workerBinary))
+		return openRuntimeArtifact(ctx, workerBinary)
 	})
 }
 
-func executionRuntime(ctx context.Context, directory string) (string, error) {
-	var selected struct{ Bundle string }
-	raw, err := os.ReadFile(filepath.Join(directory, "execution-host.json"))
-	if err != nil || json.Unmarshal(raw, &selected) != nil {
-		return "", errors.New("缺少执行 Runtime，请先从新版 Shioji 准备设备执行服务")
+func verifyExecutionRuntimeBundle(ctx context.Context, bundle string) error {
+	if err := verifyRuntimeBundle(ctx, bundle); err != nil {
+		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	root := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime", "Execution")
-	digest := filepath.Base(filepath.Dir(selected.Bundle))
-	if _, err := StagedWorkerPath("/", digest); err != nil || selected.Bundle != filepath.Join(root, digest, runtimeBundleName) {
-		return "", errors.New("执行 Runtime 路径不匹配")
-	}
-	if err := verifyRuntimeBundle(ctx, selected.Bundle); err != nil {
-		return "", err
-	}
-	output, err := exec.CommandContext(ctx, filepath.Join(selected.Bundle, "Contents", "MacOS", "shioji-runtime"), "--execution-describe").Output()
+	output, err := exec.CommandContext(ctx, filepath.Join(bundle, "Contents", "MacOS", "shioji-runtime"), "--execution-describe").Output()
 	var description struct {
 		Version int
 		Role    string
 	}
 	if err != nil || json.Unmarshal(output, &description) != nil || description.Version != 1 || description.Role != "execution" {
-		return "", errors.New("执行 Runtime 不支持升级接管，请更新 Shioji")
+		return errors.New("执行 Runtime 不支持升级接管，请更新 Shioji")
 	}
-	return selected.Bundle, nil
+	return nil
+}
+
+func prepareExecutionRuntimeSource(ctx context.Context, directory string) (string, string, func(), error) {
+	var selected struct {
+		Archive string
+		Digest  string
+		Bundle  string
+	}
+	raw, err := os.ReadFile(filepath.Join(directory, "execution-host.json"))
+	if err != nil || json.Unmarshal(raw, &selected) != nil {
+		return "", "", nil, errors.New("缺少执行 Runtime，请先从新版 Shioji 准备设备执行服务")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", nil, err
+	}
+	runtimeRoot := filepath.Join(home, "Library", "Application Support", "Shioji", "Runtime")
+	execRoot := filepath.Join(runtimeRoot, "Execution")
+	if selected.Archive != "" {
+		digest := selected.Digest
+		if digest == "" {
+			digest = filepath.Base(filepath.Dir(selected.Archive))
+		}
+		if _, err := StagedWorkerPath("/", digest); err != nil || selected.Archive != filepath.Join(execRoot, digest, runtimeArchiveName) {
+			return "", "", nil, errors.New("执行 Runtime 路径不匹配")
+		}
+		actual, err := runtimebuild.Digest(selected.Archive)
+		if err != nil || actual != digest {
+			return "", "", nil, errors.New("执行 Runtime 归档摘要不匹配")
+		}
+		stage, err := os.MkdirTemp("", "shioji-exec-runtime-*")
+		if err != nil {
+			return "", "", nil, err
+		}
+		bundle := filepath.Join(stage, runtimeBundleName)
+		if err := os.Mkdir(bundle, 0700); err != nil {
+			_ = os.RemoveAll(stage)
+			return "", "", nil, err
+		}
+		if err := exec.CommandContext(ctx, "/usr/bin/tar", "-xf", selected.Archive, "-C", bundle).Run(); err != nil {
+			_ = os.RemoveAll(stage)
+			return "", "", nil, errors.New("无法解压执行 Runtime 归档")
+		}
+		if err := verifyExecutionRuntimeBundle(ctx, bundle); err != nil {
+			_ = os.RemoveAll(stage)
+			return "", "", nil, err
+		}
+		return bundle, runtimeRoot, func() { _ = os.RemoveAll(stage) }, nil
+	}
+	if selected.Bundle == "" {
+		return "", "", nil, errors.New("缺少执行 Runtime，请先从新版 Shioji 准备设备执行服务")
+	}
+	digest := filepath.Base(filepath.Dir(selected.Bundle))
+	if _, err := StagedWorkerPath("/", digest); err != nil || selected.Bundle != filepath.Join(execRoot, digest, runtimeBundleName) {
+		return "", "", nil, errors.New("执行 Runtime 路径不匹配")
+	}
+	if err := verifyExecutionRuntimeBundle(ctx, selected.Bundle); err != nil {
+		return "", "", nil, err
+	}
+	return selected.Bundle, runtimeRoot, func() {}, nil
+}
+
+func executionRuntime(ctx context.Context, directory string) (string, error) {
+	bundle, _, cleanup, err := prepareExecutionRuntimeSource(ctx, directory)
+	if err != nil {
+		return "", err
+	}
+	cleanup()
+	return bundle, nil
+}
+
+// cleanupLegacyExecutionBundles removes expanded Shioji Runtime.app copies left
+// under Runtime/Execution/<digest>/ by older versions so LaunchServices does
+// not keep indexing duplicate dev.shioji.runtime bundles.
+func cleanupLegacyExecutionBundles(ctx context.Context, execRoot string) {
+	entries, err := os.ReadDir(execRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		oldBundle := filepath.Join(execRoot, entry.Name(), runtimeBundleName)
+		st, err := os.Lstat(oldBundle)
+		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if hasLiveProcessUnder(oldBundle) {
+			continue
+		}
+		darwinLSRegister(ctx, "-u", oldBundle)
+		_ = os.RemoveAll(oldBundle)
+		digestDir := filepath.Join(execRoot, entry.Name())
+		if remaining, err := os.ReadDir(digestDir); err == nil && len(remaining) == 0 {
+			_ = os.Remove(digestDir)
+		}
+	}
+	if remaining, err := os.ReadDir(execRoot); err == nil && len(remaining) == 0 {
+		_ = os.Remove(execRoot)
+	}
 }
 
 // AppHostResponsibleEnv is set exclusively by StartSchemaUpgrade when launched
@@ -137,16 +229,19 @@ func verifyInteractiveExecutionRuntime(ctx context.Context, bundle, build string
 // or stopping any execution/network process. launchd's next invocation uses the
 // new entry point at the registered path and keeps the existing identity.
 func prepareExecutionRuntimeHost(ctx context.Context, directory, registrationBuild string) (string, error) {
-	source, err := executionRuntime(ctx, directory)
+	source, root, cleanup, err := prepareExecutionRuntimeSource(ctx, directory)
 	if err != nil {
 		return "", err
 	}
+	defer cleanup()
 	if registrationBuild != "" {
 		if err := verifyInteractiveExecutionRuntime(ctx, source, registrationBuild); err != nil {
 			return "", err
 		}
 	}
-	root := filepath.Dir(filepath.Dir(filepath.Dir(source)))
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
 	target := filepath.Join(root, runtimeBundleName)
 	fd, err := unix.Open(filepath.Join(root, "execution-install.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
@@ -166,6 +261,7 @@ func prepareExecutionRuntimeHost(ctx context.Context, directory, registrationBui
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+	cleanupIdleRuntimeReplaceStages(ctx, root)
 	existing, err := os.Lstat(target)
 	if err == nil {
 		if !existing.IsDir() {
@@ -186,6 +282,7 @@ func prepareExecutionRuntimeHost(ctx context.Context, directory, registrationBui
 		newPlist, newErr := os.ReadFile(executionRuntimePlist(source))
 		if before == after && oldErr == nil && newErr == nil && bytes.Equal(oldPlist, newPlist) {
 			if registrationBuild == "" || verifyInteractiveExecutionRuntime(ctx, target, registrationBuild) == nil {
+				cleanupLegacyExecutionBundles(ctx, filepath.Join(root, "Execution"))
 				return target, nil
 			}
 		}
@@ -196,7 +293,12 @@ func prepareExecutionRuntimeHost(ctx context.Context, directory, registrationBui
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(stage)
+	retainStage := false
+	defer func() {
+		if !retainStage {
+			_ = os.RemoveAll(stage)
+		}
+	}()
 	copied := filepath.Join(stage, runtimeBundleName)
 	if err := exec.CommandContext(ctx, "/usr/bin/ditto", source, copied).Run(); err != nil {
 		return "", err
@@ -208,10 +310,15 @@ func prepareExecutionRuntimeHost(ctx context.Context, directory, registrationBui
 		err = os.Rename(copied, target)
 	} else {
 		err = unix.RenamexNp(copied, target, unix.RENAME_SWAP)
+		if err == nil && hasLiveProcessUnder(copied) {
+			retainStage = true
+		}
 	}
 	if err != nil {
 		return "", err
 	}
+	darwinLSRegister(ctx, "-f", target)
+	cleanupLegacyExecutionBundles(ctx, filepath.Join(root, "Execution"))
 	return target, nil
 }
 
@@ -321,7 +428,7 @@ func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHos
 		return startLaunchdService(ctx, plist, false)
 	}
 	if appHost != "" && (isProcessInsideApp(appHost) || os.Getenv(AppHostResponsibleEnv) == "1") {
-		cmd := exec.Command(filepath.Join(appHost, "Contents", "MacOS", "shioji-runtime"), "--serve", "--state-dir", directory, "--on-demand")
+		cmd := exec.Command(appHostExecutionBinary(appHost), "--serve", "--state-dir", directory, "--on-demand")
 		cmd.Env = withoutEnv(os.Environ(), AppHostResponsibleEnv)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {

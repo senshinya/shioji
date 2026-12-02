@@ -200,7 +200,8 @@ func recoveryProtected(p managedexec.ProcessInfo) bool {
 	if err != nil {
 		return false
 	}
-	return filepath.Base(info.Executable) == "shioji-runtime" && (slices.Contains(info.Arguments, "--network-serve") || slices.Contains(info.Arguments, "--network-prepare"))
+	base := filepath.Base(info.Executable)
+	return (base == "shioji" || base == "shioji-runtime") && (slices.Contains(info.Arguments, "--network-serve") || slices.Contains(info.Arguments, "--network-prepare"))
 }
 func recoveryCatalog(ctx context.Context, dir, expected string) (string, []domain.Session, []string, error) {
 	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "state.sqlite")}

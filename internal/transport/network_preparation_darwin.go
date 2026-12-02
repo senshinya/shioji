@@ -17,9 +17,10 @@ import (
 )
 
 type networkPreparationResult struct {
-	Version     int
-	Error       string
-	NeedsAction bool
+	Version        int
+	Error          string
+	NeedsAction    bool
+	NeedsMigration bool
 }
 
 type networkUserActionError string
@@ -66,11 +67,16 @@ func CompleteNetworkPreparation(directory, id string, err error) error {
 	if err != nil {
 		r.Error = err.Error()
 		r.NeedsAction = errors.Is(err, tailnet.ErrUserAction)
+		r.NeedsMigration = errors.Is(err, tailnet.ErrHostMigrationRequired)
 	}
 	return writeNetworkPreparation(directory, id, r)
 }
 
 func prepareNetworkDetached(ctx context.Context, directory, workerBinary, developmentHost string) error {
+	return prepareNetworkDetachedWithMode(ctx, directory, workerBinary, developmentHost, false)
+}
+
+func prepareNetworkDetachedWithMode(ctx context.Context, directory, workerBinary, developmentHost string, silent bool) error {
 	productionDir, err := networkDefaultDirectory()
 	if err != nil {
 		return err
@@ -81,7 +87,11 @@ func prepareNetworkDetached(ctx context.Context, directory, workerBinary, develo
 	} else {
 		bin = developmentHost
 		if bin == "" {
-			bin = filepath.Join(bundledRuntime(workerBinary), "Contents", "MacOS", "shioji-runtime")
+			if appHost := resolveAppHost(ctx, workerBinary); appHost != "" && verifyAppHostNetworkSupport(ctx, appHost) == nil {
+				bin = filepath.Join(appHost, "Contents", "MacOS", "shioji")
+			} else {
+				bin = filepath.Join(bundledRuntime(workerBinary), "Contents", "MacOS", "shioji-runtime")
+			}
 		}
 		bin, err = filepath.Abs(bin)
 		if err == nil {
@@ -120,7 +130,11 @@ func prepareNetworkDetached(ctx context.Context, directory, workerBinary, develo
 		return err
 	}
 	path, _ := networkPreparationPath(directory, id)
-	cmd := exec.Command(bin, "--network-prepare", "--network-dir", directory, "--network-worker", workerBinary, "--network-candidate", bin, "--network-operation", id)
+	args := []string{"--network-prepare", "--network-dir", directory, "--network-worker", workerBinary, "--network-candidate", bin, "--network-operation", id}
+	if silent {
+		args = append(args, "--network-silent")
+	}
+	cmd := exec.Command(bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err = ctx.Err(); err != nil {
 		os.Remove(path)
@@ -138,6 +152,9 @@ func prepareNetworkDetached(ctx context.Context, directory, workerBinary, develo
 		if e == nil && len(data) <= 4096 && json.Unmarshal(data, &result) == nil && result.Version == 1 {
 			os.Remove(path)
 			if result.Error != "" {
+				if result.NeedsMigration {
+					return tailnet.ErrHostMigrationRequired
+				}
 				if result.NeedsAction {
 					return networkUserActionError(result.Error)
 				}

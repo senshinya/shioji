@@ -15,6 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = "Shioji.app/Contents/MacOS/shioji-worker"
+RUNTIME_ARCHIVE = "Shioji.app/Contents/Resources/shioji-runtime.tar"
 RUNTIME = "Shioji.app/Contents/Resources/Shioji Runtime.app"
 BUILD_ENV = {key: value for key, value in os.environ.items() if key != "GOROOT"}
 BUILD_ENV.update(CGO_ENABLED="0", GOOS="darwin", GOARCH="arm64")
@@ -142,6 +143,46 @@ def worker_build_info(path):
     return build[0].rsplit(": ", 1)[-1], revision
 
 
+def _extract_tar_members(archive, destination, members):
+    try:
+        archive.extractall(destination, members, filter="data")
+    except TypeError:
+        archive.extractall(destination, members)
+
+
+def extract_runtime(bundle, runtime):
+    try:
+        archive_member = bundle.getmember(RUNTIME_ARCHIVE)
+    except KeyError:
+        archive_member = None
+    if archive_member is not None:
+        if not archive_member.isfile():
+            raise ValueError("Desktop runtime archive is not a regular file")
+        runtime.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as directory:
+            archive_path = Path(directory) / "shioji-runtime.tar"
+            with bundle.extractfile(archive_member) as incoming, archive_path.open("wb") as out:
+                shutil.copyfileobj(incoming, out)
+            with tarfile.open(archive_path, "r:") as inner:
+                members = []
+                for member in inner:
+                    parts = PurePosixPath(member.name).parts
+                    if ".." in parts or PurePosixPath(member.name).is_absolute() or not (member.isdir() or member.isfile()):
+                        raise ValueError("Desktop runtime archive contains an unexpected entry")
+                    members.append(member)
+                _extract_tar_members(inner, runtime, members)
+        return
+    members = []
+    for member in bundle:
+        if member.name == RUNTIME or member.name.startswith(RUNTIME + "/"):
+            if ".." in PurePosixPath(member.name).parts or not (member.isdir() or member.isfile()):
+                raise ValueError("Desktop runtime contains an unexpected archive entry")
+            members.append(member.replace(name=runtime.name + member.name[len(RUNTIME):]))
+    if not members:
+        raise ValueError("Desktop release archive is missing Shioji Runtime")
+    _extract_tar_members(bundle, runtime.parent, members)
+
+
 def mobile_worker_from_release(repo, version, team, worker, runtime):
     tag = f"v{version}"
     with release_archive(repo, tag) as bundle:
@@ -150,13 +191,7 @@ def mobile_worker_from_release(repo, version, team, worker, runtime):
         _, revision = worker_build_info(worker)
         if not worker_inputs_match(ROOT, revision):
             raise ValueError("Published desktop worker does not match this checkout's worker sources")
-        members = []
-        for member in bundle:
-            if member.name == RUNTIME or member.name.startswith(RUNTIME + "/"):
-                if ".." in PurePosixPath(member.name).parts or not (member.isdir() or member.isfile()):
-                    raise ValueError("Desktop runtime contains an unexpected archive entry")
-                members.append(member.replace(name=runtime.name + member.name[len(RUNTIME):]))
-        bundle.extractall(runtime.parent, members, filter="data")
+        extract_runtime(bundle, runtime)
     verify_release_signature(runtime, "dev.shioji.runtime", team, deep=True)
     if not filecmp.cmp(worker, runtime / "Contents/MacOS/shioji-worker", shallow=False):
         raise ValueError("Desktop runtime and app contain different workers")

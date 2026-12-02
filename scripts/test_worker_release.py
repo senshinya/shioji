@@ -1,5 +1,7 @@
 """Exercise worker release selection against a real Go dependency graph and Git history."""
+import io
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +57,51 @@ class WorkerReleaseTests(unittest.TestCase):
         self.assertTrue(worker_release.worker_inputs_match(self.root, revision))
         self.shared.write_text("package shared\nconst Version = 3\n")
         self.assertFalse(worker_release.worker_inputs_match(self.root, revision))
+
+    def test_extract_runtime_from_archived_tar(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            inner_buf = io.BytesIO()
+            with tarfile.open(fileobj=inner_buf, mode="w:") as inner:
+                info = tarfile.TarInfo("Contents/MacOS/shioji-worker")
+                payload = b"signed-worker"
+                info.size = len(payload)
+                info.mode = 0o755
+                inner.addfile(info, io.BytesIO(payload))
+            inner_bytes = inner_buf.getvalue()
+
+            outer_path = base / "release.tar.gz"
+            with tarfile.open(outer_path, "w:gz") as outer:
+                info = tarfile.TarInfo(worker_release.RUNTIME_ARCHIVE)
+                info.size = len(inner_bytes)
+                outer.addfile(info, io.BytesIO(inner_bytes))
+
+            dest = base / "Shioji Runtime.app"
+            with tarfile.open(outer_path, "r:gz") as bundle:
+                worker_release.extract_runtime(bundle, dest)
+            self.assertEqual((dest / "Contents/MacOS/shioji-worker").read_bytes(), b"signed-worker")
+
+    def test_extract_runtime_rejects_symlink_in_archive(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            inner_buf = io.BytesIO()
+            with tarfile.open(fileobj=inner_buf, mode="w:") as inner:
+                info = tarfile.TarInfo("Contents/MacOS/evil")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                inner.addfile(info)
+            inner_bytes = inner_buf.getvalue()
+
+            outer_path = base / "release.tar.gz"
+            with tarfile.open(outer_path, "w:gz") as outer:
+                info = tarfile.TarInfo(worker_release.RUNTIME_ARCHIVE)
+                info.size = len(inner_bytes)
+                outer.addfile(info, io.BytesIO(inner_bytes))
+
+            dest = base / "Shioji Runtime.app"
+            with tarfile.open(outer_path, "r:gz") as bundle:
+                with self.assertRaises(ValueError):
+                    worker_release.extract_runtime(bundle, dest)
 
 
 if __name__ == "__main__":

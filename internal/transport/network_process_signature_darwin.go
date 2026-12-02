@@ -51,7 +51,8 @@ func verifyLegacyNetworkProcess(ctx context.Context, pid int) error {
 
 func verifyNetworkRuntimeSignature(ctx context.Context, pid int, team string) error {
 	err := errors.New("运行中的旧 Tailnet 服务签名不匹配")
-	if team == "" || processSigningString(pid, codeSignTeam) != team || processSigningString(pid, codeSignIdentifier) != "dev.shioji.runtime" {
+	ident := processSigningString(pid, codeSignIdentifier)
+	if team == "" || processSigningString(pid, codeSignTeam) != team || (ident != "dev.shioji.runtime" && ident != appBundleID) {
 		return err
 	}
 	call := processCodeSigning()
@@ -67,7 +68,7 @@ func verifyNetworkRuntimeSignature(ctx context.Context, pid int, team string) er
 	}
 	// Older kernels can verify a live PID using codesign when its signed image
 	// remains on disk. A replaced or missing image must pass kernel validation.
-	requirement := `identifier "dev.shioji.runtime" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = ` + strconv.Quote(team)
+	requirement := `identifier ` + strconv.Quote(ident) + ` and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = ` + strconv.Quote(team)
 	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "-R="+requirement, strconv.Itoa(pid)).Run() != nil {
 		return err
 	}

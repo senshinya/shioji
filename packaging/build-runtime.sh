@@ -25,6 +25,7 @@ cat > "$runtime_bundle/Contents/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.0.1</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSLocalNetworkUsageDescription</key><string>连接你选择的开发设备。</string>
 </dict></plist>
 PLIST
 cat > "$runtime_bundle/Contents/Library/LaunchAgents/dev.shioji.runtime.agent.plist" <<'PLIST'

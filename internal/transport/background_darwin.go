@@ -13,21 +13,39 @@ import (
 	"shioji/internal/background"
 	"shioji/internal/domain"
 	"shioji/internal/runtimebuild"
+	"shioji/internal/supervisor"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
-	runtimeBundleName = "Shioji Runtime.app"
-	appBundleName     = "Shioji.app"
-	appBundleID       = "dev.shioji.app"
+	runtimeBundleName  = "Shioji Runtime.app"
+	runtimeArchiveName = "shioji-runtime.tar"
+	appBundleName      = "Shioji.app"
+	appBundleID        = "dev.shioji.app"
+	lsRegisterPath     = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 )
 
 var appHostSearchDirs = []string{"/Applications"}
 
 func bundledRuntime(workerBinary string) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(workerBinary), "..", "Resources", runtimeBundleName))
+}
+
+func bundledRuntimeArchive(workerBinary string) string {
+	return filepath.Clean(filepath.Join(filepath.Dir(workerBinary), "..", "Resources", runtimeArchiveName))
+}
+
+func darwinLSRegister(ctx context.Context, args ...string) {
+	if _, err := os.Stat(lsRegisterPath); err != nil {
+		return
+	}
+	lsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(lsCtx, lsRegisterPath, args...).Run()
 }
 
 func bundleSigningTeam(ctx context.Context, path string) (string, error) {
@@ -75,15 +93,10 @@ func verifyAppHostBundle(ctx context.Context, path, expectedTeam string, checkTe
 			return errors.New("Shioji 应用签名团队不匹配")
 		}
 	}
-	for _, rel := range []string{
-		filepath.Join("Contents", "MacOS", "shioji"),
-		filepath.Join("Contents", "MacOS", "shioji-runtime"),
-	} {
-		entry := filepath.Join(path, rel)
-		info, err := os.Lstat(entry)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return errors.New("Shioji 应用缺少内嵌后台执行程序")
-		}
+	mainBin := filepath.Join(path, "Contents", "MacOS", "shioji")
+	info, err := os.Lstat(mainBin)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return errors.New("Shioji 应用缺少主执行程序")
 	}
 	plistPath := appHostPlist(path)
 	plistInfo, err := os.Lstat(plistPath)
@@ -94,15 +107,66 @@ func verifyAppHostBundle(ctx context.Context, path, expectedTeam string, checkTe
 	var config struct{ Label, BundleProgram, ProcessType string }
 	if err != nil || json.Unmarshal(raw, &config) != nil ||
 		config.Label != strings.TrimSuffix(background.AppPlistName, ".plist") ||
-		config.BundleProgram != "Contents/MacOS/shioji-runtime" ||
+		(config.BundleProgram != "Contents/MacOS/shioji" && config.BundleProgram != "Contents/MacOS/shioji-runtime") ||
 		config.ProcessType != "Interactive" {
 		return errors.New("Shioji 应用的后台服务配置无效")
+	}
+	programPath := filepath.Join(path, filepath.FromSlash(config.BundleProgram))
+	progInfo, err := os.Lstat(programPath)
+	if err != nil || !progInfo.Mode().IsRegular() || progInfo.Mode().Perm()&0111 == 0 {
+		return errors.New("Shioji 应用缺少内嵌后台执行程序")
 	}
 	return nil
 }
 
 func appHostPlist(bundle string) string {
 	return filepath.Join(bundle, "Contents", "Library", "LaunchAgents", background.AppPlistName)
+}
+
+func appHostNetworkPlist(bundle string) string {
+	return filepath.Join(bundle, "Contents", "Library", "LaunchAgents", background.AppNetworkPlistName)
+}
+
+// appHostExecutionBinary returns the verified executable inside Shioji.app
+// configured by dev.shioji.app.agent.plist (Contents/MacOS/shioji in the
+// unified single-binary layout, or Contents/MacOS/shioji-runtime on older
+// bundles during upgrade handoff).
+func appHostExecutionBinary(bundle string) string {
+	plistPath := appHostPlist(bundle)
+	raw, err := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", plistPath).Output()
+	if err == nil {
+		var config struct{ BundleProgram string }
+		if json.Unmarshal(raw, &config) == nil &&
+			(config.BundleProgram == "Contents/MacOS/shioji" || config.BundleProgram == "Contents/MacOS/shioji-runtime") {
+			candidate := filepath.Join(bundle, filepath.FromSlash(config.BundleProgram))
+			if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+				return candidate
+			}
+		}
+	}
+	legacy := filepath.Join(bundle, "Contents", "MacOS", "shioji-runtime")
+	if info, err := os.Lstat(legacy); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+		return legacy
+	}
+	return filepath.Join(bundle, "Contents", "MacOS", "shioji")
+}
+
+// verifyAppHostNetworkSupport confirms that bundle ships the unified
+// dev.shioji.app.network.plist pointing at Contents/MacOS/shioji.
+func verifyAppHostNetworkSupport(ctx context.Context, bundle string) error {
+	plistPath := appHostNetworkPlist(bundle)
+	plistInfo, err := os.Lstat(plistPath)
+	if err != nil || !plistInfo.Mode().IsRegular() {
+		return errors.New("Shioji 应用缺少网络后台服务配置")
+	}
+	raw, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", plistPath).Output()
+	var config struct{ Label, BundleProgram string }
+	if err != nil || json.Unmarshal(raw, &config) != nil ||
+		config.Label != strings.TrimSuffix(background.AppNetworkPlistName, ".plist") ||
+		config.BundleProgram != "Contents/MacOS/shioji" {
+		return errors.New("Shioji 应用的网络后台服务配置无效")
+	}
+	return nil
 }
 
 func resolveAppHost(ctx context.Context, workerBinary string) string {
@@ -196,6 +260,220 @@ func HasLegacyOnlyRuntimeRegistration(ctx context.Context, directory, workerBina
 	return err == nil && legacyState.State == "enabled"
 }
 
+// cleanupIdleRuntimeReplaceStages removes any retained .runtime-replace-* or
+// .execution-replace-* swap directories under runtimeRoot once no live process
+// is executing inside them.
+func cleanupIdleRuntimeReplaceStages(ctx context.Context, runtimeRoot string) {
+	entries, err := os.ReadDir(runtimeRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || (!strings.HasPrefix(name, ".runtime-replace-") && !strings.HasPrefix(name, ".execution-replace-")) {
+			continue
+		}
+		stagePath := filepath.Join(runtimeRoot, name)
+		if hasLiveProcessUnder(stagePath) {
+			continue
+		}
+		bundle := filepath.Join(stagePath, runtimeBundleName)
+		if st, err := os.Lstat(bundle); err == nil && st.IsDir() {
+			darwinLSRegister(ctx, "-u", bundle)
+		}
+		_ = os.RemoveAll(stagePath)
+	}
+}
+
+func tryLockRuntimeInstall(runtimeRoot string) (*os.File, bool) {
+	lockPath := filepath.Join(runtimeRoot, "execution-install.lock")
+	fd, err := unix.Open(lockPath, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, false
+	}
+	f := os.NewFile(uintptr(fd), "runtime cleanup lock")
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
+// cleanupIdleLegacyRuntimeBundle unregisters from LaunchServices and deletes
+// ~/Library/Application Support/Shioji/Runtime/Shioji Runtime.app once no live
+// process runs inside it and neither legacy login agent is still registered.
+func cleanupIdleLegacyRuntimeBundle(ctx context.Context) {
+	expected, err := runtimeServiceDirectory()
+	if err != nil {
+		return
+	}
+	runtimeRoot := filepath.Join(filepath.Dir(expected), "Runtime")
+	if _, err := os.Lstat(runtimeRoot); err != nil {
+		return
+	}
+	installLock, ok := tryLockRuntimeInstall(runtimeRoot)
+	if !ok {
+		return
+	}
+	defer installLock.Close()
+
+	cleanupIdleRuntimeReplaceStages(ctx, runtimeRoot)
+	legacyBundle := filepath.Join(runtimeRoot, runtimeBundleName)
+	st, err := os.Lstat(legacyBundle)
+	if err != nil || !st.IsDir() {
+		pruneEmptyRuntimeRootLocked(runtimeRoot)
+		return
+	}
+	if hasLiveProcessUnder(legacyBundle) {
+		return
+	}
+	if verifyRuntimeBundle(ctx, legacyBundle) != nil {
+		return
+	}
+	legacyBin := filepath.Join(legacyBundle, "Contents", "MacOS", "shioji-runtime")
+	if execState, e := runRuntimeHelper(ctx, legacyBin, "status"); e != nil || execState.State == "enabled" || execState.State == "requiresApproval" {
+		return
+	}
+	if netState, e := networkRegistration(ctx, legacyBin, "status"); e != nil || netState.State == "enabled" || netState.State == "requiresApproval" {
+		return
+	}
+	if hasLiveProcessUnder(legacyBundle) {
+		return
+	}
+	darwinLSRegister(ctx, "-u", legacyBundle)
+	_ = os.RemoveAll(legacyBundle)
+	pruneEmptyRuntimeRootLocked(runtimeRoot)
+}
+
+func pruneEmptyRuntimeRootLocked(runtimeRoot string) {
+	entries, err := os.ReadDir(runtimeRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Name() == "execution-install.lock" {
+			continue
+		}
+		return
+	}
+	_ = os.Remove(filepath.Join(runtimeRoot, "execution-install.lock"))
+	_ = os.Remove(runtimeRoot)
+}
+
+func pruneEmptyRuntimeRoot(runtimeRoot string) {
+	if _, err := os.Lstat(runtimeRoot); err != nil {
+		return
+	}
+	installLock, ok := tryLockRuntimeInstall(runtimeRoot)
+	if !ok {
+		return
+	}
+	defer installLock.Close()
+	pruneEmptyRuntimeRootLocked(runtimeRoot)
+}
+
+// CleanupLegacyAppRuntimes performs thorough, best-effort post-upgrade cleanup
+// and idle migration when running from a verified Shioji.app bundle:
+//  1. Removes idle expanded legacy Runtime/Execution/<digest>/Shioji Runtime.app bundles
+//     and any idle .runtime-replace-* / .execution-replace-* swap remnants.
+//  2. Migrates an idle legacy dev.shioji.runtime.agent registration to dev.shioji.app.agent
+//     without disturbing an actively running execution host.
+//  3. Unregisters duplicate stale dev.shioji.runtime.agent / dev.shioji.network.agent
+//     entries once Shioji.app owns those services, deletes superseded/idle
+//     Runtime/Network/* bundles, and unregisters + deletes idle
+//     Runtime/Shioji Runtime.app so only Shioji.app remains in LaunchServices.
+func CleanupLegacyAppRuntimes(ctx context.Context, workerDir, networkDir, workerBinary string) {
+	expectedWorker, err := runtimeServiceDirectory()
+	if err != nil || filepath.Clean(workerDir) != expectedWorker {
+		return
+	}
+	expectedNet, err := networkDefaultDirectory()
+	if err != nil || filepath.Clean(networkDir) != expectedNet {
+		return
+	}
+	runtimeRoot := filepath.Join(filepath.Dir(expectedWorker), "Runtime")
+	if _, err := os.Lstat(runtimeRoot); err != nil {
+		return
+	}
+	appHost := resolveAppHost(ctx, workerBinary)
+	if appHost == "" {
+		return
+	}
+
+	cleanupLegacyExecutionBundles(ctx, filepath.Join(runtimeRoot, "Execution"))
+	cleanupIdleRuntimeReplaceStages(ctx, runtimeRoot)
+
+	// Hold networkLaunchLock across both Runtime/Network cleanup and legacy
+	// Shioji Runtime.app teardown so we never race with an in-flight Tailnet
+	// network host startup or handoff. Query appNetState after acquiring the
+	// lock so a concurrent startup migration is immediately observed.
+	var netLock *os.File
+	if st, err := os.Lstat(networkDir); err == nil && st.IsDir() {
+		lock, lErr := networkLaunchLock(ctx, networkDir)
+		if lErr == nil {
+			netLock = lock
+			defer netLock.Close()
+		}
+	}
+	appExecState, _ := runAppBackgroundHelper(ctx, appHost, "status")
+	var appNetState domain.BackgroundService
+	if verifyAppHostNetworkSupport(ctx, appHost) == nil {
+		appNetState, _ = networkRegistration(ctx, filepath.Join(appHost, "Contents", "MacOS", "shioji"), "status")
+	}
+	if netLock != nil {
+		if appNetState.State == "enabled" {
+			unregisterStaleLegacyNetworkAgents(ctx, networkDir)
+			cleanupLegacyNetworkRuntimes(ctx)
+		} else {
+			cleanupSupersededLegacyNetworkRuntimes(ctx, networkDir)
+		}
+	} else if appNetState.State == "enabled" {
+		if _, err := os.Lstat(networkDir); os.IsNotExist(err) {
+			cleanupLegacyNetworkRuntimes(ctx)
+		}
+	}
+
+	legacyBundle := filepath.Join(runtimeRoot, runtimeBundleName)
+	if st, err := os.Lstat(legacyBundle); err == nil && st.IsDir() && !hasLiveProcessUnder(legacyBundle) && verifyRuntimeBundle(ctx, legacyBundle) == nil {
+		legacyBin := filepath.Join(legacyBundle, "Contents", "MacOS", "shioji-runtime")
+		if appNetState.State == "enabled" {
+			if netState, err := networkRegistration(ctx, legacyBin, "status"); err == nil && (netState.State == "enabled" || netState.State == "requiresApproval") {
+				_, _ = networkRegistration(ctx, legacyBin, "unregister")
+			}
+		}
+		// Only migrate or unregister the legacy execution agent while no local
+		// worker or installer holds the supervisor control lease.
+		workerIdle := true
+		var workerLease *os.File
+		if wst, err := os.Lstat(workerDir); err == nil && wst.IsDir() {
+			if lease, lErr := supervisor.AcquireLease(workerDir); lErr == nil {
+				workerLease = lease
+			} else {
+				workerIdle = false
+			}
+		}
+		if workerIdle {
+			if !hasLiveProcessUnder(legacyBundle) {
+				if execState, err := runRuntimeHelper(ctx, legacyBin, "status"); err == nil {
+					switch {
+					case execState.State == "enabled" && appExecState.State != "enabled" && appExecState.State != "requiresApproval":
+						if _, mErr := manageAppBackgroundService(ctx, appHost, legacyBundle, "register"); mErr == nil {
+							appExecState, _ = runAppBackgroundHelper(ctx, appHost, "status")
+						}
+					case (execState.State == "enabled" || execState.State == "requiresApproval") && appExecState.State == "enabled":
+						_, _ = runRuntimeHelper(ctx, legacyBin, "unregister")
+					}
+				}
+			}
+			if workerLease != nil {
+				workerLease.Close()
+			}
+		}
+		cleanupIdleLegacyRuntimeBundle(ctx)
+	}
+	pruneEmptyRuntimeRoot(runtimeRoot)
+}
+
 // StartRuntimeService wakes the already-approved login agent without replacing
 // a running instance. The caller has checked its SMAppService status.
 func StartRuntimeService(ctx context.Context, directory, workerBinary string) error {
@@ -275,7 +553,11 @@ func manageAppBackgroundService(ctx context.Context, appHost, legacyTarget, acti
 				}
 			}
 		}
-		return runAppBackgroundHelper(ctx, appHost, "register")
+		state, err := runAppBackgroundHelper(ctx, appHost, "register")
+		if err == nil && state.State == "enabled" {
+			cleanupIdleLegacyRuntimeBundle(ctx)
+		}
+		return state, err
 	case "unregister":
 		appState, appErr := runAppBackgroundHelper(ctx, appHost, "unregister")
 		if appErr != nil {
@@ -299,6 +581,7 @@ func manageAppBackgroundService(ctx context.Context, appHost, legacyTarget, acti
 				}
 			}
 		}
+		cleanupIdleLegacyRuntimeBundle(ctx)
 		return domain.BackgroundService{Format: 1, State: "notRegistered"}, nil
 	default:
 		return domain.BackgroundService{Format: 1, State: "failed"}, errors.New("未知后台服务操作")
@@ -324,33 +607,12 @@ func manageRuntimeService(ctx context.Context, directory, workerBinary, action s
 		if !enable {
 			return none, nil
 		}
-		source := bundledRuntime(workerBinary)
-		if err = verifyRuntimeBundle(ctx, source); err != nil {
-			return none, err
-		}
-		if err = os.MkdirAll(root, 0700); err != nil {
-			return none, err
-		}
-		st, err := os.Lstat(root)
-		if err != nil || !st.IsDir() {
-			return none, errors.New("后台宿主目录不安全")
-		}
-		stage, err := os.MkdirTemp(root, ".runtime-*")
+		source, cleanup, err := prepareBundledRuntimeSource(ctx, workerBinary)
 		if err != nil {
 			return none, err
 		}
-		defer os.RemoveAll(stage)
-		copied := filepath.Join(stage, runtimeBundleName)
-		if err = exec.CommandContext(ctx, "/usr/bin/ditto", source, copied).Run(); err != nil {
-			return none, err
-		}
-		if err = verifyRuntimeBundle(ctx, copied); err != nil {
-			return none, err
-		}
-		if _, e := os.Lstat(target); !os.IsNotExist(e) {
-			return none, errors.New("后台宿主已变化，请重新检测")
-		}
-		if err = os.Rename(copied, target); err != nil {
+		defer cleanup()
+		if _, err = installStandaloneRuntimeBundle(ctx, root, source); err != nil {
 			return none, err
 		}
 	} else if err != nil {
@@ -424,8 +686,24 @@ func (s SSH) manageRuntimeService(ctx context.Context, workerBinary, action stri
 		return cmd.ProcessState.ExitCode(), err
 	}}
 	return remote.RuntimeRegistration(ctx, action, func(ctx context.Context) (io.ReadCloser, string, error) {
-		return archiveRuntimeBundle(ctx, bundledRuntime(workerBinary))
+		return openRuntimeArtifact(ctx, workerBinary)
 	})
+}
+
+// openRuntimeArtifact streams the pre-built Resources/shioji-runtime.tar
+// archive when bundled (avoiding any expanded nested .app inside Shioji.app),
+// falling back to archiving Resources/Shioji Runtime.app for legacy/dev trees.
+func openRuntimeArtifact(ctx context.Context, workerBinary string) (io.ReadCloser, string, error) {
+	archivePath := bundledRuntimeArchive(workerBinary)
+	if st, err := os.Lstat(archivePath); err == nil && st.Mode().IsRegular() {
+		digest, err := runtimebuild.Digest(archivePath)
+		if err != nil {
+			return nil, "", err
+		}
+		file, err := os.Open(archivePath)
+		return file, digest, err
+	}
+	return archiveRuntimeBundle(ctx, bundledRuntime(workerBinary))
 }
 
 func archiveRuntimeBundle(ctx context.Context, path string) (io.ReadCloser, string, error) {

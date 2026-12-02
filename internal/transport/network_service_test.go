@@ -219,7 +219,7 @@ func TestLegacyGUIProfileMatchingAndNewClientMarker(t *testing.T) {
 	if legacyNetworkOwner(other, dir) {
 		t.Fatal("unrelated preview was treated as node owner")
 	}
-	for _, arg := range []string{"--background-service", "--render-diagram"} {
+	for _, arg := range []string{"--background-service", "--render-diagram", "--serve", "--network-serve", "--network-preflight", "--network-prepare", "--mygo-apply-update"} {
 		helper := old
 		helper.Arguments = []string{"shioji", arg}
 		if legacyNetworkOwner(helper, filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "Shioji", "client", "tailnet")) {
