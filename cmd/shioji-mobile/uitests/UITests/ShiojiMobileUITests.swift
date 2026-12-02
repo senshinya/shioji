@@ -10544,15 +10544,25 @@ final class ShiojiMobileUITests: XCTestCase {
         for element in [search, filter, compose, chatMore, sidebarToggle] { XCTAssertTrue(element.exists) }
         XCTAssertEqual(workspace.frame.midY, search.frame.midY, accuracy: 1)
         XCTAssertEqual(search.frame.midY, filter.frame.midY, accuracy: 1)
-        XCTAssertEqual(search.frame.midY, chatMore.frame.midY, accuracy: 1)
-        XCTAssertEqual(search.frame.midY, sidebarToggle.frame.midY, accuracy: 1)
+        XCTAssertEqual(sidebarToggle.frame.midY, chatMore.frame.midY, accuracy: 1)
         XCTAssertEqual(search.frame.width, 44, accuracy: 1)
         XCTAssertEqual(filter.frame.width, 44, accuracy: 1)
         XCTAssertGreaterThan(compose.frame.midY, workspace.frame.midY)
         let tab = app.buttons["设备"].firstMatch
         XCTAssertTrue(tab.exists)
         if tab.frame.midY < app.frame.midY {
-            XCTAssertGreaterThanOrEqual(workspace.frame.minY, tab.frame.maxY)
+            XCTAssertGreaterThanOrEqual(sidebarToggle.frame.minY, tab.frame.maxY)
+            let leadingTab = app.buttons["会话"].firstMatch
+            let tabMinX = leadingTab.exists ? min(leadingTab.frame.minX, tab.frame.minX) : tab.frame.minX
+            if tabMinX > filter.frame.maxX + 8 {
+                XCTAssertLessThan(workspace.frame.minY, tab.frame.maxY)
+                XCTAssertLessThan(workspace.frame.minY, sidebarToggle.frame.minY)
+            } else {
+                XCTAssertGreaterThanOrEqual(workspace.frame.minY, tab.frame.maxY)
+                XCTAssertEqual(search.frame.midY, sidebarToggle.frame.midY, accuracy: 1)
+            }
+        } else {
+            XCTAssertEqual(search.frame.midY, sidebarToggle.frame.midY, accuracy: 1)
         }
         print("PIXEL-TOOLBAR", app.frame, workspace.frame, search.frame, filter.frame, compose.frame, chatMore.frame)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -10616,9 +10626,14 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Audit iPad compact conversation", app: app)
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(scope.waitForExistence(timeout: 8), app.debugDescription)
+        let filter = app.buttons["会话视图"].firstMatch
+        let sidebarToggle = app.buttons["切换侧栏"].firstMatch
         let activity = app.buttons["会话活动"].firstMatch
         let aligned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            scope.exists && activity.exists && abs(scope.frame.midY - activity.frame.midY) <= 1
+            scope.exists && filter.exists && sidebarToggle.exists && activity.exists &&
+                abs(scope.frame.midY - filter.frame.midY) <= 1 &&
+                abs(sidebarToggle.frame.midY - activity.frame.midY) <= 1 &&
+                scope.frame.minY <= sidebarToggle.frame.minY + 1
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [aligned], timeout: 6), .completed, app.debugDescription)
     }

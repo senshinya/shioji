@@ -1407,40 +1407,107 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
         }
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        alignSidebarToolbar(wide: !forcedCompact && !isCollapsed)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        alignSidebarToolbar(wide: !forcedCompact && !isCollapsed)
+    }
+
     private func alignSidebarToolbar(wide: Bool) {
         guard let primary = primaryPage, let detail = detailPage else { return }
-        guard wide, view.window != nil else {
+        guard wide, let window = view.window else {
             primary.window.contentSafeTop = nil
             detail.window.contentSafeTop = nil
             return
         }
-        // UIKit reserves a separate sidebar bar inset. Use the split's single
-        // safe edge for both custom toolbars while UIKit owns rotation and search.
+        // UIKit reserves a separate sidebar bar inset. Keep the detail column
+        // below any visible floating top tab bar, while placing the leading
+        // sidebar right below the status/window chrome whenever the floating
+        // tab bar does not overlap it horizontally.
         let left = primary.window
         let right = detail.window
-        var edge = view.convert(CGPoint(x: 0, y: view.safeAreaInsets.top), to: nil)
-        if #available(iOS 18.0, *), tabHost?.isTabBarHidden == true, let window = view.window {
+        let statusEdge = window.convert(CGPoint(x: 0, y: max(window.safeAreaInsets.top, 33)), to: nil)
+        let tabBarHidden: Bool
+        if #available(iOS 18.0, *) {
+            tabBarHidden = tabHost?.isTabBarHidden == true
+        } else {
+            tabBarHidden = tabHost?.tabBar.isHidden == true
+        }
+        var detailEdge = view.convert(CGPoint(x: 0, y: view.safeAreaInsets.top), to: nil)
+        if #available(iOS 18.0, *), tabBarHidden {
             // The hidden system tab still contributes safe area to its host.
-            // The sidebar owns the tabs in this layout, so use the window's
-            // status area as the reference for both custom toolbars.
-            edge = window.convert(CGPoint(x: 0, y: max(window.safeAreaInsets.top, 33)), to: nil)
+            // Use the window's status area as the reference for both toolbars.
+            detailEdge = statusEdge
         } else {
             if #available(iOS 26.0, *), let guide = tabHost?.contentLayoutGuide,
                let owner = guide.owningView {
                 let tabEdge = owner.convert(CGPoint(x: 0, y: guide.layoutFrame.minY), to: nil)
-                edge.y = max(edge.y, tabEdge.y)
+                detailEdge.y = max(detailEdge.y, tabEdge.y)
             }
             if let detailContainer = detail.navigationController?.viewIfLoaded {
-                let detailEdge = detailContainer.convert(CGPoint(x: 0, y: detailContainer.safeAreaInsets.top), to: nil)
-                edge.y = max(edge.y, detailEdge.y)
+                let containerEdge = detailContainer.convert(CGPoint(x: 0, y: detailContainer.safeAreaInsets.top), to: nil)
+                detailEdge.y = max(detailEdge.y, containerEdge.y)
             }
         }
         if left.window != nil, !primary.barAtRoot {
-            left.contentSafeTop = max(0, left.convert(edge, from: nil).y)
+            var sidebarEdge = detailEdge
+            let hostFrame = tabHost?.viewIfLoaded.map { $0.convert($0.bounds, to: nil) } ?? window.bounds
+            if tabBarHidden || !topTabBarOverlaps(left, in: hostFrame, clearanceTop: detailEdge.y) {
+                sidebarEdge.y = min(detailEdge.y, statusEdge.y)
+            }
+            left.contentSafeTop = max(0, left.convert(sidebarEdge, from: nil).y)
         }
         if right.window != nil {
-            right.contentSafeTop = max(0, right.convert(edge, from: nil).y)
+            right.contentSafeTop = max(0, right.convert(detailEdge, from: nil).y)
         }
+    }
+
+    private func topTabBarOverlaps(_ sidebar: UIView, in hostFrame: CGRect, clearanceTop: CGFloat) -> Bool {
+        guard let tabHost, let hostView = tabHost.viewIfLoaded, sidebar.window != nil else {
+            return false
+        }
+        let sidebarFrame = sidebar.convert(sidebar.bounds, to: nil)
+        guard sidebarFrame.width > 0, hostFrame.width > 0 else { return false }
+        let pillFrame = floatingTopTabBarFrame(in: hostView, hostFrame: hostFrame, maxBottom: clearanceTop) ?? {
+            let width = min(hostFrame.width, 340)
+            return CGRect(x: hostFrame.midX - width / 2, y: hostFrame.minY,
+                          width: width, height: max(0, clearanceTop - hostFrame.minY))
+        }()
+        let margin: CGFloat = 8
+        return sidebarFrame.minX < pillFrame.maxX + margin && sidebarFrame.maxX + margin > pillFrame.minX
+    }
+
+    private func floatingTopTabBarFrame(in hostView: UIView, hostFrame: CGRect, maxBottom: CGFloat) -> CGRect? {
+        var queue = hostView.subviews.filter { subview in
+            !subview.isHidden && subview.alpha > 0.01 && !view.isDescendant(of: subview)
+        }
+        var depth = 0
+        while !queue.isEmpty && depth < 3 {
+            var levelUnion: CGRect?
+            var next: [UIView] = []
+            for candidate in queue {
+                let frame = candidate.convert(candidate.bounds, to: nil)
+                guard !frame.isEmpty, frame.minY <= maxBottom else { continue }
+                let isTopPill = frame.midY < hostFrame.midY &&
+                    frame.width >= 80 && frame.width <= hostFrame.width - 40 &&
+                    frame.height >= 28 && frame.height <= 96
+                if isTopPill {
+                    levelUnion = levelUnion.map { $0.union(frame) } ?? frame
+                } else {
+                    for child in candidate.subviews where !child.isHidden && child.alpha > 0.01 {
+                        next.append(child)
+                    }
+                }
+            }
+            if let levelUnion { return levelUnion }
+            queue = next
+            depth += 1
+        }
+        return nil
     }
 
     func splitViewController(_ svc: UISplitViewController,
