@@ -360,26 +360,19 @@ func TestTailnetStartupSnapshotsDoNotBounceOnlineDevice(t *testing.T) {
 				if codec.Read(&f) != nil {
 					return
 				}
+				body := []byte(`{}`)
 				switch f.Method {
 				case "snapshot":
 					snapshots.Add(1)
-					_ = codec.Write(protocol.Frame{
-						Type: "result",
-						ID:   f.ID,
-						Body: []byte(`{"deviceId":"studio","generation":"gen-1","sequence":1}`),
-					})
+					body = []byte(`{"deviceId":"studio","generation":"gen-1","sequence":1}`)
 				case "readiness":
-					_ = codec.Write(protocol.Frame{
-						Type: "result",
-						ID:   f.ID,
-						Body: []byte(`{"state":"ready"}`),
-					})
-				default:
-					_ = codec.Write(protocol.Frame{
-						Type: "result",
-						ID:   f.ID,
-						Body: []byte(`{}`),
-					})
+					body = []byte(`{"state":"ready"}`)
+				case "events.watch":
+					<-ctx.Done()
+					return
+				}
+				if codec.Write(protocol.Frame{Type: "result", ID: f.ID, DeviceID: f.DeviceID, Epoch: f.Epoch, Body: body}) != nil {
+					return
 				}
 			}
 		}()
@@ -454,7 +447,8 @@ func TestTailnetStartupSnapshotsDoNotBounceOnlineDevice(t *testing.T) {
 			u(dev.model)
 			recordStatus()
 		case <-ctx.Done():
-			t.Fatalf("device did not reach idle online state; transitions=%v", transitions)
+			t.Fatalf("device did not reach idle online state; connected=%v phase=%v error=%q transitions=%v",
+				dev.model.Connected, dev.model.ConnectionPhase, dev.model.ConnectionError, transitions)
 		}
 	}
 
@@ -538,9 +532,8 @@ func TestEmptySessionListConnectionStatusAggregatesDevicesAndTailnet(t *testing.
 	tnEP := mobileclient.Endpoint{DeviceID: "tn", Address: "100.64.0.10:22", User: "alice", TailnetPeerID: "peer-tn"}
 	lanSaved := savedMobileDevice{Slot: "lan", Name: "LAN", Endpoint: lanEP}
 	tnSaved := savedMobileDevice{Slot: "tn", Name: "TN", Endpoint: tnEP}
-	root.savedDevices.Devices = []savedMobileDevice{tnSaved}
-
 	tnDev := attachTestPoolDevice(root, "tn", "TN", false)
+	root.savedDevices.Devices = []savedMobileDevice{tnSaved}
 	tnDev.endpoint = tnEP
 	tnDev.model.ConnectionPhase = app.ConnectionOpening
 	root.focusedDeviceID = "tn"
@@ -558,8 +551,8 @@ func TestEmptySessionListConnectionStatusAggregatesDevicesAndTailnet(t *testing.
 	}
 
 	// Multi-device: focused LAN device is offline, while Tailnet device is waiting on network -> 等待网络.
-	root.savedDevices.Devices = []savedMobileDevice{lanSaved, tnSaved}
 	lanDev := attachTestPoolDevice(root, "lan", "LAN", false)
+	root.savedDevices.Devices = []savedMobileDevice{lanSaved, tnSaved}
 	lanDev.endpoint = lanEP
 	lanDev.model.ConnectionPhase = app.ConnectionUnavailable
 	root.focusedDeviceID = "lan"

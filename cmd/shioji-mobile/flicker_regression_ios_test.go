@@ -346,16 +346,15 @@ func TestDisconnectedSessionEntryShowsRetryWhenUnavailableOrTimedOut(t *testing.
 		history:            make(map[string]*ui.ListState),
 		latestSessionEntry: sess.ID,
 	}
-	state := &ui.ListState{}
-
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			a.conversationTranscript(c, nil, a.session(), state, nil, true, true, nil, "test")
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
 		})
 	}, 390, 640)
 
 	// Initially connecting -> shows waiting caption without error.
-	tester.Frame()
+	tester.Advance(250 * time.Millisecond)
 	if !tester.HasText("等待设备连接后读取会话") || tester.HasText("暂时连不上所属设备") {
 		t.Fatalf("expected waiting caption while connecting, got %v", tester.Texts())
 	}

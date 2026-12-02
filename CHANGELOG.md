@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-02
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.4) · [与上一正式版 v0.11.3 比较](https://github.com/senshinya/shioji/compare/v0.11.3...v0.11.4)
+
+### Fixed
+
+- iPhone／iPad 启动和从后台恢复时，按各设备的实际连接阶段更新会话列表。Tailnet 仍在启动时减少离线提示闪现，缓存的会话目录也不会被当作设备已在线的依据。
+- 修复重连或历史刷新后会话详情卡在加载中的问题。连接恢复后会立即读取已选会话，继续无法读取时会在详情显示错误和重试入口。
+- Tailnet 在系统唤醒时立即重试启动。单次短暂的状态查询超时不会把在线设备误报为离线并断开现有连接。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。本版沿用协议 2.66 与 schema 17。
+
 ## [0.11.3] - 2026-12-02
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.3) · [与上一正式版 v0.11.2 比较](https://github.com/senshinya/shioji/compare/v0.11.2...v0.11.3)
