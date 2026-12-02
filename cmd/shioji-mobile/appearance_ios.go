@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -90,12 +94,56 @@ func palette(c *ui.Context) colors {
 	return lightColors
 }
 
+const bundledTerminalFontFamily = "Maple Mono NF"
+
+var (
+	bundledFontsOnce   sync.Once
+	bundledFontsLoaded bool
+)
+
+func registerBundledFonts() {
+	bundledFontsOnce.Do(func() {
+		dir, err := mygo.App.Path(mygo.PathResources)
+		if err != nil {
+			return
+		}
+		loaded := 0
+		for _, name := range []string{"MapleMono-NF-Regular.ttf", "MapleMono-NF-Bold.ttf"} {
+			data, err := os.ReadFile(filepath.Join(dir, "fonts", name))
+			if err != nil {
+				continue
+			}
+			if ui.RegisterFont(data, bundledTerminalFontFamily) == nil {
+				loaded++
+			}
+		}
+		bundledFontsLoaded = loaded > 0
+	})
+}
+
 func (a *mobileApp) codeFont() string {
 	family := a.model.Preferences.CodeFont
 	if family == "" || family == "SF Mono" {
+		if bundledFontsLoaded {
+			return "monospace, " + bundledTerminalFontFamily
+		}
 		return "monospace"
 	}
+	if bundledFontsLoaded {
+		return family + ", " + bundledTerminalFontFamily + ", monospace"
+	}
 	return family + ", monospace"
+}
+
+func (a *mobileApp) terminalFont() string {
+	family := a.model.Preferences.CodeFont
+	if bundledFontsLoaded {
+		if family == "" || family == "SF Mono" {
+			return bundledTerminalFontFamily + ", monospace"
+		}
+		return family + ", " + bundledTerminalFontFamily + ", monospace"
+	}
+	return a.codeFont()
 }
 
 // UIKit paints outside MyGo's safe area using the same appearance.

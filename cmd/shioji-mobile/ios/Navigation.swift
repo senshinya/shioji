@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerDelegate, UITabBarControllerDelegate, SFSafariViewControllerDelegate {
     private let composeTabID = "shioji.compose"
     private var forms: [Int: UINavigationController] = [:]
-    private var immersivePages: [Int: UIViewController] = [:]
     private var sessionSearch: SessionSearchBar?
     private let keyboardTiming = KeyboardTiming()
     private var tabSlide: TabSlideCover?
@@ -414,33 +413,29 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "dismissForm":
             if let id = args["window"] as? Int { dismissForm(id) }
             reply(.success(nil))
-        case "presentImmersive":
+        case "configureTerminalPage":
             guard let id = args["window"] as? Int, let page = controller(id) else {
                 reply(.failure(PluginFailure("MissingPage", "找不到远程终端页面")))
                 return
             }
             let bgColor = Self.adaptiveColor(args["background"], fallback: canvasColor)
-            if let screen = page as? WindowController {
-                screen.loadViewIfNeeded()
-                screen.barAtRoot = false
-                screen.titles?.contentInsetAdjustmentBehavior = .never
-                screen.view.backgroundColor = bgColor
-                screen.window.backgroundColor = bgColor
-                screen.window.usesSceneSafeTop = screen.traitCollection.userInterfaceIdiom == .phone
-                observeTextDismissal(screen)
+            page.hidesBottomBarWhenPushed = true
+            page.navigationItem.backButtonDisplayMode = .minimal
+            page.navigationItem.largeTitleDisplayMode = .never
+            configureInlineBar(page, background: bgColor)
+            let title = args["title"] as? String ?? "远程终端"
+            let subtitle = args["subtitle"] as? String ?? ""
+            let status = args["status"] as? String ?? "connecting"
+            setTerminalTitle(title, subtitle: subtitle, status: status, windowID: id, on: page)
+            setTerminalMenuButton(windowID: id, iconBase64: args["moreIcon"] as? String, on: page)
+            reply(.success(nil))
+        case "updateTerminalTitle":
+            if let id = args["window"] as? Int, let page = controller(id) {
+                let title = args["title"] as? String ?? "远程终端"
+                let subtitle = args["subtitle"] as? String ?? ""
+                let status = args["status"] as? String ?? "connecting"
+                setTerminalTitle(title, subtitle: subtitle, status: status, windowID: id, on: page)
             }
-            page.modalPresentationStyle = .fullScreen
-            if args["reduceMotion"] as? Bool == true || UIAccessibility.isReduceMotionEnabled {
-                page.modalTransitionStyle = .crossDissolve
-            } else {
-                page.modalTransitionStyle = .coverVertical
-            }
-            immersivePages[id] = page
-            Host.shared.present(page) {
-                reply(.success(nil))
-            }
-        case "dismissImmersive":
-            if let id = args["window"] as? Int { dismissImmersive(id) }
             reply(.success(nil))
         default:
             reply(.failure(PluginFailure("UnknownMethod", method)))
@@ -526,16 +521,77 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         page.navigationItem.titleView = view
     }
 
+    private func setTerminalTitle(_ title: String, subtitle: String, status: String, windowID: Int, on page: UIViewController) {
+        if let view = page.navigationItem.titleView as? TerminalTitleView {
+            view.update(title: title, subtitle: subtitle, status: status, secondaryInk: secondaryInk)
+            return
+        }
+        let view = TerminalTitleView(
+            title: title,
+            subtitle: subtitle,
+            status: status,
+            titleFont: scaledFont(titleSize, style: .headline, weight: .semibold),
+            subtitleFont: scaledFont(scopeSize, style: .caption2),
+            secondaryInk: secondaryInk
+        ) {
+            PluginHost.emit("shiojiUIKit", "terminalTitleTapped", windowID)
+        }
+        page.navigationItem.titleView = view
+    }
+
+    private func setTerminalMenuButton(windowID: Int, iconBase64: String?, on page: UIViewController) {
+        func makeAction(_ title: String, action: String, symbol: String, destructive: Bool = false) -> UIAction {
+            UIAction(
+                title: title,
+                image: UIImage(systemName: symbol),
+                attributes: destructive ? .destructive : []
+            ) { _ in
+                PluginHost.emit("shiojiUIKit", "terminalMenuAction", ["window": windowID, "action": action])
+            }
+        }
+        let editGroup = UIMenu(options: .displayInline, children: [
+            makeAction("粘贴", action: "paste", symbol: "doc.on.clipboard"),
+            makeAction("复制全部输出", action: "copyAll", symbol: "doc.on.doc"),
+            makeAction("清屏", action: "clear", symbol: "trash"),
+        ])
+        let zoomGroup = UIMenu(options: .displayInline, children: [
+            makeAction("放大字号", action: "zoomIn", symbol: "textformat.size.larger"),
+            makeAction("缩小字号", action: "zoomOut", symbol: "textformat.size.smaller"),
+            makeAction("默认字号", action: "zoomReset", symbol: "textformat.size"),
+        ])
+        let scrollGroup = UIMenu(options: .displayInline, children: [
+            makeAction("向上翻页", action: "pageUp", symbol: "arrow.up.to.line"),
+            makeAction("向下翻页", action: "pageDown", symbol: "arrow.down.to.line"),
+        ])
+        let sessionGroup = UIMenu(options: .displayInline, children: [
+            makeAction("重新连接", action: "reconnect", symbol: "arrow.clockwise"),
+            makeAction("关闭终端", action: "close", symbol: "xmark.circle", destructive: true),
+        ])
+        let menu = UIMenu(children: [editGroup, zoomGroup, scrollGroup, sessionGroup])
+        var image = iconBase64
+            .flatMap { Data(base64Encoded: $0) }
+            .flatMap { UIImage(data: $0, scale: 3)?.withRenderingMode(.alwaysTemplate) }
+        if image == nil {
+            image = UIImage(systemName: "ellipsis")
+        }
+        let item = UIBarButtonItem(title: "终端更多操作", image: image, primaryAction: nil, menu: menu)
+        item.accessibilityLabel = "终端更多操作"
+        page.navigationItem.rightBarButtonItem = item
+    }
+
     private func controller(_ id: Int) -> UIViewController? {
         MyGoWindows.controller(NSNumber(value: id))
     }
 
-    private func configureInlineBar(_ page: UIViewController) {
+    private func configureInlineBar(_ page: UIViewController, background: UIColor? = nil) {
         guard let screen = page as? WindowController else { return }
+        let fill = background ?? canvasColor
         screen.compactInlineBar = true
-        screen.view.backgroundColor = canvasColor
-        screen.window.backgroundColor = canvasColor
-        screen.navigationController?.view.backgroundColor = canvasColor
+        screen.view.backgroundColor = fill
+        screen.window.backgroundColor = fill
+        if background == nil {
+            screen.navigationController?.view.backgroundColor = canvasColor
+        }
         observeTextDismissal(screen)
         let appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
@@ -679,16 +735,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private func formDismissed(_ id: Int) {
         guard forms.removeValue(forKey: id) != nil else { return }
         PluginHost.emit("shiojiUIKit", "formDismissed", id)
-    }
-
-    private func dismissImmersive(_ id: Int) {
-        guard let page = immersivePages[id], !page.isBeingDismissed else { return }
-        page.dismiss(animated: true) { [weak self] in self?.immersiveDismissed(id) }
-    }
-
-    private func immersiveDismissed(_ id: Int) {
-        guard immersivePages.removeValue(forKey: id) != nil else { return }
-        PluginHost.emit("shiojiUIKit", "immersiveDismissed", id)
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
@@ -1209,6 +1255,113 @@ private final class ConversationTitleStack: UIStackView {
         // Request the navigation bar's full remaining title area. UIKit
         // still clips this area between its back and trailing controls.
         return CGSize(width: UIView.layoutFittingExpandedSize.width, height: measured.height)
+    }
+}
+
+private final class TerminalTitleView: UIStackView {
+    private let titleLabel = UILabel()
+    private let dotView = UIView()
+    private let subtitleLabel = UILabel()
+    private let subRow = UIStackView()
+    private let onTap: () -> Void
+
+    init(
+        title: String,
+        subtitle: String,
+        status: String,
+        titleFont: UIFont,
+        subtitleFont: UIFont,
+        secondaryInk: UIColor,
+        onTap: @escaping () -> Void
+    ) {
+        self.onTap = onTap
+        super.init(frame: .zero)
+        axis = .vertical
+        alignment = .center
+        spacing = 1
+        isUserInteractionEnabled = true
+        isAccessibilityElement = true
+        accessibilityTraits = [.header, .button]
+        directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+        isLayoutMarginsRelativeArrangement = true
+
+        titleLabel.font = titleFont
+        titleLabel.textColor = .label
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.textAlignment = .center
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        dotView.layer.cornerRadius = 3.5
+        NSLayoutConstraint.activate([
+            dotView.widthAnchor.constraint(equalToConstant: 7),
+            dotView.heightAnchor.constraint(equalToConstant: 7),
+        ])
+
+        subtitleLabel.font = subtitleFont
+        subtitleLabel.textColor = secondaryInk
+        subtitleLabel.adjustsFontForContentSizeCategory = true
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        subRow.axis = .horizontal
+        subRow.alignment = .center
+        subRow.spacing = 5
+        subRow.addArrangedSubview(dotView)
+        subRow.addArrangedSubview(subtitleLabel)
+
+        addArrangedSubview(titleLabel)
+        addArrangedSubview(subRow)
+
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+        update(title: title, subtitle: subtitle, status: status, secondaryInk: secondaryInk)
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize {
+        let measured = super.intrinsicContentSize
+        return CGSize(width: UIView.layoutFittingExpandedSize.width, height: measured.height)
+    }
+
+    func update(title: String, subtitle: String, status: String, secondaryInk: UIColor) {
+        titleLabel.text = title
+        subtitleLabel.text = subtitle
+        subtitleLabel.textColor = secondaryInk
+        subRow.isHidden = subtitle.isEmpty && status == "connected"
+        dotView.backgroundColor = Self.statusColor(status, secondaryInk: secondaryInk)
+        accessibilityLabel = subtitle.isEmpty ? title : "\(title)，\(subtitle)"
+    }
+
+    private static func statusColor(_ status: String, secondaryInk: UIColor) -> UIColor {
+        switch status {
+        case "connected":
+            return UIColor {
+                $0.userInterfaceStyle == .dark
+                    ? UIColor(red: 0x79 / 255.0, green: 0xd3 / 255.0, blue: 0x9b / 255.0, alpha: 1)
+                    : UIColor(red: 0x15 / 255.0, green: 0x71 / 255.0, blue: 0x41 / 255.0, alpha: 1)
+            }
+        case "failed":
+            return UIColor {
+                $0.userInterfaceStyle == .dark
+                    ? UIColor(red: 0xff / 255.0, green: 0x80 / 255.0, blue: 0x86 / 255.0, alpha: 1)
+                    : UIColor(red: 0xb3 / 255.0, green: 0x2d / 255.0, blue: 0x36 / 255.0, alpha: 1)
+            }
+        case "exited":
+            return secondaryInk
+        default:
+            return UIColor {
+                $0.userInterfaceStyle == .dark
+                    ? UIColor(red: 0xff / 255.0, green: 0x9f / 255.0, blue: 0x0a / 255.0, alpha: 1)
+                    : UIColor(red: 0x8f / 255.0, green: 0x4c / 255.0, blue: 0x00 / 255.0, alpha: 1)
+            }
+        }
+    }
+
+    @objc private func handleTap() {
+        onTap()
     }
 }
 

@@ -192,14 +192,25 @@ func (a *mobileApp) configureUIKit() {
 			w.Close()
 		}
 	})
-	uikit.On("immersiveDismissed", func(raw []byte) {
+	uikit.On("terminalTitleTapped", func(raw []byte) {
 		var id uintptr
 		if json.Unmarshal(raw, &id) != nil {
 			return
 		}
-		if w := a.terminalPage; w != nil && w.NativeHandle() == id {
-			a.terminalPage = nil
-			w.Close()
+		if s := a.terminalSession; s != nil && s.window != nil && s.window.NativeHandle() == id {
+			s.toggleTitleDetail()
+		}
+	})
+	uikit.On("terminalMenuAction", func(raw []byte) {
+		var ev struct {
+			Window uintptr `json:"window"`
+			Action string  `json:"action"`
+		}
+		if json.Unmarshal(raw, &ev) != nil {
+			return
+		}
+		if s := a.terminalSession; s != nil && s.window != nil && s.window.NativeHandle() == ev.Window {
+			s.handleMenuAction(ev.Action)
 		}
 	})
 	a.callUIKit("configureHome", args, func(err error) {

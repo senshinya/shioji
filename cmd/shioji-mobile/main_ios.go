@@ -90,6 +90,7 @@ type mobileShared struct {
 	previousConversation     app.SessionLocation
 	draftPage                *mygo.Window
 	terminalPage             *mygo.Window
+	terminalSession          *mobileTerminalSession
 	draftOwner               *mobileApp
 	draftReturnSession       string
 	draftReturnOwner         *mobileApp
@@ -230,6 +231,7 @@ func main() {
 				a.catalogWriter = app.NewStateWriter(filepath.Join(a.directory, "catalog.json"))
 			}
 		}
+		registerBundledFonts()
 		mygo.Theme.SetSource(mygo.ThemeSource(a.preferences.Appearance))
 		a.start()
 	})

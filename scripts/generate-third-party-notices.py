@@ -41,7 +41,9 @@ if not args.mobile_output:
     revision = next(pin['state']['revision'] for pin in permission_flow['pins'] if pin['identity'] == 'permissionflow')
     notices.append({'module': 'github.com/jaywcjlove/PermissionFlow', 'version': revision, 'text': (root / 'third_party/permissionflow/LICENSE').read_text()})
 notices.append({'module': 'github.com/obsidianmd/pele', 'version': '1.13.0', 'text': (root / 'third_party/pele/LICENSE').read_text()})
-if not args.mobile_output:
+if args.mobile_output:
+    notices.append({'module': 'Maple Mono NF (github.com/subframe7536/maple-font)', 'version': '7.9', 'text': (root / 'third_party/maple-mono/LICENSE').read_text()})
+else:
     notices.append({'module': 'github.com/linebender/resvg (usvg)', 'version': '0.50.0', 'text': (root / 'third_party/usvg/LICENSE-MIT').read_text()})
 text = json.dumps(notices, ensure_ascii=False, indent=2) + '\n'
 target = args.mobile_output or root / 'internal/ui/third_party_notices.json'
