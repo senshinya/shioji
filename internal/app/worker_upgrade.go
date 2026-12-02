@@ -18,19 +18,39 @@ import (
 )
 
 type workerUpgradeRecord struct {
-	Rejected        bool
-	RepairOf        string `json:",omitempty"`
-	Error, JoinedID string
-	DeviceID        string
-	Input           domain.WorkerReplacement
-	Operation       *supervisor.Operation
+	Rejected          bool
+	RepairOf          string `json:",omitempty"`
+	RuntimeHostTarget string `json:",omitempty"`
+	Error, JoinedID   string
+	DeviceID          string
+	Input             domain.WorkerReplacement
+	Operation         *supervisor.Operation
 }
 type workerUpgradeClient struct {
-	directory, device string
-	knownBuild        *domain.WorkerBuild
-	control           func(context.Context, string, string) (supervisor.Operation, error)
-	legacy            func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error)
-	repair            func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error)
+	directory, device      string
+	knownBuild             *domain.WorkerBuild
+	runtimeHandoffRequired bool
+	runtimeHandoffReason   string
+	runtimeHostTarget      string
+	control                func(context.Context, string, string) (supervisor.Operation, error)
+	legacy                 func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error)
+	repair                 func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error)
+}
+
+func (u workerUpgradeClient) baseService(current, available *domain.WorkerBuild) *WorkerService {
+	state := newWorkerService(current, available)
+	if u.runtimeHandoffRequired {
+		state.requireRuntimeHandoff(u.runtimeHandoffReason)
+	}
+	return state
+}
+
+func (u workerUpgradeClient) upgradeService(current, available *domain.WorkerBuild, r *workerUpgradeRecord) *WorkerService {
+	state := upgradeService(current, available, r)
+	if u.runtimeHandoffRequired && (r == nil || r.Operation != nil && r.Operation.Phase == "applied" && current != nil) {
+		state.requireRuntimeHandoff(u.runtimeHandoffReason)
+	}
+	return state
 }
 
 func (u workerUpgradeClient) path() string {
@@ -141,7 +161,7 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		return nil, err
 	}
 	if r == nil {
-		return newWorkerService(current, candidate), nil
+		return u.baseService(current, candidate), nil
 	}
 	query := func(id string) (supervisor.Operation, error) {
 		var op supervisor.Operation
@@ -162,7 +182,7 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		return op, e
 	}
 	if r.Rejected {
-		state := upgradeService(current, candidate, r)
+		state := u.upgradeService(current, candidate, r)
 		if client == nil || client.DeviceID != u.device || current == nil || current.BuildID == "" ||
 			r.RepairOf != "" || r.Input.ExpectedBuildID != current.BuildID || r.Input.BuildID != current.BuildID {
 			return state, nil
@@ -176,7 +196,7 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		if e = u.save(confirmed); e != nil {
 			return state, e
 		}
-		return upgradeService(current, candidate, confirmed), nil
+		return u.upgradeService(current, candidate, confirmed), nil
 	}
 	op, err := query(r.Input.ID)
 	if err != nil && r.RepairOf == "" {
@@ -185,7 +205,7 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		if active, e := query(""); e == nil && active.Input.ID != "" && active.DeviceID == u.device && active.Input.ExpectedBuildID == r.Input.ExpectedBuildID && active.Input.BuildID == r.Input.BuildID && active.Input.Policy == r.Input.Policy && active.Input.SchemaMigration == r.Input.SchemaMigration && active.Input.RuntimeHandoff == r.Input.RuntimeHandoff {
 			r.JoinedID = active.Input.ID
 			if e = u.save(r); e != nil {
-				return upgradeService(current, candidate, r), e
+				return u.upgradeService(current, candidate, r), e
 			}
 			r = &workerUpgradeRecord{DeviceID: u.device, Input: active.Input, Operation: &active}
 			op = active
@@ -193,16 +213,16 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		}
 	}
 	if err != nil {
-		return upgradeService(current, candidate, r), err
+		return u.upgradeService(current, candidate, r), err
 	}
 	if op.Input != r.Input || op.DeviceID != u.device {
-		return upgradeService(current, candidate, r), errors.New("更新回执不属于原设备和操作")
+		return u.upgradeService(current, candidate, r), errors.New("更新回执不属于原设备和操作")
 	}
 	r.Operation = &op
 	if err = u.save(r); err != nil {
-		return upgradeService(current, candidate, r), err
+		return u.upgradeService(current, candidate, r), err
 	}
-	state := upgradeService(current, candidate, r)
+	state := u.upgradeService(current, candidate, r)
 	if actual, e := query(""); e == nil && actual.DeviceID == u.device && actual.Phase == "blocked" {
 		state.Phase, state.Message = WorkerUpdateFailed, actual.Error
 	} else if e == nil && actual.DeviceID == u.device && client != nil && current != nil &&
@@ -215,7 +235,7 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		if err = u.save(r); err != nil {
 			return state, err
 		}
-		state = upgradeService(current, candidate, r)
+		state = u.upgradeService(current, candidate, r)
 	}
 	return state, nil
 }
@@ -335,7 +355,7 @@ func (c *Controller) upgradeObserver(device string, known *domain.WorkerBuild) w
 			return supervisor.Query(ctx, c.Directory, id)
 		}
 		if action == "cancel" {
-			if prior, err := supervisor.Query(ctx, c.Directory, id); err == nil && prior.Legacy && prior.Input.SchemaMigration {
+			if prior, err := supervisor.Query(ctx, c.Directory, id); err == nil && prior.Legacy && (prior.Input.SchemaMigration || prior.Input.RuntimeHandoff) {
 				return supervisor.CancelLegacy(ctx, c.Directory, id, device)
 			}
 		}
@@ -388,7 +408,7 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 			repairing = true
 		}
 	}
-	if !repairing && client != nil && client.DeviceID == u.device && current != nil && candidate != nil &&
+	if !repairing && !u.runtimeHandoffRequired && client != nil && client.DeviceID == u.device && current != nil && candidate != nil &&
 		current.BuildID != "" && current.BuildID == candidate.BuildID {
 		return u.observe(ctx, client, candidate)
 	}
@@ -410,8 +430,11 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 		if !repairing && !r.Rejected && (r.Operation == nil || !r.Operation.Terminal()) {
 			return u.observe(ctx, client, candidate)
 		}
-		if !repairing && (r.Operation != nil && r.Operation.Phase == "blocked" || !explicit && (candidate == nil || candidate.BuildID == r.Input.BuildID)) {
-			return upgradeService(current, candidate, r), nil
+		sameAutoTarget := candidate == nil || candidate.BuildID == r.Input.BuildID &&
+			(!u.runtimeHandoffRequired || u.runtimeHostTarget != "" && r.RuntimeHostTarget == u.runtimeHostTarget ||
+				u.runtimeHostTarget == "" && r.Input.RuntimeHandoff)
+		if !repairing && (r.Operation != nil && r.Operation.Phase == "blocked" || !explicit && sameAutoTarget) {
+			return u.upgradeService(current, candidate, r), nil
 		}
 	}
 	if candidate == nil || current == nil && u.legacy == nil {
@@ -421,19 +444,19 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 		crossSchema := current != nil && current.Schema > 0 && candidate.Schema > 0 && current.Schema != candidate.Schema
 		switch {
 		case crossSchema && (!migrate || !explicit || !candidate.MigratesSchema(current.Schema) || policy != "when-idle"):
-			state := newWorkerService(current, candidate)
+			state := u.baseService(current, candidate)
 			state.Phase, state.Message = WorkerUpdateFailed, "此更新需要确认设备数据库迁移，或使用兼容版本"
 			return state, nil
 		case migrate && !crossSchema:
-			state := newWorkerService(current, candidate)
+			state := u.baseService(current, candidate)
 			state.Phase, state.Message = WorkerUpdateFailed, "执行服务版本已变化，请重新检查"
 			return state, nil
 		}
 	}
 	runtimeHandoff := !repairing && candidate.RuntimeHost > 0 && current != nil && current.Lifecycle == 1 &&
-		(!current.RuntimeHosted || current.Managed && current.RuntimeHost < domain.RuntimeHostRegistrationRefresh &&
+		(u.runtimeHandoffRequired || !current.RuntimeHosted || current.Managed && current.RuntimeHost < domain.RuntimeHostRegistrationRefresh &&
 			candidate.RuntimeHost >= domain.RuntimeHostRegistrationRefresh)
-	r = &workerUpgradeRecord{DeviceID: u.device, Input: domain.WorkerReplacement{ID: domain.NewID(), ExpectedBuildID: func() string {
+	r = &workerUpgradeRecord{DeviceID: u.device, RuntimeHostTarget: u.runtimeHostTarget, Input: domain.WorkerReplacement{ID: domain.NewID(), ExpectedBuildID: func() string {
 		if current != nil {
 			return current.BuildID
 		}
@@ -462,7 +485,7 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 			r.Error = err.Error()
 			err = errors.Join(err, u.save(r))
 		}
-		return upgradeService(current, candidate, r), err
+		return u.upgradeService(current, candidate, r), err
 	}
 	if result.OperationID != r.Input.ID {
 		var active supervisor.Operation
@@ -475,22 +498,22 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 			active, e = u.control(ctx, "status", result.OperationID)
 		}
 		if e != nil {
-			return upgradeService(current, candidate, r), e
+			return u.upgradeService(current, candidate, r), e
 		}
 		if active.DeviceID != u.device || active.Input.ExpectedBuildID != r.Input.ExpectedBuildID || active.Input.BuildID != r.Input.BuildID || active.Input.Policy != r.Input.Policy || active.Input.SchemaMigration != r.Input.SchemaMigration || active.Input.RuntimeHandoff != r.Input.RuntimeHandoff {
-			return upgradeService(current, candidate, r), errors.New("另一个更新与请求目标不一致")
+			return u.upgradeService(current, candidate, r), errors.New("另一个更新与请求目标不一致")
 		}
 		r.JoinedID = active.Input.ID
 		if e := u.save(r); e != nil {
-			return upgradeService(current, candidate, r), e
+			return u.upgradeService(current, candidate, r), e
 		}
-		r = &workerUpgradeRecord{DeviceID: u.device, Input: active.Input, Operation: &active}
+		r = &workerUpgradeRecord{DeviceID: u.device, RuntimeHostTarget: u.runtimeHostTarget, Input: active.Input, Operation: &active}
 		if e := u.save(r); e != nil {
-			return upgradeService(current, candidate, r), e
+			return u.upgradeService(current, candidate, r), e
 		}
 	}
 	if result.OperationID != r.Input.ID {
-		return upgradeService(current, candidate, r), errors.New("更新接纳回执标识不一致；只查询原操作")
+		return u.upgradeService(current, candidate, r), errors.New("更新接纳回执标识不一致；只查询原操作")
 	}
 	return u.observe(ctx, client, candidate)
 }

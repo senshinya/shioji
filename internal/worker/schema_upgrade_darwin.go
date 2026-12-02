@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"shioji/internal/domain"
@@ -56,6 +57,18 @@ func StartSchemaUpgrade(ctx context.Context, directory, executable, device strin
 		}
 		defer log.Close()
 		cmd := exec.Command(path, "--state-dir", directory, "--service-schema-upgrade", "run", "--service-id", in.ID, "--service-device", device)
+		prefix := transport.AppHostResponsibleEnv + "="
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, entry := range os.Environ() {
+			if strings.HasPrefix(entry, prefix) {
+				continue
+			}
+			env = append(env, entry)
+		}
+		if transport.IsCurrentProcessInsideAppHost(ctx) {
+			env = append(env, prefix+"1")
+		}
+		cmd.Env = env
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		cmd.ExtraFiles = []*os.File{guard}
 		cmd.Stdout, cmd.Stderr = log, log

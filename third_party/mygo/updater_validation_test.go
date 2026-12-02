@@ -149,3 +149,181 @@ func TestAcceptedBundleWaitsForAppExitThenReplacesOnlyItsTarget(t *testing.T) {
 		t.Fatal("update changed unrelated worker state")
 	}
 }
+
+func makeSignedSleepExecutable(t *testing.T, dst string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, raw, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", dst).CombinedOutput(); err != nil {
+		t.Fatalf("codesign %s: %v (%s)", dst, err, out)
+	}
+}
+
+func TestUpdaterRetainsOldBundleWhileRuntimeIsRunningThenCleansAfterExit(t *testing.T) {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "new", "Shioji.app")
+	if err := os.MkdirAll(filepath.Join(bundle, "Contents", "MacOS"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "candidate"), []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	if err := update.WriteArchive(&archive, filepath.Dir(bundle), []string{"Shioji.app"}); err != nil {
+		t.Fatal(err)
+	}
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	digest := sha256.Sum256(archive.Bytes())
+	m := update.Manifest{Version: "1.2.4", URL: "archive", Size: int64(archive.Len()), Signature: update.Sign(key, digest[:])}
+
+	target := filepath.Join(root, "Shioji.app")
+	oldRuntime := filepath.Join(target, "Contents", "MacOS", "shioji-runtime")
+	makeSignedSleepExecutable(t, oldRuntime)
+
+	runtimeProc := exec.Command(oldRuntime, "60")
+	if err := runtimeProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if runtimeProc.Process != nil {
+			_ = runtimeProc.Process.Kill()
+			_ = runtimeProc.Wait()
+		}
+	}()
+
+	guiProc := exec.Command("/bin/sleep", "60")
+	if err := guiProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer guiProc.Process.Kill()
+	oldPID := appPid
+	appPid = guiProc.Process.Pid
+	defer func() { appPid = oldPID }()
+	Updater.SetValidator(func(context.Context, string, string) error { return nil })
+	defer Updater.SetValidator(nil)
+	get := func(context.Context, string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(archive.Bytes())), nil
+	}
+	if err := installUpdate(context.Background(), get, m, base64.StdEncoding.EncodeToString(pub), "1.0.0", target, nil); err != nil {
+		t.Fatal(err)
+	}
+	staged := pendingUpdate.Load()
+	if staged == nil {
+		t.Fatal("valid update was not staged")
+	}
+	defer func() { staged.helper.Process.Kill(); pendingUpdate.Store(nil) }()
+
+	// Exit the GUI while the background Runtime from the old bundle stays alive.
+	_ = guiProc.Process.Kill()
+	_ = guiProc.Wait()
+
+	// The new Shioji.app must be swapped in promptly without waiting for Runtime exit.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(filepath.Join(target, "candidate")); err == nil && string(data) == "new" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "candidate")); err != nil || string(data) != "new" {
+		t.Fatalf("new app bundle was not installed promptly while runtime ran: %q %v", data, err)
+	}
+
+	// Give the helper script time to reach the lsof wait loop, then verify the old
+	// bundle is still preserved on disk and proc_pidpath still resolves cleanly.
+	time.Sleep(300 * time.Millisecond)
+	retainedRuntime := filepath.Join(staged.work, "old.app", "Contents", "MacOS", "shioji-runtime")
+	if _, err := os.Stat(retainedRuntime); err != nil {
+		t.Fatalf("old runtime executable was unlinked while still running: %v", err)
+	}
+	livePath, ok := darwinPIDPath(int32(runtimeProc.Process.Pid))
+	if !ok {
+		t.Fatal("proc_pidpath failed for running old runtime (would break macOS TCC)")
+	}
+	expectedResolved := retainedRuntime
+	if r, err := filepath.EvalSymlinks(expectedResolved); err == nil {
+		expectedResolved = r
+	}
+	if filepath.Clean(livePath) != filepath.Clean(expectedResolved) {
+		t.Fatalf("proc_pidpath = %q, want %q", livePath, expectedResolved)
+	}
+
+	// Once the old Runtime exits, the helper script must remove the retained directory.
+	_ = runtimeProc.Process.Kill()
+	_ = runtimeProc.Wait()
+	runtimeProc.Process = nil
+
+	done := make(chan error, 1)
+	go func() { done <- staged.helper.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("staging helper did not clean up after old runtime exited")
+	}
+	if _, err := os.Stat(staged.work); !os.IsNotExist(err) {
+		t.Fatalf("retained work directory still exists after runtime exit: %v", err)
+	}
+}
+
+func TestCleanDarwinUpdateLeftoversSkipsActiveAndRemovesOrphanedOldBundle(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "Shioji.app")
+
+	activeWork := filepath.Join(root, ".Shioji.app.update-active")
+	activeRuntime := filepath.Join(activeWork, "old.app", "Contents", "MacOS", "shioji-runtime")
+	makeSignedSleepExecutable(t, activeRuntime)
+	proc := exec.Command(activeRuntime, "60")
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if proc.Process != nil {
+			_ = proc.Process.Kill()
+			_ = proc.Wait()
+		}
+	}()
+
+	orphanWork := filepath.Join(root, ".Shioji.app.update-orphan")
+	orphanRuntime := filepath.Join(orphanWork, "old.app", "Contents", "MacOS", "shioji-runtime")
+	makeSignedSleepExecutable(t, orphanRuntime)
+
+	stagingWork := filepath.Join(root, ".Shioji.app.update-staging")
+	if err := os.MkdirAll(filepath.Join(stagingWork, "old.app"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stagingWork, "app"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanDarwinUpdateLeftoversFor(target)
+
+	if _, err := os.Stat(activeWork); err != nil {
+		t.Fatalf("cleanup removed active retained bundle: %v", err)
+	}
+	if _, err := os.Stat(orphanWork); !os.IsNotExist(err) {
+		t.Fatalf("cleanup left orphaned idle bundle behind: %v", err)
+	}
+	if _, err := os.Stat(stagingWork); err != nil {
+		t.Fatalf("cleanup removed in-progress staging directory: %v", err)
+	}
+
+	_ = proc.Process.Kill()
+	_ = proc.Wait()
+	proc.Process = nil
+
+	cleanDarwinUpdateLeftoversFor(target)
+	if _, err := os.Stat(activeWork); !os.IsNotExist(err) {
+		t.Fatalf("cleanup did not remove previously active bundle after exit: %v", err)
+	}
+}

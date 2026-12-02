@@ -67,6 +67,23 @@ func executionRuntime(ctx context.Context, directory string) (string, error) {
 	return selected.Bundle, nil
 }
 
+// AppHostResponsibleEnv is set exclusively by StartSchemaUpgrade when launched
+// directly from inside a verified Shioji.app bundle so the detached upgrade
+// helper knows it inherited Shioji.app's TCC responsibility for unmanaged handoffs.
+const AppHostResponsibleEnv = "SHIOJI_APP_HOST_RESPONSIBLE"
+
+func withoutEnv(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func isProcessInsideApp(appBundle string) bool {
 	if appBundle == "" {
 		return false
@@ -92,7 +109,7 @@ func CheckInstallationRuntime(ctx context.Context, directory, registrationBuild 
 	if err != nil {
 		return err
 	}
-	if appHost := resolveAppHost(ctx, ""); appHost != "" && (managed || isProcessInsideApp(appHost)) {
+	if appHost := resolveAppHost(ctx, ""); appHost != "" && (managed || isProcessInsideApp(appHost) || checkAppHostGUIRunning(appHost)) {
 		return nil
 	}
 	_, err = prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
@@ -224,22 +241,27 @@ func StartExecutionRuntime(ctx context.Context, directory string) error {
 	if err != nil {
 		return err
 	}
-	if !pending || op.ExecutionRegistration == "" {
+	if !pending {
 		return startExecutionRuntime(ctx, directory, false, nil)
 	}
 	lease, err := supervisor.AcquireLease(directory)
 	if errors.Is(err, supervisor.ErrOwned) {
-		return nil // The installer or the newly registered Runtime owns the handoff.
+		return nil // The installer or the newly started Runtime owns the handoff.
 	}
 	if err != nil {
 		return err
 	}
-	defer lease.Close()
 	latest, pending, err := supervisor.PendingInstallation(directory)
 	if err != nil || !pending || latest.Input != op.Input {
+		_ = lease.Close()
 		return err
 	}
-	return startExecutionRuntime(ctx, directory, true, &latest)
+	if latest.ExecutionRegistration != "" {
+		defer lease.Close()
+		return startExecutionRuntime(ctx, directory, true, &latest)
+	}
+	_ = lease.Close()
+	return startExecutionRuntime(ctx, directory, false, nil)
 }
 
 func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHost bool, registration *supervisor.Operation) error {
@@ -298,13 +320,21 @@ func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHos
 		}
 		return startLaunchdService(ctx, plist, false)
 	}
-	if appHost != "" && isProcessInsideApp(appHost) {
+	if appHost != "" && (isProcessInsideApp(appHost) || os.Getenv(AppHostResponsibleEnv) == "1") {
 		cmd := exec.Command(filepath.Join(appHost, "Contents", "MacOS", "shioji-runtime"), "--serve", "--state-dir", directory, "--on-demand")
+		cmd.Env = withoutEnv(os.Environ(), AppHostResponsibleEnv)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("无法启动执行 Runtime：%w", err)
 		}
 		_ = cmd.Process.Release()
+		return nil
+	}
+	if appHost != "" && checkAppHostGUIRunning(appHost) {
+		// An unmanaged remote handoff while Shioji.app GUI is already open lets
+		// the running Shioji.app consume PendingInstallation via EnsureWorker so
+		// the new --on-demand Runtime inherits Shioji.app's TCC identity rather
+		// than detouring through standalone Shioji Runtime.app.
 		return nil
 	}
 	bundle, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
@@ -435,6 +465,9 @@ func completeExecutionRegistration(ctx context.Context, directory, bundle string
 }
 
 func HandoffWorkerInstallation(ctx context.Context, directory string, install supervisor.LegacyInstall) error {
+	if install.Operation.ExecutionRegistration == "" && install.Operation.Input.RuntimeHandoff && HasLegacyOnlyRuntimeRegistration(ctx, directory, "") {
+		install.Operation.ExecutionRegistration = supervisor.RefreshExecutionRegistration
+	}
 	if err := supervisor.InstallationHandoff(directory, install); err != nil {
 		return err
 	}

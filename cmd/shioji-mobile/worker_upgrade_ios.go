@@ -25,6 +25,9 @@ func (a *mobileApp) workerUpgradeView(c *ui.Context, w *mygo.Window, scope strin
 	switch service.Phase {
 	case app.WorkerAvailable:
 		state, detail = "可更新", "升级包已随 App 提供。当前任务结束后切换执行服务。"
+		if service.RuntimeHandoffNeeded && service.Message != "" {
+			detail = service.Message
+		}
 	case app.WorkerWaiting:
 		state = "等待空闲"
 	case app.WorkerCurrent:
@@ -68,7 +71,7 @@ func (a *mobileApp) workerUpgradeView(c *ui.Context, w *mygo.Window, scope strin
 		}()
 	}
 	canRetry := service.Phase == app.WorkerUpdateFailed && service.Build != nil && service.Available != nil &&
-		(service.OperationPhase == "blocked" || source != target && service.Build.SafeUpdate && service.Build.BuiltAt <= service.Available.BuiltAt)
+		(service.OperationPhase == "blocked" || (source != target || service.RuntimeHandoffNeeded) && service.Build.SafeUpdate && service.Build.BuiltAt <= service.Available.BuiltAt)
 	canImmediate := a.model.Connected && !service.RequiresSchemaMigration() && source != "" && target != ""
 	mobilePageWithFooter(c, func() {
 		mobilePageContext(c, a.deviceName(), scope)

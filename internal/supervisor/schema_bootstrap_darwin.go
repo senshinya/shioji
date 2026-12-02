@@ -220,9 +220,13 @@ func RunSchemaBootstrap(ctx context.Context, directory, id, device, path string,
 	}
 	var fixed, writer managedexec.ProcessInfo
 	var managed bool
+	var sourceRuntimeHost int
 	for {
 		if LegacyCancelled(directory, op.Input.ID) {
-			return fail(errors.New("数据库迁移已取消"), false)
+			if op.Input.SchemaMigration {
+				return fail(errors.New("数据库迁移已取消"), false)
+			}
+			return fail(errors.New("执行 Runtime 切换已取消"), false)
 		}
 		if err = ctx.Err(); err != nil {
 			return fail(err, false)
@@ -238,7 +242,7 @@ func RunSchemaBootstrap(ctx context.Context, directory, id, device, path string,
 			end()
 			return fail(e, false)
 		}
-		managed, writer, fixed = client.Worker.Managed, w, h
+		managed, sourceRuntimeHost, writer, fixed = client.Worker.Managed, client.Worker.RuntimeHost, w, h
 		var result domain.WorkerUpdateResult
 		in := Control{Instance: op.SourceInstance, OperationID: op.Input.ID, Replacement: op.Input, ExpiresAt: op.ExpiresAt}
 		in.AdmitBefore = time.Now().Add(3 * time.Second)
@@ -298,7 +302,8 @@ func RunSchemaBootstrap(ctx context.Context, directory, id, device, path string,
 		return fail(err, true)
 	}
 	guard.Close()
-	if managed && op.Input.RuntimeHandoff && candidate.RuntimeHost >= domain.RuntimeHostRegistrationRefresh {
+	if managed && op.Input.RuntimeHandoff && candidate.RuntimeHost >= domain.RuntimeHostRegistrationRefresh &&
+		sourceRuntimeHost < domain.RuntimeHostRegistrationRefresh {
 		op.ExecutionRegistration = RefreshExecutionRegistration
 	}
 	return install(LegacyInstall{Operation: op, Lease: fixedLease}, managed)

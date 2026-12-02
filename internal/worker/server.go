@@ -73,6 +73,14 @@ type Server struct {
 	signIns              map[string]*workerSignIn
 	signInClosed         bool
 	build                domain.WorkerBuild
+	runtimeHostMu        sync.Mutex
+	runtimeHostCached    transport.RuntimeHostHealth
+	runtimeHostCheckedAt time.Time
+	runtimeHostAttempted string
+	runtimeHostWake      chan struct{}
+	checkRuntimeHost     func(context.Context) transport.RuntimeHostHealth
+	stageSelfHealWorker  func(context.Context, string, string) (domain.WorkerBuild, error)
+	dispatchSelfHealUpdate func(context.Context, string, string, string, domain.WorkerReplacement) error
 	maintenance          sync.RWMutex
 	updating             atomic.Bool
 	activeTerminals      atomic.Int32
@@ -346,6 +354,11 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	s.scheduleWake = make(chan struct{}, 1)
 	s.wg.Add(1)
 	go s.scheduleLoop()
+	s.runtimeHostWake = make(chan struct{}, 1)
+	if s.build.Lifecycle == 1 && s.build.SafeUpdate && s.build.Managed {
+		s.wg.Add(1)
+		go s.runtimeHostSelfHealLoop()
+	}
 	return s, nil
 }
 func (s *Server) Directory() string { return s.config.Directory }
@@ -379,7 +392,7 @@ func (s *Server) serveConnection(conn net.Conn) {
 	if authorizeLocal(conn) != nil {
 		return
 	}
-	codec, epoch, err := protocol.WelcomeWorker(conn, s.store.DeviceID(), s.store.Generation(), s.build)
+	codec, epoch, err := protocol.WelcomeWorker(conn, s.store.DeviceID(), s.store.Generation(), s.currentBuild(false))
 	if err != nil {
 		return
 	}
@@ -498,7 +511,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		return supervisor.Call(s.ctx, s.config.Directory, supervisor.Request{Action: action, ID: in.ID, DeviceID: s.store.DeviceID()})
 	}
 	if method == "worker.info" {
-		return s.build, nil
+		return s.currentBuild(true), nil
 	}
 	if method == "worker.background.disable" {
 		return nil, errors.New("请先更新客户端，再关闭后台运行")

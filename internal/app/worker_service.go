@@ -37,6 +37,7 @@ type WorkerService struct {
 	Build                       *domain.WorkerBuild
 	Available                   *domain.WorkerBuild
 	Phase                       WorkerUpdatePhase
+	RuntimeHandoffNeeded        bool
 	Message                     string
 }
 
@@ -62,8 +63,35 @@ func newWorkerService(current, available *domain.WorkerBuild) *WorkerService {
 	s.Phase = WorkerAvailable
 	return s
 }
+
+func (s *WorkerService) requireRuntimeHandoff(reason string) *WorkerService {
+	if s == nil || s.Build == nil || s.Available == nil {
+		return s
+	}
+	if !s.Build.SafeUpdate || s.Build.Lifecycle != 1 || s.Available.RuntimeHost < 1 {
+		return s
+	}
+	if s.Phase != WorkerCurrent && s.Phase != WorkerAvailable {
+		return s
+	}
+	s.Phase = WorkerAvailable
+	s.RuntimeHandoffNeeded = true
+	if reason != "" {
+		s.Message = reason
+	}
+	return s
+}
+
 func (s *WorkerService) Automatic() bool {
-	return s != nil && (s.Phase == WorkerAvailable || s.Phase == WorkerWaiting) && s.Build != nil && s.Available != nil && s.Build.Schema == s.Available.Schema && s.Build.SafeUpdate && s.Build.BuiltAt > 0 && s.Available.BuiltAt > s.Build.BuiltAt
+	if s == nil || (s.Phase != WorkerAvailable && s.Phase != WorkerWaiting) ||
+		s.Build == nil || s.Available == nil ||
+		s.Build.Schema != s.Available.Schema || !s.Build.SafeUpdate {
+		return false
+	}
+	if s.RuntimeHandoffNeeded && s.Build.BuildID != "" && s.Build.BuildID == s.Available.BuildID {
+		return true
+	}
+	return s.Build.BuiltAt > 0 && s.Available.BuiltAt > s.Build.BuiltAt
 }
 
 func (s *WorkerService) RequiresSchemaMigration() bool {

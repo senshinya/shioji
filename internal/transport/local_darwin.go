@@ -12,6 +12,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"shioji/internal/supervisor"
 )
 
 type WorkerInfo struct {
@@ -116,24 +117,43 @@ func EnsureLocalWorker(ctx context.Context, directory, binary, codex string) (Wo
 	if err = ctx.Err(); err != nil {
 		return info, err
 	}
-	if _, markerErr := os.Lstat(filepath.Join(directory, "execution-host.json")); markerErr == nil {
-		if err := StartExecutionRuntime(ctx, directory); err != nil {
-			return info, err
-		}
-	} else if !os.IsNotExist(markerErr) {
-		return info, markerErr
-	} else {
-		cmd := exec.Command(binary, "--state-dir", directory, "--codex", codex)
-		cmd.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		cmd.Stdout, cmd.Stderr = log, log
-		if err = cmd.Start(); err != nil {
-			return info, err
-		}
-		// Developer bootstraps without a prepared Runtime retain their own host.
-		go func() { _ = cmd.Wait() }()
+	lease, leaseErr := supervisor.AcquireLease(directory)
+	if errors.Is(leaseErr, supervisor.ErrOwned) {
+		// An installer or newly launched Runtime already holds the supervisor
+		// lease. Wait for it to bring up worker.sock instead of racing a spawn.
+		lease = nil
+	} else if leaseErr != nil {
+		return info, leaseErr
 	}
-	info.Started = true
+	if lease != nil {
+		_, pendingInstall, pendingErr := supervisor.PendingInstallation(directory)
+		_ = lease.Close()
+		if pendingErr != nil {
+			return info, pendingErr
+		}
+		if pendingInstall {
+			if err := StartExecutionRuntime(ctx, directory); err != nil {
+				return info, err
+			}
+		} else if _, markerErr := os.Lstat(filepath.Join(directory, "execution-host.json")); markerErr == nil {
+			if err := StartExecutionRuntime(ctx, directory); err != nil {
+				return info, err
+			}
+		} else if !os.IsNotExist(markerErr) {
+			return info, markerErr
+		} else {
+			cmd := exec.Command(binary, "--state-dir", directory, "--codex", codex)
+			cmd.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			cmd.Stdout, cmd.Stderr = log, log
+			if err = cmd.Start(); err != nil {
+				return info, err
+			}
+			// Developer bootstraps without a prepared Runtime retain their own host.
+			go func() { _ = cmd.Wait() }()
+		}
+		info.Started = true
+	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(25 * time.Second)

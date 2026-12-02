@@ -43,6 +43,7 @@ type Controller struct {
 	WorkerSSH                    *transport.SSH
 	WorkerBinary                 string
 	WorkerAutoUpdate             bool
+	checkLocalRuntimeHost        func(context.Context, string, string) transport.RuntimeHostHealth
 	AuthenticatedWorkerBuild     *domain.WorkerBuild
 	AuthenticatedWorkerArtifact  transport.WorkerArtifact
 	AuthenticatedRuntimeArtifact transport.WorkerArtifact
@@ -68,6 +69,17 @@ type Controller struct {
 
 func NewController(dir string) *Controller {
 	return &Controller{Directory: dir, workerUpdateDirectory: dir, Jobs: make(chan Job, 16), priorityJobs: make(chan Job, 8), Updates: make(chan Update, 256)}
+}
+
+func (c *Controller) localRuntimeHostHealth(ctx context.Context) transport.RuntimeHostHealth {
+	if c.configuredSSH() != nil || c.currentSSH() != nil || c.paths != nil || c.Directory == "" {
+		return transport.RuntimeHostHealth{}
+	}
+	check := c.checkLocalRuntimeHost
+	if check == nil {
+		check = transport.CheckLocalRuntimeHost
+	}
+	return check(ctx, c.Directory, c.WorkerBinary)
 }
 func (c *Controller) SetInvalidate(fn func()) { c.mu.Lock(); c.invalidate = fn; c.mu.Unlock() }
 func (c *Controller) post(update Update) {
@@ -503,6 +515,50 @@ func (c *Controller) Run(ctx context.Context) {
 	var lastUpdateAttempt, updateStarted time.Time
 	var lastUpgradeObservation time.Time
 	var lastBackgroundCheck time.Time
+	var runtimeHostHealth transport.RuntimeHostHealth
+	var lastRuntimeHostCheck time.Time
+	refreshRuntimeHostHealth := func(force bool) {
+		if c.configuredSSH() != nil || c.currentSSH() != nil || c.paths != nil {
+			runtimeHostHealth = transport.RuntimeHostHealth{}
+			return
+		}
+		if !force && !lastRuntimeHostCheck.IsZero() && time.Since(lastRuntimeHostCheck) < 5*time.Second {
+			return
+		}
+		lastRuntimeHostCheck = time.Now()
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		runtimeHostHealth = c.localRuntimeHostHealth(checkCtx)
+	}
+	effectiveRuntimeHostHealth := func(known *domain.WorkerBuild) transport.RuntimeHostHealth {
+		if runtimeHostHealth.NeedsHandoff {
+			return runtimeHostHealth
+		}
+		if known != nil && known.RuntimeHostStale {
+			return transport.RuntimeHostHealth{
+				NeedsHandoff: true,
+				Reason:       known.RuntimeHostReason,
+				Target:       known.RuntimeHostTarget,
+			}
+		}
+		return transport.RuntimeHostHealth{}
+	}
+	serviceFor := func(current, available *domain.WorkerBuild) *WorkerService {
+		state := newWorkerService(current, available)
+		if health := effectiveRuntimeHostHealth(current); health.NeedsHandoff {
+			state.requireRuntimeHandoff(health.Reason)
+		}
+		return state
+	}
+	observerFor := func(device string, known *domain.WorkerBuild) workerUpgradeClient {
+		u := c.upgradeObserver(device, known)
+		if health := effectiveRuntimeHostHealth(known); health.NeedsHandoff {
+			u.runtimeHandoffRequired = true
+			u.runtimeHandoffReason = health.Reason
+			u.runtimeHostTarget = health.Target
+		}
+		return u
+	}
 	updateIntent := updateNotRequested
 	type uploadResult struct {
 		build domain.WorkerBuild
@@ -686,12 +742,13 @@ func (c *Controller) Run(ctx context.Context) {
 			return false, nil
 		}
 		if client.Worker != nil && (client.Worker.Lifecycle == 1 || candidate != nil && candidate.Lifecycle == 1) {
-			observer := c.upgradeObserver(client.DeviceID, client.Worker)
+			refreshRuntimeHostHealth(explicit)
+			observer := observerFor(client.DeviceID, client.Worker)
 			prior, e := observer.load()
 			if e != nil {
 				return false, e
 			}
-			initial := newWorkerService(client.Worker, candidate)
+			initial := serviceFor(client.Worker, candidate)
 			if prior == nil && initial.Phase != WorkerAvailable {
 				publishService(initial)
 				return false, nil
@@ -714,7 +771,7 @@ func (c *Controller) Run(ctx context.Context) {
 			updateIntent = updateAwaitingReceipt
 			return false, e
 		}
-		state := newWorkerService(client.Worker, candidate)
+		state := serviceFor(client.Worker, candidate)
 		if state.Phase != WorkerAvailable {
 			publishService(state)
 			return false, nil
@@ -752,10 +809,11 @@ func (c *Controller) Run(ctx context.Context) {
 			return
 		}
 		lastUpgradeObservation = time.Now()
+		refreshRuntimeHostHealth(false)
 		if client.Worker != nil && (client.Worker.Lifecycle == 1 || candidate != nil && candidate.Lifecycle == 1) {
-			observer := c.upgradeObserver(client.DeviceID, client.Worker)
+			observer := observerFor(client.DeviceID, client.Worker)
 			if prior, e := observer.load(); e != nil {
-				state := newWorkerService(client.Worker, candidate)
+				state := serviceFor(client.Worker, candidate)
 				state.Phase = WorkerUpdateFailed
 				state.Message = e.Error()
 				publishService(state)
@@ -773,7 +831,7 @@ func (c *Controller) Run(ctx context.Context) {
 				return
 			}
 		}
-		state := newWorkerService(client.Worker, candidate)
+		state := serviceFor(client.Worker, candidate)
 		if state.Phase == WorkerCurrent || state.Phase == WorkerNewer {
 			updateIntent = updateNotRequested
 			updateStarted = time.Time{}
@@ -891,6 +949,8 @@ func (c *Controller) Run(ctx context.Context) {
 			client.Close()
 		}
 		client = nil
+		lastRuntimeHostCheck = time.Time{}
+		runtimeHostHealth = transport.RuntimeHostHealth{}
 		for id, phase := range history {
 			history[id] = phase.invalidated()
 		}
@@ -1809,7 +1869,7 @@ func (c *Controller) Run(ctx context.Context) {
 				continue
 			}
 			call, cancel := context.WithTimeout(ctx, 30*time.Second)
-			observer := c.upgradeObserver(staged.device, current)
+			observer := observerFor(staged.device, current)
 			policy := "when-idle"
 			if staged.job.Method == "$worker.update.immediate" {
 				policy = "immediate"
@@ -1949,11 +2009,15 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 				candidateChecked = false
 				stageCandidate(false)
+				refreshRuntimeHostHealth(true)
 				callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				var current domain.WorkerBuild
 				err := client.Call(callCtx, "worker.info", nil, &current)
 				cancel()
-				next := newWorkerService(&current, candidate)
+				if err == nil {
+					client.Worker = &current
+				}
+				next := serviceFor(&current, candidate)
 				if err != nil {
 					next.Phase = WorkerUpdateFailed
 					next.Message = err.Error()
@@ -1992,7 +2056,7 @@ func (c *Controller) Run(ctx context.Context) {
 						finishWorkerJob(job, errors.New("请重新检查已连接设备的执行服务版本"))
 						continue
 					}
-					observer := c.upgradeObserver(client.DeviceID, client.Worker)
+					observer := observerFor(client.DeviceID, client.Worker)
 					prior, err := observer.load()
 					if err != nil {
 						finishWorkerJob(job, err)
@@ -2010,7 +2074,7 @@ func (c *Controller) Run(ctx context.Context) {
 						finishWorkerJob(job, nil)
 						continue
 					}
-					state := newWorkerService(client.Worker, candidate)
+					state := serviceFor(client.Worker, candidate)
 					migrate := job.Method == "$worker.update.migrate"
 					crossSchema := client.Worker.Schema > 0 && candidate.Schema != client.Worker.Schema
 					repairing := prior != nil && prior.Operation != nil && prior.Operation.Phase == "blocked"
@@ -2051,13 +2115,13 @@ func (c *Controller) Run(ctx context.Context) {
 					continue
 				}
 				if job.Method == "$worker.update.immediate" && service != nil && service.OperationID != "" && service.OperationPhase == "waiting" {
-					observer := c.upgradeObserver(c.ExpectedDeviceID, service.Build)
+					observer := observerFor(c.ExpectedDeviceID, service.Build)
 					if _, err := observer.control(ctx, "cancel", service.OperationID); err != nil {
 						service.Message = err.Error()
 						publishService(service)
 						continue
 					}
-					observer = c.upgradeObserver(c.ExpectedDeviceID, service.Build)
+					observer = observerFor(c.ExpectedDeviceID, service.Build)
 					deadline := time.Now().Add(3 * time.Second)
 					for time.Now().Before(deadline) {
 						state, e := observer.observe(ctx, client, candidate)
@@ -2091,7 +2155,7 @@ func (c *Controller) Run(ctx context.Context) {
 					if candidate != nil {
 						upload.targetBuild = candidate.BuildID
 					}
-					state := newWorkerService(client.Worker, candidate)
+					state := serviceFor(client.Worker, candidate)
 					state.Phase, state.UploadPhase = WorkerUpdating, transport.WorkerUploadSending
 					updateStarted = time.Time{}
 					publishService(state)
@@ -2307,6 +2371,14 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 			if time.Since(lastBackgroundCheck) > 30*time.Second {
 				checkBackground("status", nil)
+				if c.configuredSSH() == nil && c.currentSSH() == nil && c.paths == nil &&
+					(service == nil || service.Phase == WorkerCurrent || service.Phase == WorkerAvailable) {
+					prev := runtimeHostHealth
+					refreshRuntimeHostHealth(true)
+					if runtimeHostHealth.NeedsHandoff != prev.NeedsHandoff || runtimeHostHealth.Target != prev.Target {
+						observeWorkerBuild()
+					}
+				}
 			}
 			if readinessResults == nil && time.Since(lastReadiness) > 5*time.Second {
 				lastReadiness = time.Now()

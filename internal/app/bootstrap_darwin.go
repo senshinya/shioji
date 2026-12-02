@@ -22,9 +22,19 @@ func EnsureWorker(ctx context.Context, directory, binary string) error {
 		}
 		return transport.WaitLocalWorker(ctx, directory)
 	}
-	if op, pending, err := supervisor.PendingInstallation(directory); err != nil {
+	lease, leaseErr := supervisor.AcquireLease(directory)
+	if errors.Is(leaseErr, supervisor.ErrOwned) {
+		return transport.WaitLocalWorker(ctx, directory)
+	}
+	if leaseErr != nil {
+		return leaseErr
+	}
+	_, pending, err := supervisor.PendingInstallation(directory)
+	_ = lease.Close()
+	if err != nil {
 		return err
-	} else if pending && op.ExecutionRegistration != "" {
+	}
+	if pending {
 		if err := transport.StartExecutionRuntime(ctx, directory); err != nil {
 			return err
 		}

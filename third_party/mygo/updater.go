@@ -466,16 +466,36 @@ func stageBundle(work, dir, target string) error {
 // work/relaunch sets: Relaunch's arguments are known only then. Through
 // Launch Services, as openBundle, but without -n: the app has exited, and
 // the Dock gives the new version the app's tile.
+//
+// The previous bundle is retained at $work/old.app (preserving its .app
+// structure) until no process is still executing from its Contents/MacOS
+// directory. Unlinking a still-running background host (such as a LaunchAgent
+// bundled inside the app) breaks macOS TCC proc_pidpath_audittoken() checks.
 const installAfterExit = `pid=$1 target=$2 new=$3 work=$4
 trap '' HUP
 while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
-if mv "$target" "$work/old"; then
-	mv "$new" "$target" || mv "$work/old" "$target"
+if mv "$target" "$work/old.app"; then
+	mv "$new" "$target" || mv "$work/old.app" "$target"
 fi
 relaunch=
 if [ -e "$work/relaunch" ]; then relaunch=1; . "$work/relaunch"; fi
+rm -rf "$work/relaunch" "$work/app" "$work/update.tar.gz" "$work/update.delta"
+if [ -n "$relaunch" ]; then /usr/bin/open "$@" >/dev/null 2>&1; fi
+if [ -d "$work/old.app/Contents/MacOS" ]; then
+	set --
+	for f in "$work/old.app"/Contents/MacOS/*; do
+		[ -f "$f" ] && set -- "$@" "$f"
+	done
+	uid=$(id -u)
+	while [ $# -gt 0 ]; do
+		pids=$(/usr/sbin/lsof -n -P -t -a -u "$uid" -- "$@" 2>/dev/null)
+		[ -n "$pids" ] || break
+		for p in $pids; do
+			while kill -0 "$p" 2>/dev/null; do sleep 0.2; done
+		done
+	done
+fi
 rm -rf "$work"
-if [ -n "$relaunch" ]; then exec /usr/bin/open "$@"; fi
 `
 
 // relaunchUpdated asks the helper of a staged update to open the app once
@@ -697,9 +717,14 @@ func openBundle(args []string) bool {
 }
 
 // cleanUpdateLeftovers removes what an update could not remove while the
-// previous version ran (Windows keeps running executables).
+// previous version ran (Windows keeps running executables; macOS retains old
+// bundles while a background process from them is still executing).
 func cleanUpdateLeftovers() {
-	if runtime.GOOS == "darwin" || startExe == "" {
+	if runtime.GOOS == "darwin" {
+		cleanDarwinUpdateLeftovers()
+		return
+	}
+	if startExe == "" {
 		return
 	}
 	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))

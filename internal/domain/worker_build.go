@@ -9,9 +9,12 @@ const RuntimeHostRegistrationRefresh = 3
 // WorkerBuild identifies the running service independently of harness readiness
 // and protocol compatibility. BuildID is captured before replacing any file.
 type WorkerBuild struct {
-	RuntimeHost    int    `json:"runtimeHost,omitempty"`
-	RuntimeHosted  bool   `json:"runtimeHosted,omitempty"`
-	PrivateControl int    `json:"privateControl,omitempty"`
+	RuntimeHost       int    `json:"runtimeHost,omitempty"`
+	RuntimeHosted     bool   `json:"runtimeHosted,omitempty"`
+	RuntimeHostStale  bool   `json:"runtimeHostStale,omitempty"`
+	RuntimeHostReason string `json:"runtimeHostReason,omitempty"`
+	RuntimeHostTarget string `json:"runtimeHostTarget,omitempty"`
+	PrivateControl    int    `json:"privateControl,omitempty"`
 	Lifecycle      int    `json:"lifecycle,omitempty"`
 	RecoveryHelper bool   `json:"recoveryHelper,omitempty"`
 	ForceRecovery  bool   `json:"forceRecovery,omitempty"`
