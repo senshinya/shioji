@@ -360,9 +360,11 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	var emerging bool
 	if sid != "" && a.latestSessionEntry == sid && interactive && preview == nil {
 		if (a.controller != nil && !a.model.Connected) || !hasFreshLatestSessionHistory(detail, session) {
-			ui.Column(entryLayer.Key("loading")).Grow(1).Transition(mobileFeedbackFade(120 * time.Millisecond)).Children(func() {
+			loading := ui.Column(entryLayer.Key("loading")).Grow(1).Transition(mobileFeedbackFade(120 * time.Millisecond))
+			loading.Children(func() {
 				if !a.model.Connected {
-					mobileSessionLoading(c.Key(sid), "等待设备连接后读取会话", "", false, nil)
+					caption, problem, retry := a.disconnectedSessionLoadingState(c, loading)
+					mobileSessionLoading(c.Key(sid), caption, problem, false, retry)
 				} else if read := a.model.HistoryReads[sid]; read != nil && read.Error != "" {
 					mobileSessionLoading(c.Key(sid), "", "无法读取会话历史", false, func() {
 						if a.controller != nil {

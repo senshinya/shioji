@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
@@ -38,6 +39,36 @@ func (a *mobileApp) hasReadyLatestSessionHistory(id string, session domain.Sessi
 		return false
 	}
 	return hasFreshLatestSessionHistory(a.model.Details[id], session)
+}
+
+func (a *mobileApp) disconnectedSessionLoadingState(c *ui.Context, host ui.Element) (caption, problem string, retry func()) {
+	caption = "等待设备连接后读取会话"
+	waitStart := ui.Local(host, "disconnected-wait-start", c.Now)
+	retryFn := func() {
+		*waitStart = time.Now()
+		a.retryConnection()
+	}
+	if a.endpoint.DeviceID != "" {
+		saved := a.splitRoot().savedDevice(a.endpoint.DeviceID)
+		if saved.Endpoint.DeviceID != "" {
+			switch a.deviceTailnetState(saved) {
+			case deviceTailnetPaused:
+				return caption, a.tailnetPausedRowLabel(), retryFn
+			case deviceTailnetPeerOffline:
+				return caption, "暂时连不上所属设备", retryFn
+			}
+		}
+	}
+	phase := a.connectionPhase()
+	if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
+		return caption, "暂时连不上所属设备", retryFn
+	}
+	elapsed := c.Now().Sub(*waitStart)
+	if elapsed >= sessionCatalogTimeout {
+		return caption, "暂时连不上所属设备", retryFn
+	}
+	c.After(sessionCatalogTimeout - elapsed)
+	return caption, "", nil
 }
 
 func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
@@ -79,7 +110,11 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 	}
 	p := palette(c)
 	c.Root().Background(p.canvas)
-	ui.Column(c.Key("opening-session")).Fill().Background(p.canvas).Transition(mobileFeedbackFade(120 * time.Millisecond)).Children(func() {
+	container := ui.Column(c.Key("opening-session")).Fill().Background(p.canvas).Transition(mobileFeedbackFade(120 * time.Millisecond))
+	if opening == nil && !a.model.Connected {
+		caption, problem, retry = a.disconnectedSessionLoadingState(c, container)
+	}
+	container.Children(func() {
 		if split {
 			a.conversationHeader(c, title, scope, nil, nil)
 		}

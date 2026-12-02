@@ -318,3 +318,52 @@ func TestOpenConversationShowsHistoryRefreshErrorBannerWhenInvalidated(t *testin
 		t.Fatalf("expected inline history refresh failure banner with retry action, got %v", tester.Texts())
 	}
 }
+
+func TestDisconnectedSessionEntryShowsRetryWhenUnavailableOrTimedOut(t *testing.T) {
+	sess := domain.Session{
+		ID:          "s1",
+		WorkspaceID: "w1",
+		ThreadID:    "th1",
+		Title:       "缓存会话",
+		Revision:    3,
+		Status:      domain.ExecutionCompleted,
+	}
+	m := app.NewModel()
+	m.Connected = false
+	m.ConnectionPhase = app.ConnectionOpening
+	m.SessionID = sess.ID
+	m.Snapshot = domain.Snapshot{
+		DeviceID: "dev", Generation: "gen-1", Sequence: 10,
+		Workspaces: []domain.Workspace{{ID: "w1", DeviceID: "dev", Name: "Shioji"}},
+		Sessions:   []domain.Session{sess},
+	}
+
+	ctrl := app.NewController(t.TempDir())
+	a := &mobileApp{
+		mobileShared:       newMobileShared(),
+		model:              m,
+		controller:         ctrl,
+		history:            make(map[string]*ui.ListState),
+		latestSessionEntry: sess.ID,
+	}
+	state := &ui.ListState{}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			a.conversationTranscript(c, nil, a.session(), state, nil, true, true, nil, "test")
+		})
+	}, 390, 640)
+
+	// Initially connecting -> shows waiting caption without error.
+	tester.Frame()
+	if !tester.HasText("等待设备连接后读取会话") || tester.HasText("暂时连不上所属设备") {
+		t.Fatalf("expected waiting caption while connecting, got %v", tester.Texts())
+	}
+
+	// Once connection transitions to unavailable -> shows problem + retry action.
+	m.ConnectionPhase = app.ConnectionUnavailable
+	tester.Frame()
+	if !tester.HasText("暂时连不上所属设备") || !tester.HasText("重试") {
+		t.Fatalf("expected unavailable problem with retry action, got %v", tester.Texts())
+	}
+}
