@@ -642,3 +642,93 @@ func TestRefreshCatalogRehydratesInvalidatedSessionHistory(t *testing.T) {
 		t.Fatalf("expected at least 2 session.history calls, got %d", got)
 	}
 }
+
+func TestCatalogReadyFetchesSelectedDetailImmediately(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var snapshotServedAt atomic.Int64
+	var historyRequestedAt atomic.Int64
+	admitSnapshot := make(chan struct{})
+
+	c := NewController(t.TempDir())
+	c.ExpectedDeviceID = "worker"
+	c.Dial = func(call context.Context) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			stop := context.AfterFunc(ctx, func() { server.Close() })
+			defer stop()
+			codec, _, err := protocol.WelcomeWorker(server, "worker", "gen-1", domain.WorkerBuild{})
+			if err != nil {
+				return
+			}
+			for {
+				var f protocol.Frame
+				if codec.Read(&f) != nil {
+					return
+				}
+				switch f.Method {
+				case "snapshot":
+					select {
+					case <-admitSnapshot:
+					case <-ctx.Done():
+						return
+					}
+					snapshotServedAt.Store(time.Now().UnixNano())
+					result(codec, f, domain.Snapshot{
+						DeviceID:   "worker",
+						Generation: "gen-1",
+						Sequence:   1,
+						Workspaces: []domain.Workspace{{ID: "w1", DeviceID: "worker", Name: "Work"}},
+						Sessions:   []domain.Session{{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "Chat", Revision: 1}},
+					})
+				case "readiness":
+					result(codec, f, domain.Readiness{State: "ready"})
+				case "session.history":
+					historyRequestedAt.CompareAndSwap(0, time.Now().UnixNano())
+					result(codec, f, domain.SessionDetail{
+						Session:       domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "Chat", Revision: 1},
+						Sequence:      1,
+						HistoryLoaded: true,
+						History:       &domain.HistoryWindow{First: 1, Last: 1, LiveSequence: 1},
+						Items:         []domain.Item{{ID: "i1", Order: 1, Kind: "assistant", Text: "hello", Final: true}},
+					})
+				case "events.watch":
+					<-ctx.Done()
+					return
+				default:
+					result(codec, f, map[string]any{})
+				}
+			}
+		}()
+		return client, nil
+	}
+
+	c.Select("s1")
+	go c.Run(ctx)
+
+	// Wait a short moment past ticker alignment so if fetchDetail waited for
+	// the 1s ticker, the delay after snapshot would be ~800ms instead of <200ms.
+	time.Sleep(150 * time.Millisecond)
+	close(admitSnapshot)
+
+	m := NewModel()
+	for len(m.Details["s1"].Items) != 1 {
+		select {
+		case u := <-c.Updates:
+			u(m)
+		case <-ctx.Done():
+			t.Fatalf("selected detail did not load: %+v", m.Details["s1"])
+		}
+	}
+
+	snapAt := snapshotServedAt.Load()
+	histAt := historyRequestedAt.Load()
+	if snapAt == 0 || histAt == 0 {
+		t.Fatalf("missing timestamps: snap=%d hist=%d", snapAt, histAt)
+	}
+	if delay := time.Duration(histAt - snapAt); delay > 400*time.Millisecond {
+		t.Fatalf("session.history waited too long after snapshot (%v); expected immediate fetch without waiting for 1s ticker", delay)
+	}
+}

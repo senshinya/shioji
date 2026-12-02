@@ -1865,6 +1865,11 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 			}
 			lastReadiness = time.Now()
+			if commandReplies == nil || client.Minor >= 37 {
+				if err := fetchDetail(); err != nil {
+					disconnected()
+				}
+			}
 		case result := <-eventResults:
 			if time.Now().Round(0).Sub(selectStart) >= suspendDetectThreshold {
 				resumeAfterSuspend()
