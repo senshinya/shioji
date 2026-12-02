@@ -124,6 +124,12 @@ func (v *View) navigationDropAt(rows []navigationRow, d *navigationDragState, y 
 		pinned = true
 	}
 	if !pinned {
+		if v.navigationGrouping() != app.NavigationGroupWorkspace {
+			if v.Model.SessionPinned(d.source.ref) && (r.kind == navigationGroup || r.kind == navigationEmpty || r.kind == navigationSession && !r.pinned) {
+				return navigationDrop{valid: true, restore: true}
+			}
+			return navigationDrop{}
+		}
 		if r.workspace.DeviceID != d.source.ref.DeviceID || r.workspace.ID != d.source.ref.WorkspaceID {
 			return navigationDrop{}
 		}
@@ -136,11 +142,11 @@ func (v *View) navigationDropAt(rows []navigationRow, d *navigationDragState, y 
 		before = app.SessionLocation{DeviceID: r.workspace.DeviceID, WorkspaceID: r.workspace.ID}
 	}
 	start := at
-	if r.kind != navigationSession || y >= box.Y+15 {
+	if r.kind != navigationSession || y >= box.Y+navigationRowHeight(r)/2 {
 		start++
 	}
 	for _, next := range rows[start:] {
-		if next.kind == navigationWorkspaceHeading || next.kind == navigationWorkspace {
+		if next.kind == navigationWorkspaceHeading || next.kind == navigationWorkspace || next.kind == navigationGroup {
 			break
 		}
 		if next.kind == navigationSession && next.pinned == pinned && next.ref != d.source.ref {
@@ -176,7 +182,11 @@ func (v *View) navigationListGestures(c *n.Context, list n.Element, rows []navig
 		d.target = target
 		d.action = ""
 		if !d.target.valid {
-			d.action = "保留在原工作区"
+			if v.navigationGrouping() == app.NavigationGroupWorkspace {
+				d.action = "保留在原工作区"
+			} else {
+				d.action = "拖到置顶区固定"
+			}
 		}
 		if d.target.valid {
 			candidate := *v.Model

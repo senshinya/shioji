@@ -1,30 +1,23 @@
 package mobileclient
 
-import "time"
+import (
+	"shioji/internal/app"
+	"time"
+)
 
-type SessionInputDay uint8
+type SessionInputDay = app.SessionInputDay
 
 const (
-	SessionInputToday SessionInputDay = iota
-	SessionInputYesterday
-	SessionInputEarlier
-	SessionInputUnknown
+	SessionInputToday     = app.SessionInputToday
+	SessionInputYesterday = app.SessionInputYesterday
+	SessionInputEarlier   = app.SessionInputEarlier
+	SessionInputUnknown   = app.SessionInputUnknown
 )
 
 func StartOfDay(now time.Time) time.Time {
-	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	return app.StartOfDay(now)
 }
 
 func InputDay(stamp, now time.Time) SessionInputDay {
-	today := StartOfDay(now)
-	switch {
-	case stamp.IsZero() || !stamp.Before(today.AddDate(0, 0, 1)):
-		return SessionInputUnknown
-	case !stamp.Before(today):
-		return SessionInputToday
-	case !stamp.Before(today.AddDate(0, 0, -1)):
-		return SessionInputYesterday
-	default:
-		return SessionInputEarlier
-	}
+	return app.InputDay(stamp, now)
 }

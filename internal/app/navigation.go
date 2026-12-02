@@ -4,7 +4,43 @@ import (
 	"errors"
 	"shioji/internal/domain"
 	"slices"
+	"time"
 )
+
+type NavigationGrouping string
+
+const (
+	NavigationGroupWorkspace NavigationGrouping = "workspace"
+	NavigationGroupStatus    NavigationGrouping = "status"
+	NavigationGroupTime      NavigationGrouping = "time"
+)
+
+type SessionInputDay uint8
+
+const (
+	SessionInputToday SessionInputDay = iota
+	SessionInputYesterday
+	SessionInputEarlier
+	SessionInputUnknown
+)
+
+func StartOfDay(now time.Time) time.Time {
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+}
+
+func InputDay(stamp, now time.Time) SessionInputDay {
+	today := StartOfDay(now)
+	switch {
+	case stamp.IsZero() || !stamp.Before(today.AddDate(0, 0, 1)):
+		return SessionInputUnknown
+	case !stamp.Before(today):
+		return SessionInputToday
+	case !stamp.Before(today.AddDate(0, 0, -1)):
+		return SessionInputYesterday
+	default:
+		return SessionInputEarlier
+	}
+}
 
 // Navigation choices belong to this client, never to a harness or execution context.
 type SessionLocation struct {
@@ -18,8 +54,30 @@ type WorkspaceNavigation struct {
 	Sessions    []string `json:"sessions,omitempty"`
 }
 type NavigationPreferences struct {
+	Grouping   NavigationGrouping    `json:"grouping,omitempty"`
 	Pinned     []SessionLocation     `json:"pinned,omitempty"`
 	Workspaces []WorkspaceNavigation `json:"workspaces,omitempty"`
+}
+
+func (p NavigationPreferences) EffectiveGrouping() NavigationGrouping {
+	switch p.Grouping {
+	case NavigationGroupStatus, NavigationGroupTime:
+		return p.Grouping
+	default:
+		return NavigationGroupWorkspace
+	}
+}
+
+func (m *Model) SetNavigationGrouping(grouping NavigationGrouping) error {
+	switch grouping {
+	case "", NavigationGroupWorkspace:
+		m.Navigation.Grouping = ""
+	case NavigationGroupStatus, NavigationGroupTime:
+		m.Navigation.Grouping = grouping
+	default:
+		return errors.New("不支持的侧栏分组方式")
+	}
+	return nil
 }
 
 func (p NavigationPreferences) Clone() NavigationPreferences {

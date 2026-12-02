@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"shioji/internal/domain"
 	"testing"
+	"time"
 )
 
 func navigationModel() *Model {
@@ -209,5 +210,104 @@ func TestNavigationPreferencesSurviveRestartOfflineAndIdentityMismatch(t *testin
 	}
 	if err := restored.SetSessionPinned(b, false); err == nil {
 		t.Fatal("stale identity changed replacement")
+	}
+}
+
+func TestNavigationGroupingPersistenceAndValidation(t *testing.T) {
+	m := navigationModel()
+	if got := m.Navigation.EffectiveGrouping(); got != NavigationGroupWorkspace {
+		t.Fatalf("default grouping = %q, want %q", got, NavigationGroupWorkspace)
+	}
+	if err := m.SetNavigationGrouping("bogus"); err == nil {
+		t.Fatal("accepted invalid grouping mode")
+	}
+	if m.Navigation.Grouping != "" {
+		t.Fatalf("invalid grouping mutated state: %q", m.Navigation.Grouping)
+	}
+	path := filepath.Join(t.TempDir(), "client.json")
+	for _, mode := range []NavigationGrouping{NavigationGroupStatus, NavigationGroupTime} {
+		if err := m.SetNavigationGrouping(mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		restored := NewModel()
+		if err := restored.Load(path); err != nil {
+			t.Fatal(err)
+		}
+		if got := restored.Navigation.EffectiveGrouping(); got != mode {
+			t.Fatalf("restored grouping = %q, want %q", got, mode)
+		}
+		if cloned := restored.Navigation.Clone(); cloned.Grouping != mode {
+			t.Fatalf("cloned grouping = %q, want %q", cloned.Grouping, mode)
+		}
+	}
+	if err := m.SetNavigationGrouping(NavigationGroupWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	if m.Navigation.Grouping != "" {
+		t.Fatalf("workspace grouping should normalize to empty string, got %q", m.Navigation.Grouping)
+	}
+	unknown := NavigationPreferences{Grouping: "future-mode"}
+	if got := unknown.EffectiveGrouping(); got != NavigationGroupWorkspace {
+		t.Fatalf("unknown grouping fallback = %q, want %q", got, NavigationGroupWorkspace)
+	}
+}
+
+func TestMultiDeviceRefreshMergesSessionInputTimes(t *testing.T) {
+	m := NewModel()
+	m.Connections = []DeviceConnection{{ID: "air", DeviceID: "B", Name: "MacBook Air"}}
+	localTime := time.Date(2026, 12, 2, 10, 30, 0, 0, time.Local)
+	remoteTime := time.Date(2026, 12, 1, 18, 45, 0, 0, time.Local)
+	m.ApplyDeviceUpdate("local", func(p *Model) {
+		p.ApplySnapshot(domain.Snapshot{
+			DeviceID:          "A",
+			Generation:        "gA",
+			Workspaces:        []domain.Workspace{{ID: "wA", DeviceID: "A", Name: "Local"}},
+			Sessions:          []domain.Session{{ID: "sA", WorkspaceID: "wA", Title: "Local session"}},
+			SessionInputTimes: map[string]time.Time{"sA": localTime},
+		})
+	})
+	m.ApplyDeviceUpdate("air", func(p *Model) {
+		p.ApplySnapshot(domain.Snapshot{
+			DeviceID:          "B",
+			Generation:        "gB",
+			Workspaces:        []domain.Workspace{{ID: "wB", DeviceID: "B", Name: "Remote"}},
+			Sessions:          []domain.Session{{ID: "sB", WorkspaceID: "wB", Title: "Remote session"}},
+			SessionInputTimes: map[string]time.Time{"sB": remoteTime},
+		})
+	})
+	if got := m.Snapshot.SessionInputTimes["sA"]; !got.Equal(localTime) {
+		t.Fatalf("local input time = %v, want %v", got, localTime)
+	}
+	if got := m.Snapshot.SessionInputTimes["sB"]; !got.Equal(remoteTime) {
+		t.Fatalf("remote input time = %v, want %v", got, remoteTime)
+	}
+}
+
+func TestInputDayBoundaries(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 2, 14, 0, 0, 0, loc)
+	start := StartOfDay(now)
+	if !start.Equal(time.Date(2026, 12, 2, 0, 0, 0, 0, loc)) {
+		t.Fatalf("StartOfDay = %v", start)
+	}
+	cases := []struct {
+		name  string
+		stamp time.Time
+		want  SessionInputDay
+	}{
+		{"zero", time.Time{}, SessionInputUnknown},
+		{"today-start", start, SessionInputToday},
+		{"today-future-skew", now.Add(time.Hour), SessionInputToday},
+		{"yesterday-late", start.Add(-time.Second), SessionInputYesterday},
+		{"yesterday-start", start.AddDate(0, 0, -1), SessionInputYesterday},
+		{"earlier", start.AddDate(0, 0, -1).Add(-time.Second), SessionInputEarlier},
+	}
+	for _, tc := range cases {
+		if got := InputDay(tc.stamp, now); got != tc.want {
+			t.Errorf("%s: InputDay = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

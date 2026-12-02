@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"shioji/internal/domain"
 	"shioji/internal/transport"
@@ -261,6 +262,7 @@ func (m *Model) ApplyDeviceUpdate(key string, update Update) {
 	p.Snapshot.Sessions = slices.Clone(state.Snapshot.Sessions)
 	p.Snapshot.Operations = slices.Clone(state.Snapshot.Operations)
 	p.Snapshot.PendingRequests = slices.Clone(state.Snapshot.PendingRequests)
+	p.Snapshot.SessionInputTimes = maps.Clone(state.Snapshot.SessionInputTimes)
 	p.Connected, p.ConnectionEpoch = state.Connected, state.ConnectionEpoch
 	p.ConnectionPhase, p.ConnectionError = state.ConnectionPhase, state.ConnectionError
 	p.Readiness, p.WorkerMinor, p.Error = state.Readiness, state.WorkerMinor, state.Error
@@ -391,6 +393,12 @@ func (m *Model) RefreshDevices() {
 		all.Sessions = append(all.Sessions, s.Sessions...)
 		all.PendingRequests = append(all.PendingRequests, s.PendingRequests...)
 		all.Operations = append(all.Operations, s.Operations...)
+		if len(s.SessionInputTimes) > 0 {
+			if all.SessionInputTimes == nil {
+				all.SessionInputTimes = make(map[string]time.Time, len(s.SessionInputTimes))
+			}
+			maps.Copy(all.SessionInputTimes, s.SessionInputTimes)
+		}
 		if key == current {
 			all.DeviceID, all.Generation, all.Sequence = s.DeviceID, s.Generation, s.Sequence
 			all.ArchivePolicy = s.ArchivePolicy

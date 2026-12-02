@@ -128,7 +128,7 @@ func (v *View) deliverNotifications() {
 					v.navigateSession(session.ID, session.WorkspaceID)
 					if event.Kind == "attention" {
 						v.Model.Collapsed[session.ID] = false
-						v.collapsedWorkspaces[session.WorkspaceID] = false
+						v.revealNavigationSession(session)
 					}
 					break
 				}

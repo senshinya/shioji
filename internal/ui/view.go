@@ -220,7 +220,7 @@ type View struct {
 	createdWorkspaceID, createdWorkspaceName, createdWorkspaceKey                                                   string
 	workspaceCreation                                                                                               *workspaceCreation
 	importCompletion                                                                                                *conversationImportCompletion
-	collapsedWorkspaces                                                                                             map[string]bool
+	collapsedWorkspaces, collapsedGroups                                                                            map[string]bool
 	dockHeight                                                                                                      float32
 	searchOpen                                                                                                      bool
 	searchInput                                                                                                     n.Handle
@@ -244,7 +244,7 @@ type View struct {
 }
 
 func New(model *app.Model, controller *app.Controller, path string) *View {
-	v := &View{historyForked: map[string]bool{}, historyChecked: map[string]string{}, historyBusy: map[string]bool{}, draftBindings: map[string]*editBinding{}, answerBindings: map[string]*editBinding{}, customBindings: map[string]*editBinding{}, Model: model, Controller: controller, StatePath: path, lists: map[string]*n.ListState{}, collapsedWorkspaces: map[string]bool{}, md: markdown.Options{ShareSelection: true, WrapCode: true}}
+	v := &View{historyForked: map[string]bool{}, historyChecked: map[string]string{}, historyBusy: map[string]bool{}, draftBindings: map[string]*editBinding{}, answerBindings: map[string]*editBinding{}, customBindings: map[string]*editBinding{}, Model: model, Controller: controller, StatePath: path, lists: map[string]*n.ListState{}, collapsedWorkspaces: map[string]bool{}, collapsedGroups: map[string]bool{}, md: markdown.Options{ShareSelection: true, WrapCode: true}}
 	if path != "" {
 		v.Saver = app.NewStateWriter(path)
 	}
@@ -2279,8 +2279,7 @@ func (v *View) submitNewTurn(in domain.Submission, source n.Rect) {
 func (v *View) nextAttention() bool {
 	if s, ok := v.attentionSession(); ok {
 		v.navigateSession(s.ID, s.WorkspaceID)
-		v.collapsedWorkspaces[s.WorkspaceID] = false
-		v.navReveal = s.ID
+		v.revealNavigationSession(s)
 		v.Model.Collapsed[s.ID] = false
 		v.devices = false
 		return true
