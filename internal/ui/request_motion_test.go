@@ -252,7 +252,7 @@ func TestConversationToolbarOnlyKeepsTheSidebarEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui.Advance(300 * time.Millisecond)
-	if _, ok := ui.Find("任务面板"); !ok {
+	if _, ok := ui.Find("Todo 面板"); !ok {
 		t.Fatal("sidebar entry does not expose the plan")
 	}
 }

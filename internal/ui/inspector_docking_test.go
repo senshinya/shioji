@@ -31,7 +31,7 @@ func dockingUI(t *testing.T) (*View, *n.Tester) {
 
 func mergeTaskTab(t *testing.T, ui *n.Tester) {
 	t.Helper()
-	task, ok := ui.Find("任务")
+	task, ok := ui.Find("Todo")
 	if !ok {
 		t.Fatal("task icon missing")
 	}
@@ -45,7 +45,7 @@ func mergeTaskTab(t *testing.T, ui *n.Tester) {
 
 func TestInspectorTabContextMenuWorksWithTheKeyboard(t *testing.T) {
 	v, ui := dockingUI(t)
-	if err := ui.Click("任务"); err != nil {
+	if err := ui.Click("Todo"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Key(n.Shift, n.KeyF10)
@@ -53,7 +53,7 @@ func TestInspectorTabContextMenuWorksWithTheKeyboard(t *testing.T) {
 		t.Fatal(err, ui.Menu())
 	}
 	ui.Advance(time.Second)
-	if !v.Model.InspectorLayout.Joined || !ui.Focused("任务") {
+	if !v.Model.InspectorLayout.Joined || !ui.Focused("Todo") {
 		t.Fatal("keyboard merge lost the layout or the selected tab's focus")
 	}
 	ui.Key(n.Shift, n.KeyF10)
@@ -61,7 +61,7 @@ func TestInspectorTabContextMenuWorksWithTheKeyboard(t *testing.T) {
 		t.Fatal(err, ui.Menu())
 	}
 	ui.Advance(time.Second)
-	if v.Model.InspectorLayout.Joined || !ui.Focused("任务") || v.changesFor("s").Path != "main.go" || v.Model.Drafts["session:s"] != "keep draft" {
+	if v.Model.InspectorLayout.Joined || !ui.Focused("Todo") || v.changesFor("s").Path != "main.go" || v.Model.Drafts["session:s"] != "keep draft" {
 		t.Fatal("keyboard split lost the file, the draft, or the tab's focus")
 	}
 }
@@ -73,13 +73,13 @@ func TestWorkInspectorCanMoveAndMergeTabsFromTheKeyboard(t *testing.T) {
 		{Views: []string{"tasks", "background"}, Selected: "tasks"},
 	}
 	ui.Advance(time.Second)
-	for i := 0; i < 64 && !ui.Focused("任务"); i++ {
+	for i := 0; i < 64 && !ui.Focused("Todo"); i++ {
 		ui.Key(0, n.KeyTab)
 	}
 	choose := func(label string) {
 		t.Helper()
-		if !ui.Focused("任务") {
-			rect, _ := ui.Find("任务")
+		if !ui.Focused("Todo") {
+			rect, _ := ui.Find("Todo")
 			t.Fatalf("task tab is not focused before %s: %v %v", label, rect, ui.Texts())
 		}
 		ui.Key(n.Shift, n.KeyF10)
@@ -87,7 +87,7 @@ func TestWorkInspectorCanMoveAndMergeTabsFromTheKeyboard(t *testing.T) {
 			t.Fatal(err, ui.Menu())
 		}
 		ui.Advance(time.Second)
-		if !ui.Focused("任务") {
+		if !ui.Focused("Todo") {
 			t.Fatal("layout command did not keep focus on the moved tab")
 		}
 	}
@@ -109,7 +109,7 @@ func TestWorkInspectorCanMoveAndMergeTabsFromTheKeyboard(t *testing.T) {
 func TestInspectorDragMergesWithoutLosingFileOrComposer(t *testing.T) {
 	v, ui := dockingUI(t)
 	mergeTaskTab(t, ui)
-	tasks, ok := ui.Find("任务面板")
+	tasks, ok := ui.Find("Todo 面板")
 	if !ok || tasks.H != 900 {
 		t.Fatal("dropping task icon next to Diff did not merge", tasks)
 	}
@@ -144,12 +144,12 @@ func TestInspectorDropPreviewCommitsOnlyOnRelease(t *testing.T) {
 	if !ok || preview.Y < 450 || preview.X < pane.X {
 		t.Fatal("bottom docking preview missing", preview)
 	}
-	if tasks, _ := ui.Find("任务面板"); tasks.H != 900 {
+	if tasks, _ := ui.Find("Todo 面板"); tasks.H != 900 {
 		t.Fatal("preview mutates layout before release", tasks)
 	}
 	ui.Release(x, y)
 	ui.Advance(300 * time.Millisecond)
-	tasks, _ := ui.Find("任务面板")
+	tasks, _ := ui.Find("Todo 面板")
 	diff, _ := ui.Find("文件更改区域")
 	if tasks.Y != 0 || tasks.H != 450 || diff.Y != 450 || diff.H != 450 {
 		t.Fatal("dragged Diff did not move to lower split", tasks, diff)
@@ -178,7 +178,7 @@ func TestInspectorDragEscapeAndOutsideReleaseKeepLayout(t *testing.T) {
 		}
 		ui.Release(500, 500)
 		ui.Advance(300 * time.Millisecond)
-		if tasks, _ := ui.Find("任务面板"); tasks.H != 900 {
+		if tasks, _ := ui.Find("Todo 面板"); tasks.H != 900 {
 			t.Fatal("cancel/outside drop changed layout", escape, tasks)
 		}
 		if _, ok := ui.Find("下方分屏预览"); ok {
@@ -192,9 +192,9 @@ func TestInspectorMergedTabSelectsTasks(t *testing.T) {
 	mergeTaskTab(t, ui)
 	ui.Click("文件更改")
 	ui.Advance(300 * time.Millisecond)
-	ui.Click("任务")
+	ui.Click("Todo")
 	ui.Advance(300 * time.Millisecond)
-	if tasks, ok := ui.Find("任务面板"); !ok || tasks.H != 900 {
+	if tasks, ok := ui.Find("Todo 面板"); !ok || tasks.H != 900 {
 		t.Fatal("task entry leaves merged Diff selected", tasks)
 	}
 }
@@ -220,7 +220,7 @@ func TestInspectorDockLayoutRestoresAfterRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		reopened := n.NewTester(restored.View, 1440, 900)
-		tasks, ok := reopened.Find("任务面板")
+		tasks, ok := reopened.Find("Todo 面板")
 		want := float32(450)
 		if joined {
 			want = 900
@@ -252,7 +252,7 @@ func TestInspectorWithoutPlanKeepsDiffAndRestoresDockWhenPlanReturns(t *testing.
 	v.Model.Details["s"] = d
 	ui.Frame()
 	ui.Advance(300 * time.Millisecond)
-	if tasks, ok := ui.Find("任务面板"); !ok || tasks.H != 900 {
+	if tasks, ok := ui.Find("Todo 面板"); !ok || tasks.H != 900 {
 		t.Fatal("plan arrival loses merged selection", tasks)
 	}
 }
@@ -260,7 +260,7 @@ func TestInspectorWithoutPlanKeepsDiffAndRestoresDockWhenPlanReturns(t *testing.
 func TestInspectorMergedTabsKeepKeyboardSelection(t *testing.T) {
 	_, ui := dockingUI(t)
 	mergeTaskTab(t, ui)
-	ui.Click("任务")
+	ui.Click("Todo")
 	ui.Key(0, n.KeyLeft)
 	ui.Advance(300 * time.Millisecond)
 	if _, ok := ui.Find("返回更改列表"); !ok {
@@ -268,7 +268,7 @@ func TestInspectorMergedTabsKeepKeyboardSelection(t *testing.T) {
 	}
 	ui.Key(0, n.KeyRight)
 	ui.Advance(300 * time.Millisecond)
-	if tasks, ok := ui.Find("任务面板"); !ok || tasks.H != 900 {
+	if tasks, ok := ui.Find("Todo 面板"); !ok || tasks.H != 900 {
 		t.Fatal("keyboard arrow cannot select merged task", tasks)
 	}
 }
@@ -276,13 +276,13 @@ func TestInspectorMergedTabsKeepKeyboardSelection(t *testing.T) {
 func TestInspectorDockRespectsReducedMotion(t *testing.T) {
 	_, ui := dockingUI(t)
 	ui.SetPreferences(n.Preferences{ReduceMotion: true})
-	tab, _ := ui.Find("任务")
+	tab, _ := ui.Find("Todo")
 	pane, _ := ui.Find("更改侧栏")
 	ui.Press(tab.X+14, tab.Y+14)
 	ui.Move(pane.X+26, 24)
 	ui.Release(pane.X+26, 24)
 	ui.Frame()
-	if tasks, ok := ui.Find("任务面板"); !ok || tasks.H != 900 {
+	if tasks, ok := ui.Find("Todo 面板"); !ok || tasks.H != 900 {
 		t.Fatal("reduced-motion merge animates geometry", tasks)
 	}
 	tab, _ = ui.Find("文件更改")
@@ -312,7 +312,7 @@ func TestInspectorNewSplitUsesHalfHeightForPreviewAndDrop(t *testing.T) {
 	}
 	ui.Release(pane.X+100, 850)
 	ui.Advance(300 * time.Millisecond)
-	tasks, _ := ui.Find("任务面板")
+	tasks, _ := ui.Find("Todo 面板")
 	diff, _ := ui.Find("文件更改区域")
 	if tasks.H != 450 || diff.Y != 450 || diff.H != 450 {
 		t.Fatal("new split is not half-height", tasks, diff)

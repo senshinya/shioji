@@ -175,7 +175,7 @@ func TestInspectorSectionIconsAndDivider(t *testing.T) {
 			}
 		}
 		firstHeight := 0
-		for i, label := range []string{"文件更改", "任务"} {
+		for i, label := range []string{"文件更改", "Todo"} {
 			r, ok := ui.Find(label)
 			if !ok {
 				t.Fatal("missing section title", label)
@@ -290,8 +290,8 @@ func TestTaskMarkersAndHeaderAlignToVisibleChineseAndLatinText(t *testing.T) {
 		if delta := center(dot) - center(text); delta > 1 || delta < -1 {
 			t.Fatal("status dot does not align to text ink", label, delta, dot, text)
 		}
-		header, _ := ui.Find("任务标题")
-		icon, _ := ui.Find("任务")
+		header, _ := ui.Find("Todo 标题")
+		icon, _ := ui.Find("Todo")
 		icon.X += 6
 		icon.Y += 6
 		icon.W, icon.H = 16, 16

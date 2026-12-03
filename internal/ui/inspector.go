@@ -444,7 +444,7 @@ func (v *View) inspectorPane(c *n.Context, t *n.Theme, state *changesState, plan
 					goBack = back.Clicked()
 					n.Text(c, state.Path).SingleLine().Grow(1).FontSize(12).TooltipWhenTruncated(state.Path)
 				} else if kind == "tasks" {
-					n.Text(c, "任务").Label("任务标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+					n.Text(c, "Todo").Label("Todo 标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
 				} else if draggable {
 					n.Text(c, "更改").Label("更改标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
 				} else {
@@ -459,7 +459,7 @@ func (v *View) inspectorPane(c *n.Context, t *n.Theme, state *changesState, plan
 		}
 		view.Children(func() {
 			if kind == "tasks" {
-				pane.Label("任务面板")
+				pane.Label("Todo 面板")
 				n.Column(c.Key("task-body")).FillWidth().FillHeight().Grow(1).Children(func() {
 					header(false)
 					v.inspectorTaskList(c, t, state, plan)
@@ -576,7 +576,7 @@ func (v *View) inspectorTaskList(c *n.Context, t *n.Theme, state *changesState, 
 	}
 	n.List(c, &state.Tasks, count, func(i int) {
 		if i == len(plan.Steps)+start {
-			n.Text(c, "任务内容过长，已截断显示").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(8, 12)
+			n.Text(c, "Todo 内容过长，已截断显示").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(8, 12)
 			return
 		}
 		if i < start {
@@ -614,7 +614,7 @@ func (v *View) inspectorTaskList(c *n.Context, t *n.Theme, state *changesState, 
 				shimmer(c, text, t.TextMuted, t.Text)
 			}
 		})
-	}).FillWidth().FillHeight().Grow(1).Label("任务列表")
+	}).FillWidth().FillHeight().Grow(1).Label("Todo 列表")
 }
 func (v *View) diffBody(c *n.Context, t *n.Theme, state *changesState) {
 	if state.Error != "" && !state.fileAvailable() {

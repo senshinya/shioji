@@ -17,7 +17,7 @@ func inspectorWorkName(kind string) string {
 	case "background":
 		return "后台任务"
 	case "tasks":
-		return "任务"
+		return "Todo"
 	}
 	return "更改"
 }
@@ -224,7 +224,7 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 	case "background":
 		pane.Label("后台任务面板")
 	case "tasks":
-		pane.Label("任务面板")
+		pane.Label("Todo 面板")
 	default:
 		pane.Label("文件更改区域")
 	}

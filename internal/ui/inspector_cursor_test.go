@@ -15,10 +15,10 @@ func TestInspectorTabCursorOnlyGrabsDuringDrag(t *testing.T) {
 			for _, dark := range []bool{false, true} {
 				t.Run(fmt.Sprintf("work=%v/joined=%v/dark=%v", work, joined, dark), func(t *testing.T) {
 					fixture := dockingUI
-					labels := []string{"文件更改", "任务"}
+					labels := []string{"文件更改", "Todo"}
 					if work {
 						fixture = sessionWorkFixture
-						labels = []string{"更改", "子 Agent", "任务", "后台任务"}
+						labels = []string{"更改", "子 Agent", "Todo", "后台任务"}
 					}
 					v, ui := fixture(t)
 					if joined {

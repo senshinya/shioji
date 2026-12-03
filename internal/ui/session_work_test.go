@@ -62,7 +62,7 @@ func TestSessionWorkViewsKeepIndependentDetailsAndComposer(t *testing.T) {
 	if !ui.HasText("子 Agent 正在检查父节点引用") || !ui.HasText("first\nlast") {
 		t.Fatal("details replaced the other view", ui.Texts())
 	}
-	ui.Click("任务")
+	ui.Click("Todo")
 	ui.Advance(time.Second)
 	ui.Click("后台任务")
 	ui.Advance(time.Second)
@@ -159,7 +159,7 @@ func TestSessionWorkDockingAndArrivalKeepSelections(t *testing.T) {
 	ui.Click("查看子 Agent：检查边界条件")
 	ui.Advance(time.Second)
 	// Drag all lower views into the upper group, then split one out again.
-	for _, label := range []string{"任务", "后台任务"} {
+	for _, label := range []string{"Todo", "后台任务"} {
 		tab, ok := ui.Find(label)
 		if !ok {
 			t.Fatal("missing tab", label)

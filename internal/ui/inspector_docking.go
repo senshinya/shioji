@@ -35,7 +35,7 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 		for i, k := range kinds {
 			label, icon := "文件更改", changesIcon
 			if k == "tasks" {
-				label, icon = "任务", tasksIcon
+				label, icon = "Todo", tasksIcon
 			}
 			button := controlFeedback(c, tabs.Tab(i), 6).Size(28, 28).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(label).Tooltip(label + " · 拖动以调整分区").TextColor(t.TextMuted).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, k})
 			v.restoreInspectorTabFocus(button, k)

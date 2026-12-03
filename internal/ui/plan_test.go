@@ -31,7 +31,7 @@ func TestTaskDockStaysBelowDiffDuringFileNavigation(t *testing.T) {
 	v.changesFor("s").selectFile("main.go")
 	ui := n.NewTester(v.View, 1440, 900)
 	panel, _ := ui.Find("更改侧栏")
-	tasks, ok := ui.Find("任务面板")
+	tasks, ok := ui.Find("Todo 面板")
 	diff, _ := ui.Find("文件更改区域")
 	if !ok || tasks.Y+tasks.H != 900 || tasks.X != panel.X || diff.Y+diff.H != tasks.Y || diff.H < 240 {
 		t.Fatal("tasks are not docked below diff in one sidebar", panel, diff, tasks)
@@ -44,7 +44,7 @@ func TestTaskDockStaysBelowDiffDuringFileNavigation(t *testing.T) {
 	}
 	ui.Click("返回更改列表")
 	ui.Advance(300 * time.Millisecond)
-	if after, _ := ui.Find("任务面板"); after != tasks {
+	if after, _ := ui.Find("Todo 面板"); after != tasks {
 		t.Fatal("file navigation moves task dock", tasks, after)
 	}
 	if after, _ := ui.Find("更改侧栏"); after != panel {
@@ -59,7 +59,7 @@ func TestTaskDockOpensAndClearsWithoutLosingComposer(t *testing.T) {
 		m.Drafts["session:s"] = "keep draft"
 		ui := n.NewTester(New(m, nil, "").View, 1440, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
-		if _, ok := ui.Find("任务面板"); ok {
+		if _, ok := ui.Find("Todo 面板"); ok {
 			t.Fatal("task dock exists without structured plan")
 		}
 		d := m.Details["s"]
@@ -67,7 +67,7 @@ func TestTaskDockOpensAndClearsWithoutLosingComposer(t *testing.T) {
 		m.Details["s"] = d
 		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
-		moving, ok := ui.Find("任务面板")
+		moving, ok := ui.Find("Todo 面板")
 		diff, _ := ui.Find("文件更改区域")
 		if !ok || diff.Y+diff.H != moving.Y || moving.Y+moving.H != 900 {
 			t.Fatal("diff does not follow task dock's actual height", diff, moving)
@@ -87,7 +87,7 @@ func TestTaskDockOpensAndClearsWithoutLosingComposer(t *testing.T) {
 			}
 		}
 		ui.Advance(300 * time.Millisecond)
-		if _, ok := ui.Find("任务面板"); ok {
+		if _, ok := ui.Find("Todo 面板"); ok {
 			t.Fatal("empty plan did not remove task dock")
 		}
 		if diff, _ := ui.Find("文件更改区域"); diff.H != 900 {
@@ -111,7 +111,7 @@ func TestTaskListRemainsScrollableWithLongExplanationAndNarrowWidth(t *testing.T
 		}
 		m.Details["s"] = d
 		ui := n.NewTester(New(m, nil, "").View, width, 650)
-		list, ok := ui.Find("任务列表")
+		list, ok := ui.Find("Todo 列表")
 		if !ok || list.H < 100 || list.H > 325 || list.Y+list.H > 650 {
 			t.Fatal("explanation steals task scrollport", width, list)
 		}
@@ -163,14 +163,14 @@ func TestTaskDividerTracksPointerAndBounds(t *testing.T) {
 	ui.Press(x, y)
 	ui.Move(x, y-100)
 	ui.Frame()
-	dock, _ := ui.Find("任务面板")
+	dock, _ := ui.Find("Todo 面板")
 	diff, _ := ui.Find("文件更改区域")
 	if dock.H != 550 || diff.H != 350 || m.InspectorSplitHeight != 550 {
 		t.Fatal("divider does not track pointer", dock, diff, m.InspectorSplitHeight)
 	}
 	ui.Move(x, y-2000)
 	ui.Frame()
-	dock, _ = ui.Find("任务面板")
+	dock, _ = ui.Find("Todo 面板")
 	diff, _ = ui.Find("文件更改区域")
 	if dock.H != 660 || diff.H != 240 {
 		t.Fatal("task dock consumes diff minimum", dock, diff)
@@ -181,7 +181,7 @@ func TestTaskDividerTracksPointerAndBounds(t *testing.T) {
 	ui.Press(x, y)
 	ui.Move(x, y+2000)
 	ui.Frame()
-	dock, _ = ui.Find("任务面板")
+	dock, _ = ui.Find("Todo 面板")
 	if dock.H != 120 {
 		t.Fatal("task dock below minimum", dock)
 	}
