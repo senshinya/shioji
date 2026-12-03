@@ -82,6 +82,48 @@ func TestCodexAccountProfileShadowLinksSharedConfigAndIsolatesPrivateEntries(t *
 	}
 }
 
+func TestDeepSeekProfileSyncKeepsSQLiteStatePrivate(t *testing.T) {
+	home := t.TempDir()
+	shared := filepath.Join(home, ".codex")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profile := t.TempDir()
+	database := filepath.Join(profile, "goals_1.sqlite")
+	if err := os.WriteFile(database, []byte("profile database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleLinks := []string{"goals_1.sqlite-wal", "goals_1.sqlite-shm"}
+	sharedFiles := append([]string{"logs_2.sqlite", "queue_1.sqlite-journal"}, staleLinks...)
+	for _, name := range sharedFiles {
+		if err := os.WriteFile(filepath.Join(shared, name), []byte("user state"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range staleLinks {
+		if err := os.Symlink(filepath.Join(shared, name), filepath.Join(profile, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adapter, err := NewDeepSeekAdapter("").WithAgentProfile("api-1", "deepseek", profile, domain.AgentProfileAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.(Adapter).syncProfileSharedConfig([]string{"HOME=" + home})
+
+	for _, name := range sharedFiles {
+		if _, err := os.Lstat(filepath.Join(profile, name)); !os.IsNotExist(err) {
+			t.Errorf("%s must not be shared with the profile: %v", name, err)
+		}
+		if raw, err := os.ReadFile(filepath.Join(shared, name)); err != nil || string(raw) != "user state" {
+			t.Errorf("sync changed the default Codex home file %s: %v", name, err)
+		}
+	}
+	if raw, err := os.ReadFile(database); err != nil || string(raw) != "profile database" {
+		t.Fatalf("sync changed the profile database: %v", err)
+	}
+}
+
 func TestCodexAPIProfileKeepsPrivateConfigAndSyncsSharedMCP(t *testing.T) {
 	home := t.TempDir()
 	sharedCodex := filepath.Join(home, ".codex")

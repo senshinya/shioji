@@ -40,6 +40,11 @@ func isCodexIsolatedEntry(name string, mode domain.AgentProfileMode) bool {
 	if strings.HasPrefix(name, "models_cache.") && strings.HasSuffix(name, ".json") {
 		return true
 	}
+	// Keep each database and its SQLite sidecar files in the same Profile.
+	switch filepath.Ext(name) {
+	case ".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal":
+		return true
+	}
 	if strings.HasPrefix(name, "state_") && strings.Contains(name, ".sqlite") {
 		return true
 	}
