@@ -194,12 +194,31 @@ func (v *View) requestSourceLabel(c *n.Context, t *n.Theme, label string, stream
 	})
 }
 
+func assistantQuestionPreamble(item domain.Item) string {
+	text := strings.TrimSpace(item.Text)
+	if text == "" || len(item.Questions) == 0 {
+		return text
+	}
+	qText := strings.TrimSpace(item.Questions[0].Text)
+	if qText != "" {
+		if idx := strings.Index(text, qText); idx >= 0 {
+			return strings.TrimSpace(text[:idx])
+		}
+	}
+	return text
+}
+
 func (v *View) assistantReply(c *n.Context, item domain.Item) {
-	if len(item.Questions) > 0 {
+	if item.PlanProposal != nil {
+		v.proposedPlanCard(c, c.Theme(), item)
+		return
+	}
+	if len(item.Questions) > 0 && assistantQuestionPreamble(item) == "" && len(item.Parts) == 0 && len(item.Attachments) == 0 {
 		v.asyncQuestionMessage(c, c.Theme(), item)
 		return
 	}
-	v.md.DecorateRange = v.findDecoration(item, c.Theme().Dark)
+	t := c.Theme()
+	v.md.DecorateRange = v.findDecoration(item, t.Dark)
 	root := n.Column(c.Key(item.ID)).FillWidth().Clip()
 	stream := v.replyStreams[item.ID]
 	// Receive all deltas normally, but let the preceding receipt finish its
@@ -248,6 +267,9 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	}
 	detail := v.Model.Details[v.Model.SessionID]
 	text := item.Text
+	if len(item.Questions) > 0 {
+		text = assistantQuestionPreamble(item)
+	}
 	if !v.loadingBlocksComposer() {
 		harnessKind := v.Model.Readiness.HarnessKind(detail.Session.HarnessID)
 		body, regional := conversationui.SplitRegionalAccessWarning(item)
@@ -260,17 +282,57 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			}
 		}
 	}
+	commentary := item.Phase == "commentary"
 	var childDelta float32
 	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
 		childDelta = v.markdownHeightDelta(func() {
-			if text != "" || text == item.Text {
-				if streaming {
-					markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
-				} else {
-					markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+			renderBody := func() {
+				if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
+					if commentary {
+						childDelta += v.reasoningMarkdown(c.Key("commentary-body"), item.ID+":commentary", item, text, float32(max(12, v.Model.Preferences.ReplySize-1)), 20, streaming, stream != nil && stream.fresh())
+					} else if streaming {
+						markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+					} else {
+						markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+					}
+				} else if v.md.OnRevealState != nil {
+					v.md.OnRevealState(false)
 				}
-			} else if v.md.OnRevealState != nil {
-				v.md.OnRevealState(false)
+			}
+			if commentary {
+				n.Column(c.Key("commentary-wrap")).FillWidth().Padding(0, 0, 0, 10).Draw(func(p *n.Painter, r n.Rect) {
+					if r.H > 4 {
+						p.Fill(n.Rect{X: r.X, Y: r.Y + 2, W: 2, H: r.H - 4}, t.Border, 1)
+					}
+				}).Children(renderBody)
+			} else {
+				renderBody()
+			}
+			if len(item.Parts) > 0 {
+				n.Column(c.Key("assistant-parts")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
+					for i, part := range item.Parts {
+						childDelta += v.richContentPart(c.Key(resultPartKey(part, i)), t, part, item, i, false, false, false)
+					}
+				})
+			}
+			if len(item.Attachments) > 0 {
+				n.Column(c.Key("assistant-attachments")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
+					for _, att := range item.Attachments {
+						if strings.HasPrefix(att.MIME, "image/") {
+							childDelta += v.outputImage(c.Key("att:"+att.ID), t, att)
+						} else {
+							v.outputFile(c.Key("att:"+att.ID), t, att)
+						}
+					}
+				})
+			}
+			if item.Truncated {
+				n.Text(c.Key("truncated"), "内容过长，已截断显示").Padding(4, 0, 0, 0).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted)
+			}
+			if len(item.Questions) > 0 {
+				n.Column(c.Key("assistant-questions")).FillWidth().Padding(8, 0, 0, 0).Children(func() {
+					v.asyncQuestionMessage(c, t, item)
+				})
 			}
 		})
 		return childDelta

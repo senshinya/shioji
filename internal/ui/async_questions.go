@@ -48,7 +48,8 @@ func (v *View) asyncQuestionMessage(c *n.Context, t *n.Theme, item domain.Item) 
 						n.Row(c).FillWidth().Gap(8).Margin(4, 0, 0).AlignItems(n.Center).Children(func() {
 							v.questionSelectionControls(c, t, page, *expanded, nil)
 							n.Spacer(c).Grow(1)
-							text := strings.TrimSpace(v.questionAnswer(group, question))
+							values := v.questionValues(group, question)
+							text := strings.TrimSpace(strings.Join(values, ", "))
 							if controlFeedback(c, n.PrimaryButton(c.Key("submit-answer"), "提交答案").Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(!canReply || text == ""), requestRadius, true).Clicked() {
 								v.sendAsyncQuestionReply(item.ID, question.ID, text)
 							}

@@ -42,11 +42,11 @@ func questionRequest(raw json.RawMessage, key string) ([]nativeQuestion, []domai
 			if strings.TrimSpace(option.Label) == "" || labels[option.Label] {
 				return nil, nil, invalid
 			}
-			if key != "" && (strings.Contains(option.Label, key) || strings.Contains(option.Description, key)) {
+			if key != "" && (strings.Contains(option.Label, key) || strings.Contains(option.Description, key) || strings.Contains(option.Preview, key)) {
 				return nil, nil, invalid
 			}
 			labels[option.Label] = true
-			options = append(options, domain.Option{Label: option.Label, Description: option.Description})
+			options = append(options, domain.Option{Label: option.Label, Description: option.Description, Preview: option.Preview})
 		}
 		questions = append(questions, domain.Question{
 			ID:          strconv.Itoa(i),

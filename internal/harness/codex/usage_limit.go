@@ -1,7 +1,9 @@
 package codex
 
 import (
+	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,8 +23,66 @@ func isUsageLimit(err *wire.TurnError) bool {
 func applyTurnError(turn *domain.Turn, err *wire.TurnError) {
 	turn.Error = boundedJSONText(err.Message, turnErrorJSONLimit)
 	turn.UsageLimit = nil
+	turn.Failure = parseCodexTurnFailure(err)
 	if isUsageLimit(err) {
 		turn.UsageLimit = &domain.UsageLimit{ResetAt: usageResetTime(err.Message, turn.CompletedAt)}
+	}
+}
+
+func parseCodexTurnFailure(err *wire.TurnError) *domain.TurnFailure {
+	if err == nil {
+		return nil
+	}
+	f := &domain.TurnFailure{
+		Detail: boundedTo(strings.TrimSpace(err.AdditionalDetails), 2048),
+	}
+	if len(err.CodexErrorInfo) > 0 && string(err.CodexErrorInfo) != "null" {
+		var tag string
+		if json.Unmarshal(err.CodexErrorInfo, &tag) == nil && tag != "" {
+			f.Class = codexFailureClass(tag)
+			f.Code = boundedTo(tag, 128)
+		} else {
+			var wrapped map[string]json.RawMessage
+			if json.Unmarshal(err.CodexErrorInfo, &wrapped) == nil {
+				for k, v := range wrapped {
+					f.Class = codexFailureClass(k)
+					f.Code = boundedTo(k, 128)
+					var meta struct {
+						HTTPStatusCode  int    `json:"httpStatusCode"`
+						VerificationURL string `json:"verificationUrl"`
+						Verification    string `json:"verification_url"`
+					}
+					if json.Unmarshal(v, &meta) == nil {
+						if meta.HTTPStatusCode > 0 {
+							f.Code = strconv.Itoa(meta.HTTPStatusCode)
+						}
+						f.VerificationURL = boundedTo(firstNonempty(meta.VerificationURL, meta.Verification), 1024)
+					}
+					break
+				}
+			}
+		}
+	}
+	if f.Class == "" && f.Code == "" && f.Detail == "" && f.VerificationURL == "" {
+		return nil
+	}
+	return f
+}
+
+func codexFailureClass(tag string) string {
+	switch tag {
+	case "usageLimitExceeded":
+		return "quota_exhausted"
+	case "contextWindowExceeded":
+		return "context_window"
+	case "unauthorized", "authenticationError":
+		return "auth"
+	case "httpConnectionFailed", "connectionFailed":
+		return "network"
+	case "validationRequired":
+		return "validation_required"
+	default:
+		return "error"
 	}
 }
 

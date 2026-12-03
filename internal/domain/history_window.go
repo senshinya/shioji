@@ -146,6 +146,9 @@ func BrowserCompleteDirective(text string) bool {
 
 // HistorySpacer reports invisible records that do not split a tool group.
 func HistorySpacer(item Item) bool {
+	if item.PlanProposal != nil || item.SystemNotice != nil || item.AutoApprovalReview != nil || item.McpApp != nil {
+		return false
+	}
 	return item.Kind == "assistant" && (strings.TrimSpace(item.Text) == "" || BrowserCompleteDirective(item.Text)) && len(item.Questions) == 0 && len(item.Attachments) == 0 && len(item.Parts) == 0 ||
 		ReasoningSummary(item) && emptyReasoningSummary(item) ||
 		item.Kind == "request_result" && len(item.Parts) == 0 && item.WorkID == "" ||

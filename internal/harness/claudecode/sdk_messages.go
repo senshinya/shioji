@@ -20,11 +20,12 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 	case "system":
 		switch kind.Subtype {
 		case "compact_boundary", "local_command_output", "permission_denied", "status",
+			"api_retry", "hook_started", "hook_response",
 			"task_started", "task_updated", "task_progress", "task_notification":
 		default:
 			return nil
 		}
-	case "assistant", "user", "stream_event", "result", "rate_limit_event",
+	case "assistant", "user", "stream_event", "result", "rate_limit_event", "prompt_suggestion",
 		"ready", "context_usage", "approval", "approval_applied", "approval_cancelled",
 		"command_lifecycle", "input_refused", "interrupt_applied", "mcp_status", "work_stopped":
 	default:
@@ -42,6 +43,9 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 	if len(wire.Message) != 0 {
 		switch {
 		case f.Type == "assistant" || f.Type == "user":
+			var meta struct{ Model string }
+			_ = json.Unmarshal(wire.Message, &meta)
+			f.MessageModel = meta.Model
 			return json.Unmarshal(wire.Message, &f.Message)
 		case f.Type == "system" && f.Subtype == "permission_denied":
 			return json.Unmarshal(wire.Message, &f.DenialMessage)

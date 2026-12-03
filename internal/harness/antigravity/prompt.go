@@ -334,6 +334,7 @@ func (r *runtime) promptComplete(t *logicalTurn, prompt *nativePrompt, p packet)
 type promptUsage struct {
 	InputTokens       *int64 `json:"inputTokens"`
 	OutputTokens      *int64 `json:"outputTokens"`
+	ThoughtTokens     *int64 `json:"thoughtTokens"`
 	CachedReadTokens  *int64 `json:"cachedReadTokens"`
 	CachedWriteTokens *int64 `json:"cachedWriteTokens"`
 }
@@ -357,6 +358,8 @@ func (u promptUsage) accumulate(t *domain.Turn) {
 	add(&t.InputTokens, u.CachedWriteTokens)
 	add(&t.OutputTokens, u.OutputTokens)
 	add(&t.CachedInputTokens, u.CachedReadTokens)
+	add(&t.CacheWriteTokens, u.CachedWriteTokens)
+	add(&t.ReasoningOutputTokens, u.ThoughtTokens)
 }
 
 func (r *runtime) confirm(t *logicalTurn, err error) {

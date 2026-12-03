@@ -360,6 +360,11 @@ func mobileCompactionTitle(item domain.Item, live bool) string {
 			title = "上下文压缩"
 		}
 	}
+	if item.Final && item.SystemNotice != nil {
+		if delta := mobileFormatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
+			title += " · " + delta
+		}
+	}
 	return title
 }
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/egoist/mygo"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -89,7 +90,9 @@ func activityStatus(status string) string {
 }
 
 func activityHasBody(item domain.Item) bool {
-	return item.Text != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0
+	return item.Text != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0 ||
+		len(item.Locations) > 0 || item.Cwd != "" || len(item.SearchResults) > 0 ||
+		item.UserFeedback != "" || item.McpApp != nil
 }
 
 // Exit codes describe the call, not the outcome of the agent's whole turn.
@@ -116,6 +119,12 @@ func isInlineWaitItem(item domain.Item) bool {
 }
 
 func toolRowStatus(item domain.Item, t *n.Theme) (string, n.Color) {
+	if label := nonExecutionLabel(item.NonExecutionKind); label != "" {
+		if item.NonExecutionKind == "declined" || item.NonExecutionKind == "rejected" {
+			return label, t.Warning
+		}
+		return label, t.TextMuted
+	}
 	if item.Final {
 		if item.ExitCode != nil && *item.ExitCode != 0 {
 			return fmt.Sprintf("退出码 %d", *item.ExitCode), t.Danger
@@ -192,6 +201,18 @@ func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item,
 	}
 	if item.Presentation == "compaction" {
 		v.contextCompactionItem(c, t, item, transcriptAnchor...)
+		return
+	}
+	if item.SystemNotice != nil || item.Presentation == "system_notice" {
+		v.systemNoticeItem(c, t, item)
+		return
+	}
+	if item.AutoApprovalReview != nil {
+		v.autoApprovalReviewCard(c, t, item)
+		return
+	}
+	if item.PlanProposal != nil {
+		v.proposedPlanCard(c, t, item)
 		return
 	}
 	if item.Kind == "activity" && item.Presentation == "agents" {
@@ -342,6 +363,8 @@ func (v *View) activityHeading(c *n.Context, t *n.Theme, item domain.Item, colla
 			}
 			if duration != "" {
 				n.Text(c.Key("wait-duration"), duration).SingleLine().Shrink(0).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(verbColor)
+			} else if item.Final && item.DurationMS != nil && *item.DurationMS > 0 {
+				n.Text(c.Key("tool-duration"), formatCompactDurationMS(*item.DurationMS)).SingleLine().Shrink(0).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(subtle(t))
 			}
 			if !hasDistinctTooltip {
 				title.TooltipWhenTruncated(tooltipText)
@@ -611,6 +634,70 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 		stack.Padding(8, 0, 0, 0)
 	}
 	stack.Children(func() {
+		if item.Cwd != "" {
+			n.Row(c.Key("tool-cwd")).FillWidth().Gap(6).AlignItems(n.Baseline).Transition(resultBlockMotion(c)).Children(func() {
+				n.Text(c, "工作目录").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).Shrink(0)
+				n.Text(c, item.Cwd).Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).MinWidth(0).Grow(1).SingleLine().Ellipsis("…").Selectable().Tooltip(item.Cwd)
+			})
+		}
+		if len(item.Locations) > 0 {
+			n.Row(c.Key("tool-locations")).FillWidth().Wrap().Gap(6).Transition(resultBlockMotion(c)).Children(func() {
+				for idx, loc := range item.Locations {
+					locText := loc.Path
+					if loc.Line > 0 {
+						locText = fmt.Sprintf("%s:%d", loc.Path, loc.Line)
+					}
+					if locText == "" {
+						continue
+					}
+					n.Text(c.Key(fmt.Sprintf("loc:%d", idx)), locText).Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).
+						Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).TextColor(t.TextMuted).Selectable()
+				}
+			})
+		}
+		if len(item.SearchResults) > 0 {
+			n.Column(c.Key("search-results")).FillWidth().Gap(6).Transition(resultBlockMotion(c)).Children(func() {
+				for idx, res := range item.SearchResults {
+					res := res
+					entry := n.Column(c.Key(fmt.Sprintf("sr:%d", idx))).FillWidth().Gap(2).Padding(6, 8).
+						Background(t.Surface).Border(1, t.Border).Radius(6)
+					entry.Children(func() {
+						headline := strings.TrimSpace(res.Title)
+						if headline == "" {
+							headline = strings.TrimSpace(res.Path)
+						}
+						if headline == "" {
+							headline = strings.TrimSpace(res.URL)
+						}
+						if res.Path != "" && res.Line > 0 && headline == res.Path {
+							headline = fmt.Sprintf("%s:%d", res.Path, res.Line)
+						}
+						if headline != "" {
+							if safeExternalURL(res.URL) {
+								btn := n.ButtonBase(c.Key("sr-link")).AlignSelf(n.Start).Label(headline).Tooltip(res.URL)
+								ink := textHoverColor(c, btn, t.Text)
+								btn.Children(func() {
+									n.Text(c, headline).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(ink).SingleLine().Ellipsis("…")
+								})
+								if btn.Clicked() {
+									if err := mygo.Shell.OpenExternal(res.URL); err != nil {
+										v.Model.Error = err.Error()
+									}
+								}
+							} else {
+								n.Text(c, headline).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").Selectable()
+							}
+						}
+						if res.URL != "" && res.URL != headline {
+							n.Text(c, res.URL).Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(16).TextColor(subtle(t)).SingleLine().Ellipsis("…").Selectable()
+						}
+						if res.Snippet != "" {
+							n.Text(c, res.Snippet).FillWidth().FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).MaxLines(3).Ellipsis("…").Selectable()
+						}
+					})
+				}
+			})
+		}
 		if text != "" {
 			if reasoning {
 				innerHeightDelta += v.reasoningMarkdown(c.Key("summary"), item.ID, item, text, 12, 20, liveReasoning, freshReasoning)
@@ -646,51 +733,16 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 			occurrences[identity]++
 			block := n.Column(c.Key(fmt.Sprintf("%s:%d", identity, occurrence))).FillWidth().Gap(4).Transition(resultBlockMotion(c))
 			block.Children(func() {
-				if part.Kind == "image" && part.Attachment != nil {
-					innerHeightDelta += v.outputImage(c, t, *part.Attachment)
-					return
-				}
-				if (part.Kind == "file" || part.Kind == "audio") && part.Attachment != nil {
-					v.outputFile(c, t, *part.Attachment)
-					return
-				}
-				if part.Label != "" {
-					n.Text(c.Key("label"), part.Label).Transition(resultBlockMotion(c)).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
-				}
-				switch part.Kind {
-				case "code":
-					n.Scroll(c).FillWidth().MaxHeight(180).Children(func() {
-						resultText(c.Key("code-text"), part.Text, t.Text).FillWidth().Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).Padding(8, 10).Radius(6).Background(codeSurface(t)).Selectable()
-					})
-				case "markdown":
-					v.activityMarkdown.Theme = v.md.Theme
-					v.bindMarkdownLinks(c, &v.activityMarkdown)
-					v.activityMarkdown.ShareSelection = true
-					v.activityMarkdown.WrapCode = true
-					if c.Preferences().ReduceMotion {
-						v.activityMarkdown.Reveal = &markdown.Reveal{Unit: markdown.AtOnce}
-					} else {
-						v.activityMarkdown.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
-					}
-					root := n.Column(c.Key("markdown")).FillWidth()
-					mounted := n.Local(root, "mounted", func() bool { return false })
-					root.Children(func() {
-						innerHeightDelta += v.markdownHeightDelta(func() {
-							if *mounted && !item.Final && !c.Preferences().ReduceMotion {
-								markdown.Stream(c, part.Text, &v.activityMarkdown).FillWidth().FontSize(12)
-							} else {
-								markdown.View(c, part.Text, &v.activityMarkdown).FillWidth().FontSize(12)
-							}
-						})
-					})
-					*mounted = true
-				default:
-					if reasoning {
-						innerHeightDelta += v.reasoningMarkdown(c.Key("part-text"), fmt.Sprintf("%s:part:%d", item.ID, i), domain.Item{}, part.Text, 12, 20, liveReasoning, freshReasoning)
-					} else {
-						resultText(c.Key("part-text"), part.Text, t.TextMuted).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
-					}
-				}
+				innerHeightDelta += v.richContentPart(c, t, part, item, i, reasoning, liveReasoning, freshReasoning)
+			})
+		}
+		if item.McpApp != nil {
+			v.mcpAppSurfaceCard(c, t, item)
+		}
+		if item.UserFeedback != "" {
+			n.Row(c.Key("user-feedback")).FillWidth().Gap(6).Padding(6, 10).Background(t.Surface).Border(1, t.Border).Radius(6).AlignItems(n.Baseline).Transition(resultBlockMotion(c)).Children(func() {
+				n.Text(c, "用户反馈").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).Shrink(0)
+				n.Text(c, item.UserFeedback).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).MinWidth(0).Grow(1).Selectable()
 			})
 		}
 		if len(raw) != 0 {

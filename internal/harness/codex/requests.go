@@ -42,6 +42,7 @@ func makeRequest(method string, raw json.RawMessage, p wire.Params) (*pending, e
 		}
 		if p.Reason != "" {
 			r.Text += "\n" + p.Reason
+			r.DecisionReason = boundedTo(p.Reason, 1024)
 		}
 		if extra.Kind == "writeStdin" {
 			r.Title = "允许向终端发送输入？"

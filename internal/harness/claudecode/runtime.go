@@ -102,6 +102,7 @@ type activeTurn struct {
 	goal          *domain.GoalProgress
 	goalKey       string
 	planEmitted   map[string]bool
+	model         string
 }
 
 type completedResult struct {
@@ -116,11 +117,12 @@ type inputUsage struct {
 }
 
 type approval struct {
-	request   domain.PendingRequest
-	native    string
-	agent     string
-	questions []nativeQuestion
-	receipt   chan error
+	request     domain.PendingRequest
+	native      string
+	agent       string
+	questions   []nativeQuestion
+	suggestions map[string]json.RawMessage
+	receipt     chan error
 }
 type content struct {
 	Type, ID, Name, Text, Thinking string
@@ -189,14 +191,36 @@ type frame struct {
 		Status   string
 		ResetsAt int64 `json:"resetsAt"`
 	} `json:"rate_limit_info"`
-	ToolName      string          `json:"tool_name"`
-	ToolUseID     string          `json:"tool_use_id"`
-	Input         json.RawMessage `json:"input"`
+	ToolName         string            `json:"tool_name"`
+	ToolUseID        string            `json:"tool_use_id"`
+	Input            json.RawMessage   `json:"input"`
+	DecisionReason   string            `json:"decision_reason"`
+	BlockedPath      string            `json:"blocked_path"`
+	Suggestions      []json.RawMessage `json:"suggestions"`
+	TotalCostUSD     *float64          `json:"total_cost_usd"`
+	PromptSuggestion string            `json:"suggestion"`
+	CompactMetadata  *struct {
+		Trigger    string `json:"trigger"`
+		PreTokens  *int64 `json:"pre_tokens"`
+		PostTokens *int64 `json:"post_tokens"`
+	} `json:"compact_metadata"`
+	RetryAttempt  int    `json:"attempt"`
+	MaxRetries    int    `json:"max_retries"`
+	RetryDelayMS  int64  `json:"retry_delay_ms"`
+	HookName      string `json:"hook_name"`
+	HookEvent     string `json:"hook_event"`
+	LastToolName  string `json:"last_tool_name"`
+	TaskUsage     *struct {
+		TotalTokens *int64 `json:"total_tokens"`
+		ToolUses    *int   `json:"tool_uses"`
+		DurationMS  *int64 `json:"duration_ms"`
+	} `json:"usage_summary"`
 	ToolUseResult json.RawMessage `json:"tool_use_result"`
 	ReadyCommands []string        `json:"ready_commands"`
 	Servers       []mcpObservation
 	MCPRevision   string `json:"mcp_revision"`
 	DenialMessage string `json:"-"`
+	MessageModel  string `json:"-"`
 	Message       struct {
 		ID      string
 		Content contentBlocks
@@ -688,7 +712,13 @@ func (r *runtime) submitApproval(a domain.Answer) (<-chan error, error) {
 	}
 	p.receipt = make(chan error, 1)
 	r.approvals[a.RequestID] = p
-	if err := r.reply(p.native, allow, answers); err != nil {
+	var updatedPermissions []json.RawMessage
+	if allow && a.SuggestionID != "" {
+		if raw, ok := p.suggestions[a.SuggestionID]; ok {
+			updatedPermissions = []json.RawMessage{raw}
+		}
+	}
+	if err := r.replyWithOptions(p.native, allow, answers, updatedPermissions, strings.TrimSpace(a.Feedback)); err != nil {
 		return nil, &harness.DeliveryError{Uncertain: true, Message: "Claude Code 审批结果待核对"}
 	}
 	return p.receipt, nil
@@ -707,7 +737,18 @@ func (r *runtime) canAnswer(p approval) bool {
 }
 
 func (r *runtime) reply(id string, allow bool, answers map[string]string) error {
-	return r.send(map[string]any{"type": "approval", "request_id": id, "allow": allow, "answers": answers})
+	return r.replyWithOptions(id, allow, answers, nil, "")
+}
+
+func (r *runtime) replyWithOptions(id string, allow bool, answers map[string]string, updatedPermissions []json.RawMessage, feedback string) error {
+	payload := map[string]any{"type": "approval", "request_id": id, "allow": allow, "answers": answers}
+	if len(updatedPermissions) > 0 {
+		payload["updated_permissions"] = updatedPermissions
+	}
+	if feedback != "" {
+		payload["feedback"] = feedback
+	}
+	return r.send(payload)
 }
 
 func (r *runtime) resolve(p approval) error {
@@ -1028,9 +1069,57 @@ func (r *runtime) processFrame(in frame) error {
 			}
 			id := t.turn.ID + ":compact:" + in.UUID
 			if _, exists := t.items[id]; !exists {
+				notice := &domain.SystemNotice{Category: "compaction", Level: "info", Title: "上下文已压缩"}
+				if in.CompactMetadata != nil {
+					notice.Trigger = boundedText(in.CompactMetadata.Trigger, 64)
+					notice.BeforeTokens = in.CompactMetadata.PreTokens
+					notice.AfterTokens = in.CompactMetadata.PostTokens
+				}
 				return r.item(t, domain.Item{ID: id, TurnID: t.turn.ID, Kind: "activity",
-					Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true}, false)
+					Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true, SystemNotice: notice}, false)
 			}
+		case "api_retry":
+			t.turn.Retry = &domain.TurnRetry{
+				Attempt:     in.RetryAttempt,
+				MaxAttempts: in.MaxRetries,
+				DelayMS:     in.RetryDelayMS,
+				Reason:      boundedText(r.redact(in.Reason), 512),
+			}
+			turnSnapshot := t.turn
+			return r.emit(domain.Event{Type: "turn", Turn: &turnSnapshot})
+		case "hook_started", "hook_response":
+			hookName := boundedText(r.redact(strings.TrimSpace(in.HookName)), 256)
+			if hookName == "" {
+				hookName = boundedText(strings.TrimSpace(in.HookEvent), 256)
+			}
+			if hookName == "" {
+				hookName = "Hook"
+			}
+			id := t.turn.ID + ":hook:" + hookName
+			final := in.Subtype == "hook_response"
+			status := "running"
+			level := "info"
+			if final {
+				status = "completed"
+				if in.Status == "error" || in.Status == "failed" {
+					status = "failed"
+					level = "error"
+				}
+			}
+			summary := boundedText(r.redact(strings.TrimSpace(in.Summary)), 512)
+			if summary == "" {
+				summary = hookName
+			}
+			_, exists := t.items[id]
+			return r.item(t, domain.Item{
+				ID: id, TurnID: t.turn.ID, Kind: "activity", Presentation: "context",
+				Name: summary, Status: status, Final: final,
+				SystemNotice: &domain.SystemNotice{Category: "hook", Level: level, Title: hookName + " · " + summary, Detail: boundedText(r.redact(in.Description), 2048)},
+			}, !exists)
+		}
+	case "prompt_suggestion":
+		if suggestion := strings.TrimSpace(r.redact(in.PromptSuggestion)); suggestion != "" {
+			return r.emit(domain.Event{Type: "prompt.suggestion", PromptSuggestion: boundedText(suggestion, 512)})
 		}
 	case "rate_limit_event":
 		if in.RateLimit.Status == "rejected" {
@@ -1085,6 +1174,9 @@ func (r *runtime) processFrame(in frame) error {
 			return nil // Provider error content may include private configuration.
 		}
 		t.errorCode = ""
+		if in.MessageModel != "" {
+			t.model = boundedText(in.MessageModel, 128)
+		}
 		if t.turn.Presentation == "compaction" {
 			return nil
 		}
@@ -1140,6 +1232,14 @@ func (r *runtime) processFrame(in frame) error {
 		now := time.Now().UTC()
 		duration := now.Sub(*t.turn.StartedAt).Milliseconds()
 		terminal := t.turn
+		terminal.Retry = nil
+		if t.model != "" {
+			terminal.Model = t.model
+		}
+		if in.TotalCostUSD != nil && *in.TotalCostUSD >= 0 {
+			cost := *in.TotalCostUSD
+			terminal.CostUSD = &cost
+		}
 		terminal.CompletedAt, terminal.DurationMS = &now, &duration
 		accumulateUsage(&t.segmentUsage, in.Usage)
 		if t.segmentUsage != nil {
@@ -1150,6 +1250,10 @@ func (r *runtime) processFrame(in frame) error {
 			totalInput := t.segmentUsage.Input + t.segmentUsage.CacheRead + t.segmentUsage.CacheWrite
 			output, cached := t.segmentUsage.Output, t.segmentUsage.CacheRead
 			terminal.InputTokens, terminal.OutputTokens, terminal.CachedInputTokens = &totalInput, &output, &cached
+			if t.segmentUsage.CacheWrite > 0 {
+				cw := t.segmentUsage.CacheWrite
+				terminal.CacheWriteTokens = &cw
+			}
 		}
 		terminal.Status = domain.ExecutionCompleted
 		failure := terminalFailure(in, t.errorCode)
@@ -1157,6 +1261,16 @@ func (r *runtime) processFrame(in frame) error {
 			terminal.Status = domain.ExecutionInterrupted
 		} else if in.IsError || in.Subtype != "success" || failure != "" {
 			terminal.Status, terminal.Error = domain.ExecutionFailed, claudeFailure(failure)
+			if failure != "" || in.APIErrorStatus > 0 {
+				code := failure
+				if in.APIErrorStatus > 0 {
+					code = fmt.Sprintf("%d", in.APIErrorStatus)
+				}
+				terminal.Failure = &domain.TurnFailure{
+					Class: claudeFailureClass(failure),
+					Code:  code,
+				}
+			}
 			if failure == "rate_limit" || in.APIErrorStatus == 0 && t.errorCode == "" && t.limit != nil {
 				terminal.Error = claudeFailure("rate_limit")
 				terminal.UsageLimit = t.limit
@@ -1213,6 +1327,21 @@ func claudeFailure(code string) string {
 		return "Claude Code 未加载目标进度工具"
 	default:
 		return "Claude Code 未能完成本轮，请检查模型服务或设备设置"
+	}
+}
+
+func claudeFailureClass(code string) string {
+	switch code {
+	case "rate_limit":
+		return "rate_limit"
+	case "prompt_too_long", "max_output_tokens":
+		return "context_window"
+	case "authentication_failed", "account_on_hold", "billing_error":
+		return "auth"
+	case "overloaded", "server_error", "api_error":
+		return "network"
+	default:
+		return "error"
 	}
 }
 

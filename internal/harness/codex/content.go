@@ -241,13 +241,24 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 	switch source.Type {
 	case "agentMessage":
 		item.Kind = "assistant"
-		item.Text = bounded(sanitizeAgentMessageText(source.Text, messagePhase(source), final))
+		phase := messagePhase(source)
+		item.Phase = phase
+		item.Text = bounded(sanitizeAgentMessageText(source.Text, phase, final))
 		item.Questions = asyncQuestions(source)
 	case "commandExecution":
 		item.Presentation = "command"
 		item.Name = bounded(source.Command)
 		item.Text = bounded(source.AggregatedOutput)
 		item.ExitCode = source.ExitCode
+		if cwd := field("cwd"); cwd != "" {
+			item.Cwd = boundedTo(cwd, 1024)
+		}
+		if raw := source.Fields["durationMs"]; len(raw) > 0 {
+			var ms int64
+			if json.Unmarshal(raw, &ms) == nil && ms >= 0 {
+				item.DurationMS = &ms
+			}
+		}
 		item.CommandActions = normalizeCommandActions(source.Fields["commandActions"])
 	case "fileChange":
 		item.Presentation = "file-edit"
@@ -278,6 +289,12 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 		}
 		part("code", "参数", pretty(source.Fields["arguments"]))
 		if source.Type == "mcpToolCall" {
+			if raw := source.Fields["durationMs"]; len(raw) > 0 {
+				var ms int64
+				if json.Unmarshal(raw, &ms) == nil && ms >= 0 {
+					item.DurationMS = &ms
+				}
+			}
 			var result struct {
 				Content           json.RawMessage
 				StructuredContent json.RawMessage
@@ -285,9 +302,17 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 			json.Unmarshal(source.Fields["result"], &result)
 			content(result.Content)
 			part("code", "结构化结果", pretty(result.StructuredContent))
-			var app struct{ ResourceURI string }
+			var app struct{ ResourceURI, Title string }
 			json.Unmarshal(source.Fields["mcpAppUi"], &app)
 			part("resource", "交互资源（未启用嵌入界面）", app.ResourceURI)
+			if strings.TrimSpace(app.ResourceURI) != "" {
+				item.McpApp = &domain.McpAppSurface{
+					Server:      boundedTo(field("server"), 256),
+					Tool:        boundedTo(field("tool"), 256),
+					ResourceURI: boundedTo(app.ResourceURI, 2048),
+					Summary:     boundedTo(firstNonempty(app.Title, item.Name), 512),
+				}
+			}
 		} else {
 			content(source.Fields["contentItems"])
 		}
@@ -340,6 +365,21 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 		part("text", "查找", action.Pattern)
 		for _, q := range action.Queries {
 			part("text", "查询", q)
+		}
+		var results []struct {
+			Title, URL, Snippet, Domain string
+		}
+		if json.Unmarshal(source.Fields["results"], &results) == nil && len(results) > 0 {
+			for _, res := range results[:min(len(results), 16)] {
+				if res.Title == "" && res.URL == "" {
+					continue
+				}
+				item.SearchResults = append(item.SearchResults, domain.SearchResultEntry{
+					Title:   boundedTo(res.Title, 512),
+					URL:     boundedTo(res.URL, 1024),
+					Snippet: boundedTo(res.Snippet, 1024),
+				})
+			}
 		}
 	case "imageView":
 		item.Presentation = "image"
@@ -409,10 +449,29 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 				item.Name = "上下文压缩已停止"
 			}
 		}
+		var meta struct {
+			Trigger      string `json:"trigger"`
+			BeforeTokens *int64 `json:"beforeTokens"`
+			AfterTokens  *int64 `json:"afterTokens"`
+			Summary      string `json:"summary"`
+		}
+		_ = json.Unmarshal(source.Fields["metadata"], &meta)
+		item.SystemNotice = &domain.SystemNotice{
+			Category:     "compaction",
+			Level:        "info",
+			Title:        item.Name,
+			Detail:       boundedTo(meta.Summary, 4096),
+			Trigger:      boundedTo(meta.Trigger, 64),
+			BeforeTokens: meta.BeforeTokens,
+			AfterTokens:  meta.AfterTokens,
+		}
 	default:
 		item.Kind = "unsupported"
 		item.Name = source.Type
 		item.Text = "暂不支持的内容：" + source.Type
+	}
+	if item.Status == "declined" && item.NonExecutionKind == "" {
+		item.NonExecutionKind = "declined"
 	}
 	if len(item.Status) > 512 {
 		item.Status = boundedTo(item.Status, 512)

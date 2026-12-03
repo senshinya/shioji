@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -1244,7 +1245,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					}
 				case "assistant":
 					turn, hasTurn := turns[item.TurnID]
-					if len(item.Questions) != 0 {
+					if item.PlanProposal != nil {
+						a.mobileProposedPlanCard(row, parent, session, item, interactive && preview == nil)
+					} else if len(item.Questions) != 0 {
+						if preamble := mobileAssistantQuestionPreamble(item); preamble != "" {
+							a.transcriptMarkdown(row.Key("question-preamble"), parent, session, preamble, float32(a.model.Preferences.ReplySize), mark)
+						}
 						a.asyncQuestionMessage(row, parent, session, item, questionStatuses, interactive && preview == nil)
 					} else if item.Text != "" {
 						reply := item
@@ -1255,12 +1261,36 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 								reply.Text, _, _ = conversationui.SplitAntigravityQuotaWarning(a.model.Readiness.HarnessKind(session.HarnessID), item)
 							}
 						}
-						var embedDelta float32
-						a.drawTranscriptMarkdown(row, parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
-							tail.draw(body, reply, options, state, &embedDelta)
-						}, &embedDelta)
+						if item.Phase == "commentary" {
+							font := mobileStatusFont(row, float32(max(12, a.model.Preferences.ReplySize-1)))
+							lineHeight := mobileStatusLineHeight(font)
+							ui.Column(row.Key("commentary")).FillWidth().Padding(0, 0, 0, 10).BorderStartWidth(2).BorderColor(p.line).Children(func() {
+								a.reasoningMarkdown(row.Key("commentary-body"), parent, session, nil, reply.Text, !item.Final, false, p.secondary, font, lineHeight, mark)
+							})
+						} else {
+							var embedDelta float32
+							a.drawTranscriptMarkdown(row, parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
+								tail.draw(body, reply, options, state, &embedDelta)
+							}, &embedDelta)
+						}
 					}
 					a.contentParts(row, parent, session, item.Parts)
+					for _, attachment := range item.Attachments {
+						if parent == nil || attachment.InlineReference() {
+							continue
+						}
+						if imageAttachment(attachment) {
+							a.transcriptImageAttachment(row.Key("att:"+attachment.ID), parent, session, attachment, false)
+							continue
+						}
+						att := attachment
+						action(row.Key("att:"+att.ID), att.Name, func() {
+							a.openAttachment(parent, a.sessionByID(session.ID), att)
+						})
+					}
+					if item.Truncated {
+						label(row.Key("truncated"), "内容过长，已截断显示", captionTextSize, p.secondary)
+					}
 					if item.Final && !hasTurn && (!session.Status.Active() || item.ID != lastReply.ID) {
 						// A reply from old history can have a message but no turn
 						// metadata. Its actions and unknown fields are still useful.
@@ -1276,10 +1306,36 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						})
 					}
 				case "request":
-					a.requestSource(row, parent, sid, item, detail.Requests, historyActions, tail.receiptProgress(row, item.ID), nil)
+					if item.AutoApprovalReview != nil {
+						a.mobileAutoApprovalReviewCard(row, item)
+					} else {
+						a.requestSource(row, parent, sid, item, detail.Requests, historyActions, tail.receiptProgress(row, item.ID), nil)
+					}
 				case "request_result":
 					a.requestResult(row, parent, session, item, tail.receiptProgress(c, item.ID))
+				case "system":
+					if item.SystemNotice != nil {
+						a.mobileSystemNoticeItem(row, item)
+					} else if item.Text != "" {
+						label(row, item.Text, captionTextSize, p.secondary).Selectable()
+					}
 				case "activity", "reasoning":
+					if item.SystemNotice != nil {
+						a.mobileSystemNoticeItem(row, item)
+						break
+					}
+					if item.AutoApprovalReview != nil {
+						a.mobileAutoApprovalReviewCard(row, item)
+						break
+					}
+					if item.PlanProposal != nil {
+						a.mobileProposedPlanCard(row, parent, session, item, interactive && preview == nil)
+						break
+					}
+					if item.McpApp != nil {
+						a.mobileMcpAppSurfaceCard(row, item)
+						break
+					}
 					var body *bool
 					if target != "" || mark != nil {
 						body = timeline.bodies[item.ID]
@@ -1297,10 +1353,20 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						a.toolItem(row, parent, session, item, body, mark, false, state)
 					}
 				default:
-					if item.Text != "" {
-						label(row, item.Text, 13, p.secondary).Selectable()
+					if item.SystemNotice != nil {
+						a.mobileSystemNoticeItem(row, item)
+					} else if item.AutoApprovalReview != nil {
+						a.mobileAutoApprovalReviewCard(row, item)
+					} else if item.PlanProposal != nil {
+						a.mobileProposedPlanCard(row, parent, session, item, interactive && preview == nil)
+					} else if item.McpApp != nil {
+						a.mobileMcpAppSurfaceCard(row, item)
+					} else {
+						if item.Text != "" {
+							label(row, item.Text, 13, p.secondary).Selectable()
+						}
+						a.contentParts(row, parent, session, item.Parts)
 					}
-					a.contentParts(row, parent, session, item.Parts)
 				}
 			})
 		}).Grow(1).Basis(0).MinHeight(0).Padding(startGap, 0, endGap)
@@ -1513,6 +1579,32 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 				}
 			}
 			conversationui.ComposerNotice(c.Key("usage-limit:"+key), limit, item, p.panel, p.ink, p.secondary, c.Preferences().TextScale, 52, 0, mobileTapSize(c), retry)
+			if !waitingForSession {
+				a.mobileContextUsageStrip(c.Key("context-quota"), session)
+				if !active && draftText == "" && m.PromptSuggestions != nil {
+					if suggestion := strings.TrimSpace(m.PromptSuggestions[sid]); suggestion != "" {
+						mobileButton(c.Key("prompt-suggestion"), "填入建议："+suggestion, func() {
+							if !editor.current(a, parent) {
+								return
+							}
+							prevLen := editor.Doc.Text().Len()
+							editor.Doc.Edit(func(edit *richtext.Edit) {
+								edit.ReplaceString(0, prevLen, suggestion, richtext.Attributes{})
+								caret := utf8.RuneCountInString(suggestion)
+								edit.Select(caret, caret)
+							})
+							if editor.Publish(m, key) {
+								a.save()
+								a.refresh()
+							}
+						}).FillWidth().MinHeight(36).Padding(6, 10).Radius(panelRadius).Background(p.panel).Border(1, p.line).
+							AlignItems(ui.Center).Justify(ui.Start).Gap(6).KeepFocus().Transition(mobilePanelTransition).Children(func() {
+							oneLine(c.Key("suggest-badge"), "建议", mobileToolTextSize, p.secondary).FontWeight(500).Shrink(0)
+							oneLine(c.Key("suggest-text"), suggestion, captionTextSize, p.ink).Grow(1).MinWidth(0)
+						})
+					}
+				}
+			}
 		}
 		a.pathAttachmentPanel(c, parent, editor)
 		a.draftReferences(c, parent, editor)
@@ -1750,6 +1842,9 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		return
 	}
 	if turn.Status.Active() {
+		if turn.Retry != nil {
+			mobileTurnRetryBanner(c, turn.Retry)
+		}
 		if !toolsShowProgress {
 			status, start, live := a.liveTurnStatus(sid, turn, requests, items)
 			if live && caption != "" {
@@ -1770,6 +1865,9 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		status = "本轮失败"
 		if turn.UsageLimit != nil {
 			status = "用量耗尽"
+			if reset := mobileFormatResetTime(turn.UsageLimit.ResetAt); reset != "" {
+				status += " · " + reset + " 后重置"
+			}
 		}
 	case domain.ExecutionAbandoned:
 		status = "已结束 · 结果未确认"
@@ -1777,6 +1875,10 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		status = "执行状态待核实"
 	}
 	if turn.Status == domain.ExecutionFailed && len(receipt.Reply) == 0 {
+		if turn.Failure != nil {
+			mobileTurnFailureCard(c, turn.Failure)
+			return
+		}
 		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, infoSymbol).Size(13, 13).TextColor(p.warning).PassThrough()
 			oneLine(c, status, captionTextSize, p.warning)
@@ -1790,7 +1892,9 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		return
 	}
 	a.replyFooter(c, parent, sid, turn, receipt, historyActions, status, previewTail, atEnd)
-	if failed && turn.Error != "" && turn.UsageLimit == nil {
+	if failed && turn.Failure != nil {
+		mobileTurnFailureCard(c, turn.Failure)
+	} else if failed && turn.Error != "" && turn.UsageLimit == nil {
 		label(c, turn.Error, captionTextSize, p.warning).Selectable()
 	}
 }
@@ -1970,7 +2074,9 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 	copy.disabled = copyText == ""
 	messageFooter(c, false).DrawOver(func(_ *ui.Painter, r ui.Rect) { *anchor = r }).Children(func() {
 		actions := []footerAction{copy, fork}
-		if !intermediate && parent != nil && (timing.InputTokens != nil || timing.OutputTokens != nil || timing.CachedInputTokens != nil) {
+		hasUsage := timing.InputTokens != nil || timing.OutputTokens != nil || timing.CachedInputTokens != nil ||
+			timing.ReasoningOutputTokens != nil || timing.CacheWriteTokens != nil || (timing.CostUSD != nil && *timing.CostUSD > 0)
+		if !intermediate && parent != nil && hasUsage {
 			actions = append(actions, footerAction{title: "本轮用量", icon: infoSymbol, click: func() {
 				value := func(tokens *int64) string {
 					if tokens == nil {
@@ -1978,8 +2084,24 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 					}
 					return formatTokenCount(*tokens)
 				}
-				detail := fmt.Sprintf("输入 %s\n输出 %s\n缓存 %s", value(timing.InputTokens), value(timing.OutputTokens), value(timing.CachedInputTokens))
-				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: detail, Buttons: []string{"好"}})
+				lines := []string{
+					"输入 " + value(timing.InputTokens),
+					"输出 " + value(timing.OutputTokens),
+					"缓存 " + value(timing.CachedInputTokens),
+				}
+				if timing.ReasoningOutputTokens != nil && *timing.ReasoningOutputTokens > 0 {
+					lines = append(lines, "思考 "+formatTokenCount(*timing.ReasoningOutputTokens))
+				}
+				if timing.CacheWriteTokens != nil && *timing.CacheWriteTokens > 0 {
+					lines = append(lines, "写缓存 "+formatTokenCount(*timing.CacheWriteTokens))
+				}
+				if timing.CostUSD != nil && *timing.CostUSD > 0 {
+					lines = append(lines, fmt.Sprintf("费用 $%.4f", *timing.CostUSD))
+				}
+				if model := strings.TrimSpace(timing.Model); model != "" {
+					lines = append(lines, "模型 "+model)
+				}
+				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: strings.Join(lines, "\n"), Buttons: []string{"好"}})
 			}})
 		}
 		footerActions(c, previewTail, atEnd, actions...)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -40,9 +41,13 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 		!a.sessionStop(session).pending() && !a.draftSaveFailed()
 	ui.Column(c.Key("async-questions")).FillWidth().Gap(transcriptTurnGap).Children(func() {
 		for _, question := range item.Questions {
+			question := question
 			row := c.Key(question.ID)
 			ui.Column(row).FillWidth().Gap(panelContentGap).Padding(panelInset).Radius(panelRadius).
 				Background(p.panel).Clip().Transition(mobilePanelTransition).Children(func() {
+				if header := strings.TrimSpace(question.Header); header != "" {
+					oneLine(row.Key("header"), header, captionTextSize, p.secondary).FontWeight(600)
+				}
 				label(row.Key("question"), question.Text, bodyTextSize, p.ink).Selectable()
 				switch statuses[question.ID] {
 				case "sent":
@@ -55,10 +60,6 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 					label(row.Key("status"), "答案待核对", captionTextSize, p.secondary).Role(ui.RoleStatus)
 					return
 				}
-				if question.Secret {
-					label(row.Key("secret-notice"), "此问题包含敏感信息，请前往桌面端回复", captionTextSize, p.secondary).Role(ui.RoleStatus)
-					return
-				}
 				if !editable {
 					for i, option := range question.Options {
 						label(row.Key(i), option.Label, controlTextSize, p.secondary)
@@ -68,6 +69,93 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 				answerKey := app.QuestionAnswerKey(m.Snapshot.DeviceID, session.ID, session.ThreadID, item.ID, question.ID)
 				sourceKey := "source:" + answerKey
 				customKey := "custom:" + answerKey
+
+				type asyncMultiState struct {
+					selected  []string
+					customOn  bool
+					customVal string
+					secretVal string
+				}
+				localState := ui.Local(c.Root(), "async-q:"+answerKey, func() asyncMultiState {
+					return asyncMultiState{}
+				})
+
+				if question.Secret {
+					secret := localState.secretVal
+					ui.TextInputBase(row.Key("secret-answer"), &secret).
+						Label("敏感答案内容").Height(mobileTapSize(c)).Placeholder("输入敏感内容").
+						PaddingX(10).Password().Radius(9).Background(p.canvas).
+						TextColor(p.ink).PlaceholderColor(p.secondary).
+						FontSize(bodyTextSize * c.Preferences().TextScale).
+						OnChange(func() { localState.secretVal = secret })
+					primaryAction(row.Key("submit"), "提交答案", func() {
+						if a.model != m || !a.visibleLinkSource(parent, session) || a.sessionStop(session).pending() || a.draftSaveFailed() {
+							return
+						}
+						value := localState.secretVal
+						input, reply, err := m.BeginQuestionReply(session.ID, session.ThreadID, item.ID, question.ID, value)
+						if err != nil {
+							m.Error = err.Error()
+							a.refresh()
+							return
+						}
+						localState.secretVal = ""
+						a.deliverInput(input, "question.reply", reply, "答案未发送，请重新填写")
+					}).KeepFocus().Disabled(!canSend || strings.TrimSpace(localState.secretVal) == "")
+					return
+				}
+
+				if question.MultiSelect {
+					label(row.Key("multi-hint"), "可多选", mobileToolTextSize, p.secondary)
+					for i, option := range question.Options {
+						option := option
+						checked := slices.Contains(localState.selected, option.Label)
+						mobileMultiChoiceRow(row.Key(i), option.Label, option.Description, checked, func() {
+							if idx := slices.Index(localState.selected, option.Label); idx >= 0 {
+								localState.selected = slices.Delete(localState.selected, idx, idx+1)
+							} else {
+								localState.selected = append(localState.selected, option.Label)
+							}
+						})
+						if preview := strings.TrimSpace(option.Preview); preview != "" {
+							ui.Column(row.Key(i).Key("preview")).FillWidth().Padding(6, 10).Radius(8).Background(p.canvas).Border(1, p.line).Children(func() {
+								label(row.Key(i).Key("preview-text"), preview, mobileToolTextSize, p.secondary).Font("Menlo").Selectable()
+							})
+						}
+					}
+					if question.Custom && len(question.Options) != 0 {
+						mobileMultiChoiceRow(row.Key("custom"), "自定义答案", "", localState.customOn, func() {
+							localState.customOn = !localState.customOn
+							if !localState.customOn {
+								localState.customVal = ""
+							}
+						})
+					}
+					if localState.customOn || len(question.Options) == 0 {
+						custom := localState.customVal
+						mobileTextArea(row.Key("answer"), &custom, "自定义答案内容").Height(68).Placeholder("输入你的答案").
+							Padding(8, 10).Radius(9).Background(p.canvas).OnChange(func() { localState.customVal = custom })
+					}
+					combined := slices.Clone(localState.selected)
+					if trimmed := strings.TrimSpace(localState.customVal); trimmed != "" && !slices.Contains(combined, trimmed) {
+						combined = append(combined, trimmed)
+					}
+					submitText := strings.TrimSpace(strings.Join(combined, ", "))
+					primaryAction(row.Key("submit"), "提交答案", func() {
+						if a.model != m || !a.visibleLinkSource(parent, session) || a.sessionStop(session).pending() || a.draftSaveFailed() {
+							return
+						}
+						input, reply, err := m.BeginQuestionReply(session.ID, session.ThreadID, item.ID, question.ID, submitText)
+						if err != nil {
+							m.Error = err.Error()
+							a.refresh()
+							return
+						}
+						a.deliverInput(input, "question.reply", reply, "答案未发送，填写内容已保留")
+					}).KeepFocus().Disabled(!canSend || submitText == "")
+					return
+				}
+
 				answer, source := m.Answers[answerKey], m.Answers[sourceKey]
 				update := func(value, source string) {
 					if a.model != m || !a.visibleLinkSource(parent, session) {
@@ -80,8 +168,14 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 					a.save()
 				}
 				for i, option := range question.Options {
+					option := option
 					mobileChoiceRow(row.Key(i), option.Label, option.Description, source == "preset" && answer == option.Label,
 						func() { update(option.Label, "preset") })
+					if preview := strings.TrimSpace(option.Preview); preview != "" {
+						ui.Column(row.Key(i).Key("preview")).FillWidth().Padding(6, 10).Radius(8).Background(p.canvas).Border(1, p.line).Children(func() {
+							label(row.Key(i).Key("preview-text"), preview, mobileToolTextSize, p.secondary).Font("Menlo").Selectable()
+						})
+					}
 				}
 				if question.Custom && len(question.Options) != 0 {
 					mobileChoiceRow(row.Key("custom"), "自定义答案", "", source == "custom", func() {

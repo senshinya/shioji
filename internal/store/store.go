@@ -897,6 +897,11 @@ func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
 		if err = mirrorRequestWork(tx, sid, &e, anchor); err != nil {
 			return e, err
 		}
+	case "prompt.suggestion":
+		e.PromptSuggestion = strings.TrimSpace(domain.ClipDisplayText(e.PromptSuggestion, 512))
+		if e.PromptSuggestion == "" {
+			return e, nil
+		}
 	case "turn":
 		if e.Turn == nil {
 			return e, errors.New("missing turn")
@@ -1126,7 +1131,10 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 	for i := range out.Items {
 		if len(blob(out.Items[i])) > 256<<10 {
 			out.Items[i].Text = strings.ToValidUTF8(out.Items[i].Text[:min(len(out.Items[i].Text), 128<<10)], "�") + "\n[Output too large for a history page; showing a bounded preview]"
-			out.Items[i].Name = ""
+			out.Items[i].Truncated = true
+			if len(out.Items[i].Name) > 4<<10 {
+				out.Items[i].Name = domain.ClipDisplayText(out.Items[i].Name, 4<<10)
+			}
 		}
 	}
 	for {

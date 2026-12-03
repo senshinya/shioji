@@ -538,7 +538,13 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 					}
 				})
 				n.Column(hc.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(1).Children(func() {
-					n.Text(hc.Key("heading-label"), label).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().
+					displayLabel := label
+					if !live && item.SystemNotice != nil {
+						if delta := formatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
+							displayLabel += " · " + delta
+						}
+					}
+					n.Text(hc.Key("heading-label"), displayLabel).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().
 						ContentTransition(n.ContentTransition{Animation: animationPointer(hc, 180*time.Millisecond)})
 				})
 				if live && started != nil && !started.IsZero() {

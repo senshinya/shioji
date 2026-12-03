@@ -49,3 +49,34 @@ func TestHistorySpacerBrowserCompleteDirective(t *testing.T) {
 		t.Fatal("assistant item with questions must not be treated as a history spacer")
 	}
 }
+
+func TestHistorySpacerKeepsStructuredCards(t *testing.T) {
+	cases := []struct {
+		name string
+		item Item
+	}{
+		{
+			name: "plan proposal without text",
+			item: Item{Kind: "assistant", Final: true, PlanProposal: &PlanProposal{Title: "Plan", Steps: []string{"Step 1"}}},
+		},
+		{
+			name: "system notice without text",
+			item: Item{Kind: "system", Final: true, SystemNotice: &SystemNotice{Category: "compaction", Title: "上下文已压缩"}},
+		},
+		{
+			name: "auto approval review on request item",
+			item: Item{Kind: "request", Presentation: AutomaticApprovalPresentation, Final: true, AutoApprovalReview: &AutoApprovalReview{Status: "approved", Risk: "low"}},
+		},
+		{
+			name: "mcp app card without text",
+			item: Item{Kind: "activity", Final: true, McpApp: &McpAppSurface{Server: "docs", Tool: "open_doc", ResourceURI: "ui://docs/1"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if HistorySpacer(tc.item) {
+				t.Fatalf("HistorySpacer(%+v) = true, want false", tc.item)
+			}
+		})
+	}
+}

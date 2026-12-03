@@ -76,7 +76,7 @@ async function run() {
         strictMcpConfig: true,
         mcpServers: mcp ?? {},
         extraArgs: extraArgsFor(config),
-        async canUseTool(name, input, { signal, toolUseID, agentID }) {
+        async canUseTool(name, input, { signal, toolUseID, agentID, decisionReason, blockedPath, suggestions }) {
           if (start.title || connection !== active || signal.aborted) {
             return { behavior: "deny", message: "Tool request cancelled." };
           }
@@ -93,7 +93,18 @@ async function run() {
           };
           signal.addEventListener("abort", cancel, { once: true });
           try {
-            await emit({ type: "approval", session_id: thread, request_id: id, tool_name: name, tool_use_id: toolUseID, agent_id: agentID, input });
+            await emit({
+              type: "approval",
+              session_id: thread,
+              request_id: id,
+              tool_name: name,
+              tool_use_id: toolUseID,
+              agent_id: agentID,
+              input,
+              ...(decisionReason ? { decision_reason: decisionReason } : {}),
+              ...(blockedPath ? { blocked_path: blockedPath } : {}),
+              ...(Array.isArray(suggestions) && suggestions.length ? { suggestions } : {}),
+            });
             const reply = await decision;
             if (!reply || signal.aborted || closed || connection !== active) {
               return { behavior: "deny", message: "Tool request cancelled." };
@@ -101,14 +112,20 @@ async function run() {
             void emit({ type: "approval_applied", session_id: thread, request_id: id }).catch(close);
             if (!reply.allow) return {
               behavior: "deny",
-              message: name === "ExitPlanMode"
+              message: reply.feedback || (name === "ExitPlanMode"
                 ? "The client captured the proposed plan. Stop here and wait for the user's next turn."
-                : "Tool request declined.",
+                : "Tool request declined."),
             };
             const updatedInput = name === "AskUserQuestion"
               ? { questions: input.questions, answers: reply.answers }
               : input;
-            return { behavior: "allow", updatedInput };
+            return {
+              behavior: "allow",
+              updatedInput,
+              ...(Array.isArray(reply.updated_permissions) && reply.updated_permissions.length
+                ? { updatedPermissions: reply.updated_permissions }
+                : {}),
+            };
           } finally {
             approvals.delete(id);
             signal.removeEventListener("abort", cancel);

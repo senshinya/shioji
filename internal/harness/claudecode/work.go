@@ -156,6 +156,20 @@ func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 			return nil
 		}
 		work.Latest = boundedText(r.redact(in.Description), 4096)
+		if in.LastToolName != "" {
+			work.LastToolName = boundedText(in.LastToolName, 128)
+		}
+		if in.TaskUsage != nil {
+			if in.TaskUsage.TotalTokens != nil {
+				work.TotalTokens = in.TaskUsage.TotalTokens
+			}
+			if in.TaskUsage.ToolUses != nil {
+				work.ToolUses = in.TaskUsage.ToolUses
+			}
+			if in.TaskUsage.DurationMS != nil {
+				work.DurationMS = in.TaskUsage.DurationMS
+			}
+		}
 		r.work[in.TaskID] = work
 	case "task_notification":
 		if !exists || in.RunID != runID {
@@ -173,6 +187,17 @@ func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 			return nil
 		}
 		work.Latest, work.CompletedAt, work.CanStop = boundedText(r.redact(in.Summary), 4096), &now, false
+		if in.TaskUsage != nil {
+			if in.TaskUsage.TotalTokens != nil {
+				work.TotalTokens = in.TaskUsage.TotalTokens
+			}
+			if in.TaskUsage.ToolUses != nil {
+				work.ToolUses = in.TaskUsage.ToolUses
+			}
+			if in.TaskUsage.DurationMS != nil {
+				work.DurationMS = in.TaskUsage.DurationMS
+			}
+		}
 		if err := r.settleWork(in.TaskID, work); err != nil {
 			return err
 		}

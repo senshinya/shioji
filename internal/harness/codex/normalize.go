@@ -179,7 +179,7 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 		if n.activeTurnThreads[p.TurnID] != p.ThreadID {
 			return nil, nil, nil
 		}
-		var route struct{ FromModel, ToModel string }
+		var route struct{ FromModel, ToModel, Reason string }
 		if err := json.Unmarshal(m.Params, &route); err != nil {
 			return nil, nil, err
 		}
@@ -195,7 +195,130 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 			return nil, nil, nil
 		}
 		item := domain.Item{ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "context",
-			Name: label, Status: "completed", Final: true}
+			Name: label, Status: "completed", Final: true,
+			SystemNotice: &domain.SystemNotice{
+				Category: "model_rerouted",
+				Level:    "info",
+				Title:    label,
+				Detail:   boundedTo(strings.TrimSpace(route.Reason), 1024),
+			}}
+		n.items[id] = item
+		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, !seen
+		return emit(event)
+	case "configWarning", "deprecationNotice":
+		var notice struct {
+			Summary, Details, Message, Path string
+		}
+		if json.Unmarshal(m.Params, &notice) != nil {
+			return nil, nil, nil
+		}
+		summary := boundedTo(strings.TrimSpace(firstNonempty(notice.Summary, notice.Message)), 512)
+		if summary == "" {
+			return nil, nil, nil
+		}
+		detail := boundedTo(strings.TrimSpace(firstNonempty(notice.Details, notice.Path)), 2048)
+		id := "codex:notice:" + domain.NewID()
+		item := domain.Item{ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "context",
+			Name: summary, Status: "completed", Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "config_warning", Level: "warning", Title: summary, Detail: detail}}
+		n.items[id] = item
+		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, true
+		return emit(event)
+	case "hook/started", "hook/completed":
+		var hook struct {
+			HookID, HookName, EventName, Status, Message, Summary string
+		}
+		if json.Unmarshal(m.Params, &hook) != nil {
+			return nil, nil, nil
+		}
+		hookName := boundedTo(strings.TrimSpace(firstNonempty(hook.HookName, hook.EventName, "Hook")), 256)
+		id := "codex:hook:" + firstNonempty(hook.HookID, p.TurnID+":"+hookName)
+		final := m.Method == "hook/completed"
+		status := "running"
+		level := "info"
+		if final {
+			status = "completed"
+			if hook.Status == "failed" || hook.Status == "error" {
+				status = "failed"
+				level = "error"
+			}
+		}
+		summary := boundedTo(strings.TrimSpace(firstNonempty(hook.Summary, hook.Message, hookName)), 512)
+		_, seen := n.items[id]
+		item := domain.Item{ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "context",
+			Name: summary, Status: status, Final: final,
+			SystemNotice: &domain.SystemNotice{Category: "hook", Level: level, Title: hookName + " · " + summary, Detail: boundedTo(strings.TrimSpace(hook.Message), 2048)}}
+		n.items[id] = item
+		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, !seen
+		return emit(event)
+	case "mcpServer/oauthLogin/completed":
+		var oauth struct {
+			ServerName, Name, Error string
+			Success                 bool
+		}
+		if json.Unmarshal(m.Params, &oauth) != nil {
+			return nil, nil, nil
+		}
+		server := boundedTo(strings.TrimSpace(firstNonempty(oauth.ServerName, oauth.Name, "MCP")), 256)
+		summary := server + " 登录已完成"
+		status := "completed"
+		level := "info"
+		if !oauth.Success && oauth.Error != "" {
+			summary = server + " 登录失败"
+			status = "failed"
+			level = "error"
+		}
+		id := "codex:mcp-oauth:" + domain.NewID()
+		item := domain.Item{ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "context",
+			Name: summary, Status: status, Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "mcp_signin", Level: level, Title: summary, Detail: boundedTo(strings.TrimSpace(oauth.Error), 1024)}}
+		n.items[id] = item
+		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, true
+		return emit(event)
+	case "item/autoApprovalReview/started", "item/autoApprovalReview/completed":
+		var review struct {
+			ReviewID      string `json:"reviewId"`
+			Status        string `json:"status"`
+			RiskLevel     string `json:"riskLevel"`
+			Authorization string `json:"authorization"`
+			Rationale     string `json:"rationale"`
+			Action        string `json:"action"`
+		}
+		if json.Unmarshal(m.Params, &review) != nil {
+			return nil, nil, nil
+		}
+		rid := firstNonempty(review.ReviewID, p.ItemID, domain.NewID())
+		id := "codex:review:" + rid
+		final := m.Method == "item/autoApprovalReview/completed"
+		status := "running"
+		reviewStatus := "pending"
+		if final {
+			status = "completed"
+			switch review.Status {
+			case "approved":
+				reviewStatus = "approved"
+			case "denied", "blocked", "aborted":
+				reviewStatus = "blocked"
+				status = "declined"
+			case "failed", "error":
+				reviewStatus = "failed"
+				status = "failed"
+			default:
+				reviewStatus = firstNonempty(review.Status, "approved")
+			}
+		}
+		_, seen := n.items[id]
+		item := domain.Item{
+			ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "review",
+			Name: "Guardian 自动审查", Status: status, Final: final,
+			AutoApprovalReview: &domain.AutoApprovalReview{
+				Status:        boundedTo(reviewStatus, 64),
+				Action:        boundedTo(strings.TrimSpace(review.Action), 512),
+				Risk:          boundedTo(strings.ToLower(review.RiskLevel), 32),
+				Authorization: boundedTo(strings.TrimSpace(review.Authorization), 256),
+				Rationale:     boundedTo(strings.TrimSpace(review.Rationale), 2048),
+			},
+		}
 		n.items[id] = item
 		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, !seen
 		return emit(event)
@@ -277,12 +400,16 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 				t.UsageLimit = nil
 			}
 		}
+		if m.Method == "turn/completed" {
+			t.Retry = nil
+		}
 		if m.Method == "turn/completed" && n.usage[p.Turn.ID].phase == usageObserved {
 			base := n.usage[t.ID].baseline
 			total := n.totals[p.ThreadID]
 			t.InputTokens = difference(total.Input, base.Input)
 			t.OutputTokens = difference(total.Output, base.Output)
 			t.CachedInputTokens = difference(total.Cached, base.Cached)
+			t.ReasoningOutputTokens = difference(total.Reasoning, base.Reasoning)
 		}
 		n.turns[t.ID] = t
 		event.Type = "turn"
@@ -329,6 +456,7 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 			usage.baseline.Input = baseline(usage.baseline.Input, previous.Input, p.TokenUsage.Total.Input, p.TokenUsage.Last.Input)
 			usage.baseline.Output = baseline(usage.baseline.Output, previous.Output, p.TokenUsage.Total.Output, p.TokenUsage.Last.Output)
 			usage.baseline.Cached = baseline(usage.baseline.Cached, previous.Cached, p.TokenUsage.Total.Cached, p.TokenUsage.Last.Cached)
+			usage.baseline.Reasoning = baseline(usage.baseline.Reasoning, previous.Reasoning, p.TokenUsage.Total.Reasoning, p.TokenUsage.Last.Reasoning)
 		}
 		n.totals[p.ThreadID] = p.TokenUsage.Total
 		usage.phase = usageObserved

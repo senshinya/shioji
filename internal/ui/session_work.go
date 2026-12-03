@@ -218,6 +218,23 @@ func (v *View) workStatus(c *n.Context, t *n.Theme, w domain.WorkActivity, label
 		transcriptStatusDot(c, label, font, t.TextMuted, false)
 	}
 }
+func workTelemetrySummary(w domain.WorkActivity) string {
+	var parts []string
+	if w.Phase != "" {
+		parts = append(parts, w.Phase)
+	}
+	if w.LastToolName != "" {
+		parts = append(parts, w.LastToolName)
+	}
+	if w.ToolUses != nil && *w.ToolUses > 0 {
+		parts = append(parts, fmt.Sprintf("%d 次工具", *w.ToolUses))
+	}
+	if w.TotalTokens != nil && *w.TotalTokens > 0 {
+		parts = append(parts, count(w.TotalTokens)+" tokens")
+	}
+	return strings.Join(parts, " · ")
+}
+
 func workDuration(w domain.WorkActivity, now time.Time) string {
 	ms := int64(-1)
 	if w.DurationMS != nil {
@@ -323,7 +340,13 @@ func (v *View) sessionWorkBody(c *n.Context, t *n.Theme, kind string, all []doma
 			} else if w.Kind == "background" {
 				preview = ""
 			}
+			telemetry := workTelemetrySummary(w)
 			preview = strings.TrimSpace(preview)
+			if preview == "" {
+				preview = telemetry
+			} else if telemetry != "" && pending == nil {
+				preview = telemetry + " · " + preview
+			}
 			height := float32(36)
 			if preview != "" {
 				height = 56

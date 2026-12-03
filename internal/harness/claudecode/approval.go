@@ -69,6 +69,27 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 			return r.reply(p.native, false, nil)
 		}
 		p.request.Text = r.redact(text)
+		if in.DecisionReason != "" {
+			p.request.DecisionReason = boundedText(r.redact(in.DecisionReason), 1024)
+		}
+		if in.BlockedPath != "" {
+			p.request.BlockedPath = boundedText(r.redact(in.BlockedPath), 1024)
+		}
+		if len(in.Suggestions) > 0 {
+			p.suggestions = make(map[string]json.RawMessage, len(in.Suggestions))
+			for i, raw := range in.Suggestions {
+				if i >= 8 || len(raw) > 4096 {
+					break
+				}
+				id, suggestion := parsePermissionSuggestion(i, raw)
+				if id == "" {
+					continue
+				}
+				suggestion.Label = boundedText(r.redact(suggestion.Label), 256)
+				p.suggestions[id] = raw
+				p.request.Suggestions = append(p.request.Suggestions, suggestion)
+			}
+		}
 	}
 	if r.approvals == nil {
 		r.approvals = make(map[string]approval)
@@ -98,4 +119,54 @@ func approvalText(tool string, raw json.RawMessage) (string, bool) {
 	}
 	text := fmt.Sprintf("目标文件 %q\n修改内容见工具记录。", path)
 	return text, path != "" && len(text) <= 4000
+}
+
+func parsePermissionSuggestion(index int, raw json.RawMessage) (string, domain.PermissionSuggestion) {
+	var parsed struct {
+		Type        string `json:"type"`
+		Destination string `json:"destination"`
+		Behavior    string `json:"behavior"`
+		Mode        string `json:"mode"`
+		Rules       []struct {
+			ToolName    string `json:"toolName"`
+			RuleContent string `json:"ruleContent"`
+		} `json:"rules"`
+		Directories []string `json:"directories"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return "", domain.PermissionSuggestion{}
+	}
+	id := fmt.Sprintf("suggestion:%d", index)
+	scope := parsed.Destination
+	if scope == "" {
+		scope = "session"
+	}
+	scopeLabel := map[string]string{
+		"session":         "本会话",
+		"localSettings":   "当前项目",
+		"projectSettings": "项目配置",
+		"userSettings":    "全局",
+	}[scope]
+	if scopeLabel == "" {
+		scopeLabel = scope
+	}
+	label := "始终允许"
+	switch {
+	case len(parsed.Rules) > 0 && parsed.Rules[0].ToolName != "":
+		rule := parsed.Rules[0]
+		if rule.RuleContent != "" {
+			label = fmt.Sprintf("允许 %s (%s)", rule.ToolName, rule.RuleContent)
+		} else {
+			label = fmt.Sprintf("始终允许 %s", rule.ToolName)
+		}
+	case len(parsed.Directories) > 0:
+		label = "允许访问目录 " + parsed.Directories[0]
+	case parsed.Mode != "":
+		label = "切换到 " + parsed.Mode + " 模式"
+	}
+	return id, domain.PermissionSuggestion{
+		ID:    id,
+		Label: label + " · " + scopeLabel,
+		Scope: scope,
+	}
 }

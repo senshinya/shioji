@@ -39,11 +39,33 @@ func (v *View) requestBody(c *n.Context, t *n.Theme, r domain.PendingRequest, qu
 		v.questionField(c, t, r, r.Questions[question], expanded)
 		return
 	}
-	if r.Notice != "" && r.Kind != "external" {
-		n.Text(c, r.Notice).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+	if r.SecurityWarning != "" {
+		font := n.Font{Family: t.Font, Size: 12, Weight: 500}
+		n.Row(c.Key("security-warning")).FillWidth().Gap(6).Padding(6, 10).
+			Background(t.Warning.Alpha(.08)).Border(1, t.Warning.Alpha(.35)).Radius(6).AlignItems(n.Baseline).Children(func() {
+			transcriptSymbol(c, transcriptShieldIcon, r.SecurityWarning, font, t.Warning)
+			n.Text(c, r.SecurityWarning).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Warning).Selectable()
+		})
 	}
-	if r.Text != "" {
-		n.Text(c, r.Text).FillWidth().FontSize(12).FixedLineHeight(20).Selectable()
+	hasContext := r.DecisionReason != "" || r.BlockedPath != "" || (r.Notice != "" && r.Kind != "external") || r.Text != ""
+	if hasContext {
+		n.Column(c.Key("request-context")).FillWidth().Gap(4).Children(func() {
+			if r.DecisionReason != "" {
+				n.Text(c.Key("decision-reason"), "请求原因："+r.DecisionReason).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
+			}
+			if r.BlockedPath != "" {
+				n.Row(c.Key("blocked-path")).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+					n.Text(c, "受限路径").FontSize(11).FixedLineHeight(16).TextColor(subtle(t)).Shrink(0)
+					n.Text(c, r.BlockedPath).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).Padding(1, 5).Background(t.Surface).Border(1, t.Border).Radius(4).TextColor(t.TextMuted).Selectable()
+				})
+			}
+			if r.Notice != "" && r.Kind != "external" {
+				n.Text(c, r.Notice).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+			}
+			if r.Text != "" {
+				n.Text(c, r.Text).FillWidth().FontSize(12).FixedLineHeight(20).Selectable()
+			}
+		})
 	}
 	switch r.Kind {
 	case "form":
@@ -52,31 +74,56 @@ func (v *View) requestBody(c *n.Context, t *n.Theme, r domain.PendingRequest, qu
 		}
 	case "permissions":
 		selected := v.requestSelection(r, "permissions", r.Choices)
-		for _, choice := range r.Choices {
-			if choice.Restriction {
-				n.Text(c, choice.Label).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
-				continue
-			}
-			checked := containsSelection(selected, choice.ID)
-			if controlFeedback(c, requestCheckbox(c.Key(choice.ID), t, &checked, choice.Label), 4).Changed() {
-				selected = toggleSelection(selected, choice.ID, checked)
-				v.saveRequestSelection(r, "permissions", selected)
-			}
+		if len(r.Choices) > 0 {
+			n.Column(c.Key("permission-choices")).FillWidth().Children(func() {
+				for i, choice := range r.Choices {
+					if i > 0 {
+						processingPanelDivider(c, t)
+					}
+					if choice.Restriction {
+						n.Text(c, choice.Label).FontSize(11).FixedLineHeight(requestChoiceLineHeight).TextColor(t.TextMuted).
+							Padding(5, requestChoicePaddingX)
+						continue
+					}
+					checked := containsSelection(selected, choice.ID)
+					if controlFeedback(c, requestCheckbox(c.Key(choice.ID), t, &checked, choice.Label), 4).Changed() {
+						selected = toggleSelection(selected, choice.ID, checked)
+						v.saveRequestSelection(r, "permissions", selected)
+					}
+				}
+			})
 		}
 	case "external":
-		if r.URL != "" {
-			n.Text(c, r.URL).FontSize(12).FixedLineHeight(20).Selectable()
-		}
-		if r.Notice != "" {
-			n.Text(c, r.Notice).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+		if r.URL != "" || r.Notice != "" {
+			n.Column(c.Key("external-meta")).FillWidth().Gap(4).Children(func() {
+				if r.URL != "" {
+					n.Text(c, r.URL).FontSize(12).FixedLineHeight(20).Selectable()
+				}
+				if r.Notice != "" {
+					n.Text(c, r.Notice).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+				}
+			})
 		}
 	case "approval":
+		var files []domain.FileChange
 		for _, item := range v.Model.Details[r.SessionID].Items {
 			if item.ID == r.ItemID {
-				for _, file := range item.Files {
+				files = append(files, item.Files...)
+			}
+		}
+		if len(files) > 0 {
+			n.Column(c.Key("approval-files")).FillWidth().Gap(2).Children(func() {
+				for _, file := range files {
 					n.Text(c, file.Path).FontSize(12).FixedLineHeight(20).Selectable()
 				}
-			}
+			})
+		}
+		feedbackKey := requestKey(r, "feedback")
+		fb := textBinding(v.customBindings, feedbackKey, v.Model.Answers[feedbackKey])
+		input := textField(c.Key("approval-feedback:"+feedbackKey), &fb.Text).FillWidth().Height(30).Padding(4, 8).FontSize(12).Label("补充说明").Placeholder("补充说明或拒绝理由（可选）…").PlaceholderColor(subtle(t))
+		if input.Changed() {
+			v.Model.Answers[feedbackKey] = fb.Text
+			fb.LastModel = fb.Text
 		}
 	}
 }
@@ -224,6 +271,10 @@ func (v *View) questionValues(r domain.PendingRequest, q domain.Question) []stri
 
 func (v *View) questionField(c *n.Context, t *n.Theme, r domain.PendingRequest, q domain.Question, expanded bool) {
 	key := requestKey(r, q.ID)
+	if q.Header != "" {
+		n.Text(c.Key("header"), q.Header).AlignSelf(n.Start).FontSize(transcriptCaptionSize).FixedLineHeight(18).
+			Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).TextColor(t.TextMuted)
+	}
 	n.Text(c, q.Text).FontSize(13).FixedLineHeight(20)
 	if q.Secret {
 		binding := textBinding(v.secretBindings, key, v.secretAnswers[key])
@@ -254,6 +305,12 @@ func (v *View) questionField(c *n.Context, t *n.Theme, r domain.PendingRequest, 
 					if option.Description != "" {
 						n.Text(c, option.Description).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(0, 6, 6, requestChoiceTextIndent)
 					}
+						if option.Preview != "" {
+							n.Row(c.Key("preview:"+option.Label)).FillWidth().Padding(0, 6, 6, requestChoiceTextIndent).Children(func() {
+								n.Text(c, option.Preview).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).
+									Padding(6, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(6).TextColor(t.TextMuted).Selectable()
+							})
+						}
 				}
 			})
 		} else {
@@ -275,6 +332,12 @@ func (v *View) questionField(c *n.Context, t *n.Theme, r domain.PendingRequest, 
 					if option.Description != "" {
 						n.Text(c, option.Description).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(0, 6, 6, requestChoiceTextIndent)
 					}
+						if option.Preview != "" {
+							n.Row(c.Key("preview:"+option.Label)).FillWidth().Padding(0, 6, 6, requestChoiceTextIndent).Children(func() {
+								n.Text(c, option.Preview).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).
+									Padding(6, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(6).TextColor(t.TextMuted).Selectable()
+							})
+						}
 				}
 			})
 		}
@@ -428,7 +491,39 @@ func (v *View) formField(c *n.Context, t *n.Theme, r domain.PendingRequest, f do
 			v.saveRequestSelection(r, f.ID, []string{binding.Text})
 			binding.LastModel = binding.Text
 		}
+		if hint := formFieldHint(f); hint != "" {
+			n.Text(c.Key("hint"), hint).FontSize(11).FixedLineHeight(16).TextColor(subtle(t))
+		}
 	})
+}
+
+func formFieldHint(f domain.FormField) string {
+	var parts []string
+	if f.Format != "" {
+		parts = append(parts, "格式："+f.Format)
+	}
+	if f.MinLength != nil && f.MaxLength != nil {
+		parts = append(parts, fmt.Sprintf("长度 %d–%d", *f.MinLength, *f.MaxLength))
+	} else if f.MinLength != nil {
+		parts = append(parts, fmt.Sprintf("至少 %d 字符", *f.MinLength))
+	} else if f.MaxLength != nil {
+		parts = append(parts, fmt.Sprintf("最多 %d 字符", *f.MaxLength))
+	}
+	if f.Minimum != nil && f.Maximum != nil {
+		parts = append(parts, fmt.Sprintf("范围 %g–%g", *f.Minimum, *f.Maximum))
+	} else if f.Minimum != nil {
+		parts = append(parts, fmt.Sprintf("最小 %g", *f.Minimum))
+	} else if f.Maximum != nil {
+		parts = append(parts, fmt.Sprintf("最大 %g", *f.Maximum))
+	}
+	if f.MinItems != nil && f.MaxItems != nil {
+		parts = append(parts, fmt.Sprintf("可选 %d–%d 项", *f.MinItems, *f.MaxItems))
+	} else if f.MinItems != nil {
+		parts = append(parts, fmt.Sprintf("至少选 %d 项", *f.MinItems))
+	} else if f.MaxItems != nil {
+		parts = append(parts, fmt.Sprintf("最多选 %d 项", *f.MaxItems))
+	}
+	return strings.Join(parts, " · ")
 }
 func containsSelection(values []string, value string) bool {
 	for _, v := range values {
@@ -507,12 +602,34 @@ func (v *View) requestActions(c *n.Context, t *n.Theme, page requestPage, expand
 		}
 		switch r.Kind {
 		case "approval":
+			feedback := strings.TrimSpace(v.Model.Answers[requestKey(r, "feedback")])
 			choices := r.Choices
 			if len(choices) == 0 && r.Notice == "" {
 				choices = []domain.RequestChoice{{ID: "accept", Label: "允许这一次"}, {ID: "decline", Label: "拒绝"}}
 			}
 			for i, choice := range choices {
-				action(choice.Label, choice.ID, i == 0, nil, false)
+				choice := choice
+				var button n.Element
+				caption := choice.Label
+				if state.busy && state.decision == choice.ID {
+					caption = "正在提交"
+				}
+				actionKey := c.Key("respond:" + choice.ID)
+				if i == 0 {
+					button = controlFeedback(c, n.PrimaryButton(actionKey, caption).Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(disabled), requestRadius, true)
+				} else {
+					button = ghost(actionKey, caption, requestRadius).Height(processingPanelActionHeight).Disabled(disabled)
+				}
+				if button.Clicked() {
+					v.respond(r, domain.Answer{RequestID: r.ID, Revision: r.Revision, Decision: choice.ID, Feedback: feedback})
+				}
+			}
+			for _, s := range r.Suggestions {
+				s := s
+				btn := ghost(c.Key("suggest:"+s.ID), s.Label, requestRadius).Height(processingPanelActionHeight).Disabled(disabled)
+				if btn.Clicked() {
+					v.respond(r, domain.Answer{RequestID: r.ID, Revision: r.Revision, Decision: "accept", SuggestionID: s.ID, Feedback: feedback})
+				}
 			}
 		case "permissions":
 			selected := v.requestSelection(r, "permissions", r.Choices)

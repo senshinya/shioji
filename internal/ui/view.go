@@ -908,17 +908,43 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					if editID != "" {
 						inputKey += ":edit:" + editID
 					}
+					suggestion := ""
+					if !home && !active && editID == "" && !waiting && strings.TrimSpace(draft) == "" && len(m.Attachments[key]) == 0 && len(m.DraftSkills[key]) == 0 {
+						suggestion = strings.TrimSpace(m.PromptSuggestions[m.SessionID])
+					}
+					placeholder := "描述任务…"
+					if suggestion != "" {
+						placeholder = suggestion
+					}
 					options := richtext.EditorOptions{
-						Label: v.composerLabel(), Placeholder: "描述任务…",
+						Label: v.composerLabel(), Placeholder: placeholder,
 						Font:       n.Font{Family: t.Font, Size: inputSize, Weight: 400},
 						NoMarkdown: true, PlainText: true, MaxLines: 7, LineHeight: inputLeading,
 						Theme: &richtext.Theme{Muted: subtle(t), Selection: editorSelection(t), Padding: [2]float32{textInset, 0}},
 					}
 					options.ReadOnly = waiting || !home && v.loadingBlocksComposer()
+					acceptSuggestion := func() bool {
+						if suggestion == "" || binding.doc.Composing() || strings.TrimSpace(binding.doc.Text().String()) != "" {
+							return false
+						}
+						prevLen := binding.doc.Text().Len()
+						binding.doc.Edit(func(e *richtext.Edit) {
+							e.ReplaceString(0, prevLen, suggestion, richtext.Attributes{})
+						})
+						end := binding.doc.Text().Len()
+						binding.doc.SetSelection(end, end)
+						m.Drafts[key] = suggestion
+						delete(m.PromptSuggestions, m.SessionID)
+						v.publishComposer(key, binding)
+						return true
+					}
 					options.OnKey = func(keyCode n.Key, mods n.Modifiers) bool {
 						k := composerKey{Key: keyCode, Mods: mods, binding: binding}
 						v.publishComposer(key, binding)
 						if v.mentionKey(k) {
+							return true
+						}
+						if keyCode == n.KeyTab && mods == 0 && acceptSuggestion() {
 							return true
 						}
 						if keyCode == n.KeyEscape && mods == 0 && editID != "" && v.pendingQueueCommand(m.SessionID) == nil && !binding.doc.Composing() {
@@ -950,6 +976,16 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 						Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 180*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}}).
 						Children(func() {
 							input = composerInput{Element: richtext.EditorBase(c.Key("editor"), binding.doc, options).FocusRing(false).Absolute().Left(0).Right(0).Top(0).MinHeight(inputHeight), binding: binding}
+							if suggestion != "" && !waiting {
+								hint := controlFeedback(c, n.ButtonBase(c.Key("accept-prompt-suggestion")).Absolute().Right(textInset).Top(6).Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入"), 4)
+								hint.Children(func() {
+									n.Text(c, "Tab").Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(16).TextColor(t.TextMuted)
+								})
+								if hint.Clicked() {
+									acceptSuggestion()
+									input.Focus()
+								}
+							}
 						})
 
 					if v.focusComposer && (home || !v.loadingBlocksComposer()) {
@@ -1732,6 +1768,22 @@ func (v *View) item(c *n.Context, t *n.Theme, item domain.Item) {
 }
 
 func (v *View) itemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo) {
+	if item.SystemNotice != nil && item.Presentation != "compaction" {
+		v.systemNoticeItem(c, t, item)
+		return
+	}
+	if item.AutoApprovalReview != nil {
+		v.autoApprovalReviewCard(c, t, item)
+		return
+	}
+	if item.PlanProposal != nil {
+		v.proposedPlanCard(c, t, item)
+		return
+	}
+	if item.McpApp != nil && item.Kind != "tool" {
+		v.mcpAppSurfaceCard(c, t, item)
+		return
+	}
 	switch item.Kind {
 	case "user", "command":
 		v.historyUserMessage(c, t, item)
@@ -1786,6 +1838,9 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	if interrupted {
 		// Removing the running footer's parent also removes its exit layers.
 		frameKey = "interrupted-reply-footer"
+	}
+	if turn.Retry != nil && turn.Status.Active() {
+		v.turnRetryBanner(c, t, turn)
 	}
 	frame := n.Column(c.Key(frameKey)).Label("回复信息").FillWidth().MinHeight(24).Clip()
 	replySummary := turn.ID != "" && (turn.Status == domain.ExecutionCompleted || turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionAbandoned)
@@ -1890,6 +1945,9 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		duration = 0
 	}
 	initiallyVisible := !*wasDelegated && !delegated && !waiting
+	if turn.Failure != nil && turn.Status == domain.ExecutionFailed {
+		v.turnFailureCard(c, t, turn)
+	}
 	v.transcriptContentHeight(c, frame, !delegated && !waiting, initiallyVisible, duration, func() float32 {
 		row := replyFooterRow(c, state)
 		if !interrupted {
@@ -1935,13 +1993,20 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 					ink = t.Danger
 				}
 				n.Text(c, label).FontSize(11).FixedLineHeight(20).TextColor(ink).ContentTransition(n.ContentTransition{Animation: &animation})
-				if turn.Status == domain.ExecutionFailed && turn.Error != "" && turn.UsageLimit == nil {
+				if turn.Status == domain.ExecutionFailed && turn.UsageLimit != nil && turn.UsageLimit.ResetAt != nil && !turn.UsageLimit.ResetAt.IsZero() {
+					resetText := "预计 " + turn.UsageLimit.ResetAt.Local().Format("15:04") + " 恢复"
+					n.Text(c, resetText).FontFeatures("tnum").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+				}
+				if turn.Status == domain.ExecutionFailed && turn.Error != "" && turn.UsageLimit == nil && turn.Failure == nil {
 					n.Text(c, turn.Error).FontSize(11).FixedLineHeight(20).TextColor(t.Danger).SingleLine().MaxWidth(480).Tooltip(turn.Error).
 						Transition(fadeMotion(c, 160*time.Millisecond))
 				}
 			}
 			if !replySummary && !turn.Status.Active() && turn.DurationMS != nil {
 				n.Text(c, fmt.Sprintf("%.1f 秒", float64(*turn.DurationMS)/1000)).FontFeatures("tnum").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+			}
+			if !replySummary && !turn.Status.Active() && (turn.InputTokens != nil || turn.OutputTokens != nil) {
+				n.Text(c, formatTurnUsageSummary(turn)).FontFeatures("tnum").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
 			}
 		})
 		return 0
@@ -2082,9 +2147,23 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 	metricText(duration)
 	if boundary == nil {
 		n.Column(c).MinHeight(24).Justify(n.Center).Label("本轮用量").Children(func() {
-			metricText(fmt.Sprintf("输入 %s · 输出 %s · 缓存 %s", count(turn.InputTokens), count(turn.OutputTokens), count(turn.CachedInputTokens)))
+			metricText(formatTurnUsageSummary(turn))
 		})
 	}
+}
+
+func formatTurnUsageSummary(turn domain.Turn) string {
+	summary := fmt.Sprintf("输入 %s · 输出 %s · 缓存 %s", count(turn.InputTokens), count(turn.OutputTokens), count(turn.CachedInputTokens))
+	if turn.ReasoningOutputTokens != nil && *turn.ReasoningOutputTokens > 0 {
+		summary += " · 思考 " + count(turn.ReasoningOutputTokens)
+	}
+	if turn.CacheWriteTokens != nil && *turn.CacheWriteTokens > 0 {
+		summary += " · 写缓存 " + count(turn.CacheWriteTokens)
+	}
+	if turn.CostUSD != nil && *turn.CostUSD > 0 {
+		summary += fmt.Sprintf(" · $%.4f", *turn.CostUSD)
+	}
+	return summary
 }
 
 func messageReplyText(items []domain.Item, turnID, before string) string {

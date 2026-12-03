@@ -186,7 +186,7 @@ func (v *View) pendingBody(c *n.Context, t *n.Theme, current requestPage, index 
 			scroll := n.Scroll(c.Key("fields:" + page.key())).FillWidth().MaxHeight(questionBodyHeight(c)).Label("问题选项内容")
 			position := n.Local(scroll, questionOptionScrollKey{}, func() n.ScrollState { return n.ScrollState{} })
 			scroll.TrackScroll(position).Children(func() {
-				n.Column(c).FillWidth().Gap(12).Children(func() { v.requestBody(c, t, page.request, page.question, expandedOptions[page.key()]) })
+				n.Column(c).FillWidth().Gap(8).Children(func() { v.requestBody(c, t, page.request, page.question, expandedOptions[page.key()]) })
 			})
 			v.requestActions(c, t, page, expandedOptions, position, !old && !collapsed && content.FocusWithin())
 			if message := v.requestAction(page.request).err; message != "" {

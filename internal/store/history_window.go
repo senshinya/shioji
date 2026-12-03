@@ -88,22 +88,27 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 	if out.Query == "" {
 		return out, nil
 	}
-	rows, err := s.historyQueries().Query("SELECT id,position,COALESCE(json_extract(body,'$.kind'),''),COALESCE(json_extract(body,'$.text'),'') FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind') IN ('user','assistant','tool','activity') ORDER BY position", q.SessionID, q.After)
+	rows, err := s.historyQueries().Query("SELECT id,position,body FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind') IN ('user','assistant','tool','activity','reasoning') ORDER BY position", q.SessionID, q.After)
 	if err != nil {
 		return out, err
 	}
 	needle := strings.ToLower(out.Query)
 	metadataBytes := 0
 	for rows.Next() {
-		var id, kind, text string
+		var id string
 		var order int64
-		if err = rows.Scan(&id, &order, &kind, &text); err != nil {
+		var raw []byte
+		if err = rows.Scan(&id, &order, &raw); err != nil {
 			break
 		}
-		if kind == "assistant" && domain.BrowserCompleteDirective(text) {
+		var item domain.Item
+		if err = json.Unmarshal(raw, &item); err != nil {
+			break
+		}
+		if item.Kind == "assistant" && domain.BrowserCompleteDirective(item.Text) {
 			continue
 		}
-		count := strings.Count(strings.ToLower(text), needle)
+		count, start, end := countHistoryItemMatches(item, out.Query, needle)
 		if count == 0 {
 			continue
 		}
@@ -111,7 +116,6 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 			out.More = true
 			break
 		}
-		start, end := domain.FindLiteral(text, out.Query, 0)
 		match := domain.HistoryMatch{ID: id, Order: order, Count: count, Start: start, End: end}
 		size := len(blob(match)) + 1
 		if metadataBytes+size > (768<<10)-4096 {
@@ -133,6 +137,40 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 	}
 	err = s.historyQueries().QueryRow("SELECT COALESCE(MAX(sequence),0) FROM journal").Scan(&out.Sequence)
 	return out, err
+}
+
+func countHistoryItemMatches(item domain.Item, query, needle string) (count, start, end int) {
+	if item.Text != "" {
+		if n := strings.Count(strings.ToLower(item.Text), needle); n > 0 {
+			count += n
+			start, end = domain.FindLiteral(item.Text, query, 0)
+		}
+	}
+	if item.Name != "" {
+		count += strings.Count(strings.ToLower(item.Name), needle)
+	}
+	for _, p := range item.Parts {
+		if p.Text != "" {
+			count += strings.Count(strings.ToLower(p.Text), needle)
+		}
+		if p.Label != "" {
+			count += strings.Count(strings.ToLower(p.Label), needle)
+		}
+	}
+	for _, f := range item.Files {
+		if f.Path != "" {
+			count += strings.Count(strings.ToLower(f.Path), needle)
+		}
+	}
+	for _, q := range item.Questions {
+		if q.Header != "" {
+			count += strings.Count(strings.ToLower(q.Header), needle)
+		}
+		if q.Text != "" {
+			count += strings.Count(strings.ToLower(q.Text), needle)
+		}
+	}
+	return count, start, end
 }
 
 func (s *Store) historyItemsQueryLocked(q domain.HistoryQuery, limit int) (string, []any, bool, error) {

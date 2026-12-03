@@ -246,6 +246,29 @@ func (a *mobileApp) workRow(c *ui.Context, parent *mygo.Window, sid string, requ
 		}
 	}
 	preview, _, _ = strings.Cut(strings.TrimSpace(preview), "\n")
+	if requestIcon == nil {
+		var telemetry []string
+		if phase := strings.TrimSpace(work.Phase); phase != "" {
+			telemetry = append(telemetry, phase)
+		}
+		if tool := strings.TrimSpace(work.LastToolName); tool != "" {
+			telemetry = append(telemetry, tool)
+		}
+		if work.ToolUses != nil && *work.ToolUses > 0 {
+			telemetry = append(telemetry, fmt.Sprintf("%d 次工具", *work.ToolUses))
+		}
+		if work.TotalTokens != nil && *work.TotalTokens > 0 {
+			telemetry = append(telemetry, mobileFormatCompactTokens(*work.TotalTokens)+" tokens")
+		}
+		if len(telemetry) > 0 {
+			meta := strings.Join(telemetry, " · ")
+			if preview != "" {
+				preview = meta + " · " + preview
+			} else {
+				preview = meta
+			}
+		}
+	}
 	duration := ""
 	if work.DurationMS != nil {
 		duration = mobileElapsed(*work.DurationMS)

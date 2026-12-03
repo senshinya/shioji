@@ -48,6 +48,7 @@ type Model struct {
 	Navigation                 NavigationPreferences
 	QuotaPanel                 QuotaPanelPreferences
 	Quota                      *QuotaStore
+	PromptSuggestions          map[string]string
 	WorkDetails                map[WorkKey]domain.WorkDetail
 	workReads                  []WorkKey
 	ServicePreparations        map[string]*ServicePreparation
@@ -614,7 +615,18 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 			m.reconcileSessionConfig(e.Session.ID, e.Session.Config)
 		}
 	}
+	if e.Type == "prompt.suggestion" && live && e.SessionID != "" {
+		if m.PromptSuggestions == nil {
+			m.PromptSuggestions = map[string]string{}
+		}
+		if s := strings.TrimSpace(e.PromptSuggestion); s != "" {
+			m.PromptSuggestions[e.SessionID] = s
+		} else {
+			delete(m.PromptSuggestions, e.SessionID)
+		}
+	}
 	if e.Type == "submission" && e.Item != nil && e.Item.Kind == "user" {
+		delete(m.PromptSuggestions, e.SessionID)
 		m.promoteNavigationSession(e.SessionID)
 	}
 	if item := e.Item; e.SessionID != "" && item != nil && item.Kind == "user" && item.WorkID == "" && item.SentAt != nil &&

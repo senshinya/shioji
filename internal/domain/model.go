@@ -141,6 +141,17 @@ type Item struct {
 	SentAt             *time.Time          `json:"sentAt,omitempty"`
 	Attachments        []Attachment        `json:"attachments,omitempty"`
 	Presentation       string              `json:"presentation,omitempty"`
+	Phase              string              `json:"phase,omitempty"` // commentary or final_answer
+	Cwd                string              `json:"cwd,omitempty"`
+	DurationMS         *int64              `json:"durationMs,omitempty"`
+	Locations          []ItemLocation      `json:"locations,omitempty"`
+	NonExecutionKind   string              `json:"nonExecutionKind,omitempty"` // declined, skipped, or cancelled
+	UserFeedback       string              `json:"userFeedback,omitempty"`
+	AutoApprovalReview *AutoApprovalReview `json:"autoApprovalReview,omitempty"`
+	SearchResults      []SearchResultEntry `json:"searchResults,omitempty"`
+	McpApp             *McpAppSurface      `json:"mcpApp,omitempty"`
+	PlanProposal       *PlanProposal       `json:"planProposal,omitempty"`
+	SystemNotice       *SystemNotice       `json:"systemNotice,omitempty"`
 	CommandActions     []CommandAction     `json:"commandActions,omitempty"`
 	Parts              []ContentPart       `json:"parts,omitempty"`
 	Files              []FileChange        `json:"files,omitempty"`
@@ -158,6 +169,53 @@ type Item struct {
 	// Worker-owned order of the first observed activity start. Output and
 	// completion updates preserve it; display/history position is independent.
 	ActivityOrder int64 `json:"activityOrder,omitempty"`
+}
+
+type ItemLocation struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+}
+
+type AutoApprovalReview struct {
+	Status        string `json:"status"` // pending, approved, blocked, failed
+	Action        string `json:"action,omitempty"`
+	Risk          string `json:"risk,omitempty"` // low, medium, high
+	Authorization string `json:"authorization,omitempty"`
+	Rationale     string `json:"rationale,omitempty"`
+}
+
+type SearchResultEntry struct {
+	Title   string `json:"title"`
+	URL     string `json:"url,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Line    int    `json:"line,omitempty"`
+}
+
+type McpAppSurface struct {
+	Server      string `json:"server,omitempty"`
+	Tool        string `json:"tool,omitempty"`
+	ResourceURI string `json:"resourceUri,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+}
+
+type PlanProposal struct {
+	Title  string   `json:"title,omitempty"`
+	Steps  []string `json:"steps,omitempty"`
+	Files  []string `json:"files,omitempty"`
+	Status string   `json:"status,omitempty"` // pending, approved, approved_clear_context, revised
+}
+
+type SystemNotice struct {
+	Category     string `json:"category,omitempty"` // model_rerouted, compaction, hook, config_warning, mcp_signin
+	Level        string `json:"level,omitempty"`    // info, warning, error
+	Title        string `json:"title,omitempty"`
+	Detail       string `json:"detail,omitempty"`
+	ActionLabel  string `json:"actionLabel,omitempty"`
+	ActionURL    string `json:"actionUrl,omitempty"`
+	BeforeTokens *int64 `json:"beforeTokens,omitempty"`
+	AfterTokens  *int64 `json:"afterTokens,omitempty"`
+	Trigger      string `json:"trigger,omitempty"` // auto, manual
 }
 
 type ContentPart struct {
@@ -203,24 +261,34 @@ type QuestionReply struct {
 type Option struct {
 	Label       string `json:"label"`
 	Description string `json:"description"`
+	Preview     string `json:"preview,omitempty"`
+}
+type PermissionSuggestion struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Scope string `json:"scope,omitempty"` // session, rule, network, policy
 }
 type PendingRequest struct {
-	WorkID    string          `json:"workId,omitempty"` // empty for a session-level request
-	Choices   []RequestChoice `json:"choices,omitempty"`
-	Fields    []FormField     `json:"fields,omitempty"`
-	URL       string          `json:"url,omitempty"`
-	Notice    string          `json:"notice,omitempty"`
-	Receipt   []ContentPart   `json:"receipt,omitempty"`
-	ID        string          `json:"id"`
-	SessionID string          `json:"sessionId"`
-	TurnID    string          `json:"turnId"`
-	ItemID    string          `json:"itemId"`
-	Kind      string          `json:"kind"`
-	Title     string          `json:"title"`
-	Text      string          `json:"text"`
-	Questions []Question      `json:"questions,omitempty"`
-	State     RequestState    `json:"state"`
-	Revision  int64           `json:"revision"`
+	WorkID          string                 `json:"workId,omitempty"` // empty for a session-level request
+	Choices         []RequestChoice        `json:"choices,omitempty"`
+	Fields          []FormField            `json:"fields,omitempty"`
+	URL             string                 `json:"url,omitempty"`
+	Notice          string                 `json:"notice,omitempty"`
+	DecisionReason  string                 `json:"decisionReason,omitempty"`
+	BlockedPath     string                 `json:"blockedPath,omitempty"`
+	SecurityWarning string                 `json:"securityWarning,omitempty"`
+	Suggestions     []PermissionSuggestion `json:"suggestions,omitempty"`
+	Receipt         []ContentPart          `json:"receipt,omitempty"`
+	ID              string                 `json:"id"`
+	SessionID       string                 `json:"sessionId"`
+	TurnID          string                 `json:"turnId"`
+	ItemID          string                 `json:"itemId"`
+	Kind            string                 `json:"kind"`
+	Title           string                 `json:"title"`
+	Text            string                 `json:"text"`
+	Questions       []Question             `json:"questions,omitempty"`
+	State           RequestState           `json:"state"`
+	Revision        int64                  `json:"revision"`
 }
 type RequestChoice struct {
 	ID          string `json:"id"`
@@ -248,14 +316,31 @@ type FormField struct {
 	MaxItems    *int         `json:"maxItems,omitempty"`
 }
 type Answer struct {
-	RequestID string              `json:"requestId"`
-	Revision  int64               `json:"revision"`
-	Decision  string              `json:"decision,omitempty"`
-	Answers   map[string][]string `json:"answers,omitempty"`
+	RequestID    string              `json:"requestId"`
+	Revision     int64               `json:"revision"`
+	Decision     string              `json:"decision,omitempty"`
+	SuggestionID string              `json:"suggestionId,omitempty"`
+	Feedback     string              `json:"feedback,omitempty"`
+	Answers      map[string][]string `json:"answers,omitempty"`
+}
+type TurnRetry struct {
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"maxAttempts,omitempty"`
+	DelayMS     int64  `json:"delayMs,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+type TurnFailure struct {
+	Class           string `json:"class,omitempty"` // quota_exhausted, validation_required, context_window, auth, rate_limit, network, refusal, error
+	Code            string `json:"code,omitempty"`
+	Detail          string `json:"detail,omitempty"`
+	VerificationURL string `json:"verificationUrl,omitempty"`
 }
 type Turn struct {
 	UsageLimit        *UsageLimit    `json:"usageLimit,omitempty"`
+	Retry             *TurnRetry     `json:"retry,omitempty"`
+	Failure           *TurnFailure   `json:"failure,omitempty"`
 	Presentation      string         `json:"presentation,omitempty"`
+	Model             string         `json:"model,omitempty"`
 	Order             int64          `json:"order"`
 	ID                string         `json:"id"`
 	Status            ExecutionState `json:"status"`
@@ -266,10 +351,13 @@ type Turn struct {
 	// (including cache reads and cache writes), OutputTokens is total output
 	// (including reasoning), and CachedInputTokens is the cache-read subset of
 	// InputTokens.
-	InputTokens       *int64         `json:"inputTokens,omitempty"`
-	OutputTokens      *int64         `json:"outputTokens,omitempty"`
-	CachedInputTokens *int64         `json:"cachedInputTokens,omitempty"`
-	Error             string         `json:"error,omitempty"`
+	InputTokens           *int64   `json:"inputTokens,omitempty"`
+	OutputTokens          *int64   `json:"outputTokens,omitempty"`
+	CachedInputTokens     *int64   `json:"cachedInputTokens,omitempty"`
+	ReasoningOutputTokens *int64   `json:"reasoningOutputTokens,omitempty"`
+	CacheWriteTokens      *int64   `json:"cacheWriteTokens,omitempty"`
+	CostUSD               *float64 `json:"costUsd,omitempty"`
+	Error                 string   `json:"error,omitempty"`
 }
 
 // UsageLimit describes a provider quota failure. A nil reset time means the
@@ -318,6 +406,7 @@ type Event struct {
 	Request          *PendingRequest  `json:"request,omitempty"`
 	Turn             *Turn            `json:"turn,omitempty"`
 	Quota            *QuotaSnapshot   `json:"quota,omitempty"`
+	PromptSuggestion string           `json:"promptSuggestion,omitempty"`
 }
 type Snapshot struct {
 	SessionInputTimes map[string]time.Time `json:"sessionInputTimes,omitempty"`

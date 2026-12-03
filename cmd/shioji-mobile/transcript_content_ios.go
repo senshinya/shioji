@@ -124,6 +124,45 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 					state.update(c, part.Text, true)
 					a.codeViewportView(row, "", part.Text, structuredCodeHeight, state.spans(c, part.Text, p.ink), nil, nil)
 				}
+			case "error":
+				if part.Text != "" {
+					ui.Column(row.Key("error-part")).FillWidth().Padding(6, 9).Radius(8).
+						Background(p.danger.Alpha(0.08)).Border(1, p.danger.Alpha(0.28)).Children(func() {
+						label(row.Key("error-text"), part.Text, captionTextSize, p.danger).Selectable()
+					})
+				}
+			case "protected":
+				msg := strings.TrimSpace(part.Text)
+				if msg == "" {
+					msg = "受保护内容（已隐藏）"
+				}
+				ui.Row(row.Key("protected-part")).FillWidth().Gap(6).Padding(6, 9).Radius(8).
+					Background(p.inset).Border(1, p.line).AlignItems(ui.Center).Children(func() {
+					ui.Icon(row.Key("icon"), permissionSymbol).Size(12, 12).TextColor(p.secondary).Shrink(0).PassThrough()
+					label(row.Key("text"), msg, captionTextSize, p.secondary).Grow(1).MinWidth(0)
+				})
+			case "resource", "image", "file", "audio":
+				text := strings.TrimSpace(part.Text)
+				if text == "" {
+					text = strings.TrimSpace(part.Label)
+				}
+				if text != "" {
+					extURL := mobileSafeExternalURL(text)
+					kindLabel := map[string]string{
+						"resource": "资源",
+						"image":    "图片",
+						"file":     "文件",
+						"audio":    "音频",
+					}[part.Kind]
+					ui.Row(row.Key("resource-chip")).FillWidth().Gap(6).Padding(5, 8).Radius(8).
+						Background(p.inset).Border(1, p.line).AlignItems(ui.Center).Children(func() {
+						oneLine(row.Key("kind"), kindLabel, mobileToolTextSize, p.secondary).FontWeight(500).Shrink(0)
+						oneLine(row.Key("value"), text, mobileToolTextSize, p.ink).Font(a.codeFont()).Grow(1).MinWidth(0).Selectable()
+						if extURL != "" {
+							action(row.Key("open"), "打开", func() { mobileOpenExternalURL(extURL) }).MinHeight(28).Padding(2, 8)
+						}
+					})
+				}
 			default:
 				if part.Text != "" {
 					toolResultText(row, part.Text, nil)
@@ -614,6 +653,9 @@ func isMobileInlineWait(item domain.Item) bool {
 }
 
 func mobileToolStatus(item domain.Item, p colors) (string, ui.Color, bool) {
+	if nonExec := mobileNonExecutionLabel(item.NonExecutionKind); nonExec != "" {
+		return nonExec, p.secondary, false
+	}
 	if item.Final && item.ExitCode != nil && *item.ExitCode != 0 {
 		return fmt.Sprintf("退出码 %d", *item.ExitCode), p.danger, true
 	}
@@ -644,6 +686,26 @@ func (a *mobileApp) toolItem(c *ui.Context, parent *mygo.Window, session domain.
 }
 
 func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, titleInfo *conversationui.ToolTitleInfo, open *bool, mark *markdown.RangeDecoration, grouped bool, list *ui.ListState, anchors ...func()) ui.Element {
+	if item.SystemNotice != nil {
+		row := ui.Column(c).FillWidth()
+		row.Children(func() { a.mobileSystemNoticeItem(c, item) })
+		return row
+	}
+	if item.AutoApprovalReview != nil {
+		row := ui.Column(c).FillWidth()
+		row.Children(func() { a.mobileAutoApprovalReviewCard(c, item) })
+		return row
+	}
+	if item.PlanProposal != nil {
+		row := ui.Column(c).FillWidth()
+		row.Children(func() { a.mobileProposedPlanCard(c, parent, session, item, parent != nil) })
+		return row
+	}
+	if item.McpApp != nil && item.Kind != "tool" {
+		row := ui.Column(c).FillWidth()
+		row.Children(func() { a.mobileMcpAppSurfaceCard(c, item) })
+		return row
+	}
 	item = conversationui.ToolForDisplay(conversationui.ReasoningForDisplay(item))
 	p := palette(c)
 	var info conversationui.ToolTitleInfo
@@ -690,7 +752,9 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 	if isCommand {
 		hasText = conversationui.CommandOutputText(item) != ""
 	}
-	hasBody := !inlineWait && (hasText || len(parts) != 0 || len(raw) != 0 || len(item.Files) != 0 || item.Truncated)
+	hasBody := !inlineWait && (hasText || len(parts) != 0 || len(raw) != 0 || len(item.Files) != 0 ||
+		item.Cwd != "" || len(item.Locations) != 0 || len(item.SearchResults) != 0 || item.UserFeedback != "" ||
+		item.McpApp != nil || item.Truncated)
 	if open == nil {
 		open = ui.Local(c.Root(), "tool:"+session.ID+":"+item.ID, func() bool {
 			return !item.Final && !a.model.Preferences.CollapseLatestTools
@@ -766,6 +830,11 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 				Transition(mobileFeedbackFade(mobileReplyFade)).
 				ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
 		}
+		if !inlineWait && item.Final && item.DurationMS != nil && *item.DurationMS > 0 {
+			if dur := mobileFormatCompactDuration(*item.DurationMS); dur != "" {
+				oneLine(c.Key("tool-duration"), dur, size, p.secondary).FontFeatures("tnum").Shrink(0).FixedLineHeight(lineHeight)
+			}
+		}
 		if hasBody {
 			if grouped {
 				paintMobileToolChevron(c.Key("chevron"), name, font, -90*(1-disclosureProgress), nil)
@@ -834,6 +903,7 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 			block.Padding(4, 0, 8, 10).BorderStartWidth(1).BorderColor(p.line)
 		}
 		block.Children(func() {
+			a.mobileToolMetadata(c, item)
 			reasoning := domain.ReasoningSummary(item)
 			bodyFont := mobileStatusFont(c, captionTextSize)
 			bodyLineHeight := mobileStatusLineHeight(bodyFont)

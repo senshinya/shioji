@@ -66,7 +66,8 @@ func commandHasBody(item domain.Item) bool {
 }
 
 func commandHasBodyText(item domain.Item, display string) bool {
-	return display != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0 || item.Truncated
+	return display != "" || len(item.Parts) > 0 || len(item.Files) > 0 || len(item.Agents) > 0 ||
+		item.Cwd != "" || len(item.Locations) > 0 || item.UserFeedback != "" || item.Truncated
 }
 
 func (v *View) commandOutput(c *n.Context, t *n.Theme, item domain.Item, heading n.Element) {

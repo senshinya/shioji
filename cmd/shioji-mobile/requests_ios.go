@@ -22,6 +22,8 @@ type requestPanelState struct {
 	expanded, accepted bool
 	file               string
 	focusCustom        string
+	feedback           string
+	permissions        map[string]bool
 	values             map[string][]string
 	text               map[string]string
 	custom             map[string]bool
@@ -218,11 +220,24 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 		revision                       int64
 	}{a.model.Snapshot.DeviceID, sid, workID, request.ID, request.Revision}
 	state := ui.Local(c.Root(), key, func() requestPanelState {
-		s := requestPanelState{expanded: true, values: make(map[string][]string), text: make(map[string]string), custom: make(map[string]bool)}
+		s := requestPanelState{
+			expanded:    true,
+			permissions: make(map[string]bool),
+			values:      make(map[string][]string),
+			text:        make(map[string]string),
+			custom:      make(map[string]bool),
+		}
 		for _, field := range request.Fields {
 			s.values[field.ID] = slices.Clone(field.Default)
 			if field.Type != "boolean" && len(field.Options) == 0 && len(field.Default) == 1 {
 				s.text[field.ID] = field.Default[0]
+			}
+		}
+		if request.Kind == "permissions" {
+			for _, choice := range request.Choices {
+				if !choice.Restriction {
+					s.permissions[choice.ID] = true
+				}
 			}
 		}
 		return s
@@ -265,16 +280,36 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 		}
 		return values
 	}
-	respond := func(decision string) {
+	selectedPermissions := func() []string {
+		var selected []string
+		for _, choice := range request.Choices {
+			if !choice.Restriction && state.permissions[choice.ID] {
+				selected = append(selected, choice.ID)
+			}
+		}
+		return selected
+	}
+	respond := func(decision, suggestionID string) {
 		if state.accepted || request.State == domain.RequestSubmitting {
 			return
 		}
-		answer := domain.Answer{RequestID: request.ID, Revision: request.Revision, Decision: decision}
-		if decision == "" || request.Kind == "form" && decision == "accept" {
+		answer := domain.Answer{
+			RequestID:    request.ID,
+			Revision:     request.Revision,
+			Decision:     decision,
+			SuggestionID: suggestionID,
+		}
+		if request.Kind == "approval" {
+			answer.Feedback = strings.TrimSpace(state.feedback)
+		}
+		if request.Kind == "permissions" && (decision == "turn" || decision == "session") {
+			answer.Answers = map[string][]string{"permissions": selectedPermissions()}
+		} else if decision == "" || request.Kind == "form" && decision == "accept" {
 			answer.Answers = answers()
 		}
 		a.pageJob(parent, &state.mobileRequest, "request.respond", protocol.AnswerInput{SessionID: sid, Answer: answer}, func(_ json.RawMessage) error {
 			state.accepted = true
+			state.feedback = ""
 			for _, question := range request.Questions {
 				if question.Secret {
 					delete(state.text, question.ID)
@@ -352,8 +387,11 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 					Enter: &ui.Motion{XPercent: distance, Opacity: 1}, Exit: &ui.Motion{XPercent: -distance, Opacity: 1}}).Children(func() {
 					disabled := state.busy || state.accepted || !a.model.Connected || request.State == domain.RequestSubmitting
 					fileApproval := request.Title == "允许修改这些文件？" || request.Kind == "file-approval"
-					hasScrollableContent := fileApproval || request.Kind == "permissions" || request.Text != "" ||
-						request.Notice != "" || len(request.Questions) != 0 || len(request.Fields) != 0
+					extURL := mobileSafeExternalURL(request.URL)
+					hasScrollableContent := fileApproval || request.Kind == "permissions" || request.Kind == "external" ||
+						request.Kind == "approval" || request.Text != "" || request.URL != "" ||
+						request.Notice != "" || request.SecurityWarning != "" || request.DecisionReason != "" ||
+						request.BlockedPath != "" || len(request.Questions) != 0 || len(request.Fields) != 0
 					if hasScrollableContent {
 						var scrollBody ui.Element
 						if workID == "" {
@@ -366,12 +404,54 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 						}
 						scrollBody.Children(func() {
 							ui.Column(content).Padding(0, panelInset, panelContentGap).Gap(panelContentGap).Children(func() {
+								if warning := strings.TrimSpace(request.SecurityWarning); warning != "" {
+									ui.Row(content.Key("security-warning")).FillWidth().Gap(6).Padding(7, 9).Radius(9).
+										Background(p.danger.Alpha(0.10)).Border(1, p.danger.Alpha(0.28)).AlignItems(ui.Center).Children(func() {
+										ui.Icon(content.Key("warn-icon"), infoSymbol).Size(14, 14).TextColor(p.danger).Shrink(0).PassThrough()
+										label(content.Key("warn-text"), warning, captionTextSize, p.danger).Grow(1).MinWidth(0).Selectable()
+									})
+								}
+								if reason, blocked := strings.TrimSpace(request.DecisionReason), strings.TrimSpace(request.BlockedPath); reason != "" || blocked != "" {
+									ui.Column(content.Key("request-meta")).FillWidth().Gap(4).Children(func() {
+										if reason != "" {
+											label(content.Key("decision-reason"), reason, captionTextSize, p.secondary).Selectable()
+										}
+										if blocked != "" {
+											ui.Row(content.Key("blocked-path")).FillWidth().Gap(6).Padding(5, 8).Radius(8).Background(p.inset).AlignItems(ui.Center).Children(func() {
+												oneLine(content.Key("blocked-label"), "受限路径", mobileToolTextSize, p.warning).FontWeight(500).Shrink(0)
+												oneLine(content.Key("blocked-value"), blocked, mobileToolTextSize, p.ink).Font(a.codeFont()).Shrink(1).Selectable()
+											})
+										}
+									})
+								}
 								if fileApproval {
 									label(content, "文件变更", captionTextSize, p.secondary)
 									a.requestFiles(content, parent, request, state)
 								}
 								if request.Kind == "permissions" {
-									label(content, "权限请求", captionTextSize, p.secondary)
+									ui.Column(content.Key("permission-choices")).FillWidth().Gap(6).Children(func() {
+										label(content, "选择要授予的权限", captionTextSize, p.secondary)
+										for _, choice := range request.Choices {
+											choice := choice
+											selected := !choice.Restriction && state.permissions[choice.ID]
+											subtitle := ""
+											if choice.Restriction {
+												subtitle = "受限，不可授予"
+											}
+											mobileMultiChoiceRow(content.Key("perm:"+choice.ID), choice.Label, subtitle, selected, func() {
+												if choice.Restriction {
+													return
+												}
+												state.permissions[choice.ID] = !state.permissions[choice.ID]
+											})
+										}
+									})
+								}
+								if request.Kind == "external" && request.URL != "" {
+									ui.Column(content.Key("external-url")).FillWidth().Gap(4).Padding(8, 10).Radius(10).Background(p.canvas).Children(func() {
+										oneLine(content.Key("external-label"), "外部授权链接", mobileToolTextSize, p.secondary)
+										label(content.Key("external-value"), request.URL, captionTextSize, p.ink).Font(a.codeFont()).Selectable()
+									})
 								}
 								if request.Text != "" {
 									command, context, _ := strings.Cut(request.Text, "\n")
@@ -386,6 +466,15 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 								}
 								if request.Notice != "" {
 									label(content, request.Notice, 12, p.secondary)
+								}
+								if request.Kind == "approval" {
+									feedback := state.feedback
+									ui.TextInputBase(content.Key("approval-feedback"), &feedback).
+										Label("补充说明（可选）").Placeholder("补充说明或拒绝原因（可选）").
+										MinHeight(38).PaddingX(10).Radius(9).Background(p.canvas).
+										TextColor(p.ink).PlaceholderColor(p.secondary).
+										FontSize(captionTextSize * c.Preferences().TextScale).
+										OnChange(func() { state.feedback = feedback })
 								}
 								if len(request.Questions) != 0 || len(request.Fields) != 0 {
 									ui.Column(content.Key("fields")).Gap(8).Children(func() { requestFields(content, request, state) })
@@ -410,10 +499,30 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 								label(content, err.Error(), captionTextSize, p.diffRemoved).Role(ui.RoleStatus)
 							}
 							ui.Row(content.Key("form-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
-								action(content.Key("cancel"), "取消", func() { respond("cancel") }).Disabled(disabled).KeepFocus()
-								action(content.Key("decline"), "拒绝", func() { respond("decline") }).Disabled(disabled).KeepFocus()
-								primaryAction(content.Key("confirm"), "确认表单", func() { respond("accept") }).
+								action(content.Key("cancel"), "取消", func() { respond("cancel", "") }).Disabled(disabled).KeepFocus()
+								action(content.Key("decline"), "拒绝", func() { respond("decline", "") }).Disabled(disabled).KeepFocus()
+								primaryAction(content.Key("confirm"), "确认表单", func() { respond("accept", "") }).
 									Grow(1).MinWidth(0).Radius(8).KeepFocus().Disabled(disabled || err != nil)
+							})
+						} else if request.Kind == "external" {
+							ui.Row(content.Key("external-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
+								action(content.Key("cancel"), "取消", func() { respond("cancel", "") }).Disabled(disabled).KeepFocus()
+								action(content.Key("decline"), "拒绝", func() { respond("decline", "") }).Disabled(disabled).KeepFocus()
+								if extURL != "" {
+									primaryAction(content.Key("open-external"), "打开外部链接", func() {
+										mobileOpenExternalURL(extURL)
+									}).Grow(1).MinWidth(0).Radius(8).KeepFocus()
+								}
+							})
+						} else if request.Kind == "permissions" {
+							hasSelected := len(selectedPermissions()) > 0
+							ui.Row(content.Key("perm-actions")).Gap(6).AlignItems(ui.Center).Children(func() {
+								filledAction(content.Key("decline"), "拒绝", p.canvas, p.ink, func() { respond("decline", "") }).
+									Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled)
+								filledAction(content.Key("turn"), "允许本轮", p.ink, p.canvas, func() { respond("turn", "") }).
+									Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled || !hasSelected)
+								filledAction(content.Key("session"), "允许本会话", p.canvas, p.ink, func() { respond("session", "") }).
+									Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled || !hasSelected)
 							})
 						} else if len(request.Questions) != 0 {
 							unanswered := false
@@ -427,11 +536,21 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 							}
 							ui.Row(content.Key("question-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
 								action(content.Key("defer"), "暂不选择", func() { state.expanded = false }).KeepFocus()
-								primaryAction(content.Key("submit"), "提交答案", func() { respond("") }).
+								primaryAction(content.Key("submit"), "提交答案", func() { respond("", "") }).
 									Grow(1).Basis(0).Radius(8).KeepFocus().Disabled(disabled || unanswered)
 							})
 						}
-						for first := 0; request.Kind != "form" && first < len(request.Choices); {
+						if request.Kind == "approval" && len(request.Suggestions) > 0 {
+							ui.Row(content.Key("suggestions")).FillWidth().Wrap().Gap(6).Children(func() {
+								for _, s := range request.Suggestions {
+									s := s
+									filledAction(content.Key("suggestion:"+s.ID), s.Label, p.inset, p.ink, func() {
+										respond("accept", s.ID)
+									}).MinHeight(36).Padding(6, 10).Radius(8).KeepFocus().Disabled(disabled)
+								}
+							})
+						}
+						for first := 0; request.Kind != "form" && request.Kind != "permissions" && request.Kind != "external" && first < len(request.Choices); {
 							columns := 4
 							width := c.Root().LayoutBounds().W
 							if width > 0 && width < 460 || c.Preferences().TextScale > 1.2 {
@@ -441,10 +560,10 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 							ui.Row(content.Key(first)).Gap(6).Children(func() {
 								for i, choice := range request.Choices[first:end] {
 									fill, ink := p.canvas, p.ink
-									if first+i == 0 && !fileApproval && request.Kind != "permissions" || choice.ID == "accept" || choice.ID == "turn" {
+									if first+i == 0 && !fileApproval || choice.ID == "accept" || choice.ID == "turn" {
 										fill, ink = p.ink, p.canvas
 									}
-									filledAction(content.Key(choice.ID), choice.Label, fill, ink, func() { respond(choice.ID) }).
+									filledAction(content.Key(choice.ID), choice.Label, fill, ink, func() { respond(choice.ID, "") }).
 										Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled)
 								}
 							})
@@ -552,6 +671,11 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 			} else {
 				mobileChoiceRow(choice, option.Label, option.Description, selected, onToggle)
 			}
+			if preview := strings.TrimSpace(option.Preview); preview != "" {
+				ui.Column(choice.Key("preview")).FillWidth().Padding(6, 10).Radius(8).Background(p.canvas).Border(1, p.line).Children(func() {
+					label(choice.Key("preview-text"), preview, mobileToolTextSize, p.secondary).Font("Menlo").Selectable()
+				})
+			}
 		}
 		if question.Custom && len(question.Options) != 0 {
 			onCustom := func() {
@@ -602,6 +726,9 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 		row := c.Key(field.ID)
 		if field.Description != "" {
 			label(row, field.Description, 12, p.secondary)
+		}
+		if hint := mobileFormFieldHint(field); hint != "" {
+			label(row.Key("constraint-hint"), hint, 11, p.secondary)
 		}
 		if field.Type == "boolean" {
 			if len(field.Default) != 0 {
@@ -659,4 +786,36 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 			}
 		}
 	}
+}
+
+func mobileFormFieldHint(f domain.FormField) string {
+	var hints []string
+	if f.Format != "" {
+		hints = append(hints, "格式："+f.Format)
+	}
+	switch {
+	case f.MinLength != nil && f.MaxLength != nil:
+		hints = append(hints, fmt.Sprintf("长度 %d–%d", *f.MinLength, *f.MaxLength))
+	case f.MinLength != nil:
+		hints = append(hints, fmt.Sprintf("至少 %d 字", *f.MinLength))
+	case f.MaxLength != nil:
+		hints = append(hints, fmt.Sprintf("最多 %d 字", *f.MaxLength))
+	}
+	switch {
+	case f.Minimum != nil && f.Maximum != nil:
+		hints = append(hints, fmt.Sprintf("范围 %g–%g", *f.Minimum, *f.Maximum))
+	case f.Minimum != nil:
+		hints = append(hints, fmt.Sprintf("最小 %g", *f.Minimum))
+	case f.Maximum != nil:
+		hints = append(hints, fmt.Sprintf("最大 %g", *f.Maximum))
+	}
+	switch {
+	case f.MinItems != nil && f.MaxItems != nil:
+		hints = append(hints, fmt.Sprintf("选择 %d–%d 项", *f.MinItems, *f.MaxItems))
+	case f.MinItems != nil:
+		hints = append(hints, fmt.Sprintf("至少选 %d 项", *f.MinItems))
+	case f.MaxItems != nil:
+		hints = append(hints, fmt.Sprintf("最多选 %d 项", *f.MaxItems))
+	}
+	return strings.Join(hints, " · ")
 }

@@ -44,18 +44,20 @@ type Turn struct {
 	Error       *TurnError `json:"error"`
 }
 type TurnError struct {
-	Message        string          `json:"message"`
-	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+	Message           string          `json:"message"`
+	CodexErrorInfo    json.RawMessage `json:"codexErrorInfo"`
+	AdditionalDetails string          `json:"additionalDetails"`
 }
 type ErrorNotification struct {
 	Error     *TurnError `json:"error"`
 	WillRetry bool       `json:"willRetry"`
 }
 type Counters struct {
-	Tokens *int64 `json:"totalTokens"`
-	Input  *int64 `json:"inputTokens"`
-	Output *int64 `json:"outputTokens"`
-	Cached *int64 `json:"cachedInputTokens"`
+	Tokens    *int64 `json:"totalTokens"`
+	Input     *int64 `json:"inputTokens"`
+	Output    *int64 `json:"outputTokens"`
+	Cached    *int64 `json:"cachedInputTokens"`
+	Reasoning *int64 `json:"reasoningOutputTokens"`
 }
 type Goal struct {
 	ThreadID       string `json:"threadId"`

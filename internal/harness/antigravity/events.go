@@ -176,13 +176,19 @@ type toolUpdate struct {
 	ToolCallID, Name, Title, Kind, Status string
 	RawInput                              json.RawMessage
 	RawOutput                             json.RawMessage
+	DurationMS                            *int64 `json:"durationMs"`
+	Meta                                  map[string]json.RawMessage `json:"_meta"`
 	Content                               []struct {
 		Type, Path string
 		OldText    *string
 		NewText    string
 		Content    contentBlock
 	}
-	Locations []struct{ Path string }
+	Locations []struct {
+		Path   string
+		Line   *int
+		Column *int
+	}
 }
 
 func planStatus(status string) string {
@@ -265,6 +271,29 @@ func applyToolUpdate(item *domain.Item, update toolUpdate) bool {
 		item.Status, item.Final = "completed", true
 	case "failed":
 		item.Status, item.Final = "failed", true
+	case "declined", "rejected":
+		item.Status, item.Final, item.NonExecutionKind = "declined", true, "declined"
+	case "skipped", "cancelled":
+		item.Status, item.Final, item.NonExecutionKind = "declined", true, "skipped"
+	}
+	if update.DurationMS != nil && *update.DurationMS >= 0 {
+		ms := *update.DurationMS
+		item.DurationMS = &ms
+	}
+	if len(update.Locations) > 0 {
+		locs := make([]domain.ItemLocation, 0, min(len(update.Locations), 16))
+		for _, loc := range update.Locations[:min(len(update.Locations), 16)] {
+			if p := strings.TrimSpace(loc.Path); p != "" {
+				line := 0
+				if loc.Line != nil && *loc.Line > 0 {
+					line = *loc.Line
+				}
+				locs = append(locs, domain.ItemLocation{Path: clip(p, 1024), Line: line})
+			}
+		}
+		if len(locs) > 0 {
+			item.Locations = locs
+		}
 	}
 	return true
 }
@@ -282,11 +311,15 @@ func (r *runtime) updateToolContent(item *domain.Item, update toolUpdate) {
 	if item.Presentation == "command" {
 		var input struct {
 			CommandLine, Command string
+			Cwd                  string
 			NativeCommand        string `json:"command_line"`
 		}
 		if json.Unmarshal(update.RawInput, &input) == nil {
 			if command := firstNonempty(input.CommandLine, input.NativeCommand, input.Command); command != "" {
 				item.Name = clip(command, 4096)
+			}
+			if cwd := strings.TrimSpace(input.Cwd); cwd != "" {
+				item.Cwd = clip(cwd, 1024)
 			}
 		}
 	}
@@ -424,10 +457,11 @@ func patch(before, after string) string {
 }
 
 type nativeRequest struct {
-	WireID    json.RawMessage
-	Request   domain.PendingRequest
-	AllowOnce string
-	ToolCall  toolUpdate
+	WireID          json.RawMessage
+	Request         domain.PendingRequest
+	AllowOnce       string
+	ToolCall        toolUpdate
+	PairedQuestions bool
 }
 
 func (r *runtime) receivePermission(msg packet) error {
@@ -435,6 +469,7 @@ func (r *runtime) receivePermission(msg packet) error {
 		SessionID string `json:"sessionId"`
 		ToolCall  toolUpdate
 		Options   []struct{ OptionID, Name, Kind string }
+		Meta      map[string]json.RawMessage `json:"_meta"`
 	}
 	if json.Unmarshal(msg.Params, &payload) != nil {
 		return r.reply(context.Background(), msg.ID, permissionOutcome(""), nil)
@@ -447,9 +482,40 @@ func (r *runtime) receivePermission(msg packet) error {
 	if request.Title == "" {
 		request.Title = "Antigravity 请求执行工具"
 	}
+	for _, meta := range []map[string]json.RawMessage{payload.Meta, payload.ToolCall.Meta} {
+		if raw, exists := meta["security.warning"]; exists && request.SecurityWarning == "" {
+			var warning string
+			if json.Unmarshal(raw, &warning) == nil && strings.TrimSpace(warning) != "" {
+				request.SecurityWarning = clip(strings.TrimSpace(warning), 1024)
+			} else {
+				var obj struct{ Message, Reason, Warning string }
+				if json.Unmarshal(raw, &obj) == nil {
+					if w := strings.TrimSpace(firstNonempty(obj.Message, obj.Warning, obj.Reason)); w != "" {
+						request.SecurityWarning = clip(w, 1024)
+					}
+				}
+			}
+		}
+	}
 	for _, location := range payload.ToolCall.Locations {
 		if filepath.IsAbs(location.Path) {
 			request.Text = clip(request.Text+location.Path+"\n", 4096)
+		}
+	}
+	if len(payload.ToolCall.RawInput) > 0 && string(payload.ToolCall.RawInput) != "null" {
+		var rawInput struct {
+			CommandLine   string `json:"commandLine"`
+			NativeCommand string `json:"command_line"`
+			Command       string `json:"command"`
+			Cwd           string `json:"cwd"`
+		}
+		if json.Unmarshal(payload.ToolCall.RawInput, &rawInput) == nil {
+			if cmd := firstNonempty(rawInput.CommandLine, rawInput.NativeCommand, rawInput.Command); cmd != "" && !strings.Contains(request.Text, cmd) {
+				request.Text = clip(strings.TrimSpace(request.Text+"\n"+cmd), 4096)
+			}
+			if rawInput.Cwd != "" && !strings.Contains(request.Text, rawInput.Cwd) {
+				request.Text = clip(strings.TrimSpace(request.Text+"\n"+rawInput.Cwd), 4096)
+			}
 		}
 	}
 	var allowOnce string
@@ -538,11 +604,17 @@ func (r *runtime) Respond(answer domain.Answer) error {
 		return errors.New("请求已提交或失效")
 	}
 	if p.Request.Kind == "form" {
-		outcome, err := questionResponse(p.Request.Fields, answer)
+		outcome, err := questionResponse(p.Request.Fields, answer, p.PairedQuestions)
 		if err != nil {
 			return err
 		}
 		return r.resolveRequest(context.Background(), answer.RequestID, p, outcome, false)
+	}
+	if p.Request.Kind == "external" {
+		if answer.Decision != "decline" && answer.Decision != "cancel" {
+			return errors.New("外部请求请在外部完成后再关闭或取消")
+		}
+		return r.resolveRequest(context.Background(), answer.RequestID, p, elicitationResponse{Action: answer.Decision}, false)
 	}
 	if !slices.ContainsFunc(p.Request.Choices, func(c domain.RequestChoice) bool { return c.ID == answer.Decision }) {
 		return errors.New("该审批选项不可用")
