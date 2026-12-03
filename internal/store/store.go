@@ -161,6 +161,10 @@ func Open(path string) (*Store, error) {
 		tx.Rollback()
 		return fail(err)
 	}
+	if err = backfillForkActivityTimes(tx); err != nil {
+		tx.Rollback()
+		return fail(err)
+	}
 	if err = tx.Commit(); err != nil {
 		return fail(err)
 	}

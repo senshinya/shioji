@@ -119,6 +119,7 @@ func (s *Store) PrepareHistory(in domain.HistoryChange) (domain.HistoryOperation
 		target.ID = domain.NewID()
 		target.ForkedFrom = source.ID
 		target.ForkedTurn = turn
+		target.ForkActivityAt = nil
 		target.Title = source.Title + " · 分叉"
 		target.TitleOverride = true
 		target.TitleRevision = 1
@@ -266,6 +267,8 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 			}
 		}
 	} else {
+		forkedAt := time.Now().UTC()
+		target.ForkActivityAt = &forkedAt
 		if _, err = tx.Exec("INSERT INTO sessions VALUES(?,?)", target.ID, blob(target)); err != nil {
 			return op, err
 		}

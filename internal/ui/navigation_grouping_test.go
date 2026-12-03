@@ -230,6 +230,11 @@ func TestSidebarTimeGroupingBucketsSortingDateLabelsAndMidnightRollover(t *testi
 
 	now := v.frameTime.In(time.Local)
 	today := app.StartOfDay(now)
+	forkedAt := today.Add(16 * time.Hour)
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{
+		ID: "t-fork", WorkspaceID: "w", Title: "Forked today", Status: domain.ExecutionIdle,
+		ForkedFrom: "source", ForkActivityAt: &forkedAt,
+	})
 	sameYearEarlier := today.AddDate(0, 0, -5).Add(10*time.Hour + 20*time.Minute)
 	if sameYearEarlier.Year() != now.Year() {
 		// On Jan 1-5, pick Jan 1 of previous year for both and verify year formatting separately.
@@ -249,6 +254,7 @@ func TestSidebarTimeGroupingBucketsSortingDateLabelsAndMidnightRollover(t *testi
 	order := []string{
 		"按时间",
 		"分组：今天",
+		"Forked today",
 		"Today late",
 		"Today early",
 		"分组：昨天",

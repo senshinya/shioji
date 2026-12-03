@@ -316,6 +316,28 @@ func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
 	}
 }
 
+func TestSessionListForkGroupsByItsOwnActivity(t *testing.T) {
+	root, dev := newSessionListTestApp(t, 0)
+	ws := domain.Workspace{ID: "ws-1", DeviceID: "dev-a", Name: "Shioji"}
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.Local)
+	forkedAt := now.Add(-time.Minute)
+	dev.model.Snapshot.Workspaces = []domain.Workspace{ws}
+	dev.model.Snapshot.Sessions = []domain.Session{
+		{ID: "fork", WorkspaceID: ws.ID, ForkedFrom: "source", ForkActivityAt: &forkedAt},
+		{ID: "undated", WorkspaceID: ws.ID},
+	}
+	root.sessionGroupings.Global = groupByTime
+
+	catalogs := root.browseCatalogs()
+	groups, _ := root.sessionListRows(catalogs, root.orderedWorkspaces(catalogs), true, now, false)
+	if rows := groups[1].rows; len(rows) != 1 || rows[0].session.ID != "fork" {
+		t.Fatalf("today should contain the fork before loading its history: %+v", rows)
+	}
+	if rows := groups[4].rows; len(rows) != 1 || rows[0].session.ID != "undated" {
+		t.Fatalf("unknown should contain only the undated session: %+v", rows)
+	}
+}
+
 func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
 	root, dev := newSessionListTestApp(t, 0)
 	ws1 := domain.Workspace{ID: "ws-1", DeviceID: "dev-a", Name: "Alpha", Revision: 1}

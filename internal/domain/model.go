@@ -73,6 +73,9 @@ type Session struct {
 	Revision       int64               `json:"revision"`
 	Error          string              `json:"error,omitempty"`
 
+	// ForkActivityAt records when the fork was committed or, for legacy forks, the copied turn time.
+	ForkActivityAt *time.Time `json:"forkActivityAt,omitempty"`
+
 	// ContextUsageAfterTurnOrder excludes reports from before a model change.
 	ContextUsageAfterTurnOrder int64 `json:"contextUsageAfterTurnOrder,omitempty"`
 }

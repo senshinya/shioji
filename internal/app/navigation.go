@@ -204,6 +204,9 @@ func SessionUpdatedAt(s domain.Session, inputTimes map[string]time.Time) time.Ti
 	if s.Completion != nil && s.Completion.CompletedAt.After(updated) {
 		updated = s.Completion.CompletedAt
 	}
+	if s.ForkActivityAt != nil && s.ForkActivityAt.After(updated) {
+		updated = *s.ForkActivityAt
+	}
 	return updated
 }
 func (m *Model) SessionUpdatedAt(s domain.Session) time.Time {

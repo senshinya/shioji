@@ -8,6 +8,25 @@ import (
 	"time"
 )
 
+func TestNewForkIsGroupedByItsOwnActivityWithoutLoadingHistory(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	forkedAt := now.Add(-time.Minute)
+	fork := domain.Session{ID: "fork", ForkedFrom: "source", ForkActivityAt: &forkedAt}
+	m := NewModel()
+	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "session", SessionID: fork.ID, Session: &fork}); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Snapshot.Sessions) != 1 {
+		t.Fatal("fork did not arrive in the session catalog")
+	}
+	if got := InputDay(m.SessionUpdatedAt(m.Snapshot.Sessions[0]), now); got != SessionInputToday {
+		t.Fatalf("new fork belongs to %v, want today", got)
+	}
+	if got := SessionUpdatedAt(fork, map[string]time.Time{fork.ID: now}); !got.Equal(now) {
+		t.Fatalf("later input activity = %v, want %v", got, now)
+	}
+}
+
 func navigationModel() *Model {
 	m := NewModel()
 	m.Snapshot.Workspaces = []domain.Workspace{{ID: "wa", DeviceID: "A", Name: "Tree"}, {ID: "wb", DeviceID: "B", Name: "Shioji"}}

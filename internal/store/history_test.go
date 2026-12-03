@@ -1,8 +1,14 @@
 package store_test
 
 import (
-	"shioji/internal/domain"
+	"database/sql"
+	"encoding/json"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"shioji/internal/domain"
+	"shioji/internal/store"
 )
 
 func TestHistoryRestartAtomicallyReplacesSuffixAndPreservesQueue(t *testing.T) {
@@ -98,6 +104,7 @@ func TestForkCopiesOnlySelectedPrefixAndKeepsSource(t *testing.T) {
 	if err = s.SetHistoryThread(fork.ID, "forked-thread"); err != nil {
 		t.Fatal(err)
 	}
+	beforeCommit := time.Now()
 	got, err := s.CommitHistory(fork.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +115,14 @@ func TestForkCopiesOnlySelectedPrefixAndKeepsSource(t *testing.T) {
 	}
 	if len(copied.Works) != 1 || copied.Works[0].CanContinue {
 		t.Fatal("fork inherited live child input capability", copied.Works)
+	}
+	stamp := copied.Session.ForkActivityAt
+	if stamp == nil || stamp.Before(beforeCommit) || stamp.After(time.Now()) {
+		t.Fatalf("fork activity must be dated by its commit: %v", stamp)
+	}
+	repeated, err := s.CommitHistory(fork.ID)
+	if err != nil || repeated.Session.ForkActivityAt == nil || !repeated.Session.ForkActivityAt.Equal(*stamp) {
+		t.Fatalf("retry changed fork activity: %v (%v)", repeated.Session.ForkActivityAt, err)
 	}
 	original, _ := s.Session(op.SessionID, 0, 100)
 	if original.Session.ThreadID != "thread" || len(original.Items) != 1 {
@@ -154,6 +169,97 @@ func TestUnconfirmedHistoryIntentFailsOnWorkerRestartWithoutChangingSource(t *te
 	}
 }
 
+func TestExistingForkActivityIsRecoveredFromItsCopiedTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker.sqlite")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := workspace(t, s)
+	before, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	started := time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC)
+	completed := started.Add(time.Minute)
+	forked := started.Add(time.Hour)
+	cases := []struct {
+		id                 string
+		start, end, stored *time.Time
+		want               *time.Time
+	}{
+		{id: "completed", start: &started, end: &completed, want: &completed},
+		{id: "started", start: &started, want: &started},
+		{id: "undated"},
+		{id: "modern", start: &started, end: &completed, stored: &forked, want: &forked},
+	}
+	for _, tc := range cases {
+		session, err := json.Marshal(domain.Session{
+			ID: tc.id, WorkspaceID: w.ID, ForkedFrom: "source", ForkedTurn: "boundary",
+			ForkActivityAt: tc.stored,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("INSERT INTO sessions VALUES(?,?)", tc.id, session); err != nil {
+			t.Fatal(err)
+		}
+		turn, err := json.Marshal(domain.Turn{ID: "boundary", StartedAt: tc.start, CompletedAt: tc.end})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("INSERT INTO turns VALUES(?,?,?)", tc.id, "boundary", turn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snapshot, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamps := make(map[string]*time.Time, len(snapshot.Sessions))
+	for _, session := range snapshot.Sessions {
+		stamps[session.ID] = session.ForkActivityAt
+	}
+	for _, tc := range cases {
+		if got, ok := stamps[tc.id]; !ok || (got == nil) != (tc.want == nil) || (got != nil && !got.Equal(*tc.want)) {
+			t.Errorf("fork %s activity = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+	events, err := s.Events(before.Sequence, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d resumed events, want two recovered forks", len(events))
+	}
+	wantEvents := map[string]time.Time{"completed": completed, "started": started}
+	for _, e := range events {
+		want, ok := wantEvents[e.SessionID]
+		if !ok || e.Type != "session" || e.Session == nil || e.Session.ForkActivityAt == nil || !e.Session.ForkActivityAt.Equal(want) {
+			t.Fatalf("unexpected resumed event for fork %q: %+v", e.SessionID, e)
+		}
+		delete(wantEvents, e.SessionID)
+	}
+}
+
 func TestPortableForkHasIndependentHistoryBeforeFirstNativeSession(t *testing.T) {
 	s := open(t)
 	w := workspace(t, s)
@@ -187,7 +293,7 @@ func TestPortableForkHasIndependentHistoryBeforeFirstNativeSession(t *testing.T)
 		t.Fatal(err)
 	}
 	fork, err := s.CommitPortableFork(op.ID)
-	if err != nil || fork.Session.ID == source.SessionID || fork.Session.ThreadID != "" {
+	if err != nil || fork.Session.ID == source.SessionID || fork.Session.ThreadID != "" || fork.Session.ForkActivityAt == nil {
 		t.Fatalf("fork = %+v, %v", fork, err)
 	}
 	copied, _ := s.Session(fork.Session.ID, 0, 100)
