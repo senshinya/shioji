@@ -11,6 +11,7 @@ const (
 	QuotaKindCodex       = "codex"
 	QuotaKindAntigravity = "antigravity"
 	QuotaKindDeepSeek    = "deepseek"
+	QuotaKindClaude      = "claude"
 )
 
 const (
@@ -218,6 +219,10 @@ func QuotaSupportKind(h HarnessInfo) string {
 			if h.Profile.Mode == AgentProfileAccount && (h.Account == nil || h.Account.Mode != "api") {
 				return QuotaKindCodex
 			}
+		case QuotaKindClaude:
+			if h.Profile.Mode == AgentProfileAccount && (h.Account == nil || h.Account.Mode != "api") {
+				return QuotaKindClaude
+			}
 		case QuotaKindDeepSeek:
 			return QuotaKindDeepSeek
 		}
@@ -233,6 +238,14 @@ func QuotaSupportKind(h HarnessInfo) string {
 			return ""
 		}
 		return QuotaKindCodex
+	case QuotaKindClaude:
+		if !h.HasSystemProfile() {
+			return ""
+		}
+		if h.Account != nil && h.Account.Mode == "api" {
+			return ""
+		}
+		return QuotaKindClaude
 	case QuotaKindAntigravity:
 		if !h.HasSystemProfile() {
 			return ""

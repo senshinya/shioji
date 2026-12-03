@@ -17,6 +17,8 @@ const (
 
 type RuntimeInstallation struct {
 	APISetup         bool                 `json:"apiSetup,omitempty"`
+	AutoInstall      bool                 `json:"autoInstall,omitempty"`
+	NoReSignIn       bool                 `json:"noReSignIn,omitempty"`
 	CanRepair        bool                 `json:"canRepair,omitempty"`
 	APIKeyOnly       bool                 `json:"apiKeyOnly,omitempty"`
 	SignInMethods    []SignInMethod       `json:"signInMethods,omitempty"`
@@ -34,6 +36,18 @@ type RuntimeInstallation struct {
 func (info HarnessInfo) CanRepairAPIRuntime() bool {
 	return info.Profile != nil && info.Profile.Authorized && info.Profile.Mode == AgentProfileAPI &&
 		info.Installation != nil && info.Installation.CanRepair
+}
+
+// CanRepairRuntime covers any bound profile or already-authenticated system
+// agent whose managed runtime dependency can be installed without re-signing in.
+func (info HarnessInfo) CanRepairRuntime() bool {
+	if info.Installation == nil || !info.Installation.CanRepair {
+		return false
+	}
+	if info.Profile != nil {
+		return info.Profile.Authorized
+	}
+	return info.Account != nil && (info.Account.State == "authenticated" || info.Account.State == "configured")
 }
 
 type SignInMethod string

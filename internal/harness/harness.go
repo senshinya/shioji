@@ -281,6 +281,12 @@ type InstallationProvider interface {
 type AuthenticationProvider interface {
 	BeginSignIn(context.Context, domain.SignInMethod) (SignIn, domain.SignInChallenge, error)
 }
+
+// SignInProgressProvider extends AuthenticationProvider when sign-in may need
+// to download managed runtime dependencies before presenting its challenge.
+type SignInProgressProvider interface {
+	BeginSignInWithProgress(context.Context, domain.SignInMethod, func(domain.RuntimeSetupProgress)) (SignIn, domain.SignInChallenge, error)
+}
 type SignIn interface {
 	Wait(context.Context) (domain.Readiness, error)
 	Cancel(context.Context) error

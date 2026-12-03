@@ -88,8 +88,46 @@ func TestQuotaSupportKind(t *testing.T) {
 			want: QuotaKindDeepSeek,
 		},
 		{
-			name: "claude excluded",
-			info: HarnessInfo{ID: "claude", Name: "Claude Code"},
+			name: "claude uninstalled placeholder excluded",
+			info: HarnessInfo{ID: AgentClaude, Name: "Claude Code", State: RuntimeUnavailable},
+			want: "",
+		},
+		{
+			name: "claude system subscription supported",
+			info: HarnessInfo{ID: AgentClaude, Name: "Claude Code", State: RuntimeReady, Account: &RuntimeAccount{Mode: "account", State: "authenticated"}},
+			want: QuotaKindClaude,
+		},
+		{
+			name: "claude system api mode excluded",
+			info: HarnessInfo{ID: AgentClaude, Name: "Claude Code", State: RuntimeReady, Account: &RuntimeAccount{Mode: "api", State: "configured"}},
+			want: "",
+		},
+		{
+			name: "claude custom account profile supported",
+			info: HarnessInfo{
+				ID:      "claude-work",
+				Name:    "Claude Work",
+				Profile: &AgentProfile{ID: "claude-work", HarnessID: AgentClaude, Mode: AgentProfileAccount},
+				Account: &RuntimeAccount{Mode: "account", State: "authenticated"},
+			},
+			want: QuotaKindClaude,
+		},
+		{
+			name: "claude custom disabled profile excluded",
+			info: HarnessInfo{
+				ID:      "claude-off",
+				Name:    "Claude Off",
+				Profile: &AgentProfile{ID: "claude-off", HarnessID: AgentClaude, Mode: AgentProfileAccount, Disabled: true},
+			},
+			want: "",
+		},
+		{
+			name: "anthropic custom api profile excluded",
+			info: HarnessInfo{
+				ID:      "anthropic-custom",
+				Name:    "Anthropic Custom",
+				Profile: &AgentProfile{ID: "anthropic-custom", HarnessID: AgentAnthropic, Mode: AgentProfileAPI},
+			},
 			want: "",
 		},
 	}
@@ -102,6 +140,39 @@ func TestQuotaSupportKind(t *testing.T) {
 				t.Fatalf("SupportsQuota mismatch for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestRuntimeRepairAndEffortOverrides(t *testing.T) {
+	if !(AgentProfile{HarnessID: AgentClaude, Mode: AgentProfileAccount}).SupportsEffortOverrides() {
+		t.Fatal("claude account profile should support effort overrides")
+	}
+	if !(HarnessInfo{
+		ID:           AgentClaude,
+		Account:      &RuntimeAccount{Mode: "account", State: "authenticated"},
+		Installation: &RuntimeInstallation{CanRepair: true},
+	}).CanRepairRuntime() {
+		t.Fatal("authenticated system claude with CanRepair should be repairable")
+	}
+	if (HarnessInfo{
+		ID:           AgentClaude,
+		Installation: &RuntimeInstallation{CanRepair: true},
+	}).CanRepairRuntime() {
+		t.Fatal("unauthenticated system claude without bound profile should not trigger runtime repair")
+	}
+	if !(HarnessInfo{
+		ID:           "p1",
+		Profile:      &AgentProfile{ID: "p1", HarnessID: AgentClaude, Mode: AgentProfileAccount, Authorized: true},
+		Installation: &RuntimeInstallation{CanRepair: true},
+	}).CanRepairRuntime() {
+		t.Fatal("authorized account profile with CanRepair should be repairable")
+	}
+	if !(HarnessInfo{
+		ID:           "p2",
+		Profile:      &AgentProfile{ID: "p2", HarnessID: AgentAnthropic, Mode: AgentProfileAPI, Authorized: true},
+		Installation: &RuntimeInstallation{CanRepair: true},
+	}).CanRepairRuntime() {
+		t.Fatal("authorized api profile with CanRepair should remain repairable")
 	}
 }
 

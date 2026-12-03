@@ -72,6 +72,7 @@ func (h HarnessInfo) HasSystemProfile() bool {
 }
 
 const (
+	AgentClaude    = "claude"
 	AgentResponses = "responses"
 	AgentAnthropic = "anthropic"
 )
@@ -106,7 +107,7 @@ type AgentProfile struct {
 }
 
 func (p AgentProfile) SupportsEffortOverrides() bool {
-	return IsCustomAgent(p.HarnessID) || p.HarnessID == "codex"
+	return IsCustomAgent(p.HarnessID) || p.HarnessID == "codex" || p.HarnessID == AgentClaude
 }
 
 type OptionChoice struct {
