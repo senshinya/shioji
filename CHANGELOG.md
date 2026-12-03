@@ -5,9 +5,9 @@
 
 ## [Unreleased]
 
-## [0.11.8] - 2026-12-03
+## [0.12.0] - 2026-12-03
 
-[源码](https://github.com/senshinya/shioji/tree/v0.11.8) · [与上一正式版 v0.11.7 比较](https://github.com/senshinya/shioji/compare/v0.11.7...v0.11.8)
+[源码](https://github.com/senshinya/shioji/tree/v0.12.0) · [与上一正式版 v0.11.7 比较](https://github.com/senshinya/shioji/compare/v0.11.7...v0.12.0)
 
 ### Added
 

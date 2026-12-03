@@ -1,6 +1,6 @@
 # Shioji 发布
 
-当前正式版为 `v0.11.8`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.12.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
@@ -8,7 +8,7 @@
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
 
-v0.11.8 新增 Claude Code 订阅账号、额度和会话导入，支持隔离 Profile 复用用户级配置，补充三种 Agent 的对话运行信息与用量明细，并改善 iPhone／iPad 的设备筛选、远程会话加载和滚动稳定性。Claude Code 订阅、共享配置和新的对话运行信息需要更新所属设备的执行服务。本版沿用协议 2.66 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发并内置同版本正式签名的 macOS 执行服务。
+v0.12.0 新增 Claude Code 订阅账号、额度和会话导入，支持隔离 Profile 复用用户级配置，补充三种 Agent 的对话运行信息与用量明细，并改善 iPhone／iPad 的设备筛选、远程会话加载和滚动稳定性。Claude Code 订阅、共享配置和新的对话运行信息需要更新所属设备的执行服务。本版沿用协议 2.66 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发并内置同版本正式签名的 macOS 执行服务。
 
 v0.11.7 改善会话侧栏排序和分组切换、区分设备可达与执行服务不可用，并修复 Claude Code 追加输入回执、iPhone／iPad 的 Tailnet 前台恢复和待发消息全文预览。更新所属设备的执行服务以获得 Claude Code 修复。本版沿用协议 2.66 和 schema 17。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发并内置同版本正式签名的 macOS 执行服务。
 
