@@ -119,7 +119,7 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
         } else {
             provider = nil
         }
-        return UIContextMenuConfiguration(identifier: row.key as NSString, previewProvider: provider) { [weak self] _ in
+        let actions: UIContextMenuActionProvider? = row.commands.isEmpty ? nil : { [weak self] _ in
             UIMenu(children: row.commands.map { command in
                 UIAction(title: command.title, image: command.symbol.flatMap { UIImage(systemName: $0) },
                          attributes: command.attributes) { [weak self] _ in
@@ -127,6 +127,7 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
                 }
             })
         }
+        return UIContextMenuConfiguration(identifier: row.key as NSString, previewProvider: provider, actionProvider: actions)
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
@@ -205,7 +206,11 @@ private final class QueuedMessageContextPreview: UIViewController {
     override func loadView() {
         let scroll = UIScrollView()
         scroll.backgroundColor = .systemBackground
+        scroll.alwaysBounceVertical = false
         scroll.accessibilityIdentifier = "queuedMessagePreview"
+        let inset: CGFloat = 16
+        let width = min(370, viewport.width - 2 * inset)
+        let contentWidth = max(120, width - 2 * inset)
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 8
@@ -216,6 +221,8 @@ private final class QueuedMessageContextPreview: UIViewController {
             body.adjustsFontForContentSizeCategory = true
             body.textColor = .label
             body.numberOfLines = 0
+            body.lineBreakMode = .byWordWrapping
+            body.preferredMaxLayoutWidth = contentWidth
             body.text = text
             stack.addArrangedSubview(body)
         }
@@ -225,15 +232,18 @@ private final class QueuedMessageContextPreview: UIViewController {
             files.adjustsFontForContentSizeCategory = true
             files.textColor = .secondaryLabel
             files.numberOfLines = 0
+            files.lineBreakMode = .byWordWrapping
+            files.preferredMaxLayoutWidth = contentWidth
             files.text = attachments.joined(separator: "\n")
             stack.addArrangedSubview(files)
         }
-        let inset: CGFloat = 16
-        let width = min(370, viewport.width - 2 * inset)
-        let content = stack.systemLayoutSizeFitting(CGSize(width: width - 2 * inset, height: 0),
-                                                   withHorizontalFittingPriority: .required,
-                                                   verticalFittingPriority: .fittingSizeLevel)
-        preferredContentSize = CGSize(width: width, height: min(ceil(content.height) + 2 * inset, viewport.height / 2))
+        let content = stack.systemLayoutSizeFitting(
+            CGSize(width: contentWidth, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        let maxHeight = max(220, viewport.height * 0.55)
+        preferredContentSize = CGSize(width: width, height: min(ceil(content.height) + 2 * inset, maxHeight))
         scroll.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: inset),

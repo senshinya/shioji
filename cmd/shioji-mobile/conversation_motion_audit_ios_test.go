@@ -743,6 +743,72 @@ func TestAuditMobileQueueProvisionalProjectionAndWorkerIDMatch(t *testing.T) {
 	}
 }
 
+func TestMobileQueueContextPreviewAndCompactHeader(t *testing.T) {
+	sid := "s-queue-preview"
+	detail := makeFilledAuditDetail(sid, 1, true)
+	fullText := "第一行完整待发消息内容\n第二行详细补充说明，确保长按预览能看到全文而不是被单行截断"
+	detail.Queue = domain.QueueState{
+		SessionID: sid,
+		Revision:  3,
+		Items: []domain.QueueItem{
+			{
+				ID: "qi-full",
+				Input: domain.Submission{
+					OperationID: "op-full",
+					Text:        fullText,
+					Attachments: []domain.Attachment{{Name: "report.pdf"}},
+				},
+			},
+		},
+	}
+	a, editor := newAuditMobileApp(sid, detail)
+
+	var frame *contextMenuFrame
+	tester := ui.NewTester(func(c *ui.Context) {
+		frame = queueContextMenuFrame(c)
+		*frame = contextMenuFrame{zoom: c.Zoom()}
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			req := a.queueRequest(c, sid)
+			a.queue(c, nil, s, editor, req, false)
+		})
+	}, 390, 640)
+	tester.Advance(time.Second)
+
+	headerRect, ok := tester.Find("待发队列 · 1 条")
+	if !ok {
+		t.Fatalf("missing queue header, texts=%v", tester.Texts())
+	}
+	listRect, ok := tester.Find("待发消息列表")
+	if !ok {
+		t.Fatal("missing queue item list")
+	}
+	headerBand := listRect.Y - headerRect.Y
+	if headerBand > 26 {
+		t.Fatalf("queue header is taller than expected compact band: header=%v list=%v band=%g", headerRect, listRect, headerBand)
+	}
+
+	if frame == nil || len(frame.rows) != 1 {
+		t.Fatalf("expected 1 context menu row for queued item, got %v", frame)
+	}
+	row := frame.rows[0]
+	if row.Message == nil || row.Message.Text != fullText {
+		t.Fatalf("context preview message text = %+v, want full text %q", row.Message, fullText)
+	}
+	if len(row.Message.Attachments) != 1 || row.Message.Attachments[0] != "report.pdf" {
+		t.Fatalf("context preview attachments = %v, want [report.pdf]", row.Message.Attachments)
+	}
+
+	// Clicking / pressing down must not open a MyGo popup menu on touch-down;
+	// otherwise it cancels UIKit's UIContextMenuInteraction long-press preview.
+	if err := tester.Click("第一行完整待发消息内容 第二行详细补充说明，确保长按预览能看到全文而不是被单行截断"); err != nil {
+		t.Fatal(err)
+	}
+	if items := tester.Menu(); len(items) != 0 {
+		t.Fatalf("queued item opened a touch-down popup menu %v instead of deferring to UIContextMenuInteraction", items)
+	}
+}
+
 // T9: Live tool group expand while following end keeps bottom-follow active with FromEnd=true;
 // folded completed tool group expand schedules pendingReveal and applies KeepRowRevealWithinContent.
 func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {

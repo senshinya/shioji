@@ -49,7 +49,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 		}
 		return height
 	}
-	headerHeight := float32(34)
+	headerHeight := max(float32(24), captionTextSize*c.Preferences().TextScale+10)
 	if motion.display.Paused {
 		headerHeight = mobileTapSize(c)
 	}
@@ -160,19 +160,10 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 							}
 							item := ui.ButtonBase(row).Grow(1).MinWidth(0).Height(rowHeight).
 								Padding(0, 4, 0, 12).AlignItems(ui.Center).KeepFocus().Label(title).Role(ui.RoleButton).
-								Description("轻点查看操作，长按预览完整消息")
+								Description("长按预览完整消息和操作")
 							if present && !local {
 								key := fmt.Sprintf("queue:%q:%q:%q:%q:%d", a.model.Snapshot.DeviceID, sid, entry.ID, a.model.ConnectionEpoch, q.Revision)
 								menu := a.queueContextTarget(parent, session, editor, req, q, index, input)
-								if len(menu.commands) > 0 {
-									item.Menu(func(actions *ui.Menu) {
-										for _, command := range menu.commands {
-											if actions.Item(command.Title).Disabled(command.Disabled).Chosen() {
-												command.run()
-											}
-										}
-									})
-								}
 								queueContextMenuFrame(c).add(item, key, menu, panel, list, slot)
 							}
 							item.Children(func() {
