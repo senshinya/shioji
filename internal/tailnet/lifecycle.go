@@ -53,6 +53,7 @@ func (n *Node) closeServer() {
 	n.mu.Lock()
 	s := n.server
 	n.server = nil
+	n.resetting = false
 	retiring := n.detachOutboundLocked()
 	for _, b := range n.bridges {
 		b.Drop()
@@ -71,7 +72,7 @@ func (n *Node) closeServer() {
 // Only provisional credentials are discarded. Existing enrolled keys are untouched.
 func (n *Node) retirePending() error {
 	n.closeServer()
-	n.staging = false
+	n.setStaging(false)
 	return os.RemoveAll(filepath.Join(n.directory, "pending"))
 }
 func (s *encryptedStore) promote(path string) error {

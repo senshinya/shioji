@@ -246,23 +246,34 @@ func main() {
 
 const mobileBackgroundResyncThreshold = 10 * time.Second
 
+func (a *mobileApp) handleForegroundResume(now time.Time) {
+	if a.backgroundedAt.IsZero() {
+		return
+	}
+	away := now.Sub(a.backgroundedAt)
+	a.backgroundedAt = time.Time{}
+	if away >= mobileBackgroundResyncThreshold {
+		a.backgroundResyncAt = now
+		a.cancelSessionCatalogRefreshes()
+		a.resetTailnetForForeground()
+		a.resyncPoolDevicesAfterBackground()
+		return
+	}
+	if a.tailnetNeedsBackgroundReset() {
+		a.backgroundResyncAt = now
+		a.cancelSessionCatalogRefreshes()
+		a.resetTailnetForForeground()
+		a.resyncTailnetPoolDevicesAfterBackground()
+	}
+}
+
 func (a *mobileApp) start() {
 	a.startTailnet()
 	mygo.Power.OnSuspend(func() {
 		a.backgroundedAt = time.Now().Round(0)
 	})
 	mygo.Power.OnResume(func() {
-		away := time.Duration(0)
-		if !a.backgroundedAt.IsZero() {
-			away = time.Now().Round(0).Sub(a.backgroundedAt)
-			a.backgroundedAt = time.Time{}
-		}
-		if away >= mobileBackgroundResyncThreshold {
-			a.backgroundResyncAt = time.Now()
-			a.cancelSessionCatalogRefreshes()
-			a.wakeTailnetForForeground()
-			a.resyncPoolDevicesAfterBackground()
-		}
+		a.handleForegroundResume(time.Now().Round(0))
 	})
 	mygo.App.OnDidBecomeActive(func() {
 		a.replyActivation++

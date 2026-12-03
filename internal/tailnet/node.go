@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/health"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tsconst"
 	"tailscale.com/tsnet"
 )
 
@@ -47,20 +49,22 @@ type routeKey struct {
 	port          int
 }
 type Node struct {
-	inbound       *inboundForwarder
-	forwarding    bool
-	outboundOnly  bool
-	staging       bool
-	directory     string
-	secret        func() ([]byte, error)
-	actions       chan Action
-	mu            sync.Mutex
-	server        *tsnet.Server
-	status        Snapshot
-	bridges       map[routeKey]*bridge
-	outbound      map[*outboundStream]routeKey
-	bridgeDir     string
-	startOverride func(hostname string, staging bool) (*local.Client, error)
+	inbound               *inboundForwarder
+	forwarding            bool
+	outboundOnly          bool
+	staging               bool
+	resetting             bool
+	directory             string
+	secret                func() ([]byte, error)
+	actions               chan Action
+	mu                    sync.Mutex
+	server                *tsnet.Server
+	status                Snapshot
+	bridges               map[routeKey]*bridge
+	outbound              map[*outboundStream]routeKey
+	bridgeDir             string
+	startOverride         func(hostname string, staging bool) (*local.Client, error)
+	healthRestartOverride func() bool
 }
 
 func New(directory string, secret func() ([]byte, error)) *Node {
@@ -120,9 +124,11 @@ var (
 )
 
 const (
-	maxConcurrentPings   = 4
-	pingRefreshInterval  = 15 * time.Second
-	pollOfflineThreshold = 3
+	maxConcurrentPings       = 4
+	pingRefreshInterval      = 15 * time.Second
+	pollOfflineThreshold     = 3
+	resetMinInterval         = 2 * time.Second
+	healthRestartMinInterval = 15 * time.Second
 )
 
 type pollFailureTracker struct {
@@ -226,7 +232,7 @@ func closeOutboundStreams(streams []net.Conn) {
 }
 
 func (n *Node) canDialPeerLocked(id, address string) bool {
-	if id == "" || n.status.State != "Running" {
+	if id == "" || n.resetting || n.status.State != "Running" {
 		return false
 	}
 	for _, peer := range n.status.Peers {
@@ -240,6 +246,9 @@ func (n *Node) canDialPeerLocked(id, address string) bool {
 func (n *Node) dialErrorLocked(id, address string) error {
 	if id == "" {
 		return errors.New("Tailnet 设备不可达或地址已改变")
+	}
+	if n.resetting {
+		return ErrTailnetStarting
 	}
 	if n.server == nil || n.status.State != "Running" {
 		switch n.status.State {
@@ -268,6 +277,66 @@ func (n *Node) WakeNetwork() bool {
 	return n.Do(Action{Kind: "wake"})
 }
 
+// ResetNetwork rebuilds the embedded tsnet server in place from persisted
+// credentials so wireguard-go receive loops and netmon/DERP/control sockets
+// recover cleanly after OS suspension (e.g. iOS background socket reclamation).
+func (n *Node) ResetNetwork() bool {
+	n.mu.Lock()
+	markResetting := n.server != nil && !n.staging
+	if markResetting {
+		n.resetting = true
+	}
+	n.mu.Unlock()
+	if !n.Do(Action{Kind: "reset"}) {
+		if markResetting {
+			n.clearResetting()
+		}
+		return false
+	}
+	return true
+}
+
+func (n *Node) clearResetting() {
+	n.mu.Lock()
+	n.resetting = false
+	n.mu.Unlock()
+}
+
+func (n *Node) setStaging(staging bool) {
+	n.mu.Lock()
+	n.staging = staging
+	n.mu.Unlock()
+}
+
+// needsServerRestart reports whether the embedded tsnet instance has entered a
+// non-recoverable socket state (such as wireguard-go's RoutineReceiveIncoming
+// exiting after iOS defuncts UDP sockets in the background).
+func (n *Node) needsServerRestart() bool {
+	if n.healthRestartOverride != nil {
+		return n.healthRestartOverride()
+	}
+	n.mu.Lock()
+	s := n.server
+	n.mu.Unlock()
+	if s == nil {
+		return false
+	}
+	sys := s.Sys()
+	if sys == nil {
+		return false
+	}
+	ht, ok := sys.HealthTracker.GetOK()
+	if !ok || ht == nil {
+		return false
+	}
+	state := ht.CurrentState()
+	if state == nil {
+		return false
+	}
+	_, broken := state.Warnings[health.WarnableCode(tsconst.HealthWarnableMagicsockReceiveFuncError)]
+	return broken
+}
+
 func (n *Node) wakeNetworkStack() {
 	n.mu.Lock()
 	s := n.server
@@ -279,7 +348,24 @@ func (n *Node) wakeNetworkStack() {
 	if sys == nil {
 		return
 	}
-	if nm, ok := sys.NetMon.GetOK(); ok && nm != nil {
+	nm, hasNM := sys.NetMon.GetOK()
+	if ms, ok := sys.MagicSock.GetOK(); ok && ms != nil {
+		anyUp := true
+		if hasNM && nm != nil {
+			anyUp = nm.InterfaceState().AnyInterfaceUp()
+		}
+		if anyUp {
+			// Cycle networkUp around Rebind so defunct DERP connections are closed
+			// before Rebind (avoiding stale rebind ping races) and home DERP is
+			// re-established cleanly on the rebound sockets.
+			ms.SetNetworkUp(false)
+			ms.Rebind()
+			ms.SetNetworkUp(true)
+		} else {
+			ms.Rebind()
+		}
+	}
+	if hasNM && nm != nil {
 		nm.InjectEvent()
 	}
 	if ms, ok := sys.MagicSock.GetOK(); ok && ms != nil {
@@ -455,6 +541,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 	measurements := map[string]peerMeasurement{}
 	var retry startupRetry
 	var pollFailures pollFailureTracker
+	var lastRestartAt time.Time
 	watchEvents := make(chan struct{}, 1)
 	var watchCancel context.CancelFunc
 	stopWatch := func() {
@@ -597,7 +684,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 					fail("无法保存网络身份，请重试")
 					return
 				}
-				n.staging = false
+				n.setStaging(false)
 			}
 			intent = nodeIntent{Mode: "connected", Hostname: s.Hostname, Forwarding: intent.Forwarding}
 			if e = writeIntent(n.directory, intent); e != nil {
@@ -610,6 +697,24 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		}
 		last = s
 		n.publish(s, changed)
+	}
+	restartServer := func() {
+		lastRestartAt = time.Now()
+		retry.clear()
+		setClient(nil)
+		clear(measurements)
+		last = Snapshot{State: "Starting", Hostname: hostname, OperationID: operation}
+		n.publish(last, changed)
+		n.closeServer()
+		started, startErr := n.start(hostname, false)
+		if startErr != nil {
+			retry.fail(startErr, time.Now())
+			last.State, last.Error = "Offline", startErr.Error()
+			n.publish(last, changed)
+			return
+		}
+		operationError = ""
+		setClient(started)
 	}
 	if intent.Mode == "connected" {
 		if _, statErr := os.Stat(filepath.Join(n.directory, "identity")); statErr == nil {
@@ -683,39 +788,58 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				}
 			case "wake":
 				// Re-check interfaces and DERP/direct paths after mobile background suspension.
+				// If wireguard-go's receive loop exited after OS socket reclamation, in-place
+				// Rebind cannot revive it; rebuild the embedded server instead.
+				if lc != nil && !n.staging && intent.Mode == "connected" && n.needsServerRestart() &&
+					(lastRestartAt.IsZero() || time.Since(lastRestartAt) >= healthRestartMinInterval) {
+					restartServer()
+					wakeFresh = true
+					break
+				}
 				n.wakeNetworkStack()
 				wakeFresh = true
 				if lc == nil {
 					if intent.Mode == "connected" && retry.pending() {
-						retry.clear()
-						last = Snapshot{State: "Starting", Hostname: hostname, OperationID: operation}
-						n.publish(last, changed)
-						started, startErr := n.start(hostname, false)
-						if startErr != nil {
-							retry.fail(startErr, time.Now())
-							last.State, last.Error = "Offline", startErr.Error()
-							n.publish(last, changed)
-						} else {
-							operationError = ""
-							setClient(started)
-						}
+						restartServer()
 					} else {
 						n.publish(last, changed)
 					}
 				}
+			case "reset":
+				n.clearResetting()
+				if n.staging || intent.Mode != "connected" {
+					if lc == nil {
+						n.publish(last, changed)
+					}
+					break
+				}
+				if lc != nil {
+					if !lastRestartAt.IsZero() && time.Since(lastRestartAt) < resetMinInterval {
+						n.wakeNetworkStack()
+						wakeFresh = true
+						break
+					}
+					restartServer()
+					wakeFresh = true
+				} else if retry.pending() {
+					restartServer()
+					wakeFresh = true
+				} else {
+					n.publish(last, changed)
+				}
 			case "join":
 				// A new browser enrollment gets its own provisional keys. A canceled URL
 				// can never authorize a later attempt or overwrite the old enrolled node.
+				setClient(nil)
 				if err = n.retirePending(); err == nil {
 					clear(measurements)
-					setClient(nil)
 					hostname = a.Hostname
 					if hostname == "" {
 						hostname = "shioji-mac"
 					}
 					last = Snapshot{State: "Starting", OperationID: operation, Authorizing: true}
 					n.publish(last, changed)
-					n.staging = true
+					n.setStaging(true)
 					var started *local.Client
 					started, err = n.start(hostname, true)
 					if err == nil {
@@ -729,8 +853,8 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			case "resume":
 				retry.clear()
 				if n.staging {
-					err = n.retirePending()
 					setClient(nil)
+					err = n.retirePending()
 				}
 				if err == nil {
 					hostname = intent.Hostname
@@ -760,8 +884,8 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				retry.clear()
 				login = false
 				if n.staging {
-					err = n.retirePending()
 					setClient(nil)
+					err = n.retirePending()
 				}
 				if err == nil && intent.Mode == "connected" {
 					var started *local.Client
@@ -775,12 +899,12 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			case "pause":
 				retry.clear()
 				login = false
+				setClient(nil)
 				if n.staging {
 					err = n.retirePending()
 				} else {
 					n.closeServer()
 				}
-				setClient(nil)
 				intent = nodeIntent{Mode: "paused", Hostname: hostname, Forwarding: intent.Forwarding}
 				if err == nil {
 					err = writeIntent(n.directory, intent)
@@ -794,6 +918,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				if lc != nil {
 					err = lc.Logout(call)
 				}
+				setClient(nil)
 				if n.staging {
 					e := n.retirePending()
 					if err == nil {
@@ -802,7 +927,6 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				} else {
 					n.closeServer()
 				}
-				setClient(nil)
 				intent = nodeIntent{Mode: "signed-out", Hostname: hostname, Forwarding: intent.Forwarding}
 				if err == nil {
 					err = writeIntent(n.directory, intent)
@@ -848,6 +972,10 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			n.mu.Lock()
 			n.pruneBridgesLocked(time.Now())
 			n.mu.Unlock()
+			if lc != nil && !n.staging && intent.Mode == "connected" && n.needsServerRestart() &&
+				(lastRestartAt.IsZero() || time.Since(lastRestartAt) >= healthRestartMinInterval) {
+				restartServer()
+			}
 			if lc == nil && intent.Mode == "connected" && retry.due(time.Now()) {
 				var started *local.Client
 				started, err = n.start(hostname, false)
@@ -980,6 +1108,7 @@ func (n *Node) Close() {
 		n.inbound = nil
 	}
 	n.server = nil
+	n.resetting = false
 	retiring := n.detachOutboundLocked()
 	for _, b := range n.bridges {
 		b.Close()

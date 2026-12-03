@@ -314,6 +314,27 @@ func (a *mobileApp) wakeTailnetForForeground() {
 	root.wakePoolRoutes()
 }
 
+func (a *mobileApp) tailnetNeedsBackgroundReset() bool {
+	root := a.splitRoot()
+	if root.tailnetNode == nil {
+		return false
+	}
+	switch root.tailnetStatus.State {
+	case "NotStarted", "Stopped", "NeedsLogin", "NeedsMachineAuth":
+		return false
+	default:
+		return !root.tailnetStatus.Authorizing
+	}
+}
+
+func (a *mobileApp) resetTailnetForForeground() {
+	root := a.splitRoot()
+	if root.tailnetNode != nil {
+		root.tailnetNode.ResetNetwork()
+	}
+	root.wakePoolRoutes()
+}
+
 func (a *mobileApp) tailnetLastPeersPath() string {
 	return filepath.Join(a.rootDirectory, "tailnet-last-peers.json")
 }

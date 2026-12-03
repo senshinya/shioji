@@ -174,8 +174,14 @@ func (a *mobileApp) retryConnection() {
 	if a.preview {
 		a.model.Connected, a.model.ConnectionPhase = true, app.ConnectionIdle
 		a.model.ConnectionError = ""
-	} else if (a.controller == nil || !a.controller.Do(app.Job{Method: "$reconnect"})) && a.endpoint.Address != "" {
-		a.connect(a.endpoint)
+	} else {
+		root := a.splitRoot()
+		if a.endpoint.TailnetPeerID != "" || deviceHasTailnetRoute(root.savedDevice(a.endpoint.DeviceID)) {
+			root.wakeTailnetForForeground()
+		}
+		if (a.controller == nil || !a.controller.Do(app.Job{Method: "$reconnect"})) && a.endpoint.Address != "" {
+			a.connect(a.endpoint)
+		}
 	}
 	a.refresh()
 }

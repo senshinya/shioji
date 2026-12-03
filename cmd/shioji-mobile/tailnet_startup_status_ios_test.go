@@ -580,3 +580,140 @@ func TestEmptySessionListConnectionStatusAggregatesDevicesAndTailnet(t *testing.
 		t.Fatalf("scoped offline device status = %q, want 连接不可用", got)
 	}
 }
+
+func TestHandleForegroundResumeResetsTailnetAndProtectsColdLaunch(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+
+	// 1. Cold launch (backgroundedAt is zero) must NOT reset Tailnet or set backgroundResyncAt.
+	root := newTestPoolApp(t)
+	node := tailnet.NewOutboundNode(t.TempDir(), nil)
+	root.tailnetNode = node
+	root.tailnetStatus = tailnet.Snapshot{State: "Running"}
+	root.handleForegroundResume(now)
+	if !root.backgroundResyncAt.IsZero() {
+		t.Fatal("cold launch unexpectedly set backgroundResyncAt")
+	}
+
+	// 2. Brief background (< 10s) when Tailnet is Stopped/NotStarted must NOT
+	// set backgroundResyncAt or disturb direct-SSH-only connections.
+	root.tailnetStatus = tailnet.Snapshot{State: "Stopped"}
+	root.backgroundedAt = now.Add(-3 * time.Second)
+	root.handleForegroundResume(now)
+	if !root.backgroundResyncAt.IsZero() {
+		t.Fatal("brief background with paused Tailnet unexpectedly triggered resync")
+	}
+	if !root.backgroundedAt.IsZero() {
+		t.Fatal("handleForegroundResume did not clear backgroundedAt")
+	}
+
+	// 3. Brief background (< 10s) with active Tailnet must reset Tailnet and
+	// resync Tailnet-active pool devices without disturbing connected direct SSH devices.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	root = newTestPoolApp(t)
+	root.tailnetNode = tailnet.NewOutboundNode(t.TempDir(), nil)
+	root.tailnetStatus = tailnet.Snapshot{State: "Running"}
+
+	directEP := mobileclient.Endpoint{DeviceID: "lan", Address: "192.168.1.10:22", User: "alice"}
+	tnEP := mobileclient.Endpoint{DeviceID: "studio", Address: "100.64.0.10:22", User: "alice", TailnetPeerID: "peer-studio"}
+	root.savedDevices.Devices = []savedMobileDevice{
+		{Slot: "lan", Name: "LAN", Endpoint: directEP},
+		{Slot: "studio", Name: "Studio", Endpoint: tnEP},
+	}
+
+	var directDials, tnDials atomic.Int32
+	startConnectedDev := func(ep mobileclient.Endpoint, dials *atomic.Int32) *mobileApp {
+		ctrl := app.NewController(t.TempDir())
+		ctrl.ExpectedDeviceID = ep.DeviceID
+		ctrl.Dial = func(call context.Context) (net.Conn, error) {
+			dials.Add(1)
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				stop := context.AfterFunc(ctx, func() { server.Close() })
+				defer stop()
+				codec, _, err := protocol.WelcomeWorker(server, ep.DeviceID, "gen-1", domain.WorkerBuild{})
+				if err != nil {
+					return
+				}
+				for {
+					var f protocol.Frame
+					if codec.Read(&f) != nil {
+						return
+					}
+					body := []byte(`{}`)
+					switch f.Method {
+					case "snapshot":
+						body = []byte(fmt.Sprintf(`{"deviceId":%q,"generation":"gen-1","sequence":1}`, ep.DeviceID))
+					case "readiness":
+						body = []byte(`{"state":"ready"}`)
+					case "events.watch":
+						<-ctx.Done()
+						return
+					}
+					if codec.Write(protocol.Frame{Type: "result", ID: f.ID, DeviceID: f.DeviceID, Epoch: f.Epoch, Body: body}) != nil {
+						return
+					}
+				}
+			}()
+			return client, nil
+		}
+		dev := &mobileApp{
+			mobileShared: root.mobileShared,
+			owner:        root,
+			endpoint:     ep,
+			model:        app.NewModel(),
+			controller:   ctrl,
+		}
+		dev.model.Snapshot.DeviceID = ep.DeviceID
+		root.poolDevices[ep.DeviceID] = dev
+		go ctrl.Run(ctx)
+		for !dev.model.Connected {
+			select {
+			case u := <-ctrl.Updates:
+				u(dev.model)
+			case <-ctx.Done():
+				t.Fatalf("device %s did not connect", ep.DeviceID)
+			}
+		}
+		return dev
+	}
+
+	directDev := startConnectedDev(directEP, &directDials)
+	tnDev := startConnectedDev(tnEP, &tnDials)
+	directBefore := directDials.Load()
+	tnBefore := tnDials.Load()
+
+	// Brief 3s background resume: Tailnet device reconnects, direct SSH stays untouched.
+	root.backgroundedAt = now.Add(-3 * time.Second)
+	root.handleForegroundResume(now)
+	if root.backgroundResyncAt.IsZero() {
+		t.Fatal("brief background with active Tailnet did not set backgroundResyncAt")
+	}
+
+	waitForDial := func(dev *mobileApp, counter *atomic.Int32, wantMin int32) {
+		deadline := time.Now().Add(2 * time.Second)
+		for counter.Load() < wantMin {
+			select {
+			case u := <-dev.controller.Updates:
+				u(dev.model)
+			case <-time.After(15 * time.Millisecond):
+				if time.Now().After(deadline) {
+					t.Fatalf("device %s dials = %d, want >= %d", dev.endpoint.DeviceID, counter.Load(), wantMin)
+				}
+			}
+		}
+	}
+	waitForDial(tnDev, &tnDials, tnBefore+1)
+	if got := directDials.Load(); got != directBefore {
+		t.Fatalf("brief background disturbed direct SSH device (dials %d -> %d)", directBefore, got)
+	}
+
+	// Long 15s background resume: BOTH direct SSH and Tailnet devices resync.
+	directBefore = directDials.Load()
+	tnBefore = tnDials.Load()
+	root.backgroundedAt = now.Add(-15 * time.Second)
+	root.handleForegroundResume(now)
+	waitForDial(directDev, &directDials, directBefore+1)
+	waitForDial(tnDev, &tnDials, tnBefore+1)
+}

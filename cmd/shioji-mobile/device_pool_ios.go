@@ -679,6 +679,24 @@ func (a *mobileApp) resyncPoolDevicesAfterBackground() {
 	}
 }
 
+func (a *mobileApp) resyncTailnetPoolDevicesAfterBackground() {
+	for _, dev := range a.allPoolDevices() {
+		if dev.preview {
+			continue
+		}
+		usesTailnet := dev.activeEndpoint().TailnetPeerID != "" ||
+			(!dev.model.Connected && deviceHasTailnetRoute(a.savedDevice(dev.endpoint.DeviceID)))
+		if !usesTailnet {
+			continue
+		}
+		if dev.controller != nil {
+			dev.controller.ResumeFromBackground()
+		} else if !dev.model.Connected && dev.endpoint.Address != "" {
+			dev.connect(dev.endpoint)
+		}
+	}
+}
+
 func (a *mobileApp) updatePoolAuthenticatedPaths() {
 	root := a.splitRoot()
 	for _, dev := range root.allPoolDevices() {
