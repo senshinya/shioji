@@ -889,13 +889,16 @@ func (c *Controller) Run(ctx context.Context) {
 				state.Message = e.Error()
 				publishService(state)
 				return
-			} else if prior != nil {
+			} else if prior != nil || client.Worker != nil && client.Worker.Managed {
 				call, cancel := context.WithTimeout(ctx, 3*time.Second)
 				state, e := observer.observe(call, client, candidate)
 				cancel()
 				if state != nil {
 					if e != nil {
 						state.Message = e.Error()
+					}
+					if candidateError != nil {
+						state.Phase, state.Message = WorkerUpdateFailed, candidateError.Error()
 					}
 					publishService(state)
 				}
@@ -2208,12 +2211,12 @@ func (c *Controller) Run(ctx context.Context) {
 				cancel()
 				if err == nil {
 					client.Worker = &current
+					observeWorkerBuild()
+					continue
 				}
 				next := serviceFor(&current, candidate)
-				if err != nil {
-					next.Phase = WorkerUpdateFailed
-					next.Message = err.Error()
-				}
+				next.Phase = WorkerUpdateFailed
+				next.Message = err.Error()
 				if candidateError != nil {
 					next.Phase = WorkerUpdateFailed
 					next.Message = candidateError.Error()
@@ -2581,6 +2584,9 @@ func (c *Controller) Run(ctx context.Context) {
 			if service != nil && service.OperationID != "" &&
 				(service.Phase == WorkerUpdating || service.Phase == WorkerWaiting) &&
 				time.Since(lastUpgradeObservation) >= 3*time.Second {
+				observeWorkerBuild()
+			} else if (client.Worker != nil && client.Worker.Managed || service != nil && service.OperationID != "") &&
+				time.Since(lastUpgradeObservation) >= 15*time.Second {
 				observeWorkerBuild()
 			}
 			if service != nil && service.Phase == WorkerUpdating && !updateStarted.IsZero() && time.Since(updateStarted) > 35*time.Second {

@@ -409,7 +409,95 @@ func TestBlockedUpgradeDoesNotTrustDetachedKnownBuild(t *testing.T) {
 	}
 }
 
-func TestSameBuildRetryKeepsAppliedWorkerCurrent(t *testing.T) {
+func TestRejectedWorkerReceiptFollowsApplied(t *testing.T) {
+	t.Run("same-build-rejection", func(t *testing.T) {
+		testRejectedWorkerReceiptFollowsApplied(t, "current", "current", true)
+	})
+	t.Run("rejected-before-different-build-applied", func(t *testing.T) {
+		testRejectedWorkerReceiptFollowsApplied(t, "old", "abandoned-candidate", true)
+	})
+	t.Run("current-build-still-matches-rejected-upgrade-source", func(t *testing.T) {
+		testRejectedWorkerReceiptFollowsApplied(t, "current", "new", false)
+	})
+	t.Run("unknown-source-build", func(t *testing.T) {
+		testRejectedWorkerReceiptFollowsApplied(t, "", "legacy-candidate", false)
+	})
+}
+
+func TestWorkerUpgradeFollowsLatestDeviceReceipt(t *testing.T) {
+	current := domain.WorkerBuild{BuildID: "current", Lifecycle: 1, Managed: true, SafeUpdate: true}
+	now := time.Now()
+	old := supervisor.Operation{DeviceID: "device", Created: now.Add(-time.Minute), Phase: "applied",
+		Input: domain.WorkerReplacement{ID: "old", BuildID: "old-build"}}
+	applied := supervisor.Operation{DeviceID: "device", Created: now, Phase: "applied",
+		Input: domain.WorkerReplacement{ID: "latest", BuildID: current.BuildID}}
+	waiting := supervisor.Operation{DeviceID: "device", Created: now, Phase: "waiting",
+		Input: domain.WorkerReplacement{ID: "latest", ExpectedBuildID: current.BuildID, BuildID: "next"}}
+	for _, tc := range []struct {
+		name      string
+		prior     *supervisor.Operation
+		latest    supervisor.Operation
+		wantPhase WorkerUpdatePhase
+	}{
+		{"first connection", nil, applied, WorkerCurrent},
+		{"stale applied receipt", &old, applied, WorkerCurrent},
+		{"newer operation waiting", &old, waiting, WorkerWaiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			u := workerUpgradeClient{directory: t.TempDir(), device: "device"}
+			if tc.prior != nil {
+				if err := u.save(&workerUpgradeRecord{DeviceID: u.device, Input: tc.prior.Input, Operation: tc.prior}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, b := net.Pipe()
+			go func() {
+				defer b.Close()
+				codec, _, err := protocol.Welcome(b, u.device, current)
+				if err != nil {
+					return
+				}
+				for {
+					var f protocol.Frame
+					if codec.Read(&f) != nil {
+						return
+					}
+					var request struct{ ID string }
+					if f.Method != "worker.update.status" || json.Unmarshal(f.Body, &request) != nil {
+						t.Errorf("expected receipt status request, got %s", f.Method)
+						return
+					}
+					if request.ID == "" {
+						result(codec, f, tc.latest)
+					} else if tc.prior != nil && request.ID == tc.prior.Input.ID {
+						result(codec, f, tc.prior)
+					} else {
+						t.Errorf("unexpected receipt ID: %s", request.ID)
+						return
+					}
+				}
+			}()
+			client, err := protocol.Connect(ctx, a, u.device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			state, err := u.observe(ctx, client, &current)
+			if err != nil || state.Phase != tc.wantPhase || state.OperationID != tc.latest.Input.ID {
+				t.Fatalf("latest receipt was not reflected: state=%+v err=%v", state, err)
+			}
+			r, err := u.load()
+			if err != nil || r == nil || r.Input.ID != tc.latest.Input.ID {
+				t.Fatalf("latest receipt was not persisted: record=%+v err=%v", r, err)
+			}
+		})
+	}
+}
+
+func testRejectedWorkerReceiptFollowsApplied(t *testing.T, source, target string, shouldFollow bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	build := domain.WorkerBuild{BuildID: "current", SafeUpdate: true, Lifecycle: 1}
@@ -420,7 +508,7 @@ func TestSameBuildRetryKeepsAppliedWorkerCurrent(t *testing.T) {
 	u := workerUpgradeClient{directory: t.TempDir(), device: "device"}
 	rejected := workerUpgradeRecord{
 		DeviceID: "device", Rejected: true, Error: "执行服务版本已变化，请重新检查",
-		Input: domain.WorkerReplacement{ID: "rejected", ExpectedBuildID: "current", BuildID: "current"},
+		Input: domain.WorkerReplacement{ID: "rejected", ExpectedBuildID: source, BuildID: target},
 	}
 	if err := u.save(&rejected); err != nil {
 		t.Fatal(err)
@@ -458,13 +546,23 @@ func TestSameBuildRetryKeepsAppliedWorkerCurrent(t *testing.T) {
 	}
 	defer client.Close()
 
-	state, err := u.observe(ctx, client, &build)
+	candidate := build
+	if !shouldFollow {
+		candidate.BuildID = target
+	}
+	state, err := u.observe(ctx, client, &candidate)
 	if err != nil || state.Phase != WorkerUpdateFailed || state.OperationID != "rejected" {
 		t.Fatalf("unconfirmed update hid the rejected receipt: state=%+v err=%v", state, err)
 	}
-	state, err = u.observe(ctx, client, &build)
+	state, err = u.observe(ctx, client, &candidate)
+	if !shouldFollow {
+		if err != nil || state.Phase != WorkerUpdateFailed || state.OperationID != "rejected" {
+			t.Fatalf("an applied receipt displaced a rejection without evidence the writer changed: state=%+v err=%v", state, err)
+		}
+		return
+	}
 	if err != nil || state.Phase != WorkerCurrent || state.OperationID != "applied" || state.Message != "" {
-		t.Fatalf("same-build rejection masked the applied update: state=%+v err=%v", state, err)
+		t.Fatalf("a stale rejection masked the applied update: state=%+v err=%v", state, err)
 	}
 	state, err = u.update(ctx, client, &build, true, "when-idle", false)
 	if err != nil || state.Phase != WorkerCurrent || state.OperationID != "applied" || state.Message != "" {

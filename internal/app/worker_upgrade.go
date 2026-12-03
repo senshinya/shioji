@@ -160,14 +160,15 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 	if err != nil {
 		return nil, err
 	}
-	if r == nil {
-		return u.baseService(current, candidate), nil
-	}
 	query := func(id string) (supervisor.Operation, error) {
 		var op supervisor.Operation
 		var e error
-		if (r.Input.SchemaMigration || r.Input.RuntimeHandoff) && u.control != nil {
-			return u.control(ctx, "status", id)
+		useControl := u.control != nil && (client == nil || r != nil && (r.Input.SchemaMigration || r.Input.RuntimeHandoff))
+		if useControl {
+			op, e = u.control(ctx, "status", id)
+			if e == nil || id != "" || client == nil {
+				return op, e
+			}
 		}
 		if client != nil {
 			e = client.Call(ctx, "worker.update.status", struct {
@@ -176,27 +177,76 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 		} else {
 			e = errors.New("business writer unavailable")
 		}
-		if e != nil && u.control != nil {
+		if e != nil && u.control != nil && !useControl {
 			op, e = u.control(ctx, "status", id)
 		}
 		return op, e
 	}
+	followLatest := func(actual supervisor.Operation) (*WorkerService, error) {
+		if client == nil || client.DeviceID != u.device || actual.DeviceID != u.device ||
+			actual.Input.ID == "" || r != nil && actual.Input.ID == r.Input.ID {
+			return nil, nil
+		}
+		switch actual.Phase {
+		case "applied":
+			if current == nil || current.BuildID == "" || actual.Input.BuildID != current.BuildID {
+				return nil, nil
+			}
+		case "failed", "rolled-back":
+		case "blocked":
+			// The latest status may overlay a supervisor health error onto
+			// a completed receipt. Only persist a blocked operation itself.
+			receipt, e := query(actual.Input.ID)
+			if e != nil || receipt.DeviceID != actual.DeviceID || receipt.Input != actual.Input || receipt.Phase != "blocked" {
+				return nil, nil
+			}
+			actual = receipt
+		case "preparing", "installing", "waiting", "switching", "migrating", "restarting", "observing", "rollback-stop":
+			if actual.Created.IsZero() || r != nil && r.Operation != nil && !actual.Created.After(r.Operation.Created) {
+				return nil, nil
+			}
+		default: // Health transitions are not operation receipts.
+			return nil, nil
+		}
+		// A different accepted receipt moves the current pointer without
+		// overwriting the history of the original operation.
+		confirmed := &workerUpgradeRecord{DeviceID: u.device, Input: actual.Input, Operation: &actual}
+		if e := u.save(confirmed); e != nil {
+			return u.upgradeService(current, candidate, r), e
+		}
+		return u.upgradeService(current, candidate, confirmed), nil
+	}
+	if r == nil {
+		if client != nil {
+			if actual, e := query(""); e == nil {
+				if state, e := followLatest(actual); state != nil || e != nil {
+					return state, e
+				}
+			}
+		}
+		return u.baseService(current, candidate), nil
+	}
 	if r.Rejected {
 		state := u.upgradeService(current, candidate, r)
-		if client == nil || client.DeviceID != u.device || current == nil || current.BuildID == "" ||
-			r.RepairOf != "" || r.Input.ExpectedBuildID != current.BuildID || r.Input.BuildID != current.BuildID {
+		if client == nil || client.DeviceID != u.device || current == nil || current.BuildID == "" {
+			return state, nil
+		}
+		// A refusal for a still-needed upgrade is current until the writer
+		// advances or the running build matches this client's available build.
+		sameBuild := r.Input.ExpectedBuildID == current.BuildID && r.Input.BuildID == current.BuildID
+		writerAdvanced := r.Input.ExpectedBuildID != "" && r.Input.ExpectedBuildID != current.BuildID
+		bundleCurrent := candidate != nil && candidate.BuildID == current.BuildID
+		if !sameBuild && !writerAdvanced && !bundleCurrent {
 			return state, nil
 		}
 		actual, e := query("")
-		if e != nil || actual.DeviceID != u.device || actual.Phase != "applied" ||
-			actual.Input.ID == "" || actual.Input.ID == r.Input.ID || actual.Input.BuildID != current.BuildID {
+		if e != nil {
 			return state, nil
 		}
-		confirmed := &workerUpgradeRecord{DeviceID: u.device, Input: actual.Input, Operation: &actual}
-		if e = u.save(confirmed); e != nil {
-			return state, e
+		if next, e := followLatest(actual); next != nil || e != nil {
+			return next, e
 		}
-		return u.upgradeService(current, candidate, confirmed), nil
+		return state, nil
 	}
 	op, err := query(r.Input.ID)
 	if err != nil && r.RepairOf == "" {
@@ -207,35 +257,40 @@ func (u workerUpgradeClient) observe(ctx context.Context, client *protocol.Clien
 			if e = u.save(r); e != nil {
 				return u.upgradeService(current, candidate, r), e
 			}
-			r = &workerUpgradeRecord{DeviceID: u.device, Input: active.Input, Operation: &active}
+			r = &workerUpgradeRecord{DeviceID: u.device, Input: active.Input}
 			op = active
 			err = nil
 		}
 	}
 	if err != nil {
+		if r.Operation != nil && r.Operation.Terminal() {
+			if actual, e := query(""); e == nil {
+				if state, e := followLatest(actual); state != nil || e != nil {
+					return state, e
+				}
+			}
+		}
 		return u.upgradeService(current, candidate, r), err
 	}
 	if op.Input != r.Input || op.DeviceID != u.device {
 		return u.upgradeService(current, candidate, r), errors.New("更新回执不属于原设备和操作")
 	}
-	r.Operation = &op
-	if err = u.save(r); err != nil {
-		return u.upgradeService(current, candidate, r), err
+	if r.Operation == nil || *r.Operation != op {
+		r.Operation = &op
+		if err = u.save(r); err != nil {
+			return u.upgradeService(current, candidate, r), err
+		}
 	}
 	state := u.upgradeService(current, candidate, r)
-	if actual, e := query(""); e == nil && actual.DeviceID == u.device && actual.Phase == "blocked" {
-		state.Phase, state.Message = WorkerUpdateFailed, actual.Error
-	} else if e == nil && actual.DeviceID == u.device && client != nil && current != nil &&
-		r.Operation.Terminal() && r.Operation.Phase != "applied" && actual.Phase == "applied" &&
-		actual.Input.ID != "" && actual.Input.ID != r.Input.ID && actual.Input.BuildID == current.BuildID {
-		// Another client may have repaired this failed operation. Follow its
-		// authoritative receipt only after the live writer confirms that build;
-		// save keeps our original failure in the per-operation archive.
-		r = &workerUpgradeRecord{DeviceID: u.device, Input: actual.Input, Operation: &actual}
-		if err = u.save(r); err != nil {
-			return state, err
+	if actual, e := query(""); e == nil {
+		if r.Operation.Terminal() {
+			if next, e := followLatest(actual); next != nil || e != nil {
+				return next, e
+			}
 		}
-		state = u.upgradeService(current, candidate, r)
+		if actual.DeviceID == u.device && actual.Phase == "blocked" {
+			state.Phase, state.Message = WorkerUpdateFailed, actual.Error
+		}
 	}
 	return state, nil
 }
