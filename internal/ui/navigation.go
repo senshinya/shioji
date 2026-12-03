@@ -66,12 +66,19 @@ func (r navigationRow) key() navigationKey {
 	return navigationKey{r.kind, r.ref, group}
 }
 
+const (
+	navigationMoveDuration         = 180 * time.Millisecond
+	navigationGroupingMoveDuration = 240 * time.Millisecond
+	navigationHeaderFadeDuration   = 160 * time.Millisecond
+)
+
 type navigationSave struct {
 	before, after app.NavigationPreferences
 }
 type navigationOffset struct {
-	from    float32
-	started time.Time
+	from     float32
+	started  time.Time
+	duration time.Duration
 }
 type navigationSessionExit struct {
 	session                     domain.Session
@@ -79,11 +86,15 @@ type navigationSessionExit struct {
 	stopping, finishing, unread bool
 }
 type navigationGeometry struct {
-	keys         []navigationKey
-	tops         map[navigationKey]float32
-	offsets      map[navigationKey]navigationOffset
-	bounds       map[navigationKey]n.Rect
-	archiveExits map[app.SessionLocation]navigationSessionExit
+	keys             []navigationKey
+	tops             map[navigationKey]float32
+	offsets          map[navigationKey]navigationOffset
+	bounds           map[navigationKey]n.Rect
+	archiveExits     map[app.SessionLocation]navigationSessionExit
+	grouping         app.NavigationGrouping
+	groupingSwitch   bool
+	groupingFadeAt   time.Time
+	groupingFadeKeys map[navigationKey]bool
 }
 
 func navigationRowHeight(r navigationRow) float32 {
@@ -110,8 +121,7 @@ func (v *View) setNavigationGrouping(mode app.NavigationGrouping) {
 		return
 	}
 	v.navigationDrag = nil
-	v.navigationGeometry.offsets = nil
-	v.navigationGeometry.tops = nil
+	v.navigationGeometry.groupingSwitch = true
 	v.navigationChange(func(m *app.Model) error { return m.SetNavigationGrouping(mode) })
 	for key := range v.navVisibility {
 		if strings.HasPrefix(key, "group:") || strings.HasPrefix(key, "group-open:") {
@@ -199,7 +209,11 @@ func (v *View) navigationOffset(c *n.Context, key navigationKey) float32 {
 	if !ok || c.Preferences().ReduceMotion {
 		return 0
 	}
-	p := min(1, float32(c.Now().Sub(o.started))/float32(180*time.Millisecond))
+	duration := o.duration
+	if duration <= 0 {
+		duration = navigationMoveDuration
+	}
+	p := min(1, float32(c.Now().Sub(o.started))/float32(duration))
 	if p >= 1 {
 		return 0
 	}
@@ -207,10 +221,31 @@ func (v *View) navigationOffset(c *n.Context, key navigationKey) float32 {
 	return o.from * (1 - n.EaseOut(p))
 }
 
+func (v *View) navigationHeaderOpacity(c *n.Context, key navigationKey, presence float32) float32 {
+	g := &v.navigationGeometry
+	if g.groupingFadeAt.IsZero() || !g.groupingFadeKeys[key] || c.Preferences().ReduceMotion {
+		return presence
+	}
+	p := min(1, float32(c.Now().Sub(g.groupingFadeAt))/float32(navigationHeaderFadeDuration))
+	if p >= 1 {
+		delete(g.groupingFadeKeys, key)
+		if len(g.groupingFadeKeys) == 0 {
+			g.groupingFadeAt = time.Time{}
+		}
+		return presence
+	}
+	c.AnimationFrame()
+	return presence * n.EaseOut(p)
+}
+
 // Fixed row heights give content coordinates independently of list virtualization
 // and scrolling. Height reveals own their motion; only order changes retarget shifts.
 func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
 	g := &v.navigationGeometry
+	grouping := v.navigationPreview().Navigation.EffectiveGrouping()
+	switched := g.groupingSwitch || (g.tops != nil && g.grouping != "" && g.grouping != grouping)
+	g.groupingSwitch = false
+	g.grouping = grouping
 	keys := make([]navigationKey, 0, len(rows))
 	tops := make(map[navigationKey]float32, len(rows))
 	var y float32
@@ -220,20 +255,43 @@ func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
 		tops[key] = y
 		y += navigationRowHeight(r)
 	}
-	if g.tops != nil && !slices.Equal(g.keys, keys) && !c.Preferences().ReduceMotion {
+	if g.tops != nil && (switched || !slices.Equal(g.keys, keys)) && !c.Preferences().ReduceMotion {
+		duration := navigationMoveDuration
+		if switched {
+			duration = navigationGroupingMoveDuration
+		}
 		next := map[navigationKey]navigationOffset{}
 		for _, key := range keys {
 			if old, ok := g.tops[key]; ok {
 				delta := old + v.navigationOffset(c, key) - tops[key]
 				if math.Abs(float64(delta)) > .1 {
-					next[key] = navigationOffset{delta, c.Now()}
+					next[key] = navigationOffset{from: delta, started: c.Now(), duration: duration}
 				}
 			}
 		}
 		g.offsets = next
+		if switched {
+			fadeKeys := map[navigationKey]bool{}
+			for _, key := range keys {
+				if key.kind == navigationGroup || key.kind == navigationWorkspace {
+					if _, existed := g.tops[key]; !existed {
+						fadeKeys[key] = true
+					}
+				}
+			}
+			if len(fadeKeys) > 0 {
+				g.groupingFadeAt = c.Now()
+				g.groupingFadeKeys = fadeKeys
+			} else {
+				g.groupingFadeAt = time.Time{}
+				g.groupingFadeKeys = nil
+			}
+		}
 	}
 	if c.Preferences().ReduceMotion {
 		g.offsets = nil
+		g.groupingFadeAt = time.Time{}
+		g.groupingFadeKeys = nil
 	}
 	g.keys, g.tops = keys, tops
 	g.bounds = make(map[navigationKey]n.Rect)
@@ -685,7 +743,7 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 		if r.pending > 0 {
 			description = fmt.Sprintf("%d 项待处理", r.pending)
 		}
-		n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(r.presence).Transform(shift).Children(func() {
+		n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(v.navigationHeaderOpacity(c, r.key(), r.presence)).Transform(shift).Children(func() {
 			if control(c.Key("group:" + r.groupKey)).Height(24).Grow(1).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label("分组：" + r.title).Description(description).Expanded(expanded).Children(func() {
 				n.Row(c).Grow(1).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
 					angle := float32(0)
@@ -714,7 +772,7 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 		if r.pending > 0 {
 			description += fmt.Sprintf("，%d 项待处理", r.pending)
 		}
-		group := n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(r.presence).Transform(shift)
+		group := n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(v.navigationHeaderOpacity(c, r.key(), r.presence)).Transform(shift)
 		v.navigationDragSource(c, group, r)
 		group.Children(func() {
 			if control(c.Key("workspace:" + w.ID)).Height(24).Grow(1).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label(w.Name).Description(description).Expanded(expanded).Children(func() {

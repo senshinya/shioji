@@ -31,6 +31,19 @@ type sessionListScope struct {
 	archive   bool
 }
 
+type sessionRowMatchKey struct {
+	filter mobileclient.WorkspaceLocation
+	ref    app.SessionLocation
+}
+
+type sessionListMotionState struct {
+	filter   mobileclient.WorkspaceLocation
+	grouping sessionGrouping
+	groups   map[app.SessionLocation]string
+}
+
+type sessionListRowTransitionFn func(groupKey string, visible bool, row mobileSessionRow) ui.ElementTransition
+
 const sessionListBusyDelay = 250 * time.Millisecond
 
 type sessionListBusyDelayState struct {
@@ -107,6 +120,30 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 		scroll.Children(func() {
 			list := c.Key(scope)
 			pruneSessionGroupFolding(c, groups)
+			motion := ui.Local(c.Root(), "session-list-motion", func() sessionListMotionState {
+				return sessionListMotionState{filter: a.filter, grouping: scope.grouping}
+			})
+			groupingChanged := motion.filter == a.filter && motion.grouping != scope.grouping
+			prevGroups := motion.groups
+			if motion.filter != a.filter {
+				prevGroups = nil
+			}
+			nextGroups := make(map[app.SessionLocation]string, count)
+			rowTransition := func(groupKey string, visible bool, row mobileSessionRow) ui.ElementTransition {
+				if groupKey == "" {
+					groupKey = "flat"
+				}
+				t := sessionListItemTransition
+				if !visible {
+					return t
+				}
+				ref := app.SessionLocation{DeviceID: row.workspace.DeviceID, WorkspaceID: row.workspace.ID, SessionID: row.session.ID}
+				nextGroups[ref] = groupKey
+				if groupingChanged || prevGroups[ref] == "" || prevGroups[ref] == groupKey {
+					t.Match = sessionRowMatchKey{filter: a.filter, ref: ref}
+				}
+				return t
+			}
 			ui.Column(list).Shrink(0).Children(func() {
 				for _, group := range groups {
 					if len(group.rows) == 0 {
@@ -114,13 +151,14 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 					}
 					if group.key == "" {
 						for _, row := range group.rows {
-							a.sessionRow(list, &menu, row).Transition(sessionListItemTransition)
+							a.sessionRow(list, &menu, row).Transition(rowTransition("", true, row))
 						}
 					} else {
-						a.sessionGroup(list, &menu, group)
+						a.sessionGroupWithTransition(list, &menu, group, rowTransition)
 					}
 				}
 			})
+			motion.filter, motion.grouping, motion.groups = a.filter, scope.grouping, nextGroups
 		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
 			if !a.searching && a.home != nil {
 				a.sessionListMenu.publish(a, a.home, menu, viewport)
@@ -591,6 +629,10 @@ func pruneSessionGroupFolding(c *ui.Context, groups []mobileSessionGroup) {
 }
 
 func (a *mobileApp) sessionGroup(c *ui.Context, menu *contextMenuFrame, group mobileSessionGroup) {
+	a.sessionGroupWithTransition(c, menu, group, nil)
+}
+
+func (a *mobileApp) sessionGroupWithTransition(c *ui.Context, menu *contextMenuFrame, group mobileSessionGroup, rowTransition sessionListRowTransitionFn) {
 	p := palette(c)
 	bg := p.canvas
 	if a.wide {
@@ -651,7 +693,11 @@ func (a *mobileApp) sessionGroup(c *ui.Context, menu *contextMenuFrame, group mo
 		}
 		disclosure.Panel(func() {
 			for _, row := range group.rows {
-				a.sessionRow(section, menu, row).Transition(sessionListItemTransition)
+				transition := sessionListItemTransition
+				if rowTransition != nil {
+					transition = rowTransition(group.key, *expanded, row)
+				}
+				a.sessionRow(section, menu, row).Transition(transition)
 			}
 		}).IgnoreInput(!*expanded).AccessHidden(!*expanded)
 	})

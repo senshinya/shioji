@@ -1044,3 +1044,140 @@ func TestSidebarStatusGroupingAnimatesWithinBucketUpdateTimeSort(t *testing.T) {
 		t.Fatalf("gamma did not settle above alpha: gamma=%v alpha=%v", gammaFinal, alphaFinal)
 	}
 }
+
+func TestSidebarGroupingSwitchAnimatesSessionsBetweenGroups(t *testing.T) {
+	now := time.Now().In(time.Local)
+	m := groupingFixture(now)
+	m.Navigation.Pinned = []app.SessionLocation{
+		{DeviceID: "B", WorkspaceID: "remote", SessionID: "s-pinned"},
+	}
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+
+	switchTo := func(item string) {
+		t.Helper()
+		if err := ui.Click("工作区菜单"); err != nil {
+			t.Fatal(err)
+		}
+		if err := ui.ChooseMenuItem(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertMovesSmoothly := func(label, menuItem, movingTitle, pinnedTitle string) {
+		t.Helper()
+		before, ok := ui.Find(movingTitle)
+		if !ok {
+			t.Fatalf("%s: missing %q before switch", label, movingTitle)
+		}
+		pinnedBefore, ok := ui.Find(pinnedTitle)
+		if !ok {
+			t.Fatalf("%s: missing pinned %q before switch", label, pinnedTitle)
+		}
+
+		switchTo(menuItem)
+		ui.Frame()
+		if v.navigationGeometry.groupingFadeAt.IsZero() {
+			t.Fatalf("%s: expected new group headers to start fading in", label)
+		}
+		ui.Advance(80 * time.Millisecond)
+		ui.Frame()
+		mid, ok := ui.Find(movingTitle)
+		if !ok {
+			t.Fatalf("%s: missing %q mid-animation", label, movingTitle)
+		}
+		pinnedMid, ok := ui.Find(pinnedTitle)
+		if !ok {
+			t.Fatalf("%s: missing pinned %q mid-animation", label, pinnedTitle)
+		}
+
+		ui.Advance(time.Second)
+		end, ok := ui.Find(movingTitle)
+		if !ok {
+			t.Fatalf("%s: missing %q after settling", label, movingTitle)
+		}
+		pinnedEnd, ok := ui.Find(pinnedTitle)
+		if !ok {
+			t.Fatalf("%s: missing pinned %q after settling", label, pinnedTitle)
+		}
+
+		if math.Abs(float64(end.Y-before.Y)) < 20 {
+			t.Fatalf("%s: expected %q to move materially: before=%g end=%g", label, movingTitle, before.Y, end.Y)
+		}
+		lo, hi := min(before.Y, end.Y), max(before.Y, end.Y)
+		if !(mid.Y > lo+1 && mid.Y < hi-1) {
+			t.Fatalf("%s: %q did not ease smoothly between groups: before=%g mid=%g end=%g", label, movingTitle, before.Y, mid.Y, end.Y)
+		}
+		if math.Abs(float64(pinnedMid.Y-pinnedBefore.Y)) > 0.5 || math.Abs(float64(pinnedEnd.Y-pinnedBefore.Y)) > 0.5 {
+			t.Fatalf("%s: pinned session drifted during grouping switch: before=%g mid=%g end=%g", label, pinnedBefore.Y, pinnedMid.Y, pinnedEnd.Y)
+		}
+		if !v.navigationGeometry.groupingFadeAt.IsZero() {
+			t.Fatalf("%s: group header fade did not clear after settling", label)
+		}
+	}
+
+	// Workspace -> Status: "Remote running" moves up from second workspace into "进行中"
+	assertMovesSmoothly("workspace->status", "按状态分组", "Remote running", "Pinned task")
+	// Status -> Time: "Remote running" moves across groups from "进行中" into "今天"
+	assertMovesSmoothly("status->time", "按时间分组", "Remote running", "Pinned task")
+	// Time -> Workspace: "Remote running" returns down into second workspace
+	assertMovesSmoothly("time->workspace", "按工作区分组", "Remote running", "Pinned task")
+
+	// Rapid mid-flight retargeting: Workspace -> Status, then mid-flight -> Time.
+	startPos, _ := ui.Find("Remote running")
+	switchTo("按状态分组")
+	ui.Frame()
+	ui.Advance(80 * time.Millisecond)
+	ui.Frame()
+	flightPos, _ := ui.Find("Remote running")
+
+	switchTo("按时间分组")
+	ui.Frame()
+	retargetedStart, _ := ui.Find("Remote running")
+	// On the retarget frame itself, the row should start from its mid-flight position rather than snapping.
+	if math.Abs(float64(retargetedStart.Y-flightPos.Y)) > 4 {
+		t.Fatalf("retarget snapped instead of continuing from mid-flight: start=%g flight=%g retarget=%g", startPos.Y, flightPos.Y, retargetedStart.Y)
+	}
+	ui.Advance(time.Second)
+	finalPos, _ := ui.Find("Remote running")
+	if math.Abs(float64(finalPos.Y-retargetedStart.Y)) < 20 {
+		t.Fatalf("expected retargeted grouping switch to move into final time group: retarget=%g final=%g", retargetedStart.Y, finalPos.Y)
+	}
+}
+
+func TestSidebarGroupingSwitchCollapsedWorkspaceAndReduceMotion(t *testing.T) {
+	now := time.Now().In(time.Local)
+	m := groupingFixture(now)
+	v := New(m, nil, "")
+	v.collapsedWorkspaces["remote"] = true
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+
+	if _, ok := ui.Find("Remote running"); ok {
+		t.Fatal("expected collapsed workspace session to be hidden before switch")
+	}
+
+	v.setNavigationGrouping(app.NavigationGroupStatus)
+	ui.Frame()
+	// Hidden session had no previous top coordinate, so it must not receive a fly-in offset.
+	hiddenKey := navigationKey{
+		kind: navigationSession,
+		ref:  app.SessionLocation{DeviceID: "B", WorkspaceID: "remote", SessionID: "s-running"},
+	}
+	if off, ok := v.navigationGeometry.offsets[hiddenKey]; ok {
+		t.Fatalf("hidden collapsed session should not receive stale move offset: %+v", off)
+	}
+	ui.Advance(time.Second)
+
+	// ReduceMotion: switching grouping settles immediately with zero offsets and no fade.
+	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	v.setNavigationGrouping(app.NavigationGroupWorkspace)
+	ui.Frame()
+	if len(v.navigationGeometry.offsets) != 0 {
+		t.Fatalf("ReduceMotion should not schedule move offsets: %+v", v.navigationGeometry.offsets)
+	}
+	if !v.navigationGeometry.groupingFadeAt.IsZero() {
+		t.Fatal("ReduceMotion should not schedule group header fade")
+	}
+}

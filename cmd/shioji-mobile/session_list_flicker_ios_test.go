@@ -315,3 +315,77 @@ func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
 		t.Fatalf("flat order = %v, want [pin-2 idle-comp run-new idle-old run-old pin-1 idle-zero]", got)
 	}
 }
+
+func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
+	root, dev := newSessionListTestApp(t, 0)
+	ws1 := domain.Workspace{ID: "ws-1", DeviceID: "dev-a", Name: "Alpha", Revision: 1}
+	ws2 := domain.Workspace{ID: "ws-2", DeviceID: "dev-a", Name: "Beta", Revision: 1}
+	now := time.Now().In(time.Local)
+	today := app.StartOfDay(now)
+	dev.model.Snapshot.Workspaces = []domain.Workspace{ws1, ws2}
+	dev.model.Snapshot.Sessions = []domain.Session{
+		{ID: "s-idle-1", WorkspaceID: ws1.ID, Title: "旧任务 A", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "s-idle-2", WorkspaceID: ws1.ID, Title: "旧任务 B", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "s-run", WorkspaceID: ws2.ID, Title: "进行中会话", Revision: 1, Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+	}
+	dev.model.Snapshot.SessionInputTimes = map[string]time.Time{
+		"s-idle-1": today.AddDate(0, 0, -2).Add(10 * time.Hour),
+		"s-idle-2": today.AddDate(0, 0, -1).Add(10 * time.Hour),
+		"s-run":    today.Add(9 * time.Hour),
+	}
+	root.sessionGroupings.Global = groupByWorkspace
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		root.homeView(c)
+	}, 390, 700)
+	tester.Advance(time.Second)
+
+	assertGroupingMove := func(label string, next sessionGrouping, title string) {
+		t.Helper()
+		before, ok := tester.Find(title)
+		if !ok {
+			t.Fatalf("%s: missing %q before switch", label, title)
+		}
+		root.sessionGroupings.Global = next
+		tester.Frame()
+		tester.Advance(80 * time.Millisecond)
+		mid, ok := tester.Find(title)
+		if !ok {
+			t.Fatalf("%s: missing %q mid-transition", label, title)
+		}
+		tester.Advance(time.Second)
+		end, ok := tester.Find(title)
+		if !ok {
+			t.Fatalf("%s: missing %q after settling", label, title)
+		}
+		if math.Abs(float64(end.Y-before.Y)) < 20 {
+			t.Fatalf("%s: expected %q to move materially: before.Y=%g end.Y=%g", label, title, before.Y, end.Y)
+		}
+		lo, hi := min(before.Y, end.Y), max(before.Y, end.Y)
+		if !(mid.Y > lo+1 && mid.Y < hi-1) {
+			t.Fatalf("%s: %q snapped instead of animating between groups: before.Y=%g mid.Y=%g end.Y=%g", label, title, before.Y, mid.Y, end.Y)
+		}
+	}
+
+	assertGroupingMove("workspace->status", groupByStatus, "进行中会话")
+	assertGroupingMove("status->workspace", groupByWorkspace, "进行中会话")
+	assertGroupingMove("workspace->time", groupByTime, "进行中会话")
+
+	// ReduceMotion: switching grouping settles immediately without intermediate drift.
+	tester.SetPreferences(ui.Preferences{ReduceMotion: true})
+	beforeReduced, _ := tester.Find("进行中会话")
+	root.sessionGroupings.Global = groupByWorkspace
+	tester.Frame()
+	firstFrame, ok := tester.Find("进行中会话")
+	if !ok {
+		t.Fatal("missing session row on reduced-motion grouping switch")
+	}
+	tester.Advance(time.Second)
+	settledReduced, _ := tester.Find("进行中会话")
+	if math.Abs(float64(settledReduced.Y-beforeReduced.Y)) < 20 {
+		t.Fatalf("expected reduced-motion grouping switch to move row: before.Y=%g settled.Y=%g", beforeReduced.Y, settledReduced.Y)
+	}
+	if math.Abs(float64(firstFrame.Y-settledReduced.Y)) > 0.5 {
+		t.Fatalf("reduced-motion grouping switch did not settle on frame 1: first.Y=%g settled.Y=%g", firstFrame.Y, settledReduced.Y)
+	}
+}
