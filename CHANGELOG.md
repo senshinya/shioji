@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-03
+
+[源码](https://github.com/senshinya/shioji/tree/v0.12.2) · [与上一正式版 v0.12.1 比较](https://github.com/senshinya/shioji/compare/v0.12.1...v0.12.2)
+
+### Fixed
+
+- macOS、iPhone 和 iPad 的会话列表按分叉时间归类新分叉。旧分叉有已保存的轮次时间时也可归类。
+- 设备页跟随执行服务的最新更新回执。更新成功后，设备页会显示成功结果。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。分叉时间修复需要同时更新客户端和会话所属设备的执行服务。本版沿用协议 2.66 与 schema 17。
+
 ## [0.12.1] - 2026-12-03
 
 [源码](https://github.com/senshinya/shioji/tree/v0.12.1) · [与上一正式版 v0.12.0 比较](https://github.com/senshinya/shioji/compare/v0.12.0...v0.12.1)
