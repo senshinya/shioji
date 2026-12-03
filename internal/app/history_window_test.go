@@ -92,6 +92,38 @@ func TestHistoryReadCannotRevertAnAcknowledgedQueueEdit(t *testing.T) {
 	}
 }
 
+func TestHistoryOutlineRemovesUserPromptWhenMarkedFailed(t *testing.T) {
+	m := NewModel()
+	m.Details["s"] = domain.SessionDetail{Session: domain.Session{ID: "s"}}
+	m.HistoryOutlines["s"] = domain.HistoryOutline{
+		SessionID: "s",
+		Prompts:   []domain.HistoryPrompt{{ID: "u1", Order: 1, Text: "first"}},
+	}
+	if err := m.ApplyEvent(domain.Event{
+		Sequence:  1,
+		SessionID: "s",
+		Type:      "item.upsert",
+		Item:      &domain.Item{ID: "steer-1", Kind: "user", Order: 2, Text: "optimistic steer", Status: "dispatching", Final: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.HistoryOutlines["s"].Prompts) != 2 {
+		t.Fatalf("expected optimistic prompt in outline, got %+v", m.HistoryOutlines["s"].Prompts)
+	}
+	if err := m.ApplyEvent(domain.Event{
+		Sequence:  2,
+		SessionID: "s",
+		Type:      "item.upsert",
+		Item:      &domain.Item{ID: "steer-1", Kind: "user", Order: 2, Text: "optimistic steer", Status: "failed", Final: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prompts := m.HistoryOutlines["s"].Prompts
+	if len(prompts) != 1 || prompts[0].ID != "u1" {
+		t.Fatalf("failed user message was not removed from HistoryOutlines: %+v", prompts)
+	}
+}
+
 func TestHistoryQueueFreshnessIsIndependentOfSessionFreshness(t *testing.T) {
 	m := NewModel()
 	m.Details["s"] = domain.SessionDetail{Session: domain.Session{ID: "s", Revision: 2}, Queue: domain.QueueState{SessionID: "s", Revision: 1}}

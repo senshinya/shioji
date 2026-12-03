@@ -168,6 +168,33 @@ func TestHistoryOutlinePagesOnlyUserMetadata(t *testing.T) {
 	}
 }
 
+func TestHistoryOutlineExcludesFailedUserMessages(t *testing.T) {
+	s := open(t)
+	w := workspace(t, s)
+	op, e := s.Accept(domain.Submission{OperationID: "outline-sent", WorkspaceID: w.ID, Text: "sent prompt", Config: domain.RunConfig{Model: "test"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "failed-steer", Kind: "user", Text: "undelivered steer", Status: "failed", Final: true}}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "second-sent", Kind: "user", Text: "second sent", Status: "sent", Final: true}}); e != nil {
+		t.Fatal(e)
+	}
+	out, e := s.HistoryOutline(domain.HistoryQuery{SessionID: op.SessionID, Limit: 10})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(out.Prompts) != 2 {
+		t.Fatalf("got %d outline prompts (%+v), want 2 (excluding failed)", len(out.Prompts), out.Prompts)
+	}
+	for _, p := range out.Prompts {
+		if p.ID == "failed-steer" {
+			t.Fatalf("failed user message leaked into HistoryOutline: %+v", out.Prompts)
+		}
+	}
+}
+
 func TestHistoryToolGroupSpansReasoningAndAutomaticApproval(t *testing.T) {
 	s := open(t)
 	w := workspace(t, s)

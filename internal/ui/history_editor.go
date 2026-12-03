@@ -142,6 +142,9 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 				}
 				v.historyAttachments(c, t, item)
 			})
+			if item.Kind == "user" && item.Status == "failed" {
+				bubble.Border(1, t.Danger.Alpha(0.28)).Opacity(0.78)
+			}
 			if v.motionForInput(item.ID) == nil {
 				if morphing {
 					bubble.Transition(n.ElementTransition{Position: true, Size: true, Colors: true, Duration: 280 * time.Millisecond, Ease: composerDescentEase})
@@ -194,7 +197,11 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 			// Keep its width until the fade ends so the native exit cannot
 			// paint the old caption over the adjacent edit and copy controls.
 			slot.Opacity(alpha).Children(func() {
-				n.Text(c, *retained).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+				ink := t.TextMuted
+				if *retained == "未送达" {
+					ink = t.Danger
+				}
+				n.Text(c, *retained).FontSize(11).FixedLineHeight(20).TextColor(ink)
 			})
 		}
 		if item.Kind == "user" {

@@ -54,7 +54,8 @@ async function run() {
     const prompts = new Readable({ objectMode: true, read() {} });
     const connection = { thread, config, prompts, mcp, revision, skillCommands: new Set(),
       inputIDs: new Set(), pendingSteers: new Set(), workTasks: new Map(), workRunIDs: new Map(),
-      foregroundTasks: new Map(), pendingWork: false, running: false };
+      foregroundTasks: new Map(), pendingWork: false, running: false, interrupting: false,
+      heldGoalKey: undefined, heldWorkContinuation: false };
     const session = query({
       prompt: prompts,
       options: {
@@ -186,17 +187,21 @@ async function run() {
         observeSteers(connection, message);
         const ownedResult = message.type === "result" && ownsResult(connection, message);
         if (ownedResult) {
-          const interrupted = Boolean(connection.interruption) ||
+          const interrupted = Boolean(connection.interruption || connection.interrupting) ||
             message.terminal_reason === "aborted_tools" || message.terminal_reason === "aborted_streaming";
+          const awaitingSteer = connection.pendingSteers.size > 0 && !interrupted;
+          connection.heldGoalKey = awaitingSteer ? connection.goalKey : undefined;
+          connection.heldWorkContinuation = awaitingSteer && Boolean(connection.workContinuation);
           connection.goalKey = undefined;
           connection.acceptsSteers = false;
           connection.running = false;
           connection.workContinuation = false;
           if (interrupted) connection.pendingWork = false;
           if (connection.interruption) await connection.interruption;
+          if (!awaitingSteer) connection.interrupting = false;
         }
         await emit(message);
-        if (start.title || !ownedResult || message.is_error || !message.uuid || observingContext) continue;
+        if (start.title || !ownedResult || connection.pendingSteers.size > 0 || message.is_error || !message.uuid || observingContext) continue;
         observingContext = true;
         // Summary is local. A slow observation must never hold a turn open.
         void session.getContextUsage({ detail: "summary" }).then((usage) => {
@@ -332,6 +337,9 @@ async function run() {
     connection.running = true;
     connection.workContinuation = true;
     connection.acceptsSteers = true;
+    connection.interrupting = false;
+    connection.heldGoalKey = undefined;
+    connection.heldWorkContinuation = false;
   }
 
   function ownsResult(connection, message) {
@@ -349,19 +357,59 @@ async function run() {
     return !message.origin?.kind || message.origin.kind === "human";
   }
 
+  function activateSteer(connection) {
+    connection.running = true;
+    if (!connection.interrupting) {
+      connection.acceptsSteers = true;
+    }
+    if (connection.heldGoalKey) {
+      connection.goalKey = connection.heldGoalKey;
+      connection.heldGoalKey = undefined;
+    }
+    if (connection.heldWorkContinuation) {
+      connection.workContinuation = true;
+      connection.heldWorkContinuation = false;
+    }
+  }
+
+  function clearHeldTurnState(connection) {
+    if (connection.pendingSteers.size === 0 && !connection.running) {
+      connection.heldGoalKey = undefined;
+      connection.heldWorkContinuation = false;
+    }
+  }
+
+  function steerRefusalReason(connection, message) {
+    if (connection.thread !== message.thread) return "thread_changed";
+    if (connection.turn !== message.turn) return "turn_changed";
+    if (!connection.acceptsSteers) {
+      if (connection.interrupting) return "interrupted";
+      if (connection.pendingSteers.size > 0) return "turn_settling";
+      return "turn_ended";
+    }
+    return "";
+  }
+
   function observeSteers(connection, message) {
     if (message.type === "user" && message.origin?.kind === "task-notification") return;
     if (message.type === "command_lifecycle") {
       if (["started", "cancelled", "discarded", "refused"].includes(message.state) &&
-          connection.pendingSteers.delete(message.command_uuid) && message.state === "started") {
-        connection.running = true;
+          connection.pendingSteers.delete(message.command_uuid)) {
+        if (message.state === "started") {
+          activateSteer(connection);
+        } else {
+          clearHeldTurnState(connection);
+        }
       }
       return;
     }
-    const echoed = message.type === "user" && message.isReplay
-      ? [message.uuid] : message.user_message_uuids ?? [message.user_message_uuid];
+    const echoed = message.type === "user"
+      ? (message.isReplay ? [message.uuid] : [])
+      : [message.user_message_uuid, ...(message.user_message_uuids ?? [])];
     for (const id of echoed) {
-      if (connection.pendingSteers.delete(id)) connection.running = true;
+      if (id && connection.pendingSteers.delete(id)) {
+        activateSteer(connection);
+      }
     }
   }
 
@@ -403,6 +451,9 @@ async function run() {
           active.workContinuation = false;
           active.goalKey = message.goal_key;
           active.acceptsSteers = true;
+          active.interrupting = false;
+          active.heldGoalKey = undefined;
+          active.heldWorkContinuation = false;
           active.prompts.push({
             type: "user",
             uuid: message.uuid,
@@ -411,10 +462,22 @@ async function run() {
             message: { role: "user", content: message.content },
           });
           break;
-        case "steer":
-          if (active.thread !== message.thread || active.turn !== message.turn || !active.acceptsSteers ||
-              !await loadSkill(active, message) || !active.acceptsSteers) {
-            await emit({ type: "command_lifecycle", session_id: active.thread, command_uuid: message.uuid, state: "refused" });
+        case "steer": {
+          let reason = steerRefusalReason(active, message);
+          if (!reason && !await loadSkill(active, message)) {
+            reason = "skill_not_loaded";
+          }
+          if (!reason) {
+            reason = steerRefusalReason(active, message);
+          }
+          if (reason) {
+            await emit({
+              type: "command_lifecycle",
+              session_id: message.thread || active.thread,
+              command_uuid: message.uuid,
+              state: "refused",
+              reason,
+            });
             break;
           }
           active.inputIDs.add(message.uuid);
@@ -428,6 +491,7 @@ async function run() {
             message: { role: "user", content: message.content },
           });
           break;
+        }
         case "approval":
           approvals.get(message.request_id)?.(message);
           break;
@@ -449,13 +513,16 @@ async function run() {
           if (connection.thread !== message.thread || connection.turn !== message.uuid ||
               !connection.running && !connection.pendingSteers.size) break;
           connection.acceptsSteers = false;
+          connection.interrupting = true;
+          connection.heldGoalKey = undefined;
+          connection.heldWorkContinuation = false;
           connection.interruption = (async () => {
             const outcome = await connection.session.interrupt({ cancelQueued: true });
             if (outcome?.still_queued?.length) throw new Error("Interrupted session still holds queued input");
             await emit({ type: "interrupt_applied", session_id: connection.thread, uuid: message.uuid });
             for (const uuid of outcome?.cancelled ?? []) {
               connection.pendingSteers.delete(uuid);
-              await emit({ type: "command_lifecycle", session_id: connection.thread, command_uuid: uuid, state: "cancelled" });
+              await emit({ type: "command_lifecycle", session_id: connection.thread, command_uuid: uuid, state: "cancelled", reason: "interrupted" });
             }
           })();
           try {

@@ -466,6 +466,9 @@ func (h *homeSendPresentation) pendingLabel() string {
 }
 
 func (v *View) presentedInputStatus(item domain.Item) string {
+	if item.Kind == "user" && item.Status == "failed" {
+		return "未送达"
+	}
 	h := v.homeSend
 	if h == nil || !h.in.Continue || item.ID != "input:"+h.in.OperationID {
 		return ""

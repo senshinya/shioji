@@ -58,18 +58,27 @@ func (r *runtime) SteerWithHandoff(ctx context.Context, s domain.Session, turnID
 	}
 }
 
-func (r *runtime) steerTarget(s domain.Session, id string) *activeTurn {
+func (r *runtime) steerTarget(s domain.Session, id string) (*activeTurn, error) {
 	t := r.turn
-	if r.closing || r.Stopped() || r.session.ID != s.ID || r.session.ThreadID != s.ThreadID ||
-		t == nil || t.turn.ID != id || t.stopping || t.heldResult != nil ||
-		t.turn.Presentation != "" && t.turn.Presentation != domain.WorkContinuationPresentation {
-		return nil
+	if r.closing || r.Stopped() || r.session.ID != s.ID || r.session.ThreadID != s.ThreadID {
+		return nil, &harness.DeliveryError{Message: "Claude Code 会话已变化，追加输入未发送"}
 	}
-	return t
+	if t == nil || t.turn.ID != id {
+		return nil, &harness.DeliveryError{Message: "Claude Code 当前轮次已经结束"}
+	}
+	if t.stopping || t.interrupted {
+		return nil, &harness.DeliveryError{Message: "当前轮次已停止，追加输入未执行"}
+	}
+	if t.heldResult != nil {
+		return nil, &harness.DeliveryError{Message: "Claude Code 当前轮次正在收尾，追加输入未发送"}
+	}
+	if t.turn.Presentation != "" && t.turn.Presentation != domain.WorkContinuationPresentation {
+		return nil, &harness.DeliveryError{Message: "Claude Code 当前轮次不支持追加输入"}
+	}
+	return t, nil
 }
 
 func (r *runtime) SteerDeferred(ctx context.Context, s domain.Session, turnID, operationID string, input harness.TurnInput, claim func() error) (<-chan error, error) {
-	ended := &harness.DeliveryError{Message: "Claude Code 当前轮次已经结束"}
 	if operationID == "" {
 		return nil, errors.New("追加输入缺少稳定操作标识")
 	}
@@ -84,10 +93,10 @@ func (r *runtime) SteerDeferred(ctx context.Context, s domain.Session, turnID, o
 		return nil, err
 	}
 	r.mu.Lock()
-	target := r.steerTarget(s, turnID)
+	target, targetErr := r.steerTarget(s, turnID)
 	r.mu.Unlock()
 	if target == nil {
-		return nil, ended
+		return nil, targetErr
 	}
 	if claim != nil {
 		if err := claim(); err != nil {
@@ -96,9 +105,12 @@ func (r *runtime) SteerDeferred(ctx context.Context, s domain.Session, turnID, o
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	t := r.steerTarget(s, turnID)
+	t, targetErr := r.steerTarget(s, turnID)
 	if t != target {
-		return nil, ended
+		if targetErr == nil {
+			targetErr = &harness.DeliveryError{Message: "Claude Code 当前轮次已经结束"}
+		}
+		return nil, targetErr
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -130,7 +142,7 @@ func (r *runtime) observeSteers(t *activeTurn, in frame) error {
 		case "started":
 			r.confirmSteer(t, in.CommandUUID)
 		case "cancelled", "discarded", "refused":
-			r.rejectSteer(t, in.CommandUUID)
+			r.rejectSteer(t, in.CommandUUID, in.State, in.Reason)
 		}
 	case "user":
 		if in.IsReplay {
@@ -167,10 +179,41 @@ func (r *runtime) confirmSteer(t *activeTurn, id string) {
 	pending.receipt <- nil
 }
 
-func (*runtime) rejectSteer(t *activeTurn, id string) {
+func (*runtime) rejectSteer(t *activeTurn, id, state, reason string) {
 	if pending, ok := t.pendingSteer[id]; ok {
 		delete(t.pendingSteer, id)
-		pending.receipt <- &harness.DeliveryError{Message: "Claude Code 没有开始处理这条追加输入"}
+		pending.receipt <- &harness.DeliveryError{Message: steerRejectionMessage(t, state, reason)}
+	}
+}
+
+func steerRejectionMessage(t *activeTurn, state, reason string) string {
+	switch reason {
+	case "turn_ended":
+		return "Claude Code 当前轮次已经结束"
+	case "turn_settling":
+		return "Claude Code 当前轮次正在收尾，追加输入未发送"
+	case "turn_changed":
+		return "Claude Code 当前轮次已变化，追加输入未发送"
+	case "thread_changed":
+		return "Claude Code 会话已变化，追加输入未发送"
+	case "skill_not_loaded":
+		return claudeFailure("skill_not_loaded")
+	case "interrupted":
+		return "当前轮次已停止，追加输入未执行"
+	}
+	if t != nil && (t.stopping || t.interrupted) {
+		return "当前轮次已停止，追加输入未执行"
+	}
+	if t != nil && t.heldResult != nil {
+		return "Claude Code 当前轮次已经结束，追加输入未执行"
+	}
+	switch state {
+	case "cancelled":
+		return "Claude Code 已取消这条追加输入"
+	case "discarded":
+		return "Claude Code 丢弃了这条追加输入"
+	default:
+		return "Claude Code 拒绝了这条追加输入"
 	}
 }
 

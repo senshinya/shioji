@@ -20,13 +20,24 @@ type transcriptJump struct {
 }
 
 func outlinePrompts(index []domain.HistoryPrompt, detail domain.SessionDetail) []domain.HistoryPrompt {
-	prompts := slices.Clone(index)
-	positions := make(map[string]int, len(prompts))
-	for i, prompt := range prompts {
-		positions[prompt.ID] = i
+	items := mobileclient.ConversationItems(detail)
+	failed := make(map[string]bool)
+	for _, item := range items {
+		if item.Kind == "user" && item.ID != "" && item.Status == "failed" {
+			failed[item.ID] = true
+		}
 	}
-	for _, item := range mobileclient.ConversationItems(detail) {
-		if item.Kind != "user" || item.ID == "" {
+	prompts := make([]domain.HistoryPrompt, 0, len(index))
+	positions := make(map[string]int, len(index))
+	for _, prompt := range index {
+		if failed[prompt.ID] {
+			continue
+		}
+		positions[prompt.ID] = len(prompts)
+		prompts = append(prompts, prompt)
+	}
+	for _, item := range items {
+		if item.Kind != "user" || item.ID == "" || item.Status == "failed" {
 			continue
 		}
 		prompt := domain.HistoryPrompt{ID: item.ID, Order: item.Order, Text: sentMessageText(mobileclient.SentMessageRuns(item))}
@@ -36,6 +47,7 @@ func outlinePrompts(index []domain.HistoryPrompt, detail domain.SessionDetail) [
 			}
 			prompts[i] = prompt
 		} else {
+			positions[item.ID] = len(prompts)
 			prompts = append(prompts, prompt)
 		}
 	}

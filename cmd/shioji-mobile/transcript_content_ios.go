@@ -167,6 +167,9 @@ func snapshotSize(size int64) string {
 
 func (a *mobileApp) transcriptUserBubble(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, runs []mobileclient.SentMessageRun, mark *markdown.RangeDecoration, motion *mobileSendScroll, morphing bool) {
 	bubble := mobileUserBubble(c.Key("user-surface"))
+	if item.Kind == "user" && item.Status == "failed" {
+		bubble.Border(1, palette(c).danger.Alpha(0.28)).Opacity(0.78)
+	}
 	if motion != nil && motion.bubbleActive(item.ID) {
 		motion.bubble(c, bubble, item.ID)
 	} else if morphing {

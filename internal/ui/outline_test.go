@@ -178,6 +178,53 @@ func TestConversationOutlineNeedsFourSentUserMessages(t *testing.T) {
 	}
 }
 
+func TestFailedUserMessageMarkedUndeliveredAndExcludedFromOutline(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Items = []domain.Item{
+		{ID: "u1", Order: 1, Kind: "user", Text: "First prompt", Status: "sent"},
+		{ID: "a1", Order: 2, Kind: "assistant", Text: "Reply 1"},
+		{ID: "u2", Order: 3, Kind: "user", Text: "Second prompt", Status: "sent"},
+		{ID: "a2", Order: 4, Kind: "assistant", Text: "Reply 2"},
+		{ID: "u3", Order: 5, Kind: "user", Text: "Third prompt", Status: "sent"},
+		{ID: "u4", Order: 6, Kind: "user", Text: "Rejected steer", Status: "failed"},
+	}
+	m.Details["s"] = d
+	m.HistoryOutlines["s"] = domain.HistoryOutline{
+		SessionID: "s",
+		Prompts: []domain.HistoryPrompt{
+			{ID: "u1", Order: 1, Text: "First prompt"},
+			{ID: "u2", Order: 3, Text: "Second prompt"},
+			{ID: "u3", Order: 5, Text: "Third prompt"},
+			{ID: "u4", Order: 6, Text: "Rejected steer"},
+		},
+	}
+	v := New(m, nil, "")
+	if got := v.presentedInputStatus(domain.Item{ID: "u4", Kind: "user", Status: "failed"}); got != "未送达" {
+		t.Fatalf("presentedInputStatus(failed) = %q, want 未送达", got)
+	}
+	rows := make([]transcriptRow, 0, len(d.Items))
+	for _, item := range d.Items {
+		rows = append(rows, transcriptRow{key: item.ID, item: item})
+	}
+	base := outlineEntries(rows)
+	if len(base) != 3 {
+		t.Fatalf("outlineEntries included failed prompt: %+v", base)
+	}
+	merged := mergeHistoryOutline(base, rows, m.HistoryOutlines["s"])
+	if len(merged) != 3 {
+		t.Fatalf("mergeHistoryOutline included failed prompt: %+v", merged)
+	}
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Advance(time.Second)
+	if _, visible := ui.Find("对话导航"); visible {
+		t.Fatal("failed user message counted toward conversation outline threshold")
+	}
+	if !ui.HasText("未送达") {
+		t.Fatal("failed user message did not render 未送达 status label")
+	}
+}
+
 func TestConversationOutlineHoverFansOutToDifferentLengths(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]

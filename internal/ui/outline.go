@@ -35,7 +35,7 @@ var latestIcon = svg("M5 7.5l5 5 5-5")
 func outlineEntries(rows []transcriptRow) []outlineEntry {
 	entries := []outlineEntry{}
 	for i, row := range rows {
-		if row.item.Kind == "user" && row.group == "" {
+		if row.item.Kind == "user" && row.item.Status != "failed" && row.group == "" {
 			entries = append(entries, outlineEntry{ID: row.item.ID, Prompt: row.item.Text, Row: i + 1, Order: row.item.Order})
 		} else if row.item.Kind == "assistant" && len(entries) > 0 && entries[len(entries)-1].Reply == "" {
 			entries[len(entries)-1].Reply = row.item.Text
@@ -45,15 +45,22 @@ func outlineEntries(rows []transcriptRow) []outlineEntry {
 }
 func mergeHistoryOutline(base []outlineEntry, rows []transcriptRow, index domain.HistoryOutline) []outlineEntry {
 	positions := make(map[string]int, len(rows))
+	failed := make(map[string]bool)
 	replies := make(map[string]string, len(base))
 	for _, entry := range base {
 		replies[entry.ID] = entry.Reply
 	}
 	for i, row := range rows {
 		positions[row.item.ID] = i + 1
+		if row.item.Kind == "user" && row.item.Status == "failed" {
+			failed[row.item.ID] = true
+		}
 	}
 	entries := make([]outlineEntry, 0, len(index.Prompts))
 	for _, p := range index.Prompts {
+		if failed[p.ID] {
+			continue
+		}
 		entries = append(entries, outlineEntry{ID: p.ID, Prompt: p.Text, Reply: replies[p.ID], Row: positions[p.ID], Order: p.Order})
 	}
 	return entries

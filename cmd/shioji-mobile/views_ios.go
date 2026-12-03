@@ -1232,7 +1232,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 								}
 							}
 						}
-						userMessageFooter(row, message, item.SentAt, edit, canEdit && !restarting, previewTail, sendMotion.actionsOpacity(item.ID))
+						userMessageFooter(row, message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, sendMotion.actionsOpacity(item.ID))
 						if restarting && historyPose.Shatter == 0 && c.Now().Sub(historyVisual.started) >= conversationui.HistoryShatterDuration {
 							mobileReplyProgress(row.Key("history-running"), "进行中", nil, nil, true)
 						}
@@ -2129,13 +2129,18 @@ func copyFooterAction(title, text string) footerAction {
 	return footerAction{title: title, icon: copySymbol, copy: text, click: func() { mygo.Clipboard.WriteText(text) }}
 }
 
-func userMessageFooter(c *ui.Context, text string, stamp *time.Time, edit func(), canEdit, previewTail bool, opacity float32) {
+func userMessageFooter(c *ui.Context, text string, stamp *time.Time, failed bool, edit func(), canEdit, previewTail bool, opacity float32) {
 	footer := messageFooter(c, true).Margin(transcriptItemGap, 0, 0).Padding(0, transcriptItemGap, 0, (mobileTapSize(c)-footerIconSize)/2).Justify(ui.End)
 	if opacity < 1 {
 		footer.Opacity(opacity)
 		ui.Inert(footer, true)
 	}
 	footer.Children(func() {
+		if failed {
+			footerMetadata(c).Children(func() {
+				oneLine(c, "未送达", captionTextSize, palette(c).danger).PassThrough()
+			})
+		}
 		copy := copyFooterAction("复制消息", text)
 		if edit == nil {
 			footerActions(c, previewTail, false, copy)

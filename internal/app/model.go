@@ -561,14 +561,20 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 	}
 	if e.Item != nil && e.Item.Kind == "user" {
 		if outline, ok := m.HistoryOutlines[e.SessionID]; ok {
-			text := []rune(e.Item.Text)
 			outline.Prompts = slices.Clone(outline.Prompts)
-			p := domain.HistoryPrompt{ID: e.Item.ID, TurnID: e.Item.TurnID, Order: e.Item.Order, Text: string(text[:min(120, len(text))])}
-			at := slices.IndexFunc(outline.Prompts, func(x domain.HistoryPrompt) bool { return x.ID == p.ID })
-			if at >= 0 {
-				outline.Prompts[at] = p
+			at := slices.IndexFunc(outline.Prompts, func(x domain.HistoryPrompt) bool { return x.ID == e.Item.ID })
+			if e.Item.Status == "failed" {
+				if at >= 0 {
+					outline.Prompts = slices.Delete(outline.Prompts, at, at+1)
+				}
 			} else {
-				outline.Prompts = append(outline.Prompts, p)
+				text := []rune(e.Item.Text)
+				p := domain.HistoryPrompt{ID: e.Item.ID, TurnID: e.Item.TurnID, Order: e.Item.Order, Text: string(text[:min(120, len(text))])}
+				if at >= 0 {
+					outline.Prompts[at] = p
+				} else {
+					outline.Prompts = append(outline.Prompts, p)
+				}
 			}
 			m.HistoryOutlines[e.SessionID] = outline
 		}

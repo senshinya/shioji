@@ -161,6 +161,7 @@ type frame struct {
 	UserMessageUUIDs             []string `json:"user_message_uuids"`
 	CommandUUID                  string   `json:"command_uuid"`
 	State                        string
+	Reason                       string
 	TaskID                       string     `json:"task_id"`
 	RunID                        string     `json:"run_id"`
 	AgentID                      string     `json:"agent_id"`

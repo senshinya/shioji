@@ -281,7 +281,7 @@ func (s *Store) HistoryOutline(q domain.HistoryQuery) (domain.HistoryOutline, er
 	if before <= 0 {
 		before = 9223372036854775807
 	}
-	rows, err := s.historyQueries().Query("SELECT id,position,COALESCE(json_extract(body,'$.turnId'),''),substr(COALESCE(json_extract(body,'$.text'),''),1,120) FROM items WHERE session_id=? AND position<? AND json_extract(body,'$.kind')='user' ORDER BY position DESC LIMIT ?", q.SessionID, before, limit+1)
+	rows, err := s.historyQueries().Query("SELECT id,position,COALESCE(json_extract(body,'$.turnId'),''),substr(COALESCE(json_extract(body,'$.text'),''),1,120) FROM items WHERE session_id=? AND position<? AND json_extract(body,'$.kind')='user' AND COALESCE(json_extract(body,'$.status'),'')!='failed' ORDER BY position DESC LIMIT ?", q.SessionID, before, limit+1)
 	if err != nil {
 		return out, err
 	}
