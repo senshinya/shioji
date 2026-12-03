@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+## [0.11.8] - 2026-12-03
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.8) · [与上一正式版 v0.11.7 比较](https://github.com/senshinya/shioji/compare/v0.11.7...v0.11.8)
+
+### Added
+
+- 支持使用执行设备上已登录的 Claude Code 订阅账号，也可通过设备 Profile 授权独立订阅账号。可查看订阅额度、按需安装运行环境，以及导入该账号的 Claude Code 会话历史。
+- macOS 可拖动更改侧栏的标签调整顺序；会话页可展开查看本轮用量明细。
+
+### Changed
+
+- macOS、iPhone 和 iPad 在对话中显示更多 Codex、Claude Code 和 Antigravity 的运行信息，包括上下文压缩、重试、审批和失败详情。
+- 隔离的 Codex、Claude Code 和 Antigravity Profile 可复用执行设备上的用户级配置，同时保留各自的凭据和会话。
+- iPhone 和 iPad 的会话列表可按设备筛选，并改善远程会话的打开速度和连接复用。
+
+### Fixed
+
+- 修复 macOS 在首条消息发送后切出会话再返回时丢失进行中提示、用量补报时出现布局跳动，以及已连接的 Tailnet 显示错误状态颜色的问题。
+- 修复 iPhone／iPad 深色模式切换底部标签时背景短暂变亮，以及展开实时工具组时底部跟随跳动、短暂显示「跳到最新」的问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。Claude Code 订阅、共享配置和新的对话运行信息需要更新所属设备的执行服务。本版沿用协议 2.66 与 schema 17。
+
 ## [0.11.7] - 2026-12-03
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.7) · [与上一正式版 v0.11.6 比较](https://github.com/senshinya/shioji/compare/v0.11.6...v0.11.7)
