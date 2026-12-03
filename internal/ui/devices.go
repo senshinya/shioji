@@ -179,15 +179,7 @@ func (v *View) deviceView(c *n.Context, t *n.Theme) {
 					if tailnetSelected {
 						tailnetColor, tailnetWeight = t.Text, 500
 					}
-					tailnetDot := t.TextMuted
-					if m.Tailnet.State == "Running" {
-						tailnetDot = t.Success
-						if m.Tailnet.HostMigrationRequired {
-							tailnetDot = t.Warning
-						}
-					} else if m.Tailnet.Error != "" {
-						tailnetDot = t.Danger
-					}
+					tailnetDot := tailnetStatusColor(t, m.Tailnet)
 					if tailnetBtn.Children(func() {
 						n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
 							inlineIconText(c, tailscaleMark, "Tailnet", n.Font{Family: t.Font, Size: 12, Weight: tailnetWeight}, 14, 8, tailnetColor).Grow(1)

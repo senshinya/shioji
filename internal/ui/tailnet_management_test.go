@@ -286,3 +286,49 @@ func TestTailnetPeerDetailsShareEvenInkSpacingAndCopyCenter(t *testing.T) {
 		}
 	}
 }
+
+func TestTailnetConnectedDotStaysGreenWhenHostMigrationRequired(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		v, ui := tailnetManagementView()
+		v.Model.Tailnet.HostMigrationRequired = true
+		ui.SetDark(dark)
+		ui.Frame()
+		ui.Advance(time.Second)
+
+		if !ui.HasText("已连接") || !ui.HasText("迁移网络服务") {
+			t.Fatalf("dark=%v expected connected status and migration action, got %v", dark, ui.Texts())
+		}
+
+		im := ui.Image()
+		assertGreenDot := func(name string, x0, y0, x1, y1 int) {
+			t.Helper()
+			green, yellow := 0, 0
+			for y := max(0, y0); y < min(im.Bounds().Max.Y, y1); y++ {
+				for x := max(0, x0); x < min(im.Bounds().Max.X, x1); x++ {
+					p := im.RGBAAt(x, y)
+					if int(p.G)-int(p.R) > 30 && int(p.G)-int(p.B) > 15 {
+						green++
+					}
+					if int(p.R)-int(p.G) > 20 && int(p.G)-int(p.B) > 20 {
+						yellow++
+					}
+				}
+			}
+			if green == 0 || yellow > 0 {
+				t.Errorf("dark=%v %s expected green status dot, got green=%d yellow=%d", dark, name, green, yellow)
+			}
+		}
+
+		sidebarBtn, ok := ui.Find("Tailnet")
+		if !ok {
+			t.Fatal("missing Tailnet sidebar button")
+		}
+		assertGreenDot("devices sidebar Tailnet dot", int(sidebarBtn.X), int(sidebarBtn.Y), int(sidebarBtn.X+sidebarBtn.W), int(sidebarBtn.Y+sidebarBtn.H))
+
+		connected, ok := ui.Find("已连接")
+		if !ok {
+			t.Fatal("missing 已连接 status label")
+		}
+		assertGreenDot("tailnet detail connected dot", int(connected.X)-24, int(connected.Y)-4, int(connected.X), int(connected.Y+connected.H)+4)
+	}
+}

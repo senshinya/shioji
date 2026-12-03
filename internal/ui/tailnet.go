@@ -526,19 +526,20 @@ func (v *View) tailnetConnectionStatus(c *n.Context, t *n.Theme, s tailnet.Snaps
 		if spinning {
 			serviceSpinner(c.Key("spinner"), label, font, t.TextMuted)
 		} else {
-			color := t.TextMuted
-			if s.State == "Running" {
-				color = t.Success
-				if s.HostMigrationRequired {
-					color = t.Warning
-				}
-			} else if s.Error != "" {
-				color = t.Danger
-			}
-			statusDot(c, label, font, color, false)
+			statusDot(c, label, font, tailnetStatusColor(t, s), false)
 		}
 		n.Text(c.Key("caption"), label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
 	})
+}
+
+func tailnetStatusColor(t *n.Theme, s tailnet.Snapshot) n.Color {
+	if s.State == "Running" {
+		return t.Success
+	}
+	if s.Error != "" {
+		return t.Danger
+	}
+	return t.TextMuted
 }
 
 func (v *View) tailnetLogoutDialog(c *n.Context, t *n.Theme) {
