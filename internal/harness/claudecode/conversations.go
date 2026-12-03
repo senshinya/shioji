@@ -49,6 +49,14 @@ func (r *runtime) redact(text string) string {
 	return text
 }
 
+func (r *runtime) isInternalFork(sessionID string) bool {
+	if !r.subscription || r.configDir != "" || r.home == "" || !nativeUUID.MatchString(sessionID) {
+		return false
+	}
+	_, err := os.Stat(r.forkPath(sessionID))
+	return err == nil
+}
+
 func (r *runtime) Conversations(ctx context.Context, folders []string, cursor string) (domain.ConversationCatalog, error) {
 	var out domain.ConversationCatalog
 	folderIndex, offset := 0, 0
@@ -71,6 +79,9 @@ func (r *runtime) Conversations(ctx context.Context, folders []string, cursor st
 			if len(out.Items) == 50 {
 				out.Cursor = strconv.Itoa(folderIndex) + ":" + strconv.Itoa(offset+i)
 				return out, nil
+			}
+			if r.isInternalFork(info.SessionID) {
+				continue
 			}
 			if c, ok := r.candidate(info, folder); ok {
 				out.Items = append(out.Items, c)
@@ -292,7 +303,7 @@ func (r *runtime) PrepareConversation(ctx context.Context, s domain.Session) (st
 	if err := savePrivate(r.forkPath(fork.SessionID), meta); err != nil {
 		return "", err
 	}
-	if err := savePrivate(filepath.Join(r.home, relative), raw); err != nil {
+	if err := savePrivate(filepath.Join(r.sessionConfigDir(), relative), raw); err != nil {
 		return "", err
 	}
 	return fork.SessionID, nil

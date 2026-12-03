@@ -11,6 +11,7 @@ import (
 
 const (
 	QuotaCodexInterval       = 60 * time.Second
+	QuotaClaudeInterval      = 60 * time.Second
 	QuotaDeepSeekInterval    = 60 * time.Second
 	QuotaAntigravityInterval = 10 * time.Minute
 	QuotaBatchCeiling        = 45 * time.Second
@@ -148,6 +149,8 @@ func QuotaRefreshInterval(kind string) time.Duration {
 		return QuotaAntigravityInterval
 	case domain.QuotaKindDeepSeek:
 		return QuotaDeepSeekInterval
+	case domain.QuotaKindClaude:
+		return QuotaClaudeInterval
 	default:
 		return QuotaCodexInterval
 	}
@@ -396,7 +399,7 @@ func (m *Model) ResolveQuotaProfile(target QuotaTarget) QuotaProfileDescriptor {
 		if st := m.QuotaState(target); st != nil && st.Snapshot != nil {
 			kind = st.Snapshot.Kind
 		}
-		if kind == "" && (target.ProfileID == domain.QuotaKindCodex || target.ProfileID == domain.QuotaKindAntigravity || target.ProfileID == domain.QuotaKindDeepSeek) {
+		if kind == "" && (target.ProfileID == domain.QuotaKindCodex || target.ProfileID == domain.QuotaKindClaude || target.ProfileID == domain.QuotaKindAntigravity || target.ProfileID == domain.QuotaKindDeepSeek) {
 			kind = target.ProfileID
 		}
 		return QuotaProfileDescriptor{
@@ -405,7 +408,7 @@ func (m *Model) ResolveQuotaProfile(target QuotaTarget) QuotaProfileDescriptor {
 			ShortDevice:  dev.ShortName,
 			Kind:         kind,
 			Label:        fallbackProfileLabel(target.ProfileID, kind),
-			System:       target.ProfileID == domain.QuotaKindCodex || target.ProfileID == domain.QuotaKindAntigravity,
+			System:       target.ProfileID == domain.QuotaKindCodex || target.ProfileID == domain.QuotaKindClaude || target.ProfileID == domain.QuotaKindAntigravity,
 			Connected:    dev.Connected,
 			WorkerLegacy: dev.Connected && !dev.WorkerSupport,
 		}
@@ -608,6 +611,8 @@ func fallbackProfileLabel(profileID, kind string) string {
 	switch kind {
 	case domain.QuotaKindCodex:
 		return "Codex"
+	case domain.QuotaKindClaude:
+		return "Claude Code"
 	case domain.QuotaKindAntigravity:
 		return "Antigravity"
 	case domain.QuotaKindDeepSeek:

@@ -49,7 +49,7 @@ func TestWorkerCatalogSeparatesAgentsFromProfileProviders(t *testing.T) {
 			ids = append(ids, d.ID)
 		}
 	}
-	if !slices.Equal(ids, []string{"codex", "antigravity"}) ||
+	if !slices.Equal(ids, []string{"codex", "antigravity", domain.AgentClaude}) ||
 		!slices.Equal(providers, []string{"deepseek", domain.AgentResponses, domain.AgentAnthropic}) {
 		t.Fatalf("worker Agents = %v, Profile providers = %v", ids, providers)
 	}

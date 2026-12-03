@@ -41,8 +41,22 @@ type historyRequest struct {
 	Offset    int    `json:"offset,omitempty"`
 }
 
+// sessionConfigDir returns the directory where Claude CLI/SDK stores session
+// transcripts (projects/<encoded-cwd>/<uuid>.jsonl). For system default
+// subscription mode, this is native ~/.claude (externalHome); for isolated
+// profiles (subscription or API), this is the profile home directory.
+func (r *runtime) sessionConfigDir() string {
+	if r.configDir != "" {
+		return r.configDir
+	}
+	if r.subscription && r.externalHome != "" {
+		return r.externalHome
+	}
+	return r.home
+}
+
 func (r *runtime) runHistorySDK(ctx context.Context, in historyRequest, result any) error {
-	return r.historySDKAt(ctx, r.home, in, result)
+	return r.historySDKAt(ctx, r.sessionConfigDir(), in, result)
 }
 
 func (r *runtime) historySDKAt(ctx context.Context, home string, in historyRequest, result any) error {

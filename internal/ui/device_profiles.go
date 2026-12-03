@@ -50,7 +50,7 @@ func deviceProfileProviders(e *deviceAgentEditor) []domain.HarnessInfo {
 			custom = custom || slices.Contains(info.ProfileModes, domain.AgentProfileAPI)
 			continue
 		}
-		if len(info.ProfileModes) == 0 || install == nil || install.Issue == domain.RuntimeMissing || install.Issue == domain.RuntimeIncompatible {
+		if len(info.ProfileModes) == 0 || install == nil || install.Issue == domain.RuntimeMissing && !install.AutoInstall || install.Issue == domain.RuntimeIncompatible {
 			continue
 		}
 		var modes []domain.AgentProfileMode
@@ -80,12 +80,12 @@ func (v *View) canContinueDeviceProfile(key string, info domain.HarnessInfo) boo
 		return false
 	}
 	if info.Profile.Authorized {
-		return info.CanRepairAPIRuntime() || info.Configured && profileModelsPending(info)
+		return info.CanRepairRuntime() || info.Configured && profileModelsPending(info)
 	}
 	if domain.IsCustomAgent(info.Profile.HarnessID) {
 		return true
 	}
-	if info.Installation.Issue == domain.RuntimeMissing || info.Installation.Issue == domain.RuntimeIncompatible {
+	if info.Installation.Issue == domain.RuntimeMissing && !info.Installation.AutoInstall || info.Installation.Issue == domain.RuntimeIncompatible {
 		return false
 	}
 	if info.Profile.Mode == domain.AgentProfileAPI {
@@ -173,7 +173,7 @@ func (v *View) deviceProfileEntry(c *n.Context, key string, state *app.DeviceSta
 
 func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor) {
 	p.error = ""
-	if p.info.CanRepairAPIRuntime() {
+	if p.info.CanRepairRuntime() {
 		p.installRequested = true
 		v.beginAgentSignIn(key, nil, protocol.SignInInput{HarnessID: p.info.ID, Method: domain.SignInAPI,
 			API: &domain.APIConfiguration{InstallRuntime: true}}, true)
@@ -210,10 +210,11 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 		return
 	}
 	if p.info.ID != "" {
+		p.installRequested = (domain.IsCustomAgent(p.draft.HarnessID) || p.autoInstallRuntime(e)) && p.needsRuntime(e)
 		v.connectDeviceProfile(p)
 		return
 	}
-	p.installRequested = domain.IsCustomAgent(p.draft.HarnessID) && p.needsRuntime(e)
+	p.installRequested = (domain.IsCustomAgent(p.draft.HarnessID) || p.autoInstallRuntime(e)) && p.needsRuntime(e)
 	draft := p.draft
 	draft.Name = strings.TrimSpace(draft.Name)
 	if keyOnly {

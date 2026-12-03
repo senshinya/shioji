@@ -23,7 +23,7 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 	op := v.agentSignIn(key, p.info.ID)
 	api := p.draft.Mode == domain.AgentProfileAPI
 	models := p.info.Profile != nil && p.info.Profile.Authorized
-	repair := p.info.CanRepairAPIRuntime()
+	repair := p.info.CanRepairRuntime()
 	active := (!models || repair) && op != nil && op.status.Phase.Active()
 	waiting := active && !api && op.status.Phase == domain.SignInWaiting
 	disabled := !state.Connected || e.loading || v.Controller == nil
@@ -189,7 +189,7 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 								v.profileAuthorizationMethod(c, t, key, p, agent, disabled || busy)
 								if !busy && p.info.ID == "" && len(profileSignInMethods(agent)) != 0 {
 									configurationFormControlBlock(c.Key("auth-hint"), configurationProfileForm, func() {
-										n.Text(c, "将在浏览器中打开授权页。").Padding(4, 0, 0).FontSize(configurationValueSize).
+										n.Text(c, "将在浏览器中打开授权页。").Padding(4, configurationFieldInset, 0).FontSize(configurationValueSize).
 											FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
 									})
 								}
@@ -210,6 +210,9 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 				if domain.IsCustomAgent(p.draft.HarnessID) && !busy && !models && p.needsRuntime(e) {
 					label = "安装并连接"
 				}
+				if !api && !busy && !models && p.autoInstallRuntime(e) && p.needsRuntime(e) {
+					label = "安装并登录"
+				}
 				if keyOnly && label == "创建并连接" {
 					label = "连接"
 				}
@@ -222,14 +225,13 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 					}
 					cancel := "取消"
 					cancelDisabled := leaveDisabled
-					cancelingAuth := (waiting || active && domain.IsCustomAgent(p.draft.HarnessID)) && state.Connected
+					cancelingAuth := (waiting || active && (domain.IsCustomAgent(p.draft.HarnessID) || repair || p.installRequested || op.status.Setup != nil)) && state.Connected
 					if cancelingAuth {
 						cancel, cancelDisabled = "取消授权", disabled || op.pending
-						if api {
+						if repair || p.installRequested && !waiting {
+							cancel = "取消安装"
+						} else if api {
 							cancel = "取消连接"
-							if repair || p.installRequested {
-								cancel = "取消安装"
-							}
 						}
 					} else if p.info.ID != "" {
 						cancel = "稍后设置"
@@ -318,6 +320,9 @@ func deviceProfileAction(p *deviceProfileEditor, op *agentSignInUI) string {
 		if op.status.Phase == domain.SignInWaiting {
 			return "打开授权页"
 		}
+		if op.status.Setup != nil && op.status.Setup.Phase == "downloading" {
+			return "正在安装…"
+		}
 		return "正在准备…"
 	}
 	if p.info.ID != "" {
@@ -341,7 +346,7 @@ func (v *View) profileSignInStatus(c *n.Context, t *n.Theme, p *deviceProfileEdi
 	case !connected:
 		message = "设备未连接，恢复后可继续。"
 		color = t.TextMuted
-	case p.info.Profile != nil && p.info.Profile.Authorized && !p.info.CanRepairAPIRuntime():
+	case p.info.Profile != nil && p.info.Profile.Authorized && !p.info.CanRepairRuntime():
 		if !p.working {
 			message = p.info.Error
 			if message == "" {
@@ -365,14 +370,22 @@ func (v *View) profileSignInStatus(c *n.Context, t *n.Theme, p *deviceProfileEdi
 			}
 		case domain.SignInStarting:
 			color = t.TextMuted
-			if message == "" && domain.IsCustomAgent(p.draft.HarnessID) {
+			if message == "" && (domain.IsCustomAgent(p.draft.HarnessID) || op.status.Setup != nil || p.installRequested) {
 				message = "正在准备运行环境"
 				if setup := op.status.Setup; setup != nil {
 					switch setup.Phase {
 					case "downloading":
-						message = "正在下载 " + customRuntimeName(p.draft.HarnessID)
+						name := customRuntimeName(p.draft.HarnessID)
+						if p.draft.HarnessID == domain.AgentClaude {
+							name = "Claude Code"
+						}
+						message = "正在下载 " + name
 					case "verifying":
-						message = "正在验证 API 连接"
+						if p.draft.Mode == domain.AgentProfileAPI {
+							message = "正在验证 API 连接"
+						} else {
+							message = "正在验证运行环境"
+						}
 					}
 				}
 			}
@@ -391,9 +404,9 @@ func (v *View) profileSignInStatus(c *n.Context, t *n.Theme, p *deviceProfileEdi
 					configurationInlineError(c, "", message, hint, nil)
 					return
 				}
-				n.Text(c, message).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(color)
+				n.Text(c, message).FillWidth().PaddingX(configurationFieldInset).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(color)
 				if hint != "" {
-					n.Text(c, hint).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+					n.Text(c, hint).FillWidth().PaddingX(configurationFieldInset).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
 				}
 			})
 		})
@@ -409,14 +422,18 @@ func (v *View) profileSignInStatus(c *n.Context, t *n.Theme, p *deviceProfileEdi
 			return
 		}
 		challenge := op.status.Challenge
-		if challenge.Code != "" {
-			n.Row(c.Key("profile-auth-code")).FillWidth().Padding(4, 0, 0).Gap(8).AlignItems(n.Center).Children(func() {
-				n.Text(c, challenge.Code).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(13).Selectable()
-				if configurationAction(c.Key("copy-code"), "复制验证码").Disabled(disabled).Clicked() {
-					c.WriteClipboard(challenge.Code)
+		if challenge.Code != "" || challenge.ManualCode {
+			configurationFormControlBlock(c.Key("profile-auth-challenge"), configurationProfileForm, func() {
+				if challenge.Code != "" {
+					n.Row(c.Key("profile-auth-code")).FillWidth().Padding(8, 0, 0).Gap(8).AlignItems(n.Center).Children(func() {
+						n.Text(c, challenge.Code).Grow(1).PaddingX(configurationFieldInset).Font(v.Model.Preferences.CodeFont).FontSize(13).Selectable()
+						if configurationAction(c.Key("copy-code"), "复制验证码").Disabled(disabled).Clicked() {
+							c.WriteClipboard(challenge.Code)
+						}
+					})
 				}
+				v.agentManualAuthorization(c, op, disabled)
 			})
 		}
-		v.agentManualAuthorization(c, op, disabled)
 	}
 }

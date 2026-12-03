@@ -593,7 +593,7 @@ func TestAgentManualAuthorizationUsesTheOriginalDeviceReceipt(t *testing.T) {
 		Challenge: domain.SignInChallenge{URL: "https://accounts.google.com/o/oauth2/v2/auth", ManualCode: true}})
 	started.Apply(m, raw, nil)
 	ui.Frame()
-	feedbackClick(t, ui, "Google 授权码")
+	feedbackClick(t, ui, "授权码")
 	ui.Type("fixture-auth-code")
 	feedbackClick(t, ui, "提交授权")
 	code := welcomeJob(t, v.Controller, "runtime.signin.code")
@@ -691,4 +691,131 @@ func TestAgentReopenShowsAuthenticatedAccountAndSubscriptionWithoutQuotaRow(t *t
 			}
 		})
 	}
+}
+
+func TestClaudeSubscriptionNoReSignInHidesReLoginWhileKeepingProfileCreation(t *testing.T) {
+	m := deviceUIModel()
+	state := m.DeviceStates["local"]
+	state.WorkerMinor = protocol.SignInManualCodeMinor
+	v := New(m, app.NewController(""), "")
+	info := domain.HarnessInfo{
+		ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude", State: domain.RuntimeReady,
+		ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount},
+		Account:      &domain.RuntimeAccount{Mode: "account", Label: "Claude Code", Identity: "user@example.com", Subscription: "Max", State: "authenticated"},
+		Installation: &domain.RuntimeInstallation{
+			SignInMethods: []domain.SignInMethod{domain.SignInBrowser},
+			SignInCommand: []string{"claude", "auth", "login"},
+			AutoInstall:   true,
+			NoReSignIn:    true,
+		},
+	}
+	e := agentEditor([]domain.HarnessInfo{info})
+	e.edit(info)
+	e.draft.login = true
+
+	if providers := deviceProfileProviders(e); len(providers) != 1 || providers[0].ID != domain.AgentClaude {
+		t.Fatalf("expected Claude Code to remain selectable in 新增 Profile, got %+v", providers)
+	}
+
+	ui := n.NewTester(func(c *n.Context) {
+		n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
+			v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+		})
+	}, 950, 670)
+	ui.Advance(time.Second)
+	if !ui.HasText("u…@example.com") || !ui.HasText("Max") {
+		t.Fatalf("expected authenticated Claude account details: %v", ui.Texts())
+	}
+	if ui.HasText("重新登录") || ui.HasText("复制登录命令") {
+		t.Fatalf("NoReSignIn must hide re-login and copy-login-command buttons: %v", ui.Texts())
+	}
+}
+
+func TestClaudeSubscriptionAutoInstallAndRuntimeRepair(t *testing.T) {
+	t.Run("unauthenticated auto-install shows 安装并登录 and progress", func(t *testing.T) {
+		m := deviceUIModel()
+		state := m.DeviceStates["local"]
+		state.WorkerMinor = protocol.SignInManualCodeMinor
+		v := New(m, app.NewController(""), "")
+		info := domain.HarnessInfo{
+			ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude", State: domain.RuntimeUnavailable,
+			ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount},
+			Account:      &domain.RuntimeAccount{Mode: "account", Label: "Claude Code", State: "required"},
+			Installation: &domain.RuntimeInstallation{
+				Issue:         domain.RuntimeMissing,
+				SignInMethods: []domain.SignInMethod{domain.SignInBrowser},
+				AutoInstall:   true,
+				NoReSignIn:    true,
+			},
+		}
+		e := agentEditor([]domain.HarnessInfo{info})
+		e.edit(info)
+		e.draft.login = true
+
+		if providers := deviceProfileProviders(e); len(providers) != 1 || providers[0].ID != domain.AgentClaude {
+			t.Fatalf("AutoInstall Claude Code should be listed in 新增 Profile when runtime is missing: %+v", providers)
+		}
+
+		ui := n.NewTester(func(c *n.Context) {
+			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
+				v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+			})
+		}, 950, 670)
+		ui.Advance(time.Second)
+		if !ui.HasText("安装并登录") {
+			t.Fatalf("expected 安装并登录 action for AutoInstall Claude Code: %v", ui.Texts())
+		}
+		feedbackClick(t, ui, "安装并登录")
+		job := welcomeJob(t, v.Controller, "runtime.signin.start")
+		in := job.Input.(protocol.SignInInput)
+		raw, _ := json.Marshal(domain.SignInStatus{
+			ID: in.ID, HarnessID: domain.AgentClaude, Phase: domain.SignInStarting,
+			Setup: &domain.RuntimeSetupProgress{Phase: "downloading", Downloaded: 50, Total: 100},
+		})
+		job.Apply(m, raw, nil)
+		ui.Frame()
+		ui.Advance(time.Second)
+		if !ui.HasText("正在下载运行环境") || !ui.HasText("取消安装") {
+			t.Fatalf("expected download progress and cancel-install action: %v", ui.Texts())
+		}
+	})
+
+	t.Run("authenticated runtime missing shows 安装运行环境 and sends InstallRuntime", func(t *testing.T) {
+		m := deviceUIModel()
+		state := m.DeviceStates["local"]
+		state.WorkerMinor = protocol.SignInManualCodeMinor
+		v := New(m, app.NewController(""), "")
+		info := domain.HarnessInfo{
+			ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude", State: domain.RuntimeUnavailable,
+			ProfileModes: []domain.AgentProfileMode{domain.AgentProfileAccount},
+			Account:      &domain.RuntimeAccount{Mode: "account", Label: "Claude Code", State: "authenticated"},
+			Installation: &domain.RuntimeInstallation{
+				Issue:         domain.RuntimeMissing,
+				CanRepair:     true,
+				SignInMethods: []domain.SignInMethod{domain.SignInBrowser},
+				AutoInstall:   true,
+				NoReSignIn:    true,
+			},
+		}
+		e := agentEditor([]domain.HarnessInfo{info})
+		e.edit(info)
+		if !e.draft.login {
+			t.Fatal("expected authenticated runtime-missing Claude agent to open auth panel automatically")
+		}
+		ui := n.NewTester(func(c *n.Context) {
+			n.Column(c).FillWidth().FillHeight().Background(c.Theme().Surface).Children(func() {
+				v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, info)
+			})
+		}, 950, 670)
+		ui.Advance(time.Second)
+		if !ui.HasText("安装运行环境") || ui.HasText("重新登录") {
+			t.Fatalf("expected 安装运行环境 without 重新登录: %v", ui.Texts())
+		}
+		feedbackClick(t, ui, "安装运行环境")
+		job := welcomeJob(t, v.Controller, "runtime.signin.start")
+		in := job.Input.(protocol.SignInInput)
+		if in.Method != domain.SignInAPI || in.API == nil || !in.API.InstallRuntime {
+			t.Fatalf("expected SignInAPI InstallRuntime repair request, got %+v", in)
+		}
+	})
 }

@@ -27,7 +27,7 @@ func (f *frame) UnmarshalJSON(data []byte) error {
 		}
 	case "assistant", "user", "stream_event", "result", "rate_limit_event", "prompt_suggestion",
 		"ready", "context_usage", "approval", "approval_applied", "approval_cancelled",
-		"command_lifecycle", "input_refused", "interrupt_applied", "mcp_status", "work_stopped":
+		"command_lifecycle", "input_refused", "interrupt_applied", "mcp_status", "work_stopped", "usage_result":
 	default:
 		return nil
 	}

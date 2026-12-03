@@ -29,51 +29,54 @@ import (
 var agentSDKBridge string
 
 type runtime struct {
-	opts               harness.StartOptions
-	subscription       bool
-	ready              domain.Readiness
-	config             configuration
-	sdkCaps            sdkCapabilities
-	binary, home       string
-	configDir          string
-	externalHome       string
-	userHome           string
-	privateProfiles    string
-	version            string
-	catalogVersion     string
-	node, sdk          string
-	env                []string
-	title              bool
-	mu                 sync.Mutex
-	writeMu            sync.Mutex
-	process            *exec.Cmd
-	input              io.WriteCloser
-	stopProxy          func()
-	done               chan struct{}
-	stopOnce           sync.Once
-	session            domain.Session
-	launchedPermission string
-	turn               *activeTurn
-	lastResult         completedResult
-	canCompact         atomic.Bool
-	approvals          map[string]approval
-	closing            bool
-	mcp                map[string]mcpObservation
-	mcpRevision        string
-	goalServer         *goalServer
-	work               map[string]domain.WorkActivity
-	workRunIDs         map[string]string
-	foregroundWork     map[string]foregroundWorkInfo
-	workCalls          map[string]string
-	workPlan           map[string]bool
-	workPermission     map[string]string
-	workTools          map[string]map[string]domain.Item
-	workReplies        map[string]chan bool
-	settledWork        map[string]settledWorkInfo
-	settledWorkOrder   []string
-	pendingWork        []pendingWorkNotification
-	lateToolTurns      []lateToolTurn
-	taskList           taskListState
+	opts                harness.StartOptions
+	subscription        bool
+	ready               domain.Readiness
+	config              configuration
+	sdkCaps             sdkCapabilities
+	binary, home        string
+	configDir           string
+	externalHome        string
+	userHome            string
+	privateProfiles     string
+	version             string
+	catalogVersion      string
+	node, sdk           string
+	env                 []string
+	title               bool
+	mu                  sync.Mutex
+	writeMu             sync.Mutex
+	process             *exec.Cmd
+	input               io.WriteCloser
+	stopProxy           func()
+	done                chan struct{}
+	stopOnce            sync.Once
+	session             domain.Session
+	launchedPermission  string
+	turn                *activeTurn
+	lastResult          completedResult
+	canCompact          atomic.Bool
+	approvals           map[string]approval
+	closing             bool
+	mcp                 map[string]mcpObservation
+	mcpRevision         string
+	goalServer          *goalServer
+	work                map[string]domain.WorkActivity
+	workRunIDs          map[string]string
+	foregroundWork      map[string]foregroundWorkInfo
+	workCalls           map[string]string
+	workPlan            map[string]bool
+	workPermission      map[string]string
+	workTools           map[string]map[string]domain.Item
+	workReplies         map[string]chan bool
+	settledWork         map[string]settledWorkInfo
+	settledWorkOrder    []string
+	pendingWork         []pendingWorkNotification
+	lateToolTurns       []lateToolTurn
+	taskList            taskListState
+	lastQuota           *domain.QuotaSnapshot
+	overageIncludedName string
+	usageReplies        map[string]chan json.RawMessage
 }
 
 var _ harness.LivePermissionRuntime = (*runtime)(nil)
@@ -84,27 +87,27 @@ type activeTurn struct {
 	operation        string
 	workContinuation bool
 	plan             bool
-	permission    string
-	stopping      bool
-	interrupted   bool
-	receipt       chan error
-	messageID     string
-	assistantNext map[string]int
-	items         map[string]domain.Item
-	tools         map[string]string
-	detachedTools map[string]bool
-	denials       map[string]string
-	errorCode     string
-	limit         *domain.UsageLimit
-	compacted     bool
-	pendingSteer  map[string]steerInput
-	acceptedSteer map[string]string
-	heldResult    *frame
-	segmentUsage  *inputUsage
-	goal          *domain.GoalProgress
-	goalKey       string
-	planEmitted   map[string]bool
-	model         string
+	permission       string
+	stopping         bool
+	interrupted      bool
+	receipt          chan error
+	messageID        string
+	assistantNext    map[string]int
+	items            map[string]domain.Item
+	tools            map[string]string
+	detachedTools    map[string]bool
+	denials          map[string]string
+	errorCode        string
+	limit            *domain.UsageLimit
+	compacted        bool
+	pendingSteer     map[string]steerInput
+	acceptedSteer    map[string]string
+	heldResult       *frame
+	segmentUsage     *inputUsage
+	goal             *domain.GoalProgress
+	goalKey          string
+	planEmitted      map[string]bool
+	model            string
 }
 
 type completedResult struct {
@@ -186,33 +189,31 @@ type frame struct {
 	PermissionDenials            []struct {
 		ToolUseID string `json:"tool_use_id"`
 	} `json:"permission_denials"`
-	ErrorCode   json.RawMessage `json:"error"`
-	UsedTokens  *int64          `json:"used_tokens"`
-	LimitTokens *int64          `json:"limit_tokens"`
-	RateLimit   struct {
-		Status   string
-		ResetsAt int64 `json:"resetsAt"`
-	} `json:"rate_limit_info"`
-	ToolName         string            `json:"tool_name"`
-	ToolUseID        string            `json:"tool_use_id"`
-	Input            json.RawMessage   `json:"input"`
-	DecisionReason   string            `json:"decision_reason"`
-	BlockedPath      string            `json:"blocked_path"`
-	Suggestions      []json.RawMessage `json:"suggestions"`
-	TotalCostUSD     *float64          `json:"total_cost_usd"`
-	PromptSuggestion string            `json:"suggestion"`
+	ErrorCode        json.RawMessage        `json:"error"`
+	UsedTokens       *int64                 `json:"used_tokens"`
+	LimitTokens      *int64                 `json:"limit_tokens"`
+	RateLimit        claudeRateLimitPayload `json:"rate_limit_info"`
+	QuotaUsage       json.RawMessage        `json:"quota_usage"`
+	ToolName         string                 `json:"tool_name"`
+	ToolUseID        string                 `json:"tool_use_id"`
+	Input            json.RawMessage        `json:"input"`
+	DecisionReason   string                 `json:"decision_reason"`
+	BlockedPath      string                 `json:"blocked_path"`
+	Suggestions      []json.RawMessage      `json:"suggestions"`
+	TotalCostUSD     *float64               `json:"total_cost_usd"`
+	PromptSuggestion string                 `json:"suggestion"`
 	CompactMetadata  *struct {
 		Trigger    string `json:"trigger"`
 		PreTokens  *int64 `json:"pre_tokens"`
 		PostTokens *int64 `json:"post_tokens"`
 	} `json:"compact_metadata"`
-	RetryAttempt  int    `json:"attempt"`
-	MaxRetries    int    `json:"max_retries"`
-	RetryDelayMS  int64  `json:"retry_delay_ms"`
-	HookName      string `json:"hook_name"`
-	HookEvent     string `json:"hook_event"`
-	LastToolName  string `json:"last_tool_name"`
-	TaskUsage     *struct {
+	RetryAttempt int    `json:"attempt"`
+	MaxRetries   int    `json:"max_retries"`
+	RetryDelayMS int64  `json:"retry_delay_ms"`
+	HookName     string `json:"hook_name"`
+	HookEvent    string `json:"hook_event"`
+	LastToolName string `json:"last_tool_name"`
+	TaskUsage    *struct {
 		TotalTokens *int64 `json:"total_tokens"`
 		ToolUses    *int   `json:"tool_uses"`
 		DurationMS  *int64 `json:"duration_ms"`
@@ -261,7 +262,37 @@ func (r *runtime) allowsPermission(permission string) bool {
 }
 func (r *runtime) Validate(c domain.RunConfig) error {
 	invalid := errors.New("此 Claude Code Profile 不支持所选运行配置")
-	if c.Model != r.config.Model || !r.allowsPermission(normalizePermission(c.Permission)) {
+	if !r.allowsPermission(normalizePermission(c.Permission)) {
+		return invalid
+	}
+	if r.subscription {
+		ready := r.Readiness()
+		if len(ready.Models) == 0 {
+			return invalid
+		}
+		var selected *domain.Model
+		if c.Model == "" {
+			selected = &ready.Models[0]
+		} else {
+			for i := range ready.Models {
+				if ready.Models[i].ID == c.Model {
+					selected = &ready.Models[i]
+					break
+				}
+			}
+		}
+		if selected == nil {
+			return invalid
+		}
+		if c.Fast && !selected.Fast {
+			return invalid
+		}
+		if c.Effort != "" && !slices.Contains(selected.Efforts, c.Effort) {
+			return invalid
+		}
+		return nil
+	}
+	if c.Model != r.config.Model {
 		return invalid
 	}
 	if c.Fast || c.Effort != "" {
@@ -354,18 +385,26 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		}
 		return errors.New("Claude Code 运行环境已绑定其他会话")
 	}
-	endpoint, token, stopProxy, err := r.config.connect()
-	if err != nil {
-		r.mu.Unlock()
-		return errors.New("无法准备 Claude Code 的模型连接")
+	var stopProxy func()
+	var export []string
+	if r.subscription {
+		export = buildSubscriptionEnv(r.env, r.configDir, false)
+		export = append(export, "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
+	} else {
+		var endpoint, token string
+		endpoint, token, stopProxy, err = r.config.connect()
+		if err != nil {
+			r.mu.Unlock()
+			return errors.New("无法准备 Claude Code 的模型连接")
+		}
+		export = slices.DeleteFunc(slices.Clone(r.env), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_") ||
+				strings.HasPrefix(name, "NODE_") || name == "DISABLE_AUTOUPDATER" || name == "CI"
+		})
+		export = append(export, "CLAUDE_CONFIG_DIR="+r.home, "ANTHROPIC_BASE_URL="+endpoint, "ANTHROPIC_API_KEY="+token,
+			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
 	}
-	export := slices.DeleteFunc(slices.Clone(r.env), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		return strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_") ||
-			strings.HasPrefix(name, "NODE_") || name == "DISABLE_AUTOUPDATER" || name == "CI"
-	})
-	export = append(export, "CLAUDE_CONFIG_DIR="+r.home, "ANTHROPIC_BASE_URL="+endpoint, "ANTHROPIC_API_KEY="+token,
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
 	allowed := append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)
 	readable := slices.Clone(allowed)
 	additional := slices.Clone(s.Context.AdditionalDirectories)
@@ -384,7 +423,9 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	if !r.title {
 		attachments := r.attachmentDirectory(s)
 		if err := os.MkdirAll(attachments, 0700); err != nil {
-			stopProxy()
+			if stopProxy != nil {
+				stopProxy()
+			}
 			r.mu.Unlock()
 			return errors.New("无法准备 Claude Code 附件目录")
 		}
@@ -444,20 +485,30 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		}
 	}
 	if err != nil {
-		stopProxy()
+		if stopProxy != nil {
+			stopProxy()
+		}
 		r.mu.Unlock()
 		return errors.New("无法启动 Claude Code")
 	}
 	r.process, r.input, r.session, r.launchedPermission, r.stopProxy = process, input, s, permission, stopProxy
 	r.mu.Unlock()
 
+	model := r.config.Model
+	if r.subscription {
+		model = s.Config.Model
+		if model == "" && len(r.ready.Models) > 0 {
+			model = r.ready.Models[0].ID
+		}
+	}
 	ready := make(chan error, 1)
 	go r.receive(output, ready)
 	if err = r.send(map[string]any{
 		"type": "start", "binary": r.binary, "thread": s.ThreadID, "resume": resume,
 		"title": r.title, "configuration": claudeTurnConfig(s.Config),
 		"accept_edits": r.sdkCaps.Permissions.AcceptEdits, "bypass_restricted": r.sdkCaps.Permissions.BypassRestricted,
-		"model": r.config.Model, "directories": additional, "settings": settings,
+		"strict_mcp_config": !hasManagedMCPConfig(),
+		"model":             model, "directories": additional, "settings": settings,
 		"mcp": tools, "mcp_revision": revision,
 	}); err != nil {
 		_ = r.Close(ctx)
@@ -634,7 +685,7 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 }
 
 func claudeTurnConfig(config domain.RunConfig) map[string]any {
-	return map[string]any{"permission": normalizePermission(config.Permission), "plan": config.Plan, "effort": config.Effort, "fast": config.Fast}
+	return map[string]any{"model": config.Model, "permission": normalizePermission(config.Permission), "plan": config.Plan, "effort": config.Effort, "fast": config.Fast}
 }
 
 func nativeInputID(thread, operation string) string {
@@ -850,7 +901,9 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 		}
 		_ = r.process.Wait()
 	}
-	r.stopProxy()
+	if r.stopProxy != nil {
+		r.stopProxy()
+	}
 
 	r.mu.Lock()
 	if r.goalServer != nil {
@@ -935,6 +988,46 @@ func (r *runtime) processFrame(in frame) error {
 			select {
 			case reply <- in.OK:
 			default:
+			}
+		}
+		return nil
+	}
+	if in.Type == "usage_result" {
+		if reply := r.usageReplies[in.RequestID]; reply != nil {
+			select {
+			case reply <- in.QuotaUsage:
+			default:
+			}
+		}
+		return nil
+	}
+	if in.Type == "rate_limit_event" {
+		if r.subscription && (r.ready.Account == nil || r.ready.Account.Mode != "api") {
+			base := r.lastQuota
+			if base == nil {
+				plan := ""
+				if r.ready.Account != nil {
+					plan = r.ready.Account.Subscription
+				}
+				base = &domain.QuotaSnapshot{
+					HarnessID: r.ready.HarnessID,
+					Kind:      domain.QuotaKindClaude,
+					PlanType:  plan,
+				}
+			}
+			if updated, ok := applyClaudeRateLimitEvent(base, in.RateLimit, r.overageIncludedName, time.Now().UTC()); ok {
+				cloned := updated.Clone()
+				r.lastQuota = &cloned
+				if err := r.emit(domain.Event{Type: "quota.updated", Quota: &updated}); err != nil {
+					return err
+				}
+			}
+		}
+		if t != nil && t.ownsFrame(in) && in.RateLimit.Status == "rejected" {
+			t.limit = &domain.UsageLimit{}
+			if in.RateLimit.ResetsAt > 0 {
+				reset := time.Unix(in.RateLimit.ResetsAt, 0).UTC()
+				t.limit.ResetAt = &reset
 			}
 		}
 		return nil
@@ -1123,14 +1216,6 @@ func (r *runtime) processFrame(in frame) error {
 		if suggestion := strings.TrimSpace(r.redact(in.PromptSuggestion)); suggestion != "" {
 			return r.emit(domain.Event{Type: "prompt.suggestion", PromptSuggestion: boundedText(suggestion, 512)})
 		}
-	case "rate_limit_event":
-		if in.RateLimit.Status == "rejected" {
-			t.limit = &domain.UsageLimit{}
-			if in.RateLimit.ResetsAt > 0 {
-				reset := time.Unix(in.RateLimit.ResetsAt, 0).UTC()
-				t.limit.ResetAt = &reset
-			}
-		}
 	case "user":
 		if in.UUID == t.uuid && in.IsReplay {
 			r.confirm(t, nil)
@@ -1263,13 +1348,22 @@ func (r *runtime) processFrame(in frame) error {
 			terminal.Status = domain.ExecutionInterrupted
 		} else if in.IsError || in.Subtype != "success" || failure != "" {
 			terminal.Status, terminal.Error = domain.ExecutionFailed, claudeFailure(failure)
+			if failure == "authentication_failed" && in.APIErrorStatus == 403 {
+				if detail := strings.TrimSpace(r.redact(in.ResultText)); detail != "" {
+					terminal.Error = boundedText(detail, 512)
+				}
+			}
 			if failure != "" || in.APIErrorStatus > 0 {
 				code := failure
 				if in.APIErrorStatus > 0 {
 					code = fmt.Sprintf("%d", in.APIErrorStatus)
 				}
+				class := claudeFailureClass(failure)
+				if failure == "authentication_failed" && in.APIErrorStatus == 403 {
+					class = "error"
+				}
 				terminal.Failure = &domain.TurnFailure{
-					Class: claudeFailureClass(failure),
+					Class: class,
 					Code:  code,
 				}
 			}

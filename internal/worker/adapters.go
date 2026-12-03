@@ -323,7 +323,24 @@ func (s *Server) onHarnessEvent(harnessID, sessionID string, e domain.Event) err
 		observed.Retired = false // runtime ownership is worker metadata, not adapter input
 		e.Work = &observed
 	}
-	return s.onEvent(e)
+	if err := s.onEvent(e); err != nil {
+		return err
+	}
+	if e.Type == "turn" && e.Turn != nil && e.Turn.Status == domain.ExecutionFailed &&
+		e.Turn.Failure != nil && e.Turn.Failure.Class == "auth" &&
+		(e.Turn.Failure.Code == "authentication_failed" || e.Turn.Failure.Code == "401") {
+		if rt := s.currentRuntime(e.SessionID); rt != nil {
+			msg := strings.TrimSpace(e.Turn.Error)
+			if msg == "" {
+				msg = "账号登录已过期，请重新登录"
+			}
+			s.reportRuntimeSetup(e.SessionID, rt, &harness.SetupError{
+				Issue:   domain.RuntimeAuthenticationExpired,
+				Message: msg,
+			})
+		}
+	}
+	return nil
 }
 
 // The legacy root process record has one durable owner. Selecting a different

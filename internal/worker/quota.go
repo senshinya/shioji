@@ -224,6 +224,14 @@ func (s *Server) quotaEligibilityError(id string, adapter harness.Adapter) strin
 				return "Codex API Key 模式不支持额度查询"
 			}
 			return ""
+		case domain.QuotaKindClaude:
+			if profile.Mode == domain.AgentProfileAPI {
+				return "Claude Code API 模式不支持额度查询"
+			}
+			if r := s.catalogRuntime(id); r != nil && r.Readiness().Account != nil && r.Readiness().Account.Mode == "api" {
+				return "当前账号不支持订阅额度查询"
+			}
+			return ""
 		case domain.QuotaKindDeepSeek:
 			return ""
 		case domain.QuotaKindAntigravity:
@@ -238,6 +246,11 @@ func (s *Server) quotaEligibilityError(id string, adapter harness.Adapter) strin
 	}
 	switch id {
 	case domain.QuotaKindCodex, domain.QuotaKindAntigravity:
+		return ""
+	case domain.QuotaKindClaude:
+		if r := s.catalogRuntime(id); r != nil && r.Readiness().Account != nil && r.Readiness().Account.Mode == "api" {
+			return "当前账号不支持订阅额度查询"
+		}
 		return ""
 	default:
 		return "此 Agent 不支持额度查询"

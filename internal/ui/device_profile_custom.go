@@ -46,6 +46,11 @@ func (p *deviceProfileEditor) needsRuntime(e *deviceAgentEditor) bool {
 	return install == nil || install.Issue == domain.RuntimeMissing || install.Issue == domain.RuntimeIncompatible
 }
 
+func (p *deviceProfileEditor) autoInstallRuntime(e *deviceAgentEditor) bool {
+	install := p.runtimeInfo(e)
+	return install != nil && install.AutoInstall
+}
+
 func (v *View) customProfileFields(c *n.Context, t *n.Theme, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor, disabled bool) (submit bool) {
 	deviceProfileRow(c, "API 地址", func() {
 		placeholder := "https://api.example.com/v1"

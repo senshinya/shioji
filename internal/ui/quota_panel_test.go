@@ -457,3 +457,50 @@ func TestCaptureQuotaPanelVerifyScreenshots(t *testing.T) {
 	uiDark.Advance(time.Second)
 	saveShot("verify-dark-error-backoff.png", uiDark, sidebarCropW)
 }
+
+func TestQuotaPanelClaudeSubscriptionTagAndWindows(t *testing.T) {
+	m := deviceUIModel()
+	m.LocalDeviceName = "Work Mac"
+	m.DeviceStates = map[string]*app.DeviceState{
+		"local": {
+			Connected:   true,
+			WorkerMinor: protocol.QuotaMinor,
+			Readiness: domain.Readiness{Harnesses: []domain.HarnessInfo{
+				{ID: domain.AgentClaude, Name: "Claude Code", State: domain.RuntimeReady, Account: &domain.RuntimeAccount{Mode: "account", State: "authenticated"}},
+			}},
+		},
+	}
+	target := app.QuotaTarget{ConnectionID: "local", ProfileID: domain.AgentClaude}
+	m.ToggleQuotaTarget(target)
+	now := time.Now().UTC()
+	mins5h := int64(300)
+	rem74 := 74.0
+	reset5h := now.Add(2 * time.Hour)
+	m.ApplyQuotaResult(target, domain.QuotaKindClaude, protocol.QuotaResult{
+		Snapshot: &domain.QuotaSnapshot{
+			HarnessID: domain.AgentClaude,
+			Kind:      domain.QuotaKindClaude,
+			PlanType:  "max",
+			FetchedAt: now,
+			Windows:   []domain.QuotaWindow{{ID: "primary", WindowMinutes: &mins5h, RemainingPercent: &rem74, ResetAt: &reset5h}},
+		},
+	}, nil, now)
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+	if err := ui.Click("额度"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("Claude Code") || !ui.HasText("74%") {
+		t.Fatalf("claude quota snapshot not rendered: %v", ui.Texts())
+	}
+	if err := ui.Click("管理展示的 Profile"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("订阅") {
+		t.Fatalf("claude quota picker missing 订阅 tag: %v", ui.Texts())
+	}
+}

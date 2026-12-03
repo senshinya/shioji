@@ -82,8 +82,10 @@ func (s *Server) signInCommand(method string, in protocol.SignInInput) (domain.S
 	if in.Method != domain.SignInBrowser && in.Method != domain.SignInDeviceCode && in.Method != domain.SignInAPI {
 		return domain.SignInStatus{}, errors.New("登录方式不可用")
 	}
-	if profile, ok := s.agentProfile(in.HarnessID); ok && (profile.Mode == domain.AgentProfileAPI) != (in.Method == domain.SignInAPI) {
-		return domain.SignInStatus{}, errors.New("请选择此 Profile 的登录方式")
+	if !apiRuntimeRepair(in) {
+		if profile, ok := s.agentProfile(in.HarnessID); ok && (profile.Mode == domain.AgentProfileAPI) != (in.Method == domain.SignInAPI) {
+			return domain.SignInStatus{}, errors.New("请选择此 Profile 的登录方式")
+		}
 	}
 	if in.AuthorizationCode != "" || (in.Method == domain.SignInAPI) != (in.API != nil) {
 		return domain.SignInStatus{}, errors.New("接入配置无效")
@@ -99,10 +101,14 @@ func (s *Server) signInCommand(method string, in protocol.SignInInput) (domain.S
 	if current != nil && current.status.Phase.Active() {
 		return domain.SignInStatus{}, errors.New("该 Agent 已有登录正在进行")
 	}
-	profile, _ := s.agentProfile(in.HarnessID)
+	profile, isProfile := s.agentProfile(in.HarnessID)
 	if apiRuntimeRepair(in) {
 		_, supported := s.adapter(in.HarnessID).(harness.APIRuntimeRepairProvider)
-		if !profile.Authorized || profile.Mode != domain.AgentProfileAPI || !supported {
+		allowed := supported && isProfile && profile.Authorized
+		if !isProfile && supported {
+			allowed = s.canRepairSystemRuntime(in.HarnessID)
+		}
+		if !allowed {
 			return domain.SignInStatus{}, errors.New("此 Profile 无法补装已绑定的运行环境")
 		}
 	} else if profile.Authorized {
@@ -190,13 +196,14 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 		}
 		in.API = nil // The credential has no role in polling, refresh or saved state.
 	} else if err == nil {
-		provider, ok := adapter.(harness.AuthenticationProvider)
-		if !ok {
-			err = harness.Unsupported("sign-in")
-		} else {
+		if reporter, ok := adapter.(harness.SignInProgressProvider); ok {
+			login, challenge, err = reporter.BeginSignInWithProgress(ctx, in.Method, progress)
+		} else if provider, ok := adapter.(harness.AuthenticationProvider); ok {
 			startCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 			login, challenge, err = provider.BeginSignIn(startCtx, in.Method)
 			cancel()
+		} else {
+			err = harness.Unsupported("sign-in")
 		}
 	}
 	ready, err = confirmedSignInReadiness(ready, err)
@@ -217,12 +224,14 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 	if err != nil {
 		entry.status.Phase = domain.SignInFailed
 		entry.status.Message = "无法开始登录，请检查 Agent 配置与设备网络后重试"
+		var setup *harness.SetupError
 		if in.Method == domain.SignInAPI {
 			entry.status.Message = "API 配置未确认，请重新检测系统配置"
-			var setup *harness.SetupError
 			if errors.As(err, &setup) {
 				entry.status.Message = setup.Message
 			}
+		} else if errors.As(err, &setup) && setup.Message != "" {
+			entry.status.Message = setup.Message
 		}
 		s.signInMu.Unlock()
 		return
@@ -244,6 +253,11 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 	}
 	if err == nil && ctx.Err() == nil && s.signInUsesSavedConfiguration(in) {
 		_, _ = s.recheckRuntime(in.HarnessID)
+		s.dispatchMu.Lock()
+		if s.updateAdmission() == nil {
+			_ = s.migrateSystemAgentProfiles()
+		}
+		s.dispatchMu.Unlock()
 	}
 	s.signInMu.Lock()
 	defer s.signInMu.Unlock()
@@ -333,4 +347,22 @@ func confirmedSignInReadiness(ready domain.Readiness, err error) (domain.Readine
 
 func confirmedAccount(account *domain.RuntimeAccount) bool {
 	return account != nil && (account.State == "authenticated" || account.State == "configured" || account.State == "notRequired")
+}
+
+func (s *Server) canRepairSystemRuntime(id string) bool {
+	s.runtimeMu.RLock()
+	inst := s.installations[id]
+	catErr := s.catalogErrors[id]
+	s.runtimeMu.RUnlock()
+	if !inst.CanRepair {
+		return false
+	}
+	var setup *harness.SetupError
+	if errors.As(catErr, &setup) && confirmedAccount(setup.Account) {
+		return true
+	}
+	if r := s.catalogRuntime(id); r != nil {
+		return confirmedAccount(r.Readiness().Account)
+	}
+	return false
 }

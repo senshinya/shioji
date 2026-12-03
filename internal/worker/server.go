@@ -48,103 +48,103 @@ type EventsQuery = protocol.EventsQuery
 type EventPage = protocol.EventPage
 type AnswerInput = protocol.AnswerInput
 type Server struct {
-	inputReceiptMu       sync.Mutex
-	inputReceipts        map[string]int
-	runtimeStarts        map[string]*runtimeStart
-	drainMu              sync.Mutex
-	drainOperation       string
-	archiveWake          chan struct{}
-	worktreeWake         chan struct{}
-	worktreeCollection   *worktreeCollection
-	titleMu              sync.Mutex
-	titleExecutions      *managedexec.Manager
-	titleActive          map[string]bool
-	retirementMu         sync.Mutex
-	retirements          map[string]*runtimeRetirement
-	detachedRuntimes     map[string]*detachedRuntime
-	health               *devicehealth.Monitor
-	storageMu            sync.Mutex
-	storageReport        *domain.StorageReport
-	idleRuntimes         map[string]idleRuntimeObservation
-	toolConfigMu         sync.RWMutex
-	toolAuthMu           sync.Mutex
-	toolAuth             map[string]*workerToolAuthorization
-	signInMu             sync.Mutex
-	signIns              map[string]*workerSignIn
-	signInClosed         bool
-	build                domain.WorkerBuild
-	runtimeHostMu        sync.Mutex
-	runtimeHostCached    transport.RuntimeHostHealth
-	runtimeHostCheckedAt time.Time
-	runtimeHostAttempted string
-	runtimeHostWake      chan struct{}
-	checkRuntimeHost     func(context.Context) transport.RuntimeHostHealth
-	stageSelfHealWorker  func(context.Context, string, string) (domain.WorkerBuild, error)
+	inputReceiptMu         sync.Mutex
+	inputReceipts          map[string]int
+	runtimeStarts          map[string]*runtimeStart
+	drainMu                sync.Mutex
+	drainOperation         string
+	archiveWake            chan struct{}
+	worktreeWake           chan struct{}
+	worktreeCollection     *worktreeCollection
+	titleMu                sync.Mutex
+	titleExecutions        *managedexec.Manager
+	titleActive            map[string]bool
+	retirementMu           sync.Mutex
+	retirements            map[string]*runtimeRetirement
+	detachedRuntimes       map[string]*detachedRuntime
+	health                 *devicehealth.Monitor
+	storageMu              sync.Mutex
+	storageReport          *domain.StorageReport
+	idleRuntimes           map[string]idleRuntimeObservation
+	toolConfigMu           sync.RWMutex
+	toolAuthMu             sync.Mutex
+	toolAuth               map[string]*workerToolAuthorization
+	signInMu               sync.Mutex
+	signIns                map[string]*workerSignIn
+	signInClosed           bool
+	build                  domain.WorkerBuild
+	runtimeHostMu          sync.Mutex
+	runtimeHostCached      transport.RuntimeHostHealth
+	runtimeHostCheckedAt   time.Time
+	runtimeHostAttempted   string
+	runtimeHostWake        chan struct{}
+	checkRuntimeHost       func(context.Context) transport.RuntimeHostHealth
+	stageSelfHealWorker    func(context.Context, string, string) (domain.WorkerBuild, error)
 	dispatchSelfHealUpdate func(context.Context, string, string, string, domain.WorkerReplacement) error
-	maintenance          sync.RWMutex
-	updating             atomic.Bool
-	activeTerminals      atomic.Int32
-	backgroundStopping   atomic.Bool
-	backgroundStop       *backgroundStop
-	pressureSample       func() uint32
-	pressureReclaim      chan struct{}
-	runtimeMu            sync.RWMutex
-	toolMu               sync.Mutex
-	tools                map[string]recoveryToolProcess
-	attachments          *attachments.Repository
-	config               Config
-	owner                *Owner
-	listener             net.Listener
-	store                *store.Store
-	runtime              harness.Runtime
-	runtimes             map[string]harness.Runtime
-	runtimeCatalogs      map[string]harness.Runtime
-	runtimeEvents        map[string]*runtimeEventGate
-	adapters             map[string]harness.Adapter
-	adapterOrder         []string
-	agentProfiles        map[string]domain.AgentProfile
-	systemAgentProfiles  map[string]systemAgentProfile
-	profileProviders     map[string]harness.AgentProfileProvider
-	catalogs             map[string]harness.Runtime
-	catalogErrors        map[string]error
-	catalogGates         map[string]*sync.RWMutex
-	catalogStates        map[string]catalogState
-	installations        map[string]domain.RuntimeInstallation
-	catalogWake          chan struct{}
-	runtimeSettingErrors map[string]error
-	runtimeSettings      map[string]string
-	runtimeOptions       map[string]domain.RuntimeOptions
-	selectedHarnesses    []string
-	rootCatalogID        string
-	executions           *managedexec.Manager
-	readiness            domain.Readiness
-	dispatchMu           sync.Mutex
-	coldStarts           chan struct{}
-	steerDispatch        map[steerRuntimeKey]chan struct{}
-	sessionTransitions   map[string]*sessionTransition
-	worktreeTransitions  map[string]chan struct{}
-	worktreeRetries      map[string]worktreeRetry
-	queueWake            chan struct{}
-	scheduleWake         chan struct{}
-	titleWake            chan struct{}
-	recoveryWake         chan struct{}
-	recoveryChecked      map[string]recoveryAttempt
-	restartRecovery      map[string]bool
-	recoveryRefresh      atomic.Uint64
-	bound                map[string]bool
-	dispatchReservations map[string]string
-	dispatchEpochs       map[string]uint64
-	mu                   sync.Mutex
-	quotaMu              sync.Mutex
-	quotaEntries         map[string]*quotaEntry
-	quotaVersion         int64
-	quotaWake            chan struct{}
-	conns                map[net.Conn]bool
-	wg                   sync.WaitGroup
-	once                 sync.Once
-	closeErr             error
-	ctx                  context.Context
-	cancel               context.CancelFunc
+	maintenance            sync.RWMutex
+	updating               atomic.Bool
+	activeTerminals        atomic.Int32
+	backgroundStopping     atomic.Bool
+	backgroundStop         *backgroundStop
+	pressureSample         func() uint32
+	pressureReclaim        chan struct{}
+	runtimeMu              sync.RWMutex
+	toolMu                 sync.Mutex
+	tools                  map[string]recoveryToolProcess
+	attachments            *attachments.Repository
+	config                 Config
+	owner                  *Owner
+	listener               net.Listener
+	store                  *store.Store
+	runtime                harness.Runtime
+	runtimes               map[string]harness.Runtime
+	runtimeCatalogs        map[string]harness.Runtime
+	runtimeEvents          map[string]*runtimeEventGate
+	adapters               map[string]harness.Adapter
+	adapterOrder           []string
+	agentProfiles          map[string]domain.AgentProfile
+	systemAgentProfiles    map[string]systemAgentProfile
+	profileProviders       map[string]harness.AgentProfileProvider
+	catalogs               map[string]harness.Runtime
+	catalogErrors          map[string]error
+	catalogGates           map[string]*sync.RWMutex
+	catalogStates          map[string]catalogState
+	installations          map[string]domain.RuntimeInstallation
+	catalogWake            chan struct{}
+	runtimeSettingErrors   map[string]error
+	runtimeSettings        map[string]string
+	runtimeOptions         map[string]domain.RuntimeOptions
+	selectedHarnesses      []string
+	rootCatalogID          string
+	executions             *managedexec.Manager
+	readiness              domain.Readiness
+	dispatchMu             sync.Mutex
+	coldStarts             chan struct{}
+	steerDispatch          map[steerRuntimeKey]chan struct{}
+	sessionTransitions     map[string]*sessionTransition
+	worktreeTransitions    map[string]chan struct{}
+	worktreeRetries        map[string]worktreeRetry
+	queueWake              chan struct{}
+	scheduleWake           chan struct{}
+	titleWake              chan struct{}
+	recoveryWake           chan struct{}
+	recoveryChecked        map[string]recoveryAttempt
+	restartRecovery        map[string]bool
+	recoveryRefresh        atomic.Uint64
+	bound                  map[string]bool
+	dispatchReservations   map[string]string
+	dispatchEpochs         map[string]uint64
+	mu                     sync.Mutex
+	quotaMu                sync.Mutex
+	quotaEntries           map[string]*quotaEntry
+	quotaVersion           int64
+	quotaWake              chan struct{}
+	conns                  map[net.Conn]bool
+	wg                     sync.WaitGroup
+	once                   sync.Once
+	closeErr               error
+	ctx                    context.Context
+	cancel                 context.CancelFunc
 }
 
 func New(ctx context.Context, config Config) (*Server, error) {
@@ -325,6 +325,10 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	if !config.StartPaused {
 		if err := s.migrateSystemAgentProfiles(); err != nil {
 			return nil, errors.Join(err, s.Close())
+		}
+		if s.needsLegacySystemAgentDiscovery(domain.AgentClaude) {
+			s.wg.Add(1)
+			go s.discoverLegacySystemAgent(domain.AgentClaude)
 		}
 	}
 

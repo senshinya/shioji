@@ -32,9 +32,19 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 	}
 	var parts []string
 	outcome := make(chan domain.ExecutionState, 1)
+	model := r.config.Model
+	if r.subscription {
+		model = r.titleModel()
+		if model == "" {
+			return "", errors.New("Claude Code 缺少可用于命名的模型")
+		}
+	}
 	probe := &runtime{
-		binary: r.binary, node: r.node, sdk: r.sdk, env: r.env, config: r.config,
-		home: filepath.Join(dir, "profile"), done: make(chan struct{}), title: true,
+		subscription: r.subscription,
+		ready:        r.ready,
+		binary:       r.binary, node: r.node, sdk: r.sdk, env: r.env, config: r.config,
+		configDir: r.configDir,
+		home:      filepath.Join(dir, "profile"), done: make(chan struct{}), title: true,
 		opts: harness.StartOptions{Scope: input.Scope, OnEvent: func(event domain.Event) error {
 			if item := event.Item; item != nil && item.Kind == "assistant" && item.Final {
 				parts = append(parts, item.Text)
@@ -50,7 +60,7 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 		defer cancel()
 		_ = probe.Close(cleanup)
 	}()
-	session := domain.Session{ID: "claude-title", Context: domain.LaunchContext{CWD: cwd}, Config: domain.RunConfig{Model: r.config.Model}}
+	session := domain.Session{ID: "claude-title", Context: domain.LaunchContext{CWD: cwd}, Config: domain.RunConfig{Model: model}}
 	session.ThreadID, err = probe.Create(ctx, session)
 	if err != nil {
 		return "", err
@@ -84,6 +94,25 @@ func (r *runtime) generateTitle(ctx context.Context, input harness.TitleInput) (
 		return "", errors.New("Claude Code 未返回会话名称")
 	}
 	return string(name), nil
+}
+
+func (r *runtime) titleModel() string {
+	for _, m := range r.ready.Models {
+		if strings.Contains(strings.ToLower(m.ID), "haiku") {
+			return m.ID
+		}
+	}
+	if r.session.Config.Model != "" {
+		for _, m := range r.ready.Models {
+			if m.ID == r.session.Config.Model {
+				return m.ID
+			}
+		}
+	}
+	if len(r.ready.Models) > 0 {
+		return r.ready.Models[0].ID
+	}
+	return r.config.Model
 }
 
 var _ harness.TitleGenerator = (*runtime)(nil)

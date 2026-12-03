@@ -539,14 +539,16 @@ func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOption
 		return nil, &harness.SetupError{Issue: domain.RuntimeSignInRequired, Message: "请登录 Claude Code 订阅账号"}
 	}
 	ready := a.subscriptionReadiness(account, sdkCaps, externalHome != "")
-	return &runtime{
+	rt := &runtime{
 		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts,
 		binary: bin, node: node, sdk: sdk, env: env,
 		home: stateDir, configDir: configDir, privateProfiles: privateProfiles,
 		version: version, catalogVersion: catalogVersion,
 		externalHome: externalHome, userHome: userHome,
 		done: make(chan struct{}), approvals: map[string]approval{},
-	}, nil
+	}
+	rt.seedInitialQuota()
+	return rt, nil
 }
 
 func (a Adapter) resolveSubscriptionCapabilities(ctx context.Context, stateDir, accountKey, node, sdk, bin, runtimeVer string, probeEnv []string, forceRefresh bool) sdkCapabilities {

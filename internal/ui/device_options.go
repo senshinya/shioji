@@ -67,7 +67,7 @@ func (e *deviceAgentEditor) edit(info domain.HarnessInfo) {
 	e.path = e.paths[info.ID]
 	e.draft = newRuntimeOptionDraft(e.options[info.ID])
 	e.effortDrafts, e.effortModel, e.effortError = nil, "", ""
-	e.draft.login = info.Profile != nil && info.Profile.Mode == domain.AgentProfileAPI
+	e.draft.login = info.Profile != nil && info.Profile.Mode == domain.AgentProfileAPI || info.CanRepairRuntime()
 	e.error = ""
 }
 func (v *View) agentConfigurationContent(c *n.Context, t *n.Theme, key string, connected bool, e *deviceAgentEditor, info domain.HarnessInfo, onboarding bool, save func()) {
@@ -126,7 +126,7 @@ func (v *View) agentConfigurationContent(c *n.Context, t *n.Theme, key string, c
 							}
 						}
 						showDetails := info.Account != nil && (info.Account.Mode == "api" || info.Profile != nil && accountAuthenticated(info.Account))
-						canOpen := install != nil && (showDetails || len(install.SignInCommand) != 0 || len(install.SignInMethods) != 0)
+						canOpen := install != nil && (showDetails || info.CanRepairRuntime() || len(install.SignInCommand) != 0 || len(install.SignInMethods) != 0)
 						if info.Account != nil && info.Account.State == "notRequired" && info.Account.Mode != "api" {
 							canOpen = false
 						}
@@ -193,7 +193,7 @@ func (v *View) agentConfigurationContent(c *n.Context, t *n.Theme, key string, c
 							placeholder = install.Executable
 						}
 						if info.Profile != nil {
-							n.Text(c, placeholder).FontSize(configurationValueSize).SingleLine().TooltipWhenTruncated(placeholder).Selectable()
+							n.Text(c, placeholder).FontSize(configurationValueSize).PaddingX(configurationFieldInset).SingleLine().TooltipWhenTruncated(placeholder).Selectable()
 							return
 						}
 						field := configurationTextField(c.Key("executable"), &e.path).Label(info.Name + " 可执行文件").Placeholder(placeholder).Tooltip("留空时在所属设备自动检测").Disabled(disabled)

@@ -63,7 +63,7 @@ async function run() {
         ...(start.title
           ? { persistSession: false, maxTurns: 1 }
           : resume ? { resume: thread } : { sessionId: thread }),
-        model: start.model,
+        model: config?.model || start.model,
         additionalDirectories: start.directories ?? [],
         settings: { ...start.settings, ...(config.effort ? { effortLevel: config.effort } : {}),
           ...(config.fast ? { fastMode: true } : {}) },
@@ -73,7 +73,7 @@ async function run() {
         ...(config.permission === "yolo" ? { allowDangerouslySkipPermissions: true } : {}),
         permissionPrompts: "host",
         includePartialMessages: true,
-        strictMcpConfig: true,
+        ...(start.strict_mcp_config !== false ? { strictMcpConfig: true } : {}),
         mcpServers: mcp ?? {},
         extraArgs: extraArgsFor(config),
         async canUseTool(name, input, { signal, toolUseID, agentID, decisionReason, blockedPath, suggestions }) {
@@ -477,6 +477,9 @@ async function run() {
             break;
           }
           const config = message.configuration ?? active.config;
+          if (config.model && config.model !== active.config.model && typeof active.session.setModel === "function") {
+            await active.session.setModel(config.model);
+          }
           if (permissionModeFor(config) !== permissionModeFor(active.config)) {
             await active.session.setPermissionMode(permissionModeFor(config));
           }
@@ -538,6 +541,25 @@ async function run() {
         case "approval":
           approvals.get(message.request_id)?.(message);
           break;
+        case "get_usage": {
+          let usage = null;
+          try {
+            const fn = active?.session?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+            if (typeof fn === "function") {
+              const res = await fn.call(active.session, { skipBehaviors: true });
+              if (res && typeof res === "object") {
+                usage = {
+                  rate_limits_available: Boolean(res.rate_limits_available),
+                  rate_limits: res.rate_limits ?? null,
+                };
+              }
+            }
+          } catch {
+            // Optional usage control request failed; return null.
+          }
+          if (!closed) await emit({ type: "usage_result", session_id: active.thread, request_id: message.request_id, quota_usage: usage });
+          break;
+        }
         case "stop_work": {
           let ok = false;
           try {

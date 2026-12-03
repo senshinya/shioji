@@ -151,13 +151,20 @@ func (r *runtime) decodeHooks(raw []byte, path string, scope domain.HookScope, a
 	return list, nil
 }
 
+func (r *runtime) userSettingsDir() string {
+	if r.subscription && r.configDir == "" && r.externalHome != "" {
+		return r.externalHome
+	}
+	return r.home
+}
+
 func (r *runtime) Hooks(ctx context.Context, launch domain.LaunchContext, source string) (domain.HookCatalog, error) {
 	out := domain.HookCatalog{Directory: launch.CWD, Entries: []domain.HookEntry{}}
 	approved, err := r.hookTrust()
 	if err != nil {
 		return out, err
 	}
-	entries, err := r.hookDefinitions(filepath.Join(r.home, "settings.json"), domain.HookUser, approved)
+	entries, err := r.hookDefinitions(filepath.Join(r.userSettingsDir(), "settings.json"), domain.HookUser, approved)
 	if err != nil {
 		return out, err
 	}
@@ -247,7 +254,7 @@ func (r *runtime) executionHooks() (map[string][]hookSetting, error) {
 	if err != nil || len(approved) == 0 {
 		return out, err
 	}
-	definitions, err := r.hookDefinitions(filepath.Join(r.home, "settings.json"), domain.HookUser, approved)
+	definitions, err := r.hookDefinitions(filepath.Join(r.userSettingsDir(), "settings.json"), domain.HookUser, approved)
 	if err != nil {
 		return out, err
 	}

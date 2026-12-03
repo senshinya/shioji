@@ -22,6 +22,7 @@ import (
 type mobileAgentSignIn struct {
 	status     domain.SignInStatus
 	method     domain.SignInMethod
+	repair     bool
 	pending    bool
 	message    string
 	timer      *time.Timer
@@ -98,11 +99,11 @@ func (a *mobileApp) pollAgentSignIn(attempt *mobileAgentSignIn) {
 
 func (a *mobileApp) startAgentSignIn(agent domain.HarnessInfo, method domain.SignInMethod, api *domain.APIConfiguration) bool {
 	prior := a.agentSignIns[agent.ID]
-	repair := agent.CanRepairAPIRuntime() && method == domain.SignInAPI && api != nil && *api == (domain.APIConfiguration{InstallRuntime: true})
+	repair := agent.CanRepairRuntime() && method == domain.SignInAPI && api != nil && *api == (domain.APIConfiguration{InstallRuntime: true})
 	if prior != nil && prior.status.Phase.Active() || !repair && !slices.Contains(agentMobileSignInMethods(agent, a.model.WorkerMinor), method) {
 		return false
 	}
-	attempt := &mobileAgentSignIn{method: method, status: domain.SignInStatus{ID: domain.NewID(), HarnessID: agent.ID, Phase: domain.SignInStarting}}
+	attempt := &mobileAgentSignIn{method: method, repair: repair, status: domain.SignInStatus{ID: domain.NewID(), HarnessID: agent.ID, Phase: domain.SignInStarting}}
 	a.keepAgentSignIn(attempt)
 	if a.preview {
 		switch method {
@@ -361,8 +362,18 @@ func (a *mobileApp) agentSignInProgress(c *ui.Context, w *mygo.Window, p *mobile
 		}
 		if message == "" {
 			message = map[domain.SignInPhase]string{domain.SignInStarting: "正在准备登录", domain.SignInWaiting: "等待授权", domain.SignInCanceled: "已取消登录", domain.SignInFailed: "登录未完成", domain.SignInExpired: "登录已过期"}[p.status.Phase]
-			if p.method == domain.SignInAPI && p.status.Phase.Active() {
+			if p.repair && p.status.Phase.Active() {
+				message = "正在安装运行环境"
+			} else if p.method == domain.SignInAPI && p.status.Phase.Active() {
 				message = "正在连接"
+			}
+			if setup := p.status.Setup; setup != nil && p.status.Phase.Active() {
+				switch setup.Phase {
+				case "downloading":
+					message = "正在下载运行环境"
+				case "verifying":
+					message = "正在验证运行环境"
+				}
 			}
 		}
 		if message != "" {
@@ -370,6 +381,9 @@ func (a *mobileApp) agentSignInProgress(c *ui.Context, w *mygo.Window, p *mobile
 		}
 		if !p.status.Phase.Active() {
 			return
+		}
+		if setup := p.status.Setup; setup != nil && setup.Phase == "downloading" && setup.Total > 0 {
+			ui.Progress(c, float64(setup.Downloaded)/float64(setup.Total)).FillWidth()
 		}
 		challenge := p.status.Challenge
 		if challenge.Code != "" {
@@ -404,9 +418,15 @@ func (a *mobileApp) agentSignInProgress(c *ui.Context, w *mygo.Window, p *mobile
 			if agentAuthorizationURL(challenge.URL) {
 				secondaryAction(c, "打开授权页", func() { a.openAgentAuthorization(w, p) }).PaddingX(16).Disabled(p.opening || !a.model.Connected)
 			}
-			secondaryAction(c, "检查授权结果", func() { a.sendAgentSignIn(p, "status", input) }).PaddingX(16).Disabled(p.pending || !a.model.Connected)
-			if p.method != domain.SignInAPI && (p.method != "" || challenge.URL != "") {
-				secondaryAction(c, "取消登录", func() { a.sendAgentSignIn(p, "cancel", input) }).PaddingX(16).Disabled(p.pending || !a.model.Connected)
+			if !p.repair {
+				secondaryAction(c, "检查授权结果", func() { a.sendAgentSignIn(p, "status", input) }).PaddingX(16).Disabled(p.pending || !a.model.Connected)
+			}
+			if (p.method != domain.SignInAPI || p.repair) && (p.method != "" || challenge.URL != "") {
+				cancelLabel := "取消登录"
+				if p.repair || p.status.Setup != nil && p.status.Phase == domain.SignInStarting {
+					cancelLabel = "取消安装"
+				}
+				secondaryAction(c, cancelLabel, func() { a.sendAgentSignIn(p, "cancel", input) }).PaddingX(16).Disabled(p.pending || !a.model.Connected)
 			}
 		})
 	})
@@ -472,7 +492,7 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 		draft.reauthorize, draft.reauthorizeAttempt = false, ""
 	}
 	methods := agentMobileSignInMethods(agent, a.model.WorkerMinor)
-	if account := agent.Account; account != nil && account.Mode != "api" && (accountAuthenticated(account) || account.State == "notRequired") && !active && !draft.reauthorize {
+	if account := agent.Account; account != nil && account.Mode != "api" && (accountAuthenticated(account) || account.State == "notRequired") && (!active || attempt != nil && attempt.repair) && !draft.reauthorize {
 		agentInfoRow(c, "账号", agentAccountName(account))
 		if account.Identity != "" {
 			agentInfoRow(c, "账号标识", account.Identity)
@@ -482,10 +502,17 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 		}
 		ui.Row(c.Key("account-actions")).Wrap().Gap(10).Padding(14, 0, 4).Children(func() {
 			secondaryAction(c, "重新检测", refresh).PaddingX(16).Disabled(blocked || active)
-			if len(methods) != 0 && accountAuthenticated(account) {
+			if agent.Installation != nil && agent.Installation.Issue == domain.RuntimeMissing && agent.CanRepairRuntime() {
+				secondaryAction(c, "安装运行环境", func() {
+					a.startAgentSignIn(agent, domain.SignInAPI, &domain.APIConfiguration{InstallRuntime: true})
+				}).PaddingX(16).Disabled(blocked || active)
+			} else if len(methods) != 0 && accountAuthenticated(account) && (agent.Installation == nil || !agent.Installation.NoReSignIn) {
 				secondaryAction(c, "更换账号", func() { draft.reauthorize = true }).PaddingX(16).Disabled(blocked || active)
 			}
 		})
+		if attempt != nil && attempt.repair {
+			a.agentSignInProgress(c, w, attempt)
+		}
 		return
 	}
 	if agent.Account == nil && !active && !draft.reauthorize && !a.preview && (agent.Profile == nil || len(methods) == 0) {
@@ -582,6 +609,8 @@ func (a *mobileApp) agentAccountView(c *ui.Context, w *mygo.Window, agent domain
 					caption := "开始登录"
 					if accountAuthenticated(agent.Account) {
 						caption = "重新登录"
+					} else if agent.Installation != nil && agent.Installation.AutoInstall && agent.Installation.Issue == domain.RuntimeMissing {
+						caption = "安装并登录"
 					}
 					secondaryAction(c, caption, func() {
 						if a.startAgentSignIn(agent, selected, nil) && draft.reauthorize {

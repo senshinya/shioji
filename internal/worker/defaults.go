@@ -15,8 +15,14 @@ func SystemAdapters(codexExecutable string, stateDirectory ...string) []harness.
 	if len(stateDirectory) > 0 {
 		state = stateDirectory[0]
 	}
-	return []harness.Adapter{codex.Adapter{Executable: codexExecutable}, antigravity.Adapter{}, codex.NewDeepSeekAdapter(codexExecutable),
-		codex.NewResponsesAdapter(codexExecutable, state), claudecode.Adapter{State: state}}
+	return []harness.Adapter{
+		codex.Adapter{Executable: codexExecutable},
+		antigravity.Adapter{},
+		claudecode.NewAccountAdapter(state),
+		codex.NewDeepSeekAdapter(codexExecutable),
+		codex.NewResponsesAdapter(codexExecutable, state),
+		claudecode.NewAPIAdapter(state),
+	}
 }
 
 // Prior single-harness worker versions kept Codex's catalog in the root.

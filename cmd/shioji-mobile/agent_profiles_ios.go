@@ -77,7 +77,7 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 	for _, provider := range providers {
 		if provider.IsCustomProfileProvider() {
 			customProviders[provider.ID] = provider
-		} else if len(provider.ProfileModes) > 0 && provider.Installation != nil && provider.Installation.Issue != domain.RuntimeMissing && provider.Installation.Issue != domain.RuntimeIncompatible {
+		} else if len(provider.ProfileModes) > 0 && provider.Installation != nil && (provider.Installation.Issue != domain.RuntimeMissing || provider.Installation.AutoInstall) && provider.Installation.Issue != domain.RuntimeIncompatible {
 			choices = append(choices, provider)
 		}
 	}
@@ -121,7 +121,7 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 	w = a.page(pageTitle, func(c *ui.Context) {
 		custom := provider.ID == mobileCustomProfile
 		keyOnly := provider.Installation != nil && provider.Installation.APIKeyOnly
-		repair := saved.CanRepairAPIRuntime()
+		repair := saved.CanRepairRuntime()
 		attempt := a.agentSignIns[saved.ID]
 		authBusy := custom && attempt != nil && attempt.status.Phase.Active()
 		if custom && drafts != nil && attempt != nil && attempt.status.Phase == domain.SignInCompleted && attempt.status.Profile != nil &&
@@ -257,6 +257,9 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 			caption := "创建"
 			if keyOnly || custom {
 				caption = "创建并连接"
+			}
+			if !custom && !keyOnly && provider.Installation != nil && provider.Installation.AutoInstall && provider.Installation.Issue == domain.RuntimeMissing {
+				caption = "安装并登录"
 			}
 			if missing {
 				caption = "安装并连接"

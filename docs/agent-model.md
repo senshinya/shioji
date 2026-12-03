@@ -1,6 +1,6 @@
 # Harness 中立模型与适配边界
 
-Shioji 提供 Codex、Antigravity、deepseek 和自定义 API Profile。独立内存驱动用于多 harness 契约测试。本文的接口说明以实际 Worker、adapter 和目录能力为准。Codex 的协议依据为 [冻结 schema](../design/protocol/codex-0.166.0/inventory.json) 和[官方 App Server 文档](https://developers.openai.com/codex/app-server/)。
+Shioji 提供 Codex、Claude Code、Antigravity、deepseek 和自定义 API Profile。独立内存驱动用于多 harness 契约测试。本文的接口说明以实际 Worker、adapter 和目录能力为准。Codex 的协议依据为 [冻结 schema](../design/protocol/codex-0.166.0/inventory.json) 和[官方 App Server 文档](https://developers.openai.com/codex/app-server/)。
 
 Codex adapter 启动时检查当前安装导出的协议形状和实际能力，不再按单一 CLI 版本白名单拒绝正常升级；0.166.0 保留为冻结录制基线，0.167.0 已通过真实 App Server 集成测试。缺少可选能力时显式关闭，必需上下文／安全契约不兼容时拒绝启动。详见 [本机版本与更新](local-worker-updates.md)。
 
@@ -8,17 +8,23 @@ Codex adapter 启动时检查当前安装导出的协议形状和实际能力，
 
 首期执行设备限定为 macOS。最新可行性实验见 [macOS worker 技术验证](macos-worker-research-2026-11-03.md)；研究夹具与当前生产实现分别验证。
 
+## Claude Code 订阅账号
+
+Claude Code 同时提供系统默认 Agent（`claude`，复用本机 `~/.claude` 凭据和配置，不读写 macOS 钥匙串）与隔离订阅 Profile（通过「新增 Profile → Claude Code → 账号授权」创建，仅设置字面 `CLAUDE_CONFIG_DIR` 隔离凭据、配置与会话，不改写 `HOME`）。两种订阅形态均与 Codex、Antigravity 一样复用内置目录、账号检测与按需安装的受管 Node.js + 官方 TypeScript Claude Agent SDK（`agent-runtimes/`，多个 Profile 共享）。运行环境缺失时，未登录入口显示「安装并登录」并在登录前流式上报下载进度；已认证账号或已绑定 Profile 缺失运行环境时提供「安装运行环境」补齐依赖。登录后不提供重新登录或登出操作，切换账号通过新建独立订阅 Profile 完成。
+
+Claude Code 订阅账号直接复用官方 CLI 登录流程，无需凭据代理；凭据由 Claude CLI 写入对应配置目录，worker 仅通过官方 CLI / SDK 核验认证状态、账号信息、模型目录与推理档位。订阅额度通过官方 SDK 实验性 `usage` API 定时轮询（60 秒）并在运行中接收 `rate_limit_event` 实时推送，映射到中立 `QuotaSnapshot`（`kind: "claude"`），复用额度面板与「订阅」标签。支持导入本机或对应 `CLAUDE_CONFIG_DIR` 下的外部 Claude Code 对话历史，只读暂存到 Shioji 私有目录后再开启独立接续会话，并在系统默认模式下过滤 Shioji 内部已管理或分叉生成的对话。
+
 ## 自定义 API Profile
 
-在设备 Profile 页通过 Agent 下拉菜单选择「自定义」。Responses API 使用 Codex App Server，Anthropic API 使用 Claude Code。API 类型固定所属执行引擎，Profile ID 独立路由会话。macOS、iOS 和 iPadOS 的模型查询、配置验证及运行环境安装均由所属 worker 执行。图标可以选择内置单色标记，或将客户机选取的 PNG、JPEG、WebP 缩小为独立的 PNG 图标。图标属于 Profile。
+在设备 Profile 页通过 Agent 下拉菜单选择「自定义」。Responses API 使用 Codex App Server，Anthropic API 使用 Claude Code（`anthropic`）。API 类型固定所属执行引擎，Profile ID 独立路由会话。macOS、iOS 和 iPadOS 的模型查询、配置验证及运行环境安装均由所属 worker 执行。图标可以选择内置单色标记，或将客户机选取的 PNG、JPEG、WebP 缩小为独立的 PNG 图标。图标属于 Profile。
 
 「获取模型」查询所选协议的模型目录，无需启动或安装 CLI。兼容网关未提供模型目录时可以手填模型 ID。接入验证使用指定模型的小请求。凭据存放在所属设备的私有 Profile 配置目录。
 
 已有兼容可执行文件时复用。「安装并连接」按需安装校验过的固定版本。缓存目录位于 worker 状态目录的 `agent-runtimes/<agent>/<version>/`。多个 Profile 可共享二进制。版本目录在下载校验和解包后发布。
 
-Claude Code 仅用于「新增 Profile → 自定义 → Anthropic API」。该协议入口只用于创建和配置自定义 Profile，Agent 列表使用已创建的 Profile 名称。该执行引擎采用 [t3code 的直接 SDK 接法](https://github.com/pingdotgg/t3code/blob/b20bb177b5e077600e749147b394e953387d1169/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts#L1826-L1835)。所属 Go worker 通过受管辅助进程调用官方 TypeScript Claude Agent SDK 的 `query()`。SDK 启动 Claude Code，worker 继续负责会话接纳、审批、回执和回收。Node.js 与 SDK 按固定版本在设备端下载、校验，多个 Profile 共享。已有 Profile 可使用「安装运行环境」补齐依赖，沿用设备保存的 API 配置和会话标识。
+自定义 Anthropic API Profile 入口（`anthropic`）继续仅用于「新增 Profile → 自定义 → Anthropic API」，Agent 列表使用已创建的 Profile 名称。该执行引擎与订阅模式共享同一套 [t3code 的直接 SDK 接法](https://github.com/pingdotgg/t3code/blob/b20bb177b5e077600e749147b394e953387d1169/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts#L1826-L1835)。所属 Go worker 通过受管辅助进程调用官方 TypeScript Claude Agent SDK 的 `query()`。SDK 启动 Claude Code，worker 继续负责会话接纳、审批、回执和回收。Node.js 与 SDK 按固定版本在设备端下载、校验，多个 Profile 共享。已有 Profile 可使用「安装运行环境」补齐依赖，沿用设备保存的配置和会话标识。
 
-Claude Code 使用 Shioji 提供的回环凭据代理。受限模式限制工作目录，Shell 工具使用原生沙箱并保留人工审批。普通输入和同轮追加分别核对接纳，断线后读取所属会话的 SDK 回执。尚未确认的输入留待核对。原生压缩以 SDK 边界事件确认，历史分叉及原位修改使用已核对的独立原生线程。设备本机的 Claude CLI 历史通过只读目录导入，接续从核对过的副本开始。
+自定义 Anthropic API Profile 使用 Shioji 提供的回环凭据代理；订阅模式直连原生 Claude Code 凭据。受限模式限制工作目录，Shell 工具使用原生沙箱并保留人工审批。普通输入和同轮追加分别核对接纳，断线后读取所属会话的 SDK 回执。尚未确认的输入留待核对。原生压缩以 SDK 边界事件确认，历史分叉及原位修改使用已核对的独立原生线程。设备本机的 Claude CLI 历史通过只读目录导入，接续从核对过的副本开始。
 
 Anthropic Profile 支持结构化问题、Plan、上下文用量、标题、工具图像和会话附件快照。Goal 的暂停和接续由 Shioji 管理，Claude 通过专用工具回报所属轮次的进度。后台任务可按所属原生任务标识停止。MCP 配置限于 Profile，配置变更在下一轮采用。项目 Hooks 只读，Profile 的命令型 Hooks 需要逐项核对内容后授权，由空闲会话加载新版本。Skill 发现覆盖 Profile 私有目录、本机已安装的 Claude Code 用户目录（`~/.claude/skills`，支持限定在用户主目录内且隔离私有 Profile 目录的软链）及当前工作区目录，启停状态按 Profile 独立保存，动态命令或额外执行设置的 Skill 不出现在可发送目录。Profile 使用一个已验证的 API 模型。
 

@@ -612,7 +612,7 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 				var providers []domain.HarnessInfo
 				for _, info := range catalog {
 					install := info.Installation
-					if len(info.ProfileModes) != 0 && install != nil && (domain.IsCustomAgent(info.ID) || install.Issue != domain.RuntimeMissing && install.Issue != domain.RuntimeIncompatible) {
+					if len(info.ProfileModes) != 0 && install != nil && (domain.IsCustomAgent(info.ID) || (install.Issue != domain.RuntimeMissing || install.AutoInstall) && install.Issue != domain.RuntimeIncompatible) {
 						providers = append(providers, info)
 					}
 				}
@@ -643,7 +643,7 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 					status = "未启用"
 				}
 				open := func() {
-					if profile := agent.Profile; profile != nil && domain.IsCustomAgent(profile.HarnessID) && (!profile.Authorized || agent.CanRepairAPIRuntime()) {
+					if profile := agent.Profile; profile != nil && domain.IsCustomAgent(profile.HarnessID) && (!profile.Authorized || agent.CanRepairRuntime()) {
 						a.openCreateAgentProfile(w, catalog, func(result protocol.AgentSetupResult) {
 							next := redactRuntimeReadiness(domain.Readiness{Harnesses: result.Catalog})
 							refreshed = &next

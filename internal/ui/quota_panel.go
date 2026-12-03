@@ -828,7 +828,7 @@ func quotaHarnessDescriptor(desc app.QuotaProfileDescriptor) domain.HarnessDescr
 
 func quotaKindTag(kind string) string {
 	switch kind {
-	case domain.QuotaKindCodex:
+	case domain.QuotaKindCodex, domain.QuotaKindClaude:
 		return "订阅"
 	case domain.QuotaKindAntigravity:
 		return "系统"

@@ -75,6 +75,10 @@ func (s *Server) ResumeService(in supervisor.Control) error {
 	if e = s.migrateSystemAgentProfiles(); e != nil {
 		return e
 	}
+	if s.needsLegacySystemAgentDiscovery(domain.AgentClaude) {
+		s.wg.Add(1)
+		go s.discoverLegacySystemAgent(domain.AgentClaude)
+	}
 	for _, id := range intent.Queues {
 		q, e := s.store.Queue(id)
 		if e != nil {

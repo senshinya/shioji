@@ -210,3 +210,34 @@ func TestQuotaAuthUnavailablePausesAutomaticPolling(t *testing.T) {
 		t.Fatalf("AuthUnavailable target must not be scheduled for automatic polling: %+v", due)
 	}
 }
+
+func TestQuotaClaudeIntervalAndProfileResolution(t *testing.T) {
+	if got := QuotaRefreshInterval(domain.QuotaKindClaude); got != 60*time.Second {
+		t.Fatalf("claude refresh interval = %v, want 60s", got)
+	}
+
+	m := NewModel()
+	m.LocalDeviceName = "Work Mac"
+	m.DeviceStates = map[string]*DeviceState{
+		"local": {
+			Connected:   true,
+			WorkerMinor: protocol.QuotaMinor,
+			Readiness: domain.Readiness{Harnesses: []domain.HarnessInfo{
+				{ID: domain.AgentClaude, Name: "Claude Code", State: domain.RuntimeReady, Account: &domain.RuntimeAccount{Mode: "account", State: "authenticated"}},
+				{ID: "claude-work", Name: "Claude Work", State: domain.RuntimeReady, Account: &domain.RuntimeAccount{Mode: "account", State: "authenticated"}, Profile: &domain.AgentProfile{ID: "claude-work", HarnessID: domain.AgentClaude, Mode: domain.AgentProfileAccount, Authorized: true}},
+				{ID: "anth-api", Name: "Anthropic API", State: domain.RuntimeReady, Profile: &domain.AgentProfile{ID: "anth-api", HarnessID: domain.AgentAnthropic, Mode: domain.AgentProfileAPI, Authorized: true}},
+			}},
+		},
+	}
+
+	cat := m.QuotaCatalog()
+	if len(cat) != 1 || len(cat[0].Profiles) != 2 {
+		t.Fatalf("expected 2 claude quota profiles (system + isolated account), got %+v", cat)
+	}
+	if cat[0].Profiles[0].Kind != domain.QuotaKindClaude || !cat[0].Profiles[0].System {
+		t.Fatalf("system claude profile descriptor mismatch: %+v", cat[0].Profiles[0])
+	}
+	if cat[0].Profiles[1].Kind != domain.QuotaKindClaude || cat[0].Profiles[1].System {
+		t.Fatalf("isolated claude profile descriptor mismatch: %+v", cat[0].Profiles[1])
+	}
+}

@@ -22,6 +22,7 @@ var openAuthorizationURL = mygo.Shell.OpenExternal
 type agentSignInUI struct {
 	profileConsumed bool
 	initial         bool
+	repair          bool
 	config          *protocol.RuntimeConfiguration
 	key, device     string
 	ssh             *transport.SSH
@@ -110,6 +111,22 @@ func (v *View) startAgentSignIn(key string, e *deviceAgentEditor, info domain.Ha
 		in.API = &domain.APIConfiguration{Endpoint: strings.TrimSpace(e.draft.apiEndpoint), Credential: e.draft.apiCredential}
 	}
 	v.beginAgentSignIn(key, e, in, slices.Contains(methods, domain.SignInAPI))
+}
+
+func (v *View) startAgentRuntimeRepair(key string, e *deviceAgentEditor, info domain.HarnessInfo) {
+	if current := v.agentSignIn(key, info.ID); current != nil && current.status.Phase.Active() || v.Controller == nil {
+		return
+	}
+	e.error = ""
+	in := protocol.SignInInput{
+		HarnessID: info.ID,
+		Method:    domain.SignInAPI,
+		API:       &domain.APIConfiguration{InstallRuntime: true},
+	}
+	v.beginAgentSignIn(key, e, in, false)
+	if u := v.agentSignIn(key, info.ID); u != nil {
+		u.repair = true
+	}
 }
 
 func (v *View) beginAgentSignIn(key string, e *deviceAgentEditor, in protocol.SignInInput, initial bool) {
@@ -281,7 +298,9 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 		if key == "" {
 			minor = v.sshSetup.Info.Minor
 		}
-		supported := info.Installation != nil && minor >= 19 && slices.Contains(methods, method)
+		noReSignIn := accountAuthenticated(info.Account) && info.Installation != nil && info.Installation.NoReSignIn
+		canRepair := info.Installation != nil && minor >= 19 && info.Installation.Issue == domain.RuntimeMissing && info.CanRepairRuntime()
+		supported := info.Installation != nil && minor >= 19 && slices.Contains(methods, method) && !noReSignIn
 		n.Row(c.Key("auth-actions")).FillWidth().MinHeight(28).Gap(6).AlignItems(n.Center).Children(func() {
 			caption := identity
 			tooltip := ""
@@ -290,8 +309,18 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 			}
 			if active {
 				caption = "正在准备登录"
-				if method == domain.SignInAPI {
+				if u.repair {
+					caption = "正在安装运行环境"
+				} else if method == domain.SignInAPI {
 					caption = "正在保存配置"
+				}
+				if setup := u.status.Setup; setup != nil {
+					switch setup.Phase {
+					case "downloading":
+						caption = "正在下载运行环境"
+					case "verifying":
+						caption = "正在验证运行环境"
+					}
 				}
 				if u.status.Phase == domain.SignInWaiting {
 					caption = "等待授权"
@@ -301,19 +330,22 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 				caption = u.status.Message
 				tooltip = u.status.Message
 			}
-			status := func() {
+			status := func(inset bool) {
 				text := n.Text(c.Key("auth-status"), caption).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+				if inset {
+					text.MarginStart(configurationFieldInset)
+				}
 				if tooltip != caption {
 					text.Tooltip(tooltip)
 				} else {
 					text.TooltipWhenTruncated(caption)
 				}
 			}
-			if active || !supported {
+			if active || !supported || canRepair {
 				if active {
-					serviceSpinner(c.Key("auth-spinner"), caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
+					serviceSpinner(c.Key("auth-spinner"), caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted).MarginStart(configurationFieldInset)
 				}
-				status()
+				status(!active)
 			}
 
 			if active {
@@ -322,11 +354,20 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 						u.status.Message = "无法打开授权页"
 					}
 				}
-				if method != domain.SignInAPI && configurationAction(c.Key("cancel-authorization"), "取消登录").Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(u.pending).Clicked() {
+				if (method != domain.SignInAPI || u.repair) && configurationAction(c.Key("cancel-authorization"), func() string {
+					if u.repair || u.status.Setup != nil && u.status.Phase == domain.SignInStarting {
+						return "取消安装"
+					}
+					return "取消登录"
+				}()).Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(u.pending).Clicked() {
 					v.sendSignIn(u, "cancel", nil)
 				}
 			} else {
-				if supported {
+				if canRepair {
+					if configurationAction(c.Key("repair-runtime"), "安装运行环境").Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(disabled || v.Controller == nil).Clicked() {
+						v.startAgentRuntimeRepair(key, e, info)
+					}
+				} else if supported {
 					n.Row(c.Key("sign-in-method-control")).Grow(1).MinWidth(0).Height(28).Gap(6).AlignItems(n.Center).Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
 						name := signInMethodLabel(method)
 						if len(methods) > 1 {
@@ -342,12 +383,15 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 						} else {
 							n.Text(c, name).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(configurationFieldInset)
 						}
-						status()
+						status(false)
 						label := "登录"
+						actionLabel := "登录账号"
 						if accountAuthenticated(info.Account) {
 							label = "重新登录"
+						} else if info.Installation.AutoInstall && info.Installation.Issue == domain.RuntimeMissing {
+							label = "安装并登录"
+							actionLabel = "安装并登录"
 						}
-						actionLabel := "登录账号"
 						if method == domain.SignInAPI {
 							label = "保存"
 							actionLabel = "保存 API 配置"
@@ -358,7 +402,7 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 							v.startAgentSignIn(key, e, info)
 						}
 					})
-				} else if info.Installation != nil && len(info.Installation.SignInCommand) > 0 {
+				} else if !noReSignIn && info.Installation != nil && len(info.Installation.SignInCommand) > 0 {
 					copyLabel := "复制登录命令"
 					if c.Now().Before(e.draft.copiedUntil) {
 						copyLabel = "已复制"
@@ -382,6 +426,9 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 				}
 			}
 		})
+		if active && u.status.Setup != nil && u.status.Setup.Phase == "downloading" && u.status.Setup.Total > 0 {
+			n.Progress(c.Key("auth-download"), float64(u.status.Setup.Downloaded)/float64(u.status.Setup.Total)).FillWidth().Height(4).Margin(6, 0, 2, 0)
+		}
 		v.agentManualAuthorization(c, u, disabled)
 		body := n.Column(c.Key("auth-code")).FillWidth().Clip()
 		var challenge domain.SignInChallenge
@@ -416,10 +463,10 @@ func (v *View) agentManualAuthorization(c *n.Context, u *agentSignInUI, disabled
 	if u == nil || u.status.Phase != domain.SignInWaiting || !u.status.Challenge.ManualCode {
 		return
 	}
-	n.Row(c.Key("manual-google-auth")).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
+	n.Row(c.Key("manual-google-auth")).FillWidth().Margin(8, 0, 0).Gap(8).AlignItems(n.Center).Children(func() {
 		textField(c, &u.manualCode).Grow(1).Basis(0).MinWidth(0).Height(configurationControlHeight).Padding(4, configurationFieldInset).
 			Radius(configurationFieldRadius).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).Background(c.Theme().Background).
-			Label("Google 授权码").Placeholder("粘贴授权码或回调地址").Password().Disabled(disabled || u.pending)
+			Label("授权码").Placeholder("粘贴授权码或回调地址").Password().Disabled(disabled || u.pending)
 		if configurationAction(c, "提交授权").Shrink(0).Disabled(disabled || u.pending || strings.TrimSpace(u.manualCode) == "").Clicked() {
 			v.sendSignIn(u, "code", &protocol.SignInInput{ID: u.status.ID, HarnessID: u.status.HarnessID, AuthorizationCode: u.manualCode})
 			if u.pending {
