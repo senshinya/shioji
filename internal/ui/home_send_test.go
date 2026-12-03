@@ -279,3 +279,172 @@ func TestAcceptedHomeConversationKeepsManualReadingPosition(t *testing.T) {
 		t.Fatal("a new reply forces the reader back to latest")
 	}
 }
+
+func TestNewSessionReentryKeepsRunningIndicatorBeforeReply(t *testing.T) {
+	t.Run("running-turn-before-reply", func(t *testing.T) {
+		v, ui, job := sendFixture(t, true)
+		in := job.Input.(domain.Submission)
+		started := ui.Now()
+		session := domain.Session{ID: "created", WorkspaceID: in.WorkspaceID, Status: domain.ExecutionRunning, Config: in.Config}
+		op := domain.Operation{ID: in.OperationID, SessionID: session.ID, State: domain.OperationDispatched}
+		// Deferred-receipt harnesses (Claude Code / Antigravity) emit the running turn
+		// before CompleteInput attaches TurnID to the first user message.
+		item := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Status: "dispatching", Final: true, SentAt: &started}
+		turn := domain.Turn{ID: "t1", Status: domain.ExecutionRunning, StartedAt: &started}
+		v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, session)
+		v.Model.Snapshot.Operations = append(v.Model.Snapshot.Operations, op)
+		v.Model.Details[session.ID] = domain.SessionDetail{
+			Session:       session,
+			HistoryLoaded: true,
+			Items:         []domain.Item{item},
+			Turns:         []domain.Turn{turn},
+		}
+		ack, _ := json.Marshal(op)
+		job.Apply(v.Model, ack, nil)
+		ui.Frame()
+		ui.Advance(200 * time.Millisecond)
+		if v.Model.SessionID != session.ID || !ui.HasText("进行中") {
+			t.Fatalf("missing indicator before switching away: sid=%q texts=%v", v.Model.SessionID, ui.Texts())
+		}
+
+		// Switch away to an existing session, clearing ephemeral homeSend state, then return.
+		v.Model.SessionID = "s"
+		ui.Frame()
+		if v.homeSend != nil {
+			t.Fatal("expected switching away to clear homeSend")
+		}
+		v.Model.SessionID = session.ID
+		ui.Frame()
+		ui.Advance(200 * time.Millisecond)
+		saveNativeSkillImage(t, ui, "new-session-reentry-running-turn.png")
+		if !ui.HasText("进行中") {
+			t.Fatalf("lost in-progress indicator after switching away and back before reply: %v", ui.Texts())
+		}
+		if _, ok := ui.Find("运行时长"); !ok {
+			t.Fatalf("missing elapsed clock for active turn after reentry: %v", ui.Texts())
+		}
+	})
+
+	t.Run("starting-before-turn", func(t *testing.T) {
+		v, ui, job := sendFixture(t, true)
+		in := job.Input.(domain.Submission)
+		sentAt := ui.Now()
+		session := domain.Session{ID: "created", WorkspaceID: in.WorkspaceID, Status: domain.ExecutionStarting, Config: in.Config}
+		op := domain.Operation{ID: in.OperationID, SessionID: session.ID, State: domain.OperationAccepted}
+		item := domain.Item{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Status: "dispatching", Final: true, SentAt: &sentAt}
+		v.Model.Snapshot.Sessions = append(v.Model.Snapshot.Sessions, session)
+		v.Model.Snapshot.Operations = append(v.Model.Snapshot.Operations, op)
+		v.Model.Details[session.ID] = domain.SessionDetail{
+			Session:       session,
+			HistoryLoaded: true,
+			Items:         []domain.Item{item},
+		}
+		ack, _ := json.Marshal(op)
+		job.Apply(v.Model, ack, nil)
+		ui.Frame()
+		ui.Advance(200 * time.Millisecond)
+		if v.Model.SessionID != session.ID || !ui.HasText("正在准备会话") {
+			t.Fatalf("missing preparation indicator before switching away: sid=%q texts=%v", v.Model.SessionID, ui.Texts())
+		}
+
+		// Switch away and back while runtime is still starting and no Turn exists yet.
+		v.Model.SessionID = "s"
+		ui.Frame()
+		v.Model.SessionID = session.ID
+		ui.Frame()
+		ui.Advance(200 * time.Millisecond)
+		saveNativeSkillImage(t, ui, "new-session-reentry-starting.png")
+		before, ok := ui.Find("正在准备会话")
+		if !ok {
+			t.Fatalf("lost preparation indicator after switching away and back during startup: %v", ui.Texts())
+		}
+
+		// When the running turn arrives (still before reply content / input.TurnID),
+		// it hands off in place to "进行中" with the elapsed clock.
+		started := ui.Now()
+		d := v.Model.Details[session.ID]
+		d.Session.Status = domain.ExecutionRunning
+		d.Turns = []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: &started}}
+		v.Model.Details[session.ID] = d
+		ui.Frame()
+		ui.Advance(200 * time.Millisecond)
+		after, ok := ui.Find("进行中")
+		if !ok || before.X != after.X || before.Y != after.Y {
+			t.Fatalf("turn start did not hand off in place from starting status: before=%+v after=%+v texts=%v", before, after, ui.Texts())
+		}
+		if _, ok := ui.Find("运行时长"); !ok {
+			t.Fatalf("missing elapsed clock after turn started: %v", ui.Texts())
+		}
+		if ui.HasText("正在准备会话") {
+			t.Fatalf("stale starting label remained alongside running turn: %v", ui.Texts())
+		}
+	})
+}
+
+func TestNewSessionReentryIndicatorBoundaries(t *testing.T) {
+	t.Run("older-history-page-hides-live-footer", func(t *testing.T) {
+		m := layoutModel()
+		started := time.Now().Add(-5 * time.Second)
+		d := m.Details["s"]
+		d.Session.Status = domain.ExecutionRunning
+		d.History = &domain.HistoryWindow{Newer: true, First: 1, Last: 1}
+		d.Items = []domain.Item{{ID: "input:old", Kind: "user", Text: "earlier", Final: true, Order: 1}}
+		d.Turns = []domain.Turn{{ID: "active", Status: domain.ExecutionRunning, StartedAt: &started}}
+		m.Details["s"] = d
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1200, 820)
+		if _, ok := ui.Find("回复信息"); ok {
+			t.Fatalf("older history page should not render trailing live footer: %v", ui.Texts())
+		}
+	})
+
+	t.Run("uncertain-or-failed-input-hides-starting-status", func(t *testing.T) {
+		for _, kind := range []string{"uncertain", "failed", "rejected-op"} {
+			t.Run(kind, func(t *testing.T) {
+				m := layoutModel()
+				d := m.Details["s"]
+				d.Session.Status = domain.ExecutionStarting
+				d.Turns = nil
+				item := domain.Item{ID: "input:op1", Kind: "user", Text: "hello", Status: "dispatching", Final: true}
+				if kind == "failed" {
+					item.Status = "failed"
+				}
+				d.Items = []domain.Item{item}
+				m.Details["s"] = d
+				if kind == "uncertain" {
+					m.UncertainSubmissions = map[string]bool{"op1": true}
+				}
+				if kind == "rejected-op" {
+					m.Snapshot.Operations = []domain.Operation{{ID: "op1", SessionID: "s", State: domain.OperationRejected}}
+				}
+				v := New(m, nil, "")
+				ui := n.NewTester(v.View, 1200, 820)
+				if ui.HasText("正在准备会话") || ui.HasText("进行中") || ui.HasText("正在发送") {
+					t.Fatalf("%s input must not show starting status: %v", kind, ui.Texts())
+				}
+			})
+		}
+	})
+
+	t.Run("existing-session-second-message-reentry", func(t *testing.T) {
+		m := layoutModel()
+		started := time.Now().Add(-2 * time.Second)
+		d := m.Details["s"]
+		d.Session.Status = domain.ExecutionRunning
+		d.Items = []domain.Item{
+			{ID: "input:op1", TurnID: "t1", Kind: "user", Text: "first", Status: "sent", Final: true},
+			{ID: "reply:1", TurnID: "t1", Kind: "assistant", Text: "answer", Final: true},
+			{ID: "input:op2", Kind: "user", Text: "second", Status: "dispatching", Final: true},
+		}
+		d.Turns = []domain.Turn{
+			{ID: "t1", Status: domain.ExecutionCompleted},
+			{ID: "t2", Status: domain.ExecutionRunning, StartedAt: &started},
+		}
+		m.Details["s"] = d
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1200, 820)
+		if !ui.HasText("进行中") {
+			t.Fatalf("second message lost in-progress indicator after reentry: %v", ui.Texts())
+		}
+	})
+}

@@ -45,21 +45,22 @@ func acceptedReplyInput(item domain.Item) bool {
 // Keep arrival identity outside virtual rows: scrolling an existing call back
 // into view must not replay its entrance. A new visit/hydration is a baseline.
 type toolArrivalState struct {
-	latestCommand string
-	commands      []string
-	session       string
-	epoch         string
-	seen          map[string]bool
-	motions       map[string]*toolDisclosureMotion
-	keepStatus    map[string]bool   // Newly arriving expanded groups that directly inherit the live footer slot.
-	footerKeys    map[string]string // Restart waiting rows retain their native animation state.
-	groupKeys     map[string]string // Tool groups merged from a leading reasoning summary keep its row key.
-	morphs        map[string]*toolGroupMorph
-	standalone    map[string]standaloneReasoningSnapshot
-	steerFooter   *steerFooterHandoff
-	heldSteerTurn string
-	heldItems     map[string]bool
-	toolStop      *toolStopMotion
+	latestCommand     string
+	commands          []string
+	session           string
+	epoch             string
+	seen              map[string]bool
+	motions           map[string]*toolDisclosureMotion
+	keepStatus        map[string]bool   // Newly arriving expanded groups that directly inherit the live footer slot.
+	footerKeys        map[string]string // Restart waiting rows retain their native animation state.
+	groupKeys         map[string]string // Tool groups merged from a leading reasoning summary keep its row key.
+	morphs            map[string]*toolGroupMorph
+	standalone        map[string]standaloneReasoningSnapshot
+	steerFooter       *steerFooterHandoff
+	heldSteerTurn     string
+	heldItems         map[string]bool
+	toolStop          *toolStopMotion
+	startingStatusKey string
 }
 
 type standaloneReasoningSnapshot struct {
@@ -235,6 +236,34 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 		to--
 	}
 	return rows
+}
+
+// An active turn can be observed before CompleteInput attaches TurnID to the
+// user input item (for example in deferred-receipt harnesses or when
+// turn/started precedes turn/start's reply). At the latest window, keep that
+// active turn's footer at the end of the transcript so reentry never drops the
+// in-progress indicator before reply content arrives.
+func withUnlinkedActiveTurnFooter(rows []transcriptRow, detail domain.SessionDetail) []transcriptRow {
+	if detail.History != nil && detail.History.Newer {
+		return rows
+	}
+	var active domain.Turn
+	for i := len(detail.Turns) - 1; i >= 0; i-- {
+		turn := detail.Turns[i]
+		if turn.ID != "" && turn.Presentation != "compaction" && turn.Status.Active() {
+			active = turn
+			break
+		}
+	}
+	if active.ID == "" {
+		return rows
+	}
+	for _, row := range rows {
+		if row.footer == active.ID && row.replyBefore == nil {
+			return rows
+		}
+	}
+	return append(rows, transcriptRow{key: "turn-footer:" + active.ID, footer: active.ID, end: -1, opacity: 1})
 }
 
 // Keep the extra turn-to-user clearance outside the tool body's reveal and

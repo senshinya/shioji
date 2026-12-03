@@ -260,7 +260,14 @@ func (v *View) queuedSendStatusRows(rows []transcriptRow) []transcriptRow {
 	}
 	key, input := "queue-send-status:"+h.in.OperationID, "input:"+h.in.OperationID
 	for _, row := range rows {
-		if row.key == input && v.adoptSendFooter(rows, row.item.TurnID, key) {
+		if row.key != input {
+			continue
+		}
+		turnID := row.item.TurnID
+		if turnID == "" && len(rows) >= 2 && rows[len(rows)-2].key == input {
+			turnID = trailingActiveTurnFooter(rows, v.Model.Details[v.Model.SessionID].Turns)
+		}
+		if v.adoptSendFooter(rows, turnID, key) {
 			source := v.queueSources[id]
 			source.preview = nil
 			v.queueSources[id] = source

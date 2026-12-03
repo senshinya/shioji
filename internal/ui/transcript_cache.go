@@ -185,27 +185,27 @@ func toolCommandForTitle(item domain.Item, info conversationui.ToolTitleInfo) st
 }
 
 type transcriptItemSnap struct {
-	id, turnID, workID, replyTo        string
-	kind, presentation, name, status   string
-	text                               string
-	final, truncated                   bool
-	order, activityOrder               int64
-	hasExitCode                        bool
-	exitCode                           int
-	hasSentAt                          bool
-	sentAt                             time.Time
-	parts                              []domain.ContentPart
-	files                              []domain.FileChange
-	agents                             []domain.AgentActivity
-	actions                            []domain.CommandAction
-	attachmentCount                    int
-	attachmentPtr                      *domain.Attachment
-	questionCount                      int
-	questionPtr                        *domain.Question
-	refPosCount                        int
-	refPosPtr                          *domain.ReferencePosition
-	skillCount                         int
-	skillPtr                           *domain.SkillReference
+	id, turnID, workID, replyTo      string
+	kind, presentation, name, status string
+	text                             string
+	final, truncated                 bool
+	order, activityOrder             int64
+	hasExitCode                      bool
+	exitCode                         int
+	hasSentAt                        bool
+	sentAt                           time.Time
+	parts                            []domain.ContentPart
+	files                            []domain.FileChange
+	agents                           []domain.AgentActivity
+	actions                          []domain.CommandAction
+	attachmentCount                  int
+	attachmentPtr                    *domain.Attachment
+	questionCount                    int
+	questionPtr                      *domain.Question
+	refPosCount                      int
+	refPosPtr                        *domain.ReferencePosition
+	skillCount                       int
+	skillPtr                         *domain.SkillReference
 }
 
 func makeTranscriptItemSnap(item domain.Item) transcriptItemSnap {
@@ -324,6 +324,8 @@ type transcriptProjectionStamp struct {
 	reduceMotion      bool
 	collapseLatest    bool
 	contextRowKeysLen int
+	sessionStatus     domain.ExecutionState
+	uncertainCount    int
 }
 
 type transcriptProjection struct {
@@ -442,7 +444,7 @@ func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.It
 		return false
 	}
 	if a := v.toolArrivals; a == nil || a.session != m.SessionID || a.epoch != m.ConnectionEpoch ||
-		len(a.motions) != 0 || len(a.morphs) != 0 || len(a.keepStatus) != 0 || a.heldSteerTurn != "" {
+		len(a.motions) != 0 || len(a.morphs) != 0 || len(a.keepStatus) != 0 || a.heldSteerTurn != "" || a.startingStatusKey != "" {
 		return false
 	}
 	if rp := v.runningProgress; rp != nil && rp.handoff != nil {
@@ -466,6 +468,8 @@ func (v *View) makeTranscriptProjectionStamp(detail domain.SessionDetail) transc
 		reduceMotion:      v.reduceMotion,
 		collapseLatest:    m.Preferences.CollapseLatestTools,
 		contextRowKeysLen: len(v.contextRowKeys),
+		sessionStatus:     detail.Session.Status,
+		uncertainCount:    len(m.UncertainSubmissions),
 	}
 	if detail.History != nil {
 		stamp.hasHistory = true
@@ -511,6 +515,7 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 		rows = append(rows, transcriptRow{item: *heldSteer, end: len(orderedItems)})
 	}
 	rows = withTurnFooters(rows, turns)
+	rows = withUnlinkedActiveTurnFooter(rows, detail)
 	if heldSteer != nil {
 		rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {
 			return row.item.ID == heldSteer.ID || row.footer == heldSteer.TurnID && row.replyBefore == nil
@@ -527,11 +532,13 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 	rows = v.historyRunningRows(rows)
 	rows = v.homeSendRows(rows)
 	rows = v.queuedSendStatusRows(rows)
+	rows = v.startingSessionStatusRows(rows, detail, turns)
 	rows = withToolUserGaps(rows)
 
 	if !v.toolsAnimating && v.canCacheTranscriptProjection(reopening, heldSteer) {
 		// Recompute stamp after contextRows/transcriptRows in case contextRowKeys changed.
 		postStamp := v.makeTranscriptProjectionStamp(domain.SessionDetail{
+			Session:  detail.Session,
 			Sequence: detail.Sequence,
 			History:  detail.History,
 			Items:    rawItems,

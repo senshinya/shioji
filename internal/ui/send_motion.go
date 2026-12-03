@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
@@ -405,6 +406,15 @@ func (v *View) homeSendRows(rows []transcriptRow) []transcriptRow {
 			break
 		}
 	}
+	if turnID == "" && len(rows) >= 2 && rows[len(rows)-2].key == "input:"+h.in.OperationID {
+		sid := v.Model.SessionID
+		if sid == "" {
+			sid = h.session
+		}
+		if footer := trailingActiveTurnFooter(rows, v.Model.Details[sid].Turns); footer != "" {
+			turnID = footer
+		}
+	}
 	if v.adoptSendFooter(rows, turnID, key) {
 		return rows
 	}
@@ -453,6 +463,101 @@ func (v *View) adoptSendFooter(rows []transcriptRow, turnID, key string) bool {
 		}
 	}
 	return false
+}
+
+func trailingActiveTurnFooter(rows []transcriptRow, turns []domain.Turn) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	last := rows[len(rows)-1]
+	if last.footer == "" || last.replyBefore != nil {
+		return ""
+	}
+	for _, turn := range turns {
+		if turn.ID == last.footer && turn.Presentation != "compaction" && turn.Status.Active() {
+			return turn.ID
+		}
+	}
+	return ""
+}
+
+// Navigating away clears the ephemeral homeSend presentation, and other
+// clients never owned one. While the owning worker has accepted the latest
+// input before any active turn exists, keep a status row below that input and
+// hand its native key off once the turn footer arrives.
+func (v *View) startingSessionStatusRows(rows []transcriptRow, detail domain.SessionDetail, turns map[string]domain.Turn) []transcriptRow {
+	if detail.History != nil && detail.History.Newer {
+		return rows
+	}
+	activeFooter := ""
+	for _, row := range rows {
+		if row.footer != "" && row.replyBefore == nil && turns[row.footer].Status.Active() {
+			activeFooter = row.footer
+			break
+		}
+	}
+	if v.toolArrivals != nil && v.toolArrivals.startingStatusKey != "" && activeFooter != "" {
+		if v.adoptSendFooter(rows, activeFooter, v.toolArrivals.startingStatusKey) {
+			v.toolArrivals.startingStatusKey = ""
+			return rows
+		}
+	}
+	if !detail.Session.Status.Active() || len(rows) == 0 || activeFooter != "" {
+		if v.toolArrivals != nil {
+			v.toolArrivals.startingStatusKey = ""
+		}
+		return rows
+	}
+	if detail.Session.ContextAction != nil && detail.Session.ContextAction.State.Active() {
+		return rows
+	}
+	last := rows[len(rows)-1]
+	if last.footer != "" || last.preparing != "" || last.restarting || last.item.Kind != "user" || last.item.Status == "failed" {
+		return rows
+	}
+	for _, req := range detail.Requests {
+		if req.WorkID == "" && req.State.AwaitingResolution() {
+			return rows
+		}
+	}
+	opID, isInput := strings.CutPrefix(last.key, "input:")
+	var opState domain.OperationState
+	if isInput {
+		if v.Model.UncertainSubmissions[opID] {
+			return rows
+		}
+		opState = v.Model.SubmissionReceiptState(opID)
+		for _, op := range v.Model.Snapshot.Operations {
+			if op.ID == opID && (op.SessionID == "" || op.SessionID == detail.Session.ID) {
+				opState = op.State
+				break
+			}
+		}
+		if opState == domain.OperationIndeterminate || opState == domain.OperationRejected || opState == domain.OperationAbandoned {
+			return rows
+		}
+	}
+	label := "正在准备会话"
+	if len(detail.Turns) > 0 {
+		label = "正在发送"
+		if last.item.Status == "sent" {
+			label = "正在准备"
+		}
+	}
+	if detail.Session.Status == domain.ExecutionRunning || opState == domain.OperationConfirmed {
+		label = "进行中"
+	}
+	if !v.Model.Connected {
+		label = "等待重新连接"
+	}
+	key := "session-starting:" + detail.Session.ID
+	if isInput {
+		key = "home-send-status:" + opID
+	}
+	if v.toolArrivals != nil {
+		v.toolArrivals.startingStatusKey = key
+	}
+	return append(rows, transcriptRow{key: key, preparing: label, end: -1, opacity: 1})
 }
 
 func (h *homeSendPresentation) pendingLabel() string {
