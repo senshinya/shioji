@@ -59,7 +59,11 @@ func (a *mobileApp) pinnedRows() []mobileSessionRow {
 				requests++
 			}
 		}
-		row := mobileSessionRow{session: session, workspace: workspace, pin: pin, address: mobileDeviceName(catalog.Name, catalog.Address), requests: requests, cached: pin.DeviceID != a.endpoint.DeviceID && catalog.RequestedAt.IsZero()}
+		address := ""
+		if a.filter.DeviceID == "" {
+			address = mobileDeviceName(catalog.Name, catalog.Address)
+		}
+		row := mobileSessionRow{session: session, workspace: workspace, pin: pin, address: address, requests: requests, cached: pin.DeviceID != a.endpoint.DeviceID && catalog.RequestedAt.IsZero()}
 		if !slices.ContainsFunc(rows, func(existing mobileSessionRow) bool { return existing.pin == pin }) {
 			rows = append(rows, row)
 		}

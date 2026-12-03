@@ -105,11 +105,15 @@ func navigationRank[T comparable](ranks map[T]int, item T) int {
 }
 
 func (a *mobileApp) arrangeWorkspaces() {
-	workspaces := a.orderedWorkspaces(a.browseCatalogs())
+	workspaces := a.scopedWorkspaces(a.orderedWorkspaces(a.browseCatalogs()))
 	var rows []navigationOrderRow
 	var before []mobileclient.WorkspaceLocation
 	for _, workspace := range workspaces {
-		rows = append(rows, navigationOrderRow{Title: workspace.name, Detail: workspace.device})
+		detail := workspace.device
+		if a.filter.DeviceID != "" {
+			detail = ""
+		}
+		rows = append(rows, navigationOrderRow{Title: workspace.name, Detail: detail})
 		before = append(before, workspace.location)
 	}
 	a.presentNavigationOrdering("排列工作区", rows, func(indices []int) error {

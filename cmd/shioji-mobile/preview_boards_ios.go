@@ -98,7 +98,7 @@ func (a *mobileApp) seedArtboardConversation(longQueue bool) {
 	m := a.model
 	workspace := &m.Snapshot.Workspaces[0]
 	workspace.Name = "Shioji"
-	a.filter = mobileclient.WorkspaceLocation{DeviceID: workspace.DeviceID, WorkspaceID: workspace.ID}
+	a.filter = mobileclient.WorkspaceLocation{DeviceID: workspace.DeviceID}
 	session := m.Snapshot.Sessions[0]
 	session.Title = "测试断线重连"
 	session.GitBranch = "feat/reconnect"

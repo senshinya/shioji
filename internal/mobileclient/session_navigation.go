@@ -2,16 +2,22 @@ package mobileclient
 
 import "shioji/internal/domain"
 
-// WorkspaceLocation describes the inbox filter. Its zero value includes every
-// workspace and never selects an execution target.
+// WorkspaceLocation describes a device or workspace filter. Its zero value
+// includes every workspace across all devices, a DeviceID without WorkspaceID
+// includes every workspace on that device, and neither selects an execution target.
 type WorkspaceLocation struct {
 	DeviceID    string
 	WorkspaceID string
 }
 
 func (l WorkspaceLocation) Includes(workspace domain.Workspace) bool {
-	return l == (WorkspaceLocation{}) ||
-		(l.DeviceID == workspace.DeviceID && l.WorkspaceID == workspace.ID)
+	if l.DeviceID == "" {
+		return l.WorkspaceID == ""
+	}
+	if l.DeviceID != workspace.DeviceID {
+		return false
+	}
+	return l.WorkspaceID == "" || l.WorkspaceID == workspace.ID
 }
 
 type SessionCatalogEntry struct {

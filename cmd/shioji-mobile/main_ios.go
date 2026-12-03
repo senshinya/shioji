@@ -89,7 +89,7 @@ type mobileShared struct {
 	chatTitle, chatScope      string
 	homeComposeBounds         ui.Rect
 	ipadEmptyShownSidebar     bool
-	inlineSearchScope         string // "" = all, "workspace" = current workspace, "active" = exclude archive
+	inlineSearchScope         string // "" = all, "device" = current device/scope, "active" = exclude archive
 	lastConversation          app.SessionLocation
 	previousConversation      app.SessionLocation
 	draftPage                 *mygo.Window
@@ -620,11 +620,29 @@ func (a *mobileApp) mountConversationPage(w *mygo.Window, title, scope string, o
 
 func (a *mobileApp) openDraft(parent *mygo.Window) {
 	a.cancelSessionListOpening()
-	if a.draftPage == nil && parent == a.home && a.filter.WorkspaceID != "" {
-		a.openSessionListTarget(sessionListTarget{location: app.SessionLocation{
-			DeviceID: a.filter.DeviceID, WorkspaceID: a.filter.WorkspaceID,
-		}})
-		return
+	if a.draftPage == nil && parent == a.home && a.filter.DeviceID != "" {
+		workspaceID := a.filter.WorkspaceID
+		if workspaceID == "" {
+			if dev := a.poolDevice(a.filter.DeviceID); dev != nil {
+				if ws := dev.workspace(dev.model.WorkspaceID); ws.ID != "" && !ws.Archived {
+					workspaceID = ws.ID
+				}
+			}
+		}
+		if workspaceID == "" {
+			for _, ws := range a.orderedWorkspaces(a.browseCatalogs()) {
+				if ws.location.DeviceID == a.filter.DeviceID {
+					workspaceID = ws.location.WorkspaceID
+					break
+				}
+			}
+		}
+		if workspaceID != "" {
+			a.openSessionListTarget(sessionListTarget{location: app.SessionLocation{
+				DeviceID: a.filter.DeviceID, WorkspaceID: workspaceID,
+			}})
+			return
+		}
 	}
 	target := a.focusDevice()
 	if a.owner != nil {

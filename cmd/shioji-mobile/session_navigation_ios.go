@@ -58,11 +58,11 @@ type sessionGroupingSettings struct {
 }
 
 func (a *mobileApp) groupingForScope(global bool) sessionGrouping {
-	group := a.sessionGroupings.Workspace
-	if global {
-		group = a.sessionGroupings.Global
+	group := a.sessionGroupings.Global
+	if !global && a.filter.WorkspaceID != "" {
+		group = a.sessionGroupings.Workspace
 	}
-	if group == groupByTime || global && group == groupByWorkspace {
+	if group == groupByTime || a.filter.WorkspaceID == "" && group == groupByWorkspace {
 		return group
 	}
 	return groupByStatus
@@ -104,7 +104,7 @@ func (a *mobileApp) setSessionGrouping(group sessionGrouping, global bool) {
 		return
 	}
 	settings := a.sessionGroupings
-	if global {
+	if global || a.filter.WorkspaceID == "" {
 		settings.Global = group
 	} else {
 		settings.Workspace = group
@@ -342,6 +342,9 @@ func (a *mobileApp) selectListScope(scope mobileclient.WorkspaceLocation) {
 		a.sessionArchiveRequest.err = ""
 	}
 	a.filter, a.archive = scope, false
+	if a.filter.DeviceID == "" && (a.inlineSearchScope == "device" || a.inlineSearchScope == "workspace") {
+		a.inlineSearchScope = ""
+	}
 }
 
 func (a *mobileApp) updateArchivedBrowseScope(snapshot domain.Snapshot) {

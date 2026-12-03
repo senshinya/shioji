@@ -25,6 +25,12 @@ type sessionWorkspaceChoice struct {
 	name, device string
 }
 
+type sessionDeviceChoice struct {
+	deviceID string
+	name     string
+	icon     app.DeviceIcon
+}
+
 type sessionListScope struct {
 	workspace mobileclient.WorkspaceLocation
 	grouping  sessionGrouping
@@ -87,10 +93,65 @@ func sessionWorkspaceChoices(catalogs []mobileclient.DeviceCatalog) []sessionWor
 	return choices
 }
 
+func (a *mobileApp) sessionDeviceChoices(catalogs []mobileclient.DeviceCatalog) []sessionDeviceChoice {
+	root := a.splitRoot()
+	byID := make(map[string]mobileclient.DeviceCatalog, len(catalogs))
+	for _, catalog := range catalogs {
+		if id := catalog.Snapshot.DeviceID; id != "" {
+			byID[id] = catalog
+		}
+	}
+	var choices []sessionDeviceChoice
+	included := make(map[string]bool, len(root.savedDevices.Devices)+len(catalogs))
+	for _, saved := range root.savedDevices.Devices {
+		id := saved.Endpoint.DeviceID
+		if id == "" || included[id] {
+			continue
+		}
+		name := mobileDeviceName(saved.Name, saved.Endpoint.Address)
+		if catalog, ok := byID[id]; ok && (catalog.Name != "" || catalog.Address != "") {
+			name = mobileDeviceName(catalog.Name, catalog.Address)
+		}
+		choices = append(choices, sessionDeviceChoice{
+			deviceID: id,
+			name:     name,
+			icon:     saved.Icon,
+		})
+		included[id] = true
+	}
+	for _, catalog := range catalogs {
+		id := catalog.Snapshot.DeviceID
+		if id == "" || included[id] {
+			continue
+		}
+		choices = append(choices, sessionDeviceChoice{
+			deviceID: id,
+			name:     mobileDeviceName(catalog.Name, catalog.Address),
+			icon:     root.savedDevice(id).Icon,
+		})
+		included[id] = true
+	}
+	return choices
+}
+
+func (a *mobileApp) scopedWorkspaces(workspaces []sessionWorkspaceChoice) []sessionWorkspaceChoice {
+	if a.filter == (mobileclient.WorkspaceLocation{}) {
+		return workspaces
+	}
+	var filtered []sessionWorkspaceChoice
+	for _, workspace := range workspaces {
+		if a.filter.Includes(domain.Workspace{ID: workspace.location.WorkspaceID, DeviceID: workspace.location.DeviceID}) {
+			filtered = append(filtered, workspace)
+		}
+	}
+	return filtered
+}
+
 func (a *mobileApp) sessionList(c *ui.Context) {
 	a.maintainSessionCatalogs(c)
 	p := palette(c)
 	catalogs := a.browseCatalogs()
+	devices := a.sessionDeviceChoices(catalogs)
 	workspaces := a.orderedWorkspaces(catalogs)
 	global := a.filter == (mobileclient.WorkspaceLocation{})
 	scope := sessionListScope{a.filter, a.groupingForScope(global), false}
@@ -98,7 +159,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 	if scope.grouping == groupByTime {
 		c.After(mobileclient.StartOfDay(now).AddDate(0, 0, 1).Sub(now))
 	}
-	a.sessionListToolbar(c, workspaces, global)
+	a.sessionListToolbar(c, devices, workspaces, global)
 	groups, count := a.sessionListRows(catalogs, workspaces, global, now, false)
 	status := a.sessionListStatus(c, count)
 	menu := contextMenuFrame{zoom: c.Zoom()}
@@ -342,25 +403,31 @@ func (a *mobileApp) sessionSearchResults(c *ui.Context) {
 		hits := search.hits()
 		filtered := a.filterInlineSearchHits(hits)
 		ui.Column(c).Fill().Padding(0, 16, 28).Gap(4).Children(func() {
-			if a.filter.WorkspaceID != "" || slices.ContainsFunc(hits, func(h mobileclient.DeviceSearchHit) bool { return h.Archived }) {
+			if a.filter.DeviceID != "" || slices.ContainsFunc(hits, func(h mobileclient.DeviceSearchHit) bool { return h.Archived }) {
 				segments := []mobileSegment{{title: "全部"}}
+				scopeLabel := ""
 				if a.filter.WorkspaceID != "" {
-					segments = append(segments, mobileSegment{title: "当前工作区"})
+					scopeLabel = "当前工作区"
+				} else if a.filter.DeviceID != "" {
+					scopeLabel = "当前设备"
+				}
+				if scopeLabel != "" {
+					segments = append(segments, mobileSegment{title: scopeLabel})
 				}
 				segments = append(segments, mobileSegment{title: "仅活跃"})
 				selected := "全部"
 				switch a.inlineSearchScope {
-				case "workspace":
-					if a.filter.WorkspaceID != "" {
-						selected = "当前工作区"
+				case "device", "workspace":
+					if scopeLabel != "" {
+						selected = scopeLabel
 					}
 				case "active":
 					selected = "仅活跃"
 				}
 				mobileSegments(c.Key("inline-search-scope"), segments, selected, func(choice string) {
 					switch choice {
-					case "当前工作区":
-						a.inlineSearchScope = "workspace"
+					case "当前设备", "当前工作区":
+						a.inlineSearchScope = "device"
 					case "仅活跃":
 						a.inlineSearchScope = "active"
 					default:
@@ -374,7 +441,7 @@ func (a *mobileApp) sessionSearchResults(c *ui.Context) {
 		})
 		return
 	}
-	groups, count := a.sessionListRows(a.browseCatalogs(), nil, false, c.Now(), true)
+	groups, count := a.sessionListRows(a.browseCatalogs(), nil, a.filter == (mobileclient.WorkspaceLocation{}), c.Now(), true)
 	if count == 0 {
 		return
 	}
@@ -392,13 +459,13 @@ func (a *mobileApp) sessionSearchResults(c *ui.Context) {
 
 func (a *mobileApp) filterInlineSearchHits(hits []mobileclient.DeviceSearchHit) []mobileclient.DeviceSearchHit {
 	switch a.inlineSearchScope {
-	case "workspace":
-		if a.filter.WorkspaceID == "" {
+	case "device", "workspace":
+		if a.filter.DeviceID == "" {
 			return hits
 		}
 		var out []mobileclient.DeviceSearchHit
 		for _, hit := range hits {
-			if hit.DeviceID == a.filter.DeviceID && hit.WorkspaceID == a.filter.WorkspaceID {
+			if hit.DeviceID == a.filter.DeviceID && (a.filter.WorkspaceID == "" || hit.WorkspaceID == a.filter.WorkspaceID) {
 				out = append(out, hit)
 			}
 		}
@@ -416,19 +483,20 @@ func (a *mobileApp) filterInlineSearchHits(hits []mobileclient.DeviceSearchHit) 
 	}
 }
 
-func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorkspaceChoice, global bool) {
+func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceChoice, workspaces []sessionWorkspaceChoice, global bool) {
 	p := palette(c)
 	title, scopeIcon := "全局视图", layersSymbol
 	if !global {
-		title, scopeIcon = "工作区", folderSymbol
-		for _, workspace := range workspaces {
-			if workspace.location == a.filter {
-				title = workspace.name
-				_, scopeIcon = mobileDeviceIcon(a.savedDevice(workspace.location.DeviceID).Icon)
+		title, scopeIcon = "设备", deviceSymbol
+		for _, device := range devices {
+			if device.deviceID == a.filter.DeviceID {
+				title = device.name
+				_, scopeIcon = mobileDeviceIcon(device.icon)
 				break
 			}
 		}
 	}
+	scopedWorkspaces := a.scopedWorkspaces(workspaces)
 	attentionCount := a.totalAttentionCount()
 	size := mobileHeaderSize(c)
 	ui.Row(c.Key("session-list-toolbar")).Height(size).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -436,23 +504,11 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 			MinHeight(size).Height(size).Shrink(1), size/2).
 			Menu(func(m *ui.Menu) {
 				menuChoice(m, "全局视图", global, func() { a.selectListScope(mobileclient.WorkspaceLocation{}) })
-				for _, workspace := range workspaces {
-					title := strings.Trim(workspace.name+" · "+workspace.device, " ·")
-					icon := mobileDeviceMenuIcon(a.savedDevice(workspace.location.DeviceID).Icon)
-					if m.Item(title).Icon(icon).Checked(workspace.location == a.filter).Chosen() {
-						a.selectListScope(workspace.location)
-					}
-				}
-				if !global {
-					if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
-						m.Separator()
-						for _, command := range commands {
-							if command.ID == workspaceTerminalAction || command.ID == workspaceSettingsAction || command.ID == workspaceImportAction {
-								if m.Item(command.Title).Disabled(command.Disabled).Chosen() {
-									command.run()
-								}
-							}
-						}
+				for _, device := range devices {
+					icon := mobileDeviceMenuIcon(device.icon)
+					scope := mobileclient.WorkspaceLocation{DeviceID: device.deviceID}
+					if m.Item(device.name).Icon(icon).Checked(a.filter == scope).Chosen() {
+						a.selectListScope(scope)
 					}
 				}
 			})
@@ -470,23 +526,20 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 				}
 				choose("按状态分组", groupByStatus)
 				choose("按时间分组", groupByTime)
-				if global {
+				if a.filter.WorkspaceID == "" {
 					choose("按工作区分组", groupByWorkspace)
 					m.Separator()
-					if m.Item("排列工作区").Disabled(len(workspaces) < 2).Chosen() {
+					if m.Item("排列工作区").Disabled(len(scopedWorkspaces) < 2).Chosen() {
 						a.arrangeWorkspaces()
 					}
 					if m.Item("排列置顶会话").Disabled(len(a.pinnedRows()) < 2).Chosen() {
 						a.arrangePins()
 					}
-				}
-				if !global {
-					if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
-						m.Separator()
-						for _, command := range commands {
-							if m.Item(command.Title).Disabled(command.Disabled).Chosen() {
-								command.run()
-							}
+				} else if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
+					m.Separator()
+					for _, command := range commands {
+						if m.Item(command.Title).Disabled(command.Disabled).Chosen() {
+							command.run()
 						}
 					}
 				}
@@ -516,8 +569,12 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 		case groupByWorkspace:
 			for _, workspace := range workspaces {
 				workspaceGroups[workspace.location] = len(groups)
+				device := ""
+				if global {
+					device = workspace.device
+				}
 				groups = append(groups, mobileSessionGroup{key: "workspace:" + workspace.location.DeviceID + ":" + workspace.location.WorkspaceID,
-					title: workspace.name, device: workspace.device, workspace: workspace.location})
+					title: workspace.name, device: device, workspace: workspace.location})
 			}
 		case groupByTime:
 			groups = append(groups, mobileSessionGroup{key: "time:today", title: "今天"},
@@ -543,7 +600,7 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 				cached:    live == nil && catalog.RequestedAt.IsZero(),
 				updatedAt: mobileclient.SessionUpdatedAt(session, catalog.Snapshot.SessionInputTimes),
 			}
-			if len(catalogs) > 1 {
+			if a.filter.DeviceID == "" && len(catalogs) > 1 {
 				row.address = mobileDeviceName(catalog.Name, catalog.Address)
 			}
 			if flat {
@@ -704,6 +761,9 @@ func (a *mobileApp) sessionGroupWithTransition(c *ui.Context, menu *contextMenuF
 }
 
 func (a *mobileApp) workspaceListCommands(scope mobileclient.WorkspaceLocation) []contextMenuCommand {
+	if scope.WorkspaceID == "" {
+		return nil
+	}
 	snapshot := a.sessionCatalog(scope.DeviceID).Snapshot
 	index := slices.IndexFunc(snapshot.Workspaces, func(workspace domain.Workspace) bool {
 		return !workspace.Archived && scope.Includes(workspace)

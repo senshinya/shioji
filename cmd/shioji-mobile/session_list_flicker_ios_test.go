@@ -389,3 +389,91 @@ func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
 		t.Fatalf("reduced-motion grouping switch did not settle on frame 1: first.Y=%g settled.Y=%g", firstFrame.Y, settledReduced.Y)
 	}
 }
+
+func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
+	root := newTestPoolApp(t)
+	devA := attachTestPoolDevice(root, "dev-a", "MBA at Home", true)
+	devB := attachTestPoolDevice(root, "dev-b", "MBP at Work", true)
+	root.savedDevices.Devices[0].Icon = app.DeviceIconLaptop
+	root.savedDevices.Devices[1].Icon = app.DeviceIconMonitor
+	root.focusedDeviceID = "dev-a"
+
+	now := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
+	devA.model.Snapshot.Workspaces = []domain.Workspace{
+		{ID: "ws-a1", DeviceID: "dev-a", Name: "shioji", Revision: 1},
+		{ID: "ws-a2", DeviceID: "dev-a", Name: "typora", Revision: 1},
+	}
+	devA.model.Snapshot.Sessions = []domain.Session{
+		{ID: "sa1", WorkspaceID: "ws-a1", Title: "Home A1", Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "sa2", WorkspaceID: "ws-a2", Title: "Home A2", Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+	}
+	devB.model.Snapshot.Workspaces = []domain.Workspace{
+		{ID: "ws-b1", DeviceID: "dev-b", Name: "shioji", Revision: 1},
+		{ID: "ws-b2", DeviceID: "dev-b", Name: "cage", Revision: 1},
+	}
+	devB.model.Snapshot.Sessions = []domain.Session{
+		{ID: "sb1", WorkspaceID: "ws-b1", Title: "Work B1", Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-b"}},
+		{ID: "sb2", WorkspaceID: "ws-b2", Title: "Work B2", Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-b"}},
+	}
+	root.sessionPins = []app.SessionLocation{
+		{DeviceID: "dev-a", WorkspaceID: "ws-a1", SessionID: "sa1"},
+		{DeviceID: "dev-b", WorkspaceID: "ws-b1", SessionID: "sb1"},
+	}
+
+	catalogs := root.browseCatalogs()
+	devices := root.sessionDeviceChoices(catalogs)
+	if len(devices) != 2 || devices[0].deviceID != "dev-a" || devices[0].name != "MBA at Home" || devices[0].icon != app.DeviceIconLaptop ||
+		devices[1].deviceID != "dev-b" || devices[1].name != "MBP at Work" || devices[1].icon != app.DeviceIconMonitor {
+		t.Fatalf("sessionDeviceChoices = %+v", devices)
+	}
+
+	// Select device B as scope: shows all workspaces/sessions on dev-b, hides dev-a.
+	root.selectListScope(mobileclient.WorkspaceLocation{DeviceID: "dev-b"})
+	if cmds := root.workspaceListCommands(root.filter); len(cmds) != 0 {
+		t.Fatalf("device-only scope unexpectedly produced workspace commands: %+v", cmds)
+	}
+
+	// Grouping persists across global and device scopes and allows groupByWorkspace.
+	root.setSessionGrouping(groupByWorkspace, false)
+	if got := root.groupingForScope(false); got != groupByWorkspace {
+		t.Fatalf("device grouping = %q, want %q", got, groupByWorkspace)
+	}
+	if got := root.groupingForScope(true); got != groupByWorkspace {
+		t.Fatalf("global grouping = %q, want %q", got, groupByWorkspace)
+	}
+
+	workspaces := root.orderedWorkspaces(catalogs)
+	scoped := root.scopedWorkspaces(workspaces)
+	if len(scoped) != 2 || scoped[0].location.DeviceID != "dev-b" || scoped[1].location.DeviceID != "dev-b" {
+		t.Fatalf("scopedWorkspaces for dev-b = %+v", scoped)
+	}
+
+	groups, count := root.sessionListRows(catalogs, workspaces, false, now, false)
+	if count != 2 {
+		t.Fatalf("dev-b session count = %d, want 2", count)
+	}
+	if len(groups[0].rows) != 1 || groups[0].rows[0].session.ID != "sb1" || groups[0].rows[0].address != "" {
+		t.Fatalf("dev-b pinned rows = %+v", groups[0].rows)
+	}
+	var nonEmpty []mobileSessionGroup
+	for _, g := range groups[1:] {
+		if len(g.rows) > 0 {
+			nonEmpty = append(nonEmpty, g)
+		}
+	}
+	if len(nonEmpty) != 1 || nonEmpty[0].title != "cage" || nonEmpty[0].device != "" || nonEmpty[0].rows[0].session.ID != "sb2" || nonEmpty[0].rows[0].address != "" {
+		t.Fatalf("dev-b workspace groups = %+v", nonEmpty)
+	}
+
+	// Inline search "device" filter keeps only hits on the selected device.
+	root.inlineSearchScope = "device"
+	hits := []mobileclient.DeviceSearchHit{
+		{DeviceID: "dev-a", WorkspaceID: "ws-a1", SessionID: "sa1"},
+		{DeviceID: "dev-b", WorkspaceID: "ws-b1", SessionID: "sb1"},
+		{DeviceID: "dev-b", WorkspaceID: "ws-b2", SessionID: "sb2"},
+	}
+	filteredHits := root.filterInlineSearchHits(hits)
+	if len(filteredHits) != 2 || filteredHits[0].SessionID != "sb1" || filteredHits[1].SessionID != "sb2" {
+		t.Fatalf("device-scoped inline search hits = %+v", filteredHits)
+	}
+}
