@@ -238,6 +238,8 @@ func pathPhaseLabel(phase app.DevicePathPhase) string {
 		return "使用中"
 	case app.PathSwitching:
 		return "正在切换"
+	case app.PathWorkerUnavailable:
+		return "仅 SSH"
 	case app.PathUnavailable:
 		return "不可用"
 	}
@@ -265,7 +267,7 @@ func (v *View) canRemoveDevicePath(connection app.DeviceConnection, route app.De
 		return true
 	}
 	for _, other := range state.Paths {
-		if other.ID != route.ID && (other.Phase == app.PathReady || other.Phase == app.PathActive) {
+		if other.ID != route.ID && (other.Phase == app.PathReady || other.Phase == app.PathActive || other.Phase == app.PathWorkerUnavailable) {
 			return true
 		}
 	}

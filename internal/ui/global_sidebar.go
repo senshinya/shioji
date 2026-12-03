@@ -272,16 +272,32 @@ func quickHeadingAction(c *n.Context, t *n.Theme, icon *n.SVG, label, title stri
 		inlineSymbol(c, icon, title, font, 10, t.TextMuted).Padding(0, 3).FixedLineHeight(quickHeadingControlSize)
 	})
 }
+type quickRowAvailability uint8
+
+const (
+	quickRowOffline quickRowAvailability = iota
+	quickRowOnline
+	quickRowWorkerUnavailable
+)
+
 func quickRow(c *n.Context, t *n.Theme, label, name, secondary, value string, online bool) {
-	quickRowWithAction(c, t, label, name, secondary, value, online, nil)
+	status := quickRowOffline
+	if online {
+		status = quickRowOnline
+	}
+	quickRowWithAction(c, t, label, name, secondary, value, status, nil)
 }
-func quickRowWithAction(c *n.Context, t *n.Theme, label, name, secondary, value string, online bool, trailing func()) {
+func quickRowWithAction(c *n.Context, t *n.Theme, label, name, secondary, value string, availability quickRowAvailability, trailing func()) {
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 	color := t.TextMuted
 	state := "离线"
-	if online {
+	switch availability {
+	case quickRowOnline:
 		color = t.Success
 		state = "在线"
+	case quickRowWorkerUnavailable:
+		color = t.Warning
+		state = "仅 SSH"
 	}
 	n.Column(c).Height(44).FillWidth().Padding(4, 12).Label(label + "，" + state).Tooltip(state).Children(func() {
 		n.Row(c).Height(18).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
@@ -308,17 +324,34 @@ func (v *View) quickDevices(c *n.Context, t *n.Theme) {
 	}
 	n.List(c.Key("device-list"), &s.devices, 1+len(m.Connections), func(i int) {
 		key, name, method := "local", m.LocalName(), "本机"
+		state := m.DeviceStates[key]
 		if i > 0 {
 			conn := m.Connections[i-1]
 			key, name = conn.ID, conn.Name
+			state = m.DeviceStates[key]
 			route := conn.ActiveSSH()
-			if state := m.DeviceStates[key]; state != nil {
+			if state != nil {
+				matched := false
 				for _, p := range state.Paths {
 					if p.Phase == app.PathActive {
 						for _, r := range conn.Normalized().Routes {
 							if r.ID == p.ID {
 								route = r.SSH
+								matched = true
 							}
+						}
+					}
+				}
+				if !matched && state.WorkerUnavailable() {
+					for _, p := range state.Paths {
+						if p.Phase == app.PathWorkerUnavailable {
+							for _, r := range conn.Normalized().Routes {
+								if r.ID == p.ID {
+									route = r.SSH
+									break
+								}
+							}
+							break
 						}
 					}
 				}
@@ -328,14 +361,24 @@ func (v *View) quickDevices(c *n.Context, t *n.Theme) {
 				method = "Tailnet"
 			}
 		}
-		state := m.DeviceStates[key]
-		online := state != nil && state.Connected
+		availability := quickRowOffline
+		if state != nil && state.Connected {
+			availability = quickRowOnline
+		} else if state != nil && state.WorkerUnavailable() {
+			availability = quickRowWorkerUnavailable
+			if key == "local" {
+				method = "本机 · 服务未就绪"
+			} else {
+				method += " · 仅 SSH"
+			}
+		}
+		reachable := state != nil && state.TransportReachable()
 		latency := "—"
-		if key != "local" && online {
+		if key != "local" && reachable {
 			latency = quickDeviceLatency(state, c.Now())
 		}
 		var trailing func()
-		if key != "local" && online {
+		if key != "local" && reachable {
 			connID := key
 			deviceName := name
 			trailing = func() {
@@ -348,18 +391,28 @@ func (v *View) quickDevices(c *n.Context, t *n.Theme) {
 				}
 			}
 		}
-		quickRowWithAction(c, t, "设备概览："+name, name, method, latency, online, trailing)
+		quickRowWithAction(c, t, "设备概览："+name, name, method, latency, availability, trailing)
 	}).FillWidth().Grow(1).MinHeight(0).Label("设备概览列表")
 }
 func quickDeviceLatency(s *app.DeviceState, now time.Time) string {
-	if s == nil || !s.Connected {
+	if s == nil || !s.TransportReachable() {
 		return "—"
 	}
 	sample := s.Timing
+	found := false
 	for _, p := range s.Paths {
-		if p.Phase == app.PathActive {
+		if p.Phase == app.PathActive && s.Connected {
 			sample = p.Timing
+			found = true
 			break
+		}
+	}
+	if !found && s.WorkerUnavailable() {
+		for _, p := range s.Paths {
+			if p.Phase == app.PathWorkerUnavailable && p.Timing != nil {
+				sample = p.Timing
+				break
+			}
 		}
 	}
 	if sample == nil || sample.Milliseconds <= 0 || sample.ObservedAt.IsZero() || sample.ObservedAt.After(now) || now.Sub(sample.ObservedAt) > 30*time.Second {

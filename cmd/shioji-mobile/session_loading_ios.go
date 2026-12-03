@@ -48,6 +48,13 @@ func (a *mobileApp) disconnectedSessionLoadingState(c *ui.Context, host ui.Eleme
 		*waitStart = time.Now()
 		a.retryConnection()
 	}
+	phase := a.connectionPhase()
+	if phase == app.ConnectionWorkerUnavailable {
+		return caption, "所属设备执行服务未就绪", func() {
+			*waitStart = time.Now()
+			a.checkWorkerService()
+		}
+	}
 	if a.endpoint.DeviceID != "" {
 		saved := a.splitRoot().savedDevice(a.endpoint.DeviceID)
 		if saved.Endpoint.DeviceID != "" {
@@ -59,7 +66,6 @@ func (a *mobileApp) disconnectedSessionLoadingState(c *ui.Context, host ui.Eleme
 			}
 		}
 	}
-	phase := a.connectionPhase()
 	if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
 		return caption, "暂时连不上所属设备", retryFn
 	}

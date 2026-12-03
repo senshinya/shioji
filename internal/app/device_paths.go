@@ -16,11 +16,12 @@ import (
 type DevicePathPhase string
 
 const (
-	PathConnecting  DevicePathPhase = "connecting"
-	PathReady       DevicePathPhase = "ready"
-	PathActive      DevicePathPhase = "active"
-	PathSwitching   DevicePathPhase = "switching"
-	PathUnavailable DevicePathPhase = "unavailable"
+	PathConnecting        DevicePathPhase = "connecting"
+	PathReady             DevicePathPhase = "ready"
+	PathActive            DevicePathPhase = "active"
+	PathSwitching         DevicePathPhase = "switching"
+	PathWorkerUnavailable DevicePathPhase = "worker_unavailable"
+	PathUnavailable       DevicePathPhase = "unavailable"
 )
 
 type DevicePathStatus struct {
@@ -35,13 +36,15 @@ type pathSample struct {
 	elapsed time.Duration
 }
 type pathHealth struct {
-	endpoint  *transport.SSHEndpoint
-	samples   []pathSample
-	err       string
-	available bool
-	checked   bool
-	cancel    context.CancelFunc
-	wake      chan struct{}
+	endpoint          *transport.SSHEndpoint
+	samples           []pathSample
+	transportTiming   *DeviceTiming
+	err               string
+	available         bool
+	workerUnavailable bool
+	checked           bool
+	cancel            context.CancelFunc
+	wake              chan struct{}
 }
 
 // Only probes run concurrently. Business dispatch and handoff remain owned by
@@ -149,8 +152,19 @@ func (p *devicePaths) record(id string, elapsed time.Duration, now time.Time, er
 	if err != nil {
 		h.err = err.Error()
 		h.samples = nil
+		if transport.IsWorkerUnavailable(err) {
+			h.workerUnavailable = true
+			if elapsed > 0 {
+				h.transportTiming = &DeviceTiming{Milliseconds: float64(elapsed) / float64(time.Millisecond), ObservedAt: now}
+			}
+		} else {
+			h.workerUnavailable = false
+			h.transportTiming = nil
+		}
 	} else {
 		h.err = ""
+		h.workerUnavailable = false
+		h.transportTiming = nil
 		h.samples = append(h.samples, pathSample{now, elapsed})
 		if len(h.samples) > 5 {
 			h.samples = h.samples[len(h.samples)-5:]
@@ -168,6 +182,8 @@ func (p *devicePaths) recordWaiting(id string, err error) {
 	}
 	h.checked = false
 	h.available = false
+	h.workerUnavailable = false
+	h.transportTiming = nil
 	h.samples = nil
 	if err != nil {
 		h.err = err.Error()
@@ -305,8 +321,13 @@ func (p *devicePaths) states(now time.Time) []DevicePathStatus {
 				if r.ID == p.activeID {
 					s.Phase = PathActive
 				}
-			}
-			if h.checked && n == 0 {
+			} else if h.checked && h.workerUnavailable {
+				s.Phase = PathWorkerUnavailable
+				if h.transportTiming != nil {
+					timing := *h.transportTiming
+					s.Timing = &timing
+				}
+			} else if h.checked && n == 0 {
 				s.Phase = PathUnavailable
 			}
 		}
@@ -316,6 +337,92 @@ func (p *devicePaths) states(now time.Time) []DevicePathStatus {
 		out = append(out, s)
 	}
 	return out
+}
+
+func pathsWorkerUnavailable(states []DevicePathStatus) bool {
+	hasWorkerUnavailable := false
+	for _, s := range states {
+		if s.Phase == PathActive || s.Phase == PathReady {
+			return false
+		}
+		if s.Phase == PathWorkerUnavailable {
+			hasWorkerUnavailable = true
+		}
+	}
+	return hasWorkerUnavailable
+}
+
+func (p *devicePaths) preferredTransportRouteIDLocked(now time.Time) string {
+	if h := p.health[p.activeID]; h != nil {
+		if _, _, n := pathMedian(h, now); n > 0 || (h.checked && h.workerUnavailable) {
+			return p.activeID
+		}
+	}
+	bestReady := ""
+	var fastestReady time.Duration
+	for _, r := range p.config.Routes {
+		if ms, _, n := pathMedian(p.health[r.ID], now); n > 0 && (bestReady == "" || ms < fastestReady) {
+			bestReady, fastestReady = r.ID, ms
+		}
+	}
+	if bestReady != "" {
+		return bestReady
+	}
+	bestDegraded := ""
+	var fastestDegraded float64
+	hasTiming := false
+	for _, r := range p.config.Routes {
+		h := p.health[r.ID]
+		if h == nil || !h.checked || !h.workerUnavailable {
+			continue
+		}
+		if bestDegraded == "" {
+			bestDegraded = r.ID
+			if h.transportTiming != nil {
+				fastestDegraded = h.transportTiming.Milliseconds
+				hasTiming = true
+			}
+			continue
+		}
+		if h.transportTiming != nil && (!hasTiming || h.transportTiming.Milliseconds < fastestDegraded) {
+			bestDegraded = r.ID
+			fastestDegraded = h.transportTiming.Milliseconds
+			hasTiming = true
+		}
+	}
+	return bestDegraded
+}
+
+func (p *devicePaths) preferredTransportRoute(now time.Time) (string, transport.SSH, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := p.preferredTransportRouteIDLocked(now)
+	if id == "" {
+		return "", transport.SSH{}, false
+	}
+	for _, r := range p.config.Routes {
+		if r.ID == id {
+			return id, r.SSH, true
+		}
+	}
+	if r, ok := p.retiring[id]; ok {
+		return id, r.SSH, true
+	}
+	return "", transport.SSH{}, false
+}
+
+func (p *devicePaths) preferredAuthenticatedRoute(now time.Time) (string, AuthenticatedDevicePath, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.authenticated == nil {
+		return "", AuthenticatedDevicePath{}, false
+	}
+	id := p.preferredTransportRouteIDLocked(now)
+	if id == "" {
+		return "", AuthenticatedDevicePath{}, false
+	}
+	route, ok := p.authenticated[id]
+	return id, route, ok
 }
 func (p *devicePaths) preparing(id string) { p.mu.Lock(); p.switching = id; p.mu.Unlock(); p.signal() }
 func (p *devicePaths) dialRoute(ctx context.Context, id string) (net.Conn, error) {
@@ -423,6 +530,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 	woke := false
 	for ctx.Err() == nil {
 		var err error
+		var probeElapsed time.Duration
 		// A failed periodic probe is immediately rechecked on a fresh connection.
 		for attempt := 0; attempt < 2; attempt++ {
 			timeout := probeAttemptTimeout
@@ -433,6 +541,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 			}
 			woke = false
 			call, cancel := context.WithTimeout(ctx, timeout)
+			dialStarted := time.Now()
 			if client == nil {
 				client, err = protocol.Dial(call, func(_ context.Context) (net.Conn, error) { return p.dialRoute(ctx, r.ID) }, owner)
 			}
@@ -455,6 +564,8 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 				if err == nil && ctx.Err() == nil {
 					p.record(r.ID, time.Since(started), time.Now(), nil)
 				}
+			} else if transport.IsWorkerUnavailable(err) {
+				probeElapsed = time.Since(dialStarted)
 			}
 			cancel()
 			if err == nil {
@@ -464,7 +575,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 				client.Close()
 				client = nil
 			}
-			if errors.Is(err, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetPaused) {
+			if errors.Is(err, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetPaused) || transport.IsWorkerUnavailable(err) {
 				break
 			}
 		}
@@ -489,7 +600,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 				wait = 30 * time.Second
 			default:
 				startingSince = time.Time{}
-				p.record(r.ID, 0, time.Now(), err)
+				p.record(r.ID, probeElapsed, time.Now(), err)
 			}
 		}
 		timer := time.NewTimer(wait)

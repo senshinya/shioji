@@ -221,7 +221,7 @@ func (a *mobileApp) emptySessionListConnectionStatus() string {
 	if len(devices) == 0 {
 		return mobileConnectionLabel(a.focusDevice().connectionPhase())
 	}
-	var syncing, connecting, waitingNetwork, connected, syncFailed, unavailable bool
+	var syncing, connecting, waitingNetwork, connected, workerUnavailable, syncFailed, unavailable bool
 	var pausedLabel string
 	for _, saved := range devices {
 		id := saved.Endpoint.DeviceID
@@ -235,6 +235,10 @@ func (a *mobileApp) emptySessionListConnectionStatus() string {
 			} else {
 				connected = true
 			}
+			continue
+		}
+		if live != nil && live.connectionPhase() == app.ConnectionWorkerUnavailable {
+			workerUnavailable = true
 			continue
 		}
 		switch root.deviceTailnetState(saved) {
@@ -283,6 +287,8 @@ func (a *mobileApp) emptySessionListConnectionStatus() string {
 		return ""
 	case pausedLabel != "":
 		return pausedLabel
+	case workerUnavailable:
+		return "服务未就绪"
 	case syncFailed:
 		return "会话同步受阻"
 	case unavailable:

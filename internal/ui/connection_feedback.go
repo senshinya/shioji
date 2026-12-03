@@ -10,8 +10,19 @@ import (
 )
 
 func connectionPhase(connected bool, phase app.ConnectionPhase, paths []app.DevicePathStatus) app.ConnectionPhase {
-	if !connected && len(paths) != 0 && !slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase != app.PathUnavailable }) {
-		return app.ConnectionUnavailable
+	if !connected && len(paths) != 0 {
+		if !slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase != app.PathUnavailable }) {
+			return app.ConnectionUnavailable
+		}
+		hasReady := slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool {
+			return path.Phase == app.PathActive || path.Phase == app.PathReady || path.Phase == app.PathSwitching
+		})
+		hasWorkerUnavailable := slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool {
+			return path.Phase == app.PathWorkerUnavailable
+		})
+		if !hasReady && hasWorkerUnavailable {
+			return app.ConnectionWorkerUnavailable
+		}
 	}
 	hasActive := slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase == app.PathActive })
 	if (!connected || !hasActive) && slices.ContainsFunc(paths, func(path app.DevicePathStatus) bool { return path.Phase == app.PathSwitching }) {
@@ -40,6 +51,8 @@ func connectionPhaseLabel(phase app.ConnectionPhase) string {
 		return "正在同步会话"
 	case app.ConnectionSyncFailed:
 		return "会话同步受阻"
+	case app.ConnectionWorkerUnavailable:
+		return "服务未就绪"
 	case app.ConnectionUnavailable:
 		return "连接不可用"
 	}
@@ -50,6 +63,14 @@ func (v *View) connectionRecoveryAction() statusAction {
 	if v.currentConnectionPhase() == app.ConnectionSyncFailed {
 		return statusAction{label: "设备详情", run: func(*n.Context) { v.showFeedbackDevice() }}
 	}
+	if v.currentConnectionPhase() == app.ConnectionWorkerUnavailable {
+		return statusAction{label: "检查服务", run: func(*n.Context) {
+			if v.Controller != nil {
+				v.do(app.Job{ConnectionID: v.Model.ConnectionID(), Method: "$worker.check"})
+			}
+			v.showFeedbackDevice()
+		}}
+	}
 	return statusAction{label: "重试连接", disabled: v.Controller == nil, run: func(*n.Context) {
 		v.do(app.Job{Method: "$reconnect"})
 	}}
@@ -57,6 +78,8 @@ func (v *View) connectionRecoveryAction() statusAction {
 
 func (v *View) connectionBlocker() string {
 	switch v.currentConnectionPhase() {
+	case app.ConnectionWorkerUnavailable:
+		return v.Model.CurrentDeviceName() + " 执行服务未就绪"
 	case app.ConnectionUnavailable:
 		return "暂时连不上 " + v.Model.CurrentDeviceName()
 	case app.ConnectionSyncFailed:

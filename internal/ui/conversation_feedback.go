@@ -429,15 +429,27 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 		}
 	}
 	if title := v.connectionBlocker(); title != "" && !v.loadingBlocksComposer() {
+		phase := v.currentConnectionPhase()
 		action := v.connectionRecoveryAction()
 		body := ""
-		actions := []statusAction{action}
-		if v.currentConnectionPhase() == app.ConnectionSyncFailed {
+		compact := false
+		var actions []statusAction
+		switch phase {
+		case app.ConnectionWorkerUnavailable:
+			compact = true
+			if key := source.connection; v.canOpenRemoteTerminal(key) {
+				actions = append(actions, statusAction{label: "打开终端", run: func(*n.Context) {
+					v.openRemoteTerminal(key, v.currentRemoteWorkdir(key))
+				}})
+			}
+			actions = append(actions, action)
+		case app.ConnectionSyncFailed:
 			body = "正在重新同步。"
-		} else {
-			actions = append(actions, device)
+			actions = []statusAction{action}
+		default:
+			actions = []statusAction{action, device}
 		}
-		out = append(out, conversationStatus{id: "connection", title: title, body: body, details: m.ConnectionError, icon: recoveryIcon, priority: 5, actions: actions})
+		out = append(out, conversationStatus{id: "connection", title: title, body: body, details: m.ConnectionError, icon: recoveryIcon, compact: compact, priority: 5, actions: actions})
 	}
 	if title, details := v.agentBlocker(); title != "" {
 		out = append(out, conversationStatus{id: "runtime", title: title, details: details, icon: feedbackInfo, priority: 5, actions: []statusAction{{label: "打开 Agent 设置", run: func(*n.Context) {
@@ -594,8 +606,8 @@ func (v *View) renderConversationStatus(c *n.Context, t *n.Theme, s conversation
 			n.Row(c).Grow(1).MinWidth(0)
 			v.feedbackStatusPager(c, t, count, index)
 			if s.compact {
-				for _, a := range s.actions {
-					if ghost(c, a.label).Height(processingPanelActionHeight).FontSize(12).Disabled(a.disabled).Clicked() {
+				for i, a := range s.actions {
+					if ghost(c.Key(i), a.label).Height(processingPanelActionHeight).FontSize(12).Disabled(a.disabled).Clicked() {
 						a.run(c)
 					}
 				}

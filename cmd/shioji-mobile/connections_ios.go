@@ -147,7 +147,10 @@ func (a *mobileApp) authenticatedPaths(device savedMobileDevice, signer ssh.Sign
 		number, _ := strconv.Atoi(port)
 		paths = append(paths, app.AuthenticatedDevicePath{
 			ID: endpoint.RouteID(), Endpoint: transport.SSHEndpoint{User: endpoint.User, Host: host, Port: number},
-			Dial:   func(ctx context.Context) (net.Conn, error) { return endpoint.DialRoute(ctx, signer, route) },
+			Dial:    func(ctx context.Context) (net.Conn, error) { return endpoint.DialRoute(ctx, signer, route) },
+			DialTCP: func(ctx context.Context, targetHost string, targetPort int) (net.Conn, error) {
+				return endpoint.DialTCP(ctx, signer, route, targetHost, targetPort)
+			},
 			Worker: endpoint.WorkerSSH(signer, route),
 		})
 	}
@@ -155,13 +158,16 @@ func (a *mobileApp) authenticatedPaths(device savedMobileDevice, signer ssh.Sign
 }
 
 func (a *mobileApp) activeEndpoint() mobileclient.Endpoint {
-	for _, state := range a.model.DevicePaths {
-		if state.Phase != app.PathActive {
-			continue
-		}
-		for _, endpoint := range a.savedDevice(a.endpoint.DeviceID).Endpoints() {
-			if endpoint.RouteID() == state.ID {
-				return endpoint
+	endpoints := a.savedDevice(a.endpoint.DeviceID).Endpoints()
+	for _, want := range []app.DevicePathPhase{app.PathActive, app.PathWorkerUnavailable} {
+		for _, state := range a.model.DevicePaths {
+			if state.Phase != want {
+				continue
+			}
+			for _, endpoint := range endpoints {
+				if endpoint.RouteID() == state.ID {
+					return endpoint
+				}
 			}
 		}
 	}
@@ -550,16 +556,21 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 		status = "离线"
 	}
 	online := fresh
+	workerUnavailable := false
 	var livePhase app.ConnectionPhase
 	if live != nil {
 		name, ep = live.deviceName(), live.activeEndpoint()
 		timing = live.activeDeviceTiming(ep.RouteID())
 		livePhase = live.connectionPhase()
 		online = live.model.Connected
+		workerUnavailable = !online && livePhase == app.ConnectionWorkerUnavailable
 		if !online {
-			if livePhase == app.ConnectionUnavailable || livePhase == app.ConnectionSyncFailed {
+			switch livePhase {
+			case app.ConnectionWorkerUnavailable:
+				status, statusInk = "仅 SSH", p.warning
+			case app.ConnectionUnavailable, app.ConnectionSyncFailed:
 				status = "离线"
-			} else {
+			default:
 				status = "正在检查"
 			}
 		}
@@ -577,6 +588,8 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 	}
 	if online {
 		status, statusInk = "在线", p.active
+	} else if workerUnavailable {
+		status, statusInk = "仅 SSH", p.warning
 	} else {
 		switch tnState {
 		case deviceTailnetStarting:
@@ -591,9 +604,9 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 			}
 		}
 	}
-	route := a.deviceRouteDisplay(ep, timing, online, now)
+	route := a.deviceRouteDisplay(ep, timing, online || workerUnavailable, now)
 	subtitle = route.summary()
-	if !online && tnState == deviceTailnetPeerOffline && ep.TailnetPeerID != "" && !route.tailnet.Measured {
+	if !online && !workerUnavailable && tnState == deviceTailnetPeerOffline && ep.TailnetPeerID != "" && !route.tailnet.Measured {
 		subtitle = "Tailnet · 节点离线"
 	}
 	return name, subtitle, status, statusInk

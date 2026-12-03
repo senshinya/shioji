@@ -760,10 +760,42 @@ func tailnetLatency(p tailnet.Peer, now time.Time) string {
 }
 func (v *View) connectionPeer(key string) (tailnet.Peer, bool) {
 	for _, connection := range v.Model.Connections {
+		if connection.ID != key {
+			continue
+		}
 		ssh := connection.ActiveSSH()
-		if connection.ID == key && ssh.TailnetPeer != "" {
+		if state := v.deviceState(key); state != nil {
+			matched := false
+			for _, p := range state.Paths {
+				if p.Phase == app.PathActive {
+					for _, r := range connection.Normalized().Routes {
+						if r.ID == p.ID {
+							ssh = r.SSH
+							matched = true
+							break
+						}
+					}
+					break
+				}
+			}
+			if !matched && state.WorkerUnavailable() {
+				for _, p := range state.Paths {
+					if p.Phase == app.PathWorkerUnavailable {
+						for _, r := range connection.Normalized().Routes {
+							if r.ID == p.ID {
+								ssh = r.SSH
+								break
+							}
+						}
+						break
+					}
+				}
+			}
+		}
+		if ssh.TailnetPeer != "" {
 			return v.tailnetPathPeer(ssh.TailnetPeer), true
 		}
+		return tailnet.Peer{}, false
 	}
 	return tailnet.Peer{}, false
 }

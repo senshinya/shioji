@@ -121,11 +121,13 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 			color := t.TextMuted
 			if m.Connected && phase == app.ConnectionIdle {
 				color = t.Success
+			} else if phase == app.ConnectionWorkerUnavailable {
+				color = t.Warning
 			}
 			font := n.Font{Family: t.Font, Size: 11, Weight: 400}
 			statusDotSize(c, name, font, color, 4, false).Label("设备连接指示")
 			inlineIconText(c, v.deviceGlyph(key), name, font, 14, 6, t.TextMuted).MinWidth(0).Shrink(1).Ellipsis("…")
-			if status != "" && v.connectionBlocker() == "" {
+			if status != "" && (v.connectionBlocker() == "" || phase == app.ConnectionWorkerUnavailable) {
 				n.Text(c, status).SingleLine().Shrink(0).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
 			}
 			inlineSymbol(c, chevron, name, font, 12, t.TextMuted)
@@ -180,7 +182,9 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 				})
 				if !fresh && h != nil {
 					label := "历史数据"
-					if !m.Connected {
+					if phase == app.ConnectionWorkerUnavailable {
+						label = "服务未就绪 · 历史数据"
+					} else if !m.Connected {
 						label = "离线 · 历史数据"
 					}
 					n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
@@ -188,8 +192,9 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 				n.Column(c).FillWidth().Gap(0).Children(func() {
 					if key != "local" {
 						n.Column(c).FillWidth().Gap(0).Children(func() {
+							transportLive := m.Connected || phase == app.ConnectionWorkerUnavailable
 							if peer, ok := v.connectionPeer(key); ok {
-								peer.Online = peer.Online && m.Connected
+								peer.Online = peer.Online && transportLive
 								connection := "Tailnet"
 								if latency := tailnetLatency(peer, c.Now()); latency != "尚未测量" {
 									connection += " · " + latency
@@ -198,7 +203,7 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 								deviceHealthRow(c, t, "连接方式", tailnetPathLabel(peer, c.Now()))
 							} else {
 								deviceHealthRow(c, t, "连接", "直接 SSH")
-								deviceHealthRow(c, t, "往返延迟", deviceLatency(&app.DeviceState{Connected: m.Connected, Timing: m.ConnectionTiming, Paths: m.DevicePaths}, c.Now()))
+								deviceHealthRow(c, t, "往返延迟", deviceLatency(&app.DeviceState{Connected: m.Connected, ConnectionPhase: phase, Timing: m.ConnectionTiming, Paths: m.DevicePaths}, c.Now()))
 							}
 						})
 					}
@@ -234,11 +239,12 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 						v.devices = true
 					}
 					if key != "local" {
+						reachable := m.Connected || phase == app.ConnectionWorkerUnavailable
 						tip := "在独立窗口打开远程 SSH 终端"
-						if !m.Connected {
-							tip = "设备在线后可打开 SSH 终端"
+						if !reachable {
+							tip = "设备可达后可打开 SSH 终端"
 						}
-						termAction := devicePopoverAction(c.Key("open-ssh-terminal")).Label("打开 SSH 终端").Tooltip(tip).Disabled(!m.Connected).Children(func() {
+						termAction := devicePopoverAction(c.Key("open-ssh-terminal")).Label("打开 SSH 终端").Tooltip(tip).Disabled(!reachable).Children(func() {
 							font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 							inlineIconText(c, terminalIcon, "打开 SSH 终端", font, 14, 6, t.TextMuted)
 							n.Spacer(c).Grow(1)

@@ -10,10 +10,13 @@ import (
 	"golang.org/x/crypto/ssh"
 	"shioji/internal/portforward"
 	"shioji/internal/protocol"
+	"shioji/internal/transport"
 )
 
 // OpenDeviceTCP tries the enrolled routes for one device. OpenTCP checks the
-// worker's identity before sending a request to open the target.
+// worker's identity before sending a request to open the target. When an
+// authenticated SSH route reports that only the worker is unavailable, it falls
+// back to SSH direct-tcpip over that verified route.
 func OpenDeviceTCP(ctx context.Context, device SavedDevice, preferred Endpoint, signer ssh.Signer, route RouteDial, target portforward.Target) (net.Conn, error) {
 	id := device.Endpoint.DeviceID
 	if id == "" {
@@ -24,6 +27,7 @@ func OpenDeviceTCP(ctx context.Context, device SavedDevice, preferred Endpoint, 
 		endpoints[0], endpoints[i] = endpoints[i], endpoints[0]
 	}
 	lastErr := errors.New("没有已验证的连接路径")
+	var sshFallback []Endpoint
 	for _, endpoint := range endpoints {
 		if endpoint.DeviceID != id {
 			continue
@@ -39,6 +43,21 @@ func OpenDeviceTCP(ctx context.Context, device SavedDevice, preferred Endpoint, 
 		var rejection *protocol.RemoteError
 		if errors.As(err, &rejection) {
 			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if transport.IsWorkerUnavailable(err) {
+			sshFallback = append(sshFallback, endpoint)
+		}
+		lastErr = err
+	}
+	for _, endpoint := range sshFallback {
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		stream, err := endpoint.DialTCP(attempt, signer, route, target.Host, target.Port)
+		cancel()
+		if err == nil {
+			return stream, nil
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

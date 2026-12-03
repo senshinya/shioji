@@ -1,6 +1,7 @@
 package mobileclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 
@@ -158,12 +160,12 @@ func (e Endpoint) DialRoute(ctx context.Context, signer ssh.Signer, route RouteD
 	session, err := client.NewSession()
 	if err != nil {
 		client.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w：%v", transport.ErrWorkerUnavailable, err)
 	}
 	stream, err := startBridge(client, session, e.command())
 	if err != nil {
 		client.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w：%v", transport.ErrWorkerUnavailable, err)
 	}
 	if !stop() {
 		client.Close()
@@ -197,6 +199,36 @@ func (e Endpoint) authenticateWith(ctx context.Context, route RouteDial, auth ss
 	return ssh.NewClient(conn, channels, requests), stop, nil
 }
 
+// DialTCP opens an SSH direct-tcpip stream on the pinned, authenticated route.
+func (e Endpoint) DialTCP(ctx context.Context, signer ssh.Signer, route RouteDial, host string, port int) (net.Conn, error) {
+	if err := e.Validate(); err != nil {
+		return nil, err
+	}
+	host = strings.TrimSpace(host)
+	if port < 1 || port > 65535 || host == "" || strings.HasPrefix(host, "-") ||
+		strings.ContainsAny(host, "/\\@?#%\x00\r\n") ||
+		strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return nil, errors.New("目标地址或端口无效")
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	client, stop, err := e.authenticate(dialCtx, signer, route)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	conn, err := client.DialContext(dialCtx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
+	if !stop() {
+		client.Close()
+		return nil, dialCtx.Err()
+	}
+	return &sshCallbackStream{Conn: conn, client: client}, nil
+}
+
 // ForwardAgentCallback binds only the requested loopback endpoint and opens
 // SSH direct-tcpip streams on its pinned, already enrolled route.
 func (e Endpoint) ForwardAgentCallback(ctx context.Context, signer ssh.Signer, route RouteDial, callback domain.LoopbackEndpoint) (*transport.LoopbackForward, error) {
@@ -204,24 +236,7 @@ func (e Endpoint) ForwardAgentCallback(ctx context.Context, signer ssh.Signer, r
 		return nil, err
 	}
 	return transport.ForwardLoopback(ctx, callback, func(ctx context.Context) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		client, stop, err := e.authenticate(ctx, signer, route)
-		if err != nil {
-			return nil, err
-		}
-		defer stop()
-		address := net.JoinHostPort(callback.Host, strconv.Itoa(callback.Port))
-		conn, err := client.DialContext(ctx, "tcp", address)
-		if err != nil {
-			client.Close()
-			return nil, err
-		}
-		if !stop() {
-			client.Close()
-			return nil, ctx.Err()
-		}
-		return &sshCallbackStream{Conn: conn, client: client}, nil
+		return e.DialTCP(ctx, signer, route, callback.Host, callback.Port)
 	})
 }
 
@@ -315,6 +330,66 @@ func (e Endpoint) WorkerSSH(signer ssh.Signer, route RouteDial) transport.Remote
 	}}
 }
 
+type boundedStderr struct {
+	buf       bytes.Buffer
+	remaining int
+}
+
+func (b *boundedStderr) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) > b.remaining {
+		p = p[:b.remaining]
+	}
+	written, err := b.buf.Write(p)
+	b.remaining -= written
+	return n, err
+}
+
+type bridgeConn struct {
+	net.Conn
+	done    chan struct{}
+	waitErr error
+	stderr  string
+}
+
+func (b *bridgeConn) classifyErr(err error) error {
+	select {
+	case <-b.done:
+		var exitErr *ssh.ExitError
+		if b.waitErr == nil || errors.As(b.waitErr, &exitErr) {
+			if b.stderr != "" {
+				if b.waitErr != nil {
+					return fmt.Errorf("%w：%s (%v): %w", transport.ErrWorkerUnavailable, b.stderr, b.waitErr, err)
+				}
+				return fmt.Errorf("%w：%s: %w", transport.ErrWorkerUnavailable, b.stderr, err)
+			}
+			if b.waitErr != nil {
+				return fmt.Errorf("%w (%v): %w", transport.ErrWorkerUnavailable, b.waitErr, err)
+			}
+			return fmt.Errorf("%w: %w", transport.ErrWorkerUnavailable, err)
+		}
+		return fmt.Errorf("%w: %w", b.waitErr, err)
+	default:
+	}
+	return err
+}
+
+func (b *bridgeConn) Read(p []byte) (int, error) {
+	n, err := b.Conn.Read(p)
+	if err != nil {
+		err = b.classifyErr(err)
+	}
+	return n, err
+}
+
+func (b *bridgeConn) Write(p []byte) (int, error) {
+	n, err := b.Conn.Write(p)
+	if err != nil {
+		err = b.classifyErr(err)
+	}
+	return n, err
+}
+
 func startBridge(client *ssh.Client, session *ssh.Session, command string) (net.Conn, error) {
 	stdin, err := session.StdinPipe()
 	if err != nil {
@@ -324,19 +399,23 @@ func startBridge(client *ssh.Client, session *ssh.Session, command string) (net.
 	if err != nil {
 		return nil, err
 	}
-	session.Stderr = io.Discard
+	stderr := &boundedStderr{remaining: 4096}
+	session.Stderr = stderr
 	if err := session.Start(command); err != nil {
 		return nil, err
 	}
 	local, remote := net.Pipe()
+	conn := &bridgeConn{Conn: local, done: make(chan struct{})}
 	go func() {
 		defer client.Close()
 		_, _ = io.Copy(stdin, remote)
 	}()
 	go func() {
-		defer remote.Close()
 		_, _ = io.Copy(remote, stdout)
-		_ = session.Wait()
+		conn.waitErr = session.Wait()
+		conn.stderr = strings.TrimSpace(stderr.buf.String())
+		close(conn.done)
+		remote.Close()
 	}()
-	return local, nil
+	return conn, nil
 }

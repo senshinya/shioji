@@ -61,6 +61,28 @@ func (s SSH) arguments() ([]string, error) {
 	}
 	return args, nil
 }
+// ErrWorkerUnavailable indicates that the SSH transport, host verification, and
+// authentication succeeded, while the remote shioji-worker bridge command failed.
+var ErrWorkerUnavailable = errors.New("远端执行服务未响应")
+
+func IsWorkerUnavailable(err error) bool {
+	return errors.Is(err, ErrWorkerUnavailable)
+}
+
+func workerUnavailableError(stderr string, cause error) error {
+	detail := strings.TrimSpace(stderr)
+	if detail != "" {
+		if cause != nil {
+			return fmt.Errorf("%w：%s (%v)", ErrWorkerUnavailable, detail, cause)
+		}
+		return fmt.Errorf("%w：%s", ErrWorkerUnavailable, detail)
+	}
+	if cause != nil {
+		return fmt.Errorf("%w (%v)", ErrWorkerUnavailable, cause)
+	}
+	return ErrWorkerUnavailable
+}
+
 func (s SSH) Dial(ctx context.Context) (net.Conn, error) {
 	if !strings.HasPrefix(s.Worker, "/") || strings.ContainsAny(s.Worker+s.StateDirectory, "\x00\r\n") {
 		return nil, errors.New("远端 worker 路径无效，请重新检查设备")
@@ -73,7 +95,12 @@ func (s SSH) Dial(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dialProcess(cmd)
+	conn, err := dialProcess(cmd)
+	if err != nil {
+		return nil, err
+	}
+	conn.classifySSH = true
+	return conn, nil
 }
 
 type processConn struct {
@@ -83,6 +110,7 @@ type processConn struct {
 	err           error
 	stderr        bytes.Buffer
 	once          sync.Once
+	classifySSH   bool
 }
 
 func dialProcess(cmd *exec.Cmd) (*processConn, error) {
@@ -124,20 +152,50 @@ func dialProcess(cmd *exec.Cmd) (*processConn, error) {
 	go func() { c.err = cmd.Wait(); close(c.done) }()
 	return c, nil
 }
+func (c *processConn) classifyErr(err error) error {
+	if c.classifySSH && !os.IsTimeout(err) {
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-c.done:
+			timer.Stop()
+			if c.err != nil {
+				var exitErr *exec.ExitError
+				// OpenSSH exits 255 for transport, host-key, or authentication
+				// failures; exit codes 1..254 are returned by the remote command.
+				if errors.As(c.err, &exitErr) && exitErr.ExitCode() > 0 && exitErr.ExitCode() != 255 {
+					return workerUnavailableError(c.stderr.String(), c.err)
+				}
+				return fmt.Errorf("SSH 连接失败：%s (%w)", strings.TrimSpace(c.stderr.String()), c.err)
+			}
+			return workerUnavailableError(c.stderr.String(), err)
+		case <-timer.C:
+		}
+		return err
+	}
+	select {
+	case <-c.done:
+		if c.err != nil {
+			return fmt.Errorf("SSH 连接失败：%s (%w)", strings.TrimSpace(c.stderr.String()), c.err)
+		}
+	default:
+	}
+	return err
+}
+
 func (c *processConn) Read(p []byte) (int, error) {
 	n, err := c.output.Read(p)
 	if err != nil {
-		select {
-		case <-c.done:
-			if c.err != nil {
-				err = fmt.Errorf("SSH 连接失败：%s (%w)", strings.TrimSpace(c.stderr.String()), c.err)
-			}
-		default:
-		}
+		err = c.classifyErr(err)
 	}
 	return n, err
 }
-func (c *processConn) Write(p []byte) (int, error) { return c.input.Write(p) }
+func (c *processConn) Write(p []byte) (int, error) {
+	n, err := c.input.Write(p)
+	if err != nil {
+		err = c.classifyErr(err)
+	}
+	return n, err
+}
 func (c *processConn) CloseWrite() error           { return c.input.Close() }
 func (c *processConn) Close() error {
 	c.once.Do(func() { c.input.Close(); c.output.Close(); syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL); <-c.done })

@@ -42,6 +42,7 @@ const (
 	ConnectionSwitching
 	ConnectionUnavailable
 	ConnectionSyncFailed
+	ConnectionWorkerUnavailable
 )
 
 type DeviceState struct {
@@ -63,6 +64,44 @@ type DeviceState struct {
 	WorkerMinor       int
 	Readiness         domain.Readiness
 	Error             string
+}
+
+func (s *DeviceState) WorkerUnavailable() bool {
+	return s != nil && !s.Connected && s.ConnectionPhase == ConnectionWorkerUnavailable
+}
+
+func (s *DeviceState) TransportReachable() bool {
+	return s != nil && (s.Connected || s.ConnectionPhase == ConnectionWorkerUnavailable)
+}
+
+func (m *Model) WorkerUnavailable() bool {
+	return m != nil && !m.Connected && m.ConnectionPhase == ConnectionWorkerUnavailable
+}
+
+func (m *Model) DeviceWorkerUnavailable(connectionID string) bool {
+	if m == nil {
+		return false
+	}
+	if state := m.DeviceStates[connectionID]; state != nil {
+		return state.WorkerUnavailable()
+	}
+	if connectionID == m.ConnectionID() {
+		return m.WorkerUnavailable()
+	}
+	return false
+}
+
+func (m *Model) DeviceTransportReachable(connectionID string) bool {
+	if m == nil {
+		return false
+	}
+	if state := m.DeviceStates[connectionID]; state != nil {
+		return state.TransportReachable()
+	}
+	if connectionID == m.ConnectionID() {
+		return m.Connected || m.WorkerUnavailable()
+	}
+	return false
 }
 
 func (s *DeviceState) ConversationGeneration() string {

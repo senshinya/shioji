@@ -207,8 +207,9 @@ func (w *RemoteTerminalWindow) defaultOpen(params remoteTerminalOpenParams) (rem
 	termFont := remoteTerminalFontFromParams(params.Font, params.FontSize)
 
 	// Phase 2: prefer worker-proxied PTY over the authenticated Shioji tunnel.
-	// Falls back transparently to Phase 1 direct interactive SSH on older workers.
-	if root.Controller != nil {
+	// Falls back transparently to Phase 1 direct interactive SSH on older workers
+	// or when the SSH transport is reachable but shioji-worker is unavailable.
+	if root.Controller != nil && root.deviceState(params.ConnectionID).Connected {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		stream, route, err := root.Controller.OpenRemoteTerminalStream(ctx, params.ConnectionID, conn, protocol.TerminalOpenRequest{
 			Workdir: params.Workdir,
@@ -1183,13 +1184,13 @@ func (v *View) canOpenRemoteTerminal(connectionID string) bool {
 	if _, ok := v.remoteConnection(connectionID); !ok {
 		return false
 	}
-	return v.deviceState(connectionID).Connected
+	return v.deviceState(connectionID).TransportReachable()
 }
 
 func (v *View) connectedRemoteConnections() []app.DeviceConnection {
 	var out []app.DeviceConnection
 	for _, conn := range v.Model.Connections {
-		if conn.ID != "" && conn.ID != "local" && v.deviceState(conn.ID).Connected {
+		if conn.ID != "" && conn.ID != "local" && v.deviceState(conn.ID).TransportReachable() {
 			out = append(out, conn.Normalized())
 		}
 	}

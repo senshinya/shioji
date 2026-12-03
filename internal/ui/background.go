@@ -26,9 +26,10 @@ func (v *View) backgroundSwitch(c *n.Context, t *n.Theme, key string, state *app
 		busy = service.State == "enabling" || service.State == "disabling"
 		unavailable = service.State == "unsupported" || service.State == "unavailable"
 	}
+	reachable := state.TransportReachable()
 	root := v.splitRoot()
 	change, pending := root.backgroundChanges[key]
-	if pending && (!state.Connected || state.ConnectionEpoch != change.epoch || phase != change.previous) {
+	if pending && (!reachable || state.ConnectionEpoch != change.epoch || phase != change.previous) {
 		delete(root.backgroundChanges, key)
 		pending = false
 	}
@@ -39,7 +40,7 @@ func (v *View) backgroundSwitch(c *n.Context, t *n.Theme, key string, state *app
 	if len(setup) > 0 && setup[0] {
 		row = setupRow
 	}
-	if !state.Connected {
+	if !reachable {
 		label := "状态未知"
 		switch phase {
 		case "enabled":

@@ -19,13 +19,13 @@ type deviceSceneRoute struct {
 	Route                               app.DeviceRoute
 	Status                              app.DevicePathStatus
 	Name, Timing, Phase, Network, Relay string
-	Active                              bool
+	Active, SSHReachable                bool
 }
 type deviceSceneProjection struct {
-	Connection                               app.DeviceConnection
-	Routes                                   []deviceSceneRoute
-	Title, WorkerStatus, AgentStatus         string
-	WorkerReady, AgentReady, AgentBusy, Busy bool
+	Connection                                                  app.DeviceConnection
+	Routes                                                      []deviceSceneRoute
+	Title, WorkerStatus, AgentStatus                            string
+	WorkerReady, WorkerUnavailable, AgentReady, AgentBusy, Busy bool
 }
 type deviceSceneUI struct {
 	open         map[string]bool
@@ -41,7 +41,8 @@ func deviceSceneTiming(s app.DevicePathStatus, connected bool, now time.Time) st
 		return "—"
 	}
 	value := fmt.Sprintf("%.0f ms", t.Milliseconds)
-	if !connected || now.Sub(t.ObservedAt) > 15*time.Second || s.Phase == app.PathUnavailable {
+	live := connected || s.Phase == app.PathWorkerUnavailable
+	if !live || now.Sub(t.ObservedAt) > 15*time.Second || s.Phase == app.PathUnavailable {
 		return "上次 " + value
 	}
 	return value
@@ -85,6 +86,10 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 			p.AgentReady, p.AgentBusy = false, false
 			p.AgentStatus = "状态未知"
 		}
+	} else if phase == app.ConnectionWorkerUnavailable {
+		p.Title = connectionPhaseLabel(phase)
+		p.WorkerReady, p.WorkerUnavailable, p.AgentReady, p.AgentBusy, p.Busy = false, true, false, false, false
+		p.WorkerStatus, p.AgentStatus = "未运行", "不可用"
 	} else if phase == app.ConnectionSwitching || phase == app.ConnectionSyncing || phase == app.ConnectionSyncFailed || !state.Connected {
 		p.Title = connectionPhaseLabel(phase)
 		if !state.Connected && state.ConnectionPhase == app.ConnectionIdle && phase == app.ConnectionOpening && v.Controller == nil {
@@ -110,6 +115,7 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 		}
 		item := deviceSceneRoute{Route: route, Status: status, Name: "直连 SSH", Timing: deviceSceneTiming(status, state.Connected, now), Phase: pathPhaseLabel(status.Phase)}
 		item.Active = state.Connected && status.Phase == app.PathActive
+		item.SSHReachable = !state.Connected && status.Phase == app.PathWorkerUnavailable
 		if !state.Connected && (status.Phase == app.PathActive || status.Phase == app.PathReady) {
 			item.Phase = "未连接"
 		}
@@ -134,7 +140,7 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 					item.Network = "Peer Relay"
 					item.Relay = "Relay"
 				}
-				if !state.Connected || !peer.Online || now.Sub(m.ObservedAt) > 30*time.Second {
+				if !state.TransportReachable() || !peer.Online || now.Sub(m.ObservedAt) > 30*time.Second {
 					item.Network = "上次 · " + item.Network
 				}
 			}
@@ -213,6 +219,8 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 			color := t.TextMuted
 			if projection.WorkerReady && projection.AgentReady && !projection.Busy {
 				color = t.Success
+			} else if projection.WorkerUnavailable && !projection.Busy {
+				color = t.Warning
 			}
 			statusDot(c, projection.Title, font, color, projection.Busy)
 			n.Text(c, projection.Title).FontSize(14).FontWeight(500).FixedLineHeight(configurationTextLine).Grow(1).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
@@ -341,8 +349,13 @@ func deviceSceneRouteCaption(c *n.Context, r deviceSceneRoute, g deviceSceneRout
 	t := c.Theme()
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 	color := t.TextMuted
+	phaseColor := color
 	if r.Active {
 		color = t.Text
+		phaseColor = t.Text
+	} else if r.SSHReachable {
+		color = t.Text
+		phaseColor = t.Warning
 	}
 	angle := float32(-90)
 	if opened {
@@ -351,7 +364,7 @@ func deviceSceneRouteCaption(c *n.Context, r deviceSceneRoute, g deviceSceneRout
 	n.Row(c).Absolute().LeftPercent(18).TopPercent(g.Caption/height*100).WidthPercent(38).Height(20).Margin(-10, 0, 0).Gap(4).Justify(n.Center).AlignItems(n.Baseline).IgnoreInput(true).Transform(n.Translation(0, inlineCenterOffset(r.Name, font))).Children(func() {
 		n.Text(c, r.Name).FontSize(12).FixedLineHeight(20).SingleLine().Shrink(1).MinWidth(0).TextColor(color).Label("路径名称:" + r.Route.ID)
 		n.Text(c, r.Timing).FontSize(12).FixedLineHeight(20).FontFeatures("tnum").TextColor(color).Label("路径延迟:" + r.Route.ID).ContentTransition(n.ContentTransition{Numeric: true, Animation: animationPointer(c, 160*time.Millisecond)})
-		n.Text(c, r.Phase).FontSize(11).FixedLineHeight(20).TextColor(color).Label("路径状态:" + r.Route.ID)
+		n.Text(c, r.Phase).FontSize(11).FixedLineHeight(20).TextColor(phaseColor).Label("路径状态:" + r.Route.ID)
 		inlineSymbol(c, chevron, r.Name, font, 10, t.TextMuted, angle)
 	})
 }
@@ -387,7 +400,9 @@ func (v *View) deviceSceneScreen(c *n.Context, t *n.Theme, icon app.DeviceIcon, 
 	}
 	if mobile {
 		label := "已连接"
-		if !p.WorkerReady {
+		if p.WorkerUnavailable {
+			label = "仅 SSH"
+		} else if !p.WorkerReady {
 			label = "状态未知"
 		}
 		if p.Busy {
@@ -429,6 +444,8 @@ func deviceSceneScreenRow(c *n.Context, t *n.Theme, key, name, state string, rea
 			inlineSymbol(c, check, name, font, size, t.TextMuted).Label("屏幕" + key + "就绪")
 		} else if busy {
 			serviceSpinner(c.Key("spinner"), name, font, t.TextMuted)
+		} else if state == "未运行" {
+			statusDotSize(c, name, font, t.Warning, 5, false).Tooltip(state).Label("屏幕" + key + "未运行")
 		} else {
 			n.Text(c, "—").FontSize(size).FixedLineHeight(20).TextColor(t.TextMuted).Tooltip(state)
 		}
@@ -468,10 +485,10 @@ func (v *View) drawDeviceScene(p *n.Painter, box n.Rect, t *n.Theme, icon app.De
 	}
 	p.Image(deviceSceneArtwork[theme]["controller"], art, n.Contain)
 	now := p.Now()
-	// Paint the selected route last, so shared trunks retain its full stroke.
-	for _, active := range []bool{false, true} {
+	// Paint the selected/reachable route last, so shared trunks retain its full stroke.
+	for _, foreground := range []bool{false, true} {
 		for i, r := range state.Routes {
-			if r.Active != active {
+			if (r.Active || r.SSHReachable) != foreground {
 				continue
 			}
 			centre, lane := deviceScenePortY+(height-210)/2, lanes[i].Lane
@@ -498,6 +515,8 @@ func (v *View) drawDeviceScene(p *n.Painter, box n.Rect, t *n.Theme, icon app.De
 			color, width := t.Border, float32(1)
 			if r.Active {
 				color, width = t.TextMuted, 1.4
+			} else if r.SSHReachable {
+				color, width = t.Warning, 1.4
 			}
 			if r.Status.Phase == app.PathUnavailable {
 				path.Dash(0, 3*scale, 5*scale)

@@ -7,9 +7,11 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"shioji/internal/portforward"
 	"shioji/internal/protocol"
+	"shioji/internal/transport"
 )
 
 // ForwardInput is app-local. Browser URLs and callbacks never enter worker RPC,
@@ -71,20 +73,7 @@ func (c *Controller) runForwardJob(ctx context.Context, job Job) {
 			}
 			owner, life, device := source.controller, source.ctx, input.Request.DeviceID
 			dial = func(call context.Context, target portforward.Target) (net.Conn, error) {
-				// SSH's process belongs to the source lifetime. The opening timeout only
-				// bounds handshake/dial; cancelling that timeout must not kill a live stream.
-				return protocol.OpenTCP(call, func(context.Context) (net.Conn, error) {
-					if life.Err() != nil {
-						return nil, life.Err()
-					}
-					if owner.paths != nil {
-						return owner.paths.dialStream(life)
-					}
-					if owner.Dial != nil {
-						return owner.Dial(life)
-					}
-					return nil, errors.New("设备转发连接尚未就绪")
-				}, device, target)
+				return owner.dialPortForwardTCP(call, life, device, target)
 			}
 		}
 	}
@@ -146,4 +135,51 @@ func (c *Controller) runForwardJob(ctx context.Context, job Job) {
 		}
 	}()
 }
+func (c *Controller) dialPortForwardTCP(call, life context.Context, device string, target portforward.Target) (net.Conn, error) {
+	if life != nil && life.Err() != nil {
+		return nil, life.Err()
+	}
+	// SSH's process belongs to the source lifetime. The opening timeout only
+	// bounds handshake/dial; cancelling that timeout must not kill a live stream.
+	conn, err := protocol.OpenTCP(call, func(context.Context) (net.Conn, error) {
+		if life != nil && life.Err() != nil {
+			return nil, life.Err()
+		}
+		if c.paths != nil {
+			return c.paths.dialStream(life)
+		}
+		if c.Dial != nil {
+			return c.Dial(life)
+		}
+		return nil, errors.New("设备转发连接尚未就绪")
+	}, device, target)
+	if err == nil {
+		return conn, nil
+	}
+	fallbackAllowed := transport.IsWorkerUnavailable(err)
+	if !fallbackAllowed && errors.Is(err, errDevicePathsWaiting) && c.paths != nil {
+		fallbackAllowed = pathsWorkerUnavailable(c.paths.states(time.Now()))
+	}
+	if !fallbackAllowed {
+		return nil, err
+	}
+	if c.paths != nil && c.paths.authenticated != nil {
+		if route, ok := c.preferredAuthenticatedPath(); ok && route.DialTCP != nil {
+			return route.DialTCP(call, target.Host, target.Port)
+		}
+		return nil, err
+	}
+	if s := c.currentSSH(); s != nil && s.Target != "" {
+		streamLife := life
+		if streamLife == nil {
+			streamLife = context.Background()
+		}
+		if streamLife.Err() != nil {
+			return nil, streamLife.Err()
+		}
+		return s.DialTCP(streamLife, target.Host, target.Port)
+	}
+	return nil, err
+}
+
 func isForwardJob(method string) bool { return strings.HasPrefix(method, "$forward.") }

@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"shioji/internal/domain"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // LoopbackForward owns only the callback listeners and streams it creates.
@@ -26,16 +28,36 @@ type LoopbackForward struct {
 	wg          sync.WaitGroup
 }
 
-func (s SSH) loopbackCommand(ctx context.Context, e domain.LoopbackEndpoint) (*exec.Cmd, error) {
-	if !e.Valid() {
-		return nil, errors.New("登录回调必须位于执行设备回环地址")
+func (s SSH) tcpCommand(ctx context.Context, host string, port int) (*exec.Cmd, error) {
+	host = strings.TrimSpace(host)
+	if port < 1 || port > 65535 || host == "" || strings.HasPrefix(host, "-") ||
+		strings.ContainsAny(host, "/\\@?#%\x00\r\n") ||
+		strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return nil, errors.New("目标地址或端口无效")
 	}
 	args, err := s.arguments()
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, "-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no", "-W", net.JoinHostPort(e.Host, strconv.Itoa(e.Port)), "--", s.Target)
+	args = append(args, "-o", "RemoteCommand=none", "-o", "PermitLocalCommand=no", "-W", net.JoinHostPort(host, strconv.Itoa(port)), "--", s.Target)
 	return exec.CommandContext(ctx, "/usr/bin/ssh", args...), nil
+}
+
+// DialTCP opens an SSH direct-tcpip stream (-W) on the configured SSH route,
+// keeping host-key verification strict and Tailnet routing fail-closed.
+func (s SSH) DialTCP(ctx context.Context, host string, port int) (net.Conn, error) {
+	cmd, err := s.tcpCommand(ctx, host, port)
+	if err != nil {
+		return nil, err
+	}
+	return dialProcess(cmd)
+}
+
+func (s SSH) loopbackCommand(ctx context.Context, e domain.LoopbackEndpoint) (*exec.Cmd, error) {
+	if !e.Valid() {
+		return nil, errors.New("登录回调必须位于执行设备回环地址")
+	}
+	return s.tcpCommand(ctx, e.Host, e.Port)
 }
 func (s SSH) ForwardLoopback(ctx context.Context, e domain.LoopbackEndpoint) (*LoopbackForward, error) {
 	return ForwardLoopback(ctx, e, func(ctx context.Context) (net.Conn, error) {

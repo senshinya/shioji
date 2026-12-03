@@ -227,6 +227,9 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 			case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == seed.DeviceID:
 				problem, upgrade = "更新执行服务后可查看此任务", true
 				nextStatus = "执行服务需更新"
+			case d.connectionPhase() == app.ConnectionWorkerUnavailable:
+				problem, retry = "所属设备执行服务未就绪", reconnect
+				nextStatus = "服务未就绪"
 			case d.connectionPhase() == app.ConnectionUnavailable || d.connectionPhase() == app.ConnectionSyncFailed || !c.Now().Before(deadline):
 				problem, retry = "无法连接任务所属设备", reconnect
 				nextStatus = "设备离线"

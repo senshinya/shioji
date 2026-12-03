@@ -39,6 +39,8 @@ func mobileConnectionLabel(phase app.ConnectionPhase) string {
 		return "正在切换线路"
 	case app.ConnectionUnavailable:
 		return "连接不可用"
+	case app.ConnectionWorkerUnavailable:
+		return "服务未就绪"
 	case app.ConnectionSyncFailed:
 		return "会话同步受阻"
 	default:
@@ -59,18 +61,18 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		return
 	}
 	tailnetPaused := false
-	if !a.model.Connected {
+	if !a.model.Connected && phase != app.ConnectionWorkerUnavailable {
 		tailnetPaused = a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) == deviceTailnetPaused
 	}
 	// Defer transient reconnect/sync banners briefly when cached content is
 	// already on screen so fast background resumes do not push the transcript.
 	deferring := !a.preview && a.model.Snapshot.DeviceID != "" &&
-		phase != app.ConnectionUnavailable && phase != app.ConnectionSyncFailed && !tailnetPaused
+		phase != app.ConnectionUnavailable && phase != app.ConnectionWorkerUnavailable && phase != app.ConnectionSyncFailed && !tailnetPaused
 	if !conversationui.DeferredNoticeVisible(c, delayKey, true, deferring, connectionNoticeBusyDelay) {
 		return
 	}
 	p := palette(c)
-	if !a.model.Connected {
+	if !a.model.Connected && phase != app.ConnectionWorkerUnavailable {
 		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
 		case deviceTailnetStarting:
 			ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
@@ -99,14 +101,16 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 	}
 	ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
 		Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
-		if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
+		if phase == app.ConnectionWorkerUnavailable {
+			ui.Icon(c, serverSymbol).Size(15, 15).TextColor(p.warning).PassThrough()
+		} else if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
 			ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
 		} else {
 			ui.Spinner(c).Size(15, 15).TextColor(p.secondary).PassThrough()
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
 			tint := p.secondary
-			if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
+			if phase == app.ConnectionUnavailable || phase == app.ConnectionWorkerUnavailable || phase == app.ConnectionSyncFailed {
 				tint = p.warning
 			}
 			label(c, message, captionTextSize, tint).Role(ui.RoleStatus)
@@ -124,7 +128,12 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 				label(c, reason, captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
 			}
 		})
-		if phase == app.ConnectionUnavailable {
+		if phase == app.ConnectionWorkerUnavailable {
+			if parent != nil {
+				action(c.Key("terminal"), "打开终端", func() { a.openRemoteTerminal(parent) }).PaddingX(2)
+			}
+			action(c.Key("check-service"), "检查服务", a.checkWorkerService).PaddingX(2)
+		} else if phase == app.ConnectionUnavailable {
 			action(c, "重连", a.retryConnection).PaddingX(2)
 			if parent != nil {
 				action(c.Key("device"), "设备详情", func() { a.openDevice(parent) }).PaddingX(2)
@@ -136,6 +145,19 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 			}
 		}
 	})
+}
+
+func (a *mobileApp) checkWorkerService() {
+	if a.preview {
+		a.model.Connected, a.model.ConnectionPhase = true, app.ConnectionIdle
+		a.model.ConnectionError = ""
+	} else if a.controller != nil && a.controller.Do(app.Job{Method: "$worker.check"}) {
+		// Dispatched service check.
+	} else {
+		a.retryConnection()
+		return
+	}
+	a.refresh()
 }
 
 func (a *mobileApp) wakeConnection() {

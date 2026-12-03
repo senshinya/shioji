@@ -212,14 +212,15 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 						}
 					})
 					if key != "local" {
+						reachable := state.TransportReachable()
 						tip := "在独立窗口打开远程 SSH 终端"
-						if !state.Connected {
-							tip = "设备在线后可打开 SSH 终端"
+						if !reachable {
+							tip = "设备可达后可打开 SSH 终端"
 						}
-						openTerm := control(c.Key("open-remote-terminal")).Height(26).Padding(0, 10).Radius(6).Gap(6).Border(1, t.Border).Background(t.Surface).Label("打开 SSH 终端").Tooltip(tip).Disabled(!state.Connected).AlignSelf(n.Center)
+						openTerm := control(c.Key("open-remote-terminal")).Height(26).Padding(0, 10).Radius(6).Gap(6).Border(1, t.Border).Background(t.Surface).Label("打开 SSH 终端").Tooltip(tip).Disabled(!reachable).AlignSelf(n.Center)
 						openTerm.Children(func() {
 							color := t.Text
-							if !state.Connected {
+							if !reachable {
 								color = t.TextMuted
 							}
 							inlineIconText(c, terminalIcon, "打开 SSH 终端", n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 6, color)
@@ -361,6 +362,9 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 	label := "服务未运行"
 	if key != "local" {
 		label = "未连接"
+	}
+	if state.WorkerUnavailable() {
+		label = "未运行"
 	}
 	if state.Connected {
 		label = "已就绪"

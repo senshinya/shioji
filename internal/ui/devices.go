@@ -131,15 +131,24 @@ func (v *View) deviceView(c *n.Context, t *n.Theme) {
 										n.Text(c, name).FontSize(13).FontWeight(weight).FixedLineHeight(20).SingleLine().TooltipWhenTruncated(name)
 										n.Row(c).Gap(5).AlignItems(n.Baseline).Children(func() {
 											label := "这台 Mac"
-											if key != "local" {
-												label = "直连 SSH · " + deviceLatency(state, c.Now())
+											if key == "local" && state.WorkerUnavailable() {
+												label = "这台 Mac · 服务未就绪"
+											} else if key != "local" {
+												transportName := "直连 SSH"
 												if _, ok := v.connectionPeer(key); ok {
-													label = "Tailnet · " + deviceLatency(state, c.Now())
+													transportName = "Tailnet"
+												}
+												if state.WorkerUnavailable() {
+													label = transportName + " · 仅 SSH"
+												} else {
+													label = transportName + " · " + deviceLatency(state, c.Now())
 												}
 											}
 											color := t.TextMuted
 											if state.Connected {
 												color = t.Success
+											} else if state.WorkerUnavailable() {
+												color = t.Warning
 											}
 											statusDot(c, label, n.Font{Family: t.Font, Size: 11, Weight: 400}, color, false)
 											n.Text(c, label).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
@@ -598,9 +607,16 @@ func deviceLatency(state *app.DeviceState, now time.Time) string {
 				return pathTiming(s, now)
 			}
 		}
+		if state.WorkerUnavailable() {
+			for _, s := range state.Paths {
+				if s.Phase == app.PathWorkerUnavailable {
+					return pathTiming(s, now)
+				}
+			}
+		}
 		return "—"
 	}
-	if !state.Connected {
+	if !state.TransportReachable() {
 		return "—"
 	}
 	if state.Timing == nil || now.Sub(state.Timing.ObservedAt) > 30*time.Second {

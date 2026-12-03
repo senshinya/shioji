@@ -236,13 +236,22 @@ func (v *View) sessionLoadingOverlay(c *n.Context, t *n.Theme) {
 					label, action = blocker, v.connectionRecoveryAction()
 				}
 				n.Text(c, label).FontSize(12).TextColor(t.TextMuted).Tooltip(feedbackDetails(s.error))
-				button := ghost(c, action.label).Disabled(action.disabled)
-				if action.accessibilityLabel != "" {
-					button.Label(action.accessibilityLabel)
-				}
-				if button.Clicked() {
-					action.run(c)
-				}
+				n.Row(c).Gap(8).AlignItems(n.Center).Children(func() {
+					if v.currentConnectionPhase() == app.ConnectionWorkerUnavailable {
+						if key := v.Model.ConnectionID(); v.canOpenRemoteTerminal(key) {
+							if ghost(c.Key("open-terminal"), "打开终端").Clicked() {
+								v.openRemoteTerminal(key, v.currentRemoteWorkdir(key))
+							}
+						}
+					}
+					button := ghost(c.Key("primary-action"), action.label).Disabled(action.disabled)
+					if action.accessibilityLabel != "" {
+						button.Label(action.accessibilityLabel)
+					}
+					if button.Clicked() {
+						action.run(c)
+					}
+				})
 			})
 			return
 		}

@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
@@ -17,7 +18,8 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 		state = *service.Background
 	}
 	const title = "登录后启动服务"
-	ready := a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == a.endpoint.DeviceID
+	ready := a.model.Connected && a.model.ConnectionEpoch != "" && a.model.Snapshot.DeviceID == a.endpoint.DeviceID ||
+		a.connectionPhase() == app.ConnectionWorkerUnavailable
 	busy := req.busy || state.State == "enabling" || state.State == "disabling"
 	submit := func(method string) {
 		a.workerUpgradeJob(parent, req, method, nil)

@@ -13,7 +13,7 @@ import (
 )
 
 func (c *Controller) changeWorkerBackground(ctx context.Context, worker *protocol.Client, build *domain.WorkerBuild, remote transport.RemoteWorker, ssh *transport.SSH, action string) (domain.BackgroundService, error) {
-	if remote.Run != nil && action == "unregister" && build == nil {
+	if worker != nil && remote.Run != nil && action == "unregister" && build == nil {
 		return domain.BackgroundService{}, errors.New("请先重新核对设备的执行服务版本")
 	}
 	registration := func(action string) (domain.BackgroundService, error) {

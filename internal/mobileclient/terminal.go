@@ -13,6 +13,7 @@ import (
 
 	"shioji/internal/protocol"
 	"shioji/internal/terminalvt"
+	"shioji/internal/transport"
 )
 
 func shellQuote(s string) string {
@@ -40,14 +41,54 @@ type TerminalStream interface {
 
 // OpenTerminal opens an interactive remote PTY on the endpoint. It prefers the
 // Shioji Worker-proxied PTY stream (Minor >= 66) and transparently falls back
-// to direct SSH PTY when connecting to an older worker.
+// to direct SSH PTY when connecting to an older worker or when the worker is
+// unreachable over an authenticated SSH connection.
 func (e Endpoint) OpenTerminal(ctx context.Context, signer ssh.Signer, route RouteDial, req protocol.TerminalOpenRequest) (TerminalStream, string, error) {
-	if err := e.Validate(); err != nil {
+	req, err := e.prepareTerminalRequest(req)
+	if err != nil {
 		return nil, "", err
+	}
+
+	dial := func(dialCtx context.Context) (net.Conn, error) {
+		return e.DialRoute(dialCtx, signer, route)
+	}
+	stream, openErr := protocol.OpenTerminal(ctx, dial, e.DeviceID, req)
+	if openErr == nil {
+		return stream, "Worker PTY", nil
+	}
+	if !errors.Is(openErr, protocol.ErrTerminalStreamUnsupported) && !transport.IsWorkerUnavailable(openErr) {
+		return nil, "", openErr
+	}
+
+	directStream, err := e.openDirectSSHPTY(ctx, signer, route, req)
+	if err != nil {
+		return nil, "", err
+	}
+	return directStream, "SSH PTY", nil
+}
+
+// OpenDirectTerminal opens an interactive SSH PTY directly without attempting
+// the Shioji Worker terminal bridge first. Used when the device is already
+// known to be in the worker-unavailable state.
+func (e Endpoint) OpenDirectTerminal(ctx context.Context, signer ssh.Signer, route RouteDial, req protocol.TerminalOpenRequest) (TerminalStream, string, error) {
+	req, err := e.prepareTerminalRequest(req)
+	if err != nil {
+		return nil, "", err
+	}
+	directStream, err := e.openDirectSSHPTY(ctx, signer, route, req)
+	if err != nil {
+		return nil, "", err
+	}
+	return directStream, "SSH PTY", nil
+}
+
+func (e Endpoint) prepareTerminalRequest(req protocol.TerminalOpenRequest) (protocol.TerminalOpenRequest, error) {
+	if err := e.Validate(); err != nil {
+		return req, err
 	}
 	req.Workdir = strings.TrimSpace(req.Workdir)
 	if strings.ContainsAny(req.Workdir, "\x00\r\n") {
-		return nil, "", errors.New("远端工作区路径无效")
+		return req, errors.New("远端工作区路径无效")
 	}
 	if req.Cols <= 0 {
 		req.Cols = 80
@@ -58,23 +99,7 @@ func (e Endpoint) OpenTerminal(ctx context.Context, signer ssh.Signer, route Rou
 	if req.Term == "" {
 		req.Term = "xterm-256color"
 	}
-
-	dial := func(dialCtx context.Context) (net.Conn, error) {
-		return e.DialRoute(dialCtx, signer, route)
-	}
-	stream, openErr := protocol.OpenTerminal(ctx, dial, e.DeviceID, req)
-	if openErr == nil {
-		return stream, "Worker PTY", nil
-	}
-	if !errors.Is(openErr, protocol.ErrTerminalStreamUnsupported) {
-		return nil, "", openErr
-	}
-
-	directStream, err := e.openDirectSSHPTY(ctx, signer, route, req)
-	if err != nil {
-		return nil, "", err
-	}
-	return directStream, "SSH PTY", nil
+	return req, nil
 }
 
 func (e Endpoint) openDirectSSHPTY(ctx context.Context, signer ssh.Signer, route RouteDial, req protocol.TerminalOpenRequest) (TerminalStream, error) {

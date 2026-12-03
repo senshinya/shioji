@@ -32,6 +32,9 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 			if phase == app.ConnectionIdle {
 				status, statusInk = "已连接", p.active
 				diagnostic = ""
+			} else if phase == app.ConnectionWorkerUnavailable {
+				status, statusInk = "仅 SSH", p.warning
+				diagnostic = ""
 			} else if !a.model.Connected {
 				switch a.deviceTailnetState(a.splitRoot().savedDevice(deviceID)) {
 				case deviceTailnetStarting:
@@ -46,7 +49,8 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 				oneLine(c, status, 13, statusInk)
 			})
 			endpoint := a.activeEndpoint()
-			route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), a.model.Connected, c.Now())
+			transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
+			route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
 			if endpoint.TailnetPeerID != "" {
 				devicePathRow(c, "当前线路", route.summary())
 				devicePathRow(c, "连接方式", route.tailnet.Mode)
@@ -76,12 +80,17 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 				a.openRemoteTerminal(w)
 			})
 			workerStatus := status
+			if phase == app.ConnectionWorkerUnavailable {
+				workerStatus = "未运行"
+			}
 			if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
 				workerStatus = service.Label()
 			}
 			mobileRow(c, "Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(w) })
 			agentStatus := readinessName(a.model.Readiness.State)
-			if a.agentSetupNeedsPreparation() {
+			if phase == app.ConnectionWorkerUnavailable {
+				agentStatus = "不可用"
+			} else if a.agentSetupNeedsPreparation() {
 				agentStatus = "执行服务需要更新"
 			}
 			mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
@@ -173,7 +182,8 @@ func (a *mobileApp) openDevicePaths(parent *mygo.Window) {
 				for _, measured := range a.model.DevicePaths {
 					if measured.ID == route {
 						state = map[app.DevicePathPhase]string{app.PathActive: "当前", app.PathReady: "可用",
-							app.PathConnecting: "正在检查", app.PathSwitching: "正在切换", app.PathUnavailable: "不可用"}[measured.Phase]
+							app.PathWorkerUnavailable: "仅 SSH", app.PathConnecting: "正在检查",
+							app.PathSwitching: "正在切换", app.PathUnavailable: "不可用"}[measured.Phase]
 						break
 					}
 				}
@@ -291,6 +301,9 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 		if a.model.Connected {
 			state = "执行服务已就绪"
 			detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", a.model.WorkerMinor)
+		} else if a.connectionPhase() == app.ConnectionWorkerUnavailable {
+			state = "执行服务未运行"
+			detail = ""
 		}
 		if requiresPreparation {
 			state, detail = "执行服务需要更新", "更新完成后即可配置远程 Agent。"
@@ -302,6 +315,9 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 				primaryAction(c, "配置远程 Agent", func() { a.openRemoteAgents(w) })
 			} else {
 				actionTitle := "检查连接"
+				if a.connectionPhase() == app.ConnectionWorkerUnavailable {
+					actionTitle = "检查服务"
+				}
 				if requiresPreparation {
 					actionTitle = "更新执行服务"
 				}
@@ -371,7 +387,9 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 				c.After(current.ObservedAt.Add(8 * time.Second).Sub(now))
 			}
 			scope := a.connectionName()
-			if observed := a.tailnetObservation(a.activeEndpoint(), m.Connected, now); observed.Measured {
+			phase := a.connectionPhase()
+			transportLive := m.Connected || phase == app.ConnectionWorkerUnavailable
+			if observed := a.tailnetObservation(a.activeEndpoint(), transportLive, now); observed.Measured {
 				scope += " · " + observed.Latency
 			}
 			mobilePageContext(c, a.deviceName(), scope)
@@ -404,7 +422,11 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 			mobileDeviceLoadChart(c.Key("memory-history"), "内存", samples, now, true, fresh)
 			if report != nil {
 				if !fresh {
-					mobileMessage(c, "上次采样")
+					if phase == app.ConnectionWorkerUnavailable {
+						mobileMessage(c, "服务未就绪 · 上次采样")
+					} else {
+						mobileMessage(c, "上次采样")
+					}
 				}
 				state := report.KeepAwake
 				if state.Available {
@@ -439,7 +461,9 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 			workerDetail, workerStatus := "", "未连接"
 			if a.model.Connected {
 				workerStatus = "已连接"
-			} else if label := mobileConnectionLabel(a.connectionPhase()); label != "" {
+			} else if phase == app.ConnectionWorkerUnavailable {
+				workerStatus = "未运行"
+			} else if label := mobileConnectionLabel(phase); label != "" {
 				workerStatus = label
 			}
 			if a.preview {

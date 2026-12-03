@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
@@ -426,14 +427,25 @@ func (s *mobileTerminalSession) connect() {
 	}
 	routeDial := s.app.routeDial()
 	endpoint := s.endpoint
+	directOnly := s.app.connectionPhase() == app.ConnectionWorkerUnavailable
 
 	go func() {
-		stream, tag, err := endpoint.OpenTerminal(ctx, signer, routeDial, protocol.TerminalOpenRequest{
+		req := protocol.TerminalOpenRequest{
 			Workdir: s.workdir,
 			Cols:    cols,
 			Rows:    rows,
 			Term:    "xterm-256color",
-		})
+		}
+		var (
+			stream mobileclient.TerminalStream
+			tag    string
+			err    error
+		)
+		if directOnly {
+			stream, tag, err = endpoint.OpenDirectTerminal(ctx, signer, routeDial, req)
+		} else {
+			stream, tag, err = endpoint.OpenTerminal(ctx, signer, routeDial, req)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return

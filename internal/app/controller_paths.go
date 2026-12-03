@@ -16,6 +16,7 @@ type AuthenticatedDevicePath struct {
 	ID       string
 	Endpoint transport.SSHEndpoint
 	Dial     func(context.Context) (net.Conn, error)
+	DialTCP  func(context.Context, string, int) (net.Conn, error)
 	Worker   transport.RemoteWorker
 }
 
@@ -24,9 +25,26 @@ func (c *Controller) authenticatedWorker() transport.RemoteWorker {
 	if p == nil || p.authenticated == nil {
 		return transport.RemoteWorker{}
 	}
+	if _, route, ok := p.preferredAuthenticatedRoute(time.Now()); ok && route.Worker.Run != nil {
+		return route.Worker
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.authenticated[p.activeID].Worker
+}
+
+func (c *Controller) preferredAuthenticatedPath() (AuthenticatedDevicePath, bool) {
+	p := c.paths
+	if p == nil || p.authenticated == nil {
+		return AuthenticatedDevicePath{}, false
+	}
+	if _, route, ok := p.preferredAuthenticatedRoute(time.Now()); ok {
+		return route, true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	route, ok := p.authenticated[p.activeID]
+	return route, ok
 }
 
 func NewAuthenticatedDeviceController(directory, device, preferred string, paths []AuthenticatedDevicePath) *Controller {
@@ -131,7 +149,8 @@ func (p *devicePaths) removalReplacementLocked(id string) (string, error) {
 	now := time.Now()
 	for _, route := range p.config.Routes {
 		if route.ID != id {
-			if _, _, samples := pathMedian(p.health[route.ID], now); samples > 0 {
+			h := p.health[route.ID]
+			if _, _, samples := pathMedian(h, now); samples > 0 || (h != nil && h.checked && h.workerUnavailable) {
 				return route.ID, nil
 			}
 		}
@@ -172,6 +191,9 @@ func (c *Controller) currentSSH() *transport.SSH {
 
 func (c *Controller) configuredSSH() *transport.SSH {
 	if c.paths != nil && c.paths.authenticated == nil {
+		if _, s, ok := c.paths.preferredTransportRoute(time.Now()); ok {
+			return &s
+		}
 		if s, ok := c.paths.ssh(c.paths.active()); ok {
 			return &s
 		}
@@ -187,6 +209,15 @@ func (c *Controller) publishPaths() {
 	for _, s := range states {
 		if s.Phase == PathActive {
 			timing = s.Timing
+			break
+		}
+	}
+	if timing == nil {
+		for _, s := range states {
+			if s.Phase == PathWorkerUnavailable && s.Timing != nil {
+				timing = s.Timing
+				break
+			}
 		}
 	}
 	c.post(func(m *Model) { m.DevicePaths = states; m.ConnectionTiming = timing })

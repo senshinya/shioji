@@ -660,8 +660,9 @@ func (c *Controller) Run(ctx context.Context) {
 	var pendingBackground *backgroundRequest
 	checkBackground := func(action string, job *Job) {
 		remote := c.authenticatedWorker()
-		if (remote.Run == nil && c.WorkerBinary == "") || (nativeWorker && (remote.Run == nil || client == nil)) ||
-			(client == nil && c.configuredSSH() != nil) {
+		transportReady := client != nil || connectionPhase == ConnectionWorkerUnavailable || (c.configuredSSH() == nil && !nativeWorker)
+		if (remote.Run == nil && c.WorkerBinary == "") || (nativeWorker && (remote.Run == nil || !transportReady)) ||
+			(!transportReady && c.configuredSSH() != nil) {
 			if job != nil {
 				finishWorkerJob(*job, errors.New("请连接执行设备后再操作后台服务"))
 			}
@@ -684,14 +685,18 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		backgroundBusy = true
 		lastBackgroundCheck = time.Now()
-		if action != "status" && service != nil {
+		if action != "status" {
 			label, phase := "正在启用后台服务", "enabling"
 			if action == "unregister" {
 				label, phase = "正在关闭后台服务", "disabling"
 			}
 			background = &domain.BackgroundService{Format: 1, State: phase, Message: label}
-			copy := *service
-			publishService(&copy)
+			state := newWorkerService(nil, candidate)
+			if service != nil {
+				copy := *service
+				state = &copy
+			}
+			publishService(state)
 		}
 		target := client
 		var build *domain.WorkerBuild
@@ -1707,8 +1712,16 @@ func (c *Controller) Run(ctx context.Context) {
 			finishUpload(result)
 		case <-pathChanges:
 			c.publishPaths()
-			if client == nil && c.paths != nil && c.paths.preferred(time.Now()) != "" {
-				lastAttempt = time.Time{}
+			if client == nil && c.paths != nil {
+				if c.paths.preferred(time.Now()) != "" {
+					lastAttempt = time.Time{}
+				} else if pathsWorkerUnavailable(c.paths.states(time.Now())) {
+					prev := connectionPhase
+					publishConnectionPhase(ConnectionWorkerUnavailable)
+					if prev != ConnectionWorkerUnavailable {
+						checkBackground("status", nil)
+					}
+				}
 			}
 		case result := <-pathHandoffs:
 			pathHandoffs = nil
@@ -1755,6 +1768,12 @@ func (c *Controller) Run(ctx context.Context) {
 				state = &copy
 			}
 			publishService(state)
+			if result.err == nil && client == nil && connectionPhase == ConnectionWorkerUnavailable && result.state.State == "registered" {
+				if c.paths != nil {
+					c.paths.wakeRoutes()
+				}
+				lastAttempt = time.Time{}
+			}
 			if result.job != nil {
 				finishWorkerJob(*result.job, result.err)
 			}
@@ -2127,7 +2146,9 @@ func (c *Controller) Run(ctx context.Context) {
 				job.epoch = client.Epoch
 			}
 			if job.Method == "$background.status" || job.Method == "$background.enable" || job.Method == "$background.disable" {
-				if job.Method != "$background.status" && (client == nil || job.epoch == "" || job.epoch != client.Epoch) {
+				epochValid := client != nil && job.epoch != "" && job.epoch == client.Epoch
+				degradedAllowed := client == nil && connectionPhase == ConnectionWorkerUnavailable
+				if job.Method != "$background.status" && !epochValid && !degradedAllowed {
 					finishWorkerJob(job, errors.New("连接已变化，请重新核对后台服务"))
 					continue
 				}
@@ -2163,6 +2184,12 @@ func (c *Controller) Run(ctx context.Context) {
 				if client == nil {
 					lastDetachedService = time.Time{}
 					observeDetachedService()
+					if c.paths != nil {
+						c.paths.wakeRoutes()
+					}
+					if connectionPhase == ConnectionWorkerUnavailable {
+						checkBackground("status", nil)
+					}
 					lastAttempt = time.Time{}
 					continue
 				}
@@ -2434,7 +2461,11 @@ func (c *Controller) Run(ctx context.Context) {
 				nextWorkerStart = time.Now().Add(15 * time.Second)
 			}
 			if err != nil && client == nil && ctx.Err() == nil {
-				publishConnectionPhase(ConnectionUnavailable)
+				if c.Dial == nil && c.configuredSSH() == nil {
+					publishConnectionPhase(ConnectionWorkerUnavailable)
+				} else {
+					publishConnectionPhase(ConnectionUnavailable)
+				}
 				c.post(func(m *Model) { m.ConnectionError = err.Error() })
 			}
 		case <-ticker.C:
@@ -2461,7 +2492,13 @@ func (c *Controller) Run(ctx context.Context) {
 					if errors.Is(err, errDevicePathsWaiting) {
 						if c.paths != nil {
 							states := c.paths.states(time.Now())
-							if len(states) > 0 && !slices.ContainsFunc(states, func(s DevicePathStatus) bool { return s.Phase != PathUnavailable }) {
+							if pathsWorkerUnavailable(states) {
+								prev := connectionPhase
+								publishConnectionPhase(ConnectionWorkerUnavailable)
+								if prev != ConnectionWorkerUnavailable {
+									checkBackground("status", nil)
+								}
+							} else if len(states) > 0 && !slices.ContainsFunc(states, func(s DevicePathStatus) bool { return s.Phase != PathUnavailable }) {
 								publishConnectionPhase(ConnectionUnavailable)
 							}
 						}
@@ -2479,11 +2516,19 @@ func (c *Controller) Run(ctx context.Context) {
 							c.networkWG.Go(func() { started <- EnsureWorker(ctx, c.Directory, c.WorkerBinary) })
 						}
 						if workerStart == nil {
-							publishConnectionPhase(ConnectionUnavailable)
+							publishConnectionPhase(ConnectionWorkerUnavailable)
 						}
 						continue
 					}
-					publishConnectionPhase(ConnectionUnavailable)
+					if transport.IsWorkerUnavailable(err) {
+						prev := connectionPhase
+						publishConnectionPhase(ConnectionWorkerUnavailable)
+						if prev != ConnectionWorkerUnavailable {
+							checkBackground("status", nil)
+						}
+					} else {
+						publishConnectionPhase(ConnectionUnavailable)
+					}
 					var legacy *protocol.LegacyWorkerError
 					if errors.As(err, &legacy) {
 						publishService(&WorkerService{Phase: WorkerLegacy, Message: err.Error(), Legacy: &domain.LegacyWorkerInfo{DeviceID: legacy.DeviceID, Major: legacy.Major, Minor: legacy.Minor}})
