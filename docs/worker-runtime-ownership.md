@@ -21,6 +21,8 @@ Runtime 选择并核验实际 worker 构建，由该构建提供 supervisor 实�
 
 ## 升级接续
 
+App 更新由新签名包提供新的执行服务 plist。远程只升级 worker 时，设备有可用的 Shioji.app 就沿用已安装 App 的执行入口和签名身份。v0.11.5 的旧登记已经无法启动时，更新该 Mac 的 App 才能提供新的登记。没有 App 的设备沿用独立 Shioji Runtime.app 的签名身份、执行 label 和固定安装路径。
+
 旧版迁移、数据库升级和现有 SSH supervisor 的普通升级共用所属设备的排空与身份核验。已有 Runtime supervisor 的普通升级继续使用原更新协议。
 
 迁移助手等待业务守卫放行，核对 writer 与 supervisor 的实际进程、排空回执以及原有锁。源进程退出后，在持有控制锁期间持久化 `installing` 回执，再启动 Runtime，最后释放控制锁并退出。助手不成为新的常驻 supervisor，不提前接纳新任务。

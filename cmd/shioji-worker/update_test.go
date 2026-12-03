@@ -18,7 +18,7 @@ import (
 func TestSignedWorkerUpdateKeepsIdentityAndCapturesRunningBuild(t *testing.T) {
 	p := testutil.NewProvider(t)
 	dir := t.TempDir()
-	oldPath := filepath.Join(dir, "old-worker")
+	oldPath := filepath.Join(dir, "shioji-worker")
 	newPath := filepath.Join(dir, "new-worker")
 	for i, path := range []string{oldPath, newPath} {
 		stamp := []string{"100", "200"}[i]
@@ -28,6 +28,10 @@ func TestSignedWorkerUpdateKeepsIdentityAndCapturesRunningBuild(t *testing.T) {
 		if output, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", path).CombinedOutput(); err != nil {
 			t.Fatal(err, string(output))
 		}
+	}
+	runtime := filepath.Join(dir, "shioji-runtime")
+	if output, err := exec.Command("go", "build", "-o", runtime, "../shioji-runtime").CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
 	}
 	state, err := os.MkdirTemp("/tmp", "sh-up-")
 	if err != nil {
@@ -39,7 +43,9 @@ func TestSignedWorkerUpdateKeepsIdentityAndCapturesRunningBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	cmd := exec.Command(oldPath, "--state-dir", state, "--codex", transport.ExistingCodex())
+	// Start the worker through the standalone Runtime used by Macs without
+	// Shioji.app. A raw worker would instead require a host migration artifact.
+	cmd := exec.Command(runtime, "--serve", "--on-demand", "--state-dir", state)
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+p.Home)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err = cmd.Start(); err != nil {
@@ -67,7 +73,7 @@ func TestSignedWorkerUpdateKeepsIdentityAndCapturesRunningBuild(t *testing.T) {
 	}
 	old := connect("")
 	defer old.Close()
-	if old.Worker.BuiltAt != 100 || !old.Worker.SafeUpdate {
+	if old.Worker.BuiltAt != 100 || !old.Worker.SafeUpdate || !old.Worker.RuntimeHosted {
 		t.Fatal("old service metadata missing", old.Worker)
 	}
 	device, build := old.DeviceID, old.Worker.BuildID

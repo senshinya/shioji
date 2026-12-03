@@ -168,18 +168,7 @@ func TestRuntimeHandoffRecognizesPreviousAppExecutionAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	createFakeSingleBinaryAppHost(t, bundle, oldState, filepath.Join(home, "network.state"))
-	agents := filepath.Join(bundle, "Contents", "Library", "LaunchAgents")
-	plist, err := os.ReadFile(filepath.Join(agents, "dev.shioji.app.agent.plist"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	newPlist := strings.ReplaceAll(string(plist), "dev.shioji.app.agent", "dev.shioji.app.execution")
-	if err := os.WriteFile(filepath.Join(agents, "dev.shioji.app.execution.plist"), []byte(newPlist), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", bundle).CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
+	addCurrentExecutionAgent(t, bundle)
 	worker := filepath.Join(bundle, "Contents", "MacOS", "shioji")
 	if !HasLegacyOnlyRuntimeRegistration(context.Background(), workerDir, worker) {
 		t.Fatal("the enabled previous app agent must trigger a registration handoff")
@@ -217,6 +206,70 @@ func TestRuntimeHandoffRecognizesPreviousAppExecutionAgent(t *testing.T) {
 	}
 	if got, err := os.ReadFile(oldState); err != nil || string(got) != "enabled" {
 		t.Fatalf("previous agent registration changed before approval: %q, %v", got, err)
+	}
+}
+
+func TestRemoteWorkerUpgradePreflightUsesInstalledAppAgent(t *testing.T) {
+	for _, tc := range []struct{ name, plist, program string }{
+		{"older helper", "dev.shioji.app.agent.plist", "shioji-runtime"},
+		{"v0.11.5 app", "dev.shioji.app.agent.plist", "shioji"},
+		{"updated app", "dev.shioji.app.execution.plist", "shioji"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			search := appHostSearchDirs
+			appHostSearchDirs = nil
+			t.Cleanup(func() { appHostSearchDirs = search })
+			support := filepath.Join(home, "Library", "Application Support", "Shioji")
+			workerDir := filepath.Join(support, "worker")
+			bundle := filepath.Join(home, "Applications", "Shioji.app")
+			state := filepath.Join(home, "execution.state")
+			if tc.program == "shioji-runtime" {
+				createFakeAppHost(t, bundle, state)
+			} else {
+				createFakeSingleBinaryAppHost(t, bundle, state, filepath.Join(home, "network.state"))
+			}
+			if tc.plist == "dev.shioji.app.execution.plist" {
+				addCurrentExecutionAgent(t, bundle)
+				if err := os.WriteFile(state+".current", []byte("enabled"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(state, []byte("enabled"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			// This is the preflight invoked by the detached installer on the
+			// execution Mac. There is no standalone runtime artifact on disk.
+			if err := CheckInstallationRuntime(t.Context(), workerDir, strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			if plist := activeExecutionAgentPlist(t.Context(), workerDir, ""); plist != tc.plist {
+				t.Fatalf("worker upgrade would start %q, want %q", plist, tc.plist)
+			}
+			if program := filepath.Base(appHostExecutionBinary(bundle)); program != tc.program {
+				t.Fatalf("app execution entry = %q, want %q", program, tc.program)
+			}
+			if _, err := os.Stat(filepath.Join(support, "Runtime")); !os.IsNotExist(err) {
+				t.Fatalf("app-managed upgrade created a standalone Runtime: %v", err)
+			}
+		})
+	}
+}
+
+func addCurrentExecutionAgent(t *testing.T, bundle string) {
+	t.Helper()
+	agents := filepath.Join(bundle, "Contents", "Library", "LaunchAgents")
+	plist, err := os.ReadFile(filepath.Join(agents, "dev.shioji.app.agent.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.ReplaceAll(string(plist), "dev.shioji.app.agent", "dev.shioji.app.execution")
+	if err := os.WriteFile(filepath.Join(agents, "dev.shioji.app.execution.plist"), []byte(updated), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", bundle).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
 	}
 }
 
@@ -492,6 +545,10 @@ func main() {
 	}
 	if plist == "dev.shioji.app.execution.plist" {
 		statePath += ".current"
+	} else if plist == "" && action == "status" {
+		if raw, _ := os.ReadFile(statePath + ".current"); strings.TrimSpace(string(raw)) == "enabled" {
+			statePath += ".current"
+		}
 	}
 	raw, _ := os.ReadFile(statePath)
 	state := strings.TrimSpace(string(raw))
