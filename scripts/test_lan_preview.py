@@ -13,31 +13,34 @@ SCRIPT = Path(__file__).with_name("prepare-lan-preview.py")
 
 class LANPreviewTests(unittest.TestCase):
     def test_patches_native_hub_release_without_a_node_server(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cache = Path(tmp)
-            dist = cache / "ryugi/artifacts/1.102.7/node_modules/ryugi-artifacts/dist"
-            viewer = dist / "viewer"
-            viewer.mkdir(parents=True)
-            entry = viewer / "index.html"
-            entry.write_text('<head><script type="module">crypto.randomUUID()</script></head>')
-            server = cache / "native-hub-fixture.cjs"
-            server.write_text(
-                "process.title='Ryugi hub (1.102.7) --artifacts-server-id=0123456789abcdef';"
-                "const s=require('node:http').createServer((q,r)=>r.end('ok'));"
-                "s.listen(0,'127.0.0.1',()=>console.log(s.address().port));"
-            )
-            with subprocess.Popen(["node", str(server)], stdout=subprocess.PIPE, text=True) as process:
-                try:
-                    port = process.stdout.readline().strip()
-                    result = subprocess.run(
-                        [sys.executable, str(SCRIPT), "--port", port],
-                        env={**os.environ, "XDG_CACHE_HOME": str(cache)},
-                        capture_output=True, text=True,
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertLess(entry.read_text().index("data-shioji-lan-uuid"), entry.read_text().index('type="module"'))
-                finally:
-                    process.terminate()
+        for hub, package, version in (
+            ("Ryugi", "ryugi-artifacts", "1.102.7"),
+            ("Artideck", "artideck", "1.123.0"),
+        ):
+            with self.subTest(hub=hub), tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp)
+                viewer = cache / "ryugi" / "artifacts" / version / "node_modules" / package / "dist" / "viewer"
+                viewer.mkdir(parents=True)
+                entry = viewer / "index.html"
+                entry.write_text('<head><script type="module">crypto.randomUUID()</script></head>')
+                server = cache / "native-hub-fixture.cjs"
+                server.write_text(
+                    f"process.title='{hub} hub ({version}) --artifacts-server-id=0123456789abcdef';"
+                    "const s=require('node:http').createServer((q,r)=>r.end('ok'));"
+                    "s.listen(0,'127.0.0.1',()=>console.log(s.address().port));"
+                )
+                with subprocess.Popen(["node", str(server)], stdout=subprocess.PIPE, text=True) as process:
+                    try:
+                        port = process.stdout.readline().strip()
+                        result = subprocess.run(
+                            [sys.executable, str(SCRIPT), "--port", port],
+                            env={**os.environ, "XDG_CACHE_HOME": str(cache)},
+                            capture_output=True, text=True,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertLess(entry.read_text().index("data-shioji-lan-uuid"), entry.read_text().index('type="module"'))
+                    finally:
+                        process.terminate()
 
     def test_patches_the_actual_running_release_after_an_upgrade(self):
         with tempfile.TemporaryDirectory() as tmp:

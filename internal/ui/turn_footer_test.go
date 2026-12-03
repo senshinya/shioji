@@ -60,6 +60,76 @@ func TestTurnUsageIsStaticOnHoverAndClick(t *testing.T) {
 	}
 }
 
+func TestLateTurnUsageKeepsNextMessageInPlace(t *testing.T) {
+	for _, width := range []int{850, 1440} {
+		for _, dark := range []bool{false, true} {
+			name := fmt.Sprintf("%d-dark-%v", width, dark)
+			t.Run(name, func(t *testing.T) {
+				record := os.Getenv("SHIOJI_SKILL_SNAPSHOTS") != ""
+				m := layoutModel()
+				d := m.Details["s"]
+				ended := time.Date(2026, 12, 3, 16, 50, 0, 0, time.Local)
+				duration := int64(193000)
+				d.Items = []domain.Item{
+					{ID: "reply", TurnID: "t1", Kind: "assistant", Text: "已检查会话索引。", Final: true},
+					{ID: "next", TurnID: "t2", Kind: "user", Text: "继续检查工作区草稿。", Status: "sent", Final: true},
+					{ID: "tail", TurnID: "t2", Kind: "assistant", Text: "草稿已保留。", Final: true},
+				}
+				d.Turns = []domain.Turn{
+					{ID: "t1", Status: domain.ExecutionCompleted, CompletedAt: &ended, DurationMS: &duration},
+					{ID: "t2", Status: domain.ExecutionCompleted},
+				}
+				m.Details["s"] = d
+				v := New(m, nil, "")
+				ui := n.NewTester(v.View, width, 700)
+				ui.SetDark(dark)
+				ui.Advance(time.Second)
+				before := v.historyRowBounds["next"]
+				footer := v.historyRowBounds["turn-footer:t1"]
+				if before.H == 0 || footer.H == 0 {
+					t.Fatal("missing next message or completed reply footer")
+				}
+				if record {
+					saveNativeSkillImage(t, ui, name+"-frame-00.png")
+				}
+				input, output, cache, reasoning, writeCache := int64(6124361), int64(81924), int64(5756300), int64(12929), int64(194371)
+				cost := 8.6495
+				turn := d.Turns[0]
+				turn.InputTokens, turn.OutputTokens, turn.CachedInputTokens = &input, &output, &cache
+				turn.ReasoningOutputTokens, turn.CacheWriteTokens, turn.CostUSD = &reasoning, &writeCache, &cost
+				if err := m.ApplyEvent(domain.Event{Sequence: 1, SessionID: "s", Type: "turn", Turn: &turn}); err != nil {
+					t.Fatal(err)
+				}
+				ui.Frame()
+				var maximumShift float32
+				for frame := 1; frame <= 16; frame++ {
+					ui.Advance(time.Second / 60)
+					maximumShift = max(maximumShift, v.historyRowBounds["next"].Y-before.Y, before.Y-v.historyRowBounds["next"].Y)
+					if record && frame%2 == 0 {
+						saveNativeSkillImage(t, ui, fmt.Sprintf("%s-frame-%02d.png", name, frame/2))
+					}
+				}
+				saveNativeSkillImage(t, ui, name+"-reported.png")
+				t.Logf("next message Y %.1f → %.1f DIP (max %.1f), footer H %.1f → %.1f DIP", before.Y, v.historyRowBounds["next"].Y, maximumShift, footer.H, v.historyRowBounds["turn-footer:t1"].H)
+				if maximumShift > .5 || v.historyRowBounds["turn-footer:t1"].H != footer.H {
+					t.Error("late turn usage moved an established transcript row")
+				}
+				const summary = "输入 6124.4k · 输出 81.9k · 缓存 5756.3k · 思考 12.9k · 写缓存 194.4k · $8.6495"
+				want := 1
+				if width == 850 {
+					want = 2
+				}
+				if got := hoverTextCount(t, ui, summary, summary); got != want {
+					t.Errorf("full usage hint should appear only when clipped: got %d copies, want %d", got, want)
+				}
+				if record && width == 850 {
+					saveNativeSkillImage(t, ui, name+"-usage-details.png")
+				}
+			})
+		}
+	}
+}
+
 func TestInterleavedLateOutputHasOneFooterPerTurn(t *testing.T) {
 	v := liveCompletionModel()
 	d := v.Model.Details["s"]

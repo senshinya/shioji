@@ -2146,8 +2146,19 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 	}
 	metricText(duration)
 	if boundary == nil {
-		n.Column(c).MinHeight(24).Justify(n.Center).Label("本轮用量").Children(func() {
-			metricText(formatTurnUsageSummary(turn))
+		summary := formatTurnUsageSummary(turn)
+		// Late usage reports must not add a line above established messages.
+		n.Column(c).Basis(0).Grow(1).MinWidth(0).MinHeight(24).Justify(n.Center).Label("本轮用量").Children(func() {
+			field := metricText(summary).FillWidth().SingleLine().Ellipsis("…")
+			width, _ := c.MeasureText(0, n.Span{Text: summary, Font: t.Font, Size: 11, Features: "tnum"})
+			if available := field.LayoutBounds().W; available > 0 && width > available {
+				hoverCard(c.Key("usage-details"), field, func(panel n.Element) {
+					informationPopoverSurface(panel, t).AttachTo(field, n.AnchorTopStart, n.AnchorBottomStart).
+						Label("完整本轮用量").MaxWidth(360).Children(func() {
+						n.Text(c, summary).FontFeatures("tnum").FontSize(11).FixedLineHeight(18).Selectable()
+					})
+				})
+			}
 		})
 	}
 }

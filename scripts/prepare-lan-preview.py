@@ -42,10 +42,11 @@ def running_viewer(port):
     for pid in dict.fromkeys(pids):
         command = subprocess.run(["ps", "-ww", "-p", pid, "-o", "command="], capture_output=True, text=True, check=True).stdout.strip()
         # Newer releases overwrite argv with a versioned hub title on macOS.
-        hub = re.match(r"^Ryugi hub \((\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\) --artifacts-server-id=[\da-f]+", command)
+        hub = re.match(r"^(Ryugi|Artideck) hub \((\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\) --artifacts-server-id=[\da-f]+", command)
         if hub:
             cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-            dist = cache / "ryugi" / "artifacts" / hub[1] / "node_modules" / "ryugi-artifacts" / "dist"
+            package = "artideck" if hub[1] == "Artideck" else "ryugi-artifacts"
+            dist = cache / "ryugi" / "artifacts" / hub[2] / "node_modules" / package / "dist"
             # The native daemon no longer ships server.cjs.
             if (dist / "viewer" / "index.html").is_file():
                 return dist / "viewer"
