@@ -390,8 +390,25 @@ func (s *Store) historySnapshot() (*Store, func(), error) {
 	return reader, func() { close(); cancel() }, nil
 }
 
+func itemMayExceedBudget(item domain.Item, limit int) bool {
+	if len(item.Text)+len(item.Name)+len(item.UserFeedback) >= limit/6 {
+		return true
+	}
+	return len(item.Files) > 0 || len(item.Parts) > 0 || len(item.Agents) > 0 ||
+		len(item.Questions) > 0 || len(item.Attachments) > 0 || len(item.SearchResults) > 0 ||
+		item.McpApp != nil || item.PlanProposal != nil || item.SystemNotice != nil ||
+		len(item.CommandActions) > 0
+}
+
 func (s *Store) openHistorySnapshot(ctx context.Context) (*Store, func(), error) {
-	uri := url.URL{Scheme: "file", Path: s.path, RawQuery: "mode=ro"}
+	if s.readDB != nil {
+		tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, nil, err
+		}
+		return &Store{deviceID: s.deviceID, generation: s.generation, historyReader: historyTransaction{ctx, tx}}, func() { _ = tx.Rollback() }, nil
+	}
+	uri := url.URL{Scheme: "file", Path: s.path, RawQuery: "mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(ON)"}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, nil, err
@@ -401,5 +418,5 @@ func (s *Store) openHistorySnapshot(ctx context.Context) (*Store, func(), error)
 		db.Close()
 		return nil, nil, err
 	}
-	return &Store{deviceID: s.deviceID, generation: s.generation, historyReader: historyTransaction{ctx, tx}}, func() { tx.Rollback(); db.Close() }, nil
+	return &Store{deviceID: s.deviceID, generation: s.generation, historyReader: historyTransaction{ctx, tx}}, func() { _ = tx.Rollback(); _ = db.Close() }, nil
 }

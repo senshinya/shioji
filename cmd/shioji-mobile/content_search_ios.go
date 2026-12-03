@@ -97,6 +97,7 @@ func (s *mobileContentSearch) read(a *mobileApp, w *mygo.Window) {
 		return
 	}
 	route, term := a.routeDial(), s.submitted
+	pool := a.splitRoot().sshPool
 	search, cancel := context.WithCancel(context.Background())
 	s.stop = cancel
 	s.results, s.pending = make([][]mobileclient.DeviceSearchHit, len(devices)), len(devices)
@@ -106,7 +107,7 @@ func (s *mobileContentSearch) read(a *mobileApp, w *mygo.Window) {
 			active = live.activeEndpoint()
 		}
 		go func() {
-			ctx, cancel := context.WithTimeout(search, 15*time.Second)
+			ctx, cancel := context.WithTimeout(mobileclient.WithSSHPool(search, pool), 15*time.Second)
 			defer cancel()
 			hits, err := mobileclient.SearchDevice(ctx, device, active, signer, route, term)
 			mygo.RunOnMain(func() {

@@ -122,6 +122,7 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 		ctx, stop := context.WithCancel(context.Background())
 		cancel = stop
 		dial := a.routeDial()
+		pool := a.splitRoot().sshPool
 		for _, source := range sources {
 			source.reading = true
 			var active mobileclient.Endpoint
@@ -129,7 +130,7 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 				active = live.activeEndpoint()
 			}
 			go func() {
-				call, done := context.WithTimeout(ctx, 15*time.Second)
+				call, done := context.WithTimeout(mobileclient.WithSSHPool(ctx, pool), 15*time.Second)
 				defer done()
 				data, err := mobileclient.ReadDeviceSchedules(call, source.device, active, signer, dial)
 				mygo.RunOnMain(func() {

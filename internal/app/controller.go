@@ -88,8 +88,8 @@ func NewController(dir string) *Controller {
 	return &Controller{
 		Directory:             dir,
 		workerUpdateDirectory: dir,
-		Jobs:                  make(chan Job, 16),
-		priorityJobs:          make(chan Job, 8),
+		Jobs:                  make(chan Job, 64),
+		priorityJobs:          make(chan Job, 16),
 		resumeSignals:         make(chan struct{}, 1),
 		wakeSignals:           make(chan struct{}, 1),
 		Updates:               make(chan Update, 256),

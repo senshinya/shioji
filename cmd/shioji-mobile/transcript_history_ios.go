@@ -46,7 +46,7 @@ func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, 
 	sid := session.ID
 	if sid == "" || a.preview || a.controller == nil || !a.model.Connected ||
 		a.latestSessionEntry == sid || a.sessionLoadingTarget == sid ||
-		len(detail.Items) == 0 || detail.History == nil || !detail.History.Invalidated {
+		len(detail.Items) == 0 || hasFreshLatestSessionHistory(detail, session) {
 		return
 	}
 	read := a.model.HistoryReads[sid]

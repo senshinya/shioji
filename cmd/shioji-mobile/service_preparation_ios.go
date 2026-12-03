@@ -161,12 +161,13 @@ func (a *mobileApp) openServicePreparation(parent *mygo.Window, record mobileSer
 		req.busy, req.err = true, ""
 		w.Invalidate()
 		route := a.routeDial()
+		pool := a.splitRoot().sshPool
 		go func() {
 			call, stop := context.WithTimeout(ctx, 45*time.Second)
 			defer stop()
-			remote := request.Endpoint.WorkerSSH(signer, route)
+			remote := pool.WorkerSSH(request.Endpoint, signer, route)
 			result, err := app.RunServicePreparation(call, app.PrepareService{Action: action, Preparation: *p}, func(ctx context.Context) (net.Conn, error) {
-				return request.Endpoint.DialRoute(ctx, signer, route)
+				return pool.DialRoute(ctx, request.Endpoint, signer, route)
 			}, func(ctx context.Context) (domain.WorkerBuild, error) {
 				return p.Candidate, remote.Stage(ctx, p.Candidate.BuildID, bundledWorkerArtifact)
 			})

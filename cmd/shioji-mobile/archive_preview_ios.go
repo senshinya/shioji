@@ -194,7 +194,7 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 						continue
 					}
 					dial, cancel := context.WithTimeout(ctx, 5*time.Second)
-					stream, err := endpoint.DialRoute(dial, signer, route)
+					stream, err := a.splitRoot().sshPool.DialRoute(dial, endpoint, signer, route)
 					cancel()
 					if err == nil {
 						return stream, nil

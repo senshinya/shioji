@@ -125,10 +125,11 @@ func (a *mobileApp) openAttention(parent *mygo.Window) {
 		ctx, cancel := context.WithCancel(context.Background())
 		stop = cancel
 		route := a.routeDial()
+		pool := a.splitRoot().sshPool
 		pending, failed = len(devices), 0
 		for _, device := range devices {
 			go func() {
-				read, cancel := context.WithTimeout(ctx, 15*time.Second)
+				read, cancel := context.WithTimeout(mobileclient.WithSSHPool(ctx, pool), 15*time.Second)
 				defer cancel()
 				catalog, err := mobileclient.ReadDeviceCatalog(read, device, signer, route)
 				mygo.RunOnMain(func() {

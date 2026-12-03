@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"path/filepath"
 	"shioji/internal/domain"
 	"testing"
@@ -45,5 +46,27 @@ func TestDisplayHistoryReadsDoNotHoldTheExecutionMutex(t *testing.T) {
 		s.mu.Unlock()
 		<-done
 		t.Fatal("display history waited for the execution writer mutex")
+	}
+}
+
+func TestHistorySnapshotUsesBusyTimeoutAndReadPool(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	snap, err := s.OpenHistorySnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+
+	var busyTimeout int
+	if err := snap.reader.historyQueries().QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if busyTimeout < 3000 {
+		t.Fatalf("history snapshot busy_timeout = %d ms, want >= 3000", busyTimeout)
 	}
 }

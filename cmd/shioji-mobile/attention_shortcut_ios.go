@@ -182,6 +182,7 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 	}
 	a.showAttentionShortcutFeedback(source, "正在检查其他设备…")
 	route := a.routeDial()
+	pool := a.splitRoot().sshPool
 	type readResult struct {
 		index int
 		value mobileclient.DeviceCatalog
@@ -189,7 +190,7 @@ func (a *mobileApp) openNextAttention(source *mygo.Window) {
 	results := make(chan readResult, len(devices))
 	for index, device := range devices {
 		go func() {
-			read, stop := context.WithTimeout(ctx, sessionCatalogTimeout)
+			read, stop := context.WithTimeout(mobileclient.WithSSHPool(ctx, pool), sessionCatalogTimeout)
 			defer stop()
 			catalog, err := mobileclient.ReadDeviceCatalog(read, device, signer, route)
 			if err != nil || catalog.Snapshot.DeviceID != device.Endpoint.DeviceID {

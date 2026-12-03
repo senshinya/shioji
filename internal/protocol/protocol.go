@@ -138,18 +138,18 @@ type Frame struct {
 	TCPStreamVersion      int                 `json:"tcpStreamVersion,omitempty"`
 	TerminalStreamVersion int                 `json:"terminalStreamVersion,omitempty"`
 	Worker                *domain.WorkerBuild `json:"worker,omitempty"`
-	Type             string              `json:"type"`
-	Major            int                 `json:"major,omitempty"`
-	Minor            int                 `json:"minor,omitempty"`
-	Nonce            string              `json:"nonce,omitempty"`
-	DeviceID         string              `json:"deviceId,omitempty"`
-	Generation       string              `json:"generation,omitempty"`
-	Epoch            string              `json:"epoch,omitempty"`
-	ID               string              `json:"id,omitempty"`
-	Method           string              `json:"method,omitempty"`
-	Body             json.RawMessage     `json:"body,omitempty"`
-	ErrorCode        string              `json:"errorCode,omitempty"`
-	Error            string              `json:"error,omitempty"`
+	Type                  string              `json:"type"`
+	Major                 int                 `json:"major,omitempty"`
+	Minor                 int                 `json:"minor,omitempty"`
+	Nonce                 string              `json:"nonce,omitempty"`
+	DeviceID              string              `json:"deviceId,omitempty"`
+	Generation            string              `json:"generation,omitempty"`
+	Epoch                 string              `json:"epoch,omitempty"`
+	ID                    string              `json:"id,omitempty"`
+	Method                string              `json:"method,omitempty"`
+	Body                  json.RawMessage     `json:"body,omitempty"`
+	ErrorCode             string              `json:"errorCode,omitempty"`
+	Error                 string              `json:"error,omitempty"`
 }
 type Codec struct {
 	r io.Reader
@@ -186,12 +186,10 @@ func (c *Codec) Write(f Frame) error {
 	if len(b) > MaxFrame {
 		return errors.New("frame exceeds 1 MiB")
 	}
-	var h [4]byte
-	binary.BigEndian.PutUint32(h[:], uint32(len(b)))
-	if err = writeAll(c.w, h[:]); err != nil {
-		return err
-	}
-	return writeAll(c.w, b)
+	frame := make([]byte, 4+len(b))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(b)))
+	copy(frame[4:], b)
+	return writeAll(c.w, frame)
 }
 func writeAll(w io.Writer, b []byte) error {
 	for len(b) > 0 {
@@ -211,12 +209,12 @@ type Client struct {
 	TCPStreamVersion      int
 	TerminalStreamVersion int
 	Worker                *domain.WorkerBuild
-	mu               sync.Mutex
-	conn             net.Conn
-	codec            *Codec
-	DeviceID, Epoch  string
-	Generation       string
-	Minor            int
+	mu                    sync.Mutex
+	conn                  net.Conn
+	codec                 *Codec
+	DeviceID, Epoch       string
+	Generation            string
+	Minor                 int
 }
 
 // LegacyWorkerError identifies an authenticated endpoint which predates the

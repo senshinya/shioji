@@ -59,9 +59,9 @@ func (a *mobileApp) canUseArchiveDevice(device mobileclient.ArchiveDevice, minor
 }
 
 func (a *mobileApp) archiveCommand(device mobileclient.ArchiveDevice, method string, input any, done func(json.RawMessage, error)) {
-	saved, signer, route := a.savedDevice(device.ID), a.signer, a.routeDial()
+	saved, signer, route, pool := a.savedDevice(device.ID), a.signer, a.routeDial(), a.splitRoot().sshPool
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		ctx, cancel := context.WithTimeout(mobileclient.WithSSHPool(context.Background(), pool), 40*time.Second)
 		defer cancel()
 		data, err := mobileclient.CallArchiveDevice(ctx, saved, device, signer, route, method, input)
 		mygo.RunOnMain(func() { done(data, err) })

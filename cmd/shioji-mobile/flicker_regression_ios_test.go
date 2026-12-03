@@ -164,7 +164,7 @@ func TestMobileExpandedReasoningMergesIntoToolGroupWithoutGeometryJump(t *testin
 	}
 }
 
-func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *testing.T) {
+func TestMobileStaleCachedSessionDisplaysWhileRevalidatingAndWaitsOnThreadChange(t *testing.T) {
 	sess := domain.Session{
 		ID: "s-stale", WorkspaceID: "w1", ThreadID: "th1",
 		Revision: 5, Status: domain.ExecutionCompleted,
@@ -178,6 +178,9 @@ func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *
 	if !hasFreshLatestSessionHistory(freshDetail, sess) {
 		t.Fatal("fresh cached detail should pass hasFreshLatestSessionHistory")
 	}
+	if !hasDisplayableLatestSessionHistory(freshDetail, sess) {
+		t.Fatal("fresh cached detail should pass hasDisplayableLatestSessionHistory")
+	}
 
 	invalidatedDetail := freshDetail
 	invalidatedDetail.HistoryLoaded = true
@@ -185,11 +188,17 @@ func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *
 	if hasFreshLatestSessionHistory(invalidatedDetail, sess) {
 		t.Fatal("invalidated cached detail must not pass hasFreshLatestSessionHistory")
 	}
+	if !hasDisplayableLatestSessionHistory(invalidatedDetail, sess) {
+		t.Fatal("invalidated same-thread cached detail should remain displayable while revalidating")
+	}
 
 	olderRevDetail := freshDetail
 	olderRevDetail.Session.Revision = 3
 	if hasFreshLatestSessionHistory(olderRevDetail, sess) {
 		t.Fatal("cached detail with older revision must not pass hasFreshLatestSessionHistory")
+	}
+	if !hasDisplayableLatestSessionHistory(olderRevDetail, sess) {
+		t.Fatal("same-thread cached detail with older revision should remain displayable while revalidating")
 	}
 
 	olderThreadDetail := freshDetail
@@ -197,15 +206,21 @@ func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *
 	if hasFreshLatestSessionHistory(olderThreadDetail, sess) {
 		t.Fatal("cached detail with older thread must not pass hasFreshLatestSessionHistory")
 	}
+	if hasDisplayableLatestSessionHistory(olderThreadDetail, sess) {
+		t.Fatal("cached detail from a different thread must not be displayed")
+	}
 
 	olderStatusDetail := freshDetail
 	olderStatusDetail.Session.Status = domain.ExecutionRunning
 	if hasFreshLatestSessionHistory(olderStatusDetail, sess) {
 		t.Fatal("cached detail with stale status must not pass hasFreshLatestSessionHistory")
 	}
+	if !hasDisplayableLatestSessionHistory(olderStatusDetail, sess) {
+		t.Fatal("same-thread cached detail with stale status should remain displayable while revalidating")
+	}
 
-	// End-to-end: opening a session with an invalidated cache waits for fresh history
-	// instead of rendering stale cached records first.
+	// End-to-end (same thread, invalidated cache): mirrors desktop by rendering cached
+	// messages immediately on Frame 0 while fresh history reloads in the background.
 	m := app.NewModel()
 	m.Connected = true
 	m.WorkerMinor = 38
@@ -237,21 +252,40 @@ func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *
 	}, 390, 640)
 
 	tester.Frame()
-	if tester.HasText("旧缓存记录") {
-		t.Fatal("stale invalidated cache flashed before latest history arrived")
+	if !tester.HasText("旧缓存记录") {
+		t.Fatalf("same-thread cached history should render immediately while revalidating, got %v", tester.Texts())
 	}
-	if a.latestSessionEntry != sess.ID {
-		t.Fatalf("latestSessionEntry cleared prematurely while cache was invalidated")
+	if a.latestSessionEntry != "" {
+		t.Fatal("latestSessionEntry should clear once displayable cached history is rendered")
 	}
 
-	// Fresh history arrives from worker.
+	// Fresh history arrives from worker and replaces the stale tail smoothly.
 	m.Details[sess.ID] = freshDetail
 	tester.Frame()
-	if a.latestSessionEntry != "" {
-		t.Fatal("latestSessionEntry was not cleared after fresh history arrived")
-	}
 	if !tester.HasText("最新记录") || tester.HasText("旧缓存记录") {
-		t.Fatalf("expected latest history only, got %v", tester.Texts())
+		t.Fatalf("expected latest history only after refresh, got %v", tester.Texts())
+	}
+
+	// End-to-end (thread changed): cached detail from an unrelated thread must NOT flash.
+	m.Details[sess.ID] = domain.SessionDetail{
+		Session:       olderThreadDetail.Session,
+		Sequence:      10,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 1},
+		Items:         []domain.Item{{ID: "th0-1", Order: 1, Kind: "assistant", Text: "旧线程记录", Final: true}},
+	}
+	a.latestSessionEntry = sess.ID
+	tester.Frame()
+	if tester.HasText("旧线程记录") {
+		t.Fatal("different-thread cache flashed before current thread history arrived")
+	}
+	if a.latestSessionEntry != sess.ID {
+		t.Fatal("latestSessionEntry cleared prematurely for a mismatched thread")
+	}
+	m.Details[sess.ID] = freshDetail
+	tester.Frame()
+	if a.latestSessionEntry != "" || !tester.HasText("最新记录") {
+		t.Fatalf("expected current thread history after reload, got %v", tester.Texts())
 	}
 
 	// Switching to a fresh cached session synchronously marks FoldToolHistory so
@@ -267,6 +301,40 @@ func TestMobileStaleCachedSessionWaitsForLatestHistoryInsteadOfFlashingCache(t *
 	a.selectSession(other.ID)
 	if !m.FoldToolHistory[other.ID] {
 		t.Fatal("selectSession did not synchronously mark FoldToolHistory for cached reopen")
+	}
+}
+
+func TestEvictedDeviceDetailsRetainedAcrossEvictionAndReopen(t *testing.T) {
+	root := &mobileApp{mobileShared: newMobileShared()}
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Revision: 3, Status: domain.ExecutionCompleted}
+	evictedModel := app.NewModel()
+	evictedModel.SessionID = sess.ID
+	evictedModel.Snapshot = domain.Snapshot{
+		DeviceID: "dev-1",
+		Sessions: []domain.Session{sess},
+	}
+	evictedModel.Details[sess.ID] = domain.SessionDetail{
+		Session:       sess,
+		Sequence:      12,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 2},
+		Items:         []domain.Item{{ID: "i1", Order: 1, Kind: "assistant", Text: "已缓存历史", Final: true}},
+	}
+
+	root.saveEvictedDeviceDetails("dev-1", evictedModel)
+
+	reopenedModel := app.NewModel()
+	root.restoreEvictedDeviceDetails("dev-1", reopenedModel)
+
+	got, ok := reopenedModel.Details[sess.ID]
+	if !ok {
+		t.Fatal("evicted device detail was not restored on reopen")
+	}
+	if !hasDisplayableLatestSessionHistory(got, sess) {
+		t.Fatal("restored detail should be immediately displayable while device reconnects")
+	}
+	if hasFreshLatestSessionHistory(got, sess) {
+		t.Fatal("restored detail must be invalidated so background refresh runs after reconnect")
 	}
 }
 

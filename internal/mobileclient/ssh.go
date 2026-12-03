@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -162,7 +164,7 @@ func (e Endpoint) DialRoute(ctx context.Context, signer ssh.Signer, route RouteD
 		client.Close()
 		return nil, fmt.Errorf("%w：%v", transport.ErrWorkerUnavailable, err)
 	}
-	stream, err := startBridge(client, session, e.command())
+	stream, err := startBridge(session, e.command(), func() { _ = client.Close() })
 	if err != nil {
 		client.Close()
 		return nil, fmt.Errorf("%w：%v", transport.ErrWorkerUnavailable, err)
@@ -186,6 +188,11 @@ func (e Endpoint) authenticateWith(ctx context.Context, route RouteDial, auth ss
 	raw, err := e.open(ctx, route)
 	if err != nil {
 		return nil, nil, err
+	}
+	if tcp, ok := raw.(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+		_ = tcp.SetKeepAlive(true)
+		_ = tcp.SetKeepAlivePeriod(15 * time.Second)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	conn, channels, requests, err := ssh.NewClientConn(raw, e.Address, &ssh.ClientConfig{
@@ -390,7 +397,253 @@ func (b *bridgeConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func startBridge(client *ssh.Client, session *ssh.Session, command string) (net.Conn, error) {
+const bridgePipeBufferSize = 64 * 1024
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+type pipeDeadline struct {
+	mu     sync.Mutex
+	timer  *time.Timer
+	cancel chan struct{}
+}
+
+func makePipeDeadline() pipeDeadline {
+	return pipeDeadline{cancel: make(chan struct{})}
+}
+
+func (d *pipeDeadline) set(t time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.timer != nil && !d.timer.Stop() {
+		<-d.cancel
+	}
+	d.timer = nil
+	closed := isClosedChan(d.cancel)
+	if t.IsZero() {
+		if closed {
+			d.cancel = make(chan struct{})
+		}
+		return
+	}
+	if dur := time.Until(t); dur > 0 {
+		if closed {
+			d.cancel = make(chan struct{})
+		}
+		d.timer = time.AfterFunc(dur, func() {
+			close(d.cancel)
+		})
+		return
+	}
+	if !closed {
+		close(d.cancel)
+	}
+}
+
+func (d *pipeDeadline) wait() chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cancel
+}
+
+func isClosedChan(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+type pipeRing struct {
+	mu      sync.Mutex
+	buf     []byte
+	r, n    int
+	closed  bool
+	readCh  chan struct{}
+	writeCh chan struct{}
+}
+
+func newPipeRing(size int) *pipeRing {
+	return &pipeRing{
+		buf:     make([]byte, size),
+		readCh:  make(chan struct{}, 1),
+		writeCh: make(chan struct{}, 1),
+	}
+}
+
+func notifyChan(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (r *pipeRing) close() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	notifyChan(r.readCh)
+	notifyChan(r.writeCh)
+}
+
+func (r *pipeRing) readInto(p []byte) (int, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.n == 0 {
+		return 0, r.closed
+	}
+	toRead := min(len(p), r.n)
+	first := min(toRead, len(r.buf)-r.r)
+	copy(p[:first], r.buf[r.r:r.r+first])
+	if toRead > first {
+		copy(p[first:toRead], r.buf[:toRead-first])
+	}
+	r.r = (r.r + toRead) % len(r.buf)
+	r.n -= toRead
+	notifyChan(r.writeCh)
+	return toRead, false
+}
+
+func (r *pipeRing) writeFrom(p []byte) (int, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, true
+	}
+	free := len(r.buf) - r.n
+	if free == 0 {
+		return 0, false
+	}
+	toWrite := min(len(p), free)
+	w := (r.r + r.n) % len(r.buf)
+	first := min(toWrite, len(r.buf)-w)
+	copy(r.buf[w:w+first], p[:first])
+	if toWrite > first {
+		copy(r.buf[:toWrite-first], p[first:toWrite])
+	}
+	r.n += toWrite
+	notifyChan(r.readCh)
+	return toWrite, false
+}
+
+type bufferedPipeConn struct {
+	in            *pipeRing
+	out           *pipeRing
+	localDone     chan struct{}
+	remoteDone    chan struct{}
+	once          sync.Once
+	readDeadline  pipeDeadline
+	writeDeadline pipeDeadline
+}
+
+func newBufferedBridgePipe(bufSize int) (net.Conn, net.Conn) {
+	ab := newPipeRing(bufSize)
+	ba := newPipeRing(bufSize)
+	done1 := make(chan struct{})
+	done2 := make(chan struct{})
+	c1 := &bufferedPipeConn{
+		in:            ba,
+		out:           ab,
+		localDone:     done1,
+		remoteDone:    done2,
+		readDeadline:  makePipeDeadline(),
+		writeDeadline: makePipeDeadline(),
+	}
+	c2 := &bufferedPipeConn{
+		in:            ab,
+		out:           ba,
+		localDone:     done2,
+		remoteDone:    done1,
+		readDeadline:  makePipeDeadline(),
+		writeDeadline: makePipeDeadline(),
+	}
+	return c1, c2
+}
+
+func (c *bufferedPipeConn) Read(p []byte) (int, error) {
+	if isClosedChan(c.localDone) {
+		return 0, io.ErrClosedPipe
+	}
+	if isClosedChan(c.readDeadline.wait()) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for {
+		n, eof := c.in.readInto(p)
+		if n > 0 {
+			return n, nil
+		}
+		if eof {
+			if isClosedChan(c.localDone) {
+				return 0, io.ErrClosedPipe
+			}
+			return 0, io.EOF
+		}
+		select {
+		case <-c.localDone:
+			return 0, io.ErrClosedPipe
+		case <-c.readDeadline.wait():
+			return 0, os.ErrDeadlineExceeded
+		case <-c.in.readCh:
+		}
+	}
+}
+
+func (c *bufferedPipeConn) Write(p []byte) (int, error) {
+	if isClosedChan(c.localDone) || isClosedChan(c.remoteDone) {
+		return 0, io.ErrClosedPipe
+	}
+	if isClosedChan(c.writeDeadline.wait()) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	written := 0
+	for written < len(p) {
+		n, closed := c.out.writeFrom(p[written:])
+		written += n
+		if written == len(p) {
+			return written, nil
+		}
+		if closed {
+			return written, io.ErrClosedPipe
+		}
+		select {
+		case <-c.localDone:
+			return written, io.ErrClosedPipe
+		case <-c.remoteDone:
+			return written, io.ErrClosedPipe
+		case <-c.writeDeadline.wait():
+			return written, os.ErrDeadlineExceeded
+		case <-c.out.writeCh:
+		}
+	}
+	return written, nil
+}
+
+func (c *bufferedPipeConn) Close() error {
+	c.once.Do(func() {
+		close(c.localDone)
+		c.out.close()
+		c.in.close()
+	})
+	return nil
+}
+
+func (c *bufferedPipeConn) LocalAddr() net.Addr                { return pipeAddr{} }
+func (c *bufferedPipeConn) RemoteAddr() net.Addr               { return pipeAddr{} }
+func (c *bufferedPipeConn) SetReadDeadline(t time.Time) error  { c.readDeadline.set(t); return nil }
+func (c *bufferedPipeConn) SetWriteDeadline(t time.Time) error { c.writeDeadline.set(t); return nil }
+func (c *bufferedPipeConn) SetDeadline(t time.Time) error {
+	c.readDeadline.set(t)
+	c.writeDeadline.set(t)
+	return nil
+}
+
+func startBridge(session *ssh.Session, command string, onClose func()) (net.Conn, error) {
 	stdin, err := session.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -404,11 +657,20 @@ func startBridge(client *ssh.Client, session *ssh.Session, command string) (net.
 	if err := session.Start(command); err != nil {
 		return nil, err
 	}
-	local, remote := net.Pipe()
+	local, remote := newBufferedBridgePipe(bridgePipeBufferSize)
 	conn := &bridgeConn{Conn: local, done: make(chan struct{})}
+	var closeOnce sync.Once
+	finish := func() {
+		closeOnce.Do(func() {
+			if onClose != nil {
+				onClose()
+			}
+		})
+	}
 	go func() {
-		defer client.Close()
 		_, _ = io.Copy(stdin, remote)
+		_ = stdin.Close()
+		_ = session.Close()
 	}()
 	go func() {
 		_, _ = io.Copy(remote, stdout)
@@ -416,6 +678,8 @@ func startBridge(client *ssh.Client, session *ssh.Session, command string) (net.
 		conn.stderr = strings.TrimSpace(stderr.buf.String())
 		close(conn.done)
 		remote.Close()
+		_ = session.Close()
+		finish()
 	}()
 	return conn, nil
 }

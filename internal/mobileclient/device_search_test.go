@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,4 +210,104 @@ func writeSearchFixture(codec *protocol.Codec, epoch, method string, value any) 
 		return err
 	}
 	return codec.Write(protocol.Frame{Type: "result", ID: req.ID, DeviceID: "worker", Epoch: epoch, Body: body})
+}
+
+func TestReadDeviceCatalogReusesSSHPoolFromContext(t *testing.T) {
+	client := testSigner(t)
+	host := testSigner(t)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	endpoint := Endpoint{
+		Address:         listener.Addr().String(),
+		DeviceID:        "worker",
+		User:            "owner",
+		WorkerPath:      DefaultWorkerPath,
+		HostFingerprint: ssh.FingerprintSHA256(host.PublicKey()),
+	}
+	config := &ssh.ServerConfig{PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if meta.User() != endpoint.User || ssh.FingerprintSHA256(key) != ssh.FingerprintSHA256(client.PublicKey()) {
+			return nil, fmt.Errorf("unexpected auth")
+		}
+		return nil, nil
+	}}
+	config.AddHostKey(host)
+
+	var sshHandshakes atomic.Int32
+	go func() {
+		for {
+			raw, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(raw net.Conn) {
+				defer raw.Close()
+				sconn, chans, reqs, err := ssh.NewServerConn(raw, config)
+				if err != nil {
+					return
+				}
+				sshHandshakes.Add(1)
+				defer sconn.Close()
+				go ssh.DiscardRequests(reqs)
+				for nc := range chans {
+					ch, creqs, err := nc.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer ch.Close()
+						for req := range creqs {
+							if req.Type == "exec" {
+								_ = req.Reply(true, nil)
+								codec := protocol.NewCodec(ch, ch)
+								var hello protocol.Frame
+								if err := codec.Read(&hello); err != nil {
+									return
+								}
+								const epoch = "epoch"
+								if err := codec.Write(protocol.Frame{
+									Type: "welcome", Major: protocol.Major, Minor: protocol.Minor,
+									Nonce: hello.Nonce, DeviceID: "worker", Epoch: epoch,
+								}); err != nil {
+									return
+								}
+								if err := writeSearchFixture(codec, epoch, "snapshot", domain.Snapshot{
+									DeviceID:   "worker",
+									Workspaces: []domain.Workspace{{ID: "project", DeviceID: "worker"}},
+									Sessions:   []domain.Session{{ID: "session", WorkspaceID: "project", Status: domain.ExecutionCompleted}},
+								}); err != nil {
+									return
+								}
+								_ = writeSearchFixture(codec, epoch, "device.ping", map[string]string{"deviceId": "worker"})
+								return
+							}
+							_ = req.Reply(false, nil)
+						}
+					}()
+				}
+			}(raw)
+		}
+	}()
+
+	pool := NewSSHPool()
+	defer pool.CloseAll()
+
+	ctx, cancel := context.WithTimeout(WithSSHPool(context.Background(), pool), 5*time.Second)
+	defer cancel()
+
+	for i := range 2 {
+		catalog, err := ReadDeviceCatalog(ctx, SavedDevice{Endpoint: endpoint}, client, nil)
+		if err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+		if len(catalog.Snapshot.Sessions) != 1 {
+			t.Fatalf("call %d: unexpected sessions %+v", i, catalog.Snapshot.Sessions)
+		}
+	}
+	if got := sshHandshakes.Load(); got != 1 {
+		t.Fatalf("expected ReadDeviceCatalog with WithSSHPool to reuse 1 SSH connection, got %d handshakes", got)
+	}
 }

@@ -256,7 +256,7 @@ func (a *mobileApp) refreshSessionCatalogs() {
 		root.sessionCatalogCancels[id] = cancel
 		dev := device
 		go func() {
-			ctx, stop := context.WithTimeout(refresh, sessionCatalogTimeout)
+			ctx, stop := context.WithTimeout(mobileclient.WithSSHPool(refresh, root.sshPool), sessionCatalogTimeout)
 			defer stop()
 			catalog, err := mobileclient.ReadDeviceCatalog(ctx, dev, signer, route)
 			mygo.RunOnMain(func() {

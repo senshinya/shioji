@@ -208,3 +208,174 @@ func TestHistoryReadReusesPooledConnectionAndRecoversFromStalePeer(t *testing.T)
 		t.Fatalf("expected transparent redial after stale pooled peer closed, got %d dials", got)
 	}
 }
+
+func TestHistoryReadDialTimeoutCancelsStalledDial(t *testing.T) {
+	prevDialTimeout := historyDialTimeout
+	prevRetryDelay := historyRetryDelay
+	historyDialTimeout = 120 * time.Millisecond
+	historyRetryDelay = 10 * time.Millisecond
+	defer func() {
+		historyDialTimeout = prevDialTimeout
+		historyRetryDelay = prevRetryDelay
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var canceledCount atomic.Int32
+	c := NewController("")
+	c.Dial = func(lifetime context.Context) (net.Conn, error) {
+		<-lifetime.Done()
+		canceledCount.Add(1)
+		return nil, lifetime.Err()
+	}
+
+	var readErr error
+	started := time.Now()
+	c.startHistoryRead(ctx, &protocol.Client{Epoch: "epoch", DeviceID: "device", Minor: 37}, Job{
+		epoch: "epoch", Method: "session.history", Input: domain.HistoryQuery{SessionID: "s", Rounds: 3},
+		Apply: func(_ *Model, _ json.RawMessage, err error) { readErr = err },
+	})
+
+	select {
+	case update := <-c.Updates:
+		update(NewModel())
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("stalled dial was not canceled by dial timeout")
+	}
+	if readErr == nil {
+		t.Fatal("expected timeout error from stalled dial")
+	}
+	if canceledCount.Load() == 0 {
+		t.Fatal("dial context was never canceled on timeout")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("timeout took too long: %v", elapsed)
+	}
+}
+
+func TestHistoryReadRetriesTransientFailureAndFallsBackToHealthyRoute(t *testing.T) {
+	prevRetryDelay := historyRetryDelay
+	historyRetryDelay = 10 * time.Millisecond
+	defer func() { historyRetryDelay = prevRetryDelay }()
+
+	t.Run("transient fresh dial error retries once and succeeds", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var dials atomic.Int32
+		c := NewController("")
+		c.Dial = func(lifetime context.Context) (net.Conn, error) {
+			if dials.Add(1) == 1 {
+				return nil, net.ErrClosed
+			}
+			client, server := net.Pipe()
+			stop := context.AfterFunc(lifetime, func() { client.Close() })
+			go func() {
+				defer stop()
+				defer server.Close()
+				codec, _, err := protocol.Welcome(server, "device")
+				if err != nil {
+					return
+				}
+				for {
+					var f protocol.Frame
+					if codec.Read(&f) != nil {
+						return
+					}
+					result(codec, f, domain.SessionDetail{
+						Session: domain.Session{ID: "s"},
+						History: &domain.HistoryWindow{First: 1, Last: 1},
+						Items:   []domain.Item{{ID: "i1", Kind: "user", Text: "ok"}},
+					})
+				}
+			}()
+			return client, nil
+		}
+		defer c.historyPool.closeAll()
+
+		var readErr error
+		c.startHistoryRead(ctx, &protocol.Client{Epoch: "epoch", DeviceID: "device", Minor: 37}, Job{
+			epoch: "epoch", Method: "session.history", Input: domain.HistoryQuery{SessionID: "s", Rounds: 3},
+			Apply: func(_ *Model, _ json.RawMessage, err error) { readErr = err },
+		})
+		select {
+		case update := <-c.Updates:
+			update(NewModel())
+		case <-time.After(3 * time.Second):
+			t.Fatal("history read timed out")
+		}
+		if readErr != nil {
+			t.Fatalf("expected transient dial failure to recover on retry, got: %v", readErr)
+		}
+		if got := dials.Load(); got != 2 {
+			t.Fatalf("expected 2 dials (1 failure + 1 retry), got %d", got)
+		}
+	})
+
+	t.Run("falls back from failing active route to healthy backup route", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		var directDials, backupDials atomic.Int32
+		c := NewController("")
+		c.paths = newDevicePaths(DeviceConnection{
+			ActiveRouteID: "direct",
+			Routes: []DeviceRoute{
+				{ID: "direct", SSH: transport.SSH{Target: "direct"}},
+				{ID: "tailnet", SSH: transport.SSH{Target: "tailnet"}},
+			},
+		}, func(lifetime context.Context, s transport.SSH) (net.Conn, error) {
+			if s.Target == "direct" {
+				directDials.Add(1)
+				return nil, net.ErrClosed
+			}
+			backupDials.Add(1)
+			client, server := net.Pipe()
+			stop := context.AfterFunc(lifetime, func() { client.Close() })
+			go func() {
+				defer stop()
+				defer server.Close()
+				codec, _, err := protocol.Welcome(server, "device")
+				if err != nil {
+					return
+				}
+				for {
+					var f protocol.Frame
+					if codec.Read(&f) != nil {
+						return
+					}
+					result(codec, f, domain.SessionDetail{
+						Session: domain.Session{ID: "s"},
+						History: &domain.HistoryWindow{First: 1, Last: 1},
+						Items:   []domain.Item{{ID: "i1", Kind: "user", Text: "via-backup"}},
+					})
+				}
+			}()
+			return client, nil
+		})
+		// Mark both routes healthy initially; direct then fails on dial.
+		now := time.Now()
+		c.paths.record("direct", 5*time.Millisecond, now, nil)
+		c.paths.record("tailnet", 30*time.Millisecond, now, nil)
+		defer c.historyPool.closeAll()
+
+		var readErr error
+		c.startHistoryRead(ctx, &protocol.Client{Epoch: "epoch", DeviceID: "device", Minor: 37}, Job{
+			epoch: "epoch", Method: "session.history", Input: domain.HistoryQuery{SessionID: "s", Rounds: 3},
+			Apply: func(_ *Model, _ json.RawMessage, err error) { readErr = err },
+		})
+		select {
+		case update := <-c.Updates:
+			update(NewModel())
+		case <-time.After(3 * time.Second):
+			t.Fatal("history read timed out")
+		}
+		if readErr != nil {
+			t.Fatalf("expected fallback to healthy backup route, got: %v", readErr)
+		}
+		if backupDials.Load() != 1 {
+			t.Fatalf("expected backup route to be dialed once, direct=%d backup=%d", directDials.Load(), backupDials.Load())
+		}
+	})
+}

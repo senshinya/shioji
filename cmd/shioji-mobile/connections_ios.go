@@ -139,19 +139,21 @@ func (a *mobileApp) savedDevice(id string) savedMobileDevice {
 func (a *mobileApp) authenticatedPaths(device savedMobileDevice, signer ssh.Signer) []app.AuthenticatedDevicePath {
 	var paths []app.AuthenticatedDevicePath
 	route := a.routeDial()
+	pool := a.splitRoot().sshPool
 	for _, endpoint := range device.Endpoints() {
 		if endpoint.DeviceID != device.Endpoint.DeviceID || endpoint.Validate() != nil {
 			continue
 		}
 		host, port, _ := net.SplitHostPort(endpoint.Address)
 		number, _ := strconv.Atoi(port)
+		ep := endpoint
 		paths = append(paths, app.AuthenticatedDevicePath{
-			ID: endpoint.RouteID(), Endpoint: transport.SSHEndpoint{User: endpoint.User, Host: host, Port: number},
-			Dial:    func(ctx context.Context) (net.Conn, error) { return endpoint.DialRoute(ctx, signer, route) },
+			ID: ep.RouteID(), Endpoint: transport.SSHEndpoint{User: ep.User, Host: host, Port: number},
+			Dial:    func(ctx context.Context) (net.Conn, error) { return pool.DialRoute(ctx, ep, signer, route) },
 			DialTCP: func(ctx context.Context, targetHost string, targetPort int) (net.Conn, error) {
-				return endpoint.DialTCP(ctx, signer, route, targetHost, targetPort)
+				return pool.DialTCP(ctx, ep, signer, route, targetHost, targetPort)
 			},
-			Worker: endpoint.WorkerSSH(signer, route),
+			Worker: pool.WorkerSSH(ep, signer, route),
 		})
 	}
 	return paths
@@ -329,6 +331,7 @@ func (a *mobileApp) tailnetNeedsBackgroundReset() bool {
 
 func (a *mobileApp) resetTailnetForForeground() {
 	root := a.splitRoot()
+	root.sshPool.CloseTailnet()
 	if root.tailnetNode != nil {
 		root.tailnetNode.ResetNetwork()
 	}

@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+var (
+	healthDialTimeout  = 8 * time.Second
+	healthRPCTimeout   = 2 * time.Second
+	healthPollInterval = 2 * time.Second
+	healthMaxBackoff   = 15 * time.Second
+)
+
 // Telemetry has a separate authenticated, read-only connection. A slow device
 // sample cannot occupy the command connection or delay dispatch/path handoff.
 func (c *Controller) observeDeviceHealth(ctx context.Context, device, epoch string) context.CancelFunc {
@@ -29,62 +36,77 @@ func (c *Controller) observeDeviceHealth(ctx context.Context, device, epoch stri
 			}
 			disconnect()
 		}()
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
+		wait := healthPollInterval
 		for ctx.Err() == nil {
-			call, done := context.WithTimeout(ctx, 2*time.Second)
 			if client == nil {
+				dialCtx, dialDone := context.WithTimeout(ctx, healthDialTimeout)
 				life, closeTransport := context.WithCancel(ctx)
-				stopOpening := context.AfterFunc(call, closeTransport)
+				stopOpening := context.AfterFunc(dialCtx, closeTransport)
 				conn, err := dial(life)
 				if err == nil {
-					candidate, err := protocol.Connect(call, conn, device)
+					candidate, err := protocol.Connect(dialCtx, conn, device)
 					if err != nil {
 						conn.Close()
 					} else {
 						client = candidate
 					}
 				}
-				stopOpening()
-				if client == nil {
+				timedOut := !stopOpening()
+				dialDone()
+				if client == nil || timedOut {
+					if client != nil {
+						client.Close()
+						client = nil
+					}
 					closeTransport()
 				} else {
 					disconnect = closeTransport
 				}
 			}
+			succeeded := false
 			if client != nil {
+				call, done := context.WithTimeout(ctx, healthRPCTimeout)
 				var report domain.DeviceHealth
 				err := client.Call(call, "device.health", nil, &report)
+				done()
 				if err != nil {
 					client.Close()
 					disconnect()
 					client = nil
-				} else if report.DeviceID == device {
-					received := time.Now()
-					update := func(m *Model) {
-						if m.Connected && m.ConnectionEpoch == epoch {
-							m.SetDeviceHealth(report, received)
+				} else {
+					succeeded = true
+					if report.DeviceID == device {
+						received := time.Now()
+						update := func(m *Model) {
+							if m.Connected && m.ConnectionEpoch == epoch {
+								m.SetDeviceHealth(report, received)
+							}
 						}
-					}
-					select {
-					case c.Updates <- update:
-						c.mu.Lock()
-						invalidate := c.invalidate
-						c.mu.Unlock()
-						if invalidate != nil {
-							invalidate()
+						select {
+						case c.Updates <- update:
+							c.mu.Lock()
+							invalidate := c.invalidate
+							c.mu.Unlock()
+							if invalidate != nil {
+								invalidate()
+							}
+						case <-ctx.Done():
+							return
 						}
-					case <-ctx.Done():
-						done()
-						return
 					}
 				}
 			}
-			done()
+			if succeeded {
+				wait = healthPollInterval
+			} else {
+				wait = min(healthMaxBackoff, max(healthPollInterval, 2*wait))
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
+			case <-timer.C:
 			}
 		}
 	}()

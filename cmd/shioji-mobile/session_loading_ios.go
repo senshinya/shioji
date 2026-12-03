@@ -15,6 +15,20 @@ func hasLatestSessionHistory(detail domain.SessionDetail) bool {
 	return detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Newer)
 }
 
+// hasDisplayableLatestSessionHistory mirrors desktop session loading: once a
+// session's latest history for the current thread has been loaded into memory,
+// render it immediately on reopen or reconnect while fresh history loads in the
+// background, instead of obscuring cached messages behind a loading wall.
+func hasDisplayableLatestSessionHistory(detail domain.SessionDetail, session domain.Session) bool {
+	if !hasLatestSessionHistory(detail) {
+		return false
+	}
+	if session.ID != "" && detail.Session.ID != "" && detail.Session.ThreadID != session.ThreadID {
+		return false
+	}
+	return true
+}
+
 // hasFreshLatestSessionHistory distinguishes an up-to-date cached tail from a
 // cached visit that predates a reconnect, reset, or newer catalog state.
 func hasFreshLatestSessionHistory(detail domain.SessionDetail, session domain.Session) bool {
@@ -98,7 +112,7 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 		detail := a.model.Details[sid]
 		read := a.model.HistoryReads[sid]
 		session := a.session()
-		if (a.controller == nil || a.model.Connected) && hasFreshLatestSessionHistory(detail, session) || a.preview && len(detail.Items) != 0 {
+		if hasDisplayableLatestSessionHistory(detail, session) || a.preview && len(detail.Items) != 0 {
 			a.sessionLoadingTarget = ""
 			return false
 		}

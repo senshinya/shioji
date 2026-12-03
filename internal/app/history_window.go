@@ -320,10 +320,26 @@ func (p *historyPeerPool) closeAll() {
 	}
 }
 
-func (c *Controller) executeHistoryRead(ctx context.Context, peer *protocol.Client, job Job) (json.RawMessage, error) {
+var (
+	historyDialTimeout     = 10 * time.Second
+	historyRPCTimeout      = 15 * time.Second
+	historyReusedFirstWait = 5 * time.Second
+	historyRetryDelay      = 150 * time.Millisecond
+)
+
+func (c *Controller) executeHistoryRead(ctx context.Context, peer *protocol.Client, job Job, firstTimeout time.Duration) (json.RawMessage, error) {
+	if firstTimeout <= 0 {
+		firstTimeout = historyRPCTimeout
+	}
 	if q, ok := job.Input.(domain.HistoryQuery); ok && job.Method == "session.history" && q.Rounds > 0 && !q.SummaryOnly {
+		first := true
 		detail, err := readRoundHistory(ctx, q, func(ctx context.Context, query domain.HistoryQuery) (domain.SessionDetail, error) {
-			rpc, done := context.WithTimeout(ctx, 10*time.Second)
+			timeout := historyRPCTimeout
+			if first {
+				timeout = firstTimeout
+				first = false
+			}
+			rpc, done := context.WithTimeout(ctx, timeout)
 			defer done()
 			var page domain.SessionDetail
 			e := peer.Call(rpc, job.Method, query, &page)
@@ -338,8 +354,14 @@ func (c *Controller) executeHistoryRead(ctx context.Context, peer *protocol.Clie
 		if peer.Minor < 41 {
 			return nil, errors.New("更新设备执行服务后才能加载子 Agent 历史")
 		}
+		first := true
 		detail, err := readWorkHistory(ctx, q, func(ctx context.Context, query domain.WorkHistoryQuery) (domain.WorkDetail, error) {
-			rpc, done := context.WithTimeout(ctx, 10*time.Second)
+			timeout := historyRPCTimeout
+			if first {
+				timeout = firstTimeout
+				first = false
+			}
+			rpc, done := context.WithTimeout(ctx, timeout)
 			defer done()
 			var page domain.WorkDetail
 			e := peer.Call(rpc, job.Method, query, &page)
@@ -351,7 +373,7 @@ func (c *Controller) executeHistoryRead(ctx context.Context, peer *protocol.Clie
 		return json.Marshal(detail)
 	}
 	var out json.RawMessage
-	rpc, done := context.WithTimeout(ctx, 10*time.Second)
+	rpc, done := context.WithTimeout(ctx, firstTimeout)
 	err := peer.Call(rpc, job.Method, job.Input, &out)
 	done()
 	return out, err
@@ -370,13 +392,10 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 	}
 	device := current.DeviceID
 	epoch := current.Epoch
-	route := ""
-	dial := c.dial
+	initialRoute := ""
 	if c.paths != nil {
-		route = c.paths.active()
-		dial = func(ctx context.Context) (net.Conn, error) { return c.paths.dialRoute(ctx, route) }
+		initialRoute = c.paths.streamRoute("")
 	}
-	key := historyPoolKey{device: device, epoch: epoch, route: route}
 	go func() {
 		ctx, cancel := context.WithCancel(parent)
 		defer cancel()
@@ -387,49 +406,97 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 				cancel()
 			}
 		}
-		dialPeer := func() (*historyPooledPeer, error) {
+		dialForRoute := func(routeID string) (*historyPooledPeer, error) {
+			dial := c.dial
+			if c.paths != nil {
+				target := routeID
+				dial = func(ctx context.Context) (net.Conn, error) { return c.paths.dialRoute(ctx, target) }
+			}
 			connCtx, connCancel := context.WithCancel(parent)
-			stopDialCancel := context.AfterFunc(ctx, connCancel)
-			dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
-			// The handshake deadline must not own the SSH process. Keep the
-			// transport alive for this read and reuse it across subsequent reads.
+			stopJobCancel := context.AfterFunc(ctx, connCancel)
+			dialCtx, dialCancel := context.WithTimeout(ctx, historyDialTimeout)
+			stopDialTimeout := context.AfterFunc(dialCtx, connCancel)
+			// The handshake deadline must abort a stalled dial, yet must not
+			// kill the transport once connected so the peer can be reused.
 			peer, err := protocol.Dial(dialCtx, func(_ context.Context) (net.Conn, error) { return dial(connCtx) }, device)
+			timedOut := !stopDialTimeout()
 			dialCancel()
-			stopDialCancel()
+			stopJobCancel()
 			if err != nil {
 				connCancel()
 				return nil, err
 			}
-			if ctx.Err() != nil {
+			if timedOut || ctx.Err() != nil {
 				_ = peer.Close()
 				connCancel()
-				return nil, ctx.Err()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, dialCtx.Err()
 			}
+			key := historyPoolKey{device: device, epoch: epoch, route: routeID}
 			return &historyPooledPeer{key: key, client: peer, cancel: connCancel}, nil
+		}
+
+		isRetryable := func(err error) bool {
+			if err == nil || ctx.Err() != nil {
+				return false
+			}
+			var remoteErr *protocol.RemoteError
+			return !errors.As(err, &remoteErr)
 		}
 
 		var out json.RawMessage
 		var err error
-		reused := false
+		route := initialRoute
+		key := historyPoolKey{device: device, epoch: epoch, route: route}
 		pooled := c.historyPool.take(key, time.Now())
 		if pooled != nil {
-			reused = true
-		} else {
-			pooled, err = dialPeer()
-		}
-		if err == nil {
-			out, err = c.executeHistoryRead(ctx, pooled.client, job)
-			if err != nil && reused && ctx.Err() == nil {
-				var remoteErr *protocol.RemoteError
-				if !errors.As(err, &remoteErr) {
-					pooled.close()
-					pooled, err = dialPeer()
-					if err == nil {
-						out, err = c.executeHistoryRead(ctx, pooled.client, job)
+			out, err = c.executeHistoryRead(ctx, pooled.client, job, historyReusedFirstWait)
+			if isRetryable(err) {
+				pooled.close()
+				pooled = nil
+				if c.paths != nil {
+					if next := c.paths.streamRoute(""); next != "" {
+						route = next
 					}
 				}
 			}
 		}
+		if pooled == nil && (err == nil || isRetryable(err)) {
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					nextRoute := ""
+					if c.paths != nil {
+						nextRoute = c.paths.streamRoute(route)
+					}
+					if nextRoute != "" {
+						route = nextRoute
+					} else {
+						timer := time.NewTimer(historyRetryDelay)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							err = ctx.Err()
+							goto done
+						case <-timer.C:
+						}
+					}
+				}
+				pooled, err = dialForRoute(route)
+				if err == nil {
+					out, err = c.executeHistoryRead(ctx, pooled.client, job, historyRPCTimeout)
+				}
+				if err == nil || !isRetryable(err) {
+					break
+				}
+				if pooled != nil {
+					pooled.close()
+					pooled = nil
+				}
+			}
+		}
+	done:
 		if pooled != nil {
 			if err == nil && ctx.Err() == nil && parent.Err() == nil {
 				c.historyPool.put(pooled, time.Now())

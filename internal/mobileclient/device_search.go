@@ -44,13 +44,17 @@ func readVerifiedDevice[T any](ctx context.Context, device SavedDevice, preferre
 	if index := slices.Index(routes, preferred); index > 0 {
 		routes[0], routes[index] = routes[index], routes[0]
 	}
+	pool := sshPoolFromContext(ctx)
 	var lastErr error
 	for _, endpoint := range routes {
 		if endpoint.DeviceID != deviceID {
 			continue
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		client, err := protocol.Dial(dialCtx, func(ctx context.Context) (net.Conn, error) {
+			if pool != nil {
+				return pool.DialRoute(ctx, endpoint, signer, route)
+			}
 			return endpoint.DialRoute(ctx, signer, route)
 		}, deviceID)
 		cancel()

@@ -169,7 +169,7 @@ func (a *mobileApp) openLegacyMigration(parent *mygo.Window, endpoint mobileclie
 		}
 		req.busy, retry = true, ""
 		w.Invalidate()
-		request, route := receipt, a.routeDial()
+		request, route, pool := receipt, a.routeDial(), a.splitRoot().sshPool
 		go func() {
 			timeout := 15 * time.Second
 			if action == "prepare" || action == "start" || action == "resume" {
@@ -180,7 +180,7 @@ func (a *mobileApp) openLegacyMigration(parent *mygo.Window, endpoint mobileclie
 			var inspected transport.WorkerInfo
 			var result domain.WorkerMigrationStatus
 			var connected mobileclient.Endpoint
-			remote := request.Endpoint.WorkerSSH(signer, route)
+			remote := pool.WorkerSSH(request.Endpoint, signer, route)
 			var err error
 			switch action {
 			case "prepare", "inspect":

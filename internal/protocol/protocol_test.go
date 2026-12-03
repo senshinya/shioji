@@ -185,3 +185,39 @@ func TestDialReportsLegacyWorkerWithoutSendingCommands(t *testing.T) {
 		})
 	}
 }
+
+type singleWriteRecorder struct {
+	writes int
+	buf    bytes.Buffer
+}
+
+func (r *singleWriteRecorder) Write(p []byte) (int, error) {
+	r.writes++
+	return r.buf.Write(p)
+}
+
+func TestCodecWriteCoalescesHeaderAndBodyIntoSingleWrite(t *testing.T) {
+	rec := &singleWriteRecorder{}
+	codec := protocol.NewCodec(bytes.NewReader(nil), rec)
+	want := protocol.Frame{
+		Type:     "call",
+		ID:       "req-1",
+		Method:   "session.history",
+		DeviceID: "dev-1",
+		Epoch:    "epoch-1",
+		Body:     json.RawMessage(`{"sessionId":"s1","rounds":12}`),
+	}
+	if err := codec.Write(want); err != nil {
+		t.Fatal(err)
+	}
+	if rec.writes != 1 {
+		t.Fatalf("Codec.Write performed %d Write calls, want 1", rec.writes)
+	}
+	var got protocol.Frame
+	if err := protocol.NewCodec(&rec.buf, &bytes.Buffer{}).Read(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != want.Type || got.ID != want.ID || got.Method != want.Method || string(got.Body) != string(want.Body) {
+		t.Fatalf("round-trip mismatch: got %+v want %+v", got, want)
+	}
+}

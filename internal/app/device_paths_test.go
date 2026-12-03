@@ -446,3 +446,54 @@ func TestDevicePathsWakeRecoversStaleProbeClientQuickly(t *testing.T) {
 		t.Fatalf("stale probe recovery took %v, expected fast wake timeout (< 4s)", elapsed)
 	}
 }
+
+func TestDevicePathsProbeAbortsStalledDialOnAttemptTimeout(t *testing.T) {
+	prevAttempt := probeAttemptTimeout
+	probeAttemptTimeout = 120 * time.Millisecond
+	defer func() { probeAttemptTimeout = prevAttempt }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var dials atomic.Int32
+	firstCancelled := make(chan struct{})
+	c := NewAuthenticatedDeviceController(t.TempDir(), "worker", "lan", []AuthenticatedDevicePath{
+		{
+			ID: "lan",
+			Dial: func(dialCtx context.Context) (net.Conn, error) {
+				if dials.Add(1) == 1 {
+					<-dialCtx.Done()
+					close(firstCancelled)
+					return nil, dialCtx.Err()
+				}
+				return handoffPipe(ctx, "worker"), nil
+			},
+		},
+	})
+	done := make(chan struct{})
+	go func() { c.paths.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	started := time.Now()
+	select {
+	case <-firstCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("stalled dial was not cancelled when probeAttemptTimeout expired")
+	}
+	if elapsed := time.Since(started); elapsed > 600*time.Millisecond {
+		t.Fatalf("stalled dial took too long to abort: %v", elapsed)
+	}
+
+	c.WakeRoutes()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		states := c.paths.states(time.Now())
+		if len(states) == 1 && (states[0].Phase == PathReady || states[0].Phase == PathActive) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe did not recover on subsequent attempt: %+v", states)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ type Store struct {
 	completionStopping   atomic.Bool
 	mu                   sync.Mutex
 	db                   *sql.DB
+	readDB               *sql.DB
 	path                 string
 	historyReader        historyQuerier
 	deviceID, generation string
@@ -162,13 +164,27 @@ func Open(path string) (*Store, error) {
 	if err = tx.Commit(); err != nil {
 		return fail(err)
 	}
-	s := &Store{db: db, path: path, changed: make(chan struct{})}
+	readURI := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(ON)"}
+	readDB, err := sql.Open("sqlite", readURI.String())
+	if err != nil {
+		return fail(err)
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(2)
+	s := &Store{db: db, readDB: readDB, path: path, changed: make(chan struct{})}
 	if err = db.QueryRow("SELECT device_id,generation FROM metadata WHERE id=1").Scan(&s.deviceID, &s.generation); err != nil {
+		readDB.Close()
 		return fail(err)
 	}
 	return s, nil
 }
-func (s *Store) Close() error     { return s.db.Close() }
+func (s *Store) Close() error {
+	var readErr error
+	if s.readDB != nil {
+		readErr = s.readDB.Close()
+	}
+	return errors.Join(readErr, s.db.Close())
+}
 func (s *Store) DeviceID() string { return s.deviceID }
 
 func (s *Store) Generation() string { return s.generation }
@@ -1013,21 +1029,24 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 	if out.Session, err = load[domain.Session](s.historyQueries().QueryRow("SELECT body FROM sessions WHERE id=?", id)); err != nil {
 		return out, err
 	}
-	if out.Queue, err = s.queueLocked(id); err != nil {
-		return out, err
-	}
-	plan, planErr := load[domain.Plan](s.historyQueries().QueryRow("SELECT body FROM plans WHERE session_id=?", id))
-	if planErr != nil && !errors.Is(planErr, sql.ErrNoRows) {
-		return out, planErr
-	}
-	if planErr == nil {
-		out.Plan = &plan
+	continuation := window != nil && window.WindowFirst > 0
+	if !continuation {
+		if out.Queue, err = s.queueLocked(id); err != nil {
+			return out, err
+		}
+		plan, planErr := load[domain.Plan](s.historyQueries().QueryRow("SELECT body FROM plans WHERE session_id=?", id))
+		if planErr != nil && !errors.Is(planErr, sql.ErrNoRows) {
+			return out, planErr
+		}
+		if planErr == nil {
+			out.Plan = &plan
+		}
 	}
 	if window != nil && window.ThreadID != "" && window.ThreadID != out.Session.ThreadID {
 		return out, errors.New("会话历史已改变，请重新加载")
 	}
 	// The client keeps the first chunk's roster throughout this read snapshot.
-	if window == nil || window.WindowFirst == 0 {
+	if !continuation {
 		if out.Works, err = rowsOf[domain.WorkActivity](s.historyQueries(), workRosterSQL, id); err != nil {
 			return out, err
 		}
@@ -1096,27 +1115,39 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		}
 	}
 
+	seenRequests := make(map[string]struct{})
+	seenTurns := make(map[string]struct{})
 	requestIDs := []string{}
 	turnIDs := []string{}
 	for _, item := range out.Items {
 		if item.Kind == "request" {
-			requestIDs = append(requestIDs, strings.TrimPrefix(item.ID, "request:"))
+			reqID := strings.TrimPrefix(item.ID, "request:")
+			if _, ok := seenRequests[reqID]; !ok {
+				seenRequests[reqID] = struct{}{}
+				requestIDs = append(requestIDs, reqID)
+			}
 		}
 		if item.TurnID != "" {
-			turnIDs = append(turnIDs, item.TurnID)
+			if _, ok := seenTurns[item.TurnID]; !ok {
+				seenTurns[item.TurnID] = struct{}{}
+				turnIDs = append(turnIDs, item.TurnID)
+			}
 		}
 	}
 	queryIDs := func(table string, ids []string, active string) (string, []any) {
-		args := []any{id}
-		condition := active
-		if len(ids) > 0 {
-			slots := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-			condition += " OR id IN (" + slots + ")"
-			for _, v := range ids {
-				args = append(args, v)
-			}
+		if len(ids) == 0 {
+			return "SELECT body FROM " + table + " WHERE session_id=? AND (" + active + ") ORDER BY rowid", []any{id}
 		}
-		return "SELECT body FROM " + table + " WHERE session_id=? AND (" + condition + ") ORDER BY rowid", args
+		slots := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		args := make([]any, 0, len(ids)+2)
+		args = append(args, id)
+		for _, v := range ids {
+			args = append(args, v)
+		}
+		args = append(args, id)
+		return "SELECT body FROM " + table + " WHERE rowid IN (SELECT rowid FROM " + table +
+			" WHERE session_id=? AND id IN (" + slots + ") UNION SELECT rowid FROM " + table +
+			" WHERE session_id=? AND " + active + ") ORDER BY rowid", args
 	}
 	query, args := queryIDs("requests", requestIDs, "json_extract(body,'$.state') IN ('pending','submitting')")
 	requests, err := rowsOf[domain.PendingRequest](s.historyQueries(), query, args...)
@@ -1129,7 +1160,7 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		return out, err
 	}
 	for i := range out.Items {
-		if len(blob(out.Items[i])) > 256<<10 {
+		if itemMayExceedBudget(out.Items[i], 256<<10) && len(blob(out.Items[i])) > 256<<10 {
 			out.Items[i].Text = strings.ToValidUTF8(out.Items[i].Text[:min(len(out.Items[i].Text), 128<<10)], "�") + "\n[Output too large for a history page; showing a bounded preview]"
 			out.Items[i].Truncated = true
 			if len(out.Items[i].Name) > 4<<10 {
@@ -1162,7 +1193,8 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 		if window != nil {
 			budget -= 4096
 		}
-		if len(blob(out)) <= budget {
+		encodedSize := len(blob(out))
+		if encodedSize <= budget {
 			break
 		}
 		if len(out.Items) <= 1 {
@@ -1185,7 +1217,14 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 			}
 			out.Items = slices.Delete(out.Items, at, at+1)
 		} else {
-			out.Items = out.Items[:len(out.Items)-1]
+			drop := 1
+			if excess := encodedSize - budget; len(out.Items) > 4 && excess > 0 {
+				est := excess * len(out.Items) / (2 * encodedSize)
+				if est > drop {
+					drop = min(est, len(out.Items)-1)
+				}
+			}
+			out.Items = out.Items[:len(out.Items)-drop]
 		}
 		out.HasMore = true
 	}

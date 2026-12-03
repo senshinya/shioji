@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
 
@@ -31,7 +32,9 @@ func newMobileShared() *mobileShared {
 	return &mobileShared{
 		preferences:    (app.ClientPreferences{}).Normalized(),
 		devicePool:     mobileclient.NewConnectionPool(app.DefaultMobileMaxConnections),
+		sshPool:        mobileclient.NewSSHPool(),
 		poolDevices:    make(map[string]*mobileApp),
+		evictedDetails: make(map[string]map[string]domain.SessionDetail),
 		windows:        make(map[*mygo.Window]bool),
 		windowOwner:    make(map[*mygo.Window]*mobileApp),
 		sessionReloads: make(map[mobileclient.SessionReloadTarget]*mobileSessionReload),
@@ -392,6 +395,87 @@ func (a *mobileApp) evictionPriority(reason deviceAcquireReason) func(string) in
 	}
 }
 
+const (
+	maxEvictedDetailDevices    = 6
+	maxEvictedDetailsPerDevice = 4
+)
+
+func (a *mobileApp) saveEvictedDeviceDetails(deviceID string, model *app.Model) {
+	root := a.splitRoot()
+	if deviceID == "" || model == nil || len(model.Details) == 0 {
+		return
+	}
+	model.PruneHistoryCache(model.SessionID)
+	saved := make(map[string]domain.SessionDetail)
+	add := func(sid string, d domain.SessionDetail) {
+		if sid == "" || len(saved) >= maxEvictedDetailsPerDevice || !hasLatestSessionHistory(d) {
+			return
+		}
+		if _, exists := saved[sid]; exists {
+			return
+		}
+		d.Requests = nil
+		d.HistoryLoaded = true
+		if d.History != nil {
+			h := *d.History
+			h.Invalidated = true
+			d.History = &h
+		} else {
+			d.History = &domain.HistoryWindow{Invalidated: true}
+		}
+		saved[sid] = d
+	}
+	if model.SessionID != "" {
+		if d, ok := model.Details[model.SessionID]; ok {
+			add(model.SessionID, d)
+		}
+	}
+	for _, s := range model.Snapshot.Sessions {
+		if len(saved) >= maxEvictedDetailsPerDevice {
+			break
+		}
+		if d, ok := model.Details[s.ID]; ok {
+			add(s.ID, d)
+		}
+	}
+	for sid, d := range model.Details {
+		if len(saved) >= maxEvictedDetailsPerDevice {
+			break
+		}
+		add(sid, d)
+	}
+	if len(saved) == 0 {
+		return
+	}
+	if root.evictedDetails == nil {
+		root.evictedDetails = make(map[string]map[string]domain.SessionDetail)
+	}
+	root.evictedDetails[deviceID] = saved
+	root.evictedDetailsOrder = slices.DeleteFunc(root.evictedDetailsOrder, func(id string) bool { return id == deviceID })
+	root.evictedDetailsOrder = append(root.evictedDetailsOrder, deviceID)
+	for len(root.evictedDetailsOrder) > maxEvictedDetailDevices {
+		oldest := root.evictedDetailsOrder[0]
+		root.evictedDetailsOrder = root.evictedDetailsOrder[1:]
+		delete(root.evictedDetails, oldest)
+	}
+}
+
+func (a *mobileApp) restoreEvictedDeviceDetails(deviceID string, model *app.Model) {
+	root := a.splitRoot()
+	if deviceID == "" || model == nil || len(root.evictedDetails) == 0 {
+		return
+	}
+	cached := root.evictedDetails[deviceID]
+	delete(root.evictedDetails, deviceID)
+	root.evictedDetailsOrder = slices.DeleteFunc(root.evictedDetailsOrder, func(id string) bool { return id == deviceID })
+	for sid, d := range cached {
+		if existing, ok := model.Details[sid]; ok && existing.HasLoadedHistory() {
+			continue
+		}
+		model.Details[sid] = d
+	}
+}
+
 func (a *mobileApp) evictPoolDevice(id string) error {
 	root := a.splitRoot()
 	dev := root.poolDevices[id]
@@ -409,6 +493,7 @@ func (a *mobileApp) evictPoolDevice(id string) error {
 		return fmt.Errorf("设备“%s”的草稿尚未保存，请稍后重试", dev.deviceName())
 	}
 	dev.cacheSessionCatalog()
+	root.saveEvictedDeviceDetails(id, dev.model)
 	dev.closeConversationFind()
 	dev.suspendParallelFind()
 	dev.replaceReview(nil)
@@ -477,6 +562,7 @@ func (a *mobileApp) openPoolDevice(saved savedMobileDevice) (*mobileApp, error) 
 			dev.model.Snapshot.ObservedAt = observed
 		}
 	}
+	root.restoreEvictedDeviceDetails(id, dev.model)
 	dev.stateWriter = dev.newDraftWriter()
 	dev.catalogWriter = app.NewStateWriter(filepath.Join(path, "catalog.json"))
 	root.poolDevices[id] = dev
@@ -667,6 +753,7 @@ func (a *mobileApp) retryDisconnectedPoolDevices() {
 }
 
 func (a *mobileApp) resyncPoolDevicesAfterBackground() {
+	a.splitRoot().sshPool.CloseAll()
 	for _, dev := range a.allPoolDevices() {
 		if dev.preview {
 			continue

@@ -33,7 +33,10 @@ type mobileShared struct {
 	prefsWriter               *app.StateWriter
 	prefsEncodingFailed       bool
 	devicePool                *mobileclient.ConnectionPool
+	sshPool                   *mobileclient.SSHPool
 	poolDevices               map[string]*mobileApp
+	evictedDetails            map[string]map[string]domain.SessionDetail
+	evictedDetailsOrder       []string
 	focusedDeviceID           string
 	savedDevices              savedMobileDevices
 	legacyMigrations          map[string]mobileLegacyReceipt
@@ -479,15 +482,18 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 	}
 	entering := a.model.SessionID != id || !a.wide && a.chat == nil
 	if entering && jump.item == "" && id != a.parallel {
+		fresh := a.hasReadyLatestSessionHistory(id, session)
+		displayable := hasDisplayableLatestSessionHistory(a.model.Details[id], session)
 		if a.model.SessionID == id {
 			a.positionConversationEntry(id)
 			a.model.FoldToolHistory[id] = true
-			if a.controller != nil {
+			read := a.model.HistoryReads[id]
+			if a.controller != nil && (!fresh || (read != nil && read.Error != "")) {
 				a.controller.Select(id)
 			}
 		}
 		a.latestSessionEntry = ""
-		if !a.hasReadyLatestSessionHistory(id, session) && (!a.preview || session.Status.Active()) {
+		if !displayable && (!a.preview || session.Status.Active()) {
 			a.latestSessionEntry = id
 			if preview := a.previewLatestHistory; preview != nil && preview.Session.ID == id {
 				a.previewLatestHistory = nil
@@ -899,7 +905,8 @@ func (a *mobileApp) connect(endpoint mobileclient.Endpoint) {
 		c = app.NewController(a.directory)
 		c.ExpectedDeviceID = endpoint.DeviceID
 		route := a.routeDial()
-		c.Dial = func(ctx context.Context) (net.Conn, error) { return endpoint.DialRoute(ctx, signer, route) }
+		pool := a.splitRoot().sshPool
+		c.Dial = func(ctx context.Context) (net.Conn, error) { return pool.DialRoute(ctx, endpoint, signer, route) }
 	}
 	c.RestoreOperations = a.model.RestoredSubmissionQueries()["local"]
 	a.controller = c

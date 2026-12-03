@@ -360,7 +360,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	entryLayer := c.Key("session-entry:" + viewKey)
 	var emerging bool
 	if sid != "" && a.latestSessionEntry == sid && interactive && preview == nil {
-		if (a.controller != nil && !a.model.Connected) || !hasFreshLatestSessionHistory(detail, session) {
+		if !hasDisplayableLatestSessionHistory(detail, session) {
 			loading := ui.Column(entryLayer.Key("loading")).Grow(1).Transition(mobileFeedbackFade(120 * time.Millisecond))
 			loading.Children(func() {
 				if !a.model.Connected {

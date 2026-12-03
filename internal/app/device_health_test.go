@@ -162,3 +162,71 @@ func TestDelayedHealthPollCannotUndoNewerKeepAwakeReceipt(t *testing.T) {
 		t.Fatal("delayed telemetry undid authoritative mutation")
 	}
 }
+
+func TestHealthObserverSeparatesDialTimeoutFromRPCTimeoutAndBacksOff(t *testing.T) {
+	prevDial, prevRPC, prevPoll := healthDialTimeout, healthRPCTimeout, healthPollInterval
+	healthDialTimeout = 500 * time.Millisecond
+	healthRPCTimeout = 100 * time.Millisecond
+	healthPollInterval = 40 * time.Millisecond
+	defer func() {
+		healthDialTimeout = prevDial
+		healthRPCTimeout = prevRPC
+		healthPollInterval = prevPoll
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var dials int
+	var mu sync.Mutex
+	c := NewController("")
+	c.Dial = func(lifetime context.Context) (net.Conn, error) {
+		mu.Lock()
+		dials++
+		mu.Unlock()
+		// Dial takes longer than healthRPCTimeout (100ms), but well within healthDialTimeout (500ms).
+		select {
+		case <-time.After(180 * time.Millisecond):
+		case <-lifetime.Done():
+			return nil, lifetime.Err()
+		}
+		client, server := net.Pipe()
+		stop := context.AfterFunc(lifetime, func() { client.Close() })
+		go func() {
+			defer stop()
+			defer server.Close()
+			codec, _, err := protocol.Welcome(server, "device")
+			if err != nil {
+				return
+			}
+			for revision := int64(1); ; revision++ {
+				var frame protocol.Frame
+				if codec.Read(&frame) != nil {
+					return
+				}
+				result(codec, frame, domain.DeviceHealth{DeviceID: "device", ObservedAt: time.Now(), KeepAwake: domain.KeepAwakeState{Revision: revision}})
+			}
+		}()
+		return client, nil
+	}
+
+	stop := c.observeDeviceHealth(ctx, "device", "epoch")
+	defer func() { stop(); c.networkWG.Wait() }()
+	m := NewModel()
+	m.Connected, m.ConnectionEpoch = true, "epoch"
+	deadline := time.After(2 * time.Second)
+	for m.DeviceHealth == nil || m.DeviceHealth.KeepAwake.Revision < 1 {
+		select {
+		case update := <-c.Updates:
+			update(m)
+		case <-deadline:
+			t.Fatal("slow initial dial did not establish health stream")
+		}
+	}
+	mu.Lock()
+	got := dials
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("expected slow initial dial to succeed on first attempt, got %d dials", got)
+	}
+}

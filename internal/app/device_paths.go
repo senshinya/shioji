@@ -465,6 +465,36 @@ func (p *devicePaths) dial(ctx context.Context) (net.Conn, error) {
 
 // A separate byte stream may use a healthy fallback, but only the RPC actor
 // may commit a business-path handoff and attribute command errors to it.
+func (p *devicePaths) streamRoute(exclude string) string {
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := p.activeID
+	if id != "" && id != exclude {
+		if _, _, n := pathMedian(p.health[id], now); n > 0 {
+			return id
+		}
+	}
+	best := ""
+	var fastest time.Duration
+	for _, route := range p.config.Routes {
+		if route.ID == exclude {
+			continue
+		}
+		elapsed, _, count := pathMedian(p.health[route.ID], now)
+		if count > 0 && (best == "" || elapsed < fastest) {
+			best, fastest = route.ID, elapsed
+		}
+	}
+	if best != "" {
+		return best
+	}
+	if exclude == "" {
+		return p.activeID
+	}
+	return ""
+}
+
 func (p *devicePaths) dialStream(ctx context.Context) (net.Conn, error) {
 	now := time.Now()
 	p.mu.Lock()
@@ -488,7 +518,7 @@ func (p *devicePaths) dialStream(ctx context.Context) (net.Conn, error) {
 
 var errDevicePathsWaiting = errors.New("正在检查连接路径")
 
-const (
+var (
 	probeAttemptTimeout  = 8 * time.Second
 	probeWakePingTimeout = 2 * time.Second
 )
@@ -521,11 +551,18 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 	}
 	p.mu.Unlock()
 	var client *protocol.Client
-	defer func() {
+	var clientCancel context.CancelFunc
+	closeClient := func() {
 		if client != nil {
 			client.Close()
+			client = nil
 		}
-	}()
+		if clientCancel != nil {
+			clientCancel()
+			clientCancel = nil
+		}
+	}
+	defer closeClient()
 	var startingSince time.Time
 	woke := false
 	for ctx.Err() == nil {
@@ -543,7 +580,22 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 			call, cancel := context.WithTimeout(ctx, timeout)
 			dialStarted := time.Now()
 			if client == nil {
-				client, err = protocol.Dial(call, func(_ context.Context) (net.Conn, error) { return p.dialRoute(ctx, r.ID) }, owner)
+				connCtx, connCancel := context.WithCancel(ctx)
+				stopDialTimeout := context.AfterFunc(call, connCancel)
+				// Bound the dial itself to call's timeout while keeping the
+				// established connection detached from call once connected.
+				client, err = protocol.Dial(call, func(_ context.Context) (net.Conn, error) { return p.dialRoute(connCtx, r.ID) }, owner)
+				timedOut := !stopDialTimeout()
+				if err != nil {
+					connCancel()
+				} else if timedOut {
+					client.Close()
+					client = nil
+					connCancel()
+					err = call.Err()
+				} else {
+					clientCancel = connCancel
+				}
 			}
 			if err == nil {
 				method := "device.ping"
@@ -571,10 +623,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 			if err == nil {
 				break
 			}
-			if client != nil {
-				client.Close()
-				client = nil
-			}
+			closeClient()
 			if errors.Is(err, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetPaused) || transport.IsWorkerUnavailable(err) {
 				break
 			}
