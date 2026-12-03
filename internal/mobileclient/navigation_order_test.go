@@ -75,3 +75,27 @@ func TestReorderVisiblePreservesMissingSlotsAndRejectsDuplicateRows(t *testing.T
 		t.Fatal("a malformed response could duplicate an item")
 	}
 }
+
+func TestWorkspaceOrderObservePromotesNewerCompletionTimestamp(t *testing.T) {
+	scope := WorkspaceLocation{"A", "w"}
+	start := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	catalog := domain.Snapshot{
+		DeviceID:   "A",
+		Workspaces: []domain.Workspace{{ID: "w", DeviceID: "A"}},
+		Sessions: []domain.Session{
+			{ID: "first", WorkspaceID: "w"},
+			{ID: "second", WorkspaceID: "w"},
+		},
+		SessionInputTimes: map[string]time.Time{
+			"first":  start.Add(2 * time.Minute),
+			"second": start,
+		},
+	}
+	var order NavigationOrder
+	order, _ = order.Observe(catalog)
+	catalog.Sessions[1].Completion = &domain.ReplyCompletion{CompletedAt: start.Add(5 * time.Minute)}
+	order, changed := order.Observe(catalog)
+	if !changed || !slices.Equal(order.SessionIDs(scope), []string{"second", "first"}) {
+		t.Fatalf("newer completion did not promote session: changed=%v ids=%v", changed, order.SessionIDs(scope))
+	}
+}

@@ -199,6 +199,16 @@ func (m *Model) NavigationWorkspaces() []domain.Workspace {
 	}
 	return result
 }
+func SessionUpdatedAt(s domain.Session, inputTimes map[string]time.Time) time.Time {
+	updated := inputTimes[s.ID]
+	if s.Completion != nil && s.Completion.CompletedAt.After(updated) {
+		updated = s.Completion.CompletedAt
+	}
+	return updated
+}
+func (m *Model) SessionUpdatedAt(s domain.Session) time.Time {
+	return SessionUpdatedAt(s, m.Snapshot.SessionInputTimes)
+}
 func (m *Model) NavigationSessions(w domain.Workspace) []domain.Session {
 	all := map[string]domain.Session{}
 	for _, s := range m.Snapshot.Sessions {
@@ -234,6 +244,9 @@ func (m *Model) NavigationSessions(w domain.Workspace) []domain.Session {
 	for _, id := range rank {
 		appendSession(id)
 	}
+	slices.SortStableFunc(result, func(a, b domain.Session) int {
+		return m.SessionUpdatedAt(b).Compare(m.SessionUpdatedAt(a))
+	})
 	return result
 }
 func (m *Model) SetSessionPinned(ref SessionLocation, pinned bool) error {

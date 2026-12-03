@@ -77,10 +77,12 @@ func (rank WorkspaceOrder) observe(sessions []domain.Session, times map[string]t
 		known[id] = true
 	}
 	var added, promoted []string
+	updatedTimes := make(map[string]time.Time, len(sessions))
 	inputsChanged := false
 	for _, session := range sessions {
 		id := session.ID
-		stamp := times[id]
+		stamp := SessionUpdatedAt(session, times)
+		updatedTimes[id] = stamp
 		if !known[id] {
 			known[id] = true
 			added = append(added, id)
@@ -101,7 +103,7 @@ func (rank WorkspaceOrder) observe(sessions []domain.Session, times map[string]t
 	if len(added)+len(promoted) == 0 {
 		return rank, inputsChanged
 	}
-	slices.SortStableFunc(promoted, func(a, b string) int { return times[b].Compare(times[a]) })
+	slices.SortStableFunc(promoted, func(a, b string) int { return updatedTimes[b].Compare(updatedTimes[a]) })
 	moved := make(map[string]bool, len(promoted))
 	for _, id := range promoted {
 		moved[id] = true

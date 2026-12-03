@@ -311,3 +311,32 @@ func TestInputDayBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestNavigationSessionsSortDescendingByUpdateTime(t *testing.T) {
+	m := NewModel()
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "wa", DeviceID: "A", Name: "Tree"}}
+	m.Snapshot.Sessions = []domain.Session{
+		{ID: "zero-1", WorkspaceID: "wa"},
+		{ID: "input-old", WorkspaceID: "wa"},
+		{ID: "completed-newest", WorkspaceID: "wa", Completion: &domain.ReplyCompletion{CompletedAt: base.Add(30 * time.Minute)}},
+		{ID: "input-newer", WorkspaceID: "wa", Completion: &domain.ReplyCompletion{CompletedAt: base.Add(10 * time.Minute)}},
+		{ID: "zero-2", WorkspaceID: "wa"},
+	}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		"input-old":        base.Add(5 * time.Minute),
+		"completed-newest": base.Add(1 * time.Minute),
+		"input-newer":      base.Add(20 * time.Minute),
+	}
+	m.ObserveNavigation()
+	want := []string{"completed-newest", "input-newer", "input-old", "zero-1", "zero-2"}
+	if got := sessionIDs(m.NavigationSessions(m.Snapshot.Workspaces[0])); !reflect.DeepEqual(got, want) {
+		t.Fatalf("NavigationSessions = %v, want %v", got, want)
+	}
+	// Ties preserve existing stable order.
+	m.Snapshot.SessionInputTimes["input-old"] = base.Add(20 * time.Minute)
+	wantTie := []string{"completed-newest", "input-old", "input-newer", "zero-1", "zero-2"}
+	if got := sessionIDs(m.NavigationSessions(m.Snapshot.Workspaces[0])); !reflect.DeepEqual(got, wantTie) {
+		t.Fatalf("NavigationSessions tie order = %v, want %v", got, wantTie)
+	}
+}

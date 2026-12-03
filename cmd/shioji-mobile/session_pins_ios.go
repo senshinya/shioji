@@ -20,7 +20,7 @@ type mobileSessionRow struct {
 	requests  int
 	inGroup   bool
 	cached    bool
-	inputAt   time.Time
+	updatedAt time.Time
 	dateLabel string
 }
 

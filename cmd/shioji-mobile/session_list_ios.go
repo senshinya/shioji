@@ -428,19 +428,13 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 				choose("按时间分组", groupByTime)
 				if global {
 					choose("按工作区分组", groupByWorkspace)
-				} else {
-					choose("按手动顺序", groupByManual)
-				}
-				m.Separator()
-				if global {
+					m.Separator()
 					if m.Item("排列工作区").Disabled(len(workspaces) < 2).Chosen() {
 						a.arrangeWorkspaces()
 					}
 					if m.Item("排列置顶会话").Disabled(len(a.pinnedRows()) < 2).Chosen() {
 						a.arrangePins()
 					}
-				} else if m.Item("排列会话").Disabled(len(a.arrangeableSessions(a.filter)) < 2).Chosen() {
-					a.arrangeSessions(a.filter)
 				}
 				if !global {
 					if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
@@ -470,7 +464,6 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, workspaces []sessionWorksp
 func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, workspaces []sessionWorkspaceChoice, global bool, now time.Time, flat bool) ([]mobileSessionGroup, int) {
 	mode := a.groupingForScope(global)
 	byWorkspace, byTime := !flat && mode == groupByWorkspace, !flat && mode == groupByTime
-	byManual := !flat && mode == groupByManual
 	groups := []mobileSessionGroup{{}}
 	workspaceGroups := make(map[mobileclient.WorkspaceLocation]int)
 	if !flat {
@@ -486,8 +479,6 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 			groups = append(groups, mobileSessionGroup{key: "time:today", title: "今天"},
 				mobileSessionGroup{key: "time:yesterday", title: "昨天"}, mobileSessionGroup{key: "time:earlier", title: "更早"},
 				mobileSessionGroup{key: "time:unknown", title: "时间未知"})
-		case groupByManual:
-			groups = append(groups, mobileSessionGroup{})
 		default:
 			groups = append(groups, mobileSessionGroup{key: "attention", title: "待我处理"},
 				mobileSessionGroup{key: "running", title: "进行中"}, mobileSessionGroup{key: "complete", title: "刚完成"},
@@ -500,8 +491,14 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 		live := a.poolDevice(id)
 		for _, entry := range mobileclient.BrowseSessionCatalog(catalog.Snapshot, a.filter, a.archive) {
 			session, workspace := entry.Session, entry.Workspace
-			row := mobileSessionRow{session: session, workspace: workspace, requests: entry.Pending, inGroup: byWorkspace,
-				cached: live == nil && catalog.RequestedAt.IsZero()}
+			row := mobileSessionRow{
+				session:   session,
+				workspace: workspace,
+				requests:  entry.Pending,
+				inGroup:   byWorkspace,
+				cached:    live == nil && catalog.RequestedAt.IsZero(),
+				updatedAt: mobileclient.SessionUpdatedAt(session, catalog.Snapshot.SessionInputTimes),
+			}
 			if len(catalogs) > 1 {
 				row.address = mobileDeviceName(catalog.Name, catalog.Address)
 			}
@@ -517,14 +514,11 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 			switch {
 			case byWorkspace:
 				group = workspaceGroups[mobileclient.WorkspaceLocation{DeviceID: id, WorkspaceID: workspace.ID}]
-			case byManual:
-				group = 1
 			case byTime:
-				row.inputAt = catalog.Snapshot.SessionInputTimes[session.ID]
-				day := mobileclient.InputDay(row.inputAt, now)
+				day := mobileclient.InputDay(row.updatedAt, now)
 				group = 1 + int(day)
 				if day != mobileclient.SessionInputUnknown {
-					stamp := row.inputAt.In(now.Location())
+					stamp := row.updatedAt.In(now.Location())
 					format := "15:04"
 					if day == mobileclient.SessionInputEarlier {
 						format = "1月2日"
@@ -547,20 +541,25 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 			count++
 		}
 	}
-	if byTime {
-		for i := 1; i < len(groups)-1; i++ {
-			slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int { return b.inputAt.Compare(a.inputAt) })
-		}
-	} else if byWorkspace || byManual {
-		for _, group := range groups[1:] {
-			if len(group.rows) < 2 {
+	if flat {
+		slices.SortStableFunc(groups[0].rows, func(a, b mobileSessionRow) int {
+			return b.updatedAt.Compare(a.updatedAt)
+		})
+	} else {
+		for i := 1; i < len(groups); i++ {
+			if len(groups[i].rows) < 2 {
 				continue
 			}
-			workspace := group.rows[0].workspace
-			scope := mobileclient.WorkspaceLocation{DeviceID: workspace.DeviceID, WorkspaceID: workspace.ID}
-			ranks := navigationRanks(a.navigationOrder.SessionIDs(scope))
-			slices.SortStableFunc(group.rows, func(a, b mobileSessionRow) int {
-				return navigationRank(ranks, a.session.ID) - navigationRank(ranks, b.session.ID)
+			if byWorkspace {
+				workspace := groups[i].rows[0].workspace
+				scope := mobileclient.WorkspaceLocation{DeviceID: workspace.DeviceID, WorkspaceID: workspace.ID}
+				ranks := navigationRanks(a.navigationOrder.SessionIDs(scope))
+				slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int {
+					return navigationRank(ranks, a.session.ID) - navigationRank(ranks, b.session.ID)
+				})
+			}
+			slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int {
+				return b.updatedAt.Compare(a.updatedAt)
 			})
 		}
 	}

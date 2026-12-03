@@ -139,51 +139,6 @@ func (a *mobileApp) arrangeWorkspaces() {
 	})
 }
 
-func (a *mobileApp) arrangeableSessions(scope mobileclient.WorkspaceLocation) []mobileclient.SessionCatalogEntry {
-	catalog := a.sessionCatalog(scope.DeviceID)
-	sessions := mobileclient.BrowseSessionCatalog(catalog.Snapshot, scope, false)
-	return slices.DeleteFunc(sessions, func(entry mobileclient.SessionCatalogEntry) bool {
-		ref := app.SessionLocation{DeviceID: scope.DeviceID, WorkspaceID: scope.WorkspaceID, SessionID: entry.Session.ID}
-		return a.isSessionPinned(ref)
-	})
-}
-
-func (a *mobileApp) arrangeSessions(scope mobileclient.WorkspaceLocation) {
-	sessions := a.arrangeableSessions(scope)
-	ranks := navigationRanks(a.currentNavigationOrder().SessionIDs(scope))
-	slices.SortStableFunc(sessions, func(a, b mobileclient.SessionCatalogEntry) int {
-		return navigationRank(ranks, a.Session.ID) - navigationRank(ranks, b.Session.ID)
-	})
-	var rows []navigationOrderRow
-	var before []string
-	for _, entry := range sessions {
-		rows = append(rows, navigationOrderRow{Title: entry.Session.Title})
-		before = append(before, entry.Session.ID)
-	}
-	a.presentNavigationOrdering("排列会话", rows, func(indices []int) error {
-		after := make([]string, len(indices))
-		current := a.sessionCatalog(scope.DeviceID).Snapshot
-		for i, index := range indices {
-			after[i] = before[index]
-			ref := app.SessionLocation{DeviceID: scope.DeviceID, WorkspaceID: scope.WorkspaceID, SessionID: after[i]}
-			if _, _, ok := mobileclient.FindUnarchivedSession(current, ref); !ok || a.isSessionPinned(ref) {
-				return errors.New("会话已变化，请重新排列")
-			}
-		}
-		order, err := a.currentNavigationOrder().ReorderSessions(scope, before, after)
-		if err != nil {
-			return err
-		}
-		if err := a.saveNavigationOrder(order); err != nil {
-			return err
-		}
-		if a.filter == scope && !slices.Equal(before, after) {
-			a.setSessionGrouping(groupByManual, false)
-		}
-		return nil
-	})
-}
-
 func (a *mobileApp) arrangePins() {
 	var rows []navigationOrderRow
 	var before []app.SessionLocation

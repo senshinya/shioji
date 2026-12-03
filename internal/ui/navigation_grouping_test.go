@@ -379,6 +379,283 @@ func TestSidebarGroupingEmptyState(t *testing.T) {
 	}
 }
 
+func TestSidebarStatusGroupingAnimatesSessionMoves(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduced=%v", reduced), func(t *testing.T) {
+			m := layoutModel()
+			m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", DeviceID: "A", Name: "Example"}}
+			m.Snapshot.Sessions = []domain.Session{
+				{ID: "s-a", WorkspaceID: "w", Title: "Alpha idle", Status: domain.ExecutionIdle},
+				{ID: "s-b", WorkspaceID: "w", Title: "Beta idle", Status: domain.ExecutionIdle},
+				{ID: "s-c", WorkspaceID: "w", Title: "Gamma task", Status: domain.ExecutionIdle},
+			}
+			m.WorkspaceID = "w"
+			m.SessionID = "s-a"
+			m.Preferences.ReduceMotion = reduced
+			if err := m.SetNavigationGrouping(app.NavigationGroupStatus); err != nil {
+				t.Fatal(err)
+			}
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1280, 800)
+			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			ui.Advance(time.Second)
+
+			before, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("missing initial Gamma task row")
+			}
+			firstBefore, ok := ui.Find("Alpha idle")
+			if !ok {
+				t.Fatal("missing initial Alpha idle row")
+			}
+
+			// Move Gamma from 最近 into newly appearing 进行中.
+			m.Snapshot.Sessions[2].Status = domain.ExecutionRunning
+			ui.Frame()
+			frame0, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("Gamma task vanished on frame 0 when moving into a newly appearing status group")
+			}
+			if !reduced {
+				if math.Abs(float64(frame0.Y-before.Y)) > 0.5 {
+					t.Fatalf("frame 0 jumped from %g to %g", before.Y, frame0.Y)
+				}
+				if math.Abs(float64(frame0.H-before.H)) > 0.5 {
+					t.Fatalf("frame 0 squashed row height from %g to %g", before.H, frame0.H)
+				}
+			}
+
+			ui.Advance(65 * time.Millisecond)
+			ui.Frame()
+			middle, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("Gamma task missing mid-animation")
+			}
+			if !reduced {
+				if !(middle.Y < before.Y-1 && middle.Y > firstBefore.Y+1) {
+					t.Fatalf("status transition did not animate smoothly: before=%g middle=%g targetTop=%g", before.Y, middle.Y, firstBefore.Y)
+				}
+				if math.Abs(float64(middle.H-before.H)) > 0.5 {
+					t.Fatalf("mid-animation squashed row height from %g to %g", before.H, middle.H)
+				}
+			} else if math.Abs(float64(middle.Y-firstBefore.Y)) > 0.5 {
+				t.Fatalf("reduce motion did not land immediately at %g, got %g", firstBefore.Y, middle.Y)
+			}
+
+			// Mid-animation retarget: move Gamma from 进行中 into newly appearing 待我处理.
+			req := domain.PendingRequest{ID: "req-gamma", SessionID: "s-c", Kind: "approval", Title: "Allow", State: domain.RequestPending}
+			m.Snapshot.PendingRequests = []domain.PendingRequest{req}
+			m.Details["s-c"] = domain.SessionDetail{Session: m.Snapshot.Sessions[2], Requests: []domain.PendingRequest{req}}
+			ui.Frame()
+			retargeted, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("Gamma task vanished on mid-animation retarget into 待我处理")
+			}
+			if !reduced && math.Abs(float64(retargeted.Y-middle.Y)) > 1.5 {
+				t.Fatalf("retarget jumped from %g to %g", middle.Y, retargeted.Y)
+			}
+
+			ui.Advance(time.Second)
+			settled, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("Gamma task missing after settling in 待我处理")
+			}
+			attentionHeader, ok := ui.Find("分组：待我处理")
+			if !ok {
+				t.Fatal("missing 分组：待我处理 header")
+			}
+			recentHeader, ok := ui.Find("分组：最近")
+			if !ok {
+				t.Fatal("missing 分组：最近 header")
+			}
+			if _, stillRunning := ui.Find("分组：进行中"); stillRunning {
+				t.Fatal("empty 分组：进行中 header did not collapse away")
+			}
+			if !(attentionHeader.Y < settled.Y && settled.Y < recentHeader.Y) {
+				t.Fatalf("unexpected settled order: attention=%g gamma=%g recent=%g", attentionHeader.Y, settled.Y, recentHeader.Y)
+			}
+
+			// Move Gamma from 待我处理 into existing 最近 (clearing pending & marking completed+read).
+			m.Snapshot.PendingRequests = nil
+			m.Details["s-c"] = domain.SessionDetail{Session: m.Snapshot.Sessions[2]}
+			m.Snapshot.Sessions[2].Status = domain.ExecutionCompleted
+			ui.Frame()
+			ui.Advance(65 * time.Millisecond)
+			ui.Frame()
+			backMid, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("Gamma task missing while moving back to 最近")
+			}
+			if !reduced && !(backMid.Y > settled.Y+1 && backMid.Y < before.Y-1) {
+				t.Fatalf("return to 最近 did not animate smoothly: from=%g mid=%g target=%g", settled.Y, backMid.Y, before.Y)
+			}
+			ui.Advance(time.Second)
+			backEnd, ok := ui.Find("Gamma task")
+			if !ok {
+				t.Fatal("Gamma task missing after returning to 最近")
+			}
+			if math.Abs(float64(backEnd.Y-before.Y)) > 0.5 {
+				t.Fatalf("Gamma task did not settle back at %g, got %g", before.Y, backEnd.Y)
+			}
+		})
+	}
+}
+
+func TestSidebarTimeGroupingAnimatesSessionMoves(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduced=%v", reduced), func(t *testing.T) {
+			m := layoutModel()
+			m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", DeviceID: "A", Name: "Example"}}
+			m.Snapshot.Sessions = []domain.Session{
+				{ID: "s-y1", WorkspaceID: "w", Title: "Yesterday one", Status: domain.ExecutionIdle},
+				{ID: "s-y2", WorkspaceID: "w", Title: "Yesterday two", Status: domain.ExecutionIdle},
+				{ID: "s-e1", WorkspaceID: "w", Title: "Earlier task", Status: domain.ExecutionIdle},
+			}
+			m.WorkspaceID = "w"
+			m.SessionID = "s-y1"
+			m.Preferences.ReduceMotion = reduced
+			if err := m.SetNavigationGrouping(app.NavigationGroupTime); err != nil {
+				t.Fatal(err)
+			}
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1280, 800)
+			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			ui.Frame()
+			now := v.frameTime.In(time.Local)
+			today := app.StartOfDay(now)
+			m.Snapshot.SessionInputTimes = map[string]time.Time{
+				"s-y1": today.AddDate(0, 0, -1).Add(18 * time.Hour),
+				"s-y2": today.AddDate(0, 0, -1).Add(10 * time.Hour),
+				"s-e1": today.AddDate(0, 0, -5).Add(9 * time.Hour),
+			}
+			ui.Advance(time.Second)
+
+			if _, hasToday := ui.Find("分组：今天"); hasToday {
+				t.Fatal("今天 should initially be hidden")
+			}
+			before, ok := ui.Find("Earlier task")
+			if !ok {
+				t.Fatal("missing initial Earlier task row")
+			}
+			topBefore, ok := ui.Find("Yesterday one")
+			if !ok {
+				t.Fatal("missing initial Yesterday one row")
+			}
+
+			// New user message promotes Earlier task from 更早 into newly appearing 今天.
+			sentAt := v.frameTime.In(time.Local)
+			if err := m.ApplyEvent(domain.Event{
+				Sequence:  m.Sequence + 1,
+				Type:      "submission",
+				SessionID: "s-e1",
+				Item:      &domain.Item{ID: "msg-1", Kind: "user", SentAt: &sentAt},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			frame0, ok := ui.Find("Earlier task")
+			if !ok {
+				t.Fatal("Earlier task vanished on frame 0 when moving into newly appearing 今天")
+			}
+			if !reduced {
+				if math.Abs(float64(frame0.Y-before.Y)) > 0.5 {
+					t.Fatalf("frame 0 jumped from %g to %g", before.Y, frame0.Y)
+				}
+				if math.Abs(float64(frame0.H-before.H)) > 0.5 {
+					t.Fatalf("frame 0 squashed row height from %g to %g", before.H, frame0.H)
+				}
+			}
+
+			ui.Advance(65 * time.Millisecond)
+			ui.Frame()
+			middle, ok := ui.Find("Earlier task")
+			if !ok {
+				t.Fatal("Earlier task missing mid-animation")
+			}
+			if !reduced {
+				if !(middle.Y < before.Y-1 && middle.Y > topBefore.Y+1) {
+					t.Fatalf("time transition did not animate smoothly: before=%g middle=%g targetTop=%g", before.Y, middle.Y, topBefore.Y)
+				}
+				if math.Abs(float64(middle.H-before.H)) > 0.5 {
+					t.Fatalf("mid-animation squashed row height from %g to %g", before.H, middle.H)
+				}
+			} else if math.Abs(float64(middle.Y-topBefore.Y)) > 0.5 {
+				t.Fatalf("reduce motion did not land immediately at %g, got %g", topBefore.Y, middle.Y)
+			}
+
+			// Mid-animation retarget: a newer message on Yesterday two moves it above Earlier task inside 今天.
+			sentAt2 := sentAt.Add(time.Second)
+			if err := m.ApplyEvent(domain.Event{
+				Sequence:  m.Sequence + 1,
+				Type:      "submission",
+				SessionID: "s-y2",
+				Item:      &domain.Item{ID: "msg-2", Kind: "user", SentAt: &sentAt2},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			retargeted, ok := ui.Find("Earlier task")
+			if !ok {
+				t.Fatal("Earlier task missing after retarget")
+			}
+			if !reduced && math.Abs(float64(retargeted.Y-middle.Y)) > 1.5 {
+				t.Fatalf("retarget jumped from %g to %g", middle.Y, retargeted.Y)
+			}
+
+			ui.Advance(time.Second)
+			todayHeader, ok := ui.Find("分组：今天")
+			if !ok {
+				t.Fatal("missing 分组：今天 header")
+			}
+			y2Final, ok := ui.Find("Yesterday two")
+			if !ok {
+				t.Fatal("missing Yesterday two")
+			}
+			e1Final, ok := ui.Find("Earlier task")
+			if !ok {
+				t.Fatal("missing Earlier task")
+			}
+			yesterdayHeader, ok := ui.Find("分组：昨天")
+			if !ok {
+				t.Fatal("missing 分组：昨天 header")
+			}
+			if _, stillEarlier := ui.Find("分组：更早"); stillEarlier {
+				t.Fatal("empty 分组：更早 header did not collapse away")
+			}
+			if !(todayHeader.Y < y2Final.Y && y2Final.Y < e1Final.Y && e1Final.Y < yesterdayHeader.Y) {
+				t.Fatalf("unexpected settled order: today=%g y2=%g e1=%g yesterday=%g", todayHeader.Y, y2Final.Y, e1Final.Y, yesterdayHeader.Y)
+			}
+
+			// Reorder within existing 今天 group.
+			sentAt3 := sentAt.Add(2 * time.Second)
+			if err := m.ApplyEvent(domain.Event{
+				Sequence:  m.Sequence + 1,
+				Type:      "submission",
+				SessionID: "s-e1",
+				Item:      &domain.Item{ID: "msg-3", Kind: "user", SentAt: &sentAt3},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			ui.Advance(65 * time.Millisecond)
+			ui.Frame()
+			withinMid, ok := ui.Find("Earlier task")
+			if !ok {
+				t.Fatal("Earlier task missing during within-group reorder")
+			}
+			if !reduced && !(withinMid.Y < e1Final.Y-1 && withinMid.Y > y2Final.Y+1) {
+				t.Fatalf("within-group reorder did not animate smoothly: from=%g mid=%g target=%g", e1Final.Y, withinMid.Y, y2Final.Y)
+			}
+			ui.Advance(time.Second)
+			e1Top, _ := ui.Find("Earlier task")
+			y2Second, _ := ui.Find("Yesterday two")
+			if !(e1Top.Y < y2Second.Y) {
+				t.Fatalf("within-group reorder settled in wrong order: e1=%g y2=%g", e1Top.Y, y2Second.Y)
+			}
+		})
+	}
+}
+
 func TestSidebarGroupingVisualAlignmentAndScreenshots(t *testing.T) {
 	for _, mode := range []app.NavigationGrouping{app.NavigationGroupWorkspace, app.NavigationGroupStatus, app.NavigationGroupTime} {
 		for _, dark := range []bool{false, true} {
@@ -499,5 +776,271 @@ func TestSidebarGroupingVisualAlignmentAndScreenshots(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestSidebarAllGroupingModesSortByUpdateTimeDescending(t *testing.T) {
+	assertVerticalOrder := func(t *testing.T, ui *n.Tester, labels []string) {
+		t.Helper()
+		var prevY float32 = -1
+		for _, label := range labels {
+			box, ok := ui.Find(label)
+			if !ok {
+				t.Fatalf("missing sidebar element %q; texts=%v", label, ui.Texts())
+			}
+			if box.Y <= prevY {
+				t.Fatalf("element %q at Y=%g not below previous Y=%g", label, box.Y, prevY)
+			}
+			prevY = box.Y
+		}
+	}
+
+	t.Run("workspace", func(t *testing.T) {
+		m := layoutModel()
+		m.LocalDeviceID = "A"
+		m.Snapshot.DeviceID = "A"
+		m.Snapshot.Workspaces = []domain.Workspace{
+			{ID: "w1", DeviceID: "A", Name: "Workspace One"},
+			{ID: "w2", DeviceID: "A", Name: "Workspace Two"},
+		}
+		base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+		m.Snapshot.Sessions = []domain.Session{
+			{ID: "w1-zero", WorkspaceID: "w1", Title: "W1 Zero", Status: domain.ExecutionIdle},
+			{ID: "w1-old", WorkspaceID: "w1", Title: "W1 Old", Status: domain.ExecutionCompleted},
+			{ID: "w1-completed", WorkspaceID: "w1", Title: "W1 Completed Newest", Status: domain.ExecutionCompleted, Completion: &domain.ReplyCompletion{CompletedAt: base.Add(30 * time.Minute)}},
+			{ID: "w1-mid", WorkspaceID: "w1", Title: "W1 Mid", Status: domain.ExecutionRunning},
+			{ID: "w2-old", WorkspaceID: "w2", Title: "W2 Old", Status: domain.ExecutionIdle},
+			{ID: "w2-new", WorkspaceID: "w2", Title: "W2 New", Status: domain.ExecutionIdle},
+		}
+		m.Snapshot.SessionInputTimes = map[string]time.Time{
+			"w1-old":       base.Add(5 * time.Minute),
+			"w1-completed": base.Add(2 * time.Minute),
+			"w1-mid":       base.Add(15 * time.Minute),
+			"w2-old":       base.Add(1 * time.Minute),
+			"w2-new":       base.Add(25 * time.Minute),
+		}
+		m.WorkspaceID = "w1"
+		m.SessionID = "w1-old"
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1280, 900)
+		ui.Advance(time.Second)
+
+		assertVerticalOrder(t, ui, []string{
+			"Workspace One",
+			"W1 Completed Newest",
+			"W1 Mid",
+			"W1 Old",
+			"W1 Zero",
+			"Workspace Two",
+			"W2 New",
+			"W2 Old",
+		})
+	})
+
+	t.Run("status", func(t *testing.T) {
+		m := layoutModel()
+		m.LocalDeviceID = "A"
+		m.Snapshot.DeviceID = "A"
+		m.Snapshot.Workspaces = []domain.Workspace{
+			{ID: "w1", DeviceID: "A", Name: "Workspace One"},
+			{ID: "w2", DeviceID: "B", Name: "Workspace Two"},
+		}
+		base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+		m.Snapshot.Sessions = []domain.Session{
+			// 待我处理
+			{ID: "att-old", WorkspaceID: "w1", Title: "Att Old", Status: domain.ExecutionRunning},
+			{ID: "att-new", WorkspaceID: "w2", Title: "Att New", Status: domain.ExecutionRunning},
+			// 进行中
+			{ID: "run-old", WorkspaceID: "w1", Title: "Run Old", Status: domain.ExecutionRunning},
+			{ID: "run-new", WorkspaceID: "w2", Title: "Run New", Status: domain.ExecutionRunning},
+			// 刚完成
+			{ID: "cmp-old", WorkspaceID: "w1", Title: "Cmp Old", Status: domain.ExecutionCompleted, Completion: &domain.ReplyCompletion{CompletedAt: base.Add(10 * time.Minute)}},
+			{ID: "cmp-new", WorkspaceID: "w2", Title: "Cmp New", Status: domain.ExecutionCompleted, Completion: &domain.ReplyCompletion{CompletedAt: base.Add(40 * time.Minute)}},
+			// 最近
+			{ID: "rec-zero", WorkspaceID: "w1", Title: "Rec Zero", Status: domain.ExecutionIdle},
+			{ID: "rec-old", WorkspaceID: "w1", Title: "Rec Old", Status: domain.ExecutionIdle},
+			{ID: "rec-completed", WorkspaceID: "w2", Title: "Rec Completed Newest", Status: domain.ExecutionCompleted, Completion: &domain.ReplyCompletion{CompletedAt: base.Add(50 * time.Minute)}},
+			{ID: "rec-mid", WorkspaceID: "w2", Title: "Rec Mid", Status: domain.ExecutionIdle},
+		}
+		for _, id := range []string{"att-old", "att-new"} {
+			req := domain.PendingRequest{ID: "req-" + id, SessionID: id, Kind: "approval", Title: "Allow", State: domain.RequestPending}
+			m.Snapshot.PendingRequests = append(m.Snapshot.PendingRequests, req)
+			m.Details[id] = domain.SessionDetail{Requests: []domain.PendingRequest{req}}
+		}
+		m.CompletedReplies = map[string]app.CompletedReply{
+			"cmp-old": {Unread: true},
+			"cmp-new": {Unread: true},
+		}
+		m.Snapshot.SessionInputTimes = map[string]time.Time{
+			"att-old":       base.Add(1 * time.Minute),
+			"att-new":       base.Add(20 * time.Minute),
+			"run-old":       base.Add(2 * time.Minute),
+			"run-new":       base.Add(25 * time.Minute),
+			"cmp-old":       base.Add(5 * time.Minute),
+			"cmp-new":       base.Add(1 * time.Minute),
+			"rec-old":       base.Add(3 * time.Minute),
+			"rec-completed": base.Add(1 * time.Minute),
+			"rec-mid":       base.Add(15 * time.Minute),
+		}
+		if err := m.SetNavigationGrouping(app.NavigationGroupStatus); err != nil {
+			t.Fatal(err)
+		}
+		m.WorkspaceID = "w1"
+		m.SessionID = "rec-old"
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1280, 1000)
+		ui.Advance(time.Second)
+
+		assertVerticalOrder(t, ui, []string{
+			"分组：待我处理",
+			"Att New",
+			"Att Old",
+			"分组：进行中",
+			"Run New",
+			"Run Old",
+			"分组：刚完成",
+			"Cmp New",
+			"Cmp Old",
+			"分组：最近",
+			"Rec Completed Newest",
+			"Rec Mid",
+			"Rec Old",
+			"Rec Zero",
+		})
+	})
+
+	t.Run("time-uses-completion-when-newer", func(t *testing.T) {
+		m := layoutModel()
+		m.LocalDeviceID = "A"
+		m.Snapshot.DeviceID = "A"
+		m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", DeviceID: "A", Name: "Example"}}
+		m.Snapshot.Sessions = []domain.Session{
+			{ID: "input-today", WorkspaceID: "w", Title: "Input Today", Status: domain.ExecutionRunning},
+			{ID: "completed-today", WorkspaceID: "w", Title: "Completed Today", Status: domain.ExecutionCompleted},
+		}
+		if err := m.SetNavigationGrouping(app.NavigationGroupTime); err != nil {
+			t.Fatal(err)
+		}
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1280, 800)
+		ui.Frame()
+		today := app.StartOfDay(v.frameTime.In(time.Local))
+		m.Snapshot.Sessions[1].Completion = &domain.ReplyCompletion{CompletedAt: today.Add(11*time.Hour + 30*time.Minute)}
+		m.Snapshot.SessionInputTimes = map[string]time.Time{
+			"input-today":     today.Add(10*time.Hour + 15*time.Minute),
+			"completed-today": today.AddDate(0, 0, -1).Add(23 * time.Hour),
+		}
+		ui.Frame()
+		ui.Advance(time.Second)
+
+		assertVerticalOrder(t, ui, []string{
+			"分组：今天",
+			"Completed Today",
+			"Input Today",
+		})
+		if !ui.HasText("11:30") || !ui.HasText("10:15") {
+			t.Fatalf("missing updated time labels: %v", ui.Texts())
+		}
+	})
+}
+
+func TestSidebarWorkspaceModeDisablesManualSessionReorder(t *testing.T) {
+	m := navigationFixture()
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		"s":              base.Add(20 * time.Minute),
+		"other":          base.Add(10 * time.Minute),
+		"remote-session": base.Add(30 * time.Minute),
+	}
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+
+	// Non-pinned session context menu in workspace mode hides manual reorder.
+	if err := ui.RightClick("Other session"); err != nil {
+		t.Fatal(err)
+	}
+	if ui.HasText("上移一位") || ui.HasText("下移一位") {
+		t.Fatal("non-pinned session in workspace mode should not offer manual reorder")
+	}
+	ui.Key(0, n.KeyEscape)
+	ui.Advance(time.Second)
+
+	// Alt+Up on a non-pinned session does not reorder it.
+	if err := ui.Click("Other session"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Key(n.Alt, n.KeyUp)
+	ui.Advance(300 * time.Millisecond)
+	first, _ := ui.Find("Layout")
+	second, _ := ui.Find("Other session")
+	if first.Y >= second.Y {
+		t.Fatalf("Alt+Up unexpectedly reordered non-pinned session: first=%v second=%v", first, second)
+	}
+
+	// Dragging a non-pinned session onto its sibling is rejected with pin hint.
+	ui.Press(second.X+60, second.Y+second.H/2)
+	ui.Move(first.X+60, first.Y+2)
+	ui.Advance(100 * time.Millisecond)
+	if !ui.HasText("拖到置顶区固定") {
+		t.Fatalf("expected pin drag hint in workspace mode, got %v", ui.Texts())
+	}
+	ui.Release(first.X+60, first.Y+2)
+	ui.Advance(300 * time.Millisecond)
+	firstAfter, _ := ui.Find("Layout")
+	secondAfter, _ := ui.Find("Other session")
+	if firstAfter.Y >= secondAfter.Y {
+		t.Fatalf("within-workspace drag unexpectedly reordered sessions: first=%v second=%v", firstAfter, secondAfter)
+	}
+}
+
+func TestSidebarStatusGroupingAnimatesWithinBucketUpdateTimeSort(t *testing.T) {
+	m := layoutModel()
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", DeviceID: "A", Name: "Example"}}
+	base := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	m.Snapshot.Sessions = []domain.Session{
+		{ID: "s-1", WorkspaceID: "w", Title: "Alpha idle", Status: domain.ExecutionIdle},
+		{ID: "s-2", WorkspaceID: "w", Title: "Beta idle", Status: domain.ExecutionIdle},
+		{ID: "s-3", WorkspaceID: "w", Title: "Gamma idle", Status: domain.ExecutionIdle},
+	}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		"s-1": base.Add(30 * time.Minute),
+		"s-2": base.Add(20 * time.Minute),
+		"s-3": base.Add(10 * time.Minute),
+	}
+	if err := m.SetNavigationGrouping(app.NavigationGroupStatus); err != nil {
+		t.Fatal(err)
+	}
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+
+	topBefore, _ := ui.Find("Alpha idle")
+	before, _ := ui.Find("Gamma idle")
+	if before.Y <= topBefore.Y {
+		t.Fatalf("initial order wrong: alpha=%v gamma=%v", topBefore, before)
+	}
+
+	sentAt := base.Add(40 * time.Minute)
+	if err := m.ApplyEvent(domain.Event{
+		Sequence:  m.Sequence + 1,
+		Type:      "submission",
+		SessionID: "s-3",
+		Item:      &domain.Item{ID: "msg-gamma", Kind: "user", SentAt: &sentAt},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	ui.Advance(65 * time.Millisecond)
+	ui.Frame()
+	mid, _ := ui.Find("Gamma idle")
+	if !(mid.Y < before.Y-1 && mid.Y > topBefore.Y+1) {
+		t.Fatalf("within-bucket update-time promotion did not animate smoothly: before=%g mid=%g target=%g", before.Y, mid.Y, topBefore.Y)
+	}
+	ui.Advance(time.Second)
+	gammaFinal, _ := ui.Find("Gamma idle")
+	alphaFinal, _ := ui.Find("Alpha idle")
+	if gammaFinal.Y >= alphaFinal.Y {
+		t.Fatalf("gamma did not settle above alpha: gamma=%v alpha=%v", gammaFinal, alphaFinal)
 	}
 }

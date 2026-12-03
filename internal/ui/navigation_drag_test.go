@@ -59,7 +59,9 @@ func TestWorkspaceDragPreviewSettlesWhilePointerIsStationary(t *testing.T) {
 func TestNavigationDragUsesVisibleInsertionAfterLongListScroll(t *testing.T) {
 	m := navigationFixture()
 	for i := 0; i < 500; i++ {
-		m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{ID: fmt.Sprint("history-", i), WorkspaceID: "w", Title: fmt.Sprint("History ", i), Status: "completed"})
+		id := fmt.Sprint("history-", i)
+		m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{ID: id, WorkspaceID: "w", Title: fmt.Sprint("History ", i), Status: "completed"})
+		m.Navigation.Pinned = append(m.Navigation.Pinned, app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: id})
 	}
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
@@ -72,18 +74,18 @@ func TestNavigationDragUsesVisibleInsertionAfterLongListScroll(t *testing.T) {
 	}
 	from, ok := ui.Find("History 499")
 	if !ok {
-		t.Fatal("last local row not rendered")
+		t.Fatal("last pinned row not rendered")
 	}
 	to, ok := ui.Find("History 498")
 	if !ok {
-		t.Fatal("target local row not rendered")
+		t.Fatal("target pinned row not rendered")
 	}
 	ui.Press(from.X+60, from.Y+14)
 	ui.Move(to.X+60, to.Y+2)
 	ui.Advance(80 * time.Millisecond)
 	ui.Release(to.X+60, to.Y+2)
 	ui.Advance(300 * time.Millisecond)
-	got := m.NavigationSessions(m.Snapshot.Workspaces[0])
+	got := m.NavigationPins()
 	tail := got[len(got)-2:]
 	if tail[0].ID != "history-499" || tail[1].ID != "history-498" {
 		t.Fatal("virtual scroll moved before the wrong row", tail[0].ID, tail[1].ID)
@@ -92,6 +94,9 @@ func TestNavigationDragUsesVisibleInsertionAfterLongListScroll(t *testing.T) {
 
 func TestNavigationDragMakesRoomAndOnlyDropCommits(t *testing.T) {
 	m := navigationFixture()
+	m.ObserveNavigation()
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "s"}, true)
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "other"}, true)
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.Advance(time.Second)
@@ -110,7 +115,7 @@ func TestNavigationDragMakesRoomAndOnlyDropCommits(t *testing.T) {
 	}
 	ui.Release(first.X+60, first.Y+2)
 	ui.Advance(300 * time.Millisecond)
-	if got := m.NavigationSessions(m.Snapshot.Workspaces[0]); got[0].ID != "other" {
+	if got := m.NavigationPins(); got[0].ID != "other" {
 		t.Fatal("drop did not apply order", got)
 	}
 	if m.SessionID != "s" || m.Drafts["session:s"] != "ordinary draft" {
@@ -231,6 +236,9 @@ func TestEmptyGlobalPinDropAndWorkspaceDragPreservePinOrder(t *testing.T) {
 // New events may change status while held; that must not be mistaken for a new drag.
 func TestNavigationDragAllowsActivityUpdateWithoutChangingAcceptedContext(t *testing.T) {
 	m := navigationFixture()
+	m.ObserveNavigation()
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "s"}, true)
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "other"}, true)
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.Advance(time.Second)
@@ -242,13 +250,16 @@ func TestNavigationDragAllowsActivityUpdateWithoutChangingAcceptedContext(t *tes
 	ui.Frame()
 	ui.Release(first.X+60, first.Y+2)
 	ui.Advance(300 * time.Millisecond)
-	if got := m.NavigationSessions(m.Snapshot.Workspaces[0]); got[0].ID != "other" || got[1].Status != "running" {
+	if got := m.NavigationPins(); got[0].ID != "other" || got[1].Status != "running" {
 		t.Fatal("activity canceled order or reverted runtime", got)
 	}
 }
 
 func TestNavigationDragReducedMotionSettlesWithoutResidualShift(t *testing.T) {
 	m := navigationFixture()
+	m.ObserveNavigation()
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "s"}, true)
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "other"}, true)
 	m.Preferences.ReduceMotion = true
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)

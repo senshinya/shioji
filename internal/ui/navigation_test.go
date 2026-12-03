@@ -206,6 +206,11 @@ func TestNavigationMoveSkipsArchivedNeighbors(t *testing.T) {
 		t.Run(direction, func(t *testing.T) {
 			m := navigationFixture()
 			m.Snapshot.Sessions = append(m.Snapshot.Sessions[:1], append([]domain.Session{{ID: "archived", WorkspaceID: "w", Title: "Archived", Status: "completed", Archived: true}}, m.Snapshot.Sessions[1:]...)...)
+			m.Navigation.Pinned = []app.SessionLocation{
+				{DeviceID: "A", WorkspaceID: "w", SessionID: "s"},
+				{DeviceID: "A", WorkspaceID: "w", SessionID: "archived"},
+				{DeviceID: "A", WorkspaceID: "w", SessionID: "other"},
+			}
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1280, 800)
 			ui.Advance(time.Second)

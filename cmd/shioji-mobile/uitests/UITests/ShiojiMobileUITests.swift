@@ -8706,12 +8706,9 @@ final class ShiojiMobileUITests: XCTestCase {
         app.buttons["切换会话范围"].tap()
         choose("Shioji iOS · Studio Display Mac")
         views()
-        choose("排列会话")
-        moveBefore("整理键盘交互和阅读位置", "检查移动端会话体验", in: "排列会话")
-        let first = app.buttons["整理键盘交互和阅读位置"].firstMatch
-        let second = app.buttons["检查移动端会话体验"].firstMatch
-        XCTAssertTrue(first.exists && second.exists)
-        XCTAssertLessThan(first.frame.midY, second.frame.midY)
+        XCTAssertFalse(app.descendants(matching: .any)["排列会话"].firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.descendants(matching: .any)["按手动顺序"].firstMatch.exists)
+        choose("按状态分组")
         XCTAssertFalse(app.buttons["核对本轮后台任务"].exists)
     }
 

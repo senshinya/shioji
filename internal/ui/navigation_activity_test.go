@@ -64,16 +64,19 @@ func TestUserMessagePromotionCancelsAStaleSidebarDrop(t *testing.T) {
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1280, 800)
 	ui.Advance(time.Second)
-	first, _ := ui.Find("Layout")
+	target, _ := ui.Find("工作区")
 	row, _ := ui.Find("Other session")
 	ui.Press(row.X+50, row.Y+row.H/2)
-	ui.Move(first.X+50, first.Y+2)
+	ui.Move(target.X+40, target.Y+5)
 	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "submission", SessionID: "third", Item: &domain.Item{ID: "new-during-drag", Kind: "user"}}); err != nil {
 		t.Fatal(err)
 	}
 	ui.Frame()
-	ui.Release(first.X+50, first.Y+2)
+	ui.Release(target.X+40, target.Y+5)
 	ui.Advance(300 * time.Millisecond)
+	if len(m.Navigation.Pinned) != 0 {
+		t.Fatal("a stale pin drop survived an incoming user-message order change", m.Navigation.Pinned)
+	}
 	if got := m.NavigationSessions(m.Snapshot.Workspaces[0]); len(got) == 0 || got[0].ID != "third" {
 		t.Fatal("a stale drop overwrote the incoming user-message order", got)
 	}

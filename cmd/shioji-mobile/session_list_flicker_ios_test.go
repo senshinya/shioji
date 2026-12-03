@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
@@ -230,5 +232,86 @@ func TestApplyArchiveResultsUpdateSnapshotMonotonically(t *testing.T) {
 	}
 	if root.filter != (mobileclient.WorkspaceLocation{}) {
 		t.Fatalf("archiving filtered workspace did not reset browse scope: got %+v", root.filter)
+	}
+}
+
+func TestSessionListRowsSortEveryGroupByUpdatedAtDescending(t *testing.T) {
+	root, dev := newSessionListTestApp(t, 0)
+	ws := domain.Workspace{ID: "ws-1", DeviceID: "dev-a", Name: "Shioji", Revision: 1}
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	dev.model.Snapshot.Workspaces = []domain.Workspace{ws}
+	dev.model.Snapshot.Sessions = []domain.Session{
+		{ID: "pin-1", WorkspaceID: ws.ID, Title: "置顶 1", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "pin-2", WorkspaceID: ws.ID, Title: "置顶 2", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "idle-old", WorkspaceID: ws.ID, Title: "旧空闲", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "idle-comp", WorkspaceID: ws.ID, Title: "刚完成更新", Revision: 1, Status: domain.ExecutionIdle, Completion: &domain.ReplyCompletion{CompletedAt: now.Add(-5 * time.Minute)}, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "idle-zero", WorkspaceID: ws.ID, Title: "无时间", Revision: 1, Status: domain.ExecutionIdle, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "run-old", WorkspaceID: ws.ID, Title: "旧运行", Revision: 1, Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+		{ID: "run-new", WorkspaceID: ws.ID, Title: "新运行", Revision: 1, Status: domain.ExecutionRunning, Context: domain.LaunchContext{DeviceID: "dev-a"}},
+	}
+	dev.model.Snapshot.SessionInputTimes = map[string]time.Time{
+		"pin-1":     now.Add(-60 * time.Minute),
+		"pin-2":     now.Add(-1 * time.Minute),
+		"idle-old":  now.Add(-20 * time.Minute),
+		"idle-comp": now.Add(-30 * time.Minute),
+		"run-old":   now.Add(-40 * time.Minute),
+		"run-new":   now.Add(-10 * time.Minute),
+	}
+	root.sessionPins = []app.SessionLocation{
+		{DeviceID: "dev-a", WorkspaceID: ws.ID, SessionID: "pin-1"},
+		{DeviceID: "dev-a", WorkspaceID: ws.ID, SessionID: "pin-2"},
+	}
+
+	rowIDs := func(rows []mobileSessionRow) []string {
+		ids := make([]string, len(rows))
+		for i, row := range rows {
+			ids[i] = row.session.ID
+		}
+		return ids
+	}
+
+	catalogs := root.browseCatalogs()
+	workspaces := root.orderedWorkspaces(catalogs)
+
+	// Legacy saved "manual" falls back to status grouping.
+	root.sessionGroupings.Workspace = sessionGrouping("manual")
+	if got := root.groupingForScope(false); got != groupByStatus {
+		t.Fatalf("legacy manual grouping = %q, want %q", got, groupByStatus)
+	}
+
+	// Status grouping: pinned keeps manual order; running & recent sort by updatedAt desc.
+	root.sessionGroupings.Global = groupByStatus
+	statusGroups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
+	if got := rowIDs(statusGroups[0].rows); !slices.Equal(got, []string{"pin-1", "pin-2"}) {
+		t.Fatalf("pinned order = %v, want [pin-1 pin-2]", got)
+	}
+	if got := rowIDs(statusGroups[2].rows); !slices.Equal(got, []string{"run-new", "run-old"}) {
+		t.Fatalf("running order = %v, want [run-new run-old]", got)
+	}
+	if got := rowIDs(statusGroups[4].rows); !slices.Equal(got, []string{"idle-comp", "idle-old", "idle-zero"}) {
+		t.Fatalf("recent order = %v, want [idle-comp idle-old idle-zero]", got)
+	}
+
+	// Workspace grouping: every workspace group sorts by updatedAt desc (including completion time).
+	root.sessionGroupings.Global = groupByWorkspace
+	wsGroups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
+	if got := rowIDs(wsGroups[1].rows); !slices.Equal(got, []string{"idle-comp", "run-new", "idle-old", "run-old", "idle-zero"}) {
+		t.Fatalf("workspace order = %v, want [idle-comp run-new idle-old run-old idle-zero]", got)
+	}
+
+	// Time grouping: uses updatedAt (so idle-comp with newer CompletedAt sorts first in today).
+	root.sessionGroupings.Global = groupByTime
+	timeGroups, _ := root.sessionListRows(catalogs, workspaces, true, now, false)
+	if got := rowIDs(timeGroups[1].rows); !slices.Equal(got, []string{"idle-comp", "run-new", "idle-old", "run-old"}) {
+		t.Fatalf("today order = %v, want [idle-comp run-new idle-old run-old]", got)
+	}
+	if got := rowIDs(timeGroups[4].rows); !slices.Equal(got, []string{"idle-zero"}) {
+		t.Fatalf("unknown time order = %v, want [idle-zero]", got)
+	}
+
+	// Flat search list sorts all sessions by updatedAt desc.
+	flatGroups, _ := root.sessionListRows(catalogs, nil, false, now, true)
+	if got := rowIDs(flatGroups[0].rows); !slices.Equal(got, []string{"pin-2", "idle-comp", "run-new", "idle-old", "run-old", "pin-1", "idle-zero"}) {
+		t.Fatalf("flat order = %v, want [pin-2 idle-comp run-new idle-old run-old pin-1 idle-zero]", got)
 	}
 }

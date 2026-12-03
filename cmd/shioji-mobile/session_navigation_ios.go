@@ -50,7 +50,6 @@ const (
 	groupByStatus    sessionGrouping = "status"
 	groupByTime      sessionGrouping = "time"
 	groupByWorkspace sessionGrouping = "workspace"
-	groupByManual    sessionGrouping = "manual"
 )
 
 type sessionGroupingSettings struct {
@@ -63,7 +62,7 @@ func (a *mobileApp) groupingForScope(global bool) sessionGrouping {
 	if global {
 		group = a.sessionGroupings.Global
 	}
-	if group == groupByTime || global && group == groupByWorkspace || !global && group == groupByManual {
+	if group == groupByTime || global && group == groupByWorkspace {
 		return group
 	}
 	return groupByStatus

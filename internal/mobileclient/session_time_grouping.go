@@ -2,6 +2,7 @@ package mobileclient
 
 import (
 	"shioji/internal/app"
+	"shioji/internal/domain"
 	"time"
 )
 
@@ -20,4 +21,8 @@ func StartOfDay(now time.Time) time.Time {
 
 func InputDay(stamp, now time.Time) SessionInputDay {
 	return app.InputDay(stamp, now)
+}
+
+func SessionUpdatedAt(s domain.Session, inputTimes map[string]time.Time) time.Time {
+	return app.SessionUpdatedAt(s, inputTimes)
 }

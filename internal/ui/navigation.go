@@ -189,7 +189,7 @@ func (v *View) revealNavigationSession(s domain.Session) {
 		if now.IsZero() {
 			now = time.Now()
 		}
-		day := app.InputDay(v.Model.Snapshot.SessionInputTimes[s.ID], now.In(time.Local))
+		day := app.InputDay(v.Model.SessionUpdatedAt(s), now.In(time.Local))
 		delete(v.collapsedGroups, navigationTimeGroupKey(day))
 	}
 	v.navReveal = s.ID
@@ -290,18 +290,10 @@ func (v *View) syncNavigationSave(saved []byte, err error) bool {
 }
 func (v *View) navigationMove(ref app.SessionLocation, delta int) {
 	m := v.persistenceModel()
-	var items []domain.Session
-	if m.SessionPinned(ref) {
-		items = m.NavigationPins()
-	} else {
-		for _, w := range m.Snapshot.Workspaces {
-			if w.DeviceID == ref.DeviceID && w.ID == ref.WorkspaceID {
-				items = m.NavigationSessions(w)
-				break
-			}
-		}
+	if !m.SessionPinned(ref) {
+		return
 	}
-	items = slices.DeleteFunc(items, func(s domain.Session) bool { return s.Archived })
+	items := slices.DeleteFunc(m.NavigationPins(), func(s domain.Session) bool { return s.Archived })
 	at := -1
 	for i, s := range items {
 		if s.ID == ref.SessionID {
@@ -318,8 +310,7 @@ func (v *View) navigationMove(ref app.SessionLocation, delta int) {
 	} else if at+2 < len(items) {
 		before, _ = m.NavigationSessionLocation(items[at+2].ID)
 	}
-	pinned := m.SessionPinned(ref)
-	v.navigationChange(func(m *app.Model) error { return m.MoveNavigationSession(ref, before, pinned) })
+	v.navigationChange(func(m *app.Model) error { return m.MoveNavigationSession(ref, before, true) })
 }
 func (v *View) navigationMenu(menu *n.Menu, s domain.Session, ref app.SessionLocation) {
 	m := v.persistenceModel()
@@ -331,7 +322,7 @@ func (v *View) navigationMenu(menu *n.Menu, s domain.Session, ref app.SessionLoc
 	if menu.Item(label).Disabled(s.Archived && !pinned).Chosen() {
 		v.navigationChange(func(m *app.Model) error { return m.SetSessionPinned(ref, !pinned) })
 	}
-	if pinned || m.Navigation.EffectiveGrouping() == app.NavigationGroupWorkspace {
+	if pinned {
 		if menu.Item("上移一位").Disabled(s.Archived).Chosen() {
 			v.navigationMove(ref, -1)
 		}
@@ -438,7 +429,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 		workspace domain.Workspace
 		session   domain.Session
 		ref       app.SessionLocation
-		inputAt   time.Time
+		updatedAt time.Time
 		dateLabel string
 		shown     bool
 		presence  float32
@@ -480,15 +471,15 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 				workspace: w,
 				session:   s,
 				ref:       ref,
+				updatedAt: m.SessionUpdatedAt(s),
 				shown:     shown[ref],
 				presence:  presence[ref],
 			}
 			var key string
 			if grouping == app.NavigationGroupTime {
-				item.inputAt = m.Snapshot.SessionInputTimes[s.ID]
-				day := app.InputDay(item.inputAt, now)
+				day := app.InputDay(item.updatedAt, now)
 				key = navigationTimeGroupKey(day)
-				item.dateLabel = navigationSessionDateLabel(item.inputAt, now, day)
+				item.dateLabel = navigationSessionDateLabel(item.updatedAt, now, day)
 			} else {
 				statusSession := s
 				statusPending := v.pendingCount(s.ID)
@@ -512,20 +503,15 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			}
 		}
 	}
-	if grouping == app.NavigationGroupTime {
-		for i := 0; i < len(buckets)-1; i++ {
-			slices.SortStableFunc(buckets[i].items, func(a, b groupedSession) int {
-				return b.inputAt.Compare(a.inputAt)
-			})
-		}
+	for i := range buckets {
+		slices.SortStableFunc(buckets[i].items, func(a, b groupedSession) int {
+			return b.updatedAt.Compare(a.updatedAt)
+		})
 	}
 	addedGroup := false
 	for _, b := range buckets {
 		gp := v.navigationPresence(c, "group:"+b.key, b.hasShown)
-		if gp <= 0 && len(b.items) == 0 {
-			continue
-		}
-		if gp <= 0 {
+		if gp <= 0 && !b.hasShown {
 			continue
 		}
 		addedGroup = true
@@ -543,7 +529,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 				groupKey:  b.key,
 				subtitle:  navigationSessionSubtitle(m, item.workspace, multiDevice),
 				dateLabel: item.dateLabel,
-				presence:  min(gp, min(groupOpen, item.presence)),
+				presence:  min(groupOpen, item.presence),
 			})
 		}
 	}
@@ -612,12 +598,13 @@ func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
 			}
 			v.nav.Reveals = v.nav.Reveals[:0]
 			for i, r := range rows {
-				p := r.presence
-				if r.kind == navigationSession {
-					p = min(p, v.sessionEntryProgress(c, r.session.ID, false))
-				}
-				if p < 1 {
-					v.nav.Reveals = append(v.nav.Reveals, n.ListReveal{First: i, End: i + 1, Progress: p})
+				if r.presence < 1 {
+					v.nav.Reveals = append(v.nav.Reveals, n.ListReveal{
+						First:      i,
+						End:        i + 1,
+						Progress:   r.presence,
+						LayoutOnly: v.navigationOffset(c, r.key()) != 0,
+					})
 				}
 			}
 			list := n.List(c, &v.nav, len(rows), func(i int) {
@@ -894,7 +881,7 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 			n.Text(c.Key("session-subtitle"), r.subtitle).SingleLine().FillWidth().MinWidth(0).Padding(0, sidebarMetadataInset, 0, markerSize+gap).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).TooltipWhenTruncated(r.subtitle)
 		})
 	})
-	if row.FocusWithin() && (r.pinned || v.navigationGrouping() == app.NavigationGroupWorkspace) {
+	if row.FocusWithin() && r.pinned {
 		if c.Shortcut(n.Alt, n.KeyUp) {
 			v.navigationMove(r.ref, -1)
 		}
