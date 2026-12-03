@@ -20,7 +20,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 	}
 	var items []domain.Item
 	for index, item := range detail.Items {
-		if item.WorkID != "" || item.Kind == "plan" || item.Presentation == "agents" ||
+		if domain.HookNotice(item) || item.WorkID != "" || item.Kind == "plan" || item.Presentation == "agents" ||
 			len(item.Agents) != 0 || sources[item.ID] ||
 			(item.Kind == "assistant" || domain.ReasoningSummary(item) || item.Presentation == domain.AutomaticApprovalPresentation) && domain.HistorySpacer(item) {
 			if items == nil {
@@ -68,7 +68,7 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 func WorkConversationItems(detail domain.WorkDetail, requests []domain.PendingRequest) []domain.Item {
 	items := make([]domain.Item, 0, len(detail.Items))
 	for _, entry := range detail.Items {
-		if entry.Item.Kind == "assistant" && domain.HistorySpacer(entry.Item) {
+		if domain.HookNotice(entry.Item) || entry.Item.Kind == "assistant" && domain.HistorySpacer(entry.Item) {
 			continue
 		}
 		items = append(items, entry.Item)
@@ -179,7 +179,7 @@ func transcriptSpacer(item domain.Item) bool {
 func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, history *domain.HistoryWindow) []TranscriptRow {
 	turnByID := make(map[string]domain.Turn, len(turns))
 	for _, turn := range turns {
-		if turn.ID != "" && turn.Presentation != "compaction" {
+		if turn.ID != "" && (turn.Presentation != "compaction" || turn.StopReason != "") {
 			turnByID[turn.ID] = turn
 		}
 	}
@@ -219,7 +219,7 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 			tail.input = true
 		case item.Kind == "assistant" && !domain.HistorySpacer(item):
 			tail.replied = true
-			if strings.TrimSpace(item.Text) != "" {
+			if item.Phase != "commentary" && strings.TrimSpace(item.Text) != "" {
 				tail.reply = append(tail.reply, item.Text)
 			}
 		case item.Kind == "tool":

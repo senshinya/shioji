@@ -115,6 +115,34 @@ func TestVisibleCommentaryReleasesSidebarCompletion(t *testing.T) {
 	}
 }
 
+func TestCommentaryRendersAsAssistantProse(t *testing.T) {
+	v := liveCompletionModel()
+	d := v.Model.Details["s"]
+	const progress = "I’ll check the conversation layout first."
+	const answer = "The conversation layout is correct."
+	d.Session.Status, d.Turns[0].Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+	v.Model.Snapshot.Sessions[0].Status = domain.ExecutionCompleted
+	d.Items = append(d.Items[:1],
+		domain.Item{ID: "progress", TurnID: d.Turns[0].ID, Kind: "assistant", Phase: "commentary", Text: progress, Final: true},
+		domain.Item{ID: "check", TurnID: d.Turns[0].ID, Kind: "tool", Name: "Check layout", Final: true},
+		domain.Item{ID: "answer", TurnID: d.Turns[0].ID, Kind: "assistant", Phase: "final_answer", Text: answer, Final: true},
+	)
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 1050, 680)
+	ui.SetDark(true)
+	ui.Advance(time.Second)
+	saveNativeSkillImage(t, ui, "commentary-prose.png")
+
+	p, foundProgress := ui.Find(progress)
+	a, foundAnswer := ui.Find(answer)
+	if !foundProgress || !foundAnswer || ui.HasText("执行摘要") {
+		t.Fatalf("expected commentary and answer in the transcript: %v", ui.Texts())
+	}
+	if p.X != a.X || p.H != a.H || p.Y >= a.Y {
+		t.Fatalf("commentary should share the answer's alignment and line height: commentary=%+v answer=%+v", p, a)
+	}
+}
+
 func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing.T) {
 	v := liveCompletionModel()
 	d := v.Model.Details["s"]

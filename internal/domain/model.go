@@ -336,17 +336,18 @@ type TurnFailure struct {
 	VerificationURL string `json:"verificationUrl,omitempty"`
 }
 type Turn struct {
-	UsageLimit        *UsageLimit    `json:"usageLimit,omitempty"`
-	Retry             *TurnRetry     `json:"retry,omitempty"`
-	Failure           *TurnFailure   `json:"failure,omitempty"`
-	Presentation      string         `json:"presentation,omitempty"`
-	Model             string         `json:"model,omitempty"`
-	Order             int64          `json:"order"`
-	ID                string         `json:"id"`
-	Status            ExecutionState `json:"status"`
-	StartedAt         *time.Time     `json:"startedAt,omitempty"`
-	CompletedAt       *time.Time     `json:"completedAt,omitempty"`
-	DurationMS        *int64         `json:"durationMs,omitempty"`
+	StopReason   string         `json:"stopReason,omitempty"` // reported cause of provider-initiated stop
+	UsageLimit   *UsageLimit    `json:"usageLimit,omitempty"`
+	Retry        *TurnRetry     `json:"retry,omitempty"`
+	Failure      *TurnFailure   `json:"failure,omitempty"`
+	Presentation string         `json:"presentation,omitempty"`
+	Model        string         `json:"model,omitempty"`
+	Order        int64          `json:"order"`
+	ID           string         `json:"id"`
+	Status       ExecutionState `json:"status"`
+	StartedAt    *time.Time     `json:"startedAt,omitempty"`
+	CompletedAt  *time.Time     `json:"completedAt,omitempty"`
+	DurationMS   *int64         `json:"durationMs,omitempty"`
 	// Token counts follow the Codex convention: InputTokens is total input
 	// (including cache reads and cache writes), OutputTokens is total output
 	// (including reasoning), and CachedInputTokens is the cache-read subset of

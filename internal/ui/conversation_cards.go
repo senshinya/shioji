@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -105,7 +106,7 @@ func systemNoticeTone(level string, t *n.Theme) (n.Color, *n.SVG) {
 
 // systemNoticeItem renders an inline monochrome hairline divider for system
 // notices (compaction boundary, model reroute, config/deprecation warning,
-// OAuth login completion, hook lifecycle).
+// and OAuth login completion).
 func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 	notice := item.SystemNotice
 	if notice == nil {
@@ -123,7 +124,7 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 		icon = transcriptCompactIcon
 	}
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-	root := n.Column(c.Key("system-notice:"+item.ID)).FillWidth().Gap(4).PaddingY(2).
+	root := n.Column(c.Key("system-notice:" + item.ID)).FillWidth().Gap(4).PaddingY(2).
 		Transition(fadeMotion(c, 160*time.Millisecond)).Label(title)
 	root.Children(func() {
 		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
@@ -165,6 +166,37 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 					}
 				}
 			})
+		}
+	})
+}
+
+var (
+	turnInterruptedIcon = newTranscriptIcon(conversationui.TurnInterruptedIconPath)
+	turnStopWarningIcon = newTranscriptIcon(conversationui.TurnStopWarningIconPath)
+)
+
+func turnStopNotice(c *n.Context, t *n.Theme, turn domain.Turn) {
+	interrupted := turn.Status == domain.ExecutionInterrupted
+	ink, icon := t.Warning, turnStopWarningIcon
+	if interrupted {
+		ink, icon = t.TextMuted, turnInterruptedIcon
+	}
+	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
+	row := n.Row(c).FillWidth().MinHeight(24).Gap(9).AlignItems(n.Baseline)
+	row.Children(func() {
+		if interrupted {
+			n.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(n.Center).Background(t.Border)
+		}
+		n.Row(c).MinWidth(0).Shrink(1).AlignItems(n.Baseline).Gap(6).Children(func() {
+			transcriptSymbol(c, icon, turn.StopReason, font, ink)
+			if interrupted {
+				n.Text(c, conversationui.TurnInterruptedLabel).FontSize(font.Size).FontWeight(500).FixedLineHeight(20).TextColor(ink).SingleLine().Shrink(0)
+				n.Text(c, "·").FontSize(font.Size).FixedLineHeight(20).TextColor(subtle(t)).Shrink(0)
+			}
+			n.Text(c, turn.StopReason).FontSize(font.Size).FixedLineHeight(20).TextColor(ink).MinWidth(0).Shrink(1).Selectable()
+		})
+		if interrupted {
+			n.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(n.Center).Background(t.Border)
 		}
 	})
 }

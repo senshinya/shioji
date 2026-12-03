@@ -75,7 +75,7 @@ func (v *View) contextMeter(c *n.Context, t *n.Theme, cfg domain.RunConfig) {
 		})
 	})
 	hasAction := v.Model.WorkerMinor >= 29 && v.Model.RunReadiness().Capabilities.CanRequestCompaction()
-	hoverCard(c.Key("context-details:"+session.ID), trigger, func(panel n.Element) {
+	hoverCard(c.Key("context-details:"+session.ID), trigger, 0, func(panel n.Element) {
 		panel.Transition(popupMotion(c))
 		informationPopoverSurface(panel, t).AttachTo(trigger, n.AnchorTopEnd, n.AnchorBottomEnd).
 			Margin(0, 0, 6, 0).Label("上下文详情").Width(232).Children(func() {

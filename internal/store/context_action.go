@@ -172,6 +172,9 @@ func observeContextAction(tx *sql.Tx, session *domain.Session, e *domain.Event) 
 	}
 	if e.Turn != nil && e.Turn.ID == a.TurnID {
 		a.State = e.Turn.Status
+		if e.Turn.StopReason != "" {
+			a.State = domain.ExecutionInterrupted
+		}
 		a.Error = e.Turn.Error
 		if !a.State.Active() && a.State != "unknown" && session.ExecutionGuard == "" {
 			session.Status = a.PreviousStatus

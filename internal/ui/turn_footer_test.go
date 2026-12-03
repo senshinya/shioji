@@ -34,8 +34,11 @@ func TestTurnUsageLayeredDisclosureHoverPopover(t *testing.T) {
 			ui := n.NewTester(func(c *n.Context) {
 				theme := applyAppearance(c, v.Model.Preferences)
 				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
-					n.Text(c, "已核对会话索引与草稿归属，恢复链路未发现跨设备串写。").FontSize(13).FixedLineHeight(21)
-					v.turnFooter(c, theme, turn)
+					n.Scroll(c).Fill().Children(func() {
+						n.Text(c, "已核对会话索引与草稿归属，恢复链路未发现跨设备串写。").FontSize(13).FixedLineHeight(21)
+						v.turnFooter(c, theme, turn)
+						n.Spacer(c).Height(340).Shrink(0)
+					})
 				})
 			}, 640, 340)
 			ui.SetDark(dark)
@@ -51,7 +54,28 @@ func TestTurnUsageLayeredDisclosureHoverPopover(t *testing.T) {
 			}
 			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-claude-%v-rest.png", dark))
 
-			ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+			x, y := trigger.X+trigger.W/2, trigger.Y+trigger.H/2
+			ui.Move(x, y)
+			ui.Advance(250 * time.Millisecond)
+			if ui.HasText("本轮用量详情") {
+				t.Fatal("brief pointer hover opened the usage popover")
+			}
+			ui.Move(10, 10)
+			ui.Advance(time.Second)
+			if ui.HasText("本轮用量详情") {
+				t.Fatal("leaving the trigger did not cancel the pending popover")
+			}
+			ui.Move(x, y)
+			ui.Advance(250 * time.Millisecond)
+			ui.Scroll(x, y, 0, 5)
+			ui.Advance(200 * time.Millisecond)
+			moved, ok := ui.Find(layer1)
+			if !ok || moved.Y == trigger.Y || y < moved.Y || y > moved.Y+moved.H {
+				t.Fatalf("scroll should move the usage row while keeping it under the pointer: was %+v, now %+v", trigger, moved)
+			}
+			if ui.HasText("本轮用量详情") {
+				t.Fatal("usage popover opened before the pointer settled over the scrolled row")
+			}
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-claude-%v-hover.png", dark))
 
@@ -315,6 +339,7 @@ func TestCopyReplyPreservesMarkdownAndExcludesOtherTurnAndTools(t *testing.T) {
 		{ID: "old", TurnID: "old", Kind: "assistant", Text: "Earlier reply.", Final: true},
 		{ID: "user", TurnID: "t", Kind: "user", Text: "Do the work.", Final: true},
 		{ID: "a", TurnID: "t", Kind: "assistant", Text: "First paragraph.", Final: true},
+		{ID: "progress", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "Checking now.", Final: true},
 		{ID: "tool", TurnID: "t", Kind: "tool", Name: "command", Text: "private tool output", Final: true},
 		{ID: "b", TurnID: "t", Kind: "assistant", Text: "**Result**\n\n```go\nreturn 1\n```", Final: true},
 	}

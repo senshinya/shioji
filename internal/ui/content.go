@@ -830,7 +830,7 @@ func (v *View) reasoningMarkdownTheme(t *n.Theme, fontSize, lineHeight float32) 
 	return th
 }
 
-func (v *View) reasoningMarkdown(c *n.Context, streamKey string, item domain.Item, text string, fontSize, lineHeight float32, live, fresh bool, onRevealState ...func(bool)) float32 {
+func (v *View) reasoningMarkdown(c *n.Context, streamKey string, item domain.Item, text string, fontSize, lineHeight float32, live, fresh bool) float32 {
 	root := n.Column(c).FillWidth()
 	state := n.Local(root, "reasoning-md", func() reasoningMarkdownState {
 		return reasoningMarkdownState{options: markdown.Options{ShareSelection: true, WrapCode: true}}
@@ -838,10 +838,6 @@ func (v *View) reasoningMarkdown(c *n.Context, streamKey string, item domain.Ite
 	entry := v.reasoningStreamEntry(streamKey)
 	t := c.Theme()
 	state.options.Theme = v.reasoningMarkdownTheme(t, fontSize, lineHeight)
-	state.options.OnRevealState = nil
-	if len(onRevealState) > 0 {
-		state.options.OnRevealState = onRevealState[0]
-	}
 	v.bindMarkdownLinks(c, &state.options)
 	state.options.DecorateRange = nil
 	if item.ID != "" && item.Text != "" {

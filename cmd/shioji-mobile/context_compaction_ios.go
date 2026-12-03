@@ -319,9 +319,11 @@ func (a *mobileApp) currentLiveCompaction(session domain.Session, detail domain.
 	return mobileclient.LiveCompaction(items, detail.Turns)
 }
 
-func (s *mobileCompaction) project(items []domain.Item, session domain.Session, latest bool) []domain.Item {
+func (s *mobileCompaction) project(items []domain.Item, session domain.Session, turns []domain.Turn, latest bool) []domain.Item {
 	action := s.action(session)
-	if action == nil {
+	if action == nil || slices.ContainsFunc(turns, func(turn domain.Turn) bool {
+		return turn.ID == action.TurnID && turn.StopReason != ""
+	}) {
 		return items
 	}
 	for _, item := range items {

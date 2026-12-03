@@ -415,7 +415,7 @@ func normalizeItemWithResources(source wire.Item, final bool, save func(harness.
 		}
 	case "hookPrompt":
 		item.Kind = "activity"
-		item.Presentation = "context"
+		item.Presentation = "hook-context"
 		item.Name = "已补充工作区上下文"
 		var fragments []struct{ Text string }
 		json.Unmarshal(source.Fields["fragments"], &fragments)

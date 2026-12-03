@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,48 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+func TestMobileCommentaryRendersAsAssistantProse(t *testing.T) {
+	const progress = "I’ll check the layout first."
+	const answer = "The layout is correct."
+	for _, width := range []int{390, 834} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			m := app.NewModel()
+			m.Preferences.CollapseLatestTools = true
+			session := domain.Session{ID: "s", WorkspaceID: "work", ThreadID: "thread", Status: domain.ExecutionCompleted}
+			m.SessionID, m.Connected = session.ID, true
+			m.Snapshot = domain.Snapshot{DeviceID: "device", Sessions: []domain.Session{session}}
+			detail := domain.SessionDetail{
+				Session: session,
+				Turns:   []domain.Turn{{ID: "t", Status: domain.ExecutionCompleted}},
+				Items: []domain.Item{
+					{ID: "prompt", TurnID: "t", Order: 1, Kind: "user", Text: "Check the layout", Status: "sent", Final: true},
+					{ID: "progress", TurnID: "t", Order: 2, Kind: "assistant", Phase: "commentary", Text: progress, Final: true},
+					{ID: "check", TurnID: "t", Order: 3, Kind: "tool", Name: "Check layout", Final: true},
+					{ID: "answer", TurnID: "t", Order: 4, Kind: "assistant", Phase: "final_answer", Text: answer, Final: true},
+				},
+			}
+			m.Details[session.ID] = detail
+			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+			a.preferences.CollapseLatestTools = true
+			tester := ui.NewTester(func(c *ui.Context) {
+				ui.Column(c).Fill().Children(func() {
+					a.renderTranscript(c, nil, session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, width, 640)
+			tester.Advance(time.Second)
+
+			p, foundProgress := tester.Find(progress)
+			r, foundAnswer := tester.Find(answer)
+			if !foundProgress || !foundAnswer || tester.HasText("执行摘要") {
+				t.Fatalf("expected commentary and answer in the transcript: %v", tester.Texts())
+			}
+			if p.X != r.X || p.H != r.H || p.Y >= r.Y {
+				t.Fatalf("commentary should share the answer's alignment and line height: commentary=%+v answer=%+v", p, r)
+			}
+		})
+	}
+}
 
 func TestMobileReasoningStreamsAndAutoCollapses(t *testing.T) {
 	const chunk1 = "先核对移动端的思考摘要流式更新与高度动画衔接。"

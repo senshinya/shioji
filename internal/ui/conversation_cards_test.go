@@ -634,3 +634,60 @@ func TestCaptureConversationUpgradesAcceptance(t *testing.T) {
 		recordFrames(30, 33*time.Millisecond)
 	}
 }
+
+func TestConversationShowsOnlyAuthoritativeHookStops(t *testing.T) {
+	const reason = "PreCompact · 项目 Hook：请先保存检查点。"
+	for _, tc := range []struct {
+		name   string
+		status domain.ExecutionState
+		stop   bool
+	}{
+		{"interrupted", domain.ExecutionInterrupted, true},
+		{"completed-with-hook-stop", domain.ExecutionCompleted, true},
+		{"ordinary-completion", domain.ExecutionCompleted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := layoutModel()
+			d := m.Details["s"]
+			d.Session.Status = tc.status
+			m.Snapshot.Sessions[0] = d.Session
+			turn := domain.Turn{ID: "compact", Status: tc.status, Presentation: "compaction"}
+			d.Items = []domain.Item{
+				{ID: "context-command:preview", TurnID: turn.ID, Kind: "command", Presentation: "compact", Name: "压缩上下文", Final: true},
+				{ID: "legacy-hook", TurnID: turn.ID, Kind: "activity", Name: "Hook · Hook", Final: true,
+					SystemNotice: &domain.SystemNotice{Category: "hook", Title: "Hook · Hook"}},
+				{ID: "old-verbose-hook", TurnID: turn.ID, Kind: "activity", Name: "SessionStart · 用户 Hook", Final: true,
+					SystemNotice: &domain.SystemNotice{Category: "hook", Title: "SessionStart · 用户 Hook"}},
+				{ID: "legacy-hook-context", TurnID: turn.ID, Kind: "activity", Presentation: "context", Name: "已补充工作区上下文", Text: "legacy-hook-text", Final: true},
+				{ID: "hook-context", TurnID: turn.ID, Kind: "activity", Presentation: "hook-context", Name: "已补充工作区上下文", Text: "hook-text", Final: true},
+			}
+			d.Session.ContextAction = &domain.ContextAction{OperationID: "preview", TurnID: turn.ID, State: tc.status}
+			if tc.stop {
+				turn.StopReason = reason
+				d.Session.ContextAction.State = domain.ExecutionInterrupted
+			} else {
+				d.Items = append(d.Items, domain.Item{ID: "compaction-result", TurnID: turn.ID, Kind: "activity",
+					Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true})
+			}
+			d.Turns = []domain.Turn{turn}
+			m.Details["s"] = d
+			m.Snapshot.Sessions[0] = d.Session
+
+			v := New(m, nil, "")
+			tester := n.NewTester(v.View, 1000, 496)
+			tester.SetScale(2)
+			tester.SetDark(true)
+			tester.Advance(time.Second)
+			if tester.HasText("Hook · Hook") || tester.HasText("SessionStart · 用户 Hook") ||
+				tester.HasText("已补充工作区上下文") || tester.HasText("legacy-hook-text") || tester.HasText("hook-text") ||
+				tester.HasText(reason) != tc.stop || tester.HasText("已中断") != (tc.status == domain.ExecutionInterrupted) ||
+				tester.HasText("上下文已压缩") == tc.stop || tester.HasText("上下文压缩已停止") {
+				t.Fatalf("wrong conversation outcome: %v", tester.Texts())
+			}
+			saveNativeSkillImage(t, tester, "hook-"+tc.name+".png")
+			tester.SetDark(false)
+			tester.Advance(time.Second)
+			saveNativeSkillImage(t, tester, "hook-"+tc.name+"-light.png")
+		})
+	}
+}

@@ -204,3 +204,42 @@ func TestCompactionRequestPersistsOnceAndFollowsItsMaintenanceTurn(t *testing.T)
 		t.Fatal("command record was editable")
 	}
 }
+
+func TestCompactionHookStopCauseSurvivesProviderHistoryWithoutMetadata(t *testing.T) {
+	db := open(t)
+	w := workspace(t, db)
+	root, err := db.Accept(domain.Submission{OperationID: "root", WorkspaceID: w.ID, Text: "keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetOperation(root.ID, "confirmed", "")
+	d, err := db.Session(root.SessionID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Session.ThreadID = "source"
+	if _, err = db.Apply(root.SessionID, domain.Event{Type: "session", Session: &d.Session}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Apply(root.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "root-turn", Status: "completed"}}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = db.Session(root.SessionID, 0, 100)
+	in := domain.ContextActionRequest{OperationID: "compact", SessionID: root.SessionID, Revision: d.Session.Revision}
+	if _, err = db.AcceptContextAction(in, in.Revision); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "PreCompact · 项目 Hook：请先保存检查点。"
+	for _, note := range []string{reason, ""} {
+		if _, err = db.Apply(root.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{
+			ID: "compact-turn", Presentation: "compaction", Status: domain.ExecutionCompleted, StopReason: note,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err = db.SessionHistory(domain.HistoryQuery{SessionID: root.SessionID, AroundID: "context-command:compact", Limit: 1})
+	if err != nil || d.Session.ContextAction == nil || d.Session.ContextAction.State != domain.ExecutionInterrupted ||
+		len(d.Turns) != 1 || d.Turns[0].ID != "compact-turn" || d.Turns[0].StopReason != reason || d.Turns[0].Status != domain.ExecutionCompleted {
+		t.Fatalf("persisted action or terminal cause was lost: %+v / %+v, %v", d.Session.ContextAction, d.Turns, err)
+	}
+}

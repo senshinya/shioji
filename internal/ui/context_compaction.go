@@ -336,7 +336,9 @@ func (v *View) contextRows(rows []transcriptRow) []transcriptRow {
 		}
 	}
 	a := v.contextAction()
-	if a == nil {
+	if a == nil || slices.ContainsFunc(v.Model.Details[v.Model.SessionID].Turns, func(turn domain.Turn) bool {
+		return turn.ID == a.TurnID && turn.StopReason != ""
+	}) {
 		return rows
 	}
 	s := v.contextInput()

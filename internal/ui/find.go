@@ -131,7 +131,7 @@ func (v *View) refreshConversationFind() {
 	entries := make([]findEntry, 0)
 	cache := map[string]findEntry{}
 	for _, item := range v.Model.Details[v.Model.SessionID].Items {
-		if item.Text == "" || (item.Kind != "user" && item.Kind != "assistant" && item.Kind != "tool" && item.Kind != "activity") {
+		if domain.HookNotice(item) || item.Text == "" || (item.Kind != "user" && item.Kind != "assistant" && item.Kind != "tool" && item.Kind != "activity") {
 			continue
 		}
 		entry, ok := s.cache[item.ID]

@@ -37,7 +37,7 @@ func (v *View) turnUsageSummary(c *n.Context, t *n.Theme, turn domain.Turn, anim
 		})
 		if hasUsage {
 			details := conversationui.BuildTurnUsageDetails(turn)
-			hoverCard(c.Key("usage-details:"+turn.ID), trigger, func(panel n.Element) {
+			hoverCard(c.Key("usage-details:"+turn.ID), trigger, 400*time.Millisecond, func(panel n.Element) {
 				informationPopoverSurface(panel, t).AttachTo(trigger, n.AnchorTopStart, n.AnchorBottomStart).
 					Margin(6, 0, 6, 0).Label("本轮用量详情").Width(248).Children(func() {
 					turnUsagePopoverBody(c, t, details)

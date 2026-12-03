@@ -1113,7 +1113,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						a.replyFooter(body, parent, sid, turn, receipt, false, "", previewTail, false)
 						return
 					}
-					if a.toolStopFooter(body, parent, sid, turn, receipt, historyActions, previewTail, atEnd, stop, timeline.toolStop) {
+					if turn.StopReason == "" && a.toolStopFooter(body, parent, sid, turn, receipt, historyActions, previewTail, atEnd, stop, timeline.toolStop) {
 						return
 					}
 					a.turnReceipt(body, parent, sid, turn, receipt, detail.Requests, items,
@@ -1261,18 +1261,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 								reply.Text, _, _ = conversationui.SplitAntigravityQuotaWarning(a.model.Readiness.HarnessKind(session.HarnessID), item)
 							}
 						}
-						if item.Phase == "commentary" {
-							font := mobileStatusFont(row, float32(max(12, a.model.Preferences.ReplySize-1)))
-							lineHeight := mobileStatusLineHeight(font)
-							ui.Column(row.Key("commentary")).FillWidth().Padding(0, 0, 0, 10).BorderStartWidth(2).BorderColor(p.line).Children(func() {
-								a.reasoningMarkdown(row.Key("commentary-body"), parent, session, nil, reply.Text, !item.Final, false, p.secondary, font, lineHeight, mark)
-							})
-						} else {
-							var embedDelta float32
-							a.drawTranscriptMarkdown(row, parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
-								tail.draw(body, reply, options, state, &embedDelta)
-							}, &embedDelta)
-						}
+						var embedDelta float32
+						a.drawTranscriptMarkdown(row, parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
+							tail.draw(body, reply, options, state, &embedDelta)
+						}, &embedDelta)
 					}
 					a.contentParts(row, parent, session, item.Parts)
 					for _, attachment := range item.Attachments {
@@ -1854,12 +1846,20 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		}
 		return
 	}
+	if turn.StopReason != "" {
+		mobileTurnStopNotice(c.Key("turn-stop"), turn)
+		if turn.Presentation == "compaction" {
+			return
+		}
+	}
 	status := ""
 	failed := false
 	switch turn.Status {
 	case domain.ExecutionCompleted:
 	case domain.ExecutionInterrupted:
-		status = "已停止"
+		if turn.StopReason == "" {
+			status = "已停止"
+		}
 	case domain.ExecutionFailed:
 		failed = true
 		status = "本轮失败"

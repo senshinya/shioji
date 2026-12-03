@@ -179,7 +179,7 @@ func withTurnFooters(rows []transcriptRow, turns map[string]domain.Turn) []trans
 	for i, row := range rows {
 		item := row.item
 		turn, ok := turns[item.TurnID]
-		if !ok || item.TurnID == "" || row.end < 0 || turn.Presentation == "compaction" {
+		if !ok || item.TurnID == "" || row.end < 0 || turn.Presentation == "compaction" && turn.StopReason == "" {
 			continue
 		}
 		tail, seen := tails[item.TurnID]

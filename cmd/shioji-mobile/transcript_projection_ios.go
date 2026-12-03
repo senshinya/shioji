@@ -57,7 +57,7 @@ func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.S
 		return cached
 	}
 	p := &mobileTranscriptProjection{stamp: stamp}
-	p.items = compaction.project(mobileclient.ConversationItems(detail), session, latest && stamp.loaded)
+	p.items = compaction.project(mobileclient.ConversationItems(detail), session, detail.Turns, latest && stamp.loaded)
 	p.liveCompaction = a.currentLiveCompaction(session, detail, p.items)
 	p.rows = mobileclient.TranscriptRows(p.items, detail.Turns, latest && p.liveCompaction == "" && observe, detail.History)
 	p.groups = timeline.Groups(p.items, p.rows, detail, latest && stamp.connected, stamp.fold)

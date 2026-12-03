@@ -27,8 +27,11 @@ func TestWorkerHookChangePreservesActiveTurnAndNextInputUsesSavedVersion(t *test
 	fmt.Fprintln(f, "hooks=true")
 	f.Close()
 	marker := filepath.Join(root, "hook-invocations")
-	command := "printf 'approved\\n' >> '" + strings.ReplaceAll(marker, "'", "'\"'\"'") + "'"
-	writeWorkerHook(t, filepath.Join(p.Home, "hooks.json"), "UserPromptSubmit", command)
+	command := "input=$(cat); case \"$input\" in *SHIOJI_HOOK_STOP*) printf '%s\\n' '{\"continue\":false,\"stopReason\":\"Fixture stopped this turn.\"}'; exit 0;; esac; printf 'approved\\n' >> '" + strings.ReplaceAll(marker, "'", "'\"'\"'") + "'"
+	writeWorkerHooks(t, filepath.Join(p.Home, "hooks.json"), map[string]string{
+		"UserPromptSubmit": command,
+		"PreCompact":       `printf '%s\n' '{"continue":false,"stopReason":"Save a checkpoint first."}'`,
+	})
 	dir, err := os.MkdirTemp("", "sh-hook-")
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +109,11 @@ func TestWorkerHookChangePreservesActiveTurnAndNextInputUsesSavedVersion(t *test
 		call(t, client, "session", worker.SessionQuery{ID: op.SessionID}, &during)
 		return during.Session.Status == "completed" && len(during.Turns) == 2
 	})
+	for _, item := range during.Items {
+		if item.SystemNotice != nil && item.SystemNotice.Category == "hook" {
+			t.Fatalf("successful hook generated a conversation item: %+v", item.SystemNotice)
+		}
+	}
 	data, err := os.ReadFile(marker)
 	if err != nil || string(data) != "approved\n" {
 		t.Fatal("next input did not execute saved hook exactly once", string(data), err)
@@ -113,4 +121,52 @@ func TestWorkerHookChangePreservesActiveTurnAndNextInputUsesSavedVersion(t *test
 	if during.Session.ThreadID != before.Session.ThreadID {
 		t.Fatal("next input created another thread")
 	}
+
+	var stopped domain.Operation
+	call(t, client, "session.submit", domain.Submission{OperationID: "stop-hook", WorkspaceID: w.ID, SessionID: op.SessionID, Text: "SHIOJI_HOOK_STOP", Config: cfg}, &stopped)
+	wait(t, func() bool {
+		call(t, client, "session", worker.SessionQuery{ID: op.SessionID}, &during)
+		return len(during.Turns) == 3 && !during.Turns[2].Status.Active()
+	})
+	terminal := during.Turns[2]
+	if terminal.StopReason != "UserPromptSubmit · 用户 Hook：Fixture stopped this turn." ||
+		terminal.Status != domain.ExecutionCompleted && terminal.Status != domain.ExecutionInterrupted {
+		t.Fatalf("real Hook stop reason or status missing: %+v", terminal)
+	}
+	if during.Session.Completion != nil && during.Session.Completion.TurnID == terminal.ID {
+		t.Fatal("provider Hook stop produced a completion notification")
+	}
+	for _, item := range during.Items {
+		if domain.HookNotice(item) {
+			t.Fatalf("real hook generated a standalone conversation item: %+v", item.SystemNotice)
+		}
+	}
+
+	call(t, client, "runtime.hooks.list", global, &catalog)
+	h = findWorkerHook(t, catalog, "PreCompact")
+	trust.HookChange = domain.HookChange{OperationID: "trust-before-compaction", ID: h.ID, Revision: catalog.Revision, DefinitionRevision: h.DefinitionRevision, Action: domain.HookTrustDefinition}
+	call(t, client, "runtime.hooks.change", trust, &receipt)
+	if !receipt.Saved || receipt.AdoptionPending {
+		t.Fatal("pre-compaction hook was not adopted", receipt)
+	}
+	call(t, client, "session", worker.SessionQuery{ID: op.SessionID}, &during)
+	var compact domain.ContextActionResult
+	call(t, client, "session.context.compact", domain.ContextActionRequest{
+		OperationID: "compact-with-hook", SessionID: op.SessionID, Revision: during.Session.Revision,
+	}, &compact)
+	wait(t, func() bool {
+		call(t, client, "session", worker.SessionQuery{ID: op.SessionID}, &during)
+		return during.Session.ContextAction != nil && !during.Session.ContextAction.State.Active()
+	})
+	action := during.Session.ContextAction
+	if len(during.Turns) != 4 || action.State != domain.ExecutionInterrupted ||
+		during.Turns[3].StopReason != "PreCompact · 用户 Hook：Save a checkpoint first." {
+		t.Fatalf("real compaction hook did not stop its context action with the reported cause: %+v / %+v", action, during.Turns)
+	}
+	for _, item := range during.Items {
+		if item.TurnID == action.TurnID && item.Presentation == "compaction" && item.Status == "completed" {
+			t.Fatal("stopped compaction published a successful result")
+		}
+	}
+
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -199,6 +200,38 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 				action(c.Key("open-url"), actionLabel, func() { mobileOpenExternalURL(actionURL) }).
 					MinHeight(34).Padding(4, 10).Radius(8).Background(p.inset)
 			})
+		}
+	})
+}
+
+var (
+	turnInterruptedSymbol = mobileToolTimelineSymbol(conversationui.TurnInterruptedIconPath)
+	turnStopWarningSymbol = mobileToolTimelineSymbol(conversationui.TurnStopWarningIconPath)
+)
+
+func mobileTurnStopNotice(c *ui.Context, turn domain.Turn) {
+	p := palette(c)
+	interrupted := turn.Status == domain.ExecutionInterrupted
+	ink, icon := p.warning, turnStopWarningSymbol
+	if interrupted {
+		ink, icon = p.secondary, turnInterruptedSymbol
+	}
+	font := mobileStatusFont(c, captionTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	ui.Row(c).FillWidth().MinHeight(lineHeight).Gap(7).AlignItems(ui.Baseline).Children(func() {
+		if interrupted {
+			ui.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(ui.Center).Background(p.line)
+		}
+		ui.Row(c).MinWidth(0).Shrink(1).Gap(6).AlignItems(ui.Baseline).Children(func() {
+			transcriptSymbol(c, icon, turn.StopReason, font, 14, ink)
+			if interrupted {
+				oneLine(c, conversationui.TurnInterruptedLabel, captionTextSize, ink).Shrink(0)
+				oneLine(c, "·", captionTextSize, ink).Shrink(0)
+			}
+			label(c, turn.StopReason, captionTextSize, ink).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1).Selectable()
+		})
+		if interrupted {
+			ui.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(ui.Center).Background(p.line)
 		}
 	})
 }

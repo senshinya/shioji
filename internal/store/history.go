@@ -368,9 +368,18 @@ func HistoryPending(op domain.HistoryOperation) error {
 
 func putTurn(tx *sql.Tx, sid string, turn *domain.Turn) error {
 	var ordinal int64
-	err := tx.QueryRow("SELECT COALESCE(json_extract(body,'$.order'),0) FROM turns WHERE session_id=? AND id=?", sid, turn.ID).Scan(&ordinal)
+	var stopReason string
+	err := tx.QueryRow("SELECT COALESCE(json_extract(body,'$.order'),0), COALESCE(json_extract(body,'$.stopReason'),'') FROM turns WHERE session_id=? AND id=?", sid, turn.ID).Scan(&ordinal, &stopReason)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	// History reads may omit the cause confirmed by a live terminal event.
+	if turn.Status == domain.ExecutionCompleted || turn.Status == domain.ExecutionInterrupted {
+		if turn.StopReason == "" {
+			turn.StopReason = stopReason
+		}
+	} else {
+		turn.StopReason = ""
 	}
 	if ordinal == 0 {
 		if err = tx.QueryRow("SELECT COALESCE(MAX(json_extract(body,'$.order')),0)+1 FROM turns WHERE session_id=?", sid).Scan(&ordinal); err != nil {

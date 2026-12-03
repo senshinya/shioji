@@ -258,6 +258,19 @@ func TestHistoryToolGroupSpansReasoningAndAutomaticApproval(t *testing.T) {
 		t.Fatalf("activity without a presentation must split tool groups: got=%+v want=%+v", got, want)
 	}
 
+	apply(domain.Event{Type: "item.upsert", Item: &domain.Item{
+		ID: "progress", TurnID: "t", Kind: "assistant", Phase: "commentary", Text: "Checking the result.", Final: true,
+	}})
+	next := upsert("after-progress", "tool", "command")
+	page, err = s.SessionHistory(domain.HistoryQuery{SessionID: op.SessionID, AroundID: next.ID, SummaryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = domain.HistoryToolGroup{ID: next.ID, TurnID: "t", First: next.Order, Last: next.Order, Count: 1}
+	if got := page.History.Groups; len(got) != 1 || got[0] != want {
+		t.Fatalf("commentary must split history tool groups: got=%+v want=%+v", got, want)
+	}
+
 	// A reasoning summary with no tool in its contiguous run remains standalone.
 	standalone := *apply(domain.Event{Type: "item.upsert", Item: &domain.Item{
 		ID: "standalone-thought", TurnID: "t2", Kind: "activity", Presentation: "reasoning",
@@ -367,4 +380,3 @@ func TestHistoryToolGroupAndSearchIgnorePersistedBrowserCompleteDirectives(t *te
 		t.Fatalf("persisted browser-complete matched history search: %+v", matches.Matches)
 	}
 }
-

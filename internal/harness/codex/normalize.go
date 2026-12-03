@@ -41,6 +41,7 @@ type Normalizer struct {
 	agentStreams      map[string]*agentMessageStream
 	turns             map[string]domain.Turn
 	activeTurnThreads map[string]string
+	hookStopReasons   map[string]string
 	retries           map[string]domain.Item
 	totals            map[string]wire.Counters
 	usage             map[string]turnUsage
@@ -224,33 +225,9 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 		n.items[id] = item
 		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, true
 		return emit(event)
-	case "hook/started", "hook/completed":
-		var hook struct {
-			HookID, HookName, EventName, Status, Message, Summary string
-		}
-		if json.Unmarshal(m.Params, &hook) != nil {
-			return nil, nil, nil
-		}
-		hookName := boundedTo(strings.TrimSpace(firstNonempty(hook.HookName, hook.EventName, "Hook")), 256)
-		id := "codex:hook:" + firstNonempty(hook.HookID, p.TurnID+":"+hookName)
-		final := m.Method == "hook/completed"
-		status := "running"
-		level := "info"
-		if final {
-			status = "completed"
-			if hook.Status == "failed" || hook.Status == "error" {
-				status = "failed"
-				level = "error"
-			}
-		}
-		summary := boundedTo(strings.TrimSpace(firstNonempty(hook.Summary, hook.Message, hookName)), 512)
-		_, seen := n.items[id]
-		item := domain.Item{ID: id, TurnID: p.TurnID, Kind: "activity", Presentation: "context",
-			Name: summary, Status: status, Final: final,
-			SystemNotice: &domain.SystemNotice{Category: "hook", Level: level, Title: hookName + " · " + summary, Detail: boundedTo(strings.TrimSpace(hook.Message), 2048)}}
-		n.items[id] = item
-		event.Type, event.Item, event.ActivityStart = "item.upsert", &item, !seen
-		return emit(event)
+	case "hook/completed":
+		n.rememberHookStop(p, m.Params)
+		return nil, nil, nil
 	case "mcpServer/oauthLogin/completed":
 		var oauth struct {
 			ServerName, Name, Error string
@@ -402,6 +379,12 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 		}
 		if m.Method == "turn/completed" {
 			t.Retry = nil
+			if n.activeTurnThreads[t.ID] == p.ThreadID && !t.Status.Active() {
+				if t.Status == domain.ExecutionCompleted || t.Status == domain.ExecutionInterrupted {
+					t.StopReason = n.hookStopReasons[t.ID]
+				}
+				delete(n.hookStopReasons, t.ID)
+			}
 		}
 		if m.Method == "turn/completed" && n.usage[p.Turn.ID].phase == usageObserved {
 			base := n.usage[t.ID].baseline

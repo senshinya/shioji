@@ -16,7 +16,7 @@ func (s *Store) observeReplyCompletion(tx *sql.Tx, session *domain.Session, prev
 	if turn.Status.Active() && session.Completion != nil && turn.Order > session.Completion.Order {
 		withdrawReplyCompletion(session)
 	}
-	if turn.Status != "completed" || turn.Presentation == "compaction" || previous.Status == "completed" ||
+	if turn.Status != "completed" || turn.StopReason != "" || turn.Presentation == "compaction" || previous.Status == "completed" ||
 		session.Completion != nil && session.Completion.Order >= turn.Order {
 		return nil
 	}

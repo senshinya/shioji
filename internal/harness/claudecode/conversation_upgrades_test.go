@@ -32,7 +32,6 @@ func TestClaudeSystemNoticesRetryAndPromptSuggestion(t *testing.T) {
 	var (
 		gotCompact    *domain.SystemNotice
 		gotRetry      *domain.TurnRetry
-		gotHookFinal  *domain.SystemNotice
 		gotSuggestion string
 		gotFinalTurn  *domain.Turn
 	)
@@ -42,9 +41,7 @@ func TestClaudeSystemNoticesRetryAndPromptSuggestion(t *testing.T) {
 			case "compaction":
 				gotCompact = ev.Item.SystemNotice
 			case "hook":
-				if ev.Item.Final {
-					gotHookFinal = ev.Item.SystemNotice
-				}
+				t.Fatalf("ordinary hook notification entered the transcript: %+v", ev.Item.SystemNotice)
 			}
 		}
 		if ev.Turn != nil && ev.Turn.Retry != nil {
@@ -63,9 +60,6 @@ func TestClaudeSystemNoticesRetryAndPromptSuggestion(t *testing.T) {
 	}
 	if gotRetry == nil || gotRetry.Attempt != 2 || gotRetry.MaxAttempts != 5 || gotRetry.DelayMS != 4000 || gotRetry.Reason != "529 overloaded" {
 		t.Fatalf("unexpected TurnRetry: %+v", gotRetry)
-	}
-	if gotHookFinal == nil || gotHookFinal.Level != "info" {
-		t.Fatalf("unexpected hook SystemNotice: %+v", gotHookFinal)
 	}
 	if gotSuggestion != "Run go test ./... to verify" {
 		t.Fatalf("unexpected prompt suggestion: %q", gotSuggestion)

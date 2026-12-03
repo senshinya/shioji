@@ -362,6 +362,9 @@ func (u *mobileImportPicker) preview(a *mobileApp, item domain.ConversationCandi
 }
 
 func (a *mobileApp) importPreviewItem(c *ui.Context, item domain.Item) {
+	if domain.HookNotice(item) {
+		return
+	}
 	p := palette(c)
 	ui.Column(c).FillWidth().Gap(4).PaddingY(7).Children(func() {
 		switch item.Kind {

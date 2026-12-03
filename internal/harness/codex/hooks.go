@@ -17,6 +17,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/codex/wire"
 )
 
 type nativeHook struct {
@@ -53,6 +54,57 @@ func hookEventLabel(event string) string {
 		return "Hook"
 	}
 	return string(unicode.ToUpper(first)) + event[size:]
+}
+
+// A stopped hook provides a cause for the terminal turn, not a separate
+// transcript item. Other hook notifications do not affect the turn's receipt.
+func (n *Normalizer) rememberHookStop(p wire.Params, params json.RawMessage) {
+	if p.TurnID == "" || n.activeTurnThreads[p.TurnID] != p.ThreadID {
+		return
+	}
+	var notification struct {
+		Run struct {
+			EventName, Source, Status string
+			Entries                   []struct{ Kind, Text string }
+		}
+	}
+	if json.Unmarshal(params, &notification) != nil || notification.Run.Status != "stopped" {
+		return
+	}
+	run := notification.Run
+	var reasons []string
+	for _, entry := range run.Entries {
+		if text := strings.TrimSpace(entry.Text); entry.Kind == "stop" && text != "" {
+			reasons = append(reasons, text)
+		}
+	}
+	if len(reasons) == 0 {
+		return
+	}
+
+	scope := "Hook"
+	switch run.Source {
+	case "user":
+		scope = "用户 Hook"
+	case "project":
+		scope = "项目 Hook"
+	case "plugin":
+		scope = "插件 Hook"
+	case "system":
+		scope = "系统 Hook"
+	case "mdm", "cloudRequirements", "cloudManagedConfig", "legacyManagedConfigFile", "legacyManagedConfigMdm":
+		scope = "策略 Hook"
+	case "sessionFlags":
+		scope = "会话 Hook"
+	}
+	label := scope
+	if name := strings.TrimSpace(run.EventName); name != "" {
+		label = hookEventLabel(boundedTo(name, 128)) + " · " + scope
+	}
+	if n.hookStopReasons == nil {
+		n.hookStopReasons = make(map[string]string)
+	}
+	n.hookStopReasons[p.TurnID] = label + "：" + boundedTo(strings.Join(reasons, "\n"), 2048)
 }
 
 func (r *Runtime) nativeHooks(ctx context.Context, cwd, source string) ([]nativeHook, []string, error) {

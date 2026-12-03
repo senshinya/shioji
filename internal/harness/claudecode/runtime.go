@@ -211,8 +211,6 @@ type frame struct {
 	RetryAttempt int    `json:"attempt"`
 	MaxRetries   int    `json:"max_retries"`
 	RetryDelayMS int64  `json:"retry_delay_ms"`
-	HookName     string `json:"hook_name"`
-	HookEvent    string `json:"hook_event"`
 	LastToolName string `json:"last_tool_name"`
 	TaskUsage    *struct {
 		TotalTokens *int64 `json:"total_tokens"`
@@ -1199,35 +1197,6 @@ func (r *runtime) processFrame(in frame) error {
 			}
 			turnSnapshot := t.turn
 			return r.emit(domain.Event{Type: "turn", Turn: &turnSnapshot})
-		case "hook_started", "hook_response":
-			hookName := boundedText(r.redact(strings.TrimSpace(in.HookName)), 256)
-			if hookName == "" {
-				hookName = boundedText(strings.TrimSpace(in.HookEvent), 256)
-			}
-			if hookName == "" {
-				hookName = "Hook"
-			}
-			id := t.turn.ID + ":hook:" + hookName
-			final := in.Subtype == "hook_response"
-			status := "running"
-			level := "info"
-			if final {
-				status = "completed"
-				if in.Status == "error" || in.Status == "failed" {
-					status = "failed"
-					level = "error"
-				}
-			}
-			summary := boundedText(r.redact(strings.TrimSpace(in.Summary)), 512)
-			if summary == "" {
-				summary = hookName
-			}
-			_, exists := t.items[id]
-			return r.item(t, domain.Item{
-				ID: id, TurnID: t.turn.ID, Kind: "activity", Presentation: "context",
-				Name: summary, Status: status, Final: final,
-				SystemNotice: &domain.SystemNotice{Category: "hook", Level: level, Title: hookName + " · " + summary, Detail: boundedText(r.redact(in.Description), 2048)},
-			}, !exists)
 		}
 	case "prompt_suggestion":
 		if suggestion := strings.TrimSpace(r.redact(in.PromptSuggestion)); suggestion != "" {

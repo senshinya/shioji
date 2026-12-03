@@ -1768,6 +1768,9 @@ func (v *View) item(c *n.Context, t *n.Theme, item domain.Item) {
 }
 
 func (v *View) itemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo) {
+	if domain.HookNotice(item) {
+		return
+	}
 	if item.SystemNotice != nil && item.Presentation != "compaction" {
 		v.systemNoticeItem(c, t, item)
 		return
@@ -1826,12 +1829,18 @@ func (v *View) turnFooter(c *n.Context, t *n.Theme, turn domain.Turn) {
 // Receipt and turn status share their full native subtree, so hydration can
 // replace the label without restarting row entrance or content animation.
 func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing string) {
-	if v.toolStopFooter(c, t, turn) {
+	if turn.StopReason == "" && v.toolStopFooter(c, t, turn) {
 		return
 	}
 	if (turn.Status.Active() || preparing != "") && v.stoppingTurn(turn.ID) {
 		turn.Status = domain.ExecutionInterrupted
 		preparing = ""
+	}
+	if turn.StopReason != "" {
+		turnStopNotice(c.Key("turn-stop"), t, turn)
+		if turn.Presentation == "compaction" {
+			return
+		}
 	}
 	interrupted := turn.Status == domain.ExecutionInterrupted
 	frameKey := "reply-footer"
@@ -2135,7 +2144,7 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 		exact = local.Format("2006-01-02 15:04:05")
 	}
 	metricText(ended).Label("结束时间：" + ended).Tooltip(exact)
-	if boundary == nil && turn.Status != domain.ExecutionCompleted {
+	if boundary == nil && turn.Status != domain.ExecutionCompleted && turn.StopReason == "" {
 		animation := motionAnimation(c, 160*time.Millisecond)
 		n.Text(c, label).Label("回复状态：" + label).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: &animation})
 	}
@@ -2171,7 +2180,7 @@ func messageReplyText(items []domain.Item, turnID, before string) string {
 		if acceptedReplyInput(item) {
 			break
 		}
-		if item.Kind == "assistant" && strings.TrimSpace(item.Text) != "" && !domain.HistorySpacer(item) {
+		if item.Kind == "assistant" && item.Phase != "commentary" && strings.TrimSpace(item.Text) != "" && !domain.HistorySpacer(item) {
 			parts = append(parts, item.Text)
 		}
 	}

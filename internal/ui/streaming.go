@@ -282,31 +282,17 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			}
 		}
 	}
-	commentary := item.Phase == "commentary"
 	var childDelta float32
 	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
 		childDelta = v.markdownHeightDelta(func() {
-			renderBody := func() {
-				if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
-					if commentary {
-						childDelta += v.reasoningMarkdown(c.Key("commentary-body"), item.ID+":commentary", item, text, float32(max(12, v.Model.Preferences.ReplySize-1)), 20, streaming, stream != nil && stream.fresh(), v.md.OnRevealState)
-					} else if streaming {
-						markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
-					} else {
-						markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
-					}
-				} else if v.md.OnRevealState != nil {
-					v.md.OnRevealState(false)
+			if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
+				if streaming {
+					markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+				} else {
+					markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
 				}
-			}
-			if commentary {
-				n.Column(c.Key("commentary-wrap")).FillWidth().Padding(0, 0, 0, 10).Draw(func(p *n.Painter, r n.Rect) {
-					if r.H > 4 {
-						p.Fill(n.Rect{X: r.X, Y: r.Y + 2, W: 2, H: r.H - 4}, t.Border, 1)
-					}
-				}).Children(renderBody)
-			} else {
-				renderBody()
+			} else if v.md.OnRevealState != nil {
+				v.md.OnRevealState(false)
 			}
 			if len(item.Parts) > 0 {
 				n.Column(c.Key("assistant-parts")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {

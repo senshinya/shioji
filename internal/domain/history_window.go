@@ -144,12 +144,23 @@ func BrowserCompleteDirective(text string) bool {
 	return false
 }
 
+// HookNotice identifies standalone lifecycle notices and context added by
+// hooks. Older workers recorded injected context as a generic activity.
+func HookNotice(item Item) bool {
+	return item.SystemNotice != nil && item.SystemNotice.Category == "hook" ||
+		item.Presentation == "hook-context" ||
+		item.Kind == "activity" && item.Presentation == "context" && item.SystemNotice == nil && item.Name == "已补充工作区上下文"
+}
+
 // HistorySpacer reports invisible records that do not split a tool group.
 func HistorySpacer(item Item) bool {
+	if HookNotice(item) {
+		return true
+	}
 	if item.PlanProposal != nil || item.SystemNotice != nil || item.AutoApprovalReview != nil || item.McpApp != nil {
 		return false
 	}
-	return item.Kind == "assistant" && (strings.TrimSpace(item.Text) == "" || BrowserCompleteDirective(item.Text)) && len(item.Questions) == 0 && len(item.Attachments) == 0 && len(item.Parts) == 0 ||
+	return item.Kind == "assistant" && !item.Truncated && (strings.TrimSpace(item.Text) == "" || BrowserCompleteDirective(item.Text)) && len(item.Questions) == 0 && len(item.Attachments) == 0 && len(item.Parts) == 0 ||
 		ReasoningSummary(item) && emptyReasoningSummary(item) ||
 		item.Kind == "request_result" && len(item.Parts) == 0 && item.WorkID == "" ||
 		item.Kind == "request" && item.Presentation == AutomaticApprovalPresentation ||

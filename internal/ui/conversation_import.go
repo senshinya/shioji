@@ -601,6 +601,9 @@ func (v *View) conversationPreviewView(c *n.Context, t *n.Theme, u *conversation
 	n.Scroll(c.Key("preview-scroll")).TrackScroll(&u.previewScroll).FillWidth().Grow(1).MinHeight(0).Label("会话历史预览").Children(func() {
 		n.Column(c).FillWidth().Gap(20).PaddingY(4).Children(func() {
 			for _, item := range u.preview.Items {
+				if domain.HookNotice(item) {
+					continue
+				}
 				item := item
 				n.Column(c.Key(item.ID)).FillWidth().Children(func() {
 					if item.Kind == "user" {

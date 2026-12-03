@@ -105,7 +105,7 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 		if err = json.Unmarshal(raw, &item); err != nil {
 			break
 		}
-		if item.Kind == "assistant" && domain.BrowserCompleteDirective(item.Text) {
+		if domain.HookNotice(item) || item.Kind == "assistant" && domain.BrowserCompleteDirective(item.Text) {
 			continue
 		}
 		count, start, end := countHistoryItemMatches(item, out.Query, needle)
