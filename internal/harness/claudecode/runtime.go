@@ -30,10 +30,12 @@ var agentSDKBridge string
 
 type runtime struct {
 	opts               harness.StartOptions
+	subscription       bool
 	ready              domain.Readiness
 	config             configuration
 	sdkCaps            sdkCapabilities
 	binary, home       string
+	configDir          string
 	externalHome       string
 	userHome           string
 	privateProfiles    string

@@ -27,15 +27,16 @@ const (
 	permissionYOLO        = "yolo"
 
 	capabilitiesCacheFile    = "capabilities.json"
-	capabilitiesCacheVersion = 2
+	capabilitiesCacheVersion = 3
+	accountProbeTTL          = 5 * time.Minute
 )
 
 var allowedEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
 type nativeModel struct {
-	Value, ResolvedModel             string
-	SupportsFastMode, SupportsEffort bool
-	SupportedEffortLevels            []string
+	Value, DisplayName, ResolvedModel string
+	SupportsFastMode, SupportsEffort  bool
+	SupportedEffortLevels             []string
 }
 
 type sdkPermissionCapabilities struct {
@@ -50,12 +51,15 @@ type sdkPermissionCapabilities struct {
 
 type sdkCapabilities struct {
 	Probed      bool                      `json:"probed"`
+	Account     *sdkAccountInfo           `json:"account,omitempty"`
 	Models      []nativeModel             `json:"models,omitempty"`
 	Permissions sdkPermissionCapabilities `json:"permissions"`
+	Usage       json.RawMessage           `json:"usage,omitempty"`
 }
 
 type cachedCapabilities struct {
 	Schema         int                            `json:"schema"`
+	AccountKey     string                         `json:"accountKey,omitempty"`
 	Endpoint       string                         `json:"endpoint"`
 	Model          string                         `json:"model"`
 	RuntimeVersion string                         `json:"runtimeVersion"`
@@ -121,6 +125,37 @@ func claudeEffortLevels(levels []string) []string {
 	})
 }
 
+func subscriptionModels(nativeModels []nativeModel) []domain.Model {
+	if len(nativeModels) == 0 {
+		return nil
+	}
+	out := make([]domain.Model, 0, len(nativeModels))
+	seen := make(map[string]struct{}, len(nativeModels))
+	for _, nm := range nativeModels {
+		id := strings.TrimSpace(nm.Value)
+		if id == "" {
+			id = strings.TrimSpace(nm.ResolvedModel)
+		}
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		name := strings.TrimSpace(nm.DisplayName)
+		if name == "" {
+			name = id
+		}
+		m := domain.Model{ID: id, Name: name, Fast: nm.SupportsFastMode}
+		if nm.SupportsEffort {
+			m = m.WithEfforts(claudeEffortLevels(nm.SupportedEffortLevels))
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 func probeSDKCapabilities(ctx context.Context, node, sdk, binary, model string) sdkCapabilities {
 	if node == "" || sdk == "" {
 		return sdkCapabilities{}
@@ -132,7 +167,11 @@ func probeSDKCapabilities(ctx context.Context, node, sdk, binary, model string) 
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "--input-type=module", "--eval", modelSDK, "--", binary, sdk, model)
+	strictMcp := "1"
+	if hasManagedMCPConfig() {
+		strictMcp = "0"
+	}
+	cmd := exec.CommandContext(ctx, node, "--input-type=module", "--eval", modelSDK, "--", binary, sdk, model, "api", strictMcp)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "profile"),
 		"ANTHROPIC_BASE_URL=http://127.0.0.1:1", "ANTHROPIC_API_KEY=shioji-model-catalog",
@@ -154,21 +193,67 @@ func probeSDKCapabilities(ctx context.Context, node, sdk, binary, model string) 
 	return sdkCapabilities{}
 }
 
+func probeAccountSDKCapabilities(ctx context.Context, node, sdk, binary string, env []string, usageOnly bool) sdkCapabilities {
+	if node == "" || sdk == "" || binary == "" {
+		return sdkCapabilities{}
+	}
+	dir, err := os.MkdirTemp("", "shioji-claude-account-")
+	if err != nil {
+		return sdkCapabilities{}
+	}
+	defer os.RemoveAll(dir)
+	timeout := 25 * time.Second
+	mode := "account"
+	if usageOnly {
+		timeout = 20 * time.Second
+		mode = "usageOnly"
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	strictMcp := "1"
+	if hasManagedMCPConfig() {
+		strictMcp = "0"
+	}
+	cmd := exec.CommandContext(probeCtx, node, "--input-type=module", "--eval", modelSDK, "--", binary, sdk, "", mode, strictMcp)
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return sdkCapabilities{}
+	}
+	var probed sdkCapabilities
+	if json.Unmarshal(out, &probed) == nil && probed.Probed {
+		return probed
+	}
+	return sdkCapabilities{}
+}
+
 func loadCapabilitiesCache(home, endpoint, model string) (cachedCapabilities, bool) {
+	return loadAccountCapabilitiesCache(home, "", endpoint, model)
+}
+
+func loadAccountCapabilitiesCache(home, accountKey, endpoint, model string) (cachedCapabilities, bool) {
 	var cache cachedCapabilities
 	if home == "" {
 		return cache, false
 	}
 	p := filepath.Join(home, capabilitiesCacheFile)
 	stat, err := os.Lstat(p)
-	if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0077 != 0 || stat.Size() > 64<<10 {
+	if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0077 != 0 || stat.Size() > 128<<10 {
 		return cache, false
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil || json.Unmarshal(raw, &cache) != nil {
 		return cache, false
 	}
-	if cache.Schema != capabilitiesCacheVersion || cache.Endpoint != endpoint || cache.Model != model {
+	if cache.Schema != capabilitiesCacheVersion || cache.AccountKey != accountKey || cache.Endpoint != endpoint || cache.Model != model {
 		return cachedCapabilities{}, false
 	}
 	return cache, true

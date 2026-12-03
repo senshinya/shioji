@@ -27,20 +27,69 @@ import (
 
 type Adapter struct {
 	State, Executable string
+	subscription      bool
 	id, name, home    string
+}
+
+// NewAccountAdapter creates the built-in Claude Code subscription adapter.
+func NewAccountAdapter(state string) Adapter {
+	return Adapter{State: state, subscription: true}
+}
+
+// NewAPIAdapter creates the custom Anthropic API profile provider adapter.
+func NewAPIAdapter(state string) Adapter {
+	return Adapter{State: state, subscription: false}
+}
+
+func (a Adapter) harnessID() string {
+	if a.id != "" {
+		return a.id
+	}
+	if a.subscription {
+		return domain.AgentClaude
+	}
+	return domain.AgentAnthropic
+}
+
+// stateDir returns where Shioji stores private metadata (capabilities cache,
+// history fork records, MCP/skill/hook selections, attachments). For system
+// default Claude Code, this lives under worker state rather than ~/.claude.
+func (a Adapter) stateDir() string {
+	if a.home != "" {
+		return a.home
+	}
+	if a.subscription && a.State != "" {
+		return filepath.Join(a.State, "claude-system")
+	}
+	return ""
+}
+
+// claudeConfigDir returns the literal CLAUDE_CONFIG_DIR passed to Claude CLI/SDK.
+// Empty for system default Claude Code so the CLI uses native ~/.claude.
+func (a Adapter) claudeConfigDir() string {
+	if a.home != "" {
+		return a.home
+	}
+	return ""
 }
 
 func (a Adapter) Descriptor() domain.HarnessDescriptor {
 	if a.id != "" {
 		return domain.HarnessDescriptor{ID: a.id, Name: a.name, Icon: "claude"}
 	}
+	if a.subscription {
+		return domain.HarnessDescriptor{ID: domain.AgentClaude, Name: "Claude Code", Icon: "claude"}
+	}
 	return domain.HarnessDescriptor{ID: domain.AgentAnthropic, Name: "Anthropic API", Icon: "claude", ProfileOnly: true}
 }
 func (a Adapter) ProfileModes() []domain.AgentProfileMode {
-	if a.id == "" {
-		return []domain.AgentProfileMode{domain.AgentProfileAPI}
+	if a.id != "" {
+		return nil
 	}
-	return nil
+	if a.subscription {
+		return []domain.AgentProfileMode{domain.AgentProfileAccount}
+	}
+	return []domain.AgentProfileMode{domain.AgentProfileAPI}
 }
 func (a Adapter) WithAgentProfile(id, name, home string, mode domain.AgentProfileMode) (harness.Adapter, error) {
 	if !slices.Contains(a.ProfileModes(), mode) {
@@ -59,7 +108,37 @@ func (a Adapter) WithExecutable(path string) (harness.Adapter, error) {
 func (a Adapter) Installation() domain.RuntimeInstallation {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	binary, _, err := a.executable(ctx)
+	binary, env, err := a.executable(ctx)
+	if a.subscription {
+		inst := domain.RuntimeInstallation{
+			AutoInstall:   true,
+			NoReSignIn:    a.id == "",
+			SignInMethods: []domain.SignInMethod{domain.SignInBrowser},
+			Executable:    binary,
+			Override:      a.Executable,
+			Configurable:  a.id == "",
+			Documentation: "https://code.claude.com/docs/en/setup",
+		}
+		if binary != "" && a.id != "" {
+			if status, known, probeErr := probeCLIAuthStatus(ctx, binary, buildSubscriptionEnv(env, a.claudeConfigDir(), false)); probeErr == nil && known {
+				if _, auth := resolveSubscriptionAccount(&status, nil); auth {
+					inst.SignInMethods = nil
+					inst.Guide = "此 Profile 已绑定账号。使用其他账号时请新建 Profile。"
+				}
+			}
+		}
+		if err != nil || managedagent.ClaudeNode.Find(a.State) == "" || managedagent.ClaudeSDK.Find(a.State) == "" {
+			inst.Issue = domain.RuntimeMissing
+			if binary != "" {
+				if status, known, probeErr := probeCLIAuthStatus(ctx, binary, buildSubscriptionEnv(env, a.claudeConfigDir(), false)); probeErr == nil && known {
+					if _, auth := resolveSubscriptionAccount(&status, nil); auth {
+						inst.CanRepair = true
+					}
+				}
+			}
+		}
+		return inst
+	}
 	i := domain.RuntimeInstallation{APISetup: true, Executable: binary, Documentation: "https://code.claude.com/docs/en/setup"}
 	if err != nil || managedagent.ClaudeNode.Find(a.State) == "" || managedagent.ClaudeSDK.Find(a.State) == "" {
 		i.Issue = domain.RuntimeMissing
@@ -106,10 +185,11 @@ func (a Adapter) localExecutables(env []string) []string {
 }
 
 func (a Adapter) CatalogVersion() (string, error) {
-	if a.home == "" {
+	dir := a.stateDir()
+	if dir == "" {
 		return "", nil
 	}
-	policy, err := profileVersion(a.home)
+	policy, err := profileVersion(dir)
 	if err != nil {
 		return "", err
 	}
@@ -268,9 +348,28 @@ func (a Adapter) readiness(config configuration) domain.Readiness {
 		Permissions:       permissions,
 		PermissionChoices: choices,
 		Capabilities: domain.HarnessCapabilities{Steer: true, Interrupt: true, Recovery: true, Resume: true, Continue: true,
-			Fork: true, Restart: true, CompactNeedsCheck: true,
+			Fork: true, Restart: true, CompactNeedsCheck: true, ConversationImport: true,
 			ToolServices: true, ToolServiceInspection: true, Skills: true, SkillManagement: true, Goals: true, WorkerGoals: true,
 			PathAttachments: true, HookManagement: true, HookInspection: true},
+	}
+}
+
+func (a Adapter) subscriptionReadiness(account *domain.RuntimeAccount, sdkCaps sdkCapabilities, hasExternalHome bool) domain.Readiness {
+	permissions, choices := permissionChoices(sdkCaps.Permissions)
+	return domain.Readiness{
+		HarnessID:         a.harnessID(),
+		State:             domain.RuntimeReady,
+		Models:            subscriptionModels(sdkCaps.Models),
+		Plan:              true,
+		Account:           account,
+		Permissions:       permissions,
+		PermissionChoices: choices,
+		Capabilities: domain.HarnessCapabilities{
+			Steer: true, Interrupt: true, Recovery: true, Resume: true, Continue: true,
+			Fork: true, Restart: true, CompactNeedsCheck: true, ConversationImport: hasExternalHome,
+			ToolServices: true, ToolServiceInspection: true, Skills: true, SkillManagement: true, Goals: true, WorkerGoals: true,
+			PathAttachments: true, HookManagement: true, HookInspection: true,
+		},
 	}
 }
 
@@ -327,6 +426,9 @@ func (a Adapter) resolveCapabilities(ctx context.Context, config configuration, 
 }
 
 func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.Runtime, error) {
+	if a.subscription {
+		return a.startSubscription(ctx, opts)
+	}
 	if a.id == "" {
 		return nil, harness.Unsupported("execution-without-profile")
 	}
@@ -359,8 +461,105 @@ func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.
 	apiCaps, sdkCaps := a.resolveCapabilities(ctx, config, node, sdk, bin, catalogVersion, opts.CatalogOnly, opts.RefreshCatalog)
 	ready := applyCapabilities(a.readiness(config), config, apiCaps, sdkCaps)
 	return &runtime{ready: ready, config: config, sdkCaps: sdkCaps, opts: opts, binary: bin, node: node, sdk: sdk, env: env,
-		home: a.home, privateProfiles: privateProfiles, version: version, catalogVersion: catalogVersion,
+		home: a.home, configDir: a.home, privateProfiles: privateProfiles, version: version, catalogVersion: catalogVersion,
 		externalHome: externalHome, userHome: userHome, done: make(chan struct{}), approvals: map[string]approval{}}, nil
+}
+
+func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOptions) (harness.Runtime, error) {
+	bin, env, err := a.executable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	configDir := a.claudeConfigDir()
+	stateDir := a.stateDir()
+	if stateDir != "" {
+		if mkErr := os.MkdirAll(stateDir, 0700); mkErr != nil {
+			return nil, fmt.Errorf("无法准备 Claude Code 状态目录: %w", mkErr)
+		}
+	}
+	probeEnv := buildSubscriptionEnv(env, configDir, true)
+	cliStatus, cliKnown, cliErr := probeCLIAuthStatus(ctx, bin, probeEnv)
+	if cliErr != nil {
+		return nil, cliErr
+	}
+	var cliPtr *cliAuthStatus
+	if cliKnown {
+		cliPtr = &cliStatus
+		if account, auth := resolveSubscriptionAccount(cliPtr, nil); !auth {
+			return nil, &harness.SetupError{Issue: domain.RuntimeSignInRequired, Message: "请登录 Claude Code 订阅账号"}
+		} else {
+			node, sdk := managedagent.ClaudeNode.Find(a.State), managedagent.ClaudeSDK.Find(a.State)
+			if node == "" || sdk == "" {
+				return nil, &harness.SetupError{
+					Issue:   domain.RuntimeMissing,
+					Account: account,
+					Message: "需要在所属设备上安装 Claude Agent SDK",
+				}
+			}
+		}
+	}
+	node, sdk := managedagent.ClaudeNode.Find(a.State), managedagent.ClaudeSDK.Find(a.State)
+	if node == "" || sdk == "" {
+		return nil, missingSDK()
+	}
+	version, err := profileVersion(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	userHome, _ := os.UserHomeDir()
+	externalHome := ""
+	if userHome != "" {
+		externalHome = filepath.Join(userHome, ".claude")
+	}
+	privateProfiles := stateDir
+	if a.home != "" {
+		if root := filepath.Join(a.State, "agent-profiles"); filepath.IsAbs(root) && filepath.Dir(a.home) == root {
+			privateProfiles = root
+		}
+	}
+	catalogVersion := a.runtimeVersion(version, env)
+	accountKey := ""
+	if cliPtr != nil {
+		accountKey = digestText(cliPtr.Email, cliPtr.OrgID, cliPtr.SubscriptionType, cliPtr.PlanTier, cliPtr.APIProvider, cliPtr.APIKeySource, configDir)
+	}
+	sdkCaps := a.resolveSubscriptionCapabilities(ctx, stateDir, accountKey, node, sdk, bin, catalogVersion, probeEnv, opts.RefreshCatalog)
+	account, authenticated := resolveSubscriptionAccount(cliPtr, sdkCaps.Account)
+	if !authenticated {
+		return nil, &harness.SetupError{Issue: domain.RuntimeSignInRequired, Message: "请登录 Claude Code 订阅账号"}
+	}
+	ready := a.subscriptionReadiness(account, sdkCaps, externalHome != "")
+	return &runtime{
+		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts,
+		binary: bin, node: node, sdk: sdk, env: env,
+		home: stateDir, configDir: configDir, privateProfiles: privateProfiles,
+		version: version, catalogVersion: catalogVersion,
+		externalHome: externalHome, userHome: userHome,
+		done: make(chan struct{}), approvals: map[string]approval{},
+	}, nil
+}
+
+func (a Adapter) resolveSubscriptionCapabilities(ctx context.Context, stateDir, accountKey, node, sdk, bin, runtimeVer string, probeEnv []string, forceRefresh bool) sdkCapabilities {
+	cache, hasCache := loadAccountCapabilitiesCache(stateDir, accountKey, "subscription", "")
+	fresh := hasCache && cache.SDK.Probed && cache.RuntimeVersion == runtimeVer && time.Since(cache.ProbedAt) < accountProbeTTL
+	if !forceRefresh && fresh && len(cache.SDK.Models) > 0 {
+		return cache.SDK
+	}
+	sdkCaps := probeAccountSDKCapabilities(ctx, node, sdk, bin, probeEnv, false)
+	if sdkCaps.Probed && len(sdkCaps.Models) > 0 {
+		saveCapabilitiesCache(stateDir, cachedCapabilities{
+			AccountKey:     accountKey,
+			Endpoint:       "subscription",
+			RuntimeVersion: runtimeVer,
+			SDK:            sdkCaps,
+		})
+		return sdkCaps
+	}
+	if hasCache && cache.SDK.Probed && cache.RuntimeVersion == runtimeVer {
+		fallback := cache.SDK
+		fallback.Usage = nil
+		return fallback
+	}
+	return sdkCaps
 }
 
 func (r *runtime) CatalogVersion() (string, error) { return r.catalogVersion, nil }
