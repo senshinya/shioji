@@ -1086,9 +1086,9 @@ func (v *View) toggleToolGroup(c *n.Context, key string, index int, button n.Ele
 	var clampedReveal bool
 	var headingY float32
 	if list := v.lists[v.Model.SessionID]; list != nil {
-		if opening && live && list.FollowingEnd() {
-			// Live running groups keep bottom-follow active while expanding,
-			// exposing their latest calls and trailing status above the composer.
+		if live && list.FollowingEnd() {
+			// Live running groups keep bottom-follow active while expanding or
+			// collapsing, keeping the reader pinned to live output above the composer.
 			budget = v.toolRevealBudget(c, list, n.Rect{}, false)
 			fromEnd = true
 		} else {

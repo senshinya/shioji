@@ -519,3 +519,46 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 	})
 }
 
+func TestListAtEndWithHiddenTrailingReveal(t *testing.T) {
+	state := ListState{
+		FollowEnd: true,
+		Key:       func(i int) any { return i },
+	}
+	progress := float32(1)
+	const heading = 20
+	const total = 26
+	view := func(c *Context) {
+		if progress < 1 {
+			state.Reveals = []ListReveal{{First: heading + 1, End: total, Progress: progress}}
+		} else {
+			state.Reveals = nil
+		}
+		List(c, &state, total, func(i int) {
+			switch {
+			case i == heading:
+				Text(c, "heading").Height(24)
+			case i > heading:
+				Text(c, fmt.Sprintf("child-%d", i)).Height(36)
+			default:
+				Text(c, fmt.Sprintf("row-%d", i)).Height(40)
+			}
+		}).Fill()
+	}
+	tester := NewTester(view, 320, 400)
+	tester.Frame()
+	if !state.AtEnd() || !state.FollowingEnd() {
+		t.Fatalf("list did not start at end: atEnd=%t following=%t", state.AtEnd(), state.FollowingEnd())
+	}
+	before, ok := tester.Find("heading")
+	if !ok {
+		t.Fatal("missing heading")
+	}
+	state.KeepRowWithinContent(heading, before.Y)
+	for _, p := range []float32{0.8, 0.5, 0.2, 0.05, 0} {
+		progress = p
+		tester.Frame()
+		if !state.AtEnd() {
+			t.Fatalf("list reported AtEnd()=false while anchored at bottom with trailing hidden reveal p=%v", p)
+		}
+	}
+}

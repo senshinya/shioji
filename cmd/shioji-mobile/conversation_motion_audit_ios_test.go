@@ -835,10 +835,12 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 	a, editor := newAuditMobileApp(sid, detail)
 	a.model.Preferences.CollapseLatestTools = false
 
+	var latestShown bool
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
 			s := a.session()
-			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			latest := a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
+			latestShown = latest != nil
 		})
 	}, 390, 640)
 	tester.Advance(200 * time.Millisecond)
@@ -853,34 +855,34 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 		t.Fatalf("expected list to follow end initially")
 	}
 
-	// Fold the live group first, settle, then expand it while FollowingEnd() is true.
+	// Collapsing and re-expanding the live bottom group while following end must
+	// both animate with fromEnd=true, keep FollowingEnd/AtEnd active, and never
+	// flash the return-to-latest pill.
 	liveKey := tl.runningGroup
 	if liveKey == "" {
 		t.Fatalf("expected live running tool group key")
 	}
-	tl.Toggle(liveKey)
-	tester.Frame()
-	tester.Advance(300 * time.Millisecond)
-	if !list.FollowingEnd() {
-		list.ScrollToEnd()
-		tester.Frame()
+	for _, phase := range []string{"collapse", "expand"} {
+		if err := tester.Click("1 次工具调用"); err != nil {
+			t.Fatalf("%s live tool group heading: %v", phase, err)
+		}
+		m := tl.motions[liveKey]
+		if m == nil || !m.fromEnd {
+			t.Fatalf("expected live group %s at bottom to animate with fromEnd=true, got %+v", phase, m)
+		}
+		if tl.pendingReveal != nil {
+			t.Fatalf("expected live bottom-follow %s not to schedule clamped pendingReveal", phase)
+		}
+		for frame := 0; frame < 20; frame++ {
+			if latestShown {
+				t.Fatalf("live group %s frame %d flashed return-to-latest (atEnd=%t following=%t)", phase, frame, list.AtEnd(), list.FollowingEnd())
+			}
+			if !list.FollowingEnd() || !list.AtEnd() {
+				t.Fatalf("live group %s frame %d lost bottom pin (atEnd=%t following=%t)", phase, frame, list.AtEnd(), list.FollowingEnd())
+			}
+			tester.Advance(time.Second / 60)
+		}
 	}
-
-	// Expanding live group while following end must set fromEnd=true and preserve FollowingEnd().
-	if err := tester.Click("1 次工具调用"); err != nil {
-		t.Fatalf("click live tool group heading: %v", err)
-	}
-	m := tl.motions[liveKey]
-	if m == nil || !m.fromEnd {
-		t.Fatalf("expected live group expand at bottom to animate with fromEnd=true, got %+v", m)
-	}
-	if !list.FollowingEnd() {
-		t.Fatalf("expected live group expand to preserve FollowingEnd()")
-	}
-	if tl.pendingReveal != nil {
-		t.Fatalf("expected live bottom-follow expand not to schedule clamped pendingReveal")
-	}
-	tester.Advance(300 * time.Millisecond)
 
 	// Expanding the folded completed group must schedule and consume pendingReveal on layout.
 	if err := tester.Click("2 次工具调用"); err != nil {

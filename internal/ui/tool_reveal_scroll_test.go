@@ -79,13 +79,25 @@ func TestToolDisclosureShortTailClampedReveal(t *testing.T) {
 					if math.Abs(float64(frame0.Y-before.Y)) > .5 {
 						t.Fatalf("clamped reveal snapped on click frame: before=%+v frame0=%+v", before, frame0)
 					}
-					ui.Advance(60 * time.Millisecond)
+					for frame := 0; frame < 4; frame++ {
+						if _, latest := ui.Find("回到最新"); latest {
+							t.Fatalf("short tail expand frame %d flashed return-to-latest (atEnd=%t following=%t)",
+								frame, v.lists["s"].AtEnd(), v.lists["s"].FollowingEnd())
+						}
+						ui.Advance(15 * time.Millisecond)
+					}
 					mid, midOK := ui.Find("4 次工具调用")
 					if !midOK || !(mid.Y < before.Y-5) {
 						t.Fatalf("short tail heading did not glide upward mid-reveal: before=%+v mid=%+v", before, mid)
 					}
 				}
-				ui.Advance(240 * time.Millisecond)
+				for frame := 0; frame < 16; frame++ {
+					if _, latest := ui.Find("回到最新"); latest {
+						t.Fatalf("short tail expand settle frame %d flashed return-to-latest (atEnd=%t following=%t)",
+							frame, v.lists["s"].AtEnd(), v.lists["s"].FollowingEnd())
+					}
+					ui.Advance(15 * time.Millisecond)
+				}
 
 				after, ok := ui.Find("4 次工具调用")
 				lastCall, lastOK := ui.Find("go test ./internal/ui -run Step3")
@@ -100,6 +112,17 @@ func TestToolDisclosureShortTailClampedReveal(t *testing.T) {
 				}
 				if _, latest := ui.Find("回到最新"); latest {
 					t.Fatal("short tail reveal left trailing footer clipped and flashed return-to-latest")
+				}
+
+				if err := ui.Click("4 次工具调用"); err != nil {
+					t.Fatal(err)
+				}
+				for frame := 0; frame < 16; frame++ {
+					if _, latest := ui.Find("回到最新"); latest {
+						t.Fatalf("short tail collapse frame %d flashed return-to-latest (atEnd=%t following=%t)",
+							frame, v.lists["s"].AtEnd(), v.lists["s"].FollowingEnd())
+					}
+					ui.Advance(15 * time.Millisecond)
 				}
 			})
 		}
@@ -227,6 +250,25 @@ func TestToolDisclosureLiveRunningPreservesFollowEndOnlyWhenFollowing(t *testing
 		ui.Advance(240 * time.Millisecond)
 		if !v.lists["s"].FollowingEnd() || !ui.HasText("go test ./internal/ui -run StreamNext") {
 			t.Fatal("live expanded group did not keep following newly streamed calls")
+		}
+
+		// Collapsing and re-expanding the live bottom tool group while pinned to
+		// the bottom must keep FollowingEnd active and never flash return-to-latest.
+		for _, phase := range []string{"collapse", "re-expand"} {
+			if err := ui.Click("5 次工具调用"); err != nil {
+				t.Fatalf("%s click: %v", phase, err)
+			}
+			for frame := 0; frame < 20; frame++ {
+				if _, latest := ui.Find("回到最新"); latest {
+					t.Fatalf("%s frame %d flashed return-to-latest (atEnd=%t following=%t)",
+						phase, frame, v.lists["s"].AtEnd(), v.lists["s"].FollowingEnd())
+				}
+				if !v.lists["s"].FollowingEnd() {
+					t.Fatalf("%s frame %d lost FollowingEnd (atEnd=%t)",
+						phase, frame, v.lists["s"].AtEnd())
+				}
+				ui.Advance(time.Second / 60)
+			}
 		}
 	})
 

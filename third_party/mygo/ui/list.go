@@ -2235,7 +2235,7 @@ func (e *node) layoutList(w, h float32) {
 	e.scrollBase = scroll
 	st.scrollTo(st.scrollX, scroll)
 	s.inset = inset
-	s.remember(e, first, last, hi == n-1 && end()-glide <= H+0.5, scroll)
+	s.remember(e, first, last, atEnd() && end()-glide <= H+0.5, scroll)
 }
 
 // glideToEnd moves the rows of a list following its end with a

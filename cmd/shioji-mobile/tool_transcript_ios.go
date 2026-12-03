@@ -1115,9 +1115,9 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 		var clampedReveal bool
 		var headingY float32
 		if list != nil {
-			if opening && live && list.FollowingEnd() {
-				// Live running groups keep bottom-follow active while expanding,
-				// exposing their latest calls and trailing status above the composer.
+			if live && list.FollowingEnd() {
+				// Live running groups keep bottom-follow active while expanding or
+				// collapsing, keeping the reader pinned to live output above the composer.
 				budget = mobileToolRevealBudget(c, list, dock, ui.Rect{}, false, startInset)
 				fromEnd = true
 			} else {
