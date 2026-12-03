@@ -452,15 +452,18 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 
 const maxClaudeFrame = 24 << 20
 
-func (r *runtime) send(value any) error {
+func encodeFrame(value any) ([]byte, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) >= maxClaudeFrame {
-		return errors.New("Claude Code 消息超出协议大小限制")
+		return nil, errors.New("Claude Code 消息超出协议大小限制")
 	}
-	data = append(data, '\n')
+	return append(data, '\n'), nil
+}
+
+func (r *runtime) writeFrame(data []byte) error {
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
 	if r.input == nil {
@@ -476,6 +479,14 @@ func (r *runtime) send(value any) error {
 		err = io.ErrShortWrite
 	}
 	return err
+}
+
+func (r *runtime) send(value any) error {
+	data, err := encodeFrame(value)
+	if err != nil {
+		return err
+	}
+	return r.writeFrame(data)
 }
 
 func (r *runtime) Submit(ctx context.Context, s domain.Session, id string, in harness.TurnInput) (string, error) {
@@ -562,11 +573,6 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	if t.goal != nil && strings.HasPrefix(operation, domain.GoalContinuationPrefix) {
 		t.turn.Presentation = domain.GoalContinuationPresentation
 	}
-	r.foregroundWork = nil
-	r.settledWork = nil
-	r.settledWorkOrder = nil
-	r.pendingWork = nil
-	r.turn = t
 	event := map[string]any{"type": "prompt", "thread": r.session.ThreadID, "uuid": t.uuid, "content": input.Blocks, "configuration": claudeTurnConfig(config)}
 	addSkillCommand(event, input)
 	if revision != "" {
@@ -575,7 +581,19 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	if input.GoalKey != "" {
 		event["goal_key"], event["goal_server"] = input.GoalKey, r.goalServer.config
 	}
-	if err := r.send(event); err != nil {
+	data, err := encodeFrame(event)
+	if err != nil {
+		return "", nil, &harness.DeliveryError{Message: err.Error()}
+	}
+	r.foregroundWork = nil
+	r.settledWork = nil
+	r.settledWorkOrder = nil
+	r.pendingWork = nil
+	r.turn = t
+	if err := r.writeFrame(data); err != nil {
+		if r.input != nil {
+			_ = r.input.Close()
+		}
 		return t.turn.ID, nil, deliveryUnknown()
 	}
 	if err := r.emit(domain.Event{Type: "turn", Turn: &t.turn}); err != nil {
@@ -980,9 +998,14 @@ func (r *runtime) processFrame(in frame) error {
 	case "input_refused":
 		if in.UUID == t.uuid {
 			t.operation = ""
-			t.errorCode = "skill_not_loaded"
-			if t.goal != nil {
-				t.errorCode = "goal_tool_unavailable"
+			switch in.Reason {
+			case "skill_not_loaded", "goal_tool_unavailable":
+				t.errorCode = in.Reason
+			default:
+				t.errorCode = "skill_not_loaded"
+				if t.goal != nil {
+					t.errorCode = "goal_tool_unavailable"
+				}
 			}
 			r.confirm(t, &harness.DeliveryError{Message: claudeFailure(t.errorCode)})
 			return r.processFrame(frame{Type: "result", IsError: true})
@@ -1081,6 +1104,7 @@ func (r *runtime) processFrame(in frame) error {
 		t.assistantNext[message] = index
 	case "result":
 		r.confirm(t, nil)
+		t.interrupted = t.interrupted || in.TerminalReason == "aborted_tools" || in.TerminalReason == "aborted_streaming"
 		if len(t.pendingSteer) > 0 && !t.interrupted {
 			held := in
 			t.heldResult = &held
@@ -1088,7 +1112,6 @@ func (r *runtime) processFrame(in frame) error {
 			return nil
 		}
 		r.finishSteers(t)
-		t.interrupted = t.interrupted || in.TerminalReason == "aborted_tools" || in.TerminalReason == "aborted_streaming"
 		if err := r.settlePermissionDenials(t, in); err != nil {
 			return err
 		}

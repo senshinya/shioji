@@ -15,6 +15,16 @@ type steerInput struct {
 }
 
 func (t *activeTurn) ownsFrame(in frame) bool {
+	if in.Type == "command_lifecycle" {
+		if in.CommandUUID == "" {
+			return false
+		}
+		_, pending := t.pendingSteer[in.CommandUUID]
+		return in.CommandUUID == t.uuid || pending || t.acceptedSteer[in.CommandUUID] != ""
+	}
+	if in.Type == "input_refused" || in.Type == "interrupt_applied" {
+		return in.UUID != "" && in.UUID == t.uuid
+	}
 	if t.workContinuation && in.Origin.Kind == "task-notification" {
 		return in.Type != "user"
 	}
@@ -122,11 +132,19 @@ func (r *runtime) SteerDeferred(ctx context.Context, s domain.Session, turnID, o
 	if _, pending := t.pendingSteer[id]; pending || t.acceptedSteer[id] != "" {
 		return nil, errors.New("已登记此追加输入")
 	}
-	receipt := make(chan error, 1)
-	t.pendingSteer[id] = steerInput{operation: operationID, receipt: receipt}
 	message := map[string]any{"type": "steer", "thread": s.ThreadID, "uuid": id, "turn": t.uuid, "content": prepared.Blocks}
 	addSkillCommand(message, prepared)
-	if err := r.send(message); err != nil {
+	data, err := encodeFrame(message)
+	if err != nil {
+		return nil, &harness.DeliveryError{Message: err.Error()}
+	}
+	receipt := make(chan error, 1)
+	t.pendingSteer[id] = steerInput{operation: operationID, receipt: receipt}
+	if err := r.writeFrame(data); err != nil {
+		delete(t.pendingSteer, id)
+		if r.input != nil {
+			_ = r.input.Close()
+		}
 		return nil, deliveryUnknown()
 	}
 	return receipt, nil

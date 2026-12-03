@@ -55,7 +55,7 @@ async function run() {
     const connection = { thread, config, prompts, mcp, revision, skillCommands: new Set(),
       inputIDs: new Set(), pendingSteers: new Set(), workTasks: new Map(), workRunIDs: new Map(),
       foregroundTasks: new Map(), pendingWork: false, running: false, interrupting: false,
-      heldGoalKey: undefined, heldWorkContinuation: false };
+      observingContext: false, heldGoalKey: undefined, heldWorkContinuation: false, heldResultUUID: undefined };
     const session = query({
       prompt: prompts,
       options: {
@@ -176,15 +176,35 @@ async function run() {
     }).catch(() => {});
   }
 
-  async function stream(connection) {
+  function observeContextUsage(connection, uuid) {
+    if (start.title || !uuid || connection.observingContext || closed || active !== connection) return;
+    connection.observingContext = true;
     const { session, thread } = connection;
-    let observingContext = false;
+    // Summary is local. A slow observation must never hold a turn open.
+    void session.getContextUsage({ detail: "summary" }).then((usage) => {
+      if (closed || active !== connection) return;
+      return emit({
+        type: "context_usage",
+        session_id: thread,
+        uuid,
+        used_tokens: Number.isSafeInteger(usage.totalTokens) ? usage.totalTokens : undefined,
+        limit_tokens: Number.isSafeInteger(usage.rawMaxTokens) ? usage.rawMaxTokens : undefined,
+      });
+    }).catch(() => {
+      // Gateways or older CLIs may not provide context counts.
+    }).finally(() => {
+      connection.observingContext = false;
+    });
+  }
+
+  async function stream(connection) {
+    const { session } = connection;
     try {
       for await (const message of session) {
         if (closed || active !== connection) return;
         observeWorkTasks(connection, message);
         observeWorkContinuation(connection, message);
-        observeSteers(connection, message);
+        const settledResultUUID = observeSteers(connection, message);
         const ownedResult = message.type === "result" && ownsResult(connection, message);
         if (ownedResult) {
           const interrupted = Boolean(connection.interruption || connection.interrupting) ||
@@ -192,6 +212,7 @@ async function run() {
           const awaitingSteer = connection.pendingSteers.size > 0 && !interrupted;
           connection.heldGoalKey = awaitingSteer ? connection.goalKey : undefined;
           connection.heldWorkContinuation = awaitingSteer && Boolean(connection.workContinuation);
+          connection.heldResultUUID = awaitingSteer && !message.is_error && message.uuid ? message.uuid : undefined;
           connection.goalKey = undefined;
           connection.acceptsSteers = false;
           connection.running = false;
@@ -201,23 +222,11 @@ async function run() {
           if (!awaitingSteer) connection.interrupting = false;
         }
         await emit(message);
-        if (start.title || !ownedResult || connection.pendingSteers.size > 0 || message.is_error || !message.uuid || observingContext) continue;
-        observingContext = true;
-        // Summary is local. A slow observation must never hold a turn open.
-        void session.getContextUsage({ detail: "summary" }).then((usage) => {
-          if (closed || active !== connection) return;
-          return emit({
-            type: "context_usage",
-            session_id: thread,
-            uuid: message.uuid,
-            used_tokens: Number.isSafeInteger(usage.totalTokens) ? usage.totalTokens : undefined,
-            limit_tokens: Number.isSafeInteger(usage.rawMaxTokens) ? usage.rawMaxTokens : undefined,
-          });
-        }).catch(() => {
-          // Gateways or older CLIs may not provide context counts.
-        }).finally(() => {
-          observingContext = false;
-        });
+        if (ownedResult && connection.pendingSteers.size === 0 && !message.is_error && message.uuid) {
+          observeContextUsage(connection, message.uuid);
+        } else if (settledResultUUID) {
+          observeContextUsage(connection, settledResultUUID);
+        }
       }
     } catch {
       if (!closed && active === connection) process.exitCode = 1;
@@ -261,6 +270,10 @@ async function run() {
     return false;
   }
 
+  function hasActiveTurn(connection) {
+    return connection.running || connection.pendingSteers.size > 0;
+  }
+
   function observeWorkTasks(connection, message) {
     if (start.title) return;
     if (message.type === "system" && message.task_id) {
@@ -269,7 +282,7 @@ async function run() {
       const runID = connection.workRunIDs.get(taskID) || "";
       const incomingRunID = message.run_id || "";
       if (message.subtype === "task_started") {
-        if (!connection.running || message.owned_by_subagent ||
+        if (!hasActiveTurn(connection) || message.owned_by_subagent ||
             (runID && incomingRunID <= runID) || (exists && !incomingRunID)) {
           return;
         }
@@ -308,7 +321,7 @@ async function run() {
       }
       return;
     }
-    if (connection.running && !isChildWorkFrame(message) && message.type === "user" && !message.isReplay && hasToolResultBlock(message)) {
+    if (hasActiveTurn(connection) && !isChildWorkFrame(message) && message.type === "user" && !message.isReplay && hasToolResultBlock(message)) {
       if (!message.origin?.kind || message.origin.kind === "human") {
         const ids = message.user_message_uuids?.length ? message.user_message_uuids : [message.user_message_uuid].filter(Boolean);
         if (!ids.length || ids.some((id) => connection.inputIDs.has(id))) {
@@ -340,6 +353,7 @@ async function run() {
     connection.interrupting = false;
     connection.heldGoalKey = undefined;
     connection.heldWorkContinuation = false;
+    connection.heldResultUUID = undefined;
   }
 
   function ownsResult(connection, message) {
@@ -359,6 +373,7 @@ async function run() {
 
   function activateSteer(connection) {
     connection.running = true;
+    connection.heldResultUUID = undefined;
     if (!connection.interrupting) {
       connection.acceptsSteers = true;
     }
@@ -376,7 +391,12 @@ async function run() {
     if (connection.pendingSteers.size === 0 && !connection.running) {
       connection.heldGoalKey = undefined;
       connection.heldWorkContinuation = false;
+      connection.interrupting = false;
+      const uuid = connection.heldResultUUID;
+      connection.heldResultUUID = undefined;
+      return uuid;
     }
+    return undefined;
   }
 
   function steerRefusalReason(connection, message) {
@@ -391,17 +411,18 @@ async function run() {
   }
 
   function observeSteers(connection, message) {
-    if (message.type === "user" && message.origin?.kind === "task-notification") return;
+    if (message.type === "user" && message.origin?.kind === "task-notification") return undefined;
     if (message.type === "command_lifecycle") {
       if (["started", "cancelled", "discarded", "refused"].includes(message.state) &&
           connection.pendingSteers.delete(message.command_uuid)) {
         if (message.state === "started") {
           activateSteer(connection);
         } else {
-          clearHeldTurnState(connection);
+          connection.inputIDs.delete(message.command_uuid);
+          return clearHeldTurnState(connection);
         }
       }
-      return;
+      return undefined;
     }
     const echoed = message.type === "user"
       ? (message.isReplay ? [message.uuid] : [])
@@ -430,8 +451,12 @@ async function run() {
       switch (message.type) {
         case "prompt":
           if (message.thread && active.thread !== message.thread) throw new Error("Prompt belongs to a different session");
-          if (!await loadSkill(active, message) || !await applyTools(active, message)) {
-            await emit({ type: "input_refused", session_id: active.thread, uuid: message.uuid });
+          if (!await loadSkill(active, message)) {
+            await emit({ type: "input_refused", session_id: active.thread, uuid: message.uuid, reason: "skill_not_loaded" });
+            break;
+          }
+          if (!await applyTools(active, message)) {
+            await emit({ type: "input_refused", session_id: active.thread, uuid: message.uuid, reason: "goal_tool_unavailable" });
             break;
           }
           const config = message.configuration ?? active.config;
@@ -454,6 +479,7 @@ async function run() {
           active.interrupting = false;
           active.heldGoalKey = undefined;
           active.heldWorkContinuation = false;
+          active.heldResultUUID = undefined;
           active.prompts.push({
             type: "user",
             uuid: message.uuid,
@@ -511,17 +537,20 @@ async function run() {
         case "interrupt": {
           const connection = active;
           if (connection.thread !== message.thread || connection.turn !== message.uuid ||
-              !connection.running && !connection.pendingSteers.size) break;
+              !hasActiveTurn(connection)) break;
           connection.acceptsSteers = false;
           connection.interrupting = true;
+          connection.pendingWork = false;
           connection.heldGoalKey = undefined;
           connection.heldWorkContinuation = false;
+          connection.heldResultUUID = undefined;
           connection.interruption = (async () => {
             const outcome = await connection.session.interrupt({ cancelQueued: true });
             if (outcome?.still_queued?.length) throw new Error("Interrupted session still holds queued input");
             await emit({ type: "interrupt_applied", session_id: connection.thread, uuid: message.uuid });
             for (const uuid of outcome?.cancelled ?? []) {
               connection.pendingSteers.delete(uuid);
+              connection.inputIDs.delete(uuid);
               await emit({ type: "command_lifecycle", session_id: connection.thread, command_uuid: uuid, state: "cancelled", reason: "interrupted" });
             }
           })();
@@ -529,6 +558,7 @@ async function run() {
             await connection.interruption;
           } finally {
             connection.interruption = undefined;
+            clearHeldTurnState(connection);
           }
           break;
         }
