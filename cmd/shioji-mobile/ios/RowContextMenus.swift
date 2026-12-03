@@ -47,6 +47,7 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
     }
 
     private let window: Int
+    var canvasColor: UIColor
     private var sequence = 0
     private var rows: [Row] = []
     private var excluded: [CGRect] = []
@@ -54,8 +55,9 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
     private var picked: (key: String, action: String)?
     private var conversationPreview: ConversationContextPreview?
 
-    init(view: UIView, window: Int) {
+    init(view: UIView, window: Int, canvasColor: UIColor = .systemBackground) {
         self.window = window
+        self.canvasColor = canvasColor
         super.init()
         view.addInteraction(UIContextMenuInteraction(delegate: self))
     }
@@ -103,15 +105,16 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
         let provider: UIContextMenuContentPreviewProvider?
         if let message = row.message {
             let viewport = view.window?.bounds ?? view.bounds
+            let fill = canvasColor
             provider = {
-                QueuedMessageContextPreview(text: message.text, attachments: message.attachments, viewport: viewport.size)
+                QueuedMessageContextPreview(text: message.text, attachments: message.attachments, viewport: viewport.size, canvasColor: fill)
             }
         } else if row.preview {
             provider = { [weak self, weak view] in
                 guard let self, let view else { return nil }
                 let viewport = view.window?.bounds ?? view.bounds
                 let preview = ConversationContextPreview(size: CGSize(
-                    width: min(370, viewport.width - 32), height: viewport.height * 2 / 3))
+                    width: min(370, viewport.width - 32), height: viewport.height * 2 / 3), canvasColor: self.canvasColor)
                 self.conversationPreview = preview
                 self.emit(key: row.key, action: "preview", request: preview.request)
                 return preview
@@ -142,12 +145,38 @@ final class RowContextMenus: NSObject, UIContextMenuInteractionDelegate {
 
     private func preview(in view: UIView?) -> UITargetedPreview? {
         guard let view, let rect = active?.rect.intersection(view.bounds), !rect.isEmpty,
-              let snapshot = view.resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero) else { return nil }
+              let snapshot = captureSnapshot(of: view, rect: rect) else { return nil }
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
         parameters.visiblePath = UIBezierPath(roundedRect: snapshot.bounds, cornerRadius: 10)
         let target = UIPreviewTarget(container: view, center: CGPoint(x: rect.midX, y: rect.midY))
         return UITargetedPreview(view: snapshot, parameters: parameters, target: target)
+    }
+
+    private func captureSnapshot(of view: UIView, rect: CGRect) -> UIView? {
+        // Render into an explicit 8-bit sRGB bitmap context rather than
+        // resizableSnapshotView so CAMetalLayer surfaces do not brighten in dark mode.
+        let format = UIGraphicsImageRendererFormat.default()
+        format.preferredRange = .standard
+        format.opaque = true
+        format.scale = view.window?.screen.scale ?? UIScreen.main.scale
+        let fill = (view.backgroundColor ?? canvasColor).resolvedColor(with: view.traitCollection)
+        var captured = false
+        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { ctx in
+            fill.setFill()
+            ctx.fill(CGRect(origin: .zero, size: rect.size))
+            captured = view.drawHierarchy(
+                in: CGRect(x: -rect.minX, y: -rect.minY, width: view.bounds.width, height: view.bounds.height),
+                afterScreenUpdates: false
+            )
+        }
+        if captured {
+            let imageView = UIImageView(image: image)
+            imageView.frame = CGRect(origin: .zero, size: rect.size)
+            imageView.isOpaque = true
+            return imageView
+        }
+        return view.resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero)
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
@@ -192,11 +221,13 @@ private final class QueuedMessageContextPreview: UIViewController {
     private let text: String
     private let attachments: [String]
     private let viewport: CGSize
+    private let canvasColor: UIColor
 
-    init(text: String, attachments: [String], viewport: CGSize) {
+    init(text: String, attachments: [String], viewport: CGSize, canvasColor: UIColor) {
         self.text = text
         self.attachments = attachments
         self.viewport = viewport
+        self.canvasColor = canvasColor
         super.init(nibName: nil, bundle: nil)
         loadViewIfNeeded()
     }
@@ -205,7 +236,7 @@ private final class QueuedMessageContextPreview: UIViewController {
 
     override func loadView() {
         let scroll = UIScrollView()
-        scroll.backgroundColor = .systemBackground
+        scroll.backgroundColor = canvasColor
         scroll.alwaysBounceVertical = false
         scroll.accessibilityIdentifier = "queuedMessagePreview"
         let inset: CGFloat = 16
@@ -259,11 +290,13 @@ private final class QueuedMessageContextPreview: UIViewController {
 private final class ConversationContextPreview: UIViewController {
     let request = UUID().uuidString
     private let maximumSize: CGSize
+    private let canvasColor: UIColor
     private var contentHeight: CGFloat?
     private var needsFit = false
 
-    init(size: CGSize) {
+    init(size: CGSize, canvasColor: UIColor) {
         maximumSize = size
+        self.canvasColor = canvasColor
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = size
     }
@@ -299,7 +332,7 @@ private final class ConversationContextPreview: UIViewController {
 
     override func loadView() {
         let container = UIView()
-        container.backgroundColor = .systemBackground
+        container.backgroundColor = canvasColor
         container.accessibilityIdentifier = "archiveConversationPreview"
         let loading = UILabel()
         loading.text = "正在读取会话…"

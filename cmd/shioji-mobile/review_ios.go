@@ -243,7 +243,7 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 		slot := ui.Column(c.Key("review-content")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip()
 		slot.Children(func() {
 			page := c.Key(r.path)
-			panel := ui.Column(page).FillWidth().Grow(1).MinHeight(0).Basis(0)
+			panel := ui.Column(page).FillWidth().Grow(1).MinHeight(0).Basis(0).Background(p.canvas)
 			if !c.Preferences().ReduceMotion {
 				if r.path != "" {
 					pose := ui.Motion{XPercent: 100, Opacity: 1}

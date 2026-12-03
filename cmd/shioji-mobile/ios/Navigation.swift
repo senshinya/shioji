@@ -10,7 +10,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private var forms: [Int: UINavigationController] = [:]
     private var sessionSearch: SessionSearchBar?
     private let keyboardTiming = KeyboardTiming()
-    private var tabSlide: TabSlideCover?
     private var tabRoots: [UIViewController] = []
     private var reduceTabMotion = false
     private let rowMenus = NSMapTable<UIView, RowContextMenus>.weakToStrongObjects()
@@ -149,7 +148,8 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "rowContextMenus":
             if let id = args["window"] as? Int, let page = controller(id),
                let sequence = args["sequence"] as? Int, let view = page.view {
-                let menus = rowMenus.object(forKey: view) ?? RowContextMenus(view: view, window: id)
+                let menus = rowMenus.object(forKey: view) ?? RowContextMenus(view: view, window: id, canvasColor: canvasColor)
+                menus.canvasColor = canvasColor
                 rowMenus.setObject(menus, forKey: view)
                 ((page as? WindowController)?.window as? SurfaceWindow)?.rowAccessibilityActions = { [weak menus] node in
                     menus?.accessibilityActions(node: node)
@@ -239,7 +239,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             reply(.success(nil))
         case "tabMotion":
             reduceTabMotion = args["reduceMotion"] as? Bool == true
-            if reduceTabMotion { clearTabSlide() }
             reply(.success(nil))
         case "attentionSource":
             guard let id = args["window"] as? Int, shortcutSource(allowDraft: true)?.window.id == id else {
@@ -293,8 +292,13 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             let title = args["title"] as? String
             page.title = title ?? "新建会话"
             page.navigationItem.largeTitleDisplayMode = .never
-            (page as? WindowController)?.barAtRoot = true
+            page.view.backgroundColor = canvasColor
+            if let screen = page as? WindowController {
+                screen.barAtRoot = true
+                screen.window.backgroundColor = canvasColor
+            }
             let form = UINavigationController(rootViewController: page)
+            form.view.backgroundColor = canvasColor
             form.modalPresentationStyle = .formSheet
             form.preferredContentSize = CGSize(width: title == nil ? 590 : 460, height: 540)
             if title != nil, page.traitCollection.userInterfaceIdiom == .phone,
@@ -668,8 +672,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private func selectTab(_ index: Int) {
         guard let tabs else { return }
-        let roots = tabRoots.isEmpty ? tabs.viewControllers ?? [] : tabRoots
-        if roots.indices.contains(index) { prepareTabSlide(tabs, to: roots[index]) }
         if #available(iOS 27.0, *), tabs.prominentTabIdentifier == composeTabID,
            tabs.tabs.indices.contains(index), tabs.tabs[index].identifier != composeTabID {
             tabs.selectedTab = tabs.tabs[index]
@@ -677,7 +679,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             tabs.selectedIndex = index
         }
         syncSplitTabs()
-        playTabSlide(in: tabs)
     }
 
     private func installNavigationShortcuts(_ shortcuts: [[String: Any]]) {
@@ -795,85 +796,16 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
         syncSplitTabs()
-        playTabSlide(in: tabBarController)
     }
 
-    func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
-        prepareTabSlide(tabBarController, to: viewController)
-        return true
-    }
-
-    private func prepareTabSlide(_ tabs: UITabBarController, to destination: UIViewController) {
-        guard !reduceTabMotion, !UIAccessibility.isReduceMotionEnabled else { return }
-        let roots = tabRoots.isEmpty ? tabs.viewControllers ?? [] : tabRoots
-        guard let current = tabs.selectedViewController, current !== destination,
-              let previous = roots.firstIndex(of: current), let next = roots.firstIndex(of: destination),
-              let content = current.viewIfLoaded, content.window != nil else { return }
-        if tabSlide?.destination === destination { return }
-        clearTabSlide()
-        var body = tabs.view.bounds
-        if !tabs.tabBar.isHidden && tabs.tabBar.window != nil {
-            let bar = tabs.tabBar.convert(tabs.tabBar.bounds, to: tabs.view)
-            if bar.minY > body.height * 0.5 && bar.minY < body.height { body.size.height = bar.minY }
-        }
-        let source = content.convert(body, from: tabs.view)
-        guard let snapshot = content.resizableSnapshotView(from: source, afterScreenUpdates: false, withCapInsets: .zero) else { return }
-        let cover = UIView(frame: body)
-        cover.isUserInteractionEnabled = false
-        cover.accessibilityElementsHidden = true
-        cover.clipsToBounds = true
-        cover.backgroundColor = canvasColor
-        snapshot.frame = cover.bounds
-        cover.addSubview(snapshot)
-        tabs.view.addSubview(cover)
-        tabSlide = TabSlideCover(cover: cover, outgoing: snapshot, destination: destination, direction: previous < next ? 1 : -1)
-    }
-
-    private func playTabSlide(in tabs: UITabBarController) {
-        guard let slide = tabSlide, !slide.started, let destination = slide.destination,
-              tabs.selectedViewController === destination else { return }
-        slide.started = true
-        tabs.view.bringSubviewToFront(slide.cover)
-        let page = (destination as? UINavigationController)?.topViewController as? WindowController
-        let surface = page?.window as? SurfaceWindow
-        var ready = false
-        let reveal = { [weak self, weak tabs, weak slide] in
-            guard let self, let slide, self.tabSlide === slide, !ready else { return }
-            ready = true
-            guard let tabs, let destination = slide.destination, tabs.selectedViewController === destination,
-                  let content = destination.viewIfLoaded else {
-                self.clearTabSlide()
-                return
-            }
-            let visible = content.convert(slide.cover.frame, from: tabs.view)
-            guard let incoming = content.resizableSnapshotView(from: visible, afterScreenUpdates: false, withCapInsets: .zero) else {
-                self.clearTabSlide()
-                return
-            }
-            let distance = slide.direction * slide.cover.bounds.width
-            incoming.frame = slide.cover.bounds.offsetBy(dx: distance, dy: 0)
-            slide.cover.addSubview(incoming)
-            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.26, delay: 0,
-                           options: [.curveEaseOut, .allowUserInteraction]) {
-                slide.outgoing.frame.origin.x = -distance
-                incoming.frame.origin.x = 0
-            } completion: { [weak self] _ in
-                slide.cover.removeFromSuperview()
-                if self?.tabSlide === slide { self?.tabSlide = nil }
-            }
-        }
-        let present = { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30, execute: reveal) }
-        if let surface, !surface.hasPresentedFirstFrame {
-            surface.onFirstFrame = present
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: reveal)
-        } else {
-            present()
-        }
-    }
-
-    private func clearTabSlide() {
-        tabSlide?.cover.removeFromSuperview()
-        tabSlide = nil
+    func tabBarController(_ tabBarController: UITabBarController,
+                          animationControllerForTransitionFrom fromVC: UIViewController,
+                          to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
+        guard !reduceTabMotion, !UIAccessibility.isReduceMotionEnabled, fromVC !== toVC else { return nil }
+        let roots = tabRoots.isEmpty ? tabBarController.viewControllers ?? [] : tabRoots
+        guard let previous = roots.firstIndex(of: fromVC),
+              let next = roots.firstIndex(of: toVC) else { return nil }
+        return TabSlideAnimator(direction: previous < next ? 1 : -1)
     }
 
     private func configureTabBarLabels(_ bar: UITabBar) {
@@ -912,13 +844,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     @available(iOS 18.0, *)
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
-        guard tab.identifier == composeTabID else {
-            if let index = tabBarController.tabs.firstIndex(of: tab), tabRoots.indices.contains(index) {
-                prepareTabSlide(tabBarController, to: tabRoots[index])
-            }
-            return true
-        }
-        clearTabSlide()
+        guard tab.identifier == composeTabID else { return true }
         if let home = tabBarController.tabs.first {
             tabBarController.selectedTab = home
             PluginHost.emit("shiojiUIKit", "compose", true)
@@ -929,7 +855,6 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     @available(iOS 18.0, *)
     func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
         syncSplitTabs()
-        playTabSlide(in: tabBarController)
     }
 
     private func installSplit(home: UIViewController, detail: UIViewController, minimumWidth: CGFloat) {
@@ -962,7 +887,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         split.presentsWithGesture = true
         split.displayModeButtonVisibility = .never
         split.delegate = split
+        split.view.backgroundColor = canvasColor
+        detail.view.backgroundColor = canvasColor
+        (detail as? WindowController)?.window.backgroundColor = canvasColor
         let secondary = UINavigationController(rootViewController: detail)
+        secondary.view.backgroundColor = canvasColor
         secondary.delegate = primary.delegate
         split.setViewController(primary, for: .primary)
         split.setViewController(secondary, for: .secondary)
@@ -1230,18 +1159,82 @@ private final class SessionSearchBar: UIView {
     }
 }
 
-private final class TabSlideCover {
-    let cover: UIView
-    let outgoing: UIView
-    weak var destination: UIViewController?
-    let direction: CGFloat
-    var started = false
+private final class TabSlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    private let direction: CGFloat
+    private let duration: TimeInterval = 0.26
 
-    init(cover: UIView, outgoing: UIView, destination: UIViewController, direction: CGFloat) {
-        self.cover = cover
-        self.outgoing = outgoing
-        self.destination = destination
+    init(direction: CGFloat) {
         self.direction = direction
+        super.init()
+    }
+
+    func transitionDuration(using transitionContext: (any UIViewControllerContextTransitioning)?) -> TimeInterval {
+        UIAccessibility.isReduceMotionEnabled ? 0 : duration
+    }
+
+    func animateTransition(using transitionContext: any UIViewControllerContextTransitioning) {
+        guard let fromVC = transitionContext.viewController(forKey: .from),
+              let toVC = transitionContext.viewController(forKey: .to),
+              let fromView = transitionContext.view(forKey: .from) ?? fromVC.view,
+              let toView = transitionContext.view(forKey: .to) ?? toVC.view else {
+            transitionContext.completeTransition(false)
+            return
+        }
+        guard fromView !== toView else {
+            transitionContext.completeTransition(true)
+            return
+        }
+        let container = transitionContext.containerView
+        let targetFrame = transitionContext.finalFrame(for: toVC)
+        let finalFrame = targetFrame.isEmpty ? container.bounds : targetFrame
+        let distance = direction * finalFrame.width
+        container.clipsToBounds = true
+        toView.transform = .identity
+        toView.frame = finalFrame
+        container.addSubview(toView)
+        toView.layoutIfNeeded()
+        toView.transform = CGAffineTransform(translationX: distance, y: 0)
+        fromView.transform = .identity
+
+        let duration = transitionDuration(using: transitionContext)
+        let surface = Self.surface(for: toVC)
+        var started = false
+        let slide = {
+            guard !started else { return }
+            started = true
+            UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut]) {
+                fromView.transform = CGAffineTransform(translationX: -distance, y: 0)
+                toView.transform = .identity
+            } completion: { _ in
+                let finished = !transitionContext.transitionWasCancelled
+                fromView.transform = .identity
+                toView.transform = .identity
+                if !finished {
+                    toView.removeFromSuperview()
+                }
+                transitionContext.completeTransition(finished)
+            }
+        }
+        if let surface, !surface.hasPresentedFirstFrame {
+            let previous = surface.onFirstFrame
+            surface.onFirstFrame = {
+                previous?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60, execute: slide)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: slide)
+        } else {
+            slide()
+        }
+    }
+
+    private static func surface(for vc: UIViewController) -> SurfaceWindow? {
+        if let nav = vc as? UINavigationController {
+            return (nav.topViewController as? WindowController)?.window as? SurfaceWindow
+        }
+        if let split = vc as? SessionSplitController {
+            return split.primaryPage?.window as? SurfaceWindow
+        }
+        return (vc as? WindowController)?.window as? SurfaceWindow
     }
 }
 
