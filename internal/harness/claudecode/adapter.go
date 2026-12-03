@@ -323,6 +323,17 @@ func missingSDK() error {
 }
 
 func (a Adapter) RepairAPIRuntime(ctx context.Context, progress func(domain.RuntimeSetupProgress)) (domain.Readiness, error) {
+	if a.subscription {
+		if err := a.ensureToolchain(ctx, progress); err != nil {
+			return domain.Readiness{}, err
+		}
+		rt, err := a.startSubscription(ctx, harness.StartOptions{CatalogOnly: true, RefreshCatalog: true})
+		if err != nil {
+			return domain.Readiness{}, err
+		}
+		defer rt.Close(context.Background())
+		return rt.Readiness(), nil
+	}
 	config, err := a.config()
 	if err != nil {
 		return domain.Readiness{}, err
