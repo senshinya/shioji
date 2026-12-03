@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-03
+
+[源码](https://github.com/senshinya/shioji/tree/v0.12.1) · [与上一正式版 v0.12.0 比较](https://github.com/senshinya/shioji/compare/v0.12.0...v0.12.1)
+
+### Changed
+
+- Codex 的进度消息在 macOS、iPhone 和 iPad 上与回复使用同样的正文样式，工具块折叠时仍可阅读。对话只在 Hook 实际停止当前轮次时显示对应原因。
+- macOS 会话末尾的本轮用量浮层在鼠标停留片刻后显示，减少滚动时误触发。
+
+### Fixed
+
+- 修复 DeepSeek 及其他使用 Codex app-server 的隔离 Profile 可能因共享 SQLite 状态文件而无法启动的问题。
+- 修复 macOS 会话在最后一段进度文字显示完成后，侧栏仍显示正在运行的问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。Profile 状态隔离和 Hook 停止原因需要更新所属设备的执行服务。本版沿用协议 2.66 与 schema 17。
+
 ## [0.12.0] - 2026-12-03
 
 [源码](https://github.com/senshinya/shioji/tree/v0.12.0) · [与上一正式版 v0.11.7 比较](https://github.com/senshinya/shioji/compare/v0.11.7...v0.12.0)

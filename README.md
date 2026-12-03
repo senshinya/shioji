@@ -152,10 +152,14 @@ Shioji 动态探测所属设备上已安装的 Agent 版本与能力，不强绑
 
 | Agent / Profile | 接入方式 | 说明 |
 | :--- | :--- | :--- |
-| **Codex** | `codex` app-server | 支持多账号 Profile；协议基线 `0.166.0`，已实测 `0.167.0` |
-| **Antigravity** | `agy` CLI | 使用设备上已安装并授权的 CLI |
-| **DeepSeek** | Responses API | API Key + 设备上的 `codex` app-server |
-| **Claude Code / 自定义 API** | Anthropic / Responses API | Claude Code 由官方 Claude Agent SDK 驱动，仅支持 API Profile；端点可位于公网、局域网或本机 |
+| **Codex** | `codex` app-server | 使用执行设备上的默认账号，或为其他账号创建独立 Profile |
+| **Claude Code** | 官方 Claude Agent SDK + `claude` CLI | 使用执行设备上已登录的订阅账号，或单独授权订阅 Profile。支持查看订阅额度与导入会话 |
+| **Antigravity** | `agy` CLI | 使用执行设备上已授权的账号，也支持独立账号 Profile |
+| **DeepSeek** | Responses API，经 `codex` app-server | 使用内置 DeepSeek 端点，提供 API Key 即可配置 |
+| **自定义 Responses API** | `codex` app-server | 配置兼容 Responses API 的端点、模型 ID 和 API Key |
+| **自定义 Anthropic API** | 官方 Claude Agent SDK + `claude` CLI | 配置兼容 Anthropic Messages API 的端点、模型 ID 和 API Key |
+
+自定义 API 端点可位于公网、局域网或执行设备本机。
 
 ## 安装
 
