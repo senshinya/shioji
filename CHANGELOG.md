@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-12-03
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.7) · [与上一正式版 v0.11.6 比较](https://github.com/senshinya/shioji/compare/v0.11.6...v0.11.7)
+
+### Changed
+
+- macOS 会话侧栏的分组视图按最近发消息或完成回复的时间排序，切换分组方式时保留会话行的过渡动画。iPhone／iPad 的会话列表也将回复完成时间计入最近活动。
+- macOS 更改侧栏的任务面板改名为 Todo。
+
+### Fixed
+
+- 设备可通过 SSH 到达但执行服务不可用时，macOS 和 iPhone／iPad 会显示具体状态，并保留远程终端及端口转发入口。
+- 修复 Claude Code 在停止或结束当前轮次时处理追加输入的竞态。未送达的消息保留失败提示，并从会话大纲中排除。
+- 修复 iPhone／iPad 切回前台时内置 Tailnet 节点未能恢复连接的问题。改善会话列表更新时的闪烁，恢复长按待发消息预览全文的操作。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。支持自动更新的正式版可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。更新所属设备的执行服务以获得 Claude Code 追加输入修复。本版沿用协议 2.66 与 schema 17。
+
 ## [0.11.6] - 2026-12-03
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.6) · [与上一正式版 v0.11.5 比较](https://github.com/senshinya/shioji/compare/v0.11.5...v0.11.6)
