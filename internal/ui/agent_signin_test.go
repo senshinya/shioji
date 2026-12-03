@@ -593,6 +593,7 @@ func TestAgentManualAuthorizationUsesTheOriginalDeviceReceipt(t *testing.T) {
 		Challenge: domain.SignInChallenge{URL: "https://accounts.google.com/o/oauth2/v2/auth", ManualCode: true}})
 	started.Apply(m, raw, nil)
 	ui.Frame()
+	ui.Advance(300 * time.Millisecond)
 	feedbackClick(t, ui, "授权码")
 	ui.Type("fixture-auth-code")
 	feedbackClick(t, ui, "提交授权")
