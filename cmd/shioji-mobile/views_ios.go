@@ -2074,34 +2074,9 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 	copy.disabled = copyText == ""
 	messageFooter(c, false).DrawOver(func(_ *ui.Painter, r ui.Rect) { *anchor = r }).Children(func() {
 		actions := []footerAction{copy, fork}
-		hasUsage := timing.InputTokens != nil || timing.OutputTokens != nil || timing.CachedInputTokens != nil ||
-			timing.ReasoningOutputTokens != nil || timing.CacheWriteTokens != nil || (timing.CostUSD != nil && *timing.CostUSD > 0)
-		if !intermediate && parent != nil && hasUsage {
+		if !intermediate && parent != nil && conversationui.HasTurnUsage(timing) {
 			actions = append(actions, footerAction{title: "本轮用量", icon: infoSymbol, click: func() {
-				value := func(tokens *int64) string {
-					if tokens == nil {
-						return "—"
-					}
-					return formatTokenCount(*tokens)
-				}
-				lines := []string{
-					"输入 " + value(timing.InputTokens),
-					"输出 " + value(timing.OutputTokens),
-					"缓存 " + value(timing.CachedInputTokens),
-				}
-				if timing.ReasoningOutputTokens != nil && *timing.ReasoningOutputTokens > 0 {
-					lines = append(lines, "思考 "+formatTokenCount(*timing.ReasoningOutputTokens))
-				}
-				if timing.CacheWriteTokens != nil && *timing.CacheWriteTokens > 0 {
-					lines = append(lines, "写缓存 "+formatTokenCount(*timing.CacheWriteTokens))
-				}
-				if timing.CostUSD != nil && *timing.CostUSD > 0 {
-					lines = append(lines, fmt.Sprintf("费用 $%.4f", *timing.CostUSD))
-				}
-				if model := strings.TrimSpace(timing.Model); model != "" {
-					lines = append(lines, "模型 "+model)
-				}
-				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: strings.Join(lines, "\n"), Buttons: []string{"好"}})
+				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: conversationui.FormatTurnUsageDialogMessage(timing), Buttons: []string{"好"}})
 			}})
 		}
 		footerActions(c, previewTail, atEnd, actions...)
@@ -2117,35 +2092,6 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 		}
 		footerLabel(c, elapsed)
 	})
-}
-
-func formatTokenCount(n int64) string {
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	s := fmt.Sprint(n)
-	if len(s) <= 3 {
-		if neg {
-			return "-" + s
-		}
-		return s
-	}
-	var b strings.Builder
-	if neg {
-		b.WriteByte('-')
-	}
-	rem := len(s) % 3
-	if rem > 0 {
-		b.WriteString(s[:rem])
-	}
-	for i := rem; i < len(s); i += 3 {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(s[i : i+3])
-	}
-	return b.String()
 }
 
 func footerMetadataHeight(c *ui.Context) float32 {

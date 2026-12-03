@@ -42,7 +42,7 @@ func TestInterruptedFooterKeepsStatusAndReplyActions(t *testing.T) {
 					if status == domain.ExecutionAbandoned {
 						label = "已结束 · 结果未确认"
 					}
-					if !ui.HasText(label) || !ui.HasText("输入 1.8k · 输出 320 · 缓存 —") {
+					if !ui.HasText(label) || !ui.HasText("输入 1.8k · 输出 320") {
 						t.Error("interrupted reply lost its status or reported usage", ui.Texts())
 					}
 					endedField, _ := ui.Find("结束时间：15:04")
@@ -74,7 +74,7 @@ func TestInterruptedFooterKeepsMissingMetricsUnknown(t *testing.T) {
 			ui := n.NewTester(func(c *n.Context) {
 				n.Column(c).Fill().Children(func() { v.turnFooter(c, c.Theme(), domain.Turn{ID: "t", Status: status}) })
 			}, 700, 120)
-			if _, ok := ui.Find("结束时间：—"); !ok || !ui.HasText("用时 —") || !ui.HasText("输入 — · 输出 — · 缓存 —") {
+			if _, ok := ui.Find("结束时间：—"); !ok || !ui.HasText("用时 —") || !ui.HasText("输入 — · 输出 —") {
 				t.Fatal("interrupted reply hides or fabricates missing metrics", ui.Texts())
 			}
 		})

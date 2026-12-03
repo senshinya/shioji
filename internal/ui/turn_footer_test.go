@@ -10,51 +10,184 @@ import (
 	"shioji/internal/domain"
 )
 
-func TestTurnUsageIsStaticOnHoverAndClick(t *testing.T) {
+func TestTurnUsageLayeredDisclosureHoverPopover(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			v := New(layoutModel(), nil, "")
-			input, output, cached := int64(882383), int64(3932), int64(847616)
-			turn := domain.Turn{ID: "t", Status: "completed", InputTokens: &input, OutputTokens: &output, CachedInputTokens: &cached}
+			ended := time.Date(2026, 12, 3, 16, 50, 0, 0, time.Local)
+			duration := int64(193000)
+			input, output, cached, reasoning, cacheWrite := int64(6124361), int64(81924), int64(5756300), int64(12929), int64(194371)
+			cost := 8.6495
+			turn := domain.Turn{
+				ID:                    "t",
+				Status:                domain.ExecutionCompleted,
+				CompletedAt:           &ended,
+				DurationMS:            &duration,
+				InputTokens:           &input,
+				OutputTokens:          &output,
+				CachedInputTokens:     &cached,
+				ReasoningOutputTokens: &reasoning,
+				CacheWriteTokens:      &cacheWrite,
+				CostUSD:               &cost,
+				Model:                 "claude-opus-4-6",
+			}
 			ui := n.NewTester(func(c *n.Context) {
 				theme := applyAppearance(c, v.Model.Preferences)
-				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() { v.turnFooter(c, theme, turn) })
-			}, 680, 220)
+				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
+					n.Text(c, "已核对会话索引与草稿归属，恢复链路未发现跨设备串写。").FontSize(13).FixedLineHeight(21)
+					v.turnFooter(c, theme, turn)
+				})
+			}, 640, 340)
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
-			usage, ok := ui.Find("本轮用量")
-			if !ok || !ui.HasText("输入 882.4k · 输出 3.9k · 缓存 847.6k") {
-				t.Fatal("usage summary missing")
+
+			const layer1 = "输入 6.1M · 输出 81.9k · $8.65"
+			trigger, ok := ui.Find(layer1)
+			if !ok {
+				t.Fatalf("layer-1 usage summary missing: %v", ui.Texts())
 			}
-			before := copyFrame(ui)
-			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-%v-rest.png", dark))
-			ui.Move(usage.X+usage.W/2, usage.Y+usage.H/2)
+			if ui.HasText("缓存读取") || ui.HasText("6,124,361") || ui.HasText("$8.6495") {
+				t.Fatal("layer-2 details should stay hidden at rest")
+			}
+			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-claude-%v-rest.png", dark))
+
+			ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
 			ui.Advance(time.Second)
-			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-%v-hover.png", dark))
-			unchanged := func(stage string) {
-				t.Helper()
-				after := ui.Image()
-				for y := 0; y < 220; y++ {
-					for x := 0; x < 680; x++ {
-						if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
-							t.Errorf("%s changes static usage pixels", stage)
-							return
-						}
-					}
+			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-claude-%v-hover.png", dark))
+
+			for _, want := range []string{
+				"本轮用量详情", "$8.6495",
+				"6,124,361", "缓存读取", "5,756,300", "94%", "缓存写入", "194,371", "常规输入", "173,690",
+				"81,924", "思考", "12,929", "16%", "正文与工具", "68,995", "84%",
+				"总计 6,206,285", "claude-opus-4-6",
+			} {
+				if !ui.HasText(want) {
+					t.Errorf("layer-2 popover missing %q (texts: %v)", want, ui.Texts())
 				}
 			}
-			unchanged("hover")
-			if ui.Cursor() != n.CursorDefault {
-				t.Error("usage hover still changes the cursor", ui.Cursor())
+		})
+	}
+}
+
+func TestTurnUsageCodexOmitsAbsentSubsetsAndMissingUsageHasNoPopover(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprint(dark), func(t *testing.T) {
+			v := New(layoutModel(), nil, "")
+			ended := time.Date(2026, 12, 3, 16, 42, 0, 0, time.Local)
+			duration := int64(48000)
+			input, output, cached := int64(882383), int64(3932), int64(847616)
+			codexTurn := domain.Turn{
+				ID:                "codex",
+				Status:            domain.ExecutionCompleted,
+				CompletedAt:       &ended,
+				DurationMS:        &duration,
+				InputTokens:       &input,
+				OutputTokens:      &output,
+				CachedInputTokens: &cached,
+				Model:             "gpt-5.4",
 			}
-			if err := ui.Click("本轮用量"); err != nil {
-				t.Fatal(err)
-			}
+			ui := n.NewTester(func(c *n.Context) {
+				theme := applyAppearance(c, v.Model.Preferences)
+				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
+					n.Text(c, "已补齐回归检查，迟到用量补报不再触发消息跳动。").FontSize(13).FixedLineHeight(21)
+					v.turnFooter(c, theme, codexTurn)
+				})
+			}, 640, 300)
+			ui.SetDark(dark)
 			ui.Advance(time.Second)
-			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-%v-click.png", dark))
-			unchanged("click")
-			if ui.HasText("输入 882383") || ui.HasText("输出 3932") || ui.Focused("本轮用量") {
-				t.Error("usage still exposes an interactive control or details popup")
+
+			trigger, ok := ui.Find("输入 882.4k · 输出 3.9k")
+			if !ok {
+				t.Fatalf("codex layer-1 usage summary missing: %v", ui.Texts())
+			}
+			ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+			ui.Advance(time.Second)
+			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-codex-%v-hover.png", dark))
+			for _, want := range []string{"882,383", "缓存读取", "847,616", "96%", "常规输入", "34,767", "3,932", "总计 886,315", "gpt-5.4"} {
+				if !ui.HasText(want) {
+					t.Errorf("codex popover missing %q", want)
+				}
+			}
+			for _, absent := range []string{"缓存写入", "思考", "正文与工具", "$"} {
+				if ui.HasText(absent) {
+					t.Errorf("codex popover should omit %q", absent)
+				}
+			}
+		})
+	}
+
+	// Missing usage stays static without a hover popover.
+	v := New(layoutModel(), nil, "")
+	missing := domain.Turn{ID: "missing", Status: domain.ExecutionCompleted}
+	ui := n.NewTester(func(c *n.Context) {
+		theme := applyAppearance(c, v.Model.Preferences)
+		n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() { v.turnFooter(c, theme, missing) })
+	}, 640, 200)
+	ui.Advance(time.Second)
+	usage, ok := ui.Find("输入 — · 输出 —")
+	if !ok {
+		t.Fatalf("missing usage summary not found: %v", ui.Texts())
+	}
+	before := copyFrame(ui)
+	ui.Move(usage.X+usage.W/2, usage.Y+usage.H/2)
+	ui.Advance(time.Second)
+	after := ui.Image()
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 640; x++ {
+			if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+				t.Fatal("hovering unknown usage must not change pixels or open a popover")
+			}
+		}
+	}
+}
+
+func TestTurnUsageAntigravityShowsFiveTokenCountersWithoutCost(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprint(dark), func(t *testing.T) {
+			v := New(layoutModel(), nil, "")
+			ended := time.Date(2026, 12, 3, 16, 48, 0, 0, time.Local)
+			duration := int64(94000)
+			input, output, cached, cacheWrite, reasoning := int64(366700), int64(7300), int64(273800), int64(41200), int64(2180)
+			agyTurn := domain.Turn{
+				ID:                    "agy",
+				Status:                domain.ExecutionCompleted,
+				CompletedAt:           &ended,
+				DurationMS:            &duration,
+				InputTokens:           &input,
+				OutputTokens:          &output,
+				CachedInputTokens:     &cached,
+				CacheWriteTokens:      &cacheWrite,
+				ReasoningOutputTokens: &reasoning,
+				Model:                 "gemini-3.1-pro",
+			}
+			ui := n.NewTester(func(c *n.Context) {
+				theme := applyAppearance(c, v.Model.Preferences)
+				n.Column(c).Fill().Padding(24).Background(theme.Background).Children(func() {
+					n.Text(c, "已完成 Antigravity 用量归一化，包含缓存读写与思考计数。").FontSize(13).FixedLineHeight(21)
+					v.turnFooter(c, theme, agyTurn)
+				})
+			}, 640, 340)
+			ui.SetDark(dark)
+			ui.Advance(time.Second)
+
+			trigger, ok := ui.Find("输入 366.7k · 输出 7.3k")
+			if !ok {
+				t.Fatalf("antigravity layer-1 usage summary missing: %v", ui.Texts())
+			}
+			ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+			ui.Advance(time.Second)
+			saveNativeSkillImage(t, ui, fmt.Sprintf("usage-agy-%v-hover.png", dark))
+			for _, want := range []string{
+				"366,700", "缓存读取", "273,800", "75%", "缓存写入", "41,200", "11%", "常规输入", "51,700", "14%",
+				"7,300", "思考", "2,180", "30%", "正文与工具", "5,120", "70%",
+				"总计 374,000", "gemini-3.1-pro",
+			} {
+				if !ui.HasText(want) {
+					t.Errorf("antigravity popover missing %q", want)
+				}
+			}
+			if ui.HasText("$") {
+				t.Errorf("antigravity popover should omit cost when unreported: %v", ui.Texts())
 			}
 		})
 	}
@@ -114,15 +247,20 @@ func TestLateTurnUsageKeepsNextMessageInPlace(t *testing.T) {
 				if maximumShift > .5 || v.historyRowBounds["turn-footer:t1"].H != footer.H {
 					t.Error("late turn usage moved an established transcript row")
 				}
-				const summary = "输入 6124.4k · 输出 81.9k · 缓存 5756.3k · 思考 12.9k · 写缓存 194.4k · $8.6495"
-				want := 1
-				if width == 850 {
-					want = 2
+				const summary = "输入 6.1M · 输出 81.9k · $8.65"
+				if !ui.HasText(summary) {
+					t.Fatalf("missing compact layer-1 summary %q: %v", summary, ui.Texts())
 				}
-				if got := hoverTextCount(t, ui, summary, summary); got != want {
-					t.Errorf("full usage hint should appear only when clipped: got %d copies, want %d", got, want)
+				trigger, ok := ui.Find(summary)
+				if !ok {
+					t.Fatal("unable to locate compact usage trigger")
 				}
-				if record && width == 850 {
+				ui.Move(trigger.X+trigger.W/2, trigger.Y+trigger.H/2)
+				ui.Advance(time.Second)
+				if !ui.HasText("本轮用量详情") || !ui.HasText("6,124,361") || !ui.HasText("$8.6495") {
+					t.Errorf("layer-2 details popover did not open on hover: %v", ui.Texts())
+				}
+				if record {
 					saveNativeSkillImage(t, ui, name+"-usage-details.png")
 				}
 			})
@@ -165,7 +303,7 @@ func TestCompletedFooterShowsCopyEndTimeDurationAndUsageInOrder(t *testing.T) {
 		}
 		right = r.X + r.W
 	}
-	if ui.HasText("本轮完成") || !ui.HasText("输入 1.8k · 输出 320 · 缓存 640") {
+	if ui.HasText("本轮完成") || !ui.HasText("输入 1.8k · 输出 320") {
 		t.Fatal("completed footer still uses completion label or loses usage")
 	}
 }
@@ -286,7 +424,7 @@ func TestInsertedInputKeepsNativeReplyFooterOnEachSide(t *testing.T) {
 					usageCount++
 				}
 			}
-			if usageCount != 1 || !ui.HasText("输入 100 · 输出 — · 缓存 —") {
+			if usageCount != 1 || !ui.HasText("输入 100 · 输出 —") {
 				t.Fatal("turn usage must appear only after the terminal reply", ui.Texts())
 			}
 			ui.Move(fork.X+fork.W/2, fork.Y+fork.H/2)
@@ -318,7 +456,7 @@ func TestCompletedFooterLeavesMissingMetricsUnknown(t *testing.T) {
 	d.Turns = []domain.Turn{{ID: "t", Status: "completed"}}
 	m.Details["s"] = d
 	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
-	if !ui.HasText("用时 —") || !ui.HasText("输入 — · 输出 — · 缓存 —") {
+	if !ui.HasText("用时 —") || !ui.HasText("输入 — · 输出 —") {
 		t.Fatal("unknown metrics were hidden or fabricated")
 	}
 	if _, ok := ui.Find("结束时间：—"); !ok {

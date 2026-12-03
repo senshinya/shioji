@@ -176,7 +176,7 @@ func TestCompactTokenCounts(t *testing.T) {
 	for _, tt := range []struct {
 		n    int64
 		want string
-	}{{999, "999"}, {1000, "1000"}, {1001, "1.0k"}, {19676, "19.7k"}, {39561, "39.6k"}} {
+	}{{999, "999"}, {1000, "1000"}, {1001, "1.0k"}, {19676, "19.7k"}, {39561, "39.6k"}, {999950, "1.0M"}, {6124361, "6.1M"}} {
 		if got := count(&tt.n); got != tt.want {
 			t.Errorf("count(%d)=%s want %s", tt.n, got, tt.want)
 		}

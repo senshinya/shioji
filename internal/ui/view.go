@@ -2005,8 +2005,8 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 			if !replySummary && !turn.Status.Active() && turn.DurationMS != nil {
 				n.Text(c, fmt.Sprintf("%.1f 秒", float64(*turn.DurationMS)/1000)).FontFeatures("tnum").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
 			}
-			if !replySummary && !turn.Status.Active() && (turn.InputTokens != nil || turn.OutputTokens != nil) {
-				n.Text(c, formatTurnUsageSummary(turn)).FontFeatures("tnum").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+			if !replySummary && !turn.Status.Active() && conversationui.HasTurnUsage(turn) {
+				v.turnUsageSummary(c, t, turn, false, false)
 			}
 		})
 		return 0
@@ -2146,35 +2146,12 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 	}
 	metricText(duration)
 	if boundary == nil {
-		summary := formatTurnUsageSummary(turn)
-		// Late usage reports must not add a line above established messages.
-		n.Column(c).Basis(0).Grow(1).MinWidth(0).MinHeight(24).Justify(n.Center).Label("本轮用量").Children(func() {
-			field := metricText(summary).FillWidth().SingleLine().Ellipsis("…")
-			width, _ := c.MeasureText(0, n.Span{Text: summary, Font: t.Font, Size: 11, Features: "tnum"})
-			if available := field.LayoutBounds().W; available > 0 && width > available {
-				hoverCard(c.Key("usage-details"), field, func(panel n.Element) {
-					informationPopoverSurface(panel, t).AttachTo(field, n.AnchorTopStart, n.AnchorBottomStart).
-						Label("完整本轮用量").MaxWidth(360).Children(func() {
-						n.Text(c, summary).FontFeatures("tnum").FontSize(11).FixedLineHeight(18).Selectable()
-					})
-				})
-			}
-		})
+		v.turnUsageSummary(c, t, turn, turn.Status != domain.ExecutionInterrupted, true)
 	}
 }
 
 func formatTurnUsageSummary(turn domain.Turn) string {
-	summary := fmt.Sprintf("输入 %s · 输出 %s · 缓存 %s", count(turn.InputTokens), count(turn.OutputTokens), count(turn.CachedInputTokens))
-	if turn.ReasoningOutputTokens != nil && *turn.ReasoningOutputTokens > 0 {
-		summary += " · 思考 " + count(turn.ReasoningOutputTokens)
-	}
-	if turn.CacheWriteTokens != nil && *turn.CacheWriteTokens > 0 {
-		summary += " · 写缓存 " + count(turn.CacheWriteTokens)
-	}
-	if turn.CostUSD != nil && *turn.CostUSD > 0 {
-		summary += fmt.Sprintf(" · $%.4f", *turn.CostUSD)
-	}
-	return summary
+	return conversationui.TurnUsageSummary(turn)
 }
 
 func messageReplyText(items []domain.Item, turnID, before string) string {
@@ -2203,13 +2180,7 @@ func messageReplyText(items []domain.Item, turnID, before string) string {
 }
 
 func count(value *int64) string {
-	if value == nil {
-		return "—"
-	}
-	if *value > 1000 {
-		return fmt.Sprintf("%.1fk", float64(*value)/1000)
-	}
-	return fmt.Sprint(*value)
+	return conversationui.CompactTokenCount(value)
 }
 func (v *View) pendingCount(session string) int {
 	count := 0
