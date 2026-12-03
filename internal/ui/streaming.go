@@ -289,7 +289,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			renderBody := func() {
 				if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
 					if commentary {
-						childDelta += v.reasoningMarkdown(c.Key("commentary-body"), item.ID+":commentary", item, text, float32(max(12, v.Model.Preferences.ReplySize-1)), 20, streaming, stream != nil && stream.fresh())
+						childDelta += v.reasoningMarkdown(c.Key("commentary-body"), item.ID+":commentary", item, text, float32(max(12, v.Model.Preferences.ReplySize-1)), 20, streaming, stream != nil && stream.fresh(), v.md.OnRevealState)
 					} else if streaming {
 						markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
 					} else {

@@ -80,6 +80,41 @@ func TestVisibleSessionCheckWaitsForNativeTextTailAndFade(t *testing.T) {
 	}
 }
 
+func TestVisibleCommentaryReleasesSidebarCompletion(t *testing.T) {
+	v := liveCompletionModel()
+	d := v.Model.Details["s"]
+	d.Items[1].Phase = "commentary"
+	d.Items[1].Parts = []domain.ContentPart{{Kind: "text", Text: "Supporting detail."}}
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 1200, 820)
+
+	reply := d.Items[1]
+	reply.Text = "Prefix. Final commentary."
+	reply.Final = true
+	session, turn := d.Session, d.Turns[0]
+	session.Status, turn.Status = domain.ExecutionCompleted, domain.ExecutionCompleted
+	for _, event := range []domain.Event{
+		{Sequence: 1, Type: "item", SessionID: "s", Item: &reply},
+		{Sequence: 2, Type: "turn", SessionID: "s", Session: &session, Turn: &turn},
+	} {
+		if err := v.Model.ApplyEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ui.Frame()
+	if !ui.HasText("会话运行状态：s") {
+		t.Fatal("sidebar completes before the final commentary reveal")
+	}
+	ui.Advance(2 * time.Second)
+	saveNativeSkillImage(t, ui, "sidebar-commentary-completion.png")
+	if !ui.HasText(reply.Text) {
+		t.Fatal("final commentary never became visible")
+	}
+	if ui.HasText("会话运行状态：s") {
+		t.Fatal("sidebar still shows a running dot after the completed commentary settles")
+	}
+}
+
 func TestScrollingAwayDoesNotLeaveCompletionWaitingForUnmountedOutput(t *testing.T) {
 	v := liveCompletionModel()
 	d := v.Model.Details["s"]
