@@ -2,6 +2,8 @@ package antigravity
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"shioji/internal/domain"
@@ -36,5 +38,126 @@ func TestAntigravityProfileUsesTheSameFileAuthScopeForACPAndSignIn(t *testing.T)
 	}
 	if a.Descriptor().ID != "example" {
 		t.Fatal("managed profile lost its routing ID")
+	}
+}
+
+func TestAntigravityProfileSharesUserConfigWhileIsolatingCredentials(t *testing.T) {
+	home := t.TempDir()
+	sharedGemini := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(filepath.Join(sharedGemini, "config", "skills", "shared-skill"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sharedGemini, "antigravity-cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedGemini, "AGENTS.md"), []byte("shared agents"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedGemini, "GEMINI.md"), []byte("shared gemini"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedGemini, "config", "mcp_config.json"), []byte(`{"mcpServers":{"docs":{"command":"npx","args":["docs-mcp"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedGemini, "config", "hooks.json"), []byte(`{"audit":{"PreToolUse":[{"command":"echo hi"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedGemini, "config", "skills", "shared-skill", "SKILL.md"), []byte("---\nname: shared-skill\ndescription: Shared skill\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Shared account token must NEVER be linked into isolated profile.
+	if err := os.WriteFile(filepath.Join(sharedGemini, "antigravity-cli", "acp_token.json"), []byte(`{"token":"shared-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	profile := t.TempDir()
+	// Simulate CLI-created empty placeholders inside the isolated profile.
+	if err := os.MkdirAll(filepath.Join(profile, "config", "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "config", "mcp_config.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	syncProfileUserConfig(profile, home)
+
+	for _, rel := range []string{
+		"AGENTS.md",
+		"GEMINI.md",
+		filepath.Join("config", "mcp_config.json"),
+		filepath.Join("config", "hooks.json"),
+		filepath.Join("config", "skills"),
+	} {
+		dst := filepath.Join(profile, rel)
+		info, err := os.Lstat(dst)
+		if err != nil {
+			t.Fatalf("%s missing: %v", rel, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s expected symlink, got %v", rel, info.Mode())
+		}
+	}
+	// Token file must remain unlinked (isolated).
+	if _, err := os.Lstat(filepath.Join(profile, "antigravity-cli", "acp_token.json")); !os.IsNotExist(err) {
+		t.Fatalf("acp_token.json should not be linked into isolated profile, got err=%v", err)
+	}
+
+	// Runtime inspection & writes via O_NOFOLLOW must operate cleanly against userConfigDir (~/.gemini).
+	r := &runtime{
+		skillProfile:  profile,
+		userConfigDir: userGeminiDirectory(home),
+		skillHome:     home,
+	}
+	mcpCat, err := r.ToolServices(context.Background())
+	if err != nil {
+		t.Fatalf("ToolServices: %v", err)
+	}
+	if len(mcpCat.Services) != 1 || mcpCat.Services[0].ID != "docs" {
+		t.Fatalf("unexpected MCP services: %+v", mcpCat.Services)
+	}
+	// Editing MCP should update ~/.gemini/config/mcp_config.json without breaking the profile symlink.
+	if _, err := r.ChangeToolService(context.Background(), domain.ToolServiceChange{
+		Action:    "setEnabled",
+		ServiceID: "docs",
+		Enabled:   false,
+		Revision:  mcpCat.Revision,
+	}); err != nil {
+		t.Fatalf("ChangeToolService: %v", err)
+	}
+	if info, err := os.Lstat(filepath.Join(profile, "config", "mcp_config.json")); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("profile mcp_config.json symlink broken after edit: %v", err)
+	}
+
+	hookCat, err := r.Hooks(context.Background(), domain.LaunchContext{}, "")
+	if err != nil {
+		t.Fatalf("Hooks: %v", err)
+	}
+	if len(hookCat.Entries) != 1 || hookCat.Entries[0].Name != "audit" {
+		t.Fatalf("unexpected hooks: %+v", hookCat.Entries)
+	}
+	if _, err := r.ChangeHook(context.Background(), domain.LaunchContext{}, domain.HookChange{
+		Action:             domain.HookSetEnabled,
+		ID:                 hookCat.Entries[0].ID,
+		DefinitionRevision: hookCat.Entries[0].DefinitionRevision,
+		Revision:           hookCat.Revision,
+		Enabled:            false,
+	}); err != nil {
+		t.Fatalf("ChangeHook: %v", err)
+	}
+
+	skills, err := r.SkillInventory(context.Background(), domain.LaunchContext{})
+	if err != nil {
+		t.Fatalf("SkillInventory: %v", err)
+	}
+	if len(skills.Entries) != 1 || skills.Entries[0].Name != "shared-skill" {
+		t.Fatalf("unexpected skills: %+v", skills.Entries)
+	}
+
+	// Removing profile directory must never delete real user files in ~/.gemini.
+	if err := os.RemoveAll(profile); err != nil {
+		t.Fatalf("RemoveAll profile: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(sharedGemini, "AGENTS.md")); err != nil || string(raw) != "shared agents" {
+		t.Fatalf("shared AGENTS.md damaged after profile removal: err=%v raw=%q", err, raw)
 	}
 }

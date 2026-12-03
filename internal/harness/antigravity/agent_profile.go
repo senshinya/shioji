@@ -41,6 +41,42 @@ func (a Adapter) profileAuthReady() bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+// antigravitySharedConfigPaths mirrors t3code's linkAntigravityUserConfig plus
+// hooks/plugins so isolated Antigravity profiles isolate only account credentials
+// (antigravity-cli/acp_token.json) and session state while sharing ~/.gemini
+// rules, skills, plugins, hooks, and MCP servers.
+var antigravitySharedConfigPaths = []string{
+	"AGENTS.md",
+	"GEMINI.md",
+	filepath.Join("config", "skills.json"),
+	filepath.Join("config", "mcp_config.json"),
+	filepath.Join("config", "hooks.json"),
+	filepath.Join("config", "config.json"),
+	filepath.Join("config", "skills"),
+	filepath.Join("antigravity-cli", "skills"),
+	"skills",
+	filepath.Join("config", "plugins"),
+}
+
+func userGeminiDirectory(userHome string) string {
+	if !filepath.IsAbs(userHome) {
+		return ""
+	}
+	dir := filepath.Join(userHome, ".gemini")
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && filepath.IsAbs(resolved) {
+		return resolved
+	}
+	return dir
+}
+
+func syncProfileUserConfig(profileDir, userHome string) {
+	sourceDir := userGeminiDirectory(userHome)
+	if sourceDir == "" || !filepath.IsAbs(profileDir) {
+		return
+	}
+	harness.SyncSharedConfigLinks(profileDir, sourceDir, antigravitySharedConfigPaths)
+}
+
 func (a Adapter) environment(ctx context.Context) ([]string, error) {
 	if a.profileID == "" {
 		return systemexec.Environment(ctx, nil)

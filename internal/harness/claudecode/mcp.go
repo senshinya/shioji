@@ -83,11 +83,28 @@ func readMCP(path string) (mcpDocument, error) {
 	return doc, nil
 }
 
+func (r *runtime) editableMCPPath() string {
+	if filepath.IsAbs(r.home) {
+		local := filepath.Join(r.home, mcpFile)
+		if _, err := os.Lstat(local); err == nil {
+			return local
+		}
+	}
+	if filepath.IsAbs(r.sharedMCPDir) {
+		return filepath.Join(r.sharedMCPDir, mcpFile)
+	}
+	if filepath.IsAbs(r.home) {
+		return filepath.Join(r.home, mcpFile)
+	}
+	return ""
+}
+
 func (r *runtime) mcpConfiguration() (mcpDocument, error) {
-	if !filepath.IsAbs(r.home) {
+	path := r.editableMCPPath()
+	if path == "" {
 		return mcpDocument{}, errors.New("Claude Code API Profile 不可用")
 	}
-	return readMCP(filepath.Join(r.home, mcpFile))
+	return readMCP(path)
 }
 
 func projectMCP(id string, raw json.RawMessage) (domain.ToolService, nativeMCP) {
@@ -160,44 +177,113 @@ func (r *runtime) InspectToolServices(ctx context.Context, launch domain.LaunchC
 			return out, errors.New("Claude Code 会话上下文已改变")
 		}
 	}
-	catalogPath := filepath.Join(r.home, mcpFile)
-	projectPaths := append([]string{launch.CWD}, launch.AdditionalDirectories...)
-	paths := append([]string{catalogPath}, projectPaths...)
-	for i, path := range paths {
+	type mcpLayer struct {
+		path     string
+		doc      mcpDocument
+		scope    domain.ToolServiceScope
+		editable bool
+		readOnly string
+		ignored  string
+	}
+	var layers []mcpLayer
+	seenPaths := map[string]bool{}
+	addFileLayer := func(path string, scope domain.ToolServiceScope, editable bool, readOnly, ignored string) error {
+		if !filepath.IsAbs(path) {
+			return nil
+		}
+		clean := filepath.Clean(path)
+		if seenPaths[clean] {
+			return nil
+		}
+		seenPaths[clean] = true
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return err
 		}
-		if i > 0 {
-			if !filepath.IsAbs(path) {
-				continue
-			}
-			path = filepath.Join(path, mcpFile)
-		}
-		doc, err := readMCP(path)
+		doc, err := readMCP(clean)
 		if err != nil {
+			return err
+		}
+		layers = append(layers, mcpLayer{
+			path: clean, doc: doc, scope: scope, editable: editable,
+			readOnly: readOnly, ignored: ignored,
+		})
+		return nil
+	}
+
+	editablePath := r.editableMCPPath()
+	if editablePath != "" {
+		if err := addFileLayer(editablePath, domain.ToolServiceUser, true, "", ""); err != nil {
 			return out, err
 		}
-		if i == 0 && source != "" {
-			out.RuntimeKnown = observed != nil && observedRevision == doc.revision
+	}
+	if filepath.IsAbs(r.sharedMCPDir) {
+		sharedPath := filepath.Join(r.sharedMCPDir, mcpFile)
+		if err := addFileLayer(sharedPath, domain.ToolServiceUser, false, "共享全局配置，请在全局配置中编辑", ""); err != nil {
+			return out, err
+		}
+	}
+	if filepath.IsAbs(r.userHome) {
+		if doc := readUserClaudeJSONMCP(r.userHome); len(doc.servers) > 0 {
+			layers = append(layers, mcpLayer{
+				path:     filepath.Join(r.userHome, ".claude.json"),
+				doc:      doc,
+				scope:    domain.ToolServiceUser,
+				editable: false,
+				readOnly: "由 ~/.claude.json 原生配置管理",
+			})
+		}
+	}
+	for _, dir := range append([]string{launch.CWD}, launch.AdditionalDirectories...) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if err := addFileLayer(filepath.Join(dir, mcpFile), domain.ToolServiceProject, false, "", "独立 API Profile 不加载项目 MCP 配置"); err != nil {
+			return out, err
+		}
+	}
+
+	if source != "" {
+		_, activeRevision, err := r.executionMCP()
+		if err == nil {
+			out.RuntimeKnown = observed != nil && observedRevision == activeRevision
 			if !out.RuntimeKnown && observed != nil {
 				out.Warnings = append(out.Warnings, "会话尚未加载当前 MCP 配置")
 			}
 		}
-		for _, id := range slices.Sorted(maps.Keys(doc.servers)) {
-			service, raw := projectMCP(id, doc.servers[id])
-			entry := domain.InspectedToolService{ToolService: service, EntryID: doc.revision + ":" + id, ConfigurationPath: path,
-				Scope: domain.ToolServiceUser, EnabledConfigured: !raw.Disabled, PrimarySource: i == 0 && !raw.Disabled,
-				ArgumentCount: len(raw.Args)}
-			if i != 0 {
-				entry.Scope, entry.Editable, entry.Configuration = domain.ToolServiceProject, false, nil
-				entry.IgnoredReason = "独立 API Profile 不加载项目 MCP 配置"
-			} else if obs, ok := observed[id]; out.RuntimeKnown && ok {
-				entry.State = obs.state()
-				entry.Tools = len(obs.Tools)
-				for _, def := range obs.Tools {
-					entry.Definitions = append(entry.Definitions, domain.ToolServiceDefinition{
-						Name: r.redact(def.Name), Description: r.redact(def.Description),
-					})
+	}
+
+	claimedUser := map[string]bool{}
+	for _, layer := range layers {
+		for _, id := range slices.Sorted(maps.Keys(layer.doc.servers)) {
+			service, raw := projectMCP(id, layer.doc.servers[id])
+			primary := false
+			if layer.scope == domain.ToolServiceUser && !claimedUser[id] {
+				claimedUser[id] = true
+				primary = !raw.Disabled
+			}
+			entry := domain.InspectedToolService{
+				ToolService: service, EntryID: layer.doc.revision + ":" + id, ConfigurationPath: layer.path,
+				Scope: layer.scope, EnabledConfigured: !raw.Disabled, PrimarySource: primary,
+				ArgumentCount: len(raw.Args),
+			}
+			if !layer.editable {
+				entry.Editable, entry.Configuration = false, nil
+				if layer.readOnly != "" && entry.ReadOnlyReason == "" {
+					entry.ReadOnlyReason = layer.readOnly
+				}
+				if layer.ignored != "" {
+					entry.IgnoredReason = layer.ignored
+				}
+			}
+			if layer.scope == domain.ToolServiceUser && primary {
+				if obs, ok := observed[id]; out.RuntimeKnown && ok {
+					entry.State = obs.state()
+					entry.Tools = len(obs.Tools)
+					for _, def := range obs.Tools {
+						entry.Definitions = append(entry.Definitions, domain.ToolServiceDefinition{
+							Name: r.redact(def.Name), Description: r.redact(def.Description),
+						})
+					}
 				}
 			}
 			out.Entries = append(out.Entries, entry)
@@ -264,7 +350,14 @@ func (r *runtime) ChangeToolService(ctx context.Context, change domain.ToolServi
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
-	if err := savePrivate(filepath.Join(r.home, mcpFile), body); err != nil {
+	targetPath := r.editableMCPPath()
+	if targetPath == "" {
+		return out, errors.New("Claude Code API Profile 不可用")
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
+		return out, err
+	}
+	if err := savePrivate(targetPath, body); err != nil {
 		return out, err
 	}
 	return domain.ToolServiceChangeResult{ServiceID: id, Saved: true}, nil
@@ -317,15 +410,49 @@ func editMCP(entry map[string]json.RawMessage, cfg domain.ToolServiceConfigurati
 }
 
 func (r *runtime) executionMCP() (map[string]json.RawMessage, string, error) {
-	if r.title || r.home == "" {
+	if r.title || (r.home == "" && r.sharedMCPDir == "" && r.userHome == "") {
 		return nil, "", nil
 	}
-	doc, err := r.mcpConfiguration()
-	if err != nil {
-		return nil, "", err
+	merged := make(map[string]json.RawMessage)
+	var revisions []string
+
+	// Lowest precedence: read-only top-level mcpServers from ~/.claude.json.
+	if filepath.IsAbs(r.userHome) {
+		doc := readUserClaudeJSONMCP(r.userHome)
+		if doc.revision != "" {
+			revisions = append(revisions, doc.revision)
+		}
+		for id, raw := range doc.servers {
+			merged[id] = raw
+		}
 	}
+
+	// Shared Shioji Claude MCP configuration (<worker>/claude-system/.mcp.json).
+	if filepath.IsAbs(r.sharedMCPDir) && filepath.Clean(r.sharedMCPDir) != filepath.Clean(r.home) {
+		doc, err := readMCP(filepath.Join(r.sharedMCPDir, mcpFile))
+		if err != nil {
+			return nil, "", err
+		}
+		revisions = append(revisions, doc.revision)
+		for id, raw := range doc.servers {
+			merged[id] = raw
+		}
+	}
+
+	// Highest precedence: profile-local .mcp.json (or system stateDir .mcp.json).
+	if filepath.IsAbs(r.home) {
+		doc, err := readMCP(filepath.Join(r.home, mcpFile))
+		if err != nil {
+			return nil, "", err
+		}
+		revisions = append(revisions, doc.revision)
+		for id, raw := range doc.servers {
+			merged[id] = raw
+		}
+	}
+
 	enabled := make(map[string]json.RawMessage)
-	for id, raw := range doc.servers {
+	for id, raw := range merged {
 		if id == goalService {
 			continue
 		}
@@ -347,7 +474,7 @@ func (r *runtime) executionMCP() (map[string]json.RawMessage, string, error) {
 		}
 		enabled[id], _ = json.Marshal(entry)
 	}
-	return enabled, doc.revision, nil
+	return enabled, digestText(revisions...), nil
 }
 
 var _ harness.ToolServiceInspector = (*runtime)(nil)

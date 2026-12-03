@@ -127,10 +127,10 @@ func (r *runtime) manifestSkills(launch domain.LaunchContext, bases []string, in
 				relativeBase: base, fallback: fallback, scope: domain.SkillProject, roots: roots})
 		}
 	}
-	if r.skillProfile != "" {
-		base := filepath.Join(r.skillProfile, "config")
+	if userConfig := r.userConfigDirectory(); userConfig != "" {
+		base := filepath.Join(userConfig, "config")
 		sources = append(sources, skillManifestSource{path: filepath.Join(base, "skills.json"),
-			relativeBase: base, scope: domain.SkillUser, roots: []string{r.skillProfile}})
+			relativeBase: base, scope: domain.SkillUser, roots: []string{userConfig}})
 	}
 	var dirs []skillDirectory
 	var excluded []skillExclusion
@@ -215,11 +215,12 @@ func (r *runtime) manifestSkills(launch domain.LaunchContext, bases []string, in
 }
 
 func (r *runtime) pluginSkills() []skillDirectory {
-	if !filepath.IsAbs(r.skillProfile) {
+	userConfig := r.userConfigDirectory()
+	if !filepath.IsAbs(userConfig) {
 		return nil
 	}
 	const path = "config/plugins"
-	root, err := os.OpenRoot(r.skillProfile)
+	root, err := os.OpenRoot(userConfig)
 	if err != nil {
 		return nil
 	}
@@ -256,7 +257,7 @@ func (r *runtime) pluginSkills() []skillDirectory {
 		if named.Enabled != nil && !*named.Enabled || installed.Enabled != nil && !*installed.Enabled {
 			continue
 		}
-		dirs = append(dirs, skillDirectory{base: r.skillProfile, relative: filepath.Join(dir, "skills"), scope: domain.SkillManaged})
+		dirs = append(dirs, skillDirectory{base: userConfig, relative: filepath.Join(dir, "skills"), scope: domain.SkillManaged})
 	}
 	return dirs
 }

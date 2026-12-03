@@ -105,18 +105,19 @@ func projectMCPService(name string, raw json.RawMessage) (domain.ToolService, na
 }
 
 func (r *runtime) mcpRevision(doc mcpDocument) string {
-	digest := sha256.Sum256([]byte(filepath.Join(r.skillProfile, userMCPFile) + "\x00" + doc.revision))
+	digest := sha256.Sum256([]byte(filepath.Join(r.userConfigDirectory(), userMCPFile) + "\x00" + doc.revision))
 	return hex.EncodeToString(digest[:])
 }
 
 func (r *runtime) ToolServices(ctx context.Context) (domain.ToolServiceCatalog, error) {
-	if !filepath.IsAbs(r.skillProfile) {
+	userConfig := r.userConfigDirectory()
+	if !filepath.IsAbs(userConfig) {
 		return domain.ToolServiceCatalog{}, harness.Unsupported("tool-services")
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.ToolServiceCatalog{}, err
 	}
-	doc, err := readMCP(r.skillProfile, userMCPFile)
+	doc, err := readMCP(userConfig, userMCPFile)
 	if err != nil {
 		return domain.ToolServiceCatalog{}, err
 	}
@@ -182,7 +183,7 @@ func (r *runtime) InspectToolServices(ctx context.Context, launch domain.LaunchC
 			}
 		}
 	}
-	if err := read(r.skillProfile, userMCPFile, domain.ToolServiceUser); err != nil {
+	if err := read(r.userConfigDirectory(), userMCPFile, domain.ToolServiceUser); err != nil {
 		return result, err
 	}
 	counts := map[string]int{}
@@ -198,16 +199,17 @@ func (r *runtime) InspectToolServices(ctx context.Context, launch domain.LaunchC
 
 func (r *runtime) ChangeToolService(ctx context.Context, change domain.ToolServiceChange) (domain.ToolServiceChangeResult, error) {
 	var none domain.ToolServiceChangeResult
-	if !filepath.IsAbs(r.skillProfile) {
+	userConfig := r.userConfigDirectory()
+	if !filepath.IsAbs(userConfig) {
 		return none, harness.Unsupported("tool-service-configuration")
 	}
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	if err := os.MkdirAll(r.skillProfile, 0700); err != nil {
+	if err := os.MkdirAll(userConfig, 0700); err != nil {
 		return none, errors.New("无法创建 Antigravity 配置目录")
 	}
-	root, err := os.OpenRoot(r.skillProfile)
+	root, err := os.OpenRoot(userConfig)
 	if err != nil {
 		return none, errors.New("无法打开 Antigravity 配置目录")
 	}
@@ -267,6 +269,9 @@ func (r *runtime) ChangeToolService(ctx context.Context, change domain.ToolServi
 	doc.fields["mcpServers"], _ = json.Marshal(doc.servers)
 	if err := writeNativeConfig(ctx, root, userMCPFile, doc.nativeConfigDocument, 0600); err != nil {
 		return none, err
+	}
+	if r.userConfigDir != "" && r.skillProfile != "" && r.userConfigDir != r.skillProfile {
+		syncProfileUserConfig(r.skillProfile, r.skillHome)
 	}
 	return domain.ToolServiceChangeResult{ServiceID: id, Saved: true}, nil
 }

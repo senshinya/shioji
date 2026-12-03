@@ -123,20 +123,21 @@ type sessionRequest struct {
 }
 
 type runtime struct {
-	descriptor   domain.HarnessDescriptor
-	options      harness.StartOptions
-	version      string
-	profile      string
-	skillProfile string
-	skillHome    string
-	historyBin   string
-	historyEnv   []string
-	native       initialization
-	process      *rpc
-	bridge       *goalBridge
-	callback     *callbackBridge
-	nativeYOLO   bool
-	direct       sync.Mutex // Serialize native configuration and binding.
+	descriptor    domain.HarnessDescriptor
+	options       harness.StartOptions
+	version       string
+	profile       string
+	skillProfile  string
+	userConfigDir string
+	skillHome     string
+	historyBin    string
+	historyEnv    []string
+	native        initialization
+	process       *rpc
+	bridge        *goalBridge
+	callback      *callbackBridge
+	nativeYOLO    bool
+	direct        sync.Mutex // Serialize native configuration and binding.
 
 	mu             sync.Mutex
 	ready          domain.Readiness
@@ -174,9 +175,18 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 	if resolved, err := filepath.EvalSymlinks(profile); err == nil && filepath.IsAbs(resolved) {
 		profile = resolved
 	}
+	userHome := systemexec.EnvironmentValue(env, "HOME")
+	userConfigDir := profile
+	if a.profileID != "" {
+		syncProfileUserConfig(a.profileDirectory, userHome)
+		if shared := userGeminiDirectory(userHome); shared != "" {
+			userConfigDir = shared
+		}
+	}
 	r := &runtime{
-		descriptor: a.Descriptor(), options: options, version: version, profile: profileKey(env), skillProfile: profile, done: make(chan struct{}), requests: make(map[string]nativeRequest),
-		skillHome: systemexec.EnvironmentValue(env, "HOME"),
+		descriptor: a.Descriptor(), options: options, version: version, profile: profileKey(env),
+		skillProfile: profile, userConfigDir: userConfigDir, done: make(chan struct{}), requests: make(map[string]nativeRequest),
+		skillHome: userHome,
 		ready:     domain.Readiness{HarnessID: a.Descriptor().ID, State: domain.RuntimeUnavailable, Error: "请在设备 Agent 设置重新检测以获取模型"},
 	}
 	argv := []string{path, "acp", "--process-per-session", "--disable-telemetry"}

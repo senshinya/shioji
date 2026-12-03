@@ -151,11 +151,23 @@ func (r *runtime) decodeHooks(raw []byte, path string, scope domain.HookScope, a
 	return list, nil
 }
 
-func (r *runtime) userSettingsDir() string {
-	if r.subscription && r.configDir == "" && r.externalHome != "" {
-		return r.externalHome
+func (r *runtime) userSettingsDirs() []string {
+	var dirs []string
+	add := func(dir string) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			return
+		}
+		clean := filepath.Clean(dir)
+		for _, existing := range dirs {
+			if filepath.Clean(existing) == clean {
+				return
+			}
+		}
+		dirs = append(dirs, clean)
 	}
-	return r.home
+	add(r.externalHome)
+	add(r.home)
+	return dirs
 }
 
 func (r *runtime) Hooks(ctx context.Context, launch domain.LaunchContext, source string) (domain.HookCatalog, error) {
@@ -164,9 +176,13 @@ func (r *runtime) Hooks(ctx context.Context, launch domain.LaunchContext, source
 	if err != nil {
 		return out, err
 	}
-	entries, err := r.hookDefinitions(filepath.Join(r.userSettingsDir(), "settings.json"), domain.HookUser, approved)
-	if err != nil {
-		return out, err
+	var entries []managedHook
+	for _, dir := range r.userSettingsDirs() {
+		found, err := r.hookDefinitions(filepath.Join(dir, "settings.json"), domain.HookUser, approved)
+		if err != nil {
+			return out, err
+		}
+		entries = append(entries, found...)
 	}
 	for _, root := range append([]string{launch.CWD}, launch.AdditionalDirectories...) {
 		if !filepath.IsAbs(root) {
@@ -254,13 +270,15 @@ func (r *runtime) executionHooks() (map[string][]hookSetting, error) {
 	if err != nil || len(approved) == 0 {
 		return out, err
 	}
-	definitions, err := r.hookDefinitions(filepath.Join(r.userSettingsDir(), "settings.json"), domain.HookUser, approved)
-	if err != nil {
-		return out, err
-	}
-	for _, definition := range definitions {
-		if entry := definition.entry; entry.Enabled {
-			out[entry.Event] = append(out[entry.Event], hookSetting{Matcher: entry.Matcher, Hooks: []json.RawMessage{definition.raw}})
+	for _, dir := range r.userSettingsDirs() {
+		definitions, err := r.hookDefinitions(filepath.Join(dir, "settings.json"), domain.HookUser, approved)
+		if err != nil {
+			return out, err
+		}
+		for _, definition := range definitions {
+			if entry := definition.entry; entry.Enabled {
+				out[entry.Event] = append(out[entry.Event], hookSetting{Matcher: entry.Matcher, Hooks: []json.RawMessage{definition.raw}})
+			}
 		}
 	}
 	return out, nil

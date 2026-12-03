@@ -49,15 +49,23 @@ func (r *runtime) sharedSkillRoot() string {
 	return filepath.Join(r.skillHome, sharedSkillPath)
 }
 
+func (r *runtime) userConfigDirectory() string {
+	if r.userConfigDir != "" {
+		return r.userConfigDir
+	}
+	return r.skillProfile
+}
+
 func (r *runtime) skillDirectories(projects []string) []skillDirectory {
 	var dirs []skillDirectory
+	userConfig := r.userConfigDirectory()
 	shared := r.sharedSkillRoot()
 	var sharedTarget string
 	if shared != "" {
 		sharedTarget, _ = filepath.EvalSymlinks(shared)
 	}
 	addUserDirectory := func(path string, priority bool) {
-		dir := skillDirectory{base: r.skillProfile, relative: path, scope: domain.SkillUser, priority: priority}
+		dir := skillDirectory{base: userConfig, relative: path, scope: domain.SkillUser, priority: priority}
 		configured := filepath.Join(dir.base, dir.relative)
 		// Require the link on the AGY side. The shared path can also be an alias for a normal AGY directory.
 		if _, err := os.Readlink(configured); sharedTarget != "" && err == nil {
@@ -68,7 +76,7 @@ func (r *runtime) skillDirectories(projects []string) []skillDirectory {
 		}
 		dirs = append(dirs, dir)
 	}
-	if r.skillProfile != "" {
+	if userConfig != "" {
 		for _, sub := range []string{"antigravity-cli/skills", "skills"} {
 			addUserDirectory(sub, true)
 		}
@@ -78,8 +86,10 @@ func (r *runtime) skillDirectories(projects []string) []skillDirectory {
 			dirs = append(dirs, skillDirectory{base: project, relative: filepath.Join(sub, "skills"), scope: domain.SkillProject})
 		}
 	}
-	if r.skillProfile != "" {
+	if userConfig != "" {
 		addUserDirectory("config/skills", false)
+	}
+	if r.skillProfile != "" {
 		dirs = append(dirs, skillDirectory{base: r.skillProfile, relative: "antigravity-cli/builtin/skills", scope: domain.SkillBuiltIn})
 	}
 	return dirs

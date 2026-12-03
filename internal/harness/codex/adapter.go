@@ -78,6 +78,9 @@ func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*a
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if a.profileMode != "" {
+		a.syncProfileSharedConfig(env)
+	}
 	a.launchEnv = env
 	titleAdapter := a
 	image, err := installedExecutable(a.Executable, env)

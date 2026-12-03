@@ -36,6 +36,7 @@ type runtime struct {
 	sdkCaps             sdkCapabilities
 	binary, home        string
 	configDir           string
+	sharedMCPDir        string
 	externalHome        string
 	userHome            string
 	privateProfiles     string
@@ -368,13 +369,26 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	if !r.ExecutionReady() || !filepath.IsAbs(s.Context.CWD) {
 		return harness.Unsupported("claude-execution")
 	}
+	if !r.title && r.configDir != "" && r.externalHome != "" {
+		syncProfileUserConfig(r.configDir, r.externalHome)
+	}
 	tools, revision, err := r.executionMCP()
 	if err != nil {
 		return err
 	}
-	hooks, err := r.executionHooks()
-	if err != nil {
-		return err
+	var sharedSettings map[string]any
+	var hooks map[string][]hookSetting
+	if !r.title {
+		sharedSettings, err = r.sharedExternalSettings()
+		if err != nil {
+			return err
+		}
+		if r.effectiveConfigDir() == "" {
+			hooks, err = r.executionHooks()
+			if err != nil {
+				return err
+			}
+		}
 	}
 	r.mu.Lock()
 	if r.process != nil {
@@ -436,6 +450,9 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	}
 	permission := normalizePermission(s.Config.Permission)
 	settings := map[string]any{}
+	for k, v := range sharedSettings {
+		settings[k] = v
+	}
 	switch permission {
 	case permissionReadOnly:
 		denyWrite := append(slices.Clone(protected), allowed...)

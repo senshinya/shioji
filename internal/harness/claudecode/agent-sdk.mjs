@@ -63,11 +63,12 @@ async function run() {
         ...(start.title
           ? { persistSession: false, maxTurns: 1 }
           : resume ? { resume: thread } : { sessionId: thread }),
+        ...(!start.title ? { systemPrompt: { type: "preset", preset: "claude_code" } } : {}),
         model: config?.model || start.model,
         additionalDirectories: start.directories ?? [],
         settings: { ...start.settings, ...(config.effort ? { effortLevel: config.effort } : {}),
           ...(config.fast ? { fastMode: true } : {}) },
-        settingSources: [],
+        settingSources: start.title ? [] : (start.setting_sources ?? ["user", "project", "local"]),
         tools: start.title ? [] : (config.permission === "read-only" ? readOnlyTools : defaultTools),
         permissionMode: permissionModeFor(config),
         ...(config.permission === "yolo" ? { allowDangerouslySkipPermissions: true } : {}),

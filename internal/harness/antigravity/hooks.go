@@ -33,10 +33,11 @@ type nativeHook struct {
 }
 
 func (r *runtime) hookFiles(ctx context.Context, launch domain.LaunchContext) ([]nativeHookFile, error) {
-	if !filepath.IsAbs(r.skillProfile) {
+	userConfig := r.userConfigDirectory()
+	if !filepath.IsAbs(userConfig) {
 		return nil, harness.Unsupported("hook-management")
 	}
-	all := []nativeHookFile{{base: r.skillProfile, file: userHooksFile, scope: domain.HookUser}}
+	all := []nativeHookFile{{base: userConfig, file: userHooksFile, scope: domain.HookUser}}
 	for _, base := range projectNativeConfigBases(launch) {
 		for _, configDir := range projectNativeConfigDirectories {
 			all = append(all, nativeHookFile{base: base, file: filepath.Join(configDir, projectHooksName), scope: domain.HookProject})
@@ -224,6 +225,9 @@ func (r *runtime) ChangeHook(ctx context.Context, launch domain.LaunchContext, c
 			defer root.Close()
 			if err := writeNativeConfig(ctx, root, f.file, f.doc, 0777); err != nil {
 				return none, err
+			}
+			if f.scope == domain.HookUser && r.userConfigDir != "" && r.skillProfile != "" && r.userConfigDir != r.skillProfile {
+				syncProfileUserConfig(r.skillProfile, r.skillHome)
 			}
 			updated, err := readNativeConfigFile(root, f.file)
 			if err != nil {

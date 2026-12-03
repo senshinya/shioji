@@ -464,6 +464,13 @@ func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.
 	if userHome != "" {
 		externalHome = filepath.Join(userHome, ".claude")
 	}
+	if a.home != "" && externalHome != "" {
+		syncProfileUserConfig(a.home, externalHome)
+	}
+	sharedMCPDir := ""
+	if a.State != "" {
+		sharedMCPDir = filepath.Join(a.State, "claude-system")
+	}
 	privateProfiles := a.home
 	if root := filepath.Join(a.State, "agent-profiles"); filepath.IsAbs(root) && filepath.Dir(a.home) == root {
 		privateProfiles = root
@@ -472,7 +479,7 @@ func (a Adapter) Start(ctx context.Context, opts harness.StartOptions) (harness.
 	apiCaps, sdkCaps := a.resolveCapabilities(ctx, config, node, sdk, bin, catalogVersion, opts.CatalogOnly, opts.RefreshCatalog)
 	ready := applyCapabilities(a.readiness(config), config, apiCaps, sdkCaps)
 	return &runtime{ready: ready, config: config, sdkCaps: sdkCaps, opts: opts, binary: bin, node: node, sdk: sdk, env: env,
-		home: a.home, configDir: a.home, privateProfiles: privateProfiles, version: version, catalogVersion: catalogVersion,
+		home: a.home, configDir: a.home, sharedMCPDir: sharedMCPDir, privateProfiles: privateProfiles, version: version, catalogVersion: catalogVersion,
 		externalHome: externalHome, userHome: userHome, done: make(chan struct{}), approvals: map[string]approval{}}, nil
 }
 
@@ -522,6 +529,13 @@ func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOption
 	if userHome != "" {
 		externalHome = filepath.Join(userHome, ".claude")
 	}
+	if configDir != "" && externalHome != "" {
+		syncProfileUserConfig(configDir, externalHome)
+	}
+	sharedMCPDir := ""
+	if a.State != "" {
+		sharedMCPDir = filepath.Join(a.State, "claude-system")
+	}
 	privateProfiles := stateDir
 	if a.home != "" {
 		if root := filepath.Join(a.State, "agent-profiles"); filepath.IsAbs(root) && filepath.Dir(a.home) == root {
@@ -542,7 +556,7 @@ func (a Adapter) startSubscription(ctx context.Context, opts harness.StartOption
 	rt := &runtime{
 		subscription: true, ready: ready, sdkCaps: sdkCaps, opts: opts,
 		binary: bin, node: node, sdk: sdk, env: env,
-		home: stateDir, configDir: configDir, privateProfiles: privateProfiles,
+		home: stateDir, configDir: configDir, sharedMCPDir: sharedMCPDir, privateProfiles: privateProfiles,
 		version: version, catalogVersion: catalogVersion,
 		externalHome: externalHome, userHome: userHome,
 		done: make(chan struct{}), approvals: map[string]approval{},
