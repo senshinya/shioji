@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"shioji/internal/background"
 	"shioji/internal/domain"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
@@ -463,12 +464,12 @@ func StartDeviceRecovery(ctx context.Context, dir, binary string, in domain.Work
 		}
 		r.SourceBinary = owner.Executable
 		if slices.Contains(owner.Arguments, "--managed-service") {
-			appService := fmt.Sprintf("gui/%d/dev.shioji.app.agent", os.Getuid())
-			legacyService := fmt.Sprintf("gui/%d/dev.shioji.runtime.agent", os.Getuid())
-			if _, probeErr := inspectRecoveryService(ctx, appService, r.Snapshot.Owner, nativeRecoveryServiceCommand); probeErr == nil {
-				r.Service = appService
-			} else {
-				r.Service = legacyService
+			for _, plist := range []string{background.AppExecutionPlistName, background.AppPlistName, background.PlistName} {
+				service := fmt.Sprintf("gui/%d/%s", os.Getuid(), strings.TrimSuffix(plist, ".plist"))
+				r.Service = service
+				if _, probeErr := inspectRecoveryService(ctx, service, r.Snapshot.Owner, nativeRecoveryServiceCommand); probeErr == nil {
+					break
+				}
 			}
 		}
 	}

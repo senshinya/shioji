@@ -52,6 +52,11 @@ cat > "$app/Contents/Library/LaunchAgents/dev.shioji.app.agent.plist" <<'PLIST'
 <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 PLIST
+# Keep the old plist addressable for SMAppService status and unregistration.
+# The new label gets its own launch constraint for the main executable.
+/usr/bin/sed 's/dev\.shioji\.app\.agent/dev.shioji.app.execution/' \
+  "$app/Contents/Library/LaunchAgents/dev.shioji.app.agent.plist" \
+  > "$app/Contents/Library/LaunchAgents/dev.shioji.app.execution.plist"
 cat > "$app/Contents/Library/LaunchAgents/dev.shioji.app.network.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

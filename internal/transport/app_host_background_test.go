@@ -155,6 +155,71 @@ func TestAppHostRejectsTransientPaths(t *testing.T) {
 	}
 }
 
+func TestRuntimeHandoffRecognizesPreviousAppExecutionAgent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	search := appHostSearchDirs
+	appHostSearchDirs = nil
+	t.Cleanup(func() { appHostSearchDirs = search })
+	workerDir := filepath.Join(home, "Library", "Application Support", "Shioji", "worker")
+	bundle := filepath.Join(home, "Applications", "Shioji.app")
+	oldState := filepath.Join(home, "old-execution.state")
+	if err := os.WriteFile(oldState, []byte("enabled"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	createFakeSingleBinaryAppHost(t, bundle, oldState, filepath.Join(home, "network.state"))
+	agents := filepath.Join(bundle, "Contents", "Library", "LaunchAgents")
+	plist, err := os.ReadFile(filepath.Join(agents, "dev.shioji.app.agent.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPlist := strings.ReplaceAll(string(plist), "dev.shioji.app.agent", "dev.shioji.app.execution")
+	if err := os.WriteFile(filepath.Join(agents, "dev.shioji.app.execution.plist"), []byte(newPlist), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", bundle).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	worker := filepath.Join(bundle, "Contents", "MacOS", "shioji")
+	if !HasLegacyOnlyRuntimeRegistration(context.Background(), workerDir, worker) {
+		t.Fatal("the enabled previous app agent must trigger a registration handoff")
+	}
+
+	// A v0.11.5 installation recorded no registration refresh. Resume the
+	// same operation and stop at the new agent's real approval boundary.
+	if err := os.WriteFile(oldState+".current", []byte("requiresApproval"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	lease, err := supervisor.AcquireLease(workerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	input := domain.WorkerReplacement{ID: "already-installing", BuildID: "build-next", Policy: "when-idle", RuntimeHandoff: true}
+	op, err := supervisor.AcceptLegacy(workerDir, input, "test-device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.Phase = "switching"
+	if err := supervisor.InstallationHandoff(workerDir, supervisor.LegacyInstall{Operation: op, Lease: lease}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := StartExecutionRuntime(ctx, workerDir); err == nil || !strings.Contains(err.Error(), "允许 Shioji 执行服务") {
+		t.Fatalf("resuming a previous installation must surface approval: %v", err)
+	}
+	op, pending, err := supervisor.PendingInstallation(workerDir)
+	if err != nil || !pending || op.Input != input || op.ExecutionRegistration != supervisor.RefreshExecutionRegistration {
+		t.Fatalf("original installation was not made resumable: %+v, pending=%t, err=%v", op, pending, err)
+	}
+	if got, err := os.ReadFile(oldState); err != nil || string(got) != "enabled" {
+		t.Fatalf("previous agent registration changed before approval: %q, %v", got, err)
+	}
+}
+
 func TestLocalAppHostMigratesLegacyRuntimeOnRegisterAndUnregister(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -424,6 +489,9 @@ func main() {
 	statePath := ` + quoteGoString(execStateFile) + `
 	if strings.Contains(plist, "network") {
 		statePath = ` + quoteGoString(netStateFile) + `
+	}
+	if plist == "dev.shioji.app.execution.plist" {
+		statePath += ".current"
 	}
 	raw, _ := os.ReadFile(statePath)
 	state := strings.TrimSpace(string(raw))

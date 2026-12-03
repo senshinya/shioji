@@ -21,6 +21,7 @@ import (
 
 const PlistName = "dev.shioji.runtime.agent.plist"
 const AppPlistName = "dev.shioji.app.agent.plist"
+const AppExecutionPlistName = "dev.shioji.app.execution.plist"
 const NetworkPlistName = "dev.shioji.network.agent.plist"
 const AppNetworkPlistName = "dev.shioji.app.network.plist"
 const HelperArgument = "--background-service"
@@ -59,19 +60,64 @@ func RunHelper(args []string) error {
 	fs := flag.NewFlagSet("background-service", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	action := fs.String("action", "status", "status, register or unregister")
-	plist := fs.String("plist", AppPlistName, "Bundled launch agent plist name")
+	plist := fs.String("plist", "", "Bundled launch agent plist name")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if filepath.Base(*plist) != *plist {
+	if *plist != "" && filepath.Base(*plist) != *plist {
 		return errors.New("无效的后台服务标识")
 	}
-	state, err := Manage(*action, *plist)
+	var state domain.BackgroundService
+	var err error
+	if *plist == "" {
+		state, err = manageAppExecution(*action, Manage)
+	} else {
+		state, err = Manage(*action, *plist)
+	}
 	if err != nil && state.Message == "" {
 		state.Message = err.Error()
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(state)
 	return err
+}
+
+// AppExecutionPlist selects the new service only for bundles that ship it.
+func AppExecutionPlist(bundle string) string {
+	if _, err := os.Lstat(filepath.Join(bundle, "Contents", "Library", "LaunchAgents", AppExecutionPlistName)); err == nil {
+		return AppExecutionPlistName
+	}
+	return AppPlistName
+}
+
+func manageAppExecution(action string, manage func(string, string) (domain.BackgroundService, error)) (domain.BackgroundService, error) {
+	current, err := manage(action, AppExecutionPlistName)
+	if err != nil {
+		return current, err
+	}
+	switch action {
+	case "status":
+		if current.State == "enabled" || current.State == "requiresApproval" {
+			return current, nil
+		}
+		previous, err := manage("status", AppPlistName)
+		if err != nil || previous.State == "enabled" || previous.State == "requiresApproval" {
+			return previous, err
+		}
+		return current, nil
+	case "register":
+		if current.State != "enabled" {
+			return current, nil
+		}
+	}
+	// Leave the previous registration in place until the new agent is approved.
+	previous, err := manage("unregister", AppPlistName)
+	if err != nil {
+		return previous, err
+	}
+	if previous.State != "notRegistered" && previous.State != "notFound" {
+		return previous, errors.New("旧执行服务注册尚未确认移除")
+	}
+	return current, nil
 }
 
 func Manage(action, plist string) (domain.BackgroundService, error) {

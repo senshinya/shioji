@@ -363,6 +363,13 @@ func StartExecutionRuntime(ctx context.Context, directory string) error {
 		_ = lease.Close()
 		return err
 	}
+	if latest.ExecutionRegistration == "" && HasLegacyOnlyRuntimeRegistration(ctx, directory, "") {
+		latest.ExecutionRegistration = supervisor.RefreshExecutionRegistration
+		if err := supervisor.SaveLegacy(directory, latest); err != nil {
+			_ = lease.Close()
+			return err
+		}
+	}
 	if latest.ExecutionRegistration != "" {
 		defer lease.Close()
 		return startExecutionRuntime(ctx, directory, true, &latest)
@@ -390,7 +397,7 @@ func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHos
 				registration.Error = err.Error()
 				return errors.Join(err, supervisor.SaveLegacy(directory, *registration))
 			}
-			return startLaunchdService(ctx, background.AppPlistName, false)
+			return startLaunchdService(ctx, background.AppExecutionPlist(appHost), false)
 		}
 		bundle, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild)
 		if err != nil {
@@ -410,8 +417,11 @@ func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHos
 		return err
 	}
 	if managed {
+		if !replaceIdleHost && HasLegacyOnlyRuntimeRegistration(ctx, directory, "") {
+			return StartRuntimeService(ctx, directory, "")
+		}
 		plist := activeExecutionAgentPlist(ctx, directory, "")
-		if plist != background.AppPlistName {
+		if plist == background.PlistName {
 			if _, err := prepareExecutionRuntimeHost(ctx, directory, registrationBuild); err != nil {
 				return err
 			}
@@ -459,7 +469,8 @@ func startExecutionRuntime(ctx context.Context, directory string, replaceIdleHos
 // completeAppHostExecutionRegistration migrates or refreshes the execution
 // LaunchAgent onto Shioji.app while the caller holds the handoff lease.
 func completeAppHostExecutionRegistration(ctx context.Context, directory, appHost string, op *supervisor.Operation) error {
-	appState, err := runAppBackgroundHelper(ctx, appHost, "status")
+	usesNewAgent := background.AppExecutionPlist(appHost) == background.AppExecutionPlistName
+	appState, err := preferredAppExecutionStatus(ctx, appHost)
 	if err != nil {
 		return err
 	}
@@ -485,14 +496,16 @@ func completeAppHostExecutionRegistration(ctx context.Context, directory, appHos
 				}
 			}
 		}
-		if appState.State == "enabled" {
-			appState, err = runAppBackgroundHelper(ctx, appHost, "unregister")
-			if err != nil {
-				return err
+		if !usesNewAgent {
+			if appState.State == "enabled" {
+				appState, err = runAppBackgroundHelper(ctx, appHost, "unregister")
+				if err != nil {
+					return err
+				}
 			}
-		}
-		if appState.State != "notRegistered" && appState.State != "notFound" {
-			return errors.New("旧执行服务注册尚未确认移除")
+			if appState.State != "notRegistered" && appState.State != "notFound" {
+				return errors.New("旧执行服务注册尚未确认移除")
+			}
 		}
 		op.ExecutionRegistration = supervisor.RestoreExecutionRegistration
 		if err = supervisor.SaveLegacy(directory, *op); err != nil {
@@ -500,7 +513,7 @@ func completeAppHostExecutionRegistration(ctx context.Context, directory, appHos
 		}
 	}
 	if op.ExecutionRegistration == supervisor.RestoreExecutionRegistration {
-		if appState.State == "notRegistered" || appState.State == "notFound" {
+		if usesNewAgent || appState.State == "notRegistered" || appState.State == "notFound" {
 			appState, err = runAppBackgroundHelper(ctx, appHost, "register")
 			if err != nil {
 				return err
@@ -572,7 +585,7 @@ func completeExecutionRegistration(ctx context.Context, directory, bundle string
 }
 
 func HandoffWorkerInstallation(ctx context.Context, directory string, install supervisor.LegacyInstall) error {
-	if install.Operation.ExecutionRegistration == "" && install.Operation.Input.RuntimeHandoff && HasLegacyOnlyRuntimeRegistration(ctx, directory, "") {
+	if install.Operation.ExecutionRegistration == "" && HasLegacyOnlyRuntimeRegistration(ctx, directory, "") {
 		install.Operation.ExecutionRegistration = supervisor.RefreshExecutionRegistration
 	}
 	if err := supervisor.InstallationHandoff(directory, install); err != nil {

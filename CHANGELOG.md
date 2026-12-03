@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-12-03
+
+[源码](https://github.com/senshinya/shioji/tree/v0.11.6) · [与上一正式版 v0.11.5 比较](https://github.com/senshinya/shioji/compare/v0.11.5...v0.11.6)
+
+### Fixed
+
+- 修复 macOS 升级后旧后台执行登记继续使用已移除的入口，导致本机 worker 无法启动的问题。新版在安全交接时迁移执行登记，并接续已经开始的 worker 升级。
+
+本次发布面向 Apple Silicon macOS，沿用协议 2.66 与 schema 17。现有 iPhone／iPad 客户端可继续连接升级后的设备。
+
 ## [0.11.5] - 2026-12-02
 
 [源码](https://github.com/senshinya/shioji/tree/v0.11.5) · [与上一正式版 v0.11.4 比较](https://github.com/senshinya/shioji/compare/v0.11.4...v0.11.5)

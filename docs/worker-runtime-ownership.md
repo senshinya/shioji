@@ -4,10 +4,11 @@ macOS 文件隐私权限以实际负责进程的应用身份核验。SSH、`sets
 
 ## 宿主与启动
 
-当设备已安装同签名团队的新版 `Shioji.app`（`dev.shioji.app`）时，执行服务（`dev.shioji.app.agent.plist`）与 Tailnet 网络服务（`dev.shioji.app.network.plist`）均由 `Shioji.app` 主二进制 `Contents/MacOS/shioji` 统一承载，避免同 Bundle 内多二进制或嵌套 `.app` 破坏 macOS 本地网络权限（`nehelper` UUID 缓存）和完全磁盘访问权限：
+当设备已安装同签名团队的新版 `Shioji.app`（`dev.shioji.app`）时，执行服务（`dev.shioji.app.execution.plist`）与 Tailnet 网络服务（`dev.shioji.app.network.plist`）均由 `Shioji.app` 主二进制 `Contents/MacOS/shioji` 统一承载，避免同 Bundle 内多二进制或嵌套 `.app` 破坏 macOS 本地网络权限（`nehelper` UUID 缓存）和完全磁盘访问权限：
 
 - 用户只需在系统设置中为 **Shioji** 授予一次完全磁盘访问权限与本地网络权限；桌面应用、后台执行服务（含远程热更新到 `updates/<buildId>/shioji-worker` 的版本）与 Tailnet 网络服务共用同一 `dev.shioji.app` 身份与单一主可执行文件 Mach-O UUID。
 - `Shioji.app/Contents/MacOS/shioji --background-service [--plist <plist>] --action <status|register|unregister>` 负责 `SMAppService` 注册管理，并在首次注册或 `RuntimeHostRegistrationRefresh` 升级接管期间自动注销旧版独立 `Shioji Runtime.app` 注册，避免双代理并存。
+- 旧 `dev.shioji.app.agent` 可能仍绑定 `shioji-runtime` 的签名约束。迁移新入口时使用新 label，在确认新登记启用后移除旧登记。迁移等待执行服务排空或取得空闲控制锁，并沿用原升级回执。若 macOS 要求批准新后台服务，保留旧登记并等待用户批准。
 - 后台托管执行模式由 `launchd` 以 `BundleProgram = Contents/MacOS/shioji`（`--serve`，`Interactive`）直接启动，无 Dock 图标；Tailnet 网络服务以 `BundleProgram = Contents/MacOS/shioji`（`--network-serve`，`Background`）直接启动，并将节点私钥一次性迁移至 `dev.shioji.app` 专属 Keychain 条目（`Shioji.Tailnet.app`）；本机非托管按需模式在 `Shioji.app` 进程内直接启动 `shioji --serve --on-demand` 继承 `dev.shioji.app` 权限且无 Dock 图标。
 - `Shioji.app` 内置的独立运行时制品以纯 tar 归档（`Contents/Resources/shioji-runtime.tar`）存放，不在 `Shioji.app` 内保留展开的嵌套 `.app`，防止 LaunchServices 扫描到额外 bundle。
 

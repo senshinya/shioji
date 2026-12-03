@@ -106,8 +106,9 @@ func verifyAppHostBundle(ctx context.Context, path, expectedTeam string, checkTe
 	raw, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", plistPath).Output()
 	var config struct{ Label, BundleProgram, ProcessType string }
 	if err != nil || json.Unmarshal(raw, &config) != nil ||
-		config.Label != strings.TrimSuffix(background.AppPlistName, ".plist") ||
+		config.Label != strings.TrimSuffix(filepath.Base(plistPath), ".plist") ||
 		(config.BundleProgram != "Contents/MacOS/shioji" && config.BundleProgram != "Contents/MacOS/shioji-runtime") ||
+		(filepath.Base(plistPath) == background.AppExecutionPlistName && config.BundleProgram != "Contents/MacOS/shioji") ||
 		config.ProcessType != "Interactive" {
 		return errors.New("Shioji 应用的后台服务配置无效")
 	}
@@ -120,7 +121,7 @@ func verifyAppHostBundle(ctx context.Context, path, expectedTeam string, checkTe
 }
 
 func appHostPlist(bundle string) string {
-	return filepath.Join(bundle, "Contents", "Library", "LaunchAgents", background.AppPlistName)
+	return filepath.Join(bundle, "Contents", "Library", "LaunchAgents", background.AppExecutionPlist(bundle))
 }
 
 func appHostNetworkPlist(bundle string) string {
@@ -237,8 +238,7 @@ func DisableRuntimeService(ctx context.Context, directory, workerBinary string) 
 }
 
 // HasLegacyOnlyRuntimeRegistration reports whether a valid Shioji.app host is
-// available on disk while the active login item is still registered solely under
-// the legacy standalone Shioji Runtime.app bundle.
+// available on disk while the login item still uses a previous app or standalone agent.
 func HasLegacyOnlyRuntimeRegistration(ctx context.Context, directory, workerBinary string) bool {
 	expected, err := runtimeServiceDirectory()
 	if err != nil || filepath.Clean(directory) != expected {
@@ -248,8 +248,17 @@ func HasLegacyOnlyRuntimeRegistration(ctx context.Context, directory, workerBina
 	if appHost == "" {
 		return false
 	}
-	appState, err := runAppBackgroundHelper(ctx, appHost, "status")
-	if err != nil || appState.State == "enabled" || appState.State == "requiresApproval" {
+	appState, err := preferredAppExecutionStatus(ctx, appHost)
+	if err != nil {
+		return false
+	}
+	if background.AppExecutionPlist(appHost) == background.AppExecutionPlistName {
+		old, err := runAppExecutionPlist(ctx, appHost, "status", background.AppPlistName)
+		if err == nil && old.State == "enabled" {
+			return true
+		}
+	}
+	if appState.State == "enabled" || appState.State == "requiresApproval" {
 		return false
 	}
 	legacyTarget := filepath.Join(filepath.Dir(expected), "Runtime", runtimeBundleName)
@@ -477,6 +486,28 @@ func CleanupLegacyAppRuntimes(ctx context.Context, workerDir, networkDir, worker
 // StartRuntimeService wakes the already-approved login agent without replacing
 // a running instance. The caller has checked its SMAppService status.
 func StartRuntimeService(ctx context.Context, directory, workerBinary string) error {
+	if HasLegacyOnlyRuntimeRegistration(ctx, directory, workerBinary) {
+		lease, err := supervisor.AcquireLease(directory)
+		if errors.Is(err, supervisor.ErrOwned) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		if HasLegacyOnlyRuntimeRegistration(ctx, directory, workerBinary) {
+			state, err := RuntimeService(ctx, directory, workerBinary, true)
+			if err != nil {
+				return err
+			}
+			if state.State == "requiresApproval" {
+				return errors.New("请在系统设置的登录项与扩展中允许 Shioji 执行服务")
+			}
+			if state.State != "enabled" {
+				return errors.New("后台执行服务迁移尚未启用")
+			}
+		}
+	}
 	plist := activeExecutionAgentPlist(ctx, directory, workerBinary)
 	return startLaunchdService(ctx, plist, false)
 }
@@ -485,8 +516,8 @@ func activeExecutionAgentPlist(ctx context.Context, directory, workerBinary stri
 	expected, err := runtimeServiceDirectory()
 	if err == nil && (directory == "" || filepath.Clean(directory) == expected) {
 		if appHost := resolveAppHost(ctx, workerBinary); appHost != "" {
-			if state, err := runAppBackgroundHelper(ctx, appHost, "status"); err == nil && state.State == "enabled" {
-				return background.AppPlistName
+			if state, err := preferredAppExecutionStatus(ctx, appHost); err == nil && state.State == "enabled" {
+				return background.AppExecutionPlist(appHost)
 			}
 		}
 	}
@@ -626,6 +657,17 @@ func manageRuntimeService(ctx context.Context, directory, workerBinary, action s
 
 func runAppBackgroundHelper(ctx context.Context, appBundle, action string) (domain.BackgroundService, error) {
 	return runBackgroundCommand(ctx, filepath.Join(appBundle, "Contents", "MacOS", "shioji"), background.HelperArgument, "--action", action)
+}
+
+func preferredAppExecutionStatus(ctx context.Context, appBundle string) (domain.BackgroundService, error) {
+	if plist := background.AppExecutionPlist(appBundle); plist == background.AppExecutionPlistName {
+		return runAppExecutionPlist(ctx, appBundle, "status", plist)
+	}
+	return runAppBackgroundHelper(ctx, appBundle, "status")
+}
+
+func runAppExecutionPlist(ctx context.Context, appBundle, action, plist string) (domain.BackgroundService, error) {
+	return runBackgroundCommand(ctx, filepath.Join(appBundle, "Contents", "MacOS", "shioji"), background.HelperArgument, "--action", action, "--plist", plist)
 }
 
 func runRuntimeHelper(ctx context.Context, path, action string) (domain.BackgroundService, error) {
