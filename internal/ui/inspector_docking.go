@@ -3,16 +3,62 @@ package ui
 import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"slices"
 	"time"
 )
 
 type inspectorTabDrag struct{ session, kind string }
+
+const (
+	inspectorTabSize  = 28
+	inspectorTabPitch = 30
+)
 
 func otherInspectorView(kind string) string {
 	if kind == "tasks" {
 		return "changes"
 	}
 	return "tasks"
+}
+
+func inspectorTabInsertIndex(rel float32, count int, sameGroup bool) int {
+	if count <= 0 {
+		return 0
+	}
+	if sameGroup {
+		if rel < 0 {
+			return 0
+		}
+		return min(int(rel/inspectorTabPitch), count-1)
+	}
+	if rel < inspectorTabSize/2 {
+		return 0
+	}
+	return min(1+int((rel-inspectorTabSize/2)/inspectorTabPitch), count)
+}
+
+func inspectorTabReorder(views []string, kind string, index int) []string {
+	out := make([]string, 0, len(views))
+	for _, k := range views {
+		if k != kind {
+			out = append(out, k)
+		}
+	}
+	index = max(0, min(index, len(out)))
+	return slices.Insert(out, index, kind)
+}
+
+func inspectorTabBefore(views []string, kind string, index int) string {
+	remaining := make([]string, 0, len(views))
+	for _, k := range views {
+		if k != kind {
+			remaining = append(remaining, k)
+		}
+	}
+	if index >= 0 && index < len(remaining) {
+		return remaining[index]
+	}
+	return ""
 }
 
 func (v *View) restoreInspectorTabFocus(button n.Element, kind string) {
@@ -24,20 +70,62 @@ func (v *View) restoreInspectorTabFocus(button n.Element, kind string) {
 
 func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind string, centerY float32, drop **app.InspectorLayout) {
 	selected := 0
-	for i, k := range kinds {
+	tabs := n.TabsBase(c.Key("inspector-tabs"), &selected, len(kinds))
+	top := centerY - inspectorTabSize/2
+	dragged, over := n.DragOver[inspectorTabDrag](tabs.List)
+	dropped, released := n.Drop[inspectorTabDrag](tabs.List)
+	displayKinds := kinds
+	mergePreview := false
+	dropSlot := -1
+	if over && dragged.session == v.Model.SessionID {
+		x, _, _ := tabs.List.PointerPosition()
+		if slices.Contains(kinds, dragged.kind) {
+			if len(kinds) > 1 {
+				displayKinds = inspectorTabReorder(kinds, dragged.kind, inspectorTabInsertIndex(x, len(kinds), true))
+			}
+		} else if len(kinds) == 1 {
+			mergePreview = true
+			dropSlot = inspectorTabInsertIndex(x, len(kinds), false)
+		}
+	}
+	if released && dropped.session == v.Model.SessionID {
+		x, _, _ := tabs.List.PointerPosition()
+		if slices.Contains(kinds, dropped.kind) {
+			if len(kinds) > 1 {
+				reordered := inspectorTabReorder(kinds, dropped.kind, inspectorTabInsertIndex(x, len(kinds), true))
+				displayKinds = reordered
+				if !slices.Equal(reordered, kinds) {
+					next := app.InspectorLayout{Joined: true, First: reordered[0], Selected: kind}
+					*drop = &next
+				}
+			}
+		} else if len(kinds) == 1 {
+			slot := inspectorTabInsertIndex(x, len(kinds), false)
+			dropSlot = slot
+			first := kind
+			if slot == 0 {
+				first = dropped.kind
+			}
+			next := app.InspectorLayout{Joined: true, First: first, Selected: dropped.kind}
+			*drop = &next
+		}
+	}
+	for i, k := range displayKinds {
 		if k == kind {
 			selected = i
 		}
 	}
-	tabs := n.TabsBase(c.Key("inspector-tabs"), &selected, len(kinds))
-	top := centerY - 28/2
-	tabs.List.Absolute().Left(12).Top(top).Width(float32(len(kinds)*30 + 28)).Height(28).Gap(2).Children(func() {
-		for i, k := range kinds {
+	tabs.List.Absolute().Left(12).Top(top).Width(float32(len(kinds)*inspectorTabPitch + inspectorTabSize)).Height(inspectorTabSize).Gap(2).Children(func() {
+		for i, k := range displayKinds {
+			if dropSlot == i {
+				n.Spacer(c.Key("inspector-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+			}
 			label, icon := "文件更改", changesIcon
 			if k == "tasks" {
 				label, icon = "Todo", tasksIcon
 			}
-			button := controlFeedback(c, tabs.Tab(i), 6).Size(28, 28).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(label).Tooltip(label + " · 拖动以调整分区").TextColor(t.TextMuted).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, k})
+			c.Key("inspector-tab:" + k)
+			button := controlFeedback(c, tabs.Tab(i), 6).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(label).Tooltip(label + " · 拖动以调整分区").TextColor(t.TextMuted).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, k})
 			v.restoreInspectorTabFocus(button, k)
 			button.ContextMenu(func(menu *n.Menu) {
 				if len(kinds) == 1 {
@@ -64,8 +152,8 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 					v.inspectorFocus = inspectorTabDrag{v.Model.SessionID, k}
 				}
 			})
-			button.Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 120*time.Millisecond).Duration})
-			if len(kinds) > 1 && selected == i {
+			button.Transition(n.ElementTransition{Position: true, Colors: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut})
+			if len(displayKinds) > 1 && selected == i {
 				button.Background(t.SurfacePressed).TextColor(t.Text)
 			}
 			if button.Dragging() {
@@ -73,19 +161,15 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 			}
 			button.Children(func() { n.Icon(c, icon).Size(16, 16) })
 		}
+		if dropSlot == len(displayKinds) {
+			n.Spacer(c.Key("inspector-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+		}
 	})
-	if len(kinds) > 1 && kinds[selected] != kind {
-		v.Model.InspectorLayout.Selected = kinds[selected]
+	if len(displayKinds) > 1 && displayKinds[selected] != kind {
+		v.Model.InspectorLayout.Selected = displayKinds[selected]
 		c.AnimationFrame()
 	}
-	dragged, over := n.DragOver[inspectorTabDrag](tabs.List)
-	dropped, released := n.Drop[inspectorTabDrag](tabs.List)
-	valid := over && len(kinds) == 1 && dragged.session == v.Model.SessionID && dragged.kind != kind
-	if valid {
+	if mergePreview {
 		n.Column(c.Key("inspector-merge-preview")).Absolute().Left(10).Top(top-2).Width(62).Height(32).Radius(7).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("合并标签预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
-	}
-	if released && len(kinds) == 1 && dropped.session == v.Model.SessionID && dropped.kind != kind {
-		next := app.InspectorLayout{Joined: true, First: kind, Selected: dropped.kind}
-		*drop = &next
 	}
 }

@@ -171,6 +171,8 @@ func configurationTabPanel(c *n.Context, key string, index int, layout configura
 		}
 		state.selected, state.index, state.changed = key, index, c.Now()
 		state.resizing = true
+	} else {
+		state.index = index
 	}
 	exit := state.exits[key]
 	if exit == nil {

@@ -52,23 +52,28 @@ func SanitizeInspectorGroups(in []InspectorGroup) []InspectorGroup {
 	return out
 }
 func MoveInspectorView(in []InspectorGroup, kind string, target int) []InspectorGroup {
+	return MoveInspectorViewBefore(in, kind, target, "", true)
+}
+
+func MoveInspectorViewBefore(in []InspectorGroup, kind string, target int, before string, selectMoved bool) []InspectorGroup {
 	out := CloneInspectorGroups(in)
 	if target < 0 || target >= len(out) || !slices.Contains(InspectorViews, kind) {
 		return out
 	}
 	for i := range out {
-		if i == target {
-			continue
-		}
 		out[i].Views = slices.DeleteFunc(out[i].Views, func(k string) bool { return k == kind })
-		if out[i].Selected == kind && len(out[i].Views) > 0 {
+		if i != target && out[i].Selected == kind && len(out[i].Views) > 0 {
 			out[i].Selected = out[i].Views[0]
 		}
 	}
-	if !slices.Contains(out[target].Views, kind) {
+	if at := slices.Index(out[target].Views, before); before != "" && at >= 0 {
+		out[target].Views = slices.Insert(out[target].Views, at, kind)
+	} else {
 		out[target].Views = append(out[target].Views, kind)
 	}
-	out[target].Selected = kind
+	if selectMoved || !slices.Contains(out[target].Views, out[target].Selected) {
+		out[target].Selected = kind
+	}
 	return slices.DeleteFunc(out, func(g InspectorGroup) bool { return len(g.Views) == 0 })
 }
 func SplitInspectorView(in []InspectorGroup, kind string) []InspectorGroup {

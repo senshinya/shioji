@@ -230,12 +230,51 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 	}
 	pane.Children(func() {
 		header := n.Row(c.Key("work-group-header")).FillWidth().Height(headerHeight).Shrink(0).Padding(0, 12).Gap(2).AlignItems(n.Center)
+		dragged, over := n.DragOver[inspectorTabDrag](header)
+		dropped, released := n.Drop[inspectorTabDrag](header)
+		displayViews := g.views
+		mergePreview := false
+		dropSlot := -1
+		if over && dragged.session == v.Model.SessionID {
+			x, _, _ := header.PointerPosition()
+			rel := x - 12
+			if slices.Contains(g.views, dragged.kind) {
+				if len(g.views) > 1 {
+					displayViews = inspectorTabReorder(g.views, dragged.kind, inspectorTabInsertIndex(rel, len(g.views), true))
+				}
+			} else {
+				mergePreview = true
+				dropSlot = inspectorTabInsertIndex(rel, len(g.views), false)
+			}
+		}
+		if released && dropped.session == v.Model.SessionID {
+			x, _, _ := header.PointerPosition()
+			rel := x - 12
+			if slices.Contains(g.views, dropped.kind) {
+				if len(g.views) > 1 {
+					slot := inspectorTabInsertIndex(rel, len(g.views), true)
+					reordered := inspectorTabReorder(g.views, dropped.kind, slot)
+					displayViews = reordered
+					if !slices.Equal(reordered, g.views) {
+						*next = app.MoveInspectorViewBefore(groups, dropped.kind, g.index, inspectorTabBefore(g.views, dropped.kind, slot), false)
+					}
+				}
+			} else {
+				slot := inspectorTabInsertIndex(rel, len(g.views), false)
+				dropSlot = slot
+				*next = app.MoveInspectorViewBefore(groups, dropped.kind, g.index, inspectorTabBefore(g.views, dropped.kind, slot), true)
+			}
+		}
 		header.Children(func() {
-			selected := slices.Index(g.views, g.selected)
-			tabs := n.TabsBase(c.Key("work-tabs"), &selected, len(g.views))
+			selected := slices.Index(displayViews, g.selected)
+			tabs := n.TabsBase(c.Key("work-tabs"), &selected, len(displayViews))
 			tabs.List.Gap(2).Children(func() {
-				for i, kind := range g.views {
-					button := controlFeedback(c, tabs.Tab(i), 6).Size(28, 28).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(inspectorWorkName(kind)).Tooltip(inspectorWorkName(kind)).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, kind})
+				for i, kind := range displayViews {
+					if dropSlot == i {
+						n.Spacer(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+					}
+					c.Key("inspector-tab:" + kind)
+					button := controlFeedback(c, tabs.Tab(i), 6).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(inspectorWorkName(kind)).Tooltip(inspectorWorkName(kind)).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, kind})
 					v.restoreInspectorTabFocus(button, kind)
 					button.ContextMenu(func(menu *n.Menu) {
 						switch len(visibleWorkGroups(groups, plan != nil && (len(plan.Steps) > 0 || plan.Narrative != ""))) {
@@ -258,6 +297,7 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 							}
 						}
 					})
+					button.Transition(n.ElementTransition{Position: true, Colors: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut})
 					ink := t.TextMuted
 					if kind == g.selected {
 						button.Background(t.SurfacePressed)
@@ -268,24 +308,21 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 					}
 					button.Children(func() { n.Icon(c, inspectorWorkIcon(kind)).Size(16, 16).TextColor(ink) })
 				}
+				if dropSlot == len(displayViews) {
+					n.Spacer(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+				}
 			})
 			n.Text(c, inspectorWorkName(g.selected)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(6).Grow(1)
 			if slot == "top" {
 				n.Spacer(c).Width(68)
 			}
-			if selected >= 0 && g.views[selected] != g.selected {
+			if selected >= 0 && displayViews[selected] != g.selected {
 				*next = app.CloneInspectorGroups(groups)
-				(*next)[g.index].Selected = g.views[selected]
+				(*next)[g.index].Selected = displayViews[selected]
 			}
 		})
-		dragged, over := n.DragOver[inspectorTabDrag](header)
-		dropped, released := n.Drop[inspectorTabDrag](header)
-		valid := over && dragged.session == v.Model.SessionID && !slices.Contains(g.views, dragged.kind)
-		if valid {
-			n.Column(c.Key("work-merge-preview")).Absolute().Left(10).Top((headerHeight-32)/2).Width(float32(len(g.views)*30+30)).Height(32).Radius(7).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("合并标签预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
-		}
-		if released && dropped.session == v.Model.SessionID && !slices.Contains(g.views, dropped.kind) {
-			*next = app.MoveInspectorView(groups, dropped.kind, g.index)
+		if mergePreview {
+			n.Column(c.Key("work-merge-preview")).Absolute().Left(10).Top((headerHeight-32)/2).Width(float32(len(g.views)*inspectorTabPitch+inspectorTabPitch)).Height(32).Radius(7).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("合并标签预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
 		}
 		index := slices.Index(g.views, g.selected)
 		configurationTabPanel(c.Key("work-group-content"), g.selected, index, configurationPanelFill, func() {

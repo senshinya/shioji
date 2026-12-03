@@ -318,3 +318,193 @@ func TestInspectorNewSplitUsesHalfHeightForPreviewAndDrop(t *testing.T) {
 		t.Fatal("new split is not half-height", tasks, diff)
 	}
 }
+
+func TestWorkInspectorDragReordersTabsWithinGroupAndAcrossGroups(t *testing.T) {
+	v, ui := sessionWorkFixture(t)
+	v.Model.InspectorLayout.Groups = []app.InspectorGroup{
+		{Views: []string{"changes", "agents"}, Selected: "changes"},
+		{Views: []string{"tasks", "background"}, Selected: "tasks"},
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	changesBefore, ok := ui.Find("更改")
+	if !ok {
+		t.Fatal("missing 更改 tab")
+	}
+	agentsBefore, ok := ui.Find("子 Agent")
+	if !ok {
+		t.Fatal("missing 子 Agent tab")
+	}
+	if !(changesBefore.X < agentsBefore.X) {
+		t.Fatalf("expected 更改 left of 子 Agent, got %v %v", changesBefore, agentsBefore)
+	}
+
+	// Dragging 子 Agent over 更改 previews the swap without mutating layout, and Escape cancels it.
+	ui.Press(agentsBefore.X+agentsBefore.W/2, agentsBefore.Y+agentsBefore.H/2)
+	ui.Move(changesBefore.X+4, changesBefore.Y+changesBefore.H/2)
+	ui.Advance(220 * time.Millisecond)
+	saveNativeSkillImage(t, ui, "work-reorder-drag.png")
+	if got := v.Model.InspectorLayout.Groups[0].Views; got[0] != "changes" || got[1] != "agents" {
+		t.Fatalf("drag preview mutated layout before release: %v", got)
+	}
+	if previewChanges, _ := ui.Find("更改"); !(previewChanges.X > changesBefore.X+10) {
+		t.Fatalf("expected 更改 to slide right during reorder preview: before=%v preview=%v", changesBefore, previewChanges)
+	}
+	ui.Key(0, n.KeyEscape)
+	ui.Release(changesBefore.X+4, changesBefore.Y+changesBefore.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if got := v.Model.InspectorLayout.Groups[0].Views; got[0] != "changes" || got[1] != "agents" {
+		t.Fatalf("escape should keep original tab order: %v", got)
+	}
+
+	// Commit same-group reorder: move 子 Agent before 更改, preserving active selection ("changes").
+	ui.Press(agentsBefore.X+agentsBefore.W/2, agentsBefore.Y+agentsBefore.H/2)
+	ui.Move(changesBefore.X+4, changesBefore.Y+changesBefore.H/2)
+	ui.Release(changesBefore.X+4, changesBefore.Y+changesBefore.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if got := v.Model.InspectorLayout.Groups[0]; len(got.Views) != 2 || got.Views[0] != "agents" || got.Views[1] != "changes" || got.Selected != "changes" {
+		t.Fatalf("same-group reorder failed: %+v", got)
+	}
+	agentsAfter, _ := ui.Find("子 Agent")
+	changesAfter, _ := ui.Find("更改")
+	if !(agentsAfter.X < changesAfter.X) {
+		t.Fatalf("reordered tabs did not move visually: agents=%v changes=%v", agentsAfter, changesAfter)
+	}
+
+	// Cross-group drop to the left of the first tab inserts at index 0.
+	todoTab, ok := ui.Find("Todo")
+	if !ok {
+		t.Fatal("missing Todo tab")
+	}
+	ui.Press(todoTab.X+todoTab.W/2, todoTab.Y+todoTab.H/2)
+	ui.Move(agentsAfter.X+4, agentsAfter.Y+agentsAfter.H/2)
+	ui.Release(agentsAfter.X+4, agentsAfter.Y+agentsAfter.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if got := v.Model.InspectorLayout.Groups[0]; len(got.Views) != 3 || got.Views[0] != "tasks" || got.Views[1] != "agents" || got.Views[2] != "changes" || got.Selected != "tasks" {
+		t.Fatalf("cross-group insert before first tab failed: %+v", got)
+	}
+
+	// Merge the remaining tab and reorder across a 4-tab merged bar.
+	bgTab, ok := ui.Find("后台任务")
+	if !ok {
+		t.Fatal("missing 后台任务 tab")
+	}
+	headerChanges, _ := ui.Find("更改")
+	ui.Press(bgTab.X+bgTab.W/2, bgTab.Y+bgTab.H/2)
+	ui.Move(headerChanges.X+headerChanges.W+20, headerChanges.Y+headerChanges.H/2)
+	ui.Release(headerChanges.X+headerChanges.W+20, headerChanges.Y+headerChanges.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if got := v.Model.InspectorLayout.Groups; len(got) != 1 || len(got[0].Views) != 4 || got[0].Views[3] != "background" {
+		t.Fatalf("expected 4 merged tabs with background last, got %+v", got)
+	}
+
+	// Drag 后台任务 (index 3) to index 1 (slot of 子 Agent).
+	bgMerged, _ := ui.Find("后台任务")
+	agentsMerged, _ := ui.Find("子 Agent")
+	ui.Press(bgMerged.X+bgMerged.W/2, bgMerged.Y+bgMerged.H/2)
+	ui.Move(agentsMerged.X+agentsMerged.W/2, agentsMerged.Y+agentsMerged.H/2)
+	ui.Release(agentsMerged.X+agentsMerged.W/2, agentsMerged.Y+agentsMerged.H/2)
+	ui.Advance(300 * time.Millisecond)
+	want := []string{"tasks", "background", "agents", "changes"}
+	if got := v.Model.InspectorLayout.Groups[0].Views; len(got) != 4 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] || got[3] != want[3] {
+		t.Fatalf("4-tab reorder got %v, want %v", got, want)
+	}
+
+	// Reordering while Todo is hidden preserves hidden tasks in the persisted order.
+	d := v.Model.Details["s"]
+	savedPlan := d.Plan
+	d.Plan = nil
+	v.Model.Details["s"] = d
+	ui.Frame()
+	ui.Advance(300 * time.Millisecond)
+	changesHidden, _ := ui.Find("更改")
+	bgHidden, _ := ui.Find("后台任务")
+	ui.Press(changesHidden.X+changesHidden.W/2, changesHidden.Y+changesHidden.H/2)
+	ui.Move(bgHidden.X+4, bgHidden.Y+bgHidden.H/2)
+	ui.Release(bgHidden.X+4, bgHidden.Y+bgHidden.H/2)
+	ui.Advance(300 * time.Millisecond)
+	d.Plan = savedPlan
+	v.Model.Details["s"] = d
+	ui.Frame()
+	ui.Advance(300 * time.Millisecond)
+	gotAfterHidden := v.Model.InspectorLayout.Groups[0].Views
+	if len(gotAfterHidden) != 4 || gotAfterHidden[0] != "tasks" || gotAfterHidden[1] != "changes" || gotAfterHidden[2] != "background" || gotAfterHidden[3] != "agents" {
+		t.Fatalf("reorder with hidden tasks lost or misplaced views: %v", gotAfterHidden)
+	}
+
+	// Order persists across Save/Load.
+	path := filepath.Join(t.TempDir(), "client.json")
+	if err := v.Model.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := sessionWorkFixture(t)
+	if err := restored.Model.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	reopened := n.NewTester(restored.View, 1440, 900)
+	reopened.Advance(300 * time.Millisecond)
+	t0, _ := reopened.Find("Todo")
+	t1, _ := reopened.Find("更改")
+	t2, _ := reopened.Find("后台任务")
+	t3, _ := reopened.Find("子 Agent")
+	if !(t0.X < t1.X && t1.X < t2.X && t2.X < t3.X) {
+		t.Fatalf("reopened tab order mismatch: %v %v %v %v", t0, t1, t2, t3)
+	}
+}
+
+func TestInspectorMergedTabsDragReorderAndMergeBeforeFirst(t *testing.T) {
+	v, ui := dockingUI(t)
+	diffBefore, ok := ui.Find("文件更改")
+	if !ok {
+		t.Fatal("missing 文件更改 tab")
+	}
+	todoBefore, ok := ui.Find("Todo")
+	if !ok {
+		t.Fatal("missing Todo tab")
+	}
+
+	// Merge Todo BEFORE 文件更改 by dropping on the left half of 文件更改.
+	ui.Press(todoBefore.X+todoBefore.W/2, todoBefore.Y+todoBefore.H/2)
+	ui.Move(diffBefore.X+4, diffBefore.Y+diffBefore.H/2)
+	ui.Release(diffBefore.X+4, diffBefore.Y+diffBefore.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if !v.Model.InspectorLayout.Joined || v.Model.InspectorLayout.First != "tasks" || v.Model.InspectorLayout.Selected != "tasks" {
+		t.Fatalf("merge before first tab failed: %+v", v.Model.InspectorLayout)
+	}
+	todoMerged, _ := ui.Find("Todo")
+	diffMerged, _ := ui.Find("文件更改")
+	if !(todoMerged.X < diffMerged.X) {
+		t.Fatalf("expected Todo left of 文件更改 after left-side merge: todo=%v diff=%v", todoMerged, diffMerged)
+	}
+
+	// Reorder inside the merged 2-tab bar: drag 文件更改 before Todo.
+	ui.Press(diffMerged.X+diffMerged.W/2, diffMerged.Y+diffMerged.H/2)
+	ui.Move(todoMerged.X+4, todoMerged.Y+todoMerged.H/2)
+	ui.Advance(220 * time.Millisecond)
+	if v.Model.InspectorLayout.First != "tasks" {
+		t.Fatalf("preview mutated layout before release: %+v", v.Model.InspectorLayout)
+	}
+	if previewTodo, _ := ui.Find("Todo"); !(previewTodo.X > todoMerged.X+10) {
+		t.Fatalf("expected Todo to slide right during reorder preview: before=%v preview=%v", todoMerged, previewTodo)
+	}
+	ui.Release(todoMerged.X+4, todoMerged.Y+todoMerged.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if !v.Model.InspectorLayout.Joined || v.Model.InspectorLayout.First != "changes" || v.Model.InspectorLayout.Selected != "tasks" {
+		t.Fatalf("merged 2-tab reorder failed: %+v", v.Model.InspectorLayout)
+	}
+	diffAfter, _ := ui.Find("文件更改")
+	todoAfter, _ := ui.Find("Todo")
+	if !(diffAfter.X < todoAfter.X) {
+		t.Fatalf("expected 文件更改 left of Todo after reorder: diff=%v todo=%v", diffAfter, todoAfter)
+	}
+
+	// Drag 文件更改 back to the right of Todo.
+	ui.Press(diffAfter.X+diffAfter.W/2, diffAfter.Y+diffAfter.H/2)
+	ui.Move(todoAfter.X+todoAfter.W/2, todoAfter.Y+todoAfter.H/2)
+	ui.Release(todoAfter.X+todoAfter.W/2, todoAfter.Y+todoAfter.H/2)
+	ui.Advance(300 * time.Millisecond)
+	if v.Model.InspectorLayout.First != "tasks" {
+		t.Fatalf("dragging first tab right did not reorder: %+v", v.Model.InspectorLayout)
+	}
+}

@@ -31,3 +31,33 @@ func TestFourViewInspectorLayoutPersistsWithoutDuplicates(t *testing.T) {
 		t.Fatal("invalid persisted tabs not normalized", repaired)
 	}
 }
+
+func TestMoveInspectorViewBeforeReordersAndInsertsAcrossGroups(t *testing.T) {
+	groups := []InspectorGroup{
+		{Views: []string{"changes", "agents"}, Selected: "changes"},
+		{Views: []string{"tasks", "background"}, Selected: "tasks"},
+	}
+	reordered := MoveInspectorViewBefore(groups, "agents", 0, "changes", false)
+	if !reflect.DeepEqual(reordered[0], InspectorGroup{Views: []string{"agents", "changes"}, Selected: "changes"}) {
+		t.Fatalf("same-group reorder broke order or selection: %+v", reordered)
+	}
+	movedEnd := MoveInspectorViewBefore(reordered, "agents", 0, "", false)
+	if !reflect.DeepEqual(movedEnd[0], InspectorGroup{Views: []string{"changes", "agents"}, Selected: "changes"}) {
+		t.Fatalf("same-group move to end failed: %+v", movedEnd)
+	}
+	inserted := MoveInspectorViewBefore(groups, "background", 0, "agents", true)
+	want := []InspectorGroup{
+		{Views: []string{"changes", "background", "agents"}, Selected: "background"},
+		{Views: []string{"tasks"}, Selected: "tasks"},
+	}
+	if !reflect.DeepEqual(inserted, want) {
+		t.Fatalf("cross-group insert got %+v, want %+v", inserted, want)
+	}
+	merged := MoveInspectorViewBefore(inserted, "tasks", 0, "changes", true)
+	wantMerged := []InspectorGroup{
+		{Views: []string{"tasks", "changes", "background", "agents"}, Selected: "tasks"},
+	}
+	if !reflect.DeepEqual(merged, wantMerged) {
+		t.Fatalf("cross-group insert dropping empty group got %+v, want %+v", merged, wantMerged)
+	}
+}
