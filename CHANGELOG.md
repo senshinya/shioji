@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-04
+
+[源码](https://github.com/senshinya/shioji/tree/v0.13.0) · [与上一正式版 v0.12.2 比较](https://github.com/senshinya/shioji/compare/v0.12.2...v0.13.0)
+
+### Added
+
+- macOS、iPhone 和 iPad 可在空闲会话的输入框中切换可用的 Codex、Claude Code 或 Antigravity Agent。发送下一条消息时，新 Agent 会接收先前的对话上下文，继续使用原会话和工作目录。
+
+### Changed
+
+- 对话中的 Agent 切换、模型改路和上下文压缩继续使用居中分隔线。MCP 登录、配置提醒等通知改为靠左显示，减少打断阅读。
+
+### Fixed
+
+- 减少 macOS、iPhone 和 iPad 在短暂重连和状态同步期间闪现的离线、状态未知和待核对提示。
+- 修复 iPhone 和 iPad 原位编辑历史消息并重新发送时，编辑框、进行中提示和底栏闪动的问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。会话内切换 Agent 需要更新会话所属设备的执行服务，本版使用协议 2.67 与 schema 18。
+
 ## [0.12.2] - 2026-12-03
 
 [源码](https://github.com/senshinya/shioji/tree/v0.12.2) · [与上一正式版 v0.12.1 比较](https://github.com/senshinya/shioji/compare/v0.12.1...v0.12.2)
@@ -1011,7 +1030,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.13.0...HEAD
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/senshinya/shioji/compare/v0.1.2...v0.2.0
