@@ -5,6 +5,31 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-04
+
+[源码](https://github.com/senshinya/shioji/tree/v0.14.0) · [与上一正式版 v0.13.0 比较](https://github.com/senshinya/shioji/compare/v0.13.0...v0.14.0)
+
+### Added
+
+- 可以引用选中的回复片段并跳回原文，用 `@` 引用同设备的其他会话，也可以在发送前标注图片，保留原图。
+- 在支持的会话中用 `/btw` 开启只读临时旁聊，在主会话之外追问当前上下文，并将旁聊结果带回草稿。
+- 可以浏览工作区文件并只读预览内容，在文件与差异视图中选中代码添加评论。
+- 空闲会话可迁移到同设备的其他工作区，也可将历史副本交接到其他设备。会话菜单支持重新生成标题。
+- 工作区支持配置 worktree 初始化脚本、预热和闲置清理。macOS 可以通过「打开方式」在外部应用中打开工作区项目。
+
+### Changed
+
+- iPhone 和 iPad 将连接、历史同步与会话内搜索提示放在顶部浮层，减少这些提示对对话阅读位置的影响。
+- 切换 Agent 时会沿用该提供方最近使用的模型、运行参数和权限选择。
+
+### Fixed
+
+- Claude Code 的后台命令运行时会持续显示输出。
+- 修复任务列表里的超长连续文字导致的横向溢出。
+- iPhone 和 iPad 新建会话时，分支／worktree 行在 Git 信息返回后平滑展开，尊重「减少动态效果」设置。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。工作区文件浏览、会话引用、旁聊、会话迁移和 worktree 自动化需要更新所属设备的执行服务。本版使用协议 2.68 与 schema 18。
+
 ## [0.13.0] - 2026-12-04
 
 [源码](https://github.com/senshinya/shioji/tree/v0.13.0) · [与上一正式版 v0.12.2 比较](https://github.com/senshinya/shioji/compare/v0.12.2...v0.13.0)
@@ -1030,7 +1055,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.14.0...HEAD
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/senshinya/shioji/compare/v0.1.2...v0.2.0
