@@ -746,6 +746,9 @@ func (a *mobileApp) persistRecentOrder() {
 
 func (a *mobileApp) retryDisconnectedPoolDevices() {
 	for _, dev := range a.allPoolDevices() {
+		if dev.preview {
+			continue
+		}
 		if !dev.model.Connected && dev.endpoint.Address != "" {
 			dev.wakeConnection()
 		}

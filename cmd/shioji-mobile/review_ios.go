@@ -47,6 +47,8 @@ type reviewState struct {
 	linked       *mobileLinkedPreview
 	comment      *mobileDiffCommentReview
 	previous     *reviewState
+	mode         string // ""/"changes" or "files"
+	fileBrowser  *mobileReviewFileBrowser
 }
 
 type reviewRangeFailure struct {
@@ -97,7 +99,7 @@ func (a *mobileApp) openReview(parent *mygo.Window, session domain.Session, draf
 		page := a.page("改动", func(c *ui.Context) { a.reviewContent(c, r, nil) })
 		r.parent = page
 		mygo.SetBarItems(page,
-			mygo.BarItem{Title: "选择比较范围", Icon: toolbarImage(compareSymbol), OnClick: func() { a.openDiffComparison(r) }},
+			mygo.BarItem{Title: "选择比较范围", Symbol: "arrow.triangle.branch", OnClick: func() { a.openDiffComparison(r) }},
 			a.reviewRefreshBarItem(r))
 		a.pushNative(parent, page)
 	}
@@ -117,7 +119,7 @@ func (a *mobileApp) showReviewFile(r *reviewState, file string) *reviewState {
 	detail.parent = page
 	page.OnClosed(func() { detail.request++ })
 	mygo.SetBarItems(page,
-		mygo.BarItem{Title: "选择比较范围", Icon: toolbarImage(compareSymbol), OnClick: func() { a.openDiffComparison(detail) }},
+		mygo.BarItem{Title: "选择比较范围", Symbol: "arrow.triangle.branch", OnClick: func() { a.openDiffComparison(detail) }},
 		a.reviewRefreshBarItem(detail))
 	a.loadReviewFile(detail, file)
 	a.pushNative(r.parent, page)
@@ -156,105 +158,153 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 				iconButton(c, "关闭改动", closeSymbol, toolbarIconSize, close)
 			})
 		}
-		if r.showRange {
-			a.reviewRange(c, r)
-			if r.refPicker != nil {
-				a.reviewRefOptions(c, r, r.refPicker)
+		mode := r.mode
+		if mode == "" {
+			mode = "改动"
+		}
+		if r.path == "" {
+			ui.Column(c.Key("review-mode-seg")).FillWidth().Padding(2, pageInset, 8, pageInset).Shrink(0).Children(func() {
+				a.reviewModeSwitcher(c.Key("review-mode"), mode, func(next string) {
+					r.mode = next
+					if next == "文件" {
+						a.loadReviewWorkspaceFiles(r)
+					}
+					a.refresh()
+				})
+			})
+			if mode == "文件" {
+				ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
+					pane := ui.Column(c.Key("review-pane-files")).Absolute().Fill().Background(p.canvas)
+					if !c.Preferences().ReduceMotion {
+						pose := ui.Motion{XPercent: 100, Opacity: 1}
+						pane.Transition(ui.ElementTransition{
+							Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
+							Enter: &pose, Exit: &pose,
+						})
+					}
+					pane.Children(func() {
+						a.reviewWorkspaceFilesView(c, r)
+					})
+				})
 				return
 			}
 		}
-		hasContent := r.path == "" && r.filesLoaded || r.path != "" && r.diff != nil
-		if failure := r.failedRange; failure != nil && (r.path == "" || r.path == failure.path) {
-			ui.Row(c).Padding(0, pageInset).Gap(8).AlignItems(ui.Center).Children(func() {
-				label(c, failure.err, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
-				action(c, "重试比较", func() {
-					a.compareReview(r, failure.pair)
-					a.refresh()
-				}).Shrink(0)
-			})
-		} else if r.loading && hasContent {
-			oneLine(c, "正在刷新…", captionTextSize, p.secondary).Padding(8, pageInset).Role(ui.RoleStatus)
-		}
-		if r.err != "" {
-			label(c, r.err, 13, p.warning).Padding(12)
-			action(c, "重试", func() {
-				if r.path != "" {
-					a.loadReviewFile(r, r.path)
-				} else {
-					a.loadReview(r)
+		changesBody := func(c *ui.Context) {
+			if r.showRange {
+				a.reviewRange(c, r)
+				if r.refPicker != nil {
+					a.reviewRefOptions(c, r, r.refPicker)
+					return
 				}
-			}).AlignSelf(ui.Start)
-		}
-		draw := func(c *ui.Context) {
-			switch {
-			case r.path != "" && r.diff != nil:
-				a.reviewDiff(c, r)
-			case r.loading && !hasContent:
-				oneLine(c, "正在读取…", 13, p.secondary).Padding(12)
-			case r.path == "" && r.filesLoaded && len(r.files) == 0:
-				oneLine(c, "暂无改动", 13, p.secondary).Padding(16)
-			case r.path == "" && r.filesLoaded:
-				scroll := ui.Scroll(c).Grow(1).Basis(0).Padding(pageTopInset, pageInset, 40)
-				mobilePullToRefresh(c, scroll, "review-files", r.loading, func() { a.refreshReview(r) })
-				scroll.Children(func() {
-					ui.Row(c).Gap(10).MinHeight(32).AlignItems(ui.Center).Children(func() {
-						oneLine(c, fmt.Sprintf("%d 个文件", len(r.files)), 13, p.secondary)
-						add, del, added, deleted := 0, 0, false, false
-						for _, file := range r.files {
-							if file.Added != nil {
-								add += *file.Added
-								added = true
-							}
-							if file.Removed != nil {
-								del += *file.Removed
-								deleted = true
-							}
-						}
-						diffCounts(c, add, del, added, deleted)
-					})
-					for _, file := range r.files {
-						row := c.Key(file.Path)
-						subtitle := path.Dir(file.Path)
-						if subtitle == "." {
-							subtitle = ""
-						}
-						mobileDetailRow(row, path.Base(file.Path), subtitle, file.Path, fileCodeSymbol, func() {
-							if !r.loading {
-								a.showReviewFile(r, file.Path)
-							}
-						}, func() {
-							add, del := 0, 0
-							if file.Added != nil {
-								add = *file.Added
-							}
-							if file.Removed != nil {
-								del = *file.Removed
-							}
-							diffCounts(row, add, del, file.Added != nil, file.Removed != nil)
-						}).Disabled(r.loading)
-					}
+			}
+			hasContent := r.path == "" && r.filesLoaded || r.path != "" && r.diff != nil
+			if failure := r.failedRange; failure != nil && (r.path == "" || r.path == failure.path) {
+				ui.Row(c).Padding(0, pageInset).Gap(8).AlignItems(ui.Center).Children(func() {
+					label(c, failure.err, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
+					action(c, "重试比较", func() {
+						a.compareReview(r, failure.pair)
+						a.refresh()
+					}).Shrink(0)
 				})
+			} else if r.loading && hasContent {
+				oneLine(c, "正在刷新…", captionTextSize, p.secondary).Padding(8, pageInset).Role(ui.RoleStatus)
 			}
-		}
-		if close == nil {
-			draw(c)
-			return
-		}
-		slot := ui.Column(c.Key("review-content")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip()
-		slot.Children(func() {
-			page := c.Key(r.path)
-			panel := ui.Column(page).FillWidth().Grow(1).MinHeight(0).Basis(0).Background(p.canvas)
-			if !c.Preferences().ReduceMotion {
-				if r.path != "" {
-					pose := ui.Motion{XPercent: 100, Opacity: 1}
-					panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
-				} else {
-					pose := ui.Motion{XPercent: -25, Opacity: 1}
-					panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
+			if r.err != "" {
+				label(c, r.err, 13, p.warning).Padding(12)
+				action(c, "重试", func() {
+					if r.path != "" {
+						a.loadReviewFile(r, r.path)
+					} else {
+						a.loadReview(r)
+					}
+				}).AlignSelf(ui.Start)
+			}
+			draw := func(c *ui.Context) {
+				switch {
+				case r.path != "" && r.diff != nil:
+					a.reviewDiff(c, r)
+				case r.loading && !hasContent:
+					oneLine(c, "正在读取…", 13, p.secondary).Padding(12)
+				case r.path == "" && r.filesLoaded && len(r.files) == 0:
+					oneLine(c, "暂无改动", 13, p.secondary).Padding(16)
+				case r.path == "" && r.filesLoaded:
+					scroll := ui.Scroll(c).Grow(1).Basis(0).Padding(pageTopInset, pageInset, 40)
+					mobilePullToRefresh(c, scroll, "review-files", r.loading, func() { a.refreshReview(r) })
+					scroll.Children(func() {
+						ui.Row(c).Gap(10).MinHeight(32).AlignItems(ui.Center).Children(func() {
+							oneLine(c, fmt.Sprintf("%d 个文件", len(r.files)), 13, p.secondary)
+							add, del, added, deleted := 0, 0, false, false
+							for _, file := range r.files {
+								if file.Added != nil {
+									add += *file.Added
+									added = true
+								}
+								if file.Removed != nil {
+									del += *file.Removed
+									deleted = true
+								}
+							}
+							diffCounts(c, add, del, added, deleted)
+						})
+						for _, file := range r.files {
+							row := c.Key(file.Path)
+							subtitle := path.Dir(file.Path)
+							if subtitle == "." {
+								subtitle = ""
+							}
+							mobileDetailRow(row, path.Base(file.Path), subtitle, file.Path, fileCodeSymbol, func() {
+								if !r.loading {
+									a.showReviewFile(r, file.Path)
+								}
+							}, func() {
+								add, del := 0, 0
+								if file.Added != nil {
+									add = *file.Added
+								}
+								if file.Removed != nil {
+									del = *file.Removed
+								}
+								diffCounts(row, add, del, file.Added != nil, file.Removed != nil)
+							}).Disabled(r.loading)
+						}
+					})
 				}
 			}
-			panel.Children(func() { draw(page) })
-		})
+			if close == nil {
+				draw(c)
+				return
+			}
+			slot := ui.Column(c.Key("review-content")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip()
+			slot.Children(func() {
+				page := c.Key(r.path)
+				panel := ui.Column(page).FillWidth().Grow(1).MinHeight(0).Basis(0).Background(p.canvas)
+				if !c.Preferences().ReduceMotion {
+					if r.path != "" {
+						pose := ui.Motion{XPercent: 100, Opacity: 1}
+						panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
+					} else {
+						pose := ui.Motion{XPercent: -25, Opacity: 1}
+						panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
+					}
+				}
+				panel.Children(func() { draw(page) })
+			})
+		}
+		if r.path == "" {
+			ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
+				pane := ui.Column(c.Key("review-pane-changes")).Absolute().Fill().Background(p.canvas)
+				if !c.Preferences().ReduceMotion {
+					pose := ui.Motion{XPercent: -100, Opacity: 1}
+					pane.Transition(ui.ElementTransition{
+						Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
+						Enter: &pose, Exit: &pose,
+					})
+				}
+				pane.Children(func() { changesBody(c) })
+			})
+		} else {
+			changesBody(c)
+		}
 	})
 }
 
@@ -667,8 +717,9 @@ func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
 	}
 	p := palette(c)
 	selection, selected := r.diff.SelectedText()
-	ui.Column(c).Padding(6, 16, 4).Gap(4).Shrink(0).Children(func() {
-		if r.note == nil {
+	if r.note == nil {
+		ui.Column(c.Key("review-comment-prompt")).FillWidth().Padding(6, pageInset, 4, pageInset).Gap(4).Shrink(0).
+			Transition(mobilePanelTransition).Children(func() {
 			title := "点按行号选择代码"
 			if r.noteAdded {
 				title = "已加入当前会话草稿"
@@ -678,80 +729,95 @@ func (a *mobileApp) reviewCommentFooter(c *ui.Context, r *reviewState) {
 				action(c, "评论选区", func() { r.note = &diffCommentDraft{selection: selection, versions: r.versions} }).
 					Disabled(!selected || selection.Dragging)
 			})
-			return
-		}
-		note := r.note
-		versions := note.versions
-		mobileComposerFrame(c.Key("comment-composer"), false).Padding(2, 6, 5, 12).Gap(2).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				title := "代码选区评论"
-				if len(note.selection.Fragments) > 0 {
-					part := note.selection.Fragments[0]
-					side := "目标"
-					if part.Side == editor.DiffOld {
-						side = "基准"
-					}
-					title = fmt.Sprintf("%s · 第 %d 行", side, part.StartLine)
-				}
-				if versions.Snapshot.ID != r.versions.Snapshot.ID && versions.Snapshot.SHA256 != r.versions.Snapshot.SHA256 {
-					title += " · 刷新前"
-				}
-				oneLine(c, title, 13, p.ink).FontWeight(620).Grow(1)
-				iconButton(c, "取消代码评论", closeSymbol, 15, func() { r.note = nil }).KeepFocus().Disabled(note.request.busy)
-			})
-			ui.Row(c).AlignItems(ui.End).Gap(6).Children(func() {
-				ui.TextAreaBase(c, &note.text).Label("代码选区评论").Multiline(true).
-					Placeholder("写下对所选代码的评论…").PlaceholderColor(p.secondary).TextColor(p.ink).
-					Height(62).Grow(1).MinWidth(0).Padding(6, 0)
-				sendButton(c, "加入当前草稿", sendSymbol, false,
-					note.request.busy || strings.TrimSpace(note.text) == "" || len(note.selection.Fragments) == 0, func() {
-						if a.preview {
-							r.note, r.noteAdded = nil, true
-							return
-						}
-						if !a.reviewDraftCurrent(r) {
-							note.request.err = "会话草稿或比较范围已改变"
-							return
-						}
-						draft, target := r.draft, r.draft.target
-						var comments int
-						for _, ref := range a.model.Attachments[target.key] {
-							if ref.Attachment.Kind == domain.DiffCommentResource {
-								comments++
-							}
-						}
-						if comments >= 8 {
-							note.request.err = "最多添加 8 条代码评论"
-							return
-						}
-						chip := draft.chipMaker(c)
-						epoch := a.model.ConnectionEpoch
-						in := protocol.DiffCommentInput{GitQuery: protocol.GitQuery{WorkspaceID: r.session.WorkspaceID,
-							SessionID: r.session.ID, Comparison: &versions.Comparison}, Snapshot: versions.Snapshot, Comment: strings.TrimSpace(note.text)}
-						for _, part := range note.selection.Fragments {
-							side := "target"
-							if part.Side == editor.DiffOld {
-								side = "base"
-							}
-							in.Fragments = append(in.Fragments, domain.CodeSelection{Side: side, Start: part.Start, End: part.End})
-						}
-						a.pageJob(r.parent, &note.request, "diff.comment", in, decodePage(func(item domain.Attachment) error {
-							if r.note != note || epoch != a.model.ConnectionEpoch || !a.reviewDraftCurrent(r) || item.Kind != domain.DiffCommentResource {
-								return fmt.Errorf("无法将评论加入当前草稿")
-							}
-							ref := mobileclient.DraftReference{File: app.DraftAttachment{
-								Attachment: item, DeviceID: target.device, WorkspaceID: target.workspace, Ready: true,
-							}}
-							if !draft.InsertAttachment(a.model, target.key, ref, chip) {
-								return fmt.Errorf("评论已在草稿中，或草稿已改变")
-							}
-							a.save()
-							r.note, r.noteAdded = nil, true
-							return nil
-						}))
-					}).KeepFocus()
-			})
-			note.request.status(c)
 		})
+		return
+	}
+	note := r.note
+	versions := note.versions
+	badge := "代码选区"
+	subtitle := ""
+	if len(note.selection.Fragments) > 0 {
+		part := note.selection.Fragments[0]
+		side := "目标"
+		if part.Side == editor.DiffOld {
+			side = "基准"
+		}
+		badge = fmt.Sprintf("%s · L%d", side, part.StartLine)
+		if part.EndLine > part.StartLine {
+			badge = fmt.Sprintf("%s · L%d–L%d", side, part.StartLine, part.EndLine)
+		}
+	}
+	if r.path != "" {
+		subtitle = "· " + path.Base(r.path)
+	}
+	if versions.Snapshot.ID != r.versions.Snapshot.ID && versions.Snapshot.SHA256 != r.versions.Snapshot.SHA256 {
+		if subtitle != "" {
+			subtitle += " · 刷新前"
+		} else {
+			subtitle = "· 刷新前"
+		}
+	}
+	canSubmit := strings.TrimSpace(note.text) != "" && len(note.selection.Fragments) > 0
+	a.mobileCodeCommentCard(c, mobileCodeCommentConfig{
+		key:         "diff-comment",
+		badge:       badge,
+		subtitle:    subtitle,
+		draft:       &note.text,
+		placeholder: "写下对所选代码的评论…",
+		fieldLabel:  "代码选区评论",
+		closeLabel:  "取消代码评论",
+		submitLabel: "加入当前草稿",
+		canSubmit:   canSubmit,
+		busy:        note.request.busy,
+		extraStatus: func(c *ui.Context) { note.request.status(c) },
+		onClose: func() {
+			r.note = nil
+		},
+		onSubmit: func() {
+			if a.preview {
+				r.note, r.noteAdded = nil, true
+				return
+			}
+			if !a.reviewDraftCurrent(r) {
+				note.request.err = "会话草稿或比较范围已改变"
+				return
+			}
+			draft, target := r.draft, r.draft.target
+			var comments int
+			for _, ref := range a.model.Attachments[target.key] {
+				if ref.Attachment.Kind == domain.DiffCommentResource {
+					comments++
+				}
+			}
+			if comments >= 8 {
+				note.request.err = "最多添加 8 条代码评论"
+				return
+			}
+			chip := draft.chipMaker(c)
+			epoch := a.model.ConnectionEpoch
+			in := protocol.DiffCommentInput{GitQuery: protocol.GitQuery{WorkspaceID: r.session.WorkspaceID,
+				SessionID: r.session.ID, Comparison: &versions.Comparison}, Snapshot: versions.Snapshot, Comment: strings.TrimSpace(note.text)}
+			for _, part := range note.selection.Fragments {
+				side := "target"
+				if part.Side == editor.DiffOld {
+					side = "base"
+				}
+				in.Fragments = append(in.Fragments, domain.CodeSelection{Side: side, Start: part.Start, End: part.End})
+			}
+			a.pageJob(r.parent, &note.request, "diff.comment", in, decodePage(func(item domain.Attachment) error {
+				if r.note != note || epoch != a.model.ConnectionEpoch || !a.reviewDraftCurrent(r) || item.Kind != domain.DiffCommentResource {
+					return fmt.Errorf("无法将评论加入当前草稿")
+				}
+				ref := mobileclient.DraftReference{File: app.DraftAttachment{
+					Attachment: item, DeviceID: target.device, WorkspaceID: target.workspace, Ready: true,
+				}}
+				if !draft.InsertAttachment(a.model, target.key, ref, chip) {
+					return fmt.Errorf("评论已在草稿中，或草稿已改变")
+				}
+				a.save()
+				r.note, r.noteAdded = nil, true
+				return nil
+			}))
+		},
 	})
 }

@@ -131,6 +131,7 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 			}
 			_, _, goal := goalTagRange(item.Text)
 			bubble := n.Column(c.Key("user-surface:"+item.ID)).MaxWidth(676).Padding(userMessagePaddingY, userMessagePaddingX).Gap(8).Background(userBubble(t)).Radius(14).Label("用户消息气泡").Children(func() {
+				v.sentQuoteCards(c, t, item)
 				if item.Kind == "command" {
 					v.commandTagBody(c, item)
 				} else if goal || len(item.Skills) > 0 || hasInlineFiles(item.Attachments) {
@@ -416,7 +417,7 @@ func (v *View) historyAttachmentContents(c *n.Context, t *n.Theme, a domain.Atta
 
 func hasInlineFiles(files []domain.Attachment) bool {
 	for _, file := range files {
-		if file.InlineReference() {
+		if file.InlineReference() && !isSelectionQuoteAttachment(file) {
 			return true
 		}
 	}

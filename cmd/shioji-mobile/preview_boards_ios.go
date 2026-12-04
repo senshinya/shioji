@@ -193,6 +193,9 @@ func (a *mobileApp) seedArtboardRequest(request domain.PendingRequest, title, pr
 }
 
 func (a *mobileApp) openPreviewBoard(board string) {
+	if a.openAuditPreviewBoard(board) {
+		return
+	}
 	switch board {
 	case "ssh-auth", "worker-setup", "worker-upgrade", "worker-schema-upgrade", "agent-config", "agent-agy-quota", "directory-picker", "device-health", "hook-review", "port-forwards", "import-session", "device-paths":
 		a.seedArtboardDevices()

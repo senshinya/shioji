@@ -44,7 +44,7 @@ func (p *transcriptPrefetch) stop() {
 
 func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, detail domain.SessionDetail, interactive bool) {
 	sid := session.ID
-	if sid == "" || a.preview || a.controller == nil || !a.model.Connected ||
+	if sid == "" || (!a.preview && a.controller == nil) || !a.model.Connected ||
 		a.latestSessionEntry == sid || a.sessionLoadingTarget == sid ||
 		len(detail.Items) == 0 || hasFreshLatestSessionHistory(detail, session) {
 		return
@@ -55,8 +55,10 @@ func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, 
 	}
 	p := palette(c)
 	reason := friendlyMobileError(read.Error)
-	ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
-		Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+	mobileOverlayCardStyle(
+		ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
+		p,
+	).Children(func() {
 		ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
 			label(c, "会话历史同步失败", captionTextSize, p.warning).Role(ui.RoleStatus)

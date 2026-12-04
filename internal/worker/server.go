@@ -737,6 +737,18 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.fileResourceCommand(method, q)
+	case "workspace.files.list":
+		q, err := decode[protocol.WorkspaceFilesQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.listWorkspaceFiles(q)
+	case "workspace.files.read":
+		q, err := decode[protocol.WorkspaceFileReadQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.readWorkspaceFile(q)
 	case "file.search":
 		q, err := decode[protocol.FileSearchQuery](body)
 		if err != nil {
@@ -749,6 +761,42 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.snapshotFile(q)
+	case "session.reference.search":
+		q, err := decode[protocol.SessionReferenceSearchQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.searchSessionReferences(q)
+	case "session.reference.snapshot":
+		q, err := decode[protocol.SessionReferenceSnapshotQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.snapshotSessionReference(q)
+	case "sidechat.ask":
+		req, err := decode[protocol.SideChatAskRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.runSideChat(s.ctx, req)
+	case "session.migrate":
+		req, err := decode[protocol.SessionMigrateRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.migrateSessionWorkspace(req)
+	case "session.export":
+		req, err := decode[protocol.SessionExportRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.exportSessionHandoff(req)
+	case "session.import":
+		req, err := decode[protocol.SessionImportRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.importSessionHandoff(req)
 	case "session.reconcile":
 		in, err := decode[protocol.RecoveryInput](body)
 		if err != nil {
@@ -769,7 +817,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.changeSessionPermission(in)
-	case "session.rename", "session.reset-title", "session.archive":
+	case "session.rename", "session.reset-title", "session.regenerate-title", "session.archive":
 		in, err := decode[protocol.SessionChangeInput](body)
 		if err != nil {
 			return nil, err
@@ -785,6 +833,16 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			if err == nil && in.Archived {
 				delete(s.restartRecovery, in.SessionID)
 				s.wakeArchiveRetirement()
+			}
+			return result, err
+		}
+		if method == "session.regenerate-title" {
+			result, err := s.store.QueueTitleRegeneration(in.SessionID, in.TitleRevision)
+			if err == nil {
+				select {
+				case s.titleWake <- struct{}{}:
+				default:
+				}
 			}
 			return result, err
 		}
@@ -1089,6 +1147,24 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.updateCheckout(in.CheckoutInput, &in.Head)
+	case "worktree.status":
+		in, err := decode[protocol.WorktreeStatusRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.worktreeStatus(in.WorkspaceID)
+	case "worktree.trust":
+		in, err := decode[protocol.WorktreeTrustRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.setWorktreeTrust(in)
+	case "worktree.cleanup":
+		in, err := decode[protocol.WorktreeCleanupRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.runWorktreeCleanup(in)
 	case "diff.snapshot.retain":
 		q, err := decode[protocol.DiffSnapshotInput](body)
 		if err != nil {

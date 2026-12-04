@@ -220,6 +220,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	t := c.Theme()
 	v.md.DecorateRange = v.findDecoration(item, t.Dark)
 	root := n.Column(c.Key(item.ID)).FillWidth().Clip()
+	v.observeQuoteSelection(root, item, "reply")
 	stream := v.replyStreams[item.ID]
 	// Receive all deltas normally, but let the preceding receipt finish its
 	// entrance before mounting Markdown and starting its own reveal clock.

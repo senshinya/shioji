@@ -46,7 +46,7 @@ func (v *View) composerContent(key string) composerContent {
 		if file.Attachment.Kind == domain.PathAttachmentResource && (!file.Ready || !v.ownsRemoteAttachment(file)) {
 			continue
 		}
-		if file.Attachment.InlineReference() {
+		if file.Attachment.InlineReference() && !isSelectionQuoteAttachment(file.Attachment) {
 			files = append(files, file)
 		}
 	}
@@ -174,7 +174,7 @@ func (v *View) publishComposer(key string, b *composerDocument) {
 	var plain strings.Builder
 	files := []app.DraftAttachment{}
 	for _, file := range v.composerAttachments(key, b) {
-		if !file.Attachment.InlineReference() || file.Attachment.Kind == domain.PathAttachmentResource && (!file.Ready || !v.ownsRemoteAttachment(file)) {
+		if !file.Attachment.InlineReference() || isSelectionQuoteAttachment(file.Attachment) || file.Attachment.Kind == domain.PathAttachmentResource && (!file.Ready || !v.ownsRemoteAttachment(file)) {
 			files = append(files, file)
 		}
 	}
@@ -256,7 +256,9 @@ func (v *View) insertUploadedReferences(c *n.Context, b *composerDocument, conte
 	base.files = slices.Clone(content.files)
 	var added []app.DraftAttachment
 	base.files = slices.DeleteFunc(base.files, func(file app.DraftAttachment) bool {
-		fresh := file.Attachment.Kind == domain.PathAttachmentResource && file.Ready && file.InlinePosition == 0 && !slices.ContainsFunc(b.last.files, func(old app.DraftAttachment) bool { return old.Attachment.ID == file.Attachment.ID })
+		fresh := ((file.Attachment.Kind == domain.PathAttachmentResource && file.Ready) || (file.Attachment.Kind == domain.QuotedExcerptResource && !isSelectionQuoteAttachment(file.Attachment))) &&
+			file.InlinePosition == 0 &&
+			!slices.ContainsFunc(b.last.files, func(old app.DraftAttachment) bool { return old.Attachment.ID == file.Attachment.ID })
 		if fresh {
 			added = append(added, file)
 		}
@@ -340,6 +342,12 @@ func (v *View) referenceAttachment(c *n.Context, ref composerReference) *richtex
 		a.OnClick = func(n.Rect) { v.locateDiffComment(ref.file) }
 		return a
 	}
+	if ref.file.Attachment.Kind == domain.QuotedExcerptResource && strings.HasPrefix(ref.file.Attachment.SourcePath, "item:") {
+		itemID := strings.TrimPrefix(ref.file.Attachment.SourcePath, "item:")
+		a.Tooltip = "点击回到引用来源消息"
+		a.OnClick = func(n.Rect) { v.locateQuotedItem(itemID, ref.file) }
+		return a
+	}
 	surface := codeSurface(c.Theme())
 	if ref.file.Attachment.ID != "" {
 		a.Tooltip = ref.file.Attachment.SourcePath
@@ -398,8 +406,13 @@ func inlineTagAttachmentDisplay(c *n.Context, name, display string, icon *n.SVG,
 	return a
 }
 func fileOrSkillIcon(ref composerReference) *n.SVG {
-	if ref.file.Attachment.Kind == domain.DiffCommentResource {
+	switch ref.file.Attachment.Kind {
+	case domain.DiffCommentResource:
 		return inlineTagDiffCommentIcon
+	case domain.QuotedExcerptResource:
+		return inlineTagQuoteIcon
+	case domain.SessionReferenceResource:
+		return inlineTagSessionIcon
 	}
 	if ref.skill.Reference.ID != "" {
 		return inlineTagSkillIcon
@@ -413,7 +426,7 @@ func referenceDocumentText(content composerContent) richtext.Text {
 	text := richtext.NewText(content.text)
 	var refs []composerReference
 	for _, file := range content.files {
-		if file.Attachment.InlineReference() {
+		if file.Attachment.InlineReference() && !isSelectionQuoteAttachment(file.Attachment) {
 			refs = append(refs, composerReference{file: file})
 		}
 	}

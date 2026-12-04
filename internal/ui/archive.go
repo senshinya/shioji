@@ -114,6 +114,24 @@ func (v *View) changeArchive(workspace, session string, archived bool, revision 
 	if !submitted {
 		delete(root.archiveChanges, key)
 		v.Model.Error = "设备操作繁忙，请重试"
+	} else if archived && session != "" {
+		var title string
+		var ref app.SessionLocation
+		for _, s := range root.Model.Snapshot.Sessions {
+			if s.ID == session {
+				title = s.Title
+				ref = app.SessionLocation{WorkspaceID: s.WorkspaceID, SessionID: s.ID}
+				break
+			}
+		}
+		for _, w := range root.Model.Snapshot.Workspaces {
+			if w.ID == workspace {
+				ref.DeviceID = w.DeviceID
+				break
+			}
+		}
+		root.selectAdjacentAfterArchive(session)
+		root.showUndoArchive(key.connection, workspace, session, title, revision+1, ref)
 	}
 	root.services.Invalidate()
 	return submitted

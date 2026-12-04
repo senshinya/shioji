@@ -138,6 +138,27 @@ type TitleInput struct {
 	Scope  *managedexec.Scope
 }
 
+// SideChatRunner is an optional, ephemeral read-only auxiliary query capability
+// (`/btw`). It executes in an isolated managedexec.Scope against a read-only
+// transcript snapshot without mutating the session thread, running tools, or
+// blocking an active turn.
+type SideChatRunner interface {
+	RunSideChat(context.Context, SideChatInput) (string, error)
+}
+
+type SideChatMessage struct {
+	Role string // "user" or "assistant"
+	Text string
+}
+
+type SideChatInput struct {
+	Session         domain.Session
+	ContextSnapshot string
+	History         []SideChatMessage
+	Question        string
+	Scope           *managedexec.Scope
+}
+
 // IncomingMessage is a host callback translated by an adapter. SourceRef is an
 // opaque reference to the bound history, not a protocol payload.
 type IncomingMessage struct {

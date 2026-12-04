@@ -427,6 +427,7 @@ func (v *View) proposedPlanCard(c *n.Context, t *n.Theme, item domain.Item) {
 	card := n.Column(c.Key("plan-proposal:"+item.ID)).FillWidth().Gap(8).Padding(12, 14).
 		Background(raised(t)).Border(1, t.Border).Radius(requestRadius).
 		Transition(fadeMotion(c, 180*time.Millisecond)).Label(title)
+	v.observeQuoteSelection(card, item, "plan")
 	card.Children(func() {
 		n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
 			transcriptSymbol(c, transcriptTasksIcon, title, font, t.Text)

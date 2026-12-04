@@ -14,7 +14,7 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-const connectionNoticeBusyDelay = 450 * time.Millisecond
+const connectionNoticeBusyDelay = mobileclient.ReconnectGraceWindow
 
 func (a *mobileApp) connectionPhase() app.ConnectionPhase {
 	phase := a.model.ConnectionPhase
@@ -99,11 +99,7 @@ func (a *mobileApp) transientConnectionDeferred(c *ui.Context) bool {
 }
 
 func isMobileTransientPhase(phase app.ConnectionPhase) bool {
-	switch phase {
-	case app.ConnectionOpening, app.ConnectionSyncing, app.ConnectionReconnecting, app.ConnectionSwitching:
-		return true
-	}
-	return false
+	return mobileclient.IsTransientConnectionPhase(phase)
 }
 
 func (a *mobileApp) presentationConnected(c *ui.Context) bool {
@@ -117,16 +113,22 @@ func (a *mobileApp) agentReadinessPending() bool {
 
 func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 	delayKey := a.connectionNoticeDelayKey()
+	hyst := a.reconnectHysteresisFor(a.endpoint.DeviceID)
 	if a.endpoint.Address == "" && !a.preview {
 		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
+		hyst.Resolve(c.Now(), app.ConnectionIdle, "")
 		return
 	}
 	phase := a.connectionPhase()
-	message := mobileConnectionLabel(phase)
-	if message == "" {
+	rawMessage := mobileConnectionLabel(phase)
+	if rawMessage == "" {
 		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
+		hyst.Resolve(c.Now(), app.ConnectionIdle, "")
 		return
 	}
+	// Track transient start time from the first frame of disconnect so
+	// 800ms..1200ms shows unified "正在恢复连接" and >=1200ms refines to substage.
+	hyst.NoteTransientStart(c.Now(), phase)
 	// Defer transient reconnect/sync banners briefly when cached content is
 	// already on screen so fast background resumes do not push the transcript.
 	deferring := a.connectionNoticeDeferring(phase)
@@ -137,18 +139,24 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 	if !a.model.Connected && phase != app.ConnectionWorkerUnavailable {
 		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
 		case deviceTailnetStarting:
-			ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
-				Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+			display := hyst.Resolve(c.Now(), phase, "正在连接 Tailnet")
+			mobileOverlayCardStyle(
+				ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
+				p,
+			).Children(func() {
 				ui.Spinner(c).Size(15, 15).TextColor(p.secondary).PassThrough()
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
-					label(c, "正在连接 Tailnet", captionTextSize, p.secondary).Role(ui.RoleStatus)
+					label(c, display, captionTextSize, p.secondary).Role(ui.RoleStatus)
 					label(c, "内置 Tailnet 就绪后自动连接", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
 				})
 			})
 			return
 		case deviceTailnetPaused:
-			ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
-				Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+			hyst.Resolve(c.Now(), app.ConnectionUnavailable, a.tailnetPausedRowLabel())
+			mobileOverlayCardStyle(
+				ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
+				p,
+			).Children(func() {
 				ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
 					label(c, a.tailnetPausedRowLabel(), captionTextSize, p.warning).Role(ui.RoleStatus)
@@ -161,8 +169,14 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 			return
 		}
 	}
-	ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).Radius(10).
-		Background(p.inset).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+	message := hyst.Resolve(c.Now(), phase, rawMessage)
+	if message == "" {
+		return
+	}
+	mobileOverlayCardStyle(
+		ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
+		p,
+	).Children(func() {
 		if phase == app.ConnectionWorkerUnavailable {
 			ui.Icon(c, serverSymbol).Size(15, 15).TextColor(p.warning).PassThrough()
 		} else if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {

@@ -4,6 +4,13 @@ import "slices"
 
 var InspectorViews = []string{"changes", "tasks", "agents", "background"}
 
+// AllInspectorViews includes extended optional views such as the read-only workspace file browser.
+var AllInspectorViews = []string{"changes", "files", "tasks", "agents", "background"}
+
+func IsValidInspectorView(kind string) bool {
+	return slices.Contains(AllInspectorViews, kind)
+}
+
 func CloneInspectorGroups(in []InspectorGroup) []InspectorGroup {
 	out := make([]InspectorGroup, len(in))
 	for i, g := range in {
@@ -23,7 +30,7 @@ func SanitizeInspectorGroups(in []InspectorGroup) []InspectorGroup {
 		}
 		next := InspectorGroup{Selected: g.Selected}
 		for _, kind := range g.Views {
-			if !slices.Contains(InspectorViews, kind) || seen[kind] {
+			if !IsValidInspectorView(kind) || seen[kind] {
 				continue
 			}
 			seen[kind] = true
@@ -57,7 +64,7 @@ func MoveInspectorView(in []InspectorGroup, kind string, target int) []Inspector
 
 func MoveInspectorViewBefore(in []InspectorGroup, kind string, target int, before string, selectMoved bool) []InspectorGroup {
 	out := CloneInspectorGroups(in)
-	if target < 0 || target >= len(out) || !slices.Contains(InspectorViews, kind) {
+	if target < 0 || target >= len(out) || !IsValidInspectorView(kind) {
 		return out
 	}
 	for i := range out {

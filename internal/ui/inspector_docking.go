@@ -123,6 +123,8 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 			label, icon := "文件更改", changesIcon
 			if k == "tasks" {
 				label, icon = "Todo", tasksIcon
+			} else if k == "files" {
+				label, icon = "文件", filesTreeIcon
 			}
 			c.Key("inspector-tab:" + k)
 			button := controlFeedback(c, tabs.Tab(i), 6).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(label).Tooltip(label + " · 拖动以调整分区").TextColor(t.TextMuted).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, k})

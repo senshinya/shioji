@@ -51,13 +51,22 @@ type mobileDraftEditor struct {
 }
 
 type mobileReferenceChoice struct {
-	file  domain.WorkspaceFile
-	skill domain.Skill
+	file          domain.WorkspaceFile
+	skill         domain.Skill
+	session       domain.Session
+	workspaceName string
 }
 
 func (r mobileReferenceChoice) display() (name, role string, symbol *ui.SVG) {
 	if r.skill.ID != "" {
 		return r.skill.Name, "引用 Skill ", terminalSymbol
+	}
+	if r.session.ID != "" {
+		title := strings.TrimSpace(r.session.Title)
+		if title == "" {
+			title = "未命名会话"
+		}
+		return title, "引用会话 ", conversationsSymbol
 	}
 	return filepath.Base(r.file.Path), "引用文件 ", filesSymbol
 }
@@ -65,6 +74,12 @@ func (r mobileReferenceChoice) display() (name, role string, symbol *ui.SVG) {
 func (r mobileReferenceChoice) detail() string {
 	if r.skill.ID != "" {
 		return r.skill.Description
+	}
+	if r.session.ID != "" {
+		if r.workspaceName != "" {
+			return "会话 · " + r.workspaceName
+		}
+		return "同设备会话"
 	}
 	return filepath.ToSlash(filepath.Join(filepath.Base(r.file.Root), filepath.Dir(r.file.Path)))
 }
@@ -97,8 +112,10 @@ func (b *mobileDraftEditor) chipMaker(c *ui.Context) func(mobileclient.DraftRefe
 		name, symbol := ref.File.Attachment.Name, filesSymbol
 		if ref.Skill.Reference.ID != "" {
 			name, symbol = ref.Skill.Reference.Name, terminalSymbol
-		} else if ref.File.Attachment.Kind == domain.DiffCommentResource {
+		} else if ref.File.Attachment.Kind == domain.DiffCommentResource || ref.File.Attachment.Kind == domain.SessionReferenceResource {
 			symbol = conversationsSymbol
+		} else if ref.File.Attachment.Kind == domain.QuotedExcerptResource {
+			symbol = quoteSymbol
 		}
 		chip := b.draftChip(scale, name, symbol)
 		if ref.File.Attachment.Kind == domain.DiffCommentResource {
@@ -176,8 +193,18 @@ func (b *mobileDraftEditor) field(a *mobileApp, c *ui.Context, parent *mygo.Wind
 		Label:               title, Placeholder: placeholder, Font: ui.Font{Family: c.Theme().Font, Size: size}, LineHeight: composerLineHeight(c),
 		Theme: &richtext.Theme{Text: p.ink, Muted: p.secondary},
 		OnPaste: func(text string) bool {
-			if text != "" || b.target.history || disabled || b.pending() || !b.current(a, parent) {
+			if b.target.history || disabled || b.pending() || !b.current(a, parent) {
 				return false
+			}
+			if text != "" {
+				if !domain.IsLargeClipboardText(text) {
+					return false
+				}
+				payload := []byte(text)
+				a.stageLocalAttachment(parent, b.target, b, func() (string, []byte, error) {
+					return "粘贴文本.txt", payload, nil
+				})
+				return true
 			}
 			data := mygo.Clipboard.ReadImage()
 			if len(data) == 0 {
@@ -375,7 +402,9 @@ func (b *mobileDraftEditor) loadReferences(a *mobileApp, parent *mygo.Window) {
 		}
 	}
 	files := func(catalog domain.FileSearchResult) error {
-		choices := make([]mobileReferenceChoice, 0, len(catalog.Files))
+		sessions := a.matchingDeviceSessions(b.target.session, needle)
+		choices := make([]mobileReferenceChoice, 0, len(sessions)+len(catalog.Files))
+		choices = append(choices, sessions...)
 		for _, file := range catalog.Files {
 			choices = append(choices, mobileReferenceChoice{file: file})
 		}
@@ -532,7 +561,7 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 	count := len(choices) + offset
 	conversationui.AnimatedContentHeight(key, panel, present, false, mobileReplyFade, func() float32 {
 		ui.Row(c.Key("ref-header")).FillWidth().Padding(2, 4, 2, 12).AlignItems(ui.Center).Gap(6).Children(func() {
-			heading := "文件引用"
+			heading := "引用文件与会话"
 			if b.query.Marker == '/' {
 				heading = "命令与 Skill"
 			}
@@ -567,16 +596,22 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 			if choice.skill.ID != "" {
 				return choice.skill.SkillReference
 			}
+			if choice.session.ID != "" {
+				return "session:" + choice.session.ID
+			}
 			return choice.file
 		}
 		ui.List(c.Key("candidates"), &b.referenceList, count, func(i int) {
 			if i < offset {
 				command := commands[i]
 				title, access, symbol, reason := "设置目标", "设置目标", goalSymbol, ""
-				if command == "/compact" {
+				switch command {
+				case "/compact":
 					session := a.sessionByID(b.target.session)
 					title, access, symbol = "压缩上下文", "压缩上下文命令", compactSymbol
 					reason = a.compactionReason(session, a.compaction(session))
+				case "/btw":
+					title, access, symbol = "旁聊（只读上下文问答）", "打开旁聊", sideChatSymbol
 				}
 				row := rowDivider(mobileButton(c.Key(command), access, func() {
 					b.chooseSlashCommand(a, parent, command, true)
@@ -641,6 +676,9 @@ func (b *mobileDraftEditor) slashCommands(q mobileclient.ReferenceQuery) []strin
 	}
 	prefix := "/" + strings.ToLower(q.Needle)
 	var commands []string
+	if b.target.session != "" && strings.HasPrefix("/btw", prefix) && (b.model.Connected && b.model.WorkerMinor >= protocol.SideChatMinor || b.model.WorkerMinor == 0) {
+		commands = append(commands, "/btw")
+	}
 	if strings.HasPrefix("/compact", prefix) {
 		commands = append(commands, "/compact")
 	}
@@ -653,6 +691,18 @@ func (b *mobileDraftEditor) slashCommands(q mobileclient.ReferenceQuery) []strin
 
 func (b *mobileDraftEditor) chooseSlashCommand(a *mobileApp, parent *mygo.Window, command string, run bool) {
 	if !b.current(a, parent) || b.pending() || !slices.Contains(b.slashCommands(b.query), command) {
+		return
+	}
+	if command == "/btw" {
+		q := b.query
+		b.Doc.Edit(func(edit *richtext.Edit) { edit.Replace(q.Start, q.End, richtext.NewText("")) })
+		b.Doc.SetSelection(q.Start, q.Start)
+		b.query, b.search, b.choices = mobileclient.ReferenceQuery{}, nil, nil
+		if b.Publish(a.model, b.target.key) {
+			a.save()
+		}
+		a.openSideChat(b.target.session, "")
+		parent.Invalidate()
 		return
 	}
 	if command == mobileclient.GoalCommandText {
@@ -717,6 +767,15 @@ func (b *mobileDraftEditor) chooseReference(a *mobileApp, parent *mygo.Window, c
 		if err := insert(mobileclient.DraftReference{Skill: app.DraftSkill{Reference: choice.skill.SkillReference, WorkspaceID: target.workspace,
 			DeviceID: target.device, HarnessID: target.harness}}); err != nil {
 			req.err = err.Error()
+		}
+	} else if choice.session.ID != "" {
+		if a.preview {
+			_ = file(makeSessionReferenceAttachment(choice.session, choice.workspaceName))
+		} else {
+			a.pageJob(parent, req, "session.reference-snapshot", protocol.SessionReferenceSnapshotQuery{
+				WorkspaceID:     target.workspace,
+				TargetSessionID: choice.session.ID,
+			}, decodePage(file))
 		}
 	} else if a.preview {
 		_ = file(domain.Attachment{ID: "preview-draft-connection", Name: filepath.Base(choice.file.Path), SourcePath: choice.file.Path})

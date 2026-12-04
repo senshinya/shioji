@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -87,6 +88,9 @@ func (a *mobileApp) draftAttachmentsReady(target mobileDraftTarget) bool {
 func (a *mobileApp) draftReferences(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor) {
 	m, target := a.model, editor.target
 	visible := func(entry app.DraftAttachment) bool {
+		if isMobileSelectionQuote(entry.Attachment) {
+			return false
+		}
 		if entry.Attachment.Kind == domain.PathAttachmentResource && draftAttachmentOwner(entry, target) {
 			return false
 		}
@@ -139,6 +143,11 @@ func (a *mobileApp) draftReferences(c *ui.Context, parent *mygo.Window, editor *
 							}
 						})
 					})
+					if strings.HasPrefix(item.MIME, "image/") && !item.InlineReference() && !busy {
+						iconButton(row.Key("markup"), "标注 "+item.Name, pencilSymbol, 13, func() {
+							a.openImageMarkup(parent, target, editor, entry)
+						}).KeepFocus()
+					}
 					if canRetryDraftAttachment(entry, target) && !busy {
 						action(row.Key("retry"), "重试", func() {
 							if editor.current(a, parent) {

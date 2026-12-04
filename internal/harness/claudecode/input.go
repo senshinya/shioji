@@ -85,7 +85,14 @@ func inputBlocks(in harness.TurnInput, attachmentDir string) ([]map[string]any, 
 			if len(data) > 128<<10 || !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
 				return nil, errors.New("此 Claude Code Profile 仅支持图片和 UTF-8 文本附件")
 			}
-			out = append(out, map[string]any{"type": "text", "text": "附件 " + resource.Attachment.Name + "\n" + string(data)})
+			prefix := "附件 " + resource.Attachment.Name
+			switch resource.Attachment.Kind {
+			case domain.QuotedExcerptResource:
+				prefix = "[Shioji Quoted Excerpt: " + resource.Attachment.Name + "]"
+			case domain.SessionReferenceResource:
+				prefix = "[Shioji Referenced Session Snapshot: " + resource.Attachment.Name + "]"
+			}
+			out = append(out, map[string]any{"type": "text", "text": prefix + "\n" + string(data)})
 		}
 	}
 	if len(out) == 0 {

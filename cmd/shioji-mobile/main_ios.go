@@ -118,6 +118,16 @@ type mobileShared struct {
 	replyActivation           uint64
 	backgroundedAt            time.Time
 	backgroundResyncAt        time.Time
+	networkStatusKnown        bool
+	networkOnline             bool
+	networkMetered            bool
+	networkPathDirty          bool
+	networkPathChangedAt      time.Time
+	reconnectHysteresis       map[string]*mobileclient.ReconnectHysteresis
+	sideChats                 map[string]*mobileSideChatState
+	quoteTrayExpanded         map[string]bool
+	imageMarkups              map[string]*mobileImageMarkupCache
+	undoToast                 *mobileUndoToast
 	findShortcutPage          *mygo.Window
 	parallelFindHandle        ui.Handle
 	preview                   bool
@@ -255,10 +265,16 @@ func (a *mobileApp) handleForegroundResume(now time.Time) {
 	}
 	away := now.Sub(a.backgroundedAt)
 	a.backgroundedAt = time.Time{}
-	if away >= mobileBackgroundResyncThreshold {
+	pathDirty := a.networkPathDirty
+	a.networkPathDirty = false
+	if mobileclient.ShouldRebuildStaleSockets(away, pathDirty, a.anyPoolDeviceDisconnected()) {
 		a.backgroundResyncAt = now
 		a.cancelSessionCatalogRefreshes()
-		a.resetTailnetForForeground()
+		if a.tailnetNeedsBackgroundReset() {
+			a.resetTailnetForForeground()
+		} else {
+			a.wakePoolRoutes()
+		}
 		a.resyncPoolDevicesAfterBackground()
 		return
 	}
@@ -272,6 +288,7 @@ func (a *mobileApp) handleForegroundResume(now time.Time) {
 
 func (a *mobileApp) start() {
 	a.startTailnet()
+	mygo.Network.OnChanged(a.handleNetworkPathChanged)
 	mygo.Power.OnSuspend(func() {
 		a.backgroundedAt = time.Now().Round(0)
 	})

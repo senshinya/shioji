@@ -303,6 +303,7 @@ func (s *Server) cleanOwnedWorktrees(now time.Time) error {
 		}
 		result = errors.Join(result, e)
 	}
+	result = errors.Join(result, s.autoCleanIdleWorktrees(now))
 	return result
 }
 

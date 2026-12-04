@@ -191,7 +191,7 @@ func (f *mobileConversationFind) matchesScope(a *mobileApp, owner *mygo.Window, 
 		f.generation == a.model.Snapshot.Generation && a.findLocation(source) == f.location
 }
 
-func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
+func (a *mobileApp) resolveConversationFind(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
 	right bool, shortcut func(ui.Modifiers, ui.Key) bool) *mobileConversationFind {
 	slot := a.findSlot(right)
 	f := *slot
@@ -217,19 +217,45 @@ func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source 
 	if f == nil {
 		return nil
 	}
+	f.refresh(c, a, source.Revision, detail)
+	if shortcut(ui.Cmd, ui.KeyG) {
+		f.step(a, 1)
+	}
+	if shortcut(ui.Cmd|ui.Shift, ui.KeyG) {
+		f.step(a, -1)
+	}
+	return f
+}
+
+func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
+	right bool, shortcut func(ui.Modifiers, ui.Key) bool) *mobileConversationFind {
+	f := a.resolveConversationFind(c, parent, source, detail, right, shortcut)
+	if f != nil {
+		a.renderConversationFindBar(c, parent, source, detail, right, f)
+	}
+	return f
+}
+
+func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window, source domain.Session, detail domain.SessionDetail,
+	right bool, f *mobileConversationFind) {
+	if f == nil {
+		return
+	}
+	slot := a.findSlot(right)
 	closePanel := func() { closeFind(slot) }
 	fieldLabel, closeLabel, buttonPrefix := inConversationFind, "关闭会话查找", ""
 	if right {
 		fieldLabel, closeLabel, buttonPrefix = inParallelFind, "关闭右栏查找", "右栏"
 	}
-	f.refresh(c, a, source.Revision, detail)
 	p := palette(c)
 	r := f.run
 	showCount := r.current >= 0
 	controls := mobileContent(c.Key("find"), contentMaxWidth).Padding(4, pageInset, 2).Gap(4).Transition(mobilePanelTransition)
 	controls.Children(func() {
-		row := ui.Row(c.Key("find-field")).FillWidth().MinHeight(mobileTapSize(c)).Padding(0, 1, 0, 10).
-			Radius(cardRadius).Background(p.inset).AlignItems(ui.Center).Gap(0)
+		row := mobileOverlayCardStyle(
+			ui.Row(c.Key("find-field")).FillWidth().MinHeight(mobileTapSize(c)).Padding(0, 1, 0, 10).AlignItems(ui.Center).Gap(0),
+			p,
+		)
 		row.Children(func() {
 			ui.Icon(c, searchSymbol).Size(16, 16).TextColor(p.secondary).Shrink(0).PassThrough()
 			field := ui.TextInputBase(c.Key("find-query"), &f.query).Label(fieldLabel).Placeholder("查找…").
@@ -327,13 +353,6 @@ func (a *mobileApp) conversationFind(c *ui.Context, parent *mygo.Window, source 
 			})
 		}
 	})
-	if shortcut(ui.Cmd, ui.KeyG) {
-		f.step(a, 1)
-	}
-	if shortcut(ui.Cmd|ui.Shift, ui.KeyG) {
-		f.step(a, -1)
-	}
-	return f
 }
 
 func (f *mobileConversationFind) refresh(c *ui.Context, a *mobileApp, revision int64, detail domain.SessionDetail) {

@@ -37,6 +37,84 @@ type ClientPreferences struct {
 	MobileComposerShortcuts *ComposerShortcuts       `json:"mobileComposerShortcuts,omitempty"`
 	Shortcuts               ComposerShortcuts        `json:"shortcuts"`
 	Notifications           *NotificationPreferences `json:"notifications,omitempty"`
+	CustomEditors           *CustomEditorList        `json:"customEditors,omitempty"`
+	DefaultEditor           string                   `json:"defaultEditor,omitempty"`
+}
+
+// CustomEditorList wraps []CustomEditor behind a pointer so ClientPreferences
+// remains directly comparable with == while serializing as a JSON array.
+type CustomEditorList struct {
+	Items []CustomEditor
+}
+
+func (l *CustomEditorList) MarshalJSON() ([]byte, error) {
+	if l == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(l.Items)
+}
+
+func (l *CustomEditorList) UnmarshalJSON(data []byte) error {
+	var items []CustomEditor
+	if err := json.Unmarshal(data, &items); err != nil {
+		return err
+	}
+	l.Items = items
+	return nil
+}
+
+func (p ClientPreferences) EditorList() []CustomEditor {
+	if p.CustomEditors == nil {
+		return nil
+	}
+	return p.CustomEditors.Items
+}
+
+// CustomEditor defines a user-configured external editor command with explicit
+// argv templates ({dir}, {file}, {line}, {col}, {host}). Arguments are expanded
+// directly without shell interpolation.
+type CustomEditor struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Program        string   `json:"program"`
+	Args           []string `json:"args,omitempty"`
+	SupportsRemote bool     `json:"supportsRemote,omitempty"`
+}
+
+type EditorVars struct {
+	Dir  string
+	File string
+	Line int
+	Col  int
+	Host string
+}
+
+// ExpandEditorArgs substitutes placeholder tokens inside each argv element
+// individually, never joining through a shell.
+func ExpandEditorArgs(templates []string, vars EditorVars) []string {
+	lineStr := ""
+	if vars.Line > 0 {
+		lineStr = fmt.Sprintf("%d", vars.Line)
+	}
+	colStr := ""
+	if vars.Col > 0 {
+		colStr = fmt.Sprintf("%d", vars.Col)
+	}
+	replacer := strings.NewReplacer(
+		"{dir}", vars.Dir,
+		"{file}", vars.File,
+		"{line}", lineStr,
+		"{col}", colStr,
+		"{host}", vars.Host,
+	)
+	out := make([]string, 0, len(templates))
+	for _, tmpl := range templates {
+		expanded := replacer.Replace(tmpl)
+		if expanded != "" {
+			out = append(out, expanded)
+		}
+	}
+	return out
 }
 
 type NotificationPreferences struct {

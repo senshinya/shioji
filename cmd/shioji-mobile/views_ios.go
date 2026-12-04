@@ -175,9 +175,7 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 			a.conversationHeader(c, s.Title, a.conversationHeaderScope(s),
 				func() { a.openDevice(parent) }, func() { a.openActivity(parent, s.ID) })
 		}
-		a.connectionNotice(c.Key("connection"), parent)
-		a.historyRefreshNotice(c.Key("history-refresh"), s, detail, true)
-		find := a.conversationFind(c, parent, s, detail, false, func(mods ui.Modifiers, key ui.Key) bool {
+		find := a.resolveConversationFind(c, parent, s, detail, false, func(mods ui.Modifiers, key ui.Key) bool {
 			rightVisible := split && a.review == nil && (a.parallelDevice != nil || a.parallel != "")
 			return (!rightVisible || !a.parallelFindHandle.FocusWithin(c)) && c.Shortcut(mods, key)
 		})
@@ -185,7 +183,10 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 		if (initial.caption == "" || s.ID != "") && find == nil && !s.Archived && !a.workspace(s.WorkspaceID).Archived {
 			draft = a.bindDraftEditor(c, a.draftTarget())
 		}
-		a.conversationBody(c, parent, s, detail, find, draft, false, initial)
+		ui.Box(c.Key("conversation-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			a.conversationBody(c, parent, s, detail, find, draft, false, initial)
+			a.conversationTopOverlay(c, parent, s, detail, find, false, true, true)
+		})
 	})
 }
 
@@ -1669,6 +1670,10 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 				})
 			}
 		}
+		if !home {
+			a.mobileSideChatPanel(c, sid)
+		}
+		a.mobileQuoteTray(c, parent, editor)
 		a.pathAttachmentPanel(c, parent, editor)
 		a.draftReferences(c, parent, editor)
 		editor.referencePanel(a, c, parent)
@@ -2143,8 +2148,16 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 	}
 	copy := copyFooterAction(copyTitle, copyText)
 	copy.disabled = copyText == ""
+	quote := footerAction{
+		title:    "引用此回复",
+		icon:     quoteSymbol,
+		disabled: copyText == "" || !historyActions,
+		click: func() {
+			a.stageReplyQuote(sid, timing.ID, copyText)
+		},
+	}
 	messageFooter(c, false).DrawOver(func(_ *ui.Painter, r ui.Rect) { *anchor = r }).Children(func() {
-		actions := []footerAction{copy, fork}
+		actions := []footerAction{quote, copy, fork}
 		if !intermediate && parent != nil && conversationui.HasTurnUsage(timing) {
 			actions = append(actions, footerAction{title: "本轮用量", icon: infoSymbol, click: func() {
 				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: conversationui.FormatTurnUsageDialogMessage(timing), Buttons: []string{"好"}})

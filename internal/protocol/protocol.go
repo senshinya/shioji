@@ -63,7 +63,9 @@ const Major = 2
 // Minor 65 adds read-only owning-device Agent quota queries and push snapshots.
 // Minor 66 adds worker-proxied interactive PTY terminal streams.
 // Minor 67 adds mid-session cross-Agent switching with bounded context handoff and history tools.
-const Minor = 67
+// Minor 68 adds AI title regeneration, read-only workspace file browsing, same-device session references,
+// ephemeral read-only side-chat (/btw), idle session workspace migration, and worktree automation.
+const Minor = 68
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -78,6 +80,12 @@ const ActiveGitConfirmationMinor = 59
 const SignInManualCodeMinor = 60
 const LivePermissionMinor = 61
 const AgentProfileMinor = 62
+const TitleRegenerateMinor = 68
+const WorkspaceFilesMinor = 68
+const SessionReferenceMinor = 68
+const SideChatMinor = 68
+const SessionMigrationMinor = 68
+const WorktreeAutomationMinor = 68
 const CustomAgentProfileMinor = 63
 const ProfileEffortsMinor = 64
 const QuotaMinor = 65
@@ -478,4 +486,185 @@ type ToolInspectionInput struct {
 	HarnessID   string `json:"harnessId"`
 	Directory   string `json:"directory,omitempty"`
 	SessionID   string `json:"sessionId,omitempty"`
+}
+
+// WorkspaceFilesQuery lists a single directory level inside an owning workspace
+// or session's accepted directory (strictly read-only).
+type WorkspaceFilesQuery struct {
+	WorkspaceID string `json:"workspaceId"`
+	SessionID   string `json:"sessionId,omitempty"`
+	Path        string `json:"path,omitempty"`
+	ShowHidden  bool   `json:"showHidden,omitempty"`
+}
+
+type WorkspaceFileEntry struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"isDir"`
+	Size      int64  `json:"size,omitempty"`
+	GitStatus string `json:"gitStatus,omitempty"`
+}
+
+type WorkspaceFilesResult struct {
+	Root    string               `json:"root"`
+	Path    string               `json:"path"`
+	Entries []WorkspaceFileEntry `json:"entries"`
+}
+
+// WorkspaceFileReadQuery reads a bounded read-only UTF-8 preview of a file
+// inside an owning workspace or session's accepted directory.
+type WorkspaceFileReadQuery struct {
+	WorkspaceID string `json:"workspaceId"`
+	SessionID   string `json:"sessionId,omitempty"`
+	Path        string `json:"path"`
+}
+
+type WorkspaceFileContent struct {
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	MIME      string `json:"mime"`
+	Size      int64  `json:"size"`
+	Binary    bool   `json:"binary,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Content   string `json:"content,omitempty"`
+}
+
+// SessionReferenceSearchQuery searches sessions strictly owned by this device's
+// worker for @-mention referencing. Cross-device sessions are never returned.
+type SessionReferenceSearchQuery struct {
+	WorkspaceID      string `json:"workspaceId"`
+	ExcludeSessionID string `json:"excludeSessionId,omitempty"`
+	Query            string `json:"query,omitempty"`
+	Limit            int    `json:"limit,omitempty"`
+}
+
+type SessionReferenceCandidate struct {
+	SessionID     string    `json:"sessionId"`
+	WorkspaceID   string    `json:"workspaceId"`
+	WorkspaceName string    `json:"workspaceName"`
+	Title         string    `json:"title"`
+	Status        string    `json:"status"`
+	Branch        string    `json:"branch,omitempty"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+type SessionReferenceSearchResult struct {
+	Sessions []SessionReferenceCandidate `json:"sessions"`
+}
+
+// SideChatMessage represents one turn in an ephemeral `/btw` side-chat thread.
+type SideChatMessage struct {
+	Role string `json:"role"` // "user" or "assistant"
+	Text string `json:"text"`
+}
+
+// SideChatAskRequest executes an ephemeral read-only side-chat query against a
+// snapshot of the session's current transcript without mutating the session or
+// blocking an active turn.
+type SideChatAskRequest struct {
+	SessionID string            `json:"sessionId"`
+	Question  string            `json:"question"`
+	History   []SideChatMessage `json:"history,omitempty"`
+}
+
+type SideChatAskResult struct {
+	Answer      string    `json:"answer"`
+	Revision    int64     `json:"revision"`
+	Model       string    `json:"model,omitempty"`
+	GeneratedAt time.Time `json:"generatedAt"`
+}
+
+// SessionMigrateRequest moves an idle session in-place to another workspace
+// owned by the same worker, preserving SessionID and conversation history.
+type SessionMigrateRequest struct {
+	SessionID         string `json:"sessionId"`
+	TargetWorkspaceID string `json:"targetWorkspaceId"`
+	ExpectedRevision  int64  `json:"expectedRevision"`
+}
+
+// SessionExportRequest exports an idle session's portable handoff bundle for
+// cross-device migration.
+type SessionExportRequest struct {
+	SessionID string `json:"sessionId"`
+}
+
+type SessionHandoffBundle struct {
+	SourceDeviceID      string              `json:"sourceDeviceId"`
+	SourceWorkspaceID   string              `json:"sourceWorkspaceId"`
+	SourceWorkspaceName string              `json:"sourceWorkspaceName,omitempty"`
+	SourceSessionID     string              `json:"sourceSessionId"`
+	Session             domain.Session      `json:"session"`
+	Turns               []domain.Turn       `json:"turns"`
+	Items               []domain.Item       `json:"items"`
+	Attachments         []domain.Attachment `json:"attachments,omitempty"`
+	ExportedAt          time.Time           `json:"exportedAt"`
+}
+
+// SessionImportRequest creates a new session in targetWorkspaceId from a
+// portable cross-device handoff bundle.
+type SessionImportRequest struct {
+	TargetWorkspaceID string               `json:"targetWorkspaceId"`
+	Bundle            SessionHandoffBundle `json:"bundle"`
+}
+
+// SessionReferenceSnapshotQuery captures an immutable bounded summary snapshot
+// of a same-device session as a SessionReferenceResource attachment.
+type SessionReferenceSnapshotQuery struct {
+	WorkspaceID     string `json:"workspaceId"`
+	TargetSessionID string `json:"targetSessionId"`
+}
+
+// WorktreeStatusRequest inspects `.shioji/worktree.json` trust state and
+// owned worktree cleanup eligibility for a workspace on its owning device.
+type WorktreeStatusRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+}
+
+type WorktreeCleanupCandidate struct {
+	Path       string `json:"path"`
+	Branch     string `json:"branch,omitempty"`
+	Base       string `json:"base,omitempty"`
+	Clean      bool   `json:"clean"`
+	Merged     bool   `json:"merged"`
+	Active     bool   `json:"active"`
+	IdleDays   int    `json:"idleDays"`
+	Eligible   bool   `json:"eligible"`
+	SkipReason string `json:"skipReason,omitempty"`
+}
+
+type WorktreeStatusResult struct {
+	Exists            bool                       `json:"exists"`
+	ConfigPath        string                     `json:"configPath,omitempty"`
+	SHA256            string                     `json:"sha256,omitempty"`
+	Trusted           bool                       `json:"trusted"`
+	ParseError        string                     `json:"parseError,omitempty"`
+	Prewarm           []string                   `json:"prewarm,omitempty"`
+	OnCreate          []string                   `json:"onCreate,omitempty"`
+	OnCleanup         []string                   `json:"onCleanup,omitempty"`
+	Candidates        []WorktreeCleanupCandidate `json:"candidates,omitempty"`
+	EligibleCount     int                        `json:"eligibleCount"`
+	TrustedScriptHash string                     `json:"trustedScriptHash,omitempty"`
+}
+
+// WorktreeTrustRequest explicitly approves or revokes the SHA256 digest of
+// `<repo>/.shioji/worktree.json` for a workspace.
+type WorktreeTrustRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	SHA256      string `json:"sha256,omitempty"`
+	Revoke      bool   `json:"revoke,omitempty"`
+}
+
+// WorktreeCleanupRequest triggers manual 3-guard cleanup of owned worktrees
+// belonging to a workspace (or previews via DryRun).
+type WorktreeCleanupRequest struct {
+	WorkspaceID   string   `json:"workspaceId"`
+	Paths         []string `json:"paths,omitempty"`
+	RequireMerged *bool    `json:"requireMerged,omitempty"`
+	DryRun        bool     `json:"dryRun,omitempty"`
+}
+
+type WorktreeCleanupResult struct {
+	Removed []string                   `json:"removed,omitempty"`
+	Skipped []WorktreeCleanupCandidate `json:"skipped,omitempty"`
+	Errors  []string                   `json:"errors,omitempty"`
 }

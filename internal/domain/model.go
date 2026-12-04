@@ -20,13 +20,26 @@ func NewID() string {
 }
 
 type Workspace struct {
-	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
-	Archived   bool       `json:"archived,omitempty"`
-	ID         string     `json:"id"`
-	DeviceID   string     `json:"deviceId"`
-	Name       string     `json:"name"`
-	Folders    []string   `json:"folders"` // Primary first; paths resolved on the owning device.
-	Revision   int64      `json:"revision"`
+	ArchivedAt *time.Time      `json:"archivedAt,omitempty"`
+	Archived   bool            `json:"archived,omitempty"`
+	ID         string          `json:"id"`
+	DeviceID   string          `json:"deviceId"`
+	Name       string          `json:"name"`
+	Folders    []string        `json:"folders"` // Primary first; paths resolved on the owning device.
+	Revision   int64           `json:"revision"`
+	Worktree   *WorktreePolicy `json:"worktree,omitempty"`
+}
+
+// WorktreePolicy configures per-workspace worktree automation:
+// APFS CoW dependency pre-warming, 3-guard idle auto-cleanup, and explicit
+// SHA256 user trust for `.shioji/worktree.json` lifecycle scripts.
+type WorktreePolicy struct {
+	PrewarmEnabled    bool     `json:"prewarmEnabled,omitempty"`
+	PrewarmPaths      []string `json:"prewarmPaths,omitempty"`
+	AutoCleanup       bool     `json:"autoCleanup,omitempty"`
+	IdleDays          int      `json:"idleDays,omitempty"`
+	RequireMerged     bool     `json:"requireMerged,omitempty"`
+	TrustedScriptHash string   `json:"trustedScriptHash,omitempty"`
 }
 type RunConfig struct {
 	Model      string `json:"model"`

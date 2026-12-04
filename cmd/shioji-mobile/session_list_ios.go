@@ -263,6 +263,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 				})
 			})
 		}
+		a.sessionListUndoToast(c)
 	})
 }
 

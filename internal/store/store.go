@@ -333,6 +333,17 @@ func (s *Store) UpdateWorkspace(w domain.Workspace) (domain.Workspace, error) {
 	if w.Name == "" || len(w.Folders) == 0 || w.DeviceID != s.deviceID {
 		return w, errors.New("invalid workspace")
 	}
+	// Preserve script trust hash across normal settings updates; trust changes
+	// must go through the worker's verified worktree.trust RPC.
+	if old.Worktree != nil && old.Worktree.TrustedScriptHash != "" {
+		if w.Worktree == nil {
+			w.Worktree = &domain.WorktreePolicy{TrustedScriptHash: old.Worktree.TrustedScriptHash}
+		} else {
+			w.Worktree.TrustedScriptHash = old.Worktree.TrustedScriptHash
+		}
+	} else if w.Worktree != nil {
+		w.Worktree.TrustedScriptHash = ""
+	}
 	w.Revision++
 	tx, err := s.db.Begin()
 	if err != nil {

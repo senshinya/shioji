@@ -18,6 +18,7 @@ type workspaceEditor struct {
 	HookSession             domain.Session
 	Main, Connection, Error string
 	Busy                    bool
+	Worktree                *workspaceWorktreeState
 }
 type sessionRename struct {
 	Session                  domain.Session
@@ -160,6 +161,9 @@ func (v *View) workspaceMenu(menu *n.Menu, w domain.Workspace) {
 	if menu.Item("打开终端").Disabled(!v.canOpenWorkspaceTerminal(w)).Chosen() {
 		v.openWorkspaceTerminal(w)
 	}
+	menu.Submenu("在外部应用中打开", func(sub *n.Menu) {
+		v.populateOpenInMenu(sub, w, "", 0, 0)
+	})
 	if menu.Item("工作区设置").Chosen() {
 		v.editWorkspace(w)
 	}
@@ -184,6 +188,12 @@ func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocati
 	if menu.Item("分叉会话").Disabled(!v.historyReady(s) || !v.persistenceModel().SessionReadiness(s).Capabilities.Fork || v.historyBusy[s.ID]).Chosen() {
 		v.forkSession(s, "")
 	}
+	if menu.Item("旁路追问 (/btw)").Disabled(s.Archived || s.ID != v.Model.SessionID).Chosen() {
+		v.openSideChatDrawer("")
+	}
+	if menu.Item("迁移到其他工作区…").Disabled(!v.canMigrateSession(s)).Chosen() {
+		v.openSessionMigrationDialog(s)
+	}
 	v.sessionReloadMenu(menu, s)
 	if s.ForkedFrom != "" && menu.Item("查看来源会话").Chosen() {
 		for _, origin := range v.Model.Snapshot.Sessions {
@@ -202,6 +212,10 @@ func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocati
 	}
 	if menu.Item("重命名").Disabled(!ready).Chosen() {
 		v.rename = &sessionRename{Session: s, Title: s.Title, Connection: key, Open: true}
+	}
+	canRegen := ready && !s.Archived && v.deviceState(key).WorkerMinor >= protocol.TitleRegenerateMinor
+	if menu.Item("重新生成标题").Disabled(!canRegen).Chosen() {
+		v.sessionChange("session.regenerate-title", s, "")
 	}
 	if s.TitleOverride && s.SourceTitle != "" {
 		if menu.Item("使用来源名称").Disabled(!ready).Chosen() {
@@ -235,6 +249,11 @@ func (v *View) editWorkspace(w domain.Workspace) {
 	}
 	v.skillReturn = nil
 	w.Folders = append([]string(nil), w.Folders...)
+	if w.Worktree != nil {
+		cp := *w.Worktree
+		cp.PrewarmPaths = append([]string(nil), cp.PrewarmPaths...)
+		w.Worktree = &cp
+	}
 	main := ""
 	if len(w.Folders) > 0 {
 		main = w.Folders[0]
@@ -350,7 +369,7 @@ func (v *View) workspaceSettingsView(c *n.Context, t *n.Theme) {
 			return
 		}
 		n.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
-			tabs := []configurationTabItem{{ID: "", Label: "常规"}, {ID: "Skills", Label: "Skills"}, {ID: "MCP", Label: "MCP"}, {ID: "Hooks", Label: "Hooks"}}
+			tabs := []configurationTabItem{{ID: "", Label: "常规"}, {ID: "Worktree", Label: "Worktree"}, {ID: "Skills", Label: "Skills"}, {ID: "MCP", Label: "MCP"}, {ID: "Hooks", Label: "Hooks"}}
 			e.Tab = configurationTabs(c.Key("workspace-tabs"), e.Tab, tabs, configurationUnderline, e.Busy)
 			index := configurationTabIndex(tabs, e.Tab)
 			n.Column(c).AlignSelf(n.Stretch).MarginEnd(-workspaceDirectoryScrollInset).
@@ -358,6 +377,10 @@ func (v *View) workspaceSettingsView(c *n.Context, t *n.Theme) {
 				configurationTabPanel(c.Key("workspace-tab-panel"), e.Tab, index, configurationPanelFill, func() {
 					if index == 0 {
 						v.workspaceSettingsForm(c, t)
+						return
+					}
+					if e.Tab == "Worktree" {
+						v.workspaceWorktreeTab(c, t, e)
 						return
 					}
 					n.Column(c).Fill().Padding(0, workspaceDirectoryScrollInset, 0, 0).Children(func() {

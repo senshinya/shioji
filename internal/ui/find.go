@@ -311,6 +311,32 @@ func (v *View) revealFindTarget(rows []transcriptRow, reopening bool) []transcri
 }
 
 func (v *View) findDecoration(item domain.Item, dark bool) *markdown.RangeDecoration {
+	if qh := v.quoteHighlight; qh != nil && qh.SessionID == v.Model.SessionID && qh.ItemID == item.ID && qh.Start >= 0 && qh.End > qh.Start && qh.End <= len(item.Text) {
+		if v.frameTime.After(qh.Until) {
+			v.quoteHighlight = nil
+		} else {
+			until := qh.Until
+			reduce := v.reduceMotion
+			return &markdown.RangeDecoration{Start: qh.Start, End: qh.End, Draw: func(p *n.Painter, box n.Rect) {
+				rem := until.Sub(p.Now())
+				if rem <= 0 {
+					return
+				}
+				alpha := float32(1)
+				if rem < 400*time.Millisecond && !reduce {
+					alpha = max(0, float32(rem)/float32(400*time.Millisecond))
+					p.AnimationFrame()
+				} else {
+					p.After(rem)
+				}
+				color := n.RGBA(255, 212, 56, .55*alpha)
+				if dark {
+					color = n.RGBA(255, 201, 38, .34*alpha)
+				}
+				p.Fill(n.Rect{X: box.X - 2, Y: box.Y - 1, W: box.W + 4, H: box.H + 2}, color, 3)
+			}}
+		}
+	}
 	s := v.findState()
 	if s.mode == findClosed || s.target.id != item.ID || s.target.end > len(item.Text) || s.target.start < 0 || s.mode != findLocal && !s.started.IsZero() && v.frameTime.Sub(s.started) >= 2580*time.Millisecond {
 		return nil

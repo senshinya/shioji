@@ -23,10 +23,30 @@ const DiffCommentResource = "diff-comment"
 const DiffSnapshotResource = "diff-snapshot"
 const PathAttachmentResource = "file-path"
 const ToolAudioResource = "tool-audio"
+const QuotedExcerptResource = "quoted-excerpt"
+const SessionReferenceResource = "session-ref"
 const MaxMessageAttachments = 8
 
+// LargePasteByteLimit and LargePasteLineLimit govern when clipboard text pasted
+// into a composer converts automatically into a text attachment (unless bypassed
+// via plain-text paste).
+const LargePasteByteLimit = 32 << 10
+const LargePasteLineLimit = 400
+
+// IsLargeClipboardText reports whether pasted text exceeds the inline paste threshold.
+func IsLargeClipboardText(text string) bool {
+	if len(text) >= LargePasteByteLimit {
+		return true
+	}
+	return strings.Count(text, "\n")+1 >= LargePasteLineLimit
+}
+
 func (a Attachment) InlineReference() bool {
-	return a.SourcePath != "" || a.Kind == DiffCommentResource || a.Kind == PathAttachmentResource
+	return a.SourcePath != "" ||
+		a.Kind == DiffCommentResource ||
+		a.Kind == PathAttachmentResource ||
+		a.Kind == QuotedExcerptResource ||
+		a.Kind == SessionReferenceResource
 }
 
 func (in Submission) ValidateContent() error {
@@ -63,7 +83,7 @@ func (in Submission) ValidateContent() error {
 	var total int64
 	seen := map[string]bool{}
 	for _, a := range in.Attachments {
-		if a.Kind != "" && a.Kind != DiffCommentResource && a.Kind != DiffSnapshotResource && a.Kind != PathAttachmentResource && a.Kind != ToolAudioResource {
+		if a.Kind != "" && a.Kind != DiffCommentResource && a.Kind != DiffSnapshotResource && a.Kind != PathAttachmentResource && a.Kind != ToolAudioResource && a.Kind != QuotedExcerptResource && a.Kind != SessionReferenceResource {
 			return errors.New("invalid reference resource")
 		}
 		if a.Kind == PathAttachmentResource && (a.SourcePath != "" || a.MIME != "application/octet-stream") {

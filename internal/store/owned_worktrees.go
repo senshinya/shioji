@@ -121,3 +121,34 @@ func (s *Store) OperationIdentities() ([]domain.Operation, error) {
 	}
 	return out, rows.Err()
 }
+
+// SetWorkspaceWorktreeTrust records or clears the explicitly user-trusted
+// SHA256 digest of `.shioji/worktree.json` for a workspace.
+func (s *Store) SetWorkspaceWorktreeTrust(workspaceID, sha256Hex string) (domain.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, err := load[domain.Workspace](s.db.QueryRow("SELECT body FROM workspaces WHERE id=?", workspaceID))
+	if err != nil {
+		return w, err
+	}
+	if w.Archived || w.DeviceID != s.deviceID {
+		return w, errors.New("工作区不可用")
+	}
+	if w.Worktree == nil {
+		w.Worktree = &domain.WorktreePolicy{}
+	}
+	w.Worktree.TrustedScriptHash = strings.TrimSpace(sha256Hex)
+	w.Revision++
+	tx, err := s.db.Begin()
+	if err != nil {
+		return w, err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE workspaces SET body=? WHERE id=?", blob(w), w.ID); err != nil {
+		return w, err
+	}
+	if _, err = journal(tx, domain.Event{Type: "workspace", Workspace: &w}); err != nil {
+		return w, err
+	}
+	return w, s.commit(tx)
+}

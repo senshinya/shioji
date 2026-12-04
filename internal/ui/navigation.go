@@ -379,6 +379,9 @@ func (v *View) navigationMenu(menu *n.Menu, s domain.Session, ref app.SessionLoc
 	}
 	if menu.Item(label).Disabled(s.Archived && !pinned).Chosen() {
 		v.navigationChange(func(m *app.Model) error { return m.SetSessionPinned(ref, !pinned) })
+		if pinned {
+			v.showUndoUnpin(s, ref)
+		}
 	}
 	if pinned {
 		if menu.Item("上移一位").Disabled(s.Archived).Chosen() {
@@ -637,8 +640,12 @@ func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
 				}
 			})
 			rows := v.navigationRows(c)
+			v.lastVisibleSessions = v.lastVisibleSessions[:0]
 			for i := range rows {
 				if rows[i].kind == navigationSession {
+					if rows[i].presence > 0 && !rows[i].session.Archived {
+						v.lastVisibleSessions = append(v.lastVisibleSessions, rows[i].ref)
+					}
 					rows[i].presence = min(rows[i].presence, v.sessionEntryProgress(c, rows[i].session.ID, false))
 				}
 			}

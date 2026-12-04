@@ -605,6 +605,7 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 		if err != nil {
 			return launch, err
 		}
+		sourceCheckout := status.Checkout
 		dest := filepath.Join(base, id)
 		err = s.prepareOwnedWorktree(in, status, dest, branch, "shioji/"+id, valid)
 		if err != nil {
@@ -627,6 +628,13 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 		}
 		if err = s.store.SaveOwnedWorktree(store.OwnedWorktree{Path: status.Checkout, CommonDir: status.CommonDir, Branch: status.Branch, Head: status.Head, CreationOperation: in.OperationID, CreationBase: branch}); err != nil {
 			return launch, err
+		}
+		// Run APFS CoW dependency pre-warming and explicitly user-trusted
+		// `.shioji/worktree.json` onCreate scripts outside dispatchMu.
+		if ws, wsErr := s.store.Workspace(in.WorkspaceID); wsErr == nil {
+			s.dispatchMu.Unlock()
+			s.runPostCreateWorktreeAutomation(ws, sourceCheckout, status.Checkout, status.Branch)
+			s.dispatchMu.Lock()
 		}
 	} else if branch != status.Branch {
 		if !slices.Contains(status.Branches, branch) {

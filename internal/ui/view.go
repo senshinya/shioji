@@ -145,6 +145,19 @@ type View struct {
 	archive                                                                                                         *archiveUI
 	archivePolicyPending                                                                                            map[string]string
 	archiveChanges                                                                                                  map[archiveChangeKey]*archiveChange
+	undoToast                                                                                                       *undoToastState
+	undoToastSeq                                                                                                    uint64
+	lastVisibleSessions                                                                                             []app.SessionLocation
+	pastePlainOnce                                                                                                  bool
+	quoteSelection                                                                                                  *quoteSelectionState
+	quoteHighlight                                                                                                  *quoteHighlightState
+	quoteExcerpts                                                                                                   map[string]string
+	expandedSentQuotes                                                                                              map[string]bool
+	imageMarkups                                                                                                    map[string]*imageMarkupSidecar
+	imageMarkupModal                                                                                                *imageMarkupEditorState
+	sideChats                                                                                                       map[string]*sideChatDrawerState
+	pendingSideChatFork                                                                                             *sideChatForkPrefill
+	migrationModal                                                                                                  *sessionMigrationModalState
 	currentTranscriptRow                                                                                            int
 	activityMarkdown                                                                                                markdown.Options
 	secretAnswers                                                                                                   map[string]string
@@ -488,6 +501,9 @@ func (v *View) View(c *n.Context) {
 			v.navigateSession(v.previousSession, v.previousWorkspace)
 		}
 	}
+	if v.splitRoot().undoToast != nil && !v.splitRoot().undoToast.busy && c.Shortcut(n.Cmd, n.KeyZ) {
+		v.triggerUndoToast()
+	}
 	if m.SessionID != "" && !v.devices {
 		v.syncReplyStreams(m.Details[m.SessionID])
 	}
@@ -600,10 +616,16 @@ func (v *View) View(c *n.Context) {
 	v.portForwardDialog(c, &t)
 	v.fileLinkDialog(c, &t)
 	v.attachmentDialog(c, &t)
+	v.imageMarkupDialog(c, &t)
+	v.sessionMigrationDialog(c, &t)
 	v.directoryDialog(c, &t)
 	v.conversationImportDialog(c, &t)
 	v.devicePathFeedback(c, &t)
 	v.conversationMessageOverlay(c, &t)
+	v.selectionQuoteOverlay(c, &t)
+	v.undoToastOverlay(c, &t)
+	v.syncInlineAttachmentUploads()
+	v.applyPendingSideChatForkPrefill()
 }
 
 func (v *View) home() {
@@ -897,6 +919,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 				v.branchStrip(c, t, home)
 				v.contextCommandNotice(c, t)
 				if !waiting {
+					v.draftQuoteTray(c, t, key)
 					attachmentHeight = v.draftAttachmentStrip(c, t)
 				}
 				n.Column(c.Key("composer-input-space")).Height(shownInputHeight).Shrink(0)
@@ -941,6 +964,10 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 						return true
 					}
 					options.OnKey = func(keyCode n.Key, mods n.Modifiers) bool {
+						if keyCode == n.KeyV && mods == (n.Cmd|n.Shift) {
+							v.pastePlainOnce = true
+							return false
+						}
 						k := composerKey{Key: keyCode, Mods: mods, binding: binding}
 						v.publishComposer(key, binding)
 						if v.mentionKey(k) {
@@ -966,6 +993,12 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 							}
 						}
 						return true
+					}
+					options.OnCommand = func(name string) bool {
+						if name == "pasteAndMatchStyle" {
+							v.pastePlainOnce = true
+						}
+						return false
 					}
 					options.OnPaste = func(text string) bool { return v.pasteAttachments(key, text) }
 					if s := v.sent; s != nil && s.source.W > 0 && s.session == m.SessionID && !s.queued && !home && !c.Preferences().ReduceMotion {
@@ -1739,6 +1772,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	dock.Children(func() {
 		v.notice(c, t)
 		v.pending(c, t, detail)
+		v.sideChatDocked(c, t)
 		goalDock = v.composer(c, t, false)
 	})
 	dock.Draw(func(p *n.Painter, r n.Rect) {
@@ -2241,6 +2275,9 @@ func (v *View) sendMessage(steer bool) {
 		return
 	}
 	if v.parent != nil && v.parent.Model.SecondarySessionID != v.Model.SessionID {
+		return
+	}
+	if v.tryBtwCommand() {
 		return
 	}
 	if v.tryContextCommand() {

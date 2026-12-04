@@ -9,6 +9,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"slices"
 	"time"
 )
 
@@ -53,10 +54,11 @@ type changesState struct {
 	file          fileDiffPhase
 	Versions      domain.FileVersions
 	Diff          *editor.DiffState
-	List          n.ListState
-	Tasks         n.ListState
-	DockSeen      bool
-	WorkGroups    []app.InspectorGroup
+	List         n.ListState
+	Tasks        n.ListState
+	FilesBrowser *workspaceFilesState
+	DockSeen     bool
+	WorkGroups   []app.InspectorGroup
 }
 
 type changesLoadPhase uint8
@@ -288,7 +290,11 @@ func (v *View) inspector(c *n.Context, t *n.Theme, drawer bool, width, limit flo
 			topKind = first
 		}
 	}
-	if !hasTasks {
+	hasFiles := v.Model.WorkerMinor >= protocol.WorkspaceFilesMinor && v.Model.WorkspaceID != ""
+	if !hasTasks && topKind == "tasks" {
+		topKind = "changes"
+	}
+	if !hasFiles && topKind == "files" {
 		topKind = "changes"
 	}
 	split := hasTasks && !layout.Joined
@@ -305,7 +311,10 @@ func (v *View) inspector(c *n.Context, t *n.Theme, drawer bool, width, limit flo
 		if hasTasks && layout.Joined {
 			tabs = []string{first, otherInspectorView(first)}
 		}
-		v.inspectorPane(c, t, state, plan, "top", topKind, tabs, hasTasks, mainToolbarHeight, width, &drop)
+		if hasFiles && !slices.Contains(tabs, "files") {
+			tabs = append(tabs, "files")
+		}
+		v.inspectorPane(c, t, state, plan, "top", topKind, tabs, hasTasks || len(tabs) > 1, mainToolbarHeight, width, &drop)
 		bottom := n.Column(c.Key("inspector-bottom")).FillWidth().Shrink(0).Clip()
 		target := float32(0)
 		if split {
@@ -445,6 +454,8 @@ func (v *View) inspectorPane(c *n.Context, t *n.Theme, state *changesState, plan
 					n.Text(c, state.Path).SingleLine().Grow(1).FontSize(12).TooltipWhenTruncated(state.Path)
 				} else if kind == "tasks" {
 					n.Text(c, "Todo").Label("Todo 标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+				} else if kind == "files" {
+					n.Text(c, "文件").Label("文件标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
 				} else if draggable {
 					n.Text(c, "更改").Label("更改标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
 				} else {
@@ -463,6 +474,14 @@ func (v *View) inspectorPane(c *n.Context, t *n.Theme, state *changesState, plan
 				n.Column(c.Key("task-body")).FillWidth().FillHeight().Grow(1).Children(func() {
 					header(false)
 					v.inspectorTaskList(c, t, state, plan)
+				})
+				return
+			}
+			if kind == "files" {
+				pane.Label("文件浏览面板")
+				n.Column(c.Key("files-body")).FillWidth().FillHeight().Grow(1).Children(func() {
+					header(false)
+					v.workspaceFilesView(c, t, state, width)
 				})
 				return
 			}

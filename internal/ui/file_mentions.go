@@ -31,6 +31,7 @@ type slashCommand string
 const (
 	slashCompact slashCommand = "/compact"
 	slashGoal    slashCommand = "/goal"
+	slashBtw     slashCommand = "/btw"
 )
 
 type fileMention struct {
@@ -39,6 +40,7 @@ type fileMention struct {
 	start, end           int
 	phase                mentionPhase
 	results              domain.FileSearchResult
+	sessions             []protocol.SessionReferenceCandidate
 	skills               []domain.Skill
 	skillCatalog         []domain.Skill
 	skillsLoaded         bool
@@ -223,15 +225,25 @@ func (v *View) searchMention(state *fileMention) {
 	query, revision, trigger := state.query, state.revision, state.trigger
 	session := v.Model.SessionID
 	harnessID := v.Model.HarnessID()
+	searchSessions := trigger == '@' && v.Model.WorkerMinor >= protocol.SessionReferenceMinor
 	v.Controller.AttachmentTask(func() app.Update {
 		defer cancel()
 		var results domain.FileSearchResult
+		var sessionResults protocol.SessionReferenceSearchResult
 		var catalog domain.SkillCatalog
 		var err error
 		if trigger == '/' {
 			catalog, err = target.Skills(ctx, session, harnessID)
 		} else {
 			results, err = target.SearchFiles(ctx, session, query)
+			if searchSessions {
+				if sr, sErr := target.SearchSessions(ctx, session, query); sErr == nil {
+					sessionResults = sr
+					if err != nil && len(sr.Sessions) > 0 {
+						err = nil
+					}
+				}
+			}
 		}
 		return func(*app.Model) {
 			if v.fileMention != state || state.revision != revision || state.phase == mentionDismissed || v.mentionContext(state.key) != state.context {
@@ -239,6 +251,7 @@ func (v *View) searchMention(state *fileMention) {
 			}
 			state.phase = mentionShowing
 			state.results = results
+			state.sessions = sessionResults.Sessions
 			if trigger == '/' && err == nil {
 				state.skillCatalog, state.skillsLoaded = catalog.Skills, true
 				state.filterSkills()
@@ -368,7 +381,14 @@ func (v *View) captureMention(state *fileMention) {
 		state.err = err.Error()
 		return
 	}
-	file := state.results.Files[state.selected]
+	isSessionRef := state.selected >= len(state.results.Files)
+	var file domain.WorkspaceFile
+	var targetSession protocol.SessionReferenceCandidate
+	if isSessionRef {
+		targetSession = state.sessions[state.selected-len(state.results.Files)]
+	} else {
+		file = state.results.Files[state.selected]
+	}
 	state.phase = mentionCapturing
 	if v.attachmentPreparing == nil {
 		v.attachmentPreparing = map[string]int{}
@@ -377,7 +397,13 @@ func (v *View) captureMention(state *fileMention) {
 	v.Controller.AttachmentTask(func() app.Update {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		a, err := target.SnapshotFile(ctx, session, file)
+		var a domain.Attachment
+		var err error
+		if isSessionRef {
+			a, err = target.SnapshotSession(ctx, targetSession.SessionID)
+		} else {
+			a, err = target.SnapshotFile(ctx, session, file)
+		}
 		return func(model *app.Model) {
 			v.attachmentPreparing[token]--
 			if v.fileMention != state || state.phase == mentionDismissed || v.mentionContext(state.key) != state.context || v.attachmentPreparationKey(key) != token {
@@ -409,6 +435,9 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 		height := float32(count*compactMenuRowHeight + 2*compactMenuInset)
 		if commands > 0 && len(state.skills) > 0 {
 			height += 7
+		}
+		if state.trigger == '@' && len(state.results.Files) > 0 && len(state.sessions) > 0 {
+			height += 23
 		}
 		if count == 0 || state.phase == mentionCapturing || state.err != "" && commands == 0 {
 			height = 32
@@ -451,6 +480,10 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 						if commands > 0 && i == commands {
 							n.Column(c).FillWidth().Height(1).Margin(3, 0).Background(t.Border)
 						}
+						if state.trigger == '@' && len(state.results.Files) > 0 && i == len(state.results.Files) {
+							n.Column(c).FillWidth().Height(1).Margin(3, 0).Background(t.Border)
+							n.Text(c, "同设备会话").FontSize(11).FixedLineHeight(16).Padding(0, compactMenuRowInset).TextColor(t.TextMuted)
+						}
 						var file domain.WorkspaceFile
 						label, detail, identity, accessible := "", "", "", ""
 						icon := fileAttachmentIcon
@@ -463,6 +496,8 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 								if reason := v.compactReason(); reason != "" {
 									detail, disabled = reason, true
 								}
+							} else if command == slashBtw {
+								label, icon = "临时旁聊", inlineTagSessionIcon
 							} else {
 								label, icon = "设置目标", goalTargetIcon
 							}
@@ -474,12 +509,22 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 							detail = skill.Description
 							identity = skill.ID
 							accessible = "选择 Skill：" + skill.Name
-						} else {
+						} else if i < len(state.results.Files) {
 							file = state.results.Files[i]
 							label = filepath.Base(file.Path)
 							detail = filepath.ToSlash(filepath.Join(filepath.Base(file.Root), filepath.Dir(file.Path)))
 							identity = file.Root + "/" + file.Path
 							accessible = "引用文件：" + file.Path
+						} else {
+							sess := state.sessions[i-len(state.results.Files)]
+							icon = inlineTagSessionIcon
+							label = sess.Title
+							detail = sess.WorkspaceName
+							if sess.Branch != "" {
+								detail += " · " + sess.Branch
+							}
+							identity = "session-ref:" + sess.SessionID
+							accessible = "引用同设备会话：" + sess.Title
 						}
 						row := control(c.Key(identity), compactMenuRowRadius).FillWidth().Height(compactMenuRowHeight).
 							PaddingX(compactMenuRowInset).Radius(compactMenuRowRadius).Label(accessible).Tooltip(detail).Disabled(disabled)
@@ -538,7 +583,7 @@ func (s *fileMention) count() int {
 	if s.trigger == '/' {
 		return len(s.commands) + len(s.skills)
 	}
-	return len(s.results.Files)
+	return len(s.results.Files) + len(s.sessions)
 }
 
 func (v *View) slashCommands(key string, from int, query string) []slashCommand {
@@ -555,6 +600,9 @@ func (v *View) slashCommands(key string, from int, query string) []slashCommand 
 	if m.WorkerMinor >= protocol.GoalMinor && capabilities.Goals && strings.HasPrefix(string(slashGoal), query) {
 		commands = append(commands, slashGoal)
 	}
+	if m.SessionID != "" && strings.HasPrefix(string(slashBtw), query) {
+		commands = append(commands, slashBtw)
+	}
 	return commands
 }
 func (s *fileMention) skillIndex() int {
@@ -563,6 +611,17 @@ func (s *fileMention) skillIndex() int {
 func (v *View) chooseSlashCommand(state *fileMention, binding *composerDocument, complete bool) {
 	command := state.commands[state.selected]
 	runes := []rune(state.text)
+	if command == slashBtw && !complete {
+		trailing := strings.TrimSpace(string(runes[state.end:]))
+		binding.doc.Edit(func(e *richtext.Edit) {
+			e.ReplaceString(0, len(runes), "", richtext.Attributes{})
+			e.Select(0, 0)
+		})
+		v.publishComposer(state.key, binding)
+		state.phase = mentionDismissed
+		v.openSideChatDrawer(trailing)
+		return
+	}
 	if command == slashCompact && !complete {
 		if len(runes) != state.end {
 			s := v.contextInput()

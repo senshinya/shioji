@@ -1033,6 +1033,10 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 }
 
 func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspace) {
+	a.openWorkspaceTab(parent, workspace, "常规", nil)
+}
+
+func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Workspace, initialTab string, initialWorktree *mobileWorktreeState) {
 	workspace.Folders = slices.Clone(workspace.Folders)
 	originalPrimary := ""
 	if len(workspace.Folders) > 0 {
@@ -1044,8 +1048,15 @@ func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspac
 		title = "新建工作区"
 	}
 	req := mobileRequest{}
-	tab := "常规"
-	tabs := []mobileSegment{{title: "常规"}, {title: "Skills"}, {title: "MCP"}, {title: "Hooks"}}
+	tab := initialTab
+	if tab == "" {
+		tab = "常规"
+	}
+	tabs := []mobileSegment{{title: "常规"}, {title: "Worktree"}, {title: "Skills"}, {title: "MCP"}, {title: "Hooks"}}
+	worktree := initialWorktree
+	if worktree == nil {
+		worktree = &mobileWorktreeState{}
+	}
 	tools := mobileWorkspaceTools{workspaceID: workspace.ID}
 	skills := mobileManagedSkills{workspace: workspace.ID}
 	hooks := mobileHooks{workspace: workspace.ID}
@@ -1189,6 +1200,8 @@ func (a *mobileApp) openWorkspace(parent *mygo.Window, workspace domain.Workspac
 			})
 			mobileSettingsPanel(c.Key("workspace-tabs"), tab, mobileSegmentIndex(tabs, tab), func() {
 				switch tab {
+				case "Worktree":
+					a.mobileWorkspaceWorktreeTab(c, w, &workspace, worktree, req.busy)
 				case "Skills":
 					skills.workspaceView(a, c, w)
 				case "MCP":

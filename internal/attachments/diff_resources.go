@@ -66,6 +66,9 @@ func describeStoredResource(a domain.Attachment, data []byte) (domain.Attachment
 	if a.Kind == domain.DiffCommentResource || a.Kind == domain.DiffSnapshotResource {
 		return DescribeDiffResource(a.Kind, a.Name, data)
 	}
+	if a.Kind == domain.QuotedExcerptResource || a.Kind == domain.SessionReferenceResource {
+		return DescribeInlineReference(a.Kind, a.Name, data)
+	}
 	return Describe(a.Name, data)
 }
 

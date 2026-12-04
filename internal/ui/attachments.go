@@ -300,18 +300,56 @@ func (v *View) appendAttachments(key string, added []app.DraftAttachment) {
 	}
 	m.Attachments[key] = append(files, added...)
 }
+var (
+	clipboardReadFiles = func() ([]string, error) { return mygo.Clipboard.ReadFiles() }
+	clipboardReadImage = func() []byte { return mygo.Clipboard.ReadImage() }
+)
+
 func (v *View) pasteAttachments(key, text string) bool {
+	plain := v.pastePlainOnce
+	v.pastePlainOnce = false
 	if v.Controller == nil || v.StatePath == "" {
 		return false
 	}
-	if files, err := mygo.Clipboard.ReadFiles(); err == nil && len(files) > 0 {
-		v.addAttachmentFiles(key, files)
-		return true
+	if !plain {
+		if files, err := clipboardReadFiles(); err == nil && len(files) > 0 {
+			v.addAttachmentFiles(key, files)
+			return true
+		}
 	}
 	if text != "" {
-		return false
+		if plain || !domain.IsLargeClipboardText(text) {
+			return false
+		}
+		store := v.staging()
+		token := v.attachmentPreparationKey(key)
+		if v.attachmentPreparing == nil {
+			v.attachmentPreparing = map[string]int{}
+		}
+		v.attachmentPreparing[token]++
+		payload := []byte(text)
+		v.Controller.AttachmentTask(func() app.Update {
+			a, err := store.Save("粘贴文本.txt", payload)
+			return func(m *app.Model) {
+				v.attachmentPreparing[token]--
+				if v.attachmentPreparationKey(key) != token {
+					return
+				}
+				if err != nil {
+					m.Error = err.Error()
+					return
+				}
+				v.appendAttachments(key, []app.DraftAttachment{{Attachment: a}})
+				v.reportFeedback(app.Feedback{
+					Title: "长文本已转为附件（粘贴文本.txt）",
+					Body:  "按 Cmd+Shift+V 可直接粘贴纯文本",
+					Kind:  app.FeedbackInformation,
+				})
+			}
+		})
+		return true
 	}
-	data := mygo.Clipboard.ReadImage()
+	data := clipboardReadImage()
 	if len(data) == 0 {
 		return false
 	}
@@ -463,6 +501,15 @@ func (v *View) draftAttachmentStripFor(c *n.Context, t *n.Theme, key string, gap
 					}
 					if iconButton(c, queueRemoveIcon, "移除附件："+a.Attachment.Name).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Clicked() {
 						removeID = a.Attachment.ID
+					}
+					if strings.HasPrefix(a.Attachment.MIME, "image/") {
+						annotateLabel := "标注图片：" + a.Attachment.Name
+						if v.imageMarkups != nil && v.imageMarkups[a.Attachment.ID] != nil {
+							annotateLabel = "继续编辑标注：" + a.Attachment.Name
+						}
+						if iconButton(c.Key("annotate:"+a.Attachment.ID), markupAnnotateIcon, annotateLabel).Absolute().Right(21).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Clicked() {
+							v.openImageMarkupEditor(key, a.Attachment)
+						}
 					}
 				})
 				if a.Error != "" {
@@ -830,6 +877,15 @@ func (v *View) attachmentDialog(c *n.Context, t *n.Theme) {
 						n.Text(c, p.Attachment.Name).FontSize(13).Grow(1).SingleLine()
 						if isMarkdown {
 							p.markdownTabs(c)
+						}
+						if isImage {
+							if draftKey, ok := v.isDraftImageAttachment(p.Attachment.ID); ok {
+								if iconButton(c.Key("annotate-preview"), markupAnnotateIcon, "标注图片").Clicked() {
+									att := p.Attachment
+									p.close()
+									v.openImageMarkupEditor(draftKey, att)
+								}
+							}
 						}
 						if isImage && iconButton(c.Key("rotate-preview"), rotatePreviewIcon, "逆时针旋转 90°").Disabled(previewImage == nil).Clicked() {
 							p.imageView.quarterTurns = (p.imageView.quarterTurns + 1) % 4

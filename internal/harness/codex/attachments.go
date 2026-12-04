@@ -31,10 +31,10 @@ func attachmentInputs(text string, attachments []AttachmentInput) ([]wire.Input,
 			inputs = append(inputs, wire.Input{Type: "text", Text: "Uploaded file: " + a.Attachment.Name + "\nPath on this device: " + strconv.Quote(a.Path)})
 			continue
 		}
-		if a.Attachment.Kind != "" {
+		if a.Attachment.Kind != "" && a.Attachment.Kind != domain.QuotedExcerptResource && a.Attachment.Kind != domain.SessionReferenceResource {
 			return nil, errors.New("unsupported reference resource")
 		}
-		if strings.HasPrefix(a.Attachment.MIME, "image/") {
+		if a.Attachment.Kind == "" && strings.HasPrefix(a.Attachment.MIME, "image/") {
 			inputs = append(inputs, wire.Input{Type: "localImage", Path: a.Path})
 			continue
 		}
@@ -54,8 +54,15 @@ func attachmentInputs(text string, attachments []AttachmentInput) ([]wire.Input,
 			return nil, errors.New("text attachment exceeds 128 KiB")
 		}
 		label := "Attachment: " + a.Attachment.Name
-		if a.Attachment.SourcePath != "" {
-			label = "Workspace file: " + a.Attachment.SourcePath
+		switch a.Attachment.Kind {
+		case domain.QuotedExcerptResource:
+			label = "[Shioji Quoted Excerpt: " + a.Attachment.Name + "]"
+		case domain.SessionReferenceResource:
+			label = "[Shioji Referenced Session Snapshot: " + a.Attachment.Name + "]"
+		default:
+			if a.Attachment.SourcePath != "" {
+				label = "Workspace file: " + a.Attachment.SourcePath
+			}
 		}
 		inputs = append(inputs, wire.Input{Type: "text", Text: label + "\n\n" + string(data)})
 	}

@@ -87,6 +87,23 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 					Role(ui.RoleButton).Label(restoreTitle).Value(s.SourceTitle).
 					OnClick(func() { saveTitle(true) }).Disabled(!canEditTitle(s))
 			}
+			if a.preview || a.model.WorkerMinor >= protocol.TitleRegenerateMinor {
+				const regenTitle = "重新生成标题"
+				mobileDetailRow(c.Key("regenerate-title"), regenTitle, "", "", nil, nil, nil).
+					Role(ui.RoleButton).Label(regenTitle).
+					OnClick(func() {
+						cur := a.sessionByID(sid)
+						if !a.pageCurrent(w) || !canEditTitle(cur) {
+							return
+						}
+						a.pageJob(w, &req, "session.regenerate-title", protocol.SessionChangeInput{SessionID: sid, TitleRevision: cur.TitleRevision}, decodePage(func(updated domain.Session) error {
+							if updated.ID == sid && updated.TitleRevision > titleRevision {
+								titleRevision = updated.TitleRevision
+							}
+							return nil
+						}))
+					}).Disabled(!canEditTitle(s))
+			}
 			req.status(c)
 			ref := app.SessionLocation{SessionID: s.ID, WorkspaceID: s.WorkspaceID, DeviceID: a.model.Snapshot.DeviceID}
 			if !s.Archived && !a.workspace(s.WorkspaceID).Archived {
@@ -102,6 +119,11 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 				}
 			}
 			workspace := a.workspace(s.WorkspaceID)
+			if !workspace.Archived && !s.Archived {
+				mobileRow(c, "迁移到其他工作区", "", "", swapSymbol, func() {
+					a.openSessionMigration(w, s.ID)
+				}).Disabled(req.busy || !a.canMigrateSession(s))
+			}
 			if !workspace.Archived {
 				archiveTitle := "归档会话"
 				if s.Archived {
@@ -120,6 +142,10 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 				}).AlignSelf(ui.Start).PaddingX(0).Disabled(req.busy || !a.canUseArchiveDevice(device, 40))
 			}
 			mobileGroupHeading(c, "历史与执行")
+			mobileRow(c, "打开旁聊（/btw）", "", "", sideChatSymbol, func() {
+				w.Pop()
+				a.openSideChat(sid, "")
+			})
 			mobileRow(c, "搜索对话内容", "", "", searchSymbol, func() { a.openConversationFindFromActions(w, parent, sid) })
 			mobileDetailRow(c, "分叉会话", "", "分叉会话", branchSymbol, func() { a.openFork(w, s, "") }, nil).Disabled(!a.forkAvailable(s))
 			if s.ForkedFrom != "" {
@@ -271,10 +297,15 @@ func (a *mobileApp) changeSessionArchive(w *mygo.Window, req *mobileRequest, sou
 
 func (a *mobileApp) applySessionArchiveResult(result domain.Session) {
 	sessions := slices.Clone(a.model.Snapshot.Sessions)
+	wasArchived := false
 	if i := slices.IndexFunc(sessions, func(s domain.Session) bool { return s.ID == result.ID }); i >= 0 &&
 		sessions[i].Revision <= result.Revision {
+		wasArchived = sessions[i].Archived
 		sessions[i] = result
 		a.model.Snapshot.Sessions = sessions
+	}
+	if result.Archived && !wasArchived {
+		a.showArchiveUndoToast(result)
 	}
 	a.refresh()
 }
@@ -955,23 +986,20 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 			}
 			iconButton(c, "关闭并排会话", closeSymbol, 17, closePane).Size(mobileHeaderSize(c), mobileHeaderSize(c))
 		})
-		if a.isParallelPane() {
-			a.connectionNotice(c.Key("connection"), a.detail)
-		}
 		if s.ID == "" {
+			if a.isParallelPane() {
+				ui.Box(c.Key("parallel-empty-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+					a.conversationTopOverlay(c, a.detail, s, domain.SessionDetail{}, nil, true, true, false)
+				})
+			}
 			return
 		}
 		detail := a.model.Details[s.ID]
-		a.historyRefreshNotice(c.Key("history-refresh"), s, detail, false)
-		if read := a.model.HistoryReads[s.ID]; !detail.HasLoadedHistory() && read != nil {
-			if read.Pending {
-				oneLine(c, "正在读取历史…", captionTextSize, p.secondary).Padding(4, pageInset)
-			} else if read.Error != "" {
-				label(c, read.Error, captionTextSize, p.warning).Padding(4, pageInset)
-			}
-		}
-		find := a.conversationFind(c, a.detail, s, detail, true, pane.Shortcut)
-		a.conversationBody(c, a.detail, s, detail, find, draft, true, firstSubmissionView{})
+		find := a.resolveConversationFind(c, a.detail, s, detail, true, pane.Shortcut)
+		ui.Box(c.Key("parallel-conversation-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			a.conversationBody(c, a.detail, s, detail, find, draft, true, firstSubmissionView{})
+			a.conversationTopOverlay(c, a.detail, s, detail, find, true, a.isParallelPane(), false)
+		})
 	})
 }
 

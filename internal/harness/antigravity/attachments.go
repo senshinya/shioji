@@ -24,7 +24,7 @@ func (r *runtime) attachmentBlock(file harness.AttachmentInput) (contentBlock, e
 			return contentBlock{}, errors.New("无效的设备附件路径")
 		}
 		return contentBlock{Type: "text", Text: "Uploaded file: " + strconv.Quote(a.Name) + "\nPath on this device: " + strconv.Quote(file.Path)}, nil
-	case "":
+	case "", domain.QuotedExcerptResource, domain.SessionReferenceResource:
 	default:
 		return contentBlock{}, harness.Unsupported("attachment")
 	}
@@ -38,8 +38,15 @@ func (r *runtime) attachmentBlock(file harness.AttachmentInput) (contentBlock, e
 			return contentBlock{}, errors.New("文本附件必须使用 UTF-8")
 		}
 		label := "Attachment: " + a.Name
-		if a.SourcePath != "" {
-			label = "Workspace file snapshot: " + a.SourcePath
+		switch a.Kind {
+		case domain.QuotedExcerptResource:
+			label = "[Shioji Quoted Excerpt: " + a.Name + "]"
+		case domain.SessionReferenceResource:
+			label = "[Shioji Referenced Session Snapshot: " + a.Name + "]"
+		default:
+			if a.SourcePath != "" {
+				label = "Workspace file snapshot: " + a.SourcePath
+			}
 		}
 		text := label + "\n\n" + string(data)
 		if !r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext {

@@ -113,6 +113,10 @@ func TestGlobalPinMenuRetainsSelectionDraftAndWorkspaceFold(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
+	if v.undoToast == nil || v.undoToast.kind != undoUnpinSession {
+		t.Fatal("expected undo toast after unpinning session")
+	}
+	ui.Advance(undoToastDuration + time.Second)
 	if ui.HasText("置顶") || ui.HasText("Remote running") {
 		t.Fatal("last pin did not return to collapsed workspace")
 	}

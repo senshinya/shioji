@@ -4,6 +4,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 	"slices"
 	"time"
 )
@@ -12,6 +13,8 @@ var backgroundWorkIcon = svg("M3 4l5 6-5 6M11 16h6")
 
 func inspectorWorkName(kind string) string {
 	switch kind {
+	case "files":
+		return "文件"
 	case "agents":
 		return "子 Agent"
 	case "background":
@@ -23,6 +26,8 @@ func inspectorWorkName(kind string) string {
 }
 func inspectorWorkIcon(kind string) *n.SVG {
 	switch kind {
+	case "files":
+		return filesTreeIcon
 	case "agents":
 		return agentActivityIcon
 	case "background":
@@ -100,6 +105,18 @@ func (v *View) workInspector(c *n.Context, t *n.Theme, drawer bool, width, limit
 		groups = v.Model.InspectorLayout.Groups
 	}
 	groups = app.CloneInspectorGroups(groups)
+	if v.Model.WorkerMinor >= protocol.WorkspaceFilesMinor && v.Model.WorkspaceID != "" {
+		hasFiles := false
+		for _, g := range groups {
+			if slices.Contains(g.Views, "files") {
+				hasFiles = true
+				break
+			}
+		}
+		if !hasFiles && len(groups) > 0 {
+			groups[0].Views = append(groups[0].Views, "files")
+		}
+	}
 	visible := visibleWorkGroups(groups, hasTasks)
 	split := len(visible) > 1
 	_, height := c.Size()
@@ -219,6 +236,8 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 	pane := n.Column(c.Key("inspector-pane:" + slot)).FillWidth().FillHeight().Grow(1).Clip().Background(t.Background)
 	pane.Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 200*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 1}, Exit: &n.Motion{Opacity: 1}})
 	switch g.selected {
+	case "files":
+		pane.Label("文件浏览面板")
 	case "agents":
 		pane.Label("子 Agent 面板")
 	case "background":
