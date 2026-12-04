@@ -187,3 +187,61 @@ func TestTaskDividerTracksPointerAndBounds(t *testing.T) {
 	}
 	ui.Release(x, y+2000)
 }
+
+func TestTaskLongUnbrokenTokenWrapsWithinSidebar(t *testing.T) {
+	completedText := "修改并发布 3.2 PPE 审批流 douyin_admin_author_quality_op_change_ppe"
+	runningText := "douyin_admin_author_quality_op_change_ppe_running_step_identifier"
+	narrative := "prefix_douyin_admin_author_quality_op_change_ppe_narrative_token"
+	explanation := "prefix_douyin_admin_author_quality_op_change_ppe_explanation_token"
+
+	m := layoutModel()
+	m.Inspectors["s"] = true
+	m.InspectorWidth = inspectorMinWidth
+	d := m.Details["s"]
+	d.Plan = &domain.Plan{
+		TurnID:      "t",
+		Narrative:   narrative,
+		Explanation: explanation,
+		Steps: []domain.PlanStep{
+			{Text: completedText, Status: "completed"},
+			{Text: runningText, Status: "in_progress"},
+		},
+	}
+	m.Details["s"] = d
+
+	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	ui.Advance(300 * time.Millisecond)
+
+	list, ok := ui.Find("Todo 列表")
+	if !ok {
+		t.Fatal("missing todo list")
+	}
+	maxRight := list.X + list.W - 12
+
+	for _, label := range []string{completedText, runningText, narrative, explanation} {
+		rect, ok := ui.Find(label)
+		if !ok {
+			t.Fatalf("missing todo text %q", label)
+		}
+		if rect.X+rect.W > maxRight+0.5 {
+			t.Fatalf("todo text %q overflows right inset: text=%+v list=%+v maxRight=%.1f", label, rect, list, maxRight)
+		}
+		if rect.H <= 20 {
+			t.Fatalf("expected long todo text %q to wrap onto multiple lines, got rect=%+v", label, rect)
+		}
+	}
+
+	im := ui.Image()
+	bg := im.RGBAAt(int(list.X+list.W-2), int(list.Y+2))
+	for _, label := range []string{completedText, runningText} {
+		stepRect, _ := ui.Find(label)
+		for y := int(stepRect.Y); y < int(stepRect.Y+stepRect.H); y++ {
+			for x := int(maxRight + 1); x < int(list.X+list.W); x++ {
+				if px := im.RGBAAt(x, y); px != bg {
+					t.Fatalf("todo step %q ink leaked into right margin at (%d,%d): got %v want bg %v (step=%+v list=%+v)", label, x, y, px, bg, stepRect, list)
+				}
+			}
+		}
+	}
+}
+

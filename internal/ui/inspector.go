@@ -609,7 +609,7 @@ func (v *View) inspectorTaskList(c *n.Context, t *n.Theme, state *changesState, 
 			default:
 				transcriptStatusDot(c, step.Text, font, t.TextMuted, false)
 			}
-			text := n.Text(c, step.Text).Grow(1).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color)
+			text := n.Text(c, step.Text).Grow(1).MinWidth(0).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color)
 			if step.Status == "running" || step.Status == "in_progress" {
 				shimmer(c, text, t.TextMuted, t.Text)
 			}
