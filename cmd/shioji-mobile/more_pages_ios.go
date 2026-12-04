@@ -449,7 +449,9 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 			if current.Brief != "" && current.Kind != "background" {
 				label(c, current.Brief, bodyTextSize, palette(c).ink).Selectable().Padding(8, 0)
 			}
-			if d.Truncated {
+			if d.Truncated || current.Kind == "background" && slices.ContainsFunc(d.Items, func(entry domain.WorkItem) bool {
+				return entry.Item.Truncated
+			}) {
 				mobileMessage(c, "仅显示最近的输出")
 			}
 		}

@@ -212,10 +212,22 @@ func (r *runtime) observeWork(turn *activeTurn, in frame) error {
 	default:
 		return nil
 	}
-	return r.emit(domain.Event{Type: "work.upsert", Work: &work})
+	if err := r.emit(domain.Event{Type: "work.upsert", Work: &work}); err != nil {
+		return err
+	}
+	if turn != nil && work.Kind == "background" && work.TurnID == turn.turn.ID {
+		if receipt, ok := turn.backgroundPaths[in.TaskID]; ok && r.workCalls[receipt.toolUseID] == in.TaskID {
+			delete(turn.backgroundPaths, in.TaskID)
+			return r.startBackgroundOutput(work, receipt.path)
+		}
+	}
+	return nil
 }
 
 func (r *runtime) settleWork(taskID string, work domain.WorkActivity) error {
+	if err := r.finishBackgroundOutput(work); err != nil {
+		return err
+	}
 	for _, item := range r.workTools[taskID] {
 		if item.Final {
 			continue

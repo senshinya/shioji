@@ -71,6 +71,9 @@ type runtime struct {
 	workPlan            map[string]bool
 	workPermission      map[string]string
 	workTools           map[string]map[string]domain.Item
+	workOutputs         map[string]*backgroundOutput
+	pollingWorkOutput   bool
+	workOutputFailed    bool
 	workReplies         map[string]chan bool
 	settledWork         map[string]settledWorkInfo
 	settledWorkOrder    []string
@@ -99,6 +102,7 @@ type activeTurn struct {
 	items            map[string]domain.Item
 	tools            map[string]string
 	detachedTools    map[string]bool
+	backgroundPaths  map[string]backgroundOutputReceipt
 	denials          map[string]string
 	errorCode        string
 	limit            *domain.UsageLimit
@@ -968,7 +972,7 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 		r.historyServer = nil
 	}
 
-	unexpected, bound := !r.closing || eventErr != nil, r.session.ID != ""
+	unexpected, bound := !r.closing || eventErr != nil || r.workOutputFailed, r.session.ID != ""
 	if r.turn != nil {
 		r.confirm(r.turn, deliveryUnknown())
 		r.finishSteers(r.turn)
@@ -976,6 +980,7 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 	if unexpected {
 		for id, work := range r.work {
 			work.State, work.CanStop = "unknown", false
+			_ = r.finishBackgroundOutput(work)
 			_ = r.emit(domain.Event{Type: "work.upsert", Work: &work})
 			delete(r.work, id)
 		}

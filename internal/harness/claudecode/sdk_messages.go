@@ -120,6 +120,11 @@ func (r *runtime) observeToolResults(t *activeTurn, in frame) error {
 		if block.Type != "tool_result" || block.ToolUseID == "" {
 			continue
 		}
+		if in.Type == "user" && !block.IsError {
+			if err := r.observeBackgroundOutputReceipt(t, in, block, sidecar); err != nil {
+				return err
+			}
+		}
 		if r.hasTaskCall(block.ToolUseID) {
 			if err := r.observeTaskToolResult(t, "", block, sidecar, detaches); err != nil {
 				return err

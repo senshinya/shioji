@@ -596,7 +596,9 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 				n.Text(c, prompt).AlignSelf(n.End).MaxWidth(width-24).FontSize(12).FixedLineHeight(20).Padding(8, 10).Radius(6).Background(userBubble(t)).Selectable()
 			}
 		}
-		if detail.Truncated && detail.History == nil {
+		if detail.History == nil && (detail.Truncated || kind == "background" && slices.ContainsFunc(detail.Items, func(entry domain.WorkItem) bool {
+			return entry.Item.Truncated
+		})) {
 			n.Text(c, "仅显示最近的输出").FontSize(11).TextColor(t.TextMuted)
 		}
 		if u.history != nil && u.history.before > 0 && failure != nil {
@@ -670,7 +672,7 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 					for _, part := range item.Parts {
 						hasOutput = hasOutput || part.Text != ""
 					}
-					if kind != "background" || w.Brief == "" {
+					if kind != "background" || w.Brief == "" && item.Name != "" {
 						info := conversationui.ParseToolTitle(item)
 						label := info.Full()
 						if label == "" {
