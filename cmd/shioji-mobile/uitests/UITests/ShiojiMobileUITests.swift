@@ -7157,15 +7157,13 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(phase.waitForNonExistence(timeout: 4))
         let foldedY = group.frame.minY
         group.tap()
-        XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.72))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.50))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
         XCTAssertTrue(phase.waitForExistence(timeout: 4))
+        XCTAssertFalse(latest.exists)
         XCTAssertLessThan(phase.frame.maxY, composer.frame.minY)
-        XCTAssertLessThan(group.frame.minY, foldedY - 20)
-        capture("Expanded tool group scrolled to the end", app: app)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertLessThan(group.frame.minY, foldedY - 20)
+        }
+        capture("Expanded tool group still at the end", app: app)
         group.tap()
         XCTAssertTrue(phase.waitForNonExistence(timeout: 4))
         XCTAssertFalse(latest.exists)

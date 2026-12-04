@@ -1,6 +1,6 @@
 # MyGo native presentation extensions
 
-Upstream: `github.com/egoist/mygo` v0.10.0 (ebde939). The upstream LICENSE is retained.
+Upstream: `github.com/egoist/mygo` v0.11.1 (a6b1443). The upstream LICENSE is retained.
 
 Client settings additionally use `ui.Context.ReduceMotion` to request less
 motion for the current frame, including native scrolling and Markdown. It
@@ -12,9 +12,9 @@ opt into aligning the target at the start of the native scrolling region.
 Notification registration rechecks cancellation while holding the registry
 lock. This prevents a canceled delivery from restoring its callback after
 the client retires it; covered by `notification_registration_test.go`.
-The v0.10.0 import uses upstream's in-window editing menus, attached overlay
-repositioning and untracked-paint recovery. Shioji's menu density, delayed
-submenus and IME focus policy remain applied to the upstream renderer.
+MyGo v0.11.1 identifies nodes by incarnation and builds plain tooltips
+after their anchors have a final key. Shioji preserves its menu density, delayed
+submenus, IME focus policy and bounded plain tooltip layout in that renderer.
 On iOS, system menu buttons open an anchored UIKit menu, retaining selections,
 submenus, subtitles, and destructive actions. Older iOS releases use a system
 action sheet. The iOS host can also expose native VoiceOver custom actions
@@ -35,7 +35,15 @@ The upstream architecture guide is retained for maintenance.
 Rich-text editors explicitly clip their own paint callback to the scroll
 viewport. Element `Clip()` only clips descendants, so a soft-wrapped paragraph
 otherwise paints over composer footer controls. Covered by Shioji's
-`internal/ui/composer_overflow_test.go`.
+`internal/ui/composer_overflow_test.go`. The caret stays inside the right
+paint edge while paragraphs keep their full wrap width, so a message does
+not gain a line on entry into the inline history editor. Covered by
+`internal/ui/history_entry_test.go`.
+
+Inline objects in a position transition paint at the sampled coordinates
+throughout the transition. This keeps the disclosure chevron's first frame
+identical when the tool heading changes, covered by
+`internal/ui/message_motion_test.go`.
 
 Rich-text application key hooks and `Document.Composing` use the actual marked
 text, separate from the retained IME undo transaction. Native unmark or empty

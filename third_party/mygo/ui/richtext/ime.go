@@ -98,6 +98,7 @@ func (v *view) Selection() ui.TextInputSelection {
 	return ui.TextInputSelection{Range: ui.TextInputRange{Start: v.units(a), End: v.units(z)}, Reversed: v.caret == a && a != z}
 }
 
+// SetTextSelection moves the selection from the native text input.
 func (v *view) SetTextSelection(r ui.TextInputRange) {
 	v.sync()
 	v.commitCompose()
