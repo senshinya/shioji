@@ -93,6 +93,51 @@ func awaitMobileSubmission(t *testing.T, c *app.Controller) domain.Submission {
 	}
 }
 
+func TestMobileNewSessionGitRowExpandsWhenStatusArrives(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reduceMotion bool
+	}{
+		{name: "animated"},
+		{name: "reduced motion", reduceMotion: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, controller := newGitBranchTestApp(t, true, "epoch-1")
+			tester := ui.NewTester(func(c *ui.Context) {
+				a.newConversationView(c, false)
+			}, 390, 640)
+			tester.SetPreferences(ui.Preferences{ReduceMotion: tc.reduceMotion})
+			workspaceY := func() float32 {
+				t.Helper()
+				bounds, ok := tester.Find("选择工作区，Shioji")
+				if !ok {
+					t.Fatalf("workspace picker missing: %v", tester.Texts())
+				}
+				return bounds.Y
+			}
+			before := workspaceY()
+			job := drainMobileJob(t, controller, "git.status")
+			job.Apply(a.model, json.RawMessage(`{"applicable":true,"repository":"/repo","branch":"main","branches":["main"]}`), nil)
+			tester.Frame()
+			first := workspaceY()
+			tester.Advance(80 * time.Millisecond)
+			middle := workspaceY()
+			tester.Advance(time.Second)
+			after := workspaceY()
+			if after >= before || !tester.HasText("新建 worktree") {
+				t.Fatalf("expected Git row above composer: before=%g after=%g texts=%v", before, after, tester.Texts())
+			}
+			if tc.reduceMotion {
+				if first != after || middle != after {
+					t.Fatalf("Reduce Motion should show the full row immediately: first=%g middle=%g after=%g", first, middle, after)
+				}
+			} else if first != before || middle >= before || middle <= after {
+				t.Fatalf("expected gradual Git row expansion: before=%g first=%g middle=%g after=%g", before, first, middle, after)
+			}
+		})
+	}
+}
+
 func TestMobileNewSessionWithoutBranchChoiceDoesNotBlockOnCheckingBranch(t *testing.T) {
 	a, c := newGitBranchTestApp(t, true, "epoch-1")
 	a.model.Drafts[a.model.DraftKey()] = "hello mobile"

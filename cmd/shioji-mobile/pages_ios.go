@@ -273,24 +273,27 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 			gitBlocks := a.gitBlocksSend(ws.ID)
 			gitChecking := gitLoading && (a.gitSendWait == gitKey || gitBlocks || status.Applicable || gitState != nil && gitState.showProblem)
 			gitShowIssue := !gitLoading && m.Connected && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
-			if status.Applicable || gitChecking || gitShowIssue {
-				ui.Column(c.Key("git-options")).Gap(4).Children(func() {
-					if status.Applicable {
-						config := m.GitDrafts[ws.ID]
-						epoch := m.ConnectionEpoch
-						applyBranch := func(branch string) bool {
-							latest := m.GitStatuses[gitKey]
-							if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
-								!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
-								return false
-							}
-							updated := m.GitDrafts[ws.ID]
-							updated.Branch = branch
-							m.GitDrafts[ws.ID] = updated
-							a.save()
-							a.refresh()
-							return true
+			ui.Column(c.Key("git-options")).Children(func() {
+				mobileDisclosureBody(c.Key("git-branch-options:"+editor.target.device+":"+ws.ID), status.Applicable, func(c *ui.Context) {
+					if !status.Applicable {
+						return
+					}
+					config := m.GitDrafts[ws.ID]
+					epoch := m.ConnectionEpoch
+					applyBranch := func(branch string) bool {
+						latest := m.GitStatuses[gitKey]
+						if !editor.current(a, parent) || m.HasPendingInputForSession("") || m.ConnectionEpoch != epoch ||
+							!latest.Applicable || latest.Repository != status.Repository || !slices.Contains(latest.Branches, branch) {
+							return false
 						}
+						updated := m.GitDrafts[ws.ID]
+						updated.Branch = branch
+						m.GitDrafts[ws.ID] = updated
+						a.save()
+						a.refresh()
+						return true
+					}
+					ui.Column(c).Gap(4).Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(18).Children(func() {
 							ui.SwitchBase(c, &config.NewWorktree).MinHeight(mobileTapSize(c)).PaddingX(4).Label("新建 worktree").
 								AlignItems(ui.Center).Gap(12).OnChange(func() {
@@ -345,32 +348,36 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 						} else if status.Dirty {
 							label(c.Key("dirty-hint"), "当前工作区有未提交改动；勾选“新建 worktree”可在独立目录中隔离运行。", captionTextSize, p.secondary).PaddingX(4)
 						}
-					}
-					if gitChecking {
-						checkingText := "正在读取分支…"
-						if a.gitSendWait == gitKey || gitBlocks {
-							checkingText = "正在核对当前分支…"
-						}
-						ui.Row(c.Key("git-checking")).AlignItems(ui.Center).Gap(6).PaddingX(4).Children(func() {
-							ui.Icon(c, branchSymbol).Size(inlineIconSize, inlineIconSize).TextColor(p.secondary).PassThrough()
-							label(c, checkingText, captionTextSize, p.secondary).Role(ui.RoleStatus)
-						})
-					} else if gitShowIssue {
-						ui.Column(c.Key("git-issue")).Gap(4).PaddingX(4).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-								label(c, gitState.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)
-								action(c.Key("retry-git"), "重新读取分支", func() {
-									a.requestGit(ws.ID, true)
-									a.refresh()
-								}).Disabled(!m.Connected)
-							})
-							if gitState.details != "" {
-								label(c, gitState.details, captionTextSize, p.secondary)
-							}
-						})
-					}
+					})
 				})
-			}
+				statusGap := float32(0)
+				if status.Applicable {
+					statusGap = 4
+				}
+				if gitChecking {
+					checkingText := "正在读取分支…"
+					if a.gitSendWait == gitKey || gitBlocks {
+						checkingText = "正在核对当前分支…"
+					}
+					ui.Row(c.Key("git-checking")).Margin(statusGap, 0, 0).AlignItems(ui.Center).Gap(6).PaddingX(4).Children(func() {
+						ui.Icon(c, branchSymbol).Size(inlineIconSize, inlineIconSize).TextColor(p.secondary).PassThrough()
+						label(c, checkingText, captionTextSize, p.secondary).Role(ui.RoleStatus)
+					})
+				} else if gitShowIssue {
+					ui.Column(c.Key("git-issue")).Margin(statusGap, 0, 0).Gap(4).PaddingX(4).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+							label(c, gitState.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)
+							action(c.Key("retry-git"), "重新读取分支", func() {
+								a.requestGit(ws.ID, true)
+								a.refresh()
+							}).Disabled(!m.Connected)
+						})
+						if gitState.details != "" {
+							label(c, gitState.details, captionTextSize, p.secondary)
+						}
+					})
+				}
+			})
 		})
 		a.drawComposer(c, parent, a.session(), editor, true, false)
 	})
