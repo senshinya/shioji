@@ -201,3 +201,74 @@ func TestSessionRunMenuAllowsMidSessionHarnessSwitch(t *testing.T) {
 		t.Fatalf("mid-session Agent switch failed: harness=%q cfg=%+v draft=%q", m.HarnessID(), m.Config(), m.Drafts["session:"+sid])
 	}
 }
+
+func TestSessionRunMenuCarriesRecentTargetProviderConfigAndPermission(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.SessionHarnessSwitchMinor
+	m.Readiness = domain.Readiness{HarnessID: "alpha", Harnesses: []domain.HarnessInfo{
+		{ID: "alpha", Name: "Alpha Agent", State: domain.RuntimeReady,
+			Models:            []domain.Model{{ID: "a", Name: "A model", Default: true}},
+			Permissions:       []string{"limited"},
+			PermissionChoices: []domain.OptionChoice{{ID: "limited", Name: "受限"}},
+			Capabilities:      domain.HarnessCapabilities{AcceptsHandoff: true}},
+		{ID: "beta", Name: "Beta Agent", State: domain.RuntimeReady,
+			Models: []domain.Model{
+				{ID: "b", Name: "B base", Default: true, Efforts: []string{"medium"}, DefaultEffort: "medium"},
+				{ID: "b-pro", Name: "B Pro", Efforts: []string{"medium", "high"}, DefaultEffort: "medium", Fast: true},
+			},
+			Permissions: []string{"ask", "yolo"},
+			PermissionChoices: []domain.OptionChoice{
+				{ID: "ask", Name: "先询问"},
+				{ID: "yolo", Name: "完全信任"},
+			},
+			Plan:         true,
+			Capabilities: domain.HarnessCapabilities{AcceptsHandoff: true}},
+	}}
+	sid := m.SessionID
+	ws := m.WorkspaceID
+	for i := range m.Snapshot.Sessions {
+		if m.Snapshot.Sessions[i].ID == sid {
+			m.Snapshot.Sessions[i].HarnessID = "alpha"
+			m.Snapshot.Sessions[i].Status = domain.ExecutionCompleted
+			m.Snapshot.Sessions[i].Config = domain.RunConfig{Model: "a", Permission: "limited"}
+		}
+	}
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{
+		ID:          "s-beta-prev",
+		WorkspaceID: ws,
+		HarnessID:   "beta",
+		Status:      domain.ExecutionCompleted,
+		Config:      domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo", Plan: true, Fast: true},
+	})
+	if d, ok := m.Details[sid]; ok {
+		d.Session.HarnessID = "alpha"
+		d.Session.Status = domain.ExecutionCompleted
+		d.Session.Config = domain.RunConfig{Model: "a", Permission: "limited"}
+		m.Details[sid] = d
+	}
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+
+	if err := ui.Click("运行配置"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if err := ui.Click("Agent"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(configurationTabDuration)
+	if err := ui.Click("Beta Agent"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+
+	want := domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo", Plan: true, Fast: true}
+	if got := m.Config(); m.HarnessID() != "beta" || got != want {
+		t.Fatalf("UI Agent switch did not carry recent beta config/permission: harness=%q got=%+v want=%+v", m.HarnessID(), got, want)
+	}
+	if !ui.HasText("b-pro · high · Plan · Fast") || !ui.HasText("完全信任") {
+		t.Fatalf("composer UI did not reflect carried model and permission: %v", ui.Texts())
+	}
+}

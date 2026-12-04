@@ -6,7 +6,13 @@ import (
 	"shioji/internal/protocol"
 	"slices"
 	"strings"
+	"time"
 )
+
+type RecentHarnessConfig struct {
+	Config    domain.RunConfig `json:"config"`
+	UpdatedAt time.Time        `json:"updatedAt,omitempty"`
+}
 
 func (m *Model) sessionByID(id string) (domain.Session, bool) {
 	if id == "" {
@@ -216,15 +222,227 @@ func (m *Model) initializeHomeDefaults() {
 	}
 	m.HomeHarnesses[m.WorkspaceID] = id
 	m.syncHomeContext(id)
-	config := latest.Config
-	if config.Permission == "" {
-		config.Permission = "default"
-		ready := m.selectReadiness(m.Readiness, id)
-		if !slices.Contains(ready.Permissions, config.Permission) && len(ready.Permissions) > 0 {
-			config.Permission = ready.Permissions[0]
+	m.clearWorkspaceHomeHarnessConfigs(m.WorkspaceID)
+	m.Configs["home"] = fillDefaultPermission(latest.Config, m.selectReadiness(m.Readiness, id))
+}
+
+func (m *Model) harnessConfigScope(workspaceID string) string {
+	if device := m.workspaceDevice(workspaceID); device != "" {
+		return "device:" + device
+	}
+	return "workspace:" + workspaceID
+}
+
+func (m *Model) deviceWorkspaces(workspaceID string) map[string]bool {
+	workspaces := map[string]bool{}
+	if device := m.workspaceDevice(workspaceID); device != "" {
+		for _, w := range m.Snapshot.Workspaces {
+			if w.DeviceID == device {
+				workspaces[w.ID] = true
+			}
 		}
 	}
-	m.Configs["home"] = config
+	if len(workspaces) == 0 && workspaceID != "" {
+		workspaces[workspaceID] = true
+	}
+	return workspaces
+}
+
+func (m *Model) effectiveSessionHarness(s domain.Session) string {
+	if s.HarnessID != "" {
+		return s.HarnessID
+	}
+	ready, _ := m.deviceReadinessAndMinor(s.WorkspaceID)
+	return ready.HarnessID
+}
+
+func (m *Model) latestDeviceSessionForHarness(workspaceID, harnessID string) (domain.Session, time.Time, bool) {
+	if harnessID == "" {
+		return domain.Session{}, time.Time{}, false
+	}
+	workspaces := m.deviceWorkspaces(workspaceID)
+	var best domain.Session
+	var bestAt time.Time
+	found := false
+	for i := len(m.Snapshot.Sessions) - 1; i >= 0; i-- {
+		s := m.Snapshot.Sessions[i]
+		if !workspaces[s.WorkspaceID] {
+			continue
+		}
+		if d, ok := m.Details[s.ID]; ok && d.Session.ID == s.ID && d.Session.Revision > s.Revision {
+			s = d.Session
+		}
+		if m.effectiveSessionHarness(s) != harnessID || s.Config == (domain.RunConfig{}) {
+			continue
+		}
+		at := m.SessionUpdatedAt(s)
+		if !found || at.After(bestAt) {
+			best, bestAt, found = s, at, true
+		}
+	}
+	return best, bestAt, found
+}
+
+func (m *Model) recordRecentHarnessConfig(workspaceID, harnessID string, config domain.RunConfig, at time.Time) {
+	if harnessID == "" || config == (domain.RunConfig{}) {
+		return
+	}
+	if m.RecentHarnessConfigs == nil {
+		m.RecentHarnessConfigs = map[string]RecentHarnessConfig{}
+	}
+	key := m.harnessConfigScope(workspaceID) + "/" + harnessID
+	if prev, ok := m.RecentHarnessConfigs[key]; ok && prev.UpdatedAt.After(at) {
+		return
+	}
+	m.RecentHarnessConfigs[key] = RecentHarnessConfig{Config: config, UpdatedAt: at}
+}
+
+func (m *Model) noteSessionConfigUpdate(prev domain.Session, existed bool, next domain.Session, live bool) {
+	nextHarness := m.effectiveSessionHarness(next)
+	prevHarness := ""
+	if existed {
+		prevHarness = m.effectiveSessionHarness(prev)
+	}
+	if existed && prevHarness != nextHarness && prev.Config != (domain.RunConfig{}) {
+		m.recordRecentHarnessConfig(prev.WorkspaceID, prevHarness, prev.Config, m.SessionUpdatedAt(prev))
+	}
+	if !existed || prevHarness != nextHarness || prev.Config != next.Config {
+		if next.Config != (domain.RunConfig{}) {
+			at := m.SessionUpdatedAt(next)
+			if live && existed && prevHarness == nextHarness && prev.Config != next.Config {
+				if latest, latestAt, ok := m.latestDeviceSessionForHarness(next.WorkspaceID, nextHarness); ok && latest.ID != next.ID && !at.After(latestAt) {
+					if latestAt.IsZero() {
+						at = time.Unix(0, 1).UTC()
+					} else {
+						at = latestAt.Add(time.Nanosecond)
+					}
+				}
+				if prevRec, ok := m.RecentHarnessConfigs[m.harnessConfigScope(next.WorkspaceID)+"/"+nextHarness]; ok && !at.After(prevRec.UpdatedAt) {
+					if prevRec.UpdatedAt.IsZero() {
+						at = time.Unix(0, 1).UTC()
+					} else {
+						at = prevRec.UpdatedAt.Add(time.Nanosecond)
+					}
+				}
+			}
+			m.recordRecentHarnessConfig(next.WorkspaceID, nextHarness, next.Config, at)
+		}
+		m.clearStaleHomeHarnessConfigs(next.WorkspaceID, nextHarness)
+	}
+}
+
+func (m *Model) reconcileRecentHarnessConfigsFromSnapshot(snapshot domain.Snapshot) {
+	if len(m.Snapshot.Sessions) == 0 {
+		return
+	}
+	old := make(map[string]domain.Session, len(m.Snapshot.Sessions))
+	for _, s := range m.Snapshot.Sessions {
+		old[s.ID] = s
+	}
+	for _, next := range snapshot.Sessions {
+		prev, existed := old[next.ID]
+		nextHarness := m.effectiveSessionHarness(next)
+		if existed {
+			prevHarness := m.effectiveSessionHarness(prev)
+			if prevHarness != nextHarness && prev.Config != (domain.RunConfig{}) {
+				m.recordRecentHarnessConfig(prev.WorkspaceID, prevHarness, prev.Config, m.SessionUpdatedAt(prev))
+			}
+			if prevHarness != nextHarness || prev.Config != next.Config {
+				m.clearStaleHomeHarnessConfigs(next.WorkspaceID, nextHarness)
+			}
+		} else {
+			m.clearStaleHomeHarnessConfigs(next.WorkspaceID, nextHarness)
+		}
+	}
+}
+
+func (m *Model) clearWorkspaceHomeHarnessConfigs(workspaceID string) {
+	if workspaceID == "" || len(m.HarnessConfigs) == 0 {
+		return
+	}
+	prefix := workspaceID + "/"
+	for key := range m.HarnessConfigs {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.HarnessConfigs, key)
+		}
+	}
+}
+
+func (m *Model) clearStaleHomeHarnessConfigs(workspaceID, harnessID string) {
+	if harnessID == "" || len(m.HarnessConfigs) == 0 {
+		return
+	}
+	for ws := range m.deviceWorkspaces(workspaceID) {
+		key := ws + "/" + harnessID
+		if m.SessionID == "" && m.homeConfigContext == key {
+			continue
+		}
+		delete(m.HarnessConfigs, key)
+	}
+}
+
+func (m *Model) recentHarnessConfig(workspaceID, harnessID string) (domain.RunConfig, bool) {
+	if harnessID == "" {
+		return domain.RunConfig{}, false
+	}
+	session, sessionAt, hasSession := m.latestDeviceSessionForHarness(workspaceID, harnessID)
+	recorded, hasRecorded := m.RecentHarnessConfigs[m.harnessConfigScope(workspaceID)+"/"+harnessID]
+	if hasRecorded && recorded.Config == (domain.RunConfig{}) {
+		hasRecorded = false
+	}
+	switch {
+	case hasSession && hasRecorded:
+		if recorded.UpdatedAt.After(sessionAt) {
+			return recorded.Config, true
+		}
+		return session.Config, true
+	case hasSession:
+		return session.Config, true
+	case hasRecorded:
+		return recorded.Config, true
+	default:
+		return domain.RunConfig{}, false
+	}
+}
+
+func fillDefaultPermission(config domain.RunConfig, ready domain.Readiness) domain.RunConfig {
+	if config.Permission != "" {
+		return config
+	}
+	config.Permission = "default"
+	if !slices.Contains(ready.Permissions, config.Permission) && len(ready.Permissions) > 0 {
+		config.Permission = ready.Permissions[0]
+	}
+	return config
+}
+
+func sessionSwitchConfigDraft(target string, config domain.RunConfig, hasRecent bool, ready domain.Readiness) sessionConfigDraft {
+	draft := sessionConfigDraft{HarnessID: &target}
+	if !hasRecent {
+		return draft
+	}
+	normalized := normalizeRunConfig(fillDefaultPermission(config, ready), ready)
+	if normalized.Model != "" {
+		v := normalized.Model
+		draft.Model = &v
+	}
+	if normalized.Effort != "" {
+		v := normalized.Effort
+		draft.Effort = &v
+	}
+	if normalized.Permission != "" {
+		v := normalized.Permission
+		draft.Permission = &v
+	}
+	if normalized.Plan {
+		v := true
+		draft.Plan = &v
+	}
+	if normalized.Fast {
+		v := true
+		draft.Fast = &v
+	}
+	return draft
 }
 
 // Explicit choices also freeze an offline draft's defaults while reconnecting.
@@ -354,8 +572,10 @@ func (m *Model) SelectSessionHarness(sessionID, id string) error {
 		if m.sessionDraftHarness(s) == id {
 			return nil
 		}
-		target := id
-		m.storeSessionConfigDraft(sessionID, sessionConfigDraft{HarnessID: &target})
+		deviceReady, minor := m.deviceReadinessAndMinor(s.WorkspaceID)
+		targetReady := selectReadiness(deviceReady, id, minor)
+		recent, hasRecent := m.recentHarnessConfig(s.WorkspaceID, id)
+		m.storeSessionConfigDraft(sessionID, sessionSwitchConfigDraft(id, recent, hasRecent, targetReady))
 		return nil
 	}
 	if len(m.Readiness.Harnesses) == 0 {
@@ -427,7 +647,12 @@ func (m *Model) syncHomeContext(id string) {
 		if config, ok := m.HarnessConfigs[key]; ok {
 			m.Configs["home"] = config
 		} else if m.homeConfigContext != m.WorkspaceID+"/" {
-			delete(m.Configs, "home")
+			if recent, ok := m.recentHarnessConfig(m.WorkspaceID, id); ok {
+				deviceReady, minor := m.deviceReadinessAndMinor(m.WorkspaceID)
+				m.Configs["home"] = fillDefaultPermission(recent, selectReadiness(deviceReady, id, minor))
+			} else {
+				delete(m.Configs, "home")
+			}
 		}
 	}
 	m.homeConfigContext = key

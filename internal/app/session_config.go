@@ -47,11 +47,15 @@ func runChoice[T comparable](choice *T, accepted T) T {
 func (m *Model) setSessionConfig(id string, ready domain.Readiness, next domain.RunConfig) {
 	accepted := m.acceptedSessionConfig(id)
 	d := m.sessionConfigDrafts[id]
-	if d.HarnessID != nil && *d.HarnessID != m.acceptedSessionHarness(id) {
+	switching := d.HarnessID != nil && *d.HarnessID != m.acceptedSessionHarness(id)
+	if switching {
 		accepted = domain.RunConfig{}
 	}
 	current := normalizeRunConfig(d.apply(accepted), ready)
-	base := normalizeRunConfig(accepted, ready)
+	base := accepted
+	if !switching {
+		base = normalizeRunConfig(accepted, ready)
+	}
 	updateRunChoice(&d.Model, current.Model, next.Model, base.Model)
 	updateRunChoice(&d.Effort, current.Effort, next.Effort, base.Effort)
 	updateRunChoice(&d.Permission, current.Permission, next.Permission, base.Permission)

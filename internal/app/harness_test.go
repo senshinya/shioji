@@ -5,6 +5,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"testing"
+	"time"
 )
 
 func harnessModel() *Model {
@@ -333,5 +334,251 @@ func TestMidSessionHarnessSwitchDraftAndReconcile(t *testing.T) {
 	}
 	if m.PendingSessionHarness(sid) != "" || m.Config().Permission != "auto" {
 		t.Fatalf("cancelling switch draft did not restore beta config: pending=%q cfg=%+v", m.PendingSessionHarness(sid), m.Config())
+	}
+}
+
+func TestHomeHarnessSwitchInheritsRecentProviderConfigAndPermission(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	t3 := t1.Add(10 * time.Minute)
+	t4 := t1.Add(15 * time.Minute)
+
+	m := recentSessionModel()
+	m.Readiness.Harnesses[0].Permissions = []string{"limited", "yolo"}
+	m.Readiness.Harnesses[0].Plan = true
+	m.Snapshot.Sessions = []domain.Session{
+		{ID: "alpha-used-recently", WorkspaceID: "other-workspace", HarnessID: "alpha", Config: domain.RunConfig{Model: "a-plus", Effort: "high", Permission: "yolo", Plan: true}},
+		{ID: "alpha-created-later", WorkspaceID: "w", HarnessID: "alpha", Config: domain.RunConfig{Model: "a", Effort: "medium", Permission: "limited"}},
+		{ID: "beta-latest", WorkspaceID: "w", HarnessID: "beta", Config: domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo", Plan: true, Fast: true}},
+		{ID: "remote-alpha-newest", WorkspaceID: "remote-workspace", HarnessID: "alpha", Config: domain.RunConfig{Model: "a", Effort: "medium", Permission: "limited"}},
+	}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		"alpha-created-later": t1,
+		"beta-latest":         t2,
+		"alpha-used-recently": t3,
+		"remote-alpha-newest": t4,
+	}
+
+	// Home starts with the newest device session (beta-latest).
+	if got := m.Config(); m.HarnessID() != "beta" || got.Model != "b-pro" || got.Permission != "yolo" {
+		t.Fatalf("unexpected initial home defaults: harness=%q cfg=%+v", m.HarnessID(), got)
+	}
+
+	// Switching to alpha inherits the most recently used alpha config on this device, ignoring other devices.
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	wantAlpha := domain.RunConfig{Model: "a-plus", Effort: "high", Permission: "yolo", Plan: true}
+	if got := m.Config(); got != wantAlpha {
+		t.Fatalf("home harness switch did not inherit recent alpha config: got %+v want %+v", got, wantAlpha)
+	}
+
+	// Manual edits in the same home draft stay intact when toggling away and back.
+	manual := domain.RunConfig{Model: "a", Effort: "medium", Permission: "limited"}
+	m.SetConfig("home", manual)
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != manual {
+		t.Fatalf("manual home draft override lost on toggle: got %+v want %+v", got, manual)
+	}
+
+	// A newer alpha session on the same device invalidates stale inactive home harness overrides.
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	updatedAlpha := domain.Session{ID: "alpha-new", WorkspaceID: "other-workspace", HarnessID: "alpha", Revision: 1, Config: domain.RunConfig{Model: "a-plus", Effort: "medium", Permission: "yolo"}}
+	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "session", Session: &updatedAlpha}); err != nil {
+		t.Fatal(err)
+	}
+	t5 := t4.Add(time.Minute)
+	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "submission", SessionID: "alpha-new", Item: &domain.Item{ID: "u1", Kind: "user", SentAt: &t5}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != updatedAlpha.Config {
+		t.Fatalf("home harness switch kept stale override after newer session: got %+v want %+v", got, updatedAlpha.Config)
+	}
+}
+
+func TestMidSessionHarnessSwitchInheritsRecentProviderConfigAndPermission(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	t3 := t1.Add(10 * time.Minute)
+
+	m := recentSessionModel()
+	m.WorkerMinor = protocol.SessionHarnessSwitchMinor
+	m.Readiness.Harnesses[0].Capabilities.AcceptsHandoff = true
+	m.Readiness.Harnesses[1].Capabilities.AcceptsHandoff = true
+	m.Readiness.Harnesses[1].Models = []domain.Model{
+		{ID: "b", Default: true, Efforts: []string{"low", "medium"}, DefaultEffort: "medium"},
+		{ID: "b-pro", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "high", Fast: true},
+	}
+
+	current := domain.Session{
+		ID:          "s-alpha",
+		WorkspaceID: "w",
+		HarnessID:   "alpha",
+		Status:      domain.ExecutionCompleted,
+		Config:      domain.RunConfig{Model: "a", Effort: "medium", Permission: "limited"},
+		Revision:    1,
+	}
+	m.Snapshot.Sessions = []domain.Session{
+		current,
+		{ID: "s-beta-old", WorkspaceID: "w", HarnessID: "beta", Config: domain.RunConfig{Model: "b", Effort: "medium", Permission: "ask"}},
+		{ID: "s-beta-recent", WorkspaceID: "other-workspace", HarnessID: "beta", Config: domain.RunConfig{Model: "b-pro", Effort: "low", Permission: "yolo", Plan: true, Fast: true}},
+		{ID: "s-beta-remote", WorkspaceID: "remote-workspace", HarnessID: "beta", Config: domain.RunConfig{Model: "b", Effort: "medium", Permission: "ask"}},
+	}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		"s-beta-old":    t1,
+		"s-beta-recent": t2,
+		"s-beta-remote": t3,
+	}
+	m.SessionID = current.ID
+
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	want := domain.RunConfig{Model: "b-pro", Effort: "low", Permission: "yolo", Plan: true, Fast: true}
+	if got := m.Config(); got != want {
+		t.Fatalf("mid-session switch did not inherit recent beta config: got %+v want %+v", got, want)
+	}
+
+	// Changing effort to match the catalog default model's default effort must stick to the selected model.
+	edited := want
+	edited.Effort = "medium"
+	m.SetConfig("session:"+current.ID, edited)
+	if got := m.Config(); got.Effort != "medium" || got.Model != "b-pro" || got.Permission != "yolo" {
+		t.Fatalf("manual effort edit on switched session did not stick: got %+v", got)
+	}
+
+	// Switching when recent choices include unsupported capabilities normalizes them to valid target defaults.
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	m.Readiness.Harnesses[1].Plan = false
+	m.Readiness.Harnesses[1].Models[1].Fast = false
+	m.Readiness.Harnesses[1].Permissions = []string{"ask"}
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	wantNormalized := domain.RunConfig{Model: "b-pro", Effort: "low", Permission: "ask", Plan: false, Fast: false}
+	if got := m.Config(); got != wantNormalized {
+		t.Fatalf("mid-session switch did not normalize unsupported recent options: got %+v want %+v", got, wantNormalized)
+	}
+
+	// Switching when the recent model was removed retains the unavailable model without silently substituting it.
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	m.Readiness.Harnesses[1].Models = m.Readiness.Harnesses[1].Models[:1]
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got.Model != "b-pro" || !m.ModelUnavailable() {
+		t.Fatalf("mid-session switch replaced unavailable recent model: got %+v unavailable=%v", got, m.ModelUnavailable())
+	}
+}
+
+func TestSwitchAwayRetainsProviderRecentConfigAcrossRestartAndLivePermissionUpdate(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	t3 := t1.Add(10 * time.Minute)
+
+	m := recentSessionModel()
+	m.WorkerMinor = protocol.SessionHarnessSwitchMinor
+	m.Readiness.Harnesses[0].Capabilities.AcceptsHandoff = true
+	m.Readiness.Harnesses[1].Capabilities.AcceptsHandoff = true
+	m.Readiness.Harnesses[0].Permissions = []string{"limited", "yolo"}
+	m.Readiness.Harnesses[0].Plan = true
+
+	soleAlpha := domain.Session{
+		ID:          "s-only",
+		WorkspaceID: "w",
+		HarnessID:   "alpha",
+		Status:      domain.ExecutionCompleted,
+		Config:      domain.RunConfig{Model: "a-plus", Effort: "high", Permission: "yolo", Plan: true},
+		Revision:    1,
+	}
+	m.Snapshot.Sessions = []domain.Session{soleAlpha}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{"s-only": t1}
+	m.SessionID = soleAlpha.ID
+
+	// Switching the only alpha session over to beta preserves alpha's recent config.
+	switched := soleAlpha
+	switched.HarnessID = "beta"
+	switched.Config = domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo", Fast: true}
+	switched.Revision = 2
+	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "session", Session: &switched}); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "recent_harness_state.json")
+	if err := m.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	restored := recentSessionModel()
+	restored.WorkerMinor = protocol.SessionHarnessSwitchMinor
+	restored.Readiness = m.Readiness
+	restored.Snapshot.Sessions = []domain.Session{switched}
+	restored.Snapshot.SessionInputTimes = map[string]time.Time{"s-only": t2}
+	if err := restored.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	restored.SessionID = switched.ID
+
+	if err := restored.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.Config(); got != soleAlpha.Config {
+		t.Fatalf("mid-session switch back after restart lost preserved alpha config: got %+v want %+v", got, soleAlpha.Config)
+	}
+
+	// Opening Home and switching to alpha also recovers the preserved config.
+	restored.PrepareNewSession()
+	if err := restored.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.Config(); got != soleAlpha.Config {
+		t.Fatalf("home switch after restart lost preserved alpha config: got %+v want %+v", got, soleAlpha.Config)
+	}
+
+	// A live permission update on an older beta session becomes beta's most recent config until a newer turn runs.
+	olderBeta := domain.Session{ID: "b-old", WorkspaceID: "w", HarnessID: "beta", Status: domain.ExecutionCompleted, Config: domain.RunConfig{Model: "b", Permission: "yolo"}, Revision: 1}
+	newerBeta := domain.Session{ID: "b-new", WorkspaceID: "w", HarnessID: "beta", Status: domain.ExecutionCompleted, Config: domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo"}, Revision: 1}
+	restored.Snapshot.Sessions = []domain.Session{olderBeta, newerBeta}
+	restored.Snapshot.SessionInputTimes = map[string]time.Time{"b-old": t1, "b-new": t2}
+	restored.Sequence = 0
+
+	olderBetaLive := olderBeta
+	olderBetaLive.Config.Permission = "ask"
+	olderBetaLive.Revision = 2
+	if err := restored.ApplyEvent(domain.Event{Sequence: 1, Type: "session", Session: &olderBetaLive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.Config(); got.Permission != "ask" || got.Model != "b" {
+		t.Fatalf("live permission change did not update recent beta config: got %+v", got)
+	}
+
+	// Once newerBeta receives a newer user turn, newerBeta takes precedence again.
+	if err := restored.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: "b-new", Item: &domain.Item{ID: "u-new", Kind: "user", SentAt: &t3}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.Config(); got.Permission != "yolo" || got.Model != "b-pro" || got.Effort != "high" {
+		t.Fatalf("newer beta turn did not supersede older live permission change: got %+v", got)
 	}
 }

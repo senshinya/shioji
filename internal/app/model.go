@@ -67,6 +67,7 @@ type Model struct {
 	homeConfigContext          string
 	HomeHarnesses              map[string]string
 	HarnessConfigs             map[string]domain.RunConfig
+	RecentHarnessConfigs       map[string]RecentHarnessConfig
 	HistoryActions             map[string]domain.HistoryChange
 	HistoryEdits               map[string]HistoryEdit
 	Preferences                ClientPreferences
@@ -128,7 +129,7 @@ type Model struct {
 }
 
 func NewModel() *Model {
-	return &Model{Quota: &QuotaStore{Entries: map[string]*QuotaProfileState{}}, RemotePathUploads: map[string]bool{}, startedAt: time.Now(), completionCutoffs: map[string]time.Time{}, completionReads: map[string]string{}, HistoryAnchors: map[string]string{}, HistoryOpenings: map[string]bool{}, HistoryReads: map[string]*HistoryRead{}, HistoryOutlines: map[string]domain.HistoryOutline{}, homeDefaultsPending: true, WorkDetails: map[WorkKey]domain.WorkDetail{}, DraftSkills: map[string][]DraftSkill{}, HistoryActions: map[string]domain.HistoryChange{}, HistoryEdits: map[string]HistoryEdit{}, Preferences: (ClientPreferences{CollapseLatestTools: true}).Normalized(), Attachments: map[string][]DraftAttachment{}, DeviceStates: map[string]*DeviceState{}, PendingDevices: map[string]string{}, pendingGenerations: map[string]string{}, QueueExpanded: map[string]bool{}, QueueEdits: map[string]QueueEdit{}, FoldToolHistory: map[string]bool{}, Inspectors: map[string]bool{}, GitEpochs: map[string]string{}, GitDrafts: map[string]domain.GitChoice{}, GitRepositories: map[string]string{}, GitStatuses: map[string]domain.GitStatus{}, Drafts: map[string]string{}, Configs: map[string]domain.RunConfig{}, sessionConfigDrafts: map[string]sessionConfigDraft{}, Answers: map[string]string{}, Pager: map[string]int{}, Collapsed: map[string]bool{}, Pending: map[string]domain.Submission{}, independentInputs: map[string]bool{}, Details: map[string]domain.SessionDetail{}, Resolved: map[string]bool{}}
+	return &Model{Quota: &QuotaStore{Entries: map[string]*QuotaProfileState{}}, RemotePathUploads: map[string]bool{}, startedAt: time.Now(), completionCutoffs: map[string]time.Time{}, completionReads: map[string]string{}, HistoryAnchors: map[string]string{}, HistoryOpenings: map[string]bool{}, HistoryReads: map[string]*HistoryRead{}, HistoryOutlines: map[string]domain.HistoryOutline{}, homeDefaultsPending: true, WorkDetails: map[WorkKey]domain.WorkDetail{}, DraftSkills: map[string][]DraftSkill{}, HarnessConfigs: map[string]domain.RunConfig{}, RecentHarnessConfigs: map[string]RecentHarnessConfig{}, HistoryActions: map[string]domain.HistoryChange{}, HistoryEdits: map[string]HistoryEdit{}, Preferences: (ClientPreferences{CollapseLatestTools: true}).Normalized(), Attachments: map[string][]DraftAttachment{}, DeviceStates: map[string]*DeviceState{}, PendingDevices: map[string]string{}, pendingGenerations: map[string]string{}, QueueExpanded: map[string]bool{}, QueueEdits: map[string]QueueEdit{}, FoldToolHistory: map[string]bool{}, Inspectors: map[string]bool{}, GitEpochs: map[string]string{}, GitDrafts: map[string]domain.GitChoice{}, GitRepositories: map[string]string{}, GitStatuses: map[string]domain.GitStatus{}, Drafts: map[string]string{}, Configs: map[string]domain.RunConfig{}, sessionConfigDrafts: map[string]sessionConfigDraft{}, Answers: map[string]string{}, Pager: map[string]int{}, Collapsed: map[string]bool{}, Pending: map[string]domain.Submission{}, independentInputs: map[string]bool{}, Details: map[string]domain.SessionDetail{}, Resolved: map[string]bool{}}
 }
 func (m *Model) DraftKey() string {
 	if m.SessionID == "" {
@@ -432,6 +433,9 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 		// configuration still comes from the owning worker's session metadata.
 		if op.Kind == "submit" && !in.Continue {
 			m.reconcileSessionConfig(in.SessionID, in.HarnessID, in.Config)
+			if in.SessionID == "" {
+				m.clearWorkspaceHomeHarnessConfigs(in.WorkspaceID)
+			}
 		}
 		if key == "home" && m.SessionID == "" && m.WorkspaceID == in.WorkspaceID {
 			m.SessionID = op.SessionID
@@ -515,6 +519,7 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 		detail.Requests = append(detail.Requests, req)
 		m.Details[req.SessionID] = detail
 	}
+	m.reconcileRecentHarnessConfigsFromSnapshot(snapshot)
 	m.Snapshot = snapshot
 	for _, s := range snapshot.Sessions {
 		m.reconcileSessionConfig(s.ID, s.HarnessID, s.Config)
@@ -612,12 +617,16 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 		}
 	}
 	if e.Session != nil {
+		var prev domain.Session
 		found := false
+		updated := false
 		for i, s := range m.Snapshot.Sessions {
 			if s.ID == e.Session.ID {
+				prev = s
 				if s.Revision <= e.Session.Revision {
 					m.Snapshot.Sessions[i] = *e.Session
 					m.reconcileSessionConfig(e.Session.ID, e.Session.HarnessID, e.Session.Config)
+					updated = true
 				}
 				found = true
 				break
@@ -626,6 +635,10 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 		if !found {
 			m.Snapshot.Sessions = append(m.Snapshot.Sessions, *e.Session)
 			m.reconcileSessionConfig(e.Session.ID, e.Session.HarnessID, e.Session.Config)
+			updated = true
+		}
+		if updated {
+			m.noteSessionConfigUpdate(prev, found, *e.Session, live)
 		}
 	}
 	if e.Type == "prompt.suggestion" && live && e.SessionID != "" {
@@ -650,6 +663,11 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 			m.Snapshot.SessionInputTimes = maps.Clone(m.Snapshot.SessionInputTimes)
 		}
 		m.Snapshot.SessionInputTimes[e.SessionID] = item.SentAt.UTC()
+		if live {
+			if s, ok := m.sessionByID(e.SessionID); ok {
+				m.clearStaleHomeHarnessConfigs(s.WorkspaceID, m.effectiveSessionHarness(s))
+			}
+		}
 	}
 	if e.Operation != nil {
 		// Keep the live receipt available to presentation after confirmation
@@ -793,6 +811,7 @@ type savedState struct {
 	HomeConfigContext          string                                     `json:"homeConfigContext,omitempty"`
 	HomeHarnesses              map[string]string                          `json:"homeHarnesses,omitempty"`
 	HarnessConfigs             map[string]domain.RunConfig                `json:"harnessConfigs,omitempty"`
+	RecentHarnessConfigs       map[string]RecentHarnessConfig             `json:"recentHarnessConfigs,omitempty"`
 	HistoryActions             map[string]domain.HistoryChange            `json:"historyActions,omitempty"`
 	HistoryEdits               map[string]HistoryEdit                     `json:"historyEdits,omitempty"`
 	Preferences                ClientPreferences                          `json:"preferences"`
@@ -863,7 +882,12 @@ func (m *Model) Load(path string) error {
 	m.QuotaPanel = saved.QuotaPanel.Normalized()
 	m.homeConfigContext = saved.HomeConfigContext
 	m.HomeHarnesses = saved.HomeHarnesses
-	m.HarnessConfigs = saved.HarnessConfigs
+	if saved.HarnessConfigs != nil {
+		m.HarnessConfigs = saved.HarnessConfigs
+	}
+	if saved.RecentHarnessConfigs != nil {
+		m.RecentHarnessConfigs = saved.RecentHarnessConfigs
+	}
 	if saved.HistoryActions != nil {
 		m.HistoryActions = saved.HistoryActions
 	}

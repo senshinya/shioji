@@ -399,6 +399,8 @@ func (m *Model) ApplyDeviceUpdate(key string, update Update) {
 	m.CompletedReplies = p.CompletedReplies
 	m.WorkDetails, m.workReads = p.WorkDetails, p.workReads
 	m.Navigation = p.Navigation
+	m.HarnessConfigs = p.HarnessConfigs
+	m.RecentHarnessConfigs = p.RecentHarnessConfigs
 	m.RefreshDevices()
 	if service := state.WorkerService; service != nil && service.Phase == WorkerWaiting {
 		build := ""
