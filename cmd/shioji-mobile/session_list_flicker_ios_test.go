@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -414,6 +415,8 @@ func TestSessionListGroupingSwitchAnimatesSessionRows(t *testing.T) {
 
 func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 	root := newTestPoolApp(t)
+	// Grouping invalidates the home window even when this test has no UIKit host.
+	root.home = &mygo.Window{}
 	devA := attachTestPoolDevice(root, "dev-a", "MBA at Home", true)
 	devB := attachTestPoolDevice(root, "dev-b", "MBP at Work", true)
 	root.savedDevices.Devices[0].Icon = app.DeviceIconLaptop

@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -12,7 +14,8 @@ import (
 	"shioji/internal/protocol"
 )
 
-func newGitBranchTestApp(connected bool, epoch string) (*mobileApp, *app.Controller) {
+func newGitBranchTestApp(t *testing.T, connected bool, epoch string) (*mobileApp, *app.Controller) {
+	t.Helper()
 	m := app.NewModel()
 	m.Connected = connected
 	m.ConnectionEpoch = epoch
@@ -39,8 +42,11 @@ func newGitBranchTestApp(connected bool, epoch string) (*mobileApp, *app.Control
 		mobileShared: newMobileShared(),
 		model:        m,
 		controller:   c,
+		directory:    t.TempDir(),
 		history:      make(map[string]*ui.ListState),
 	}
+	a.stateWriter = a.newDraftWriter()
+	t.Cleanup(a.stateWriter.Close)
 	return a, c
 }
 
@@ -66,8 +72,29 @@ func assertNoMobileJob(t *testing.T, c *app.Controller, method string) {
 	}
 }
 
+func awaitMobileSubmission(t *testing.T, c *app.Controller) domain.Submission {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case job := <-c.Jobs:
+			if job.Method != "session.submit" {
+				continue
+			}
+			sub, ok := job.Input.(domain.Submission)
+			if !ok {
+				t.Fatalf("unexpected submission payload: %#v", job.Input)
+			}
+			return sub
+		case <-timer.C:
+			t.Fatal("expected session.submit after saving the pending submission")
+		}
+	}
+}
+
 func TestMobileNewSessionWithoutBranchChoiceDoesNotBlockOnCheckingBranch(t *testing.T) {
-	a, c := newGitBranchTestApp(true, "epoch-1")
+	a, c := newGitBranchTestApp(t, true, "epoch-1")
 	a.model.Drafts[a.model.DraftKey()] = "hello mobile"
 	tester := ui.NewTester(func(c *ui.Context) {
 		a.newConversationView(c, false)
@@ -81,15 +108,24 @@ func TestMobileNewSessionWithoutBranchChoiceDoesNotBlockOnCheckingBranch(t *test
 	}
 
 	a.submit(false, nil)
-	tester.Frame()
+	sub := awaitMobileSubmission(t, c)
 	if a.model.Error != "" {
 		t.Fatalf("expected submission without branch choice to succeed, got error %q", a.model.Error)
 	}
-	_ = drainMobileJob(t, c, "session.submit")
+	if sub.Git.Branch != "" {
+		t.Fatalf("submission picked a branch without a draft choice: %+v", sub.Git)
+	}
+	restored := app.NewModel()
+	if err := restored.Load(filepath.Join(a.directory, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	if sub.OperationID == "" || restored.Pending[sub.OperationID].Text != "hello mobile" {
+		t.Fatal("pending submission was not saved before dispatch")
+	}
 }
 
 func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
-	a, c := newGitBranchTestApp(false, "")
+	a, c := newGitBranchTestApp(t, false, "")
 	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
 	a.model.Drafts[a.model.DraftKey()] = "continue on main"
 
@@ -146,18 +182,17 @@ func TestMobileCachedBranchDraftChecksAndRecoversAfterReconnect(t *testing.T) {
 	}
 
 	a.submit(false, nil)
+	sub := awaitMobileSubmission(t, c)
 	if a.model.Error != "" {
 		t.Fatalf("expected submission after fresh git.status to succeed, got %q", a.model.Error)
 	}
-	job := drainMobileJob(t, c, "session.submit")
-	sub, ok := job.Input.(domain.Submission)
-	if !ok || sub.Git.Branch != "main" {
-		t.Fatalf("unexpected submission payload: %#v", job.Input)
+	if sub.Git.Branch != "main" {
+		t.Fatalf("expected submission on main after reconnect, got %q", sub.Git.Branch)
 	}
 }
 
 func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
-	a, c := newGitBranchTestApp(true, "epoch-1")
+	a, c := newGitBranchTestApp(t, true, "epoch-1")
 	tester := ui.NewTester(func(c *ui.Context) {
 		a.newConversationView(c, false)
 	}, 390, 640)
@@ -197,7 +232,7 @@ func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 }
 
 func TestMobileSubmitOnFailedBranchReadForcesRetryAndRecovers(t *testing.T) {
-	a, c := newGitBranchTestApp(true, "epoch-1")
+	a, c := newGitBranchTestApp(t, true, "epoch-1")
 	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
 	a.model.Drafts[a.model.DraftKey()] = "ship fix"
 
@@ -235,5 +270,7 @@ func TestMobileSubmitOnFailedBranchReadForcesRetryAndRecovers(t *testing.T) {
 	}
 
 	a.submit(false, nil)
-	_ = drainMobileJob(t, c, "session.submit")
+	if sub := awaitMobileSubmission(t, c); sub.Git.Branch != "main" {
+		t.Fatalf("expected submission on main after retry, got %q", sub.Git.Branch)
+	}
 }
