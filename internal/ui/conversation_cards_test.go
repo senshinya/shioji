@@ -144,6 +144,192 @@ func TestSafeExternalURLRejectsUnsafeSchemes(t *testing.T) {
 	}
 }
 
+func TestSystemNoticeBoundaryVsInlineLayout(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Items = []domain.Item{
+		{
+			ID: "switch-1", TurnID: "t1", Kind: "system", Presentation: "system_notice", Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "harness_switch", Level: "info", Title: "已切换 Agent · Codex → Claude Code", Detail: "上下文已交接"},
+		},
+		{
+			ID: "hook-ok", TurnID: "t1", Kind: "activity", Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "hook", Level: "info", Title: "PreToolUse · 检查通过", Detail: "hook-ok-detail"},
+		},
+		{
+			ID: "mcp-1", TurnID: "t1", Kind: "activity", Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "mcp_signin", Level: "info", Title: "github 登录已完成", Detail: "mcp-detail"},
+		},
+		{
+			ID: "warn-1", TurnID: "t1", Kind: "activity", Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "config_warning", Level: "warning", Title: "配置项已弃用", Detail: "warn-detail"},
+		},
+	}
+	m.Details["s"] = d
+
+	tester := n.NewTester(New(m, app.NewController(""), "").View, 980, 700)
+	tester.Advance(time.Second)
+
+	if tester.HasText("PreToolUse · 检查通过") || tester.HasText("hook-ok-detail") {
+		t.Fatal("standalone hook SystemNotice should not render in conversation transcript")
+	}
+	boundary, ok := tester.Find("上下文已交接")
+	if !ok {
+		t.Fatal("missing boundary notice detail")
+	}
+	for _, tc := range []struct {
+		title, detail string
+	}{
+		{"github 登录已完成", "mcp-detail"},
+		{"配置项已弃用", "warn-detail"},
+	} {
+		if !tester.HasText(tc.title) {
+			t.Fatalf("missing inline notice title %q", tc.title)
+		}
+		rect, ok := tester.Find(tc.detail)
+		if !ok {
+			t.Fatalf("missing inline notice detail %q", tc.detail)
+		}
+		if rect.X >= boundary.X-40 {
+			t.Fatalf("inline notice %q should be left-aligned relative to centered boundary: inline.X=%.1f boundary.X=%.1f", tc.title, rect.X, boundary.X)
+		}
+	}
+}
+
+func TestCaptureSystemNoticeStyles(t *testing.T) {
+	outDir := os.Getenv("SHIOJI_SYSTEM_NOTICE_PREVIEW_DIR")
+	if outDir == "" {
+		t.Skip("set SHIOJI_SYSTEM_NOTICE_PREVIEW_DIR to capture SystemNotice style previews")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	savePNG := func(path string, im *image.RGBA) {
+		t.Helper()
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = png.Encode(f, im)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	buildModel := func() *app.Model {
+		m := layoutModel()
+		m.Snapshot.DeviceID = "local"
+		m.ActiveConnection = "local"
+		m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", DeviceID: "local", Name: "shioji"}}
+		m.Readiness.Harnesses = []domain.HarnessInfo{
+			{ID: "codex", Name: "Codex", Icon: "openai", State: domain.RuntimeReady, Models: m.Readiness.Models},
+			{ID: "claude", Name: "Claude Code", Icon: "claude", State: domain.RuntimeReady, Models: []domain.Model{{ID: "claude-sonnet-4-5", Default: true}}},
+		}
+		beforeTok := int64(128_400)
+		afterTok := int64(31_200)
+		d := m.Details["s"]
+		d.Session = domain.Session{
+			ID:          "s",
+			WorkspaceID: "w",
+			Title:       "SystemNotice 样式对比",
+			HarnessID:   "claude",
+			ThreadID:    "thread-claude-1",
+			Status:      domain.ExecutionCompleted,
+		}
+		m.Snapshot.Sessions = []domain.Session{d.Session}
+		d.Turns = []domain.Turn{
+			{ID: "t1", Status: domain.ExecutionCompleted},
+			{ID: "t2", Status: domain.ExecutionCompleted},
+		}
+		d.Items = []domain.Item{
+			{ID: "u1", TurnID: "t1", Kind: "user", Text: "帮我检查一下 session_runtime.go 的切换边界条件", Status: "sent", Final: true},
+			{ID: "a1", TurnID: "t1", Kind: "assistant", Text: "已核对 `openSessionRuntime` 和 `prepareSubmissionLocked`，确认活动轮与待审批状态下都会拦截跨 Agent 切换。", Final: true},
+			{
+				ID: "n-compact", TurnID: "t1", Kind: "activity", Final: true,
+				SystemNotice: &domain.SystemNotice{
+					Category:     "compaction",
+					Level:        "info",
+					Title:        "上下文已自动压缩",
+					Trigger:      "auto",
+					BeforeTokens: &beforeTok,
+					AfterTokens:  &afterTok,
+				},
+			},
+			{
+				ID: "n-switch", TurnID: "t2", Kind: "system", Presentation: "system_notice", Final: true,
+				Text: "已切换 Agent · Codex → Claude Code",
+				SystemNotice: &domain.SystemNotice{
+					Category: "harness_switch",
+					Level:    "info",
+					Title:    "已切换 Agent · Codex → Claude Code",
+				},
+			},
+			{ID: "u2", TurnID: "t2", Kind: "user", Text: "继续用 Claude Code 补上回归测试并跑一遍", Status: "sent", Final: true},
+			{
+				ID: "n-hook-ok", TurnID: "t2", Kind: "activity", Final: true,
+				SystemNotice: &domain.SystemNotice{
+					Category: "hook",
+					Level:    "info",
+					Title:    "PreToolUse · 检查通过",
+					Detail:   "工作区写入白名单校验通过",
+				},
+			},
+			{
+				ID: "n-hook-err", TurnID: "t2", Kind: "activity", Final: true,
+				SystemNotice: &domain.SystemNotice{
+					Category: "hook",
+					Level:    "error",
+					Title:    "PostToolUse · 执行失败",
+					Detail:   "golangci-lint 退出码 1：internal/store/store.go:652",
+				},
+			},
+			{
+				ID: "n-mcp", TurnID: "t2", Kind: "activity", Final: true,
+				SystemNotice: &domain.SystemNotice{
+					Category: "mcp_signin",
+					Level:    "info",
+					Title:    "MCP 服务器 github 登录已完成",
+				},
+			},
+			{
+				ID: "n-cfg", TurnID: "t2", Kind: "activity", Final: true,
+				SystemNotice: &domain.SystemNotice{
+					Category: "config_warning",
+					Level:    "warning",
+					Title:    "配置文件存在已弃用字段",
+					Detail:   "~/.codex/config.toml 中的 sandbox_mode 建议迁移为 approval_policy",
+				},
+			},
+			{
+				ID: "n-reroute", TurnID: "t2", Kind: "activity", Final: true,
+				SystemNotice: &domain.SystemNotice{
+					Category: "model_rerouted",
+					Level:    "info",
+					Title:    "模型已切换 · gpt-5 → gpt-5-codex",
+					Detail:   "服务端自动路由至可用模型",
+				},
+			},
+			{ID: "a2", TurnID: "t2", Kind: "assistant", Text: "回归测试已补齐，`TestWorkerMidSessionHarnessSwitchLifecycle` 与布局测试均通过。", Final: true},
+		}
+		m.Details["s"] = d
+		return m
+	}
+
+	for _, dark := range []bool{false, true} {
+		theme := "light"
+		if dark {
+			theme = "dark"
+		}
+		m := buildModel()
+		tester := n.NewTester(New(m, app.NewController(""), "").View, 1080, 920)
+		tester.SetScale(2)
+		tester.SetDark(dark)
+		tester.Advance(time.Second)
+		savePNG(filepath.Join(outDir, "system-notice-"+theme+".png"), tester.Image())
+	}
+}
+
 func TestCaptureConversationUpgradesAcceptance(t *testing.T) {
 	outDir := os.Getenv("SHIOJI_CONVERSATION_VERIFY_DIR")
 	if outDir == "" {

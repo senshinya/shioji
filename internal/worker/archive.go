@@ -327,6 +327,7 @@ func (s *Server) cleanArchiveGarbageItem(item store.ArchiveGarbage) error {
 		}
 		s.runtimeMu.Lock()
 		delete(s.runtimes, item.SessionID)
+		delete(s.runtimeHarnesses, item.SessionID)
 		delete(s.runtimeCatalogs, item.SessionID)
 		delete(s.runtimeEvents, item.SessionID)
 		s.runtimeMu.Unlock()

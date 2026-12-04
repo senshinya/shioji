@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness/localmcp"
 	"shioji/internal/harness"
 )
 
@@ -317,7 +318,7 @@ func (r *runtime) ChangeToolService(ctx context.Context, change domain.ToolServi
 			return out, errors.New("缺少 Claude Code MCP 配置")
 		}
 		cfg := *change.Configuration
-		if cfg.Name == goalService {
+		if cfg.Name == goalService || cfg.Name == localmcp.HistoryServiceName {
 			return out, errors.New("此 MCP 名称由 Shioji 的目标进度工具使用")
 		}
 		if cfg.Name != id && doc.servers[cfg.Name] != nil {
@@ -453,7 +454,7 @@ func (r *runtime) executionMCP() (map[string]json.RawMessage, string, error) {
 
 	enabled := make(map[string]json.RawMessage)
 	for id, raw := range merged {
-		if id == goalService {
+		if id == goalService || id == localmcp.HistoryServiceName {
 			continue
 		}
 		var native nativeMCP

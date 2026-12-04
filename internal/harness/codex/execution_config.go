@@ -9,6 +9,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness/codex/wire"
+	"shioji/internal/harness/localmcp"
 )
 
 func (r *Runtime) executionEnvironmentID() string { return "shioji-" + r.scope.Session }
@@ -18,8 +19,20 @@ func (r *Runtime) executionEnvironment(s domain.Session) []wire.ExecutionEnviron
 	}
 	return []wire.ExecutionEnvironment{{EnvironmentID: r.executionEnvironmentID(), CWD: s.Context.CWD, RuntimeWorkspaceRoots: append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)}}
 }
+func (r *Runtime) historyServerConfig() map[string]any {
+	if r.historyServer == nil {
+		return nil
+	}
+	return map[string]any{
+		"url":          r.historyServer.URL,
+		"http_headers": map[string]string{"Authorization": r.historyServer.AuthHeader()},
+	}
+}
 func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[string]any, error) {
 	if r.executor == nil {
+		if hs := r.historyServerConfig(); hs != nil {
+			return map[string]any{"mcp_servers": map[string]any{localmcp.HistoryServiceName: hs}}, nil
+		}
 		return nil, nil
 	}
 	if r.scope == nil || r.scope.Session != s.ID {
@@ -74,6 +87,9 @@ func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[st
 	// This runtime belongs to one worker-owned session. Explicit unsubscribe
 	// must complete its native SessionEnd hooks before process retirement.
 	configuration := map[string]any{"thread_unload_delay_secs": 0}
+	if hs := r.historyServerConfig(); hs != nil {
+		overrides[localmcp.HistoryServiceName] = hs
+	}
 	if len(overrides) > 0 {
 		configuration["mcp_servers"] = overrides
 	}

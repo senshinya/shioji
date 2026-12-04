@@ -138,6 +138,9 @@ func (m *Model) DraftKey() string {
 }
 func (m *Model) Config() domain.RunConfig {
 	if id := m.SessionID; id != "" {
+		if s, ok := m.sessionByID(id); ok {
+			return m.SessionConfig(s)
+		}
 		c := m.sessionConfigDrafts[id].apply(m.acceptedSessionConfig(id))
 		return normalizeRunConfig(c, m.RunReadiness())
 	}
@@ -151,7 +154,14 @@ func (m *Model) Config() domain.RunConfig {
 }
 
 func (m *Model) SessionConfig(s domain.Session) domain.RunConfig {
-	return normalizeRunConfig(m.sessionConfigDrafts[s.ID].apply(s.Config), m.SessionReadiness(s))
+	d := m.sessionConfigDrafts[s.ID]
+	base := s.Config
+	if m.sessionDraftHarness(s) != s.HarnessID {
+		base = domain.RunConfig{}
+	} else if d.HarnessID != nil {
+		return normalizeRunConfig(s.Config, m.SessionReadiness(s))
+	}
+	return normalizeRunConfig(d.apply(base), m.SessionReadiness(s))
 }
 
 func normalizeRunConfig(c domain.RunConfig, ready domain.Readiness) domain.RunConfig {
@@ -292,6 +302,9 @@ func (m *Model) beginSubmission(method string, independentText *string) (domain.
 		}
 	}
 	if objective, goal := domain.GoalCommand(in.Text); goal {
+		if m.SessionID != "" && m.PendingSessionHarness(m.SessionID) != "" {
+			return domain.Submission{}, errors.New("启动 Goal 时不能同时切换 Agent，请先发送普通消息切换或切回原 Agent")
+		}
 		if m.WorkerMinor < protocol.GoalMinor || !ready.Capabilities.Goals {
 			return domain.Submission{}, errors.New("当前设备的 Agent 不支持 Goal")
 		}
@@ -418,7 +431,7 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 		// A receipt settles the submitted choices, but current session
 		// configuration still comes from the owning worker's session metadata.
 		if op.Kind == "submit" && !in.Continue {
-			m.reconcileSessionConfig(in.SessionID, in.Config)
+			m.reconcileSessionConfig(in.SessionID, in.HarnessID, in.Config)
 		}
 		if key == "home" && m.SessionID == "" && m.WorkspaceID == in.WorkspaceID {
 			m.SessionID = op.SessionID
@@ -504,7 +517,7 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	}
 	m.Snapshot = snapshot
 	for _, s := range snapshot.Sessions {
-		m.reconcileSessionConfig(s.ID, s.Config)
+		m.reconcileSessionConfig(s.ID, s.HarnessID, s.Config)
 	}
 	m.KnownDeviceID = snapshot.DeviceID
 	m.Sequence = snapshot.Sequence
@@ -604,7 +617,7 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 			if s.ID == e.Session.ID {
 				if s.Revision <= e.Session.Revision {
 					m.Snapshot.Sessions[i] = *e.Session
-					m.reconcileSessionConfig(e.Session.ID, e.Session.Config)
+					m.reconcileSessionConfig(e.Session.ID, e.Session.HarnessID, e.Session.Config)
 				}
 				found = true
 				break
@@ -612,7 +625,7 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 		}
 		if !found {
 			m.Snapshot.Sessions = append(m.Snapshot.Sessions, *e.Session)
-			m.reconcileSessionConfig(e.Session.ID, e.Session.Config)
+			m.reconcileSessionConfig(e.Session.ID, e.Session.HarnessID, e.Session.Config)
 		}
 	}
 	if e.Type == "prompt.suggestion" && live && e.SessionID != "" {

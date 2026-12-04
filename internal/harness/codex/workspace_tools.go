@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 	"shioji/internal/domain"
+	"shioji/internal/harness/localmcp"
 	"shioji/internal/harness"
 	"sort"
 	"strings"
@@ -141,6 +142,9 @@ func (r *Runtime) InspectToolServices(ctx context.Context, launch domain.LaunchC
 			return out, errors.New("会话 MCP 状态未确认，请重试")
 		}
 		for _, s := range response.Data {
+			if s.Name == localmcp.HistoryServiceName {
+				continue
+			}
 			observed[s.Name] = s
 		}
 		if response.Next == nil {

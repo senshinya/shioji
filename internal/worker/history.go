@@ -46,6 +46,15 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 	}
 	defer release()
 	portable := !in.Restart && runtime.Readiness().Capabilities.PortableFork
+	usePortableFor := func(op domain.HistoryOperation) (bool, error) {
+		if portable {
+			return true, nil
+		}
+		if in.Restart || !runtime.Readiness().Capabilities.AcceptsHandoff {
+			return false, nil
+		}
+		return s.store.PrefixHasOtherHarness(op.Source.ID, op.KeepOrder, op.Source.HarnessID)
+	}
 	var op domain.HistoryOperation
 	owner.abandon = func() error {
 		if op.ID == "" {
@@ -60,6 +69,11 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 		}
 		if existing.State == "complete" {
 			return existing, nil
+		}
+		if p, e := usePortableFor(existing); e != nil {
+			return op, e
+		} else if p {
+			portable = true
 		}
 		if existing.State != "forked" && !(portable && existing.State == "prepared") {
 			return existing, store.HistoryPending(existing)
@@ -85,6 +99,12 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 				s.store.FailHistory(op.ID, e)
 				return op, e
 			}
+		}
+		if p, e := usePortableFor(op); e != nil {
+			s.store.FailHistory(op.ID, e)
+			return op, e
+		} else if p {
+			portable = true
 		}
 		if portable {
 			return s.store.CommitPortableFork(op.ID)

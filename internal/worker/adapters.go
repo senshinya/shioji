@@ -105,27 +105,46 @@ func (s *Server) catalogRuntime(id string) harness.Runtime {
 	}
 	return s.catalogs[id]
 }
+func (s *Server) harnessDisplayName(id string) string {
+	if a := s.adapter(id); a != nil {
+		if name := strings.TrimSpace(a.Descriptor().Name); name != "" {
+			return name
+		}
+	}
+	return id
+}
 func (s *Server) inputHarness(in domain.Submission) (string, error) {
+	id, _, _, err := s.submissionHarness(in, false)
+	return id, err
+}
+func (s *Server) submissionHarness(in domain.Submission, allowSwitch bool) (string, bool, string, error) {
 	id := in.HarnessID
+	switching := false
+	fromID := ""
 	if in.SessionID != "" {
 		session, err := s.store.SessionRecord(in.SessionID)
 		if err != nil {
-			return "", err
+			return "", false, "", err
 		}
+		fromID = session.HarnessID
 		if id != "" && id != session.HarnessID {
-			return "", errors.New("session harness cannot change")
+			if !allowSwitch {
+				return "", false, "", errors.New("session harness cannot change")
+			}
+			switching = true
+		} else {
+			id = session.HarnessID
 		}
-		id = session.HarnessID
 		if id == "" {
-			return "", errors.New("saved session has no harness identity")
+			return "", false, "", errors.New("saved session has no harness identity")
 		}
 	} else if id == "" {
 		id = s.config.DefaultHarnessID
 	}
 	if s.adapter(id) == nil {
-		return "", fmt.Errorf("harness %q is unavailable", id)
+		return "", false, "", fmt.Errorf("harness %q is unavailable", id)
 	}
-	return id, nil
+	return id, switching, fromID, nil
 }
 func (s *Server) inputRuntime(in domain.Submission) (harness.Runtime, error) {
 	id, err := s.inputHarness(in)

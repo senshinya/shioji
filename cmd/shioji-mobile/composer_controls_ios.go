@@ -37,7 +37,7 @@ func (a *mobileApp) composerRuntimeStatus(c *ui.Context, parent *mygo.Window, ed
 						}
 						targetID := ""
 						if detail, ok := a.model.Details[editor.target.session]; ok && detail.Session.HarnessID != "" {
-							targetID = detail.Session.HarnessID
+							targetID = a.model.SessionHarnessID(detail.Session)
 						}
 						if targetID == "" {
 							targetID = a.model.HarnessID()
@@ -141,8 +141,9 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 	if unavailable {
 		modelControl.Description(domain.ModelUnavailableMessage).Tooltip(domain.ModelUnavailableMessage)
 	}
-	agents := m.Readiness.Harnesses
-	canChooseAgent := home && len(agents) > 1
+	allAgents := m.Readiness.Harnesses
+	agents := m.SwitchableHarnesses(target.session)
+	canChooseAgent := m.CanSwitchSessionHarness(target.session)
 	if config.Plan {
 		modelName += " · Plan"
 	}
@@ -150,9 +151,9 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 		modelName += " · Fast"
 	}
 	modelControl.Margin(0, mobileclient.ComposerModelSendGap, 0, 0).Value(modelName).KeepFocus().Menu(func(menu *ui.Menu) {
-		if len(agents) > 1 {
+		if len(allAgents) > 1 {
 			agentName := ready.HarnessID
-			for _, info := range agents {
+			for _, info := range allAgents {
 				if info.ID == target.harness && info.Name != "" {
 					agentName = info.Name
 					break
@@ -172,11 +173,15 @@ func (a *mobileApp) runControls(c *ui.Context, parent *mygo.Window, editor *mobi
 						continue
 					}
 					editor.Publish(m, target.key)
-					if err := m.SelectHarness(info.ID); err != nil {
+					if err := m.SelectSessionHarness(target.session, info.ID); err != nil {
 						m.Error = err.Error()
 					} else if info.ID != target.harness {
 						// Preserve the native document and discard queries for the previous Agent.
-						editor.target = a.draftTarget()
+						if right {
+							editor.target = a.parallelDraftTarget()
+						} else {
+							editor.target = a.draftTarget()
+						}
 						editor.query, editor.dismissed = mobileclient.ReferenceQuery{}, mobileclient.ReferenceQuery{}
 						editor.search, editor.insertion, editor.choices = nil, nil, nil
 					}

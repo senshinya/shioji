@@ -218,6 +218,17 @@ func (r *runtime) promptContent(ctx context.Context, input harness.TurnInput) ([
 		return nil, harness.Unsupported("nonblocking-question")
 	}
 	var blocks []contentBlock
+	if input.Handoff != nil && !input.Handoff.Empty() {
+		handoffText := input.Handoff.FormatText()
+		if r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext {
+			blocks = append(blocks, contentBlock{Type: "resource", Resource: &textResource{
+				URI: "shioji://handoff/context", MIMEType: "text/plain",
+				Text: handoffText,
+			}})
+		} else {
+			blocks = append(blocks, contentBlock{Type: "text", Text: handoffText})
+		}
+	}
 	if input.ForkContext != nil {
 		if !r.native.AgentCapabilities.PromptCapabilities.EmbeddedContext {
 			return nil, harness.Unsupported("portable-fork-context")

@@ -107,6 +107,9 @@ const (
 	// ShieldIconPath is a slender shield-check glyph for approvals and permissions.
 	ShieldIconPath = "M12 2.5 4.8 5.6v5.7c0 5.2 7.2 9.7 7.2 9.7s7.2-4.5 7.2-9.7V5.6ZM8.8 11.5l2.2 2.2 4.3-4.6"
 
+	// WarningIconPath is an exclamation triangle for warnings and error notices.
+	WarningIconPath = "M10 3l8 14H2zM10 7v4M10 14v.2"
+
 	// CopyIconPath is the stacked sheets glyph for copy actions.
 	CopyIconPath = "M7 3h9a1 1 0 0 1 1 1v10M4 6h9a1 1 0 0 1 1 1v10H3V7a1 1 0 0 1 1-1z"
 

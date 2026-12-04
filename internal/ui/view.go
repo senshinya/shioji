@@ -1221,6 +1221,10 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 			v.runMenu = runMenuClosed
 		}
 	}
+	canChooseAgent := v.Model.CanSwitchHarness()
+	if v.runMenu == runMenuHarnesses && !canChooseAgent {
+		v.runMenu = runMenuMain
+	}
 	open := v.runMenu != runMenuClosed
 	popover(c.Key("run-panel:"+key), trigger, &open, func(panel n.Element) {
 		phase := v.runMenu
@@ -1237,7 +1241,7 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 					}
 					n.Scroll(c).MaxHeight(300).FillWidth().Children(func() {
 						if phase == runMenuHarnesses {
-							for _, info := range v.Model.Readiness.Harnesses {
+							for _, info := range v.Model.SwitchableHarnesses(v.Model.SessionID) {
 								choice := control(c.Key(info.ID), 6).FillWidth().Height(28).PaddingX(8).Label(info.Name).Children(func() {
 									n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
 										n.Text(c, info.Name).MinWidth(0).Shrink(1).SingleLine().TooltipWhenTruncated(info.Name)
@@ -1295,7 +1299,7 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 					})
 					return
 				}
-				if v.Model.SessionID == "" && len(v.Model.Readiness.Harnesses) > 1 {
+				if canChooseAgent {
 					if settingRow(c, "Agent", agent+" ›").Disabled(v.Model.HasPendingInput()).Clicked() {
 						v.runMenu = runMenuHarnesses
 					}

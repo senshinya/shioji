@@ -23,6 +23,7 @@ type HarnessCapabilities struct {
 	Resume                bool `json:"resume,omitempty"`
 	Continue              bool `json:"continue"`
 	PortableFork          bool `json:"portableFork,omitempty"`
+	AcceptsHandoff        bool `json:"acceptsHandoff,omitempty"`
 	Fork                  bool `json:"fork"`
 	Restart               bool `json:"restart"`
 }

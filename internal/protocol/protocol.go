@@ -62,7 +62,8 @@ const Major = 2
 // Minor 62 creates isolated device-owned Agent profiles.
 // Minor 65 adds read-only owning-device Agent quota queries and push snapshots.
 // Minor 66 adds worker-proxied interactive PTY terminal streams.
-const Minor = 66
+// Minor 67 adds mid-session cross-Agent switching with bounded context handoff and history tools.
+const Minor = 67
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -81,6 +82,7 @@ const CustomAgentProfileMinor = 63
 const ProfileEffortsMinor = 64
 const QuotaMinor = 65
 const TerminalStreamMinor = 66
+const SessionHarnessSwitchMinor = 67
 
 type QuotaQuery struct {
 	HarnessID string `json:"harnessId"`

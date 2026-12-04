@@ -15,6 +15,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/localmcp"
 	"shioji/internal/systemexec"
 )
 
@@ -135,6 +136,7 @@ type runtime struct {
 	native        initialization
 	process       *rpc
 	bridge        *goalBridge
+	historyServer *localmcp.HistoryServer
 	callback      *callbackBridge
 	nativeYOLO    bool
 	direct        sync.Mutex // Serialize native configuration and binding.
@@ -256,6 +258,11 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 			if err != nil {
 				return nil, err
 			}
+			if options.HistoryReader != nil {
+				if hs, hsErr := localmcp.StartHistoryServer(options.HistoryReader); hsErr == nil {
+					r.historyServer = hs
+				}
+			}
 		}
 		r.ready.Capabilities = r.capabilities()
 		c.ready.Store(true)
@@ -276,6 +283,7 @@ func (r *runtime) capabilities() domain.HarnessCapabilities {
 		Fork: portable, PortableFork: portable, ConversationImport: r.historyAvailable(),
 		ToolServices: r.skillProfile != "", ToolServiceInspection: r.skillProfile != "",
 		HookManagement: r.skillProfile != "", HookInspection: r.skillProfile != "",
+		AcceptsHandoff: true,
 	}
 }
 
@@ -308,6 +316,14 @@ func (r *runtime) bind(ctx context.Context, s domain.Session, source string) (se
 	request := sessionRequest{SessionID: source, CWD: s.Context.CWD, MCPServers: []mcpHTTPServer{}, AdditionalDirectories: s.Context.AdditionalDirectories}
 	if r.bridge != nil {
 		request.MCPServers = append(request.MCPServers, r.bridge.server)
+	}
+	if r.historyServer != nil {
+		request.MCPServers = append(request.MCPServers, mcpHTTPServer{
+			Type:    "http",
+			Name:    localmcp.HistoryServiceName,
+			URL:     r.historyServer.URL,
+			Headers: []mcpHeader{{Name: "Authorization", Value: r.historyServer.AuthHeader()}},
+		})
 	}
 	if err := r.process.call(ctx, method, request, &result); err != nil {
 		return result, setupError(err)
@@ -540,9 +556,9 @@ func (r *runtime) Done() <-chan struct{} {
 func (r *runtime) Close(ctx context.Context) error {
 	if r.process == nil {
 		r.close.Do(func() { close(r.done) })
-		return nil
+		return r.historyServer.Close()
 	}
-	return errors.Join(r.callback.close(), r.closeProcess(ctx), r.bridge.close(ctx))
+	return errors.Join(r.callback.close(), r.closeProcess(ctx), r.bridge.close(ctx), r.historyServer.Close())
 }
 
 func (r *runtime) closeProcess(ctx context.Context) error {

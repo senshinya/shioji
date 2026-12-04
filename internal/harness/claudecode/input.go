@@ -19,10 +19,28 @@ import (
 )
 
 func inputBlocks(in harness.TurnInput, attachmentDir string) ([]map[string]any, error) {
-	if len(in.Skills) != 0 || in.Goal != nil || in.ForkContext != nil || in.QuestionReply != nil {
+	if len(in.Skills) != 0 || in.Goal != nil || in.QuestionReply != nil {
 		return nil, harness.Unsupported("claude-structured-input")
 	}
 	var out []map[string]any
+	if in.Handoff != nil && !in.Handoff.Empty() {
+		out = append(out, map[string]any{"type": "text", "text": in.Handoff.FormatText()})
+	} else if in.ForkContext != nil && len(in.ForkContext.Entries) > 0 {
+		var b strings.Builder
+		b.WriteString("[Shioji Session Context Handoff]\nEarlier conversation prefix:\n")
+		for _, entry := range in.ForkContext.Entries {
+			role := strings.TrimSpace(entry.Role)
+			if role == "" {
+				role = "assistant"
+			}
+			b.WriteString("\n[")
+			b.WriteString(role)
+			b.WriteString("]\n")
+			b.WriteString(entry.Text)
+			b.WriteByte('\n')
+		}
+		out = append(out, map[string]any{"type": "text", "text": b.String()})
+	}
 	if text := strings.TrimSpace(in.Text); text != "" {
 		// Only the adapter may issue native session commands.
 		command := strings.Fields(text)[0]

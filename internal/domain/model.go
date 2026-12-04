@@ -344,6 +344,7 @@ type Turn struct {
 	Retry        *TurnRetry     `json:"retry,omitempty"`
 	Failure      *TurnFailure   `json:"failure,omitempty"`
 	Presentation string         `json:"presentation,omitempty"`
+	HarnessID    string         `json:"harnessId,omitempty"`
 	Model        string         `json:"model,omitempty"`
 	Order        int64          `json:"order"`
 	ID           string         `json:"id"`

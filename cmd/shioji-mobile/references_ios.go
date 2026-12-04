@@ -43,7 +43,7 @@ func (a *mobileApp) parallelDraftTarget() mobileDraftTarget {
 		return mobileDraftTarget{}
 	}
 	return mobileDraftTarget{key: "session:" + s.ID, session: s.ID, workspace: s.WorkspaceID,
-		device: a.model.Snapshot.DeviceID, harness: s.HarnessID, queueEdit: a.model.ActiveQueueEdit(s.ID).Token}
+		device: a.model.Snapshot.DeviceID, harness: a.model.SessionHarnessID(s), queueEdit: a.model.ActiveQueueEdit(s.ID).Token}
 }
 
 func (a *mobileApp) openReferences(parent *mygo.Window, target mobileDraftTarget, skillsAvailable bool, choose func(mobileclient.DraftReference) error) {

@@ -155,6 +155,7 @@ func (s *Server) reclaimRuntime(id string, now time.Time, pressure bool, parent 
 	// generation and resumes the same opaque history reference through adapter.
 	s.runtimeMu.Lock()
 	delete(s.runtimes, id)
+	delete(s.runtimeHarnesses, id)
 	delete(s.runtimeCatalogs, id)
 	delete(s.runtimeEvents, id)
 	s.runtimeMu.Unlock()

@@ -110,6 +110,8 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS hook_operations (id TEXT PRIMARY KEY, body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS schedule_runs (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE, state TEXT NOT NULL, body BLOB NOT NULL, input BLOB);
+ CREATE TABLE IF NOT EXISTS session_harness_bindings (session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, harness_id TEXT NOT NULL, thread_id TEXT NOT NULL, last_synced_turn_order INTEGER NOT NULL DEFAULT 0, invalidated INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(session_id,harness_id));
+ CREATE TABLE IF NOT EXISTS session_harness_switches (operation_id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, body BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS schedule_run_history ON schedule_runs(schedule_id);
  CREATE UNIQUE INDEX IF NOT EXISTS schedule_one_waiting ON schedule_runs(schedule_id) WHERE state='queued';
  CREATE UNIQUE INDEX IF NOT EXISTS schedule_one_active ON schedule_runs(schedule_id) WHERE state IN ('starting','running','approval','unknown');
@@ -118,7 +120,7 @@ func Open(path string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS work_inputs_unsettled_session ON work_inputs(session_id) WHERE json_extract(body,'$.state') IN ('accepted','dispatched','indeterminate') AND COALESCE(json_extract(body,'$.executionStopped'),0)=0;
  CREATE INDEX IF NOT EXISTS history_active_source ON history_operations(json_extract(body,'$.source.id')) WHERE json_extract(body,'$.state') IN ('prepared','forked');
  CREATE INDEX IF NOT EXISTS history_active_session ON history_operations(json_extract(body,'$.session.id')) WHERE json_extract(body,'$.state') IN ('prepared','forked');
- PRAGMA user_version=17;`)
+ PRAGMA user_version=18;`)
 	if err != nil {
 		tx.Rollback()
 		return fail(err)
@@ -405,6 +407,10 @@ func submissionDigest(in domain.Submission) string {
 }
 
 func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, launch ...domain.LaunchContext) (domain.Operation, error) {
+	return s.acceptLockedWithSwitch(in, queueRevision, immediate, acceptedHarness, received, managedGoal, [2]string{}, launch...)
+}
+
+func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64, immediate bool, acceptedHarness string, received bool, managedGoal *domain.Goal, switchNames [2]string, launch ...domain.LaunchContext) (domain.Operation, error) {
 	var none domain.Operation
 	if in.ValidateContent() != nil || in.OperationID == "" {
 		return none, errors.New("submission requires an operation ID and 1–131072 bytes of text")
@@ -453,6 +459,7 @@ func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediat
 		return none, errors.New("restore the workspace before sending")
 	}
 	var session domain.Session
+	var switchPlan *HarnessSwitchPlan
 	if in.SessionID != "" {
 		session, err = load[domain.Session](s.db.QueryRow("SELECT body FROM sessions WHERE id=?", in.SessionID))
 		if err != nil {
@@ -479,6 +486,31 @@ func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediat
 			session.Context = accepted
 			session.GitBranch, session.GitHead = accepted.Branch, accepted.Head
 		}
+		switchingHarness := acceptedHarness != "" && session.HarnessID != "" && acceptedHarness != session.HarnessID
+		if switchingHarness {
+			if queued != nil || in.Continue || continuing || session.Goal.Active() || session.ExecutionGuard != "" {
+				return none, errors.New("当前状态不允许切换 Agent")
+			}
+			if busy, e := hasActiveWork(s.db, session.ID); e != nil {
+				return none, e
+			} else if busy {
+				return none, errors.New("存在仍在运行的子 Agent 或后台任务，暂不能切换 Agent")
+			}
+			var hasPendingReq bool
+			if err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM requests WHERE session_id=? AND json_extract(body,'$.state') IN ('pending','submitting'))`, session.ID).Scan(&hasPendingReq); err != nil {
+				return none, err
+			}
+			if hasPendingReq {
+				return none, errors.New("存在待处理的审批或提问，暂不能切换 Agent")
+			}
+			q, e := s.queueLocked(session.ID)
+			if e != nil {
+				return none, e
+			}
+			if len(q.Items) > 0 {
+				return none, errors.New("存在待发队列，请先清空后再切换 Agent")
+			}
+		}
 		if queued == nil {
 			q, e := s.queueLocked(session.ID)
 			if e != nil {
@@ -502,7 +534,48 @@ func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediat
 			goal.ContinueFrom, goal.RunID = "", in.OperationID
 			session.Goal = &goal
 		}
-		if session.Config.Model != in.Config.Model {
+		if switchingHarness {
+			var maxOrder int64
+			if err = s.db.QueryRow("SELECT COALESCE(MAX(json_extract(body,'$.order')),0) FROM turns WHERE session_id=?", session.ID).Scan(&maxOrder); err != nil {
+				return none, err
+			}
+			prevFromBinding, hadPrevFrom, e := loadHarnessBinding(s.db, session.ID, session.HarnessID)
+			if e != nil {
+				return none, e
+			}
+			targetBinding, hadTarget, e := loadHarnessBinding(s.db, session.ID, acceptedHarness)
+			if e != nil {
+				return none, e
+			}
+			plan := &HarnessSwitchPlan{
+				OperationID:             in.OperationID,
+				SessionID:               session.ID,
+				FromHarnessID:           session.HarnessID,
+				FromHarnessName:         switchNames[0],
+				ToHarnessID:             acceptedHarness,
+				ToHarnessName:           switchNames[1],
+				PrevThreadID:            session.ThreadID,
+				PrevConfig:              session.Config,
+				PrevUsageAfterTurnOrder: session.ContextUsageAfterTurnOrder,
+				HadPrevFromBinding:      hadPrevFrom,
+				PrevFromBinding:         prevFromBinding,
+				MaxTurnOrder:            maxOrder,
+				HandoffMode:             domain.HandoffModeFull,
+			}
+			if hadTarget && !targetBinding.Invalidated && targetBinding.ThreadID != "" {
+				plan.TargetHadBinding = true
+				plan.TargetThreadID = targetBinding.ThreadID
+				plan.HandoffMode = domain.HandoffModeDelta
+				plan.HandoffAfterOrder = targetBinding.LastSyncedTurnOrder
+				session.ThreadID = targetBinding.ThreadID
+			} else {
+				session.ThreadID = ""
+			}
+			session.HarnessID = acceptedHarness
+			session.ContextUsage = nil
+			session.ContextUsageAfterTurnOrder = maxOrder
+			switchPlan = plan
+		} else if session.Config.Model != in.Config.Model {
 			session.ContextUsage = nil
 			if err = s.db.QueryRow("SELECT COALESCE(MAX(json_extract(body,'$.order')),0) FROM turns WHERE session_id=?", session.ID).Scan(&session.ContextUsageAfterTurnOrder); err != nil {
 				return none, err
@@ -561,6 +634,28 @@ func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediat
 	if _, err = tx.Exec("INSERT INTO operations(id,session_id,state,digest,kind) VALUES(?,?,?,?,?)", op.ID, op.SessionID, op.State, digest, op.Kind); err != nil {
 		return none, err
 	}
+	if switchPlan != nil {
+		if switchPlan.PrevThreadID != "" {
+			if err = saveHarnessBinding(tx, domain.SessionHarnessBinding{
+				SessionID:           session.ID,
+				HarnessID:           switchPlan.FromHarnessID,
+				ThreadID:            switchPlan.PrevThreadID,
+				LastSyncedTurnOrder: switchPlan.MaxTurnOrder,
+				Invalidated:         false,
+				UpdatedAt:           time.Now().UTC(),
+			}); err != nil {
+				return none, err
+			}
+		}
+		var nextPos int64
+		if err = tx.QueryRow("SELECT COALESCE(MAX(position),0)+1 FROM items WHERE session_id=?", session.ID).Scan(&nextPos); err != nil {
+			return none, err
+		}
+		switchPlan.NoticeOrder = nextPos
+		if _, err = tx.Exec("INSERT INTO session_harness_switches(operation_id,session_id,body) VALUES(?,?,?)", op.ID, session.ID, blob(switchPlan)); err != nil {
+			return none, err
+		}
+	}
 	if _, err = tx.Exec("DELETE FROM submission_git_preparation WHERE operation_id=?", op.ID); err != nil {
 		return none, err
 	}
@@ -580,7 +675,11 @@ func (s *Store) acceptLocked(in domain.Submission, queueRevision int64, immediat
 		if in.QuestionReply != nil {
 			item.ReplyTo = in.QuestionReply.QuestionID
 		}
-		if err = putItem(tx, session.ID, item); err != nil {
+		if switchPlan != nil && switchPlan.NoticeOrder > 0 {
+			if err = putItemAt(tx, session.ID, item, switchPlan.NoticeOrder+1); err != nil {
+				return none, err
+			}
+		} else if err = putItem(tx, session.ID, item); err != nil {
 			return none, err
 		}
 	}
@@ -691,8 +790,11 @@ func putItem(tx *sql.Tx, sid string, item *domain.Item) error {
 			item.SentAt = &now
 		}
 	}
+	return putItemAt(tx, sid, item, pos)
+}
+func putItemAt(tx *sql.Tx, sid string, item *domain.Item, pos int64) error {
 	item.Order = pos
-	_, err = tx.Exec("INSERT INTO items VALUES(?,?,?,?) ON CONFLICT(session_id,id) DO UPDATE SET body=excluded.body", sid, item.ID, pos, blob(item))
+	_, err := tx.Exec("INSERT INTO items VALUES(?,?,?,?) ON CONFLICT(session_id,id) DO UPDATE SET body=excluded.body", sid, item.ID, pos, blob(item))
 	return err
 }
 func (s *Store) Apply(sid string, e domain.Event) (domain.Event, error) {

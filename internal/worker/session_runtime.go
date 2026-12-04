@@ -59,17 +59,25 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 		return nil, errors.New("session harness unavailable")
 	}
 	if r := s.currentRuntime(id); r != nil && r.ExecutionReady() {
+		s.runtimeMu.RLock()
+		currentHarness := s.runtimeHarnesses[id]
+		s.runtimeMu.RUnlock()
+		harnessChanged := currentHarness != "" && currentHarness != d.Session.HarnessID
 		permissionRestart := false
-		if live, ok := r.(harness.LivePermissionRuntime); ok {
-			permissionRestart = live.PermissionRequiresRestart(d.Session.Config)
+		if !harnessChanged {
+			if live, ok := r.(harness.LivePermissionRuntime); ok {
+				permissionRestart = live.PermissionRequiresRestart(d.Session.Config)
+			}
 		}
-		replace := permissionRestart
-		if pending, ok := r.(harness.PendingRuntime); ok {
-			replace = replace || pending.PendingOperations() != 0
+		replace := harnessChanged || permissionRestart
+		if !harnessChanged {
+			if pending, ok := r.(harness.PendingRuntime); ok {
+				replace = replace || pending.PendingOperations() != 0
+			}
 		}
 		source, tracked := adapter.(harness.CatalogVersion)
 		running, captured := r.(harness.CatalogVersion)
-		if tracked && captured {
+		if !harnessChanged && tracked && captured {
 			transition := s.sessionTransitions[id]
 			s.dispatchMu.Unlock()
 			installed, e := source.CatalogVersion()
@@ -121,6 +129,9 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 			return nil, e
 		}
 		if busy || d.Session.Goal.Active() {
+			if harnessChanged {
+				return nil, errors.New("当前会话仍在运行，暂不可切换 Agent")
+			}
 			if permissionRestart {
 				return nil, errPermissionRuntimeBusy
 			}
@@ -130,6 +141,9 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 		// pending forms retain the process that owns their protocol lifecycle.
 		for _, turn := range d.Turns {
 			if turn.Status.Active() {
+				if harnessChanged {
+					return nil, errors.New("当前会话仍在运行，暂不可切换 Agent")
+				}
 				if permissionRestart {
 					return nil, errPermissionRuntimeBusy
 				}
@@ -138,6 +152,9 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 		}
 		for _, request := range d.Requests {
 			if request.State.AwaitingResolution() {
+				if harnessChanged {
+					return nil, errors.New("当前会话有待处理的请求，暂不可切换 Agent")
+				}
 				if permissionRestart {
 					return nil, errPermissionRuntimeBusy
 				}
@@ -286,8 +303,12 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 	if startup != nil && latest.Session.ThreadID == "" && latest.Session.Origin == nil {
 		initial = &latest.Session.Config
 	}
+	var historyReader domain.HistoryReader
+	if bindings, bErr := s.store.SessionHarnessBindings(id); (bErr == nil && len(bindings) > 0) || latest.Session.PortableFork {
+		historyReader = s.store.HistoryReader(id, 0)
+	}
 	go func() {
-		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
+		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, HistoryReader: historyReader, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
 			return s.importOutputResource(d.Session.HarnessID, id, image)
 		}, OnMessage: func(ctx context.Context, input harness.IncomingMessage) error {
 			if !accepting.Load() {
@@ -387,6 +408,7 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 
 	s.runtimeMu.Lock()
 	s.runtimes[id] = r
+	s.runtimeHarnesses[id] = d.Session.HarnessID
 	s.runtimeMu.Unlock()
 	s.mu.Lock()
 	delete(s.bound, id)

@@ -159,6 +159,9 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 			return err
 		}
 		if session.ExecutionGuard == "" {
+			if err := rollbackHarnessSwitch(tx, op.ID, &session); err != nil {
+				return err
+			}
 			session.Status, session.Error = outcome.Execution, message
 			if changedImport && session.Origin != nil && session.ThreadID == "" {
 				session.Origin.ResumeRef, session.Origin.Reason = "", message
@@ -166,6 +169,15 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 			if err := saveCompletionSession(tx, &session); err != nil {
 				return err
 			}
+		}
+	}
+	if state == domain.OperationConfirmed && op.Kind == ordinarySubmissionKind {
+		session, err := load[domain.Session](tx.QueryRow("SELECT body FROM sessions WHERE id=?", op.SessionID))
+		if err != nil {
+			return err
+		}
+		if err := finalizeHarnessSwitch(tx, op.ID, turn, session); err != nil {
+			return err
 		}
 	}
 	if state == domain.OperationIndeterminate || state == domain.OperationRejected && op.Kind != steerSubmissionKind {
@@ -249,6 +261,9 @@ func rejectUnhandedInput(tx *sql.Tx, op domain.Operation, message string, status
 		return err
 	}
 	if session.Status == domain.ExecutionStarting && session.ExecutionGuard == "" {
+		if err := rollbackHarnessSwitch(tx, op.ID, &session); err != nil {
+			return err
+		}
 		session.Status, session.Error = status, message
 		if err := saveCompletionSession(tx, &session); err != nil {
 			return err

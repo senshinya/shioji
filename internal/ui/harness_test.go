@@ -143,3 +143,61 @@ func TestRunMenuUsesSelectedHarnessCatalogAndHidesUnsupportedControls(t *testing
 		t.Fatal("permission label did not come from catalog", ui.Texts())
 	}
 }
+
+func TestSessionRunMenuAllowsMidSessionHarnessSwitch(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.SessionHarnessSwitchMinor
+	m.Readiness = domain.Readiness{HarnessID: "alpha", Harnesses: []domain.HarnessInfo{
+		{ID: "alpha", Name: "Alpha Agent", State: domain.RuntimeReady,
+			Models:      []domain.Model{{ID: "a", Name: "A model", Default: true}},
+			Permissions: []string{"limited"},
+			Capabilities: domain.HarnessCapabilities{AcceptsHandoff: true}},
+		{ID: "beta", Name: "Beta Agent", State: domain.RuntimeReady,
+			Models:            []domain.Model{{ID: "b", Name: "B model", Default: true}},
+			Permissions:       []string{"ask"},
+			PermissionChoices: []domain.OptionChoice{{ID: "ask", Name: "先询问"}},
+			Capabilities:      domain.HarnessCapabilities{AcceptsHandoff: true}},
+		{ID: "gamma", Name: "Gamma Agent", State: domain.RuntimeReady,
+			Models:       []domain.Model{{ID: "g", Name: "G model", Default: true}},
+			Permissions:  []string{"default"},
+			Capabilities: domain.HarnessCapabilities{AcceptsHandoff: false}},
+	}}
+	sid := m.SessionID
+	for i := range m.Snapshot.Sessions {
+		if m.Snapshot.Sessions[i].ID == sid {
+			m.Snapshot.Sessions[i].HarnessID = "alpha"
+			m.Snapshot.Sessions[i].Status = domain.ExecutionCompleted
+			m.Snapshot.Sessions[i].Config = domain.RunConfig{Model: "a", Permission: "limited"}
+		}
+	}
+	if d, ok := m.Details[sid]; ok {
+		d.Session.HarnessID = "alpha"
+		d.Session.Status = domain.ExecutionCompleted
+		d.Session.Config = domain.RunConfig{Model: "a", Permission: "limited"}
+		m.Details[sid] = d
+	}
+	m.Drafts["session:"+sid] = "keep session draft"
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+
+	if err := ui.Click("运行配置"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if err := ui.Click("Agent"); err != nil {
+		t.Fatal("expected Agent row to be clickable on idle session:", err)
+	}
+	ui.Advance(configurationTabDuration)
+	if !ui.HasText("Beta Agent") || ui.HasText("Gamma Agent") {
+		t.Fatalf("expected Beta Agent and no Gamma Agent in session switch menu, got %v", ui.Texts())
+	}
+	if err := ui.Click("Beta Agent"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if m.HarnessID() != "beta" || m.Config().Model != "b" || m.Drafts["session:"+sid] != "keep session draft" {
+		t.Fatalf("mid-session Agent switch failed: harness=%q cfg=%+v draft=%q", m.HarnessID(), m.Config(), m.Drafts["session:"+sid])
+	}
+}

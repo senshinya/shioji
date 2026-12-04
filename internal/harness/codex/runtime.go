@@ -19,6 +19,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/codex/wire"
+	"shioji/internal/harness/localmcp"
 	"shioji/internal/managedexec"
 )
 
@@ -37,6 +38,7 @@ type Options struct {
 	OnEvent          func(domain.Event) error
 	Scope            *managedexec.Scope
 	Executor         *Executor
+	HistoryReader    domain.HistoryReader
 }
 type Runtime struct {
 	profileID        string
@@ -47,6 +49,7 @@ type Runtime struct {
 	account          *domain.RuntimeAccount
 	apiPreset        *apiPreset
 	desktop          *desktopBridge
+	historyServer    *localmcp.HistoryServer
 	cmd              *exec.Cmd
 	stdin            io.WriteCloser
 	writeOnce        sync.Once
@@ -104,6 +107,16 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	r.normalizer.workContinue = r.supports("turn/start")
 	if opts.authentication {
 		r.loginEvents = make(chan json.RawMessage, 8)
+	}
+	if opts.HistoryReader != nil {
+		if srv, srvErr := localmcp.StartHistoryServer(opts.HistoryReader); srvErr == nil {
+			r.historyServer = srv
+			defer func() {
+				if r.cmd == nil && r.historyServer != nil {
+					_ = r.historyServer.Close()
+				}
+			}()
+		}
 	}
 	if opts.OnMessage != nil {
 		node, nodeErr := lookPathEnvironment("node", env)
@@ -760,9 +773,9 @@ func (r *Runtime) bindThread(thread, session string, fresh bool, name *string) e
 	return r.emit([]domain.Event{{SessionID: session, Type: "session.title", Text: boundedTo(strings.TrimSpace(*name), 4<<10)}})
 }
 func (r *Runtime) Submit(ctx context.Context, s domain.Session, operationID, text string, attachments ...AttachmentInput) (string, error) {
-	return r.submit(ctx, s, operationID, text, attachments, nil, nil)
+	return r.submit(ctx, s, operationID, "", text, attachments, nil, nil)
 }
-func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
+func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID, handoffText, text string, attachments []AttachmentInput, skills []domain.SkillReference, beforeWrite func() error) (string, error) {
 	if err := r.Validate(s.Config); err != nil {
 		return "", err
 	}
@@ -781,6 +794,9 @@ func (r *Runtime) submit(ctx context.Context, s domain.Session, operationID, tex
 	input = append(input, skillInputs(skills)...)
 	if err != nil {
 		return "", err
+	}
+	if strings.TrimSpace(handoffText) != "" {
+		input = append([]wire.Input{{Type: "text", Text: handoffText}}, input...)
 	}
 	params := wire.TurnParams{ThreadID: s.ThreadID, Input: input, ClientUserMessageID: "input:" + operationID, Model: s.Config.Model, Effort: s.Config.Effort, ApprovalPolicy: approval, SandboxPolicy: policy}
 	params.Environments = r.executionEnvironment(s)
@@ -900,6 +916,9 @@ func (r *Runtime) close(ctx context.Context) error {
 	}
 	if r.desktop != nil {
 		r.desktop.close()
+	}
+	if r.historyServer != nil {
+		_ = r.historyServer.Close()
 	}
 	r.stdin.Close()
 	if r.scope != nil && !r.scope.ForceAllowed() {

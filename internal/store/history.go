@@ -231,6 +231,14 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 	target.ContextUsage = nil
 	target.ContextUsageAfterTurnOrder = 0
 	target.ThreadID = op.ThreadID
+	if !portable && !op.Input.Restart {
+		if other, e := prefixHasOtherHarness(tx, source.ID, op.KeepOrder, source.HarnessID); e != nil {
+			return op, e
+		} else if other {
+			portable = true
+			target.ThreadID = ""
+		}
+	}
 	target.PortableFork = portable
 	target.Completion = nil
 	if op.Input.Restart {
@@ -277,6 +285,9 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 		}
 	}
 	if op.Input.Restart {
+		if err = invalidateHarnessBindingsAfter(tx, target.ID, op.KeepOrder); err != nil {
+			return op, err
+		}
 		for _, table := range []string{"turns", "requests"} {
 			col := "id"
 			if table == "requests" {
@@ -371,8 +382,8 @@ func HistoryPending(op domain.HistoryOperation) error {
 
 func putTurn(tx *sql.Tx, sid string, turn *domain.Turn) error {
 	var ordinal int64
-	var stopReason string
-	err := tx.QueryRow("SELECT COALESCE(json_extract(body,'$.order'),0), COALESCE(json_extract(body,'$.stopReason'),'') FROM turns WHERE session_id=? AND id=?", sid, turn.ID).Scan(&ordinal, &stopReason)
+	var stopReason, existingHarness string
+	err := tx.QueryRow("SELECT COALESCE(json_extract(body,'$.order'),0), COALESCE(json_extract(body,'$.stopReason'),''), COALESCE(json_extract(body,'$.harnessId'),'') FROM turns WHERE session_id=? AND id=?", sid, turn.ID).Scan(&ordinal, &stopReason, &existingHarness)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -387,6 +398,13 @@ func putTurn(tx *sql.Tx, sid string, turn *domain.Turn) error {
 	if ordinal == 0 {
 		if err = tx.QueryRow("SELECT COALESCE(MAX(json_extract(body,'$.order')),0)+1 FROM turns WHERE session_id=?", sid).Scan(&ordinal); err != nil {
 			return err
+		}
+	}
+	if turn.HarnessID == "" {
+		if existingHarness != "" {
+			turn.HarnessID = existingHarness
+		} else {
+			_ = tx.QueryRow("SELECT COALESCE(json_extract(body,'$.harnessId'),'') FROM sessions WHERE id=?", sid).Scan(&turn.HarnessID)
 		}
 	}
 	turn.Order = ordinal

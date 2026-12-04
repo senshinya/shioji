@@ -147,6 +147,15 @@ func mobileSystemNoticeTone(level string, p colors) ui.Color {
 	}
 }
 
+func mobileIsBoundarySystemNotice(category string) bool {
+	switch category {
+	case "compaction", "harness_switch", "model_rerouted":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 	notice := item.SystemNotice
 	if notice == nil {
@@ -174,20 +183,36 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 	if actionLabel == "" {
 		actionLabel = "打开链接"
 	}
+	symbol := infoSymbol
+	switch notice.Category {
+	case "hook":
+		symbol = terminalSymbol
+	case "mcp_signin":
+		symbol = keySymbol
+	}
+	boundary := mobileIsBoundarySystemNotice(notice.Category)
 
 	ui.Column(c.Key("system-notice")).FillWidth().Gap(4).Padding(6, 0).Transition(mobilePanelTransition).Children(func() {
-		ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Column(c.Key("rule-left")).Width(16).Height(1).Background(p.line).Shrink(0)
-			ui.Icon(c.Key("icon"), infoSymbol).Size(12, 12).TextColor(tone).Shrink(0).PassThrough()
-			oneLine(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).Shrink(1)
-			if delta != "" {
-				oneLine(c.Key("delta"), delta, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
-			}
-			if trigger != "" {
-				oneLine(c.Key("trigger"), trigger, mobileToolTextSize, p.secondary).Shrink(0)
-			}
-			ui.Column(c.Key("rule-right")).Grow(1).MinWidth(12).Height(1).Background(p.line)
-		})
+		if boundary {
+			ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Column(c.Key("rule-left")).Width(16).Height(1).Background(p.line).Shrink(0)
+				ui.Icon(c.Key("icon"), symbol).Size(12, 12).TextColor(tone).Shrink(0).PassThrough()
+				oneLine(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).Shrink(1)
+				if delta != "" {
+					oneLine(c.Key("delta"), delta, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
+				}
+				if trigger != "" {
+					oneLine(c.Key("trigger"), trigger, mobileToolTextSize, p.secondary).Shrink(0)
+				}
+				ui.Column(c.Key("rule-right")).Grow(1).MinWidth(12).Height(1).Background(p.line)
+			})
+		} else {
+			font := ui.Font{Size: mobileToolTextSize * c.Preferences().TextScale, Weight: 500}
+			ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
+				alignedSymbol(c.Key("icon"), symbol, title, font, 14, tone)
+				label(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).MinWidth(0).Grow(1).Selectable()
+			})
+		}
 		detail := strings.TrimSpace(notice.Detail)
 		if detail == "" && item.Text != "" && item.Text != title {
 			detail = strings.TrimSpace(item.Text)

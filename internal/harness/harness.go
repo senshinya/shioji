@@ -33,6 +33,7 @@ type HistoryBoundary struct {
 
 type TurnInput struct {
 	ForkContext   *domain.ForkContext
+	Handoff       *domain.ContextHandoff
 	Goal          *domain.GoalProgress
 	Objective     string
 	Text          string
@@ -162,7 +163,10 @@ type StartOptions struct {
 	// Adapters translate source encodings before calling this; journals carry only
 	// the returned immutable reference, never bytes or a runtime storage path.
 	ImportResource func(OutputResource) (domain.Attachment, error)
-	OnMessage      func(context.Context, IncomingMessage) error
+	// HistoryReader gives the session runtime bounded, read-only access to
+	// persisted turns in the same session for cross-harness context recall.
+	HistoryReader domain.HistoryReader
+	OnMessage     func(context.Context, IncomingMessage) error
 	Scope          *managedexec.Scope
 	OnEvent        func(domain.Event) error
 	OnStart        func(int) error

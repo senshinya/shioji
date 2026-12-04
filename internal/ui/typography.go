@@ -18,6 +18,7 @@ var (
 	transcriptCheckIcon     = newTranscriptIcon(conversationui.CheckIconPath)
 	transcriptQuestionIcon  = newTranscriptIcon(conversationui.QuestionIconPath)
 	transcriptShieldIcon    = newTranscriptIcon(conversationui.ShieldIconPath)
+	transcriptWarningIcon   = newTranscriptIcon(conversationui.WarningIconPath)
 	transcriptSearchIcon    = newTranscriptIcon(conversationui.SearchIconPath)
 	transcriptWebIcon       = newTranscriptIcon(conversationui.WebIconPath)
 	transcriptMCPIcon       = newTranscriptIcon(conversationui.MCPIconPath)

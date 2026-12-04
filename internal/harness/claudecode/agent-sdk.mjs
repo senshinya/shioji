@@ -7,6 +7,12 @@ import { pathToFileURL } from "node:url";
 const { query } = await import(pathToFileURL(process.argv.at(-1)).href);
 const goalService = "shioji_goal";
 const goalTool = "mcp__shioji_goal__report_goal";
+const historyService = "shioji_history";
+const historyTools = new Set([
+  "mcp__shioji_history__shioji_history_list",
+  "mcp__shioji_history__shioji_history_search",
+  "mcp__shioji_history__shioji_history_read",
+]);
 
 async function emit(message) {
   if (!process.stdout.write(JSON.stringify(message) + "\n")) {
@@ -82,6 +88,9 @@ async function run() {
             return { behavior: "deny", message: "Tool request cancelled." };
           }
           if (name === goalTool && connection.goalKey && input.key === connection.goalKey) {
+            return { behavior: "allow", updatedInput: input };
+          }
+          if (historyTools.has(name)) {
             return { behavior: "allow", updatedInput: input };
           }
           const id = randomUUID();
@@ -188,7 +197,7 @@ async function run() {
     }
     return connection.session.mcpServerStatus().then((servers) => {
       if (closed || active !== connection || connection.revision !== revision) return;
-      return emit({ type: "mcp_status", session_id: connection.thread, mcp_revision: revision, servers: servers.filter(({ name }) => name !== goalService).map(({ name, status, tools }) => ({
+      return emit({ type: "mcp_status", session_id: connection.thread, mcp_revision: revision, servers: servers.filter(({ name }) => name !== goalService && name !== historyService).map(({ name, status, tools }) => ({
         name, status, tools: tools?.map(({ name, description }) => ({ name, description })),
       })) });
     }).catch(() => {});

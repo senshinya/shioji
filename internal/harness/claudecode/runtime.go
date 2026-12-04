@@ -23,6 +23,7 @@ import (
 
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/localmcp"
 )
 
 //go:embed agent-sdk.mjs
@@ -62,6 +63,7 @@ type runtime struct {
 	mcp                 map[string]mcpObservation
 	mcpRevision         string
 	goalServer          *goalServer
+	historyServer       *localmcp.HistoryServer
 	work                map[string]domain.WorkActivity
 	workRunIDs          map[string]string
 	foregroundWork      map[string]foregroundWorkInfo
@@ -507,6 +509,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		return errors.New("无法启动 Claude Code")
 	}
 	r.process, r.input, r.session, r.launchedPermission, r.stopProxy = process, input, s, permission, stopProxy
+	tools = r.withHistoryMCPLocked(tools)
 	r.mu.Unlock()
 
 	model := r.config.Model
@@ -651,6 +654,7 @@ func (r *runtime) beginPrompt(ctx context.Context, operation string, input prepa
 	if err != nil {
 		return "", nil, &harness.DeliveryError{Message: err.Error()}
 	}
+	tools = r.withHistoryMCPLocked(tools)
 	if input.Goal != nil && r.goalServer == nil {
 		r.goalServer, err = r.openGoalServer()
 		if err != nil {
@@ -845,8 +849,16 @@ func (r *runtime) Close(ctx context.Context) error {
 	}
 	r.closing = true
 	process, input := r.process, r.input
+	var historyServer *localmcp.HistoryServer
+	if process == nil {
+		historyServer = r.historyServer
+		r.historyServer = nil
+	}
 	r.mu.Unlock()
 	if process == nil {
+		if historyServer != nil {
+			_ = historyServer.Close()
+		}
 		r.stopOnce.Do(func() { close(r.done) })
 		return nil
 	}
@@ -867,6 +879,33 @@ func (r *runtime) Close(ctx context.Context) error {
 		}
 		return ctx.Err()
 	}
+}
+
+func (r *runtime) withHistoryMCPLocked(tools map[string]json.RawMessage) map[string]json.RawMessage {
+	if r.title || r.opts.HistoryReader == nil {
+		return tools
+	}
+	if r.historyServer == nil {
+		srv, err := localmcp.StartHistoryServer(r.opts.HistoryReader)
+		if err != nil {
+			return tools
+		}
+		r.historyServer = srv
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":    "http",
+		"url":     r.historyServer.URL,
+		"headers": map[string]string{"Authorization": r.historyServer.AuthHeader()},
+	})
+	if err != nil {
+		return tools
+	}
+	out := make(map[string]json.RawMessage, len(tools)+1)
+	for k, v := range tools {
+		out[k] = v
+	}
+	out[localmcp.HistoryServiceName] = raw
+	return out
 }
 
 func (r *runtime) emit(e domain.Event) error {
@@ -923,6 +962,10 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 	r.mu.Lock()
 	if r.goalServer != nil {
 		_ = r.goalServer.server.Close()
+	}
+	if r.historyServer != nil {
+		_ = r.historyServer.Close()
+		r.historyServer = nil
 	}
 
 	unexpected, bound := !r.closing || eventErr != nil, r.session.ID != ""

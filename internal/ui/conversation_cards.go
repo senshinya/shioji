@@ -94,9 +94,9 @@ func nonExecutionLabel(kind string) string {
 func systemNoticeTone(level string, t *n.Theme) (n.Color, *n.SVG) {
 	switch level {
 	case "error":
-		return t.Danger, transcriptShieldIcon
+		return t.Danger, transcriptWarningIcon
 	case "warning":
-		return t.Warning, transcriptShieldIcon
+		return t.Warning, transcriptWarningIcon
 	case "success":
 		return t.Success, transcriptCheckIcon
 	default:
@@ -104,9 +104,19 @@ func systemNoticeTone(level string, t *n.Theme) (n.Color, *n.SVG) {
 	}
 }
 
-// systemNoticeItem renders an inline monochrome hairline divider for system
-// notices (compaction boundary, model reroute, config/deprecation warning,
-// and OAuth login completion).
+func isBoundarySystemNotice(category string) bool {
+	switch category {
+	case "compaction", "harness_switch", "model_rerouted":
+		return true
+	default:
+		return false
+	}
+}
+
+// systemNoticeItem renders a centered monochrome hairline divider for session
+// or context boundaries (compaction, Agent switch, model reroute), and a
+// compact left-aligned inline event row for non-boundary notices (MCP OAuth
+// results, configuration/deprecation warnings).
 func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 	notice := item.SystemNotice
 	if notice == nil {
@@ -120,12 +130,46 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 		title = "系统通知"
 	}
 	tone, icon := systemNoticeTone(notice.Level, t)
-	if notice.Category == "compaction" {
+	switch notice.Category {
+	case "compaction":
 		icon = transcriptCompactIcon
+	case "hook":
+		icon = transcriptCommandIcon
+	case "mcp_signin":
+		icon = transcriptMCPIcon
 	}
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	root := n.Column(c.Key("system-notice:" + item.ID)).FillWidth().Gap(4).PaddingY(2).
 		Transition(fadeMotion(c, 160*time.Millisecond)).Label(title)
+	detail := strings.TrimSpace(notice.Detail)
+	hasAction := notice.ActionURL != "" && safeExternalURL(notice.ActionURL)
+	actionLabel := strings.TrimSpace(notice.ActionLabel)
+	if actionLabel == "" {
+		actionLabel = "查看详情"
+	}
+	if !isBoundarySystemNotice(notice.Category) {
+		root.Children(func() {
+			n.Row(c).FillWidth().Gap(6).AlignItems(n.Start).Children(func() {
+				transcriptSymbol(c, icon, title, font, tone)
+				n.Text(c, title).MinWidth(0).Grow(1).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(tone).Selectable()
+			})
+			if detail != "" && detail != title {
+				n.Row(c).FillWidth().Padding(0, 0, 0, 22).Children(func() {
+					n.Text(c, detail).MinWidth(0).Grow(1).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
+				})
+			}
+			if hasAction {
+				n.Row(c).FillWidth().Padding(0, 0, 0, 22).Children(func() {
+					if ghost(c.Key("notice-action"), actionLabel, 6).Height(24).Clicked() {
+						if err := mygo.Shell.OpenExternal(notice.ActionURL); err != nil {
+							v.Model.Error = err.Error()
+						}
+					}
+				})
+			}
+		})
+		return
+	}
 	root.Children(func() {
 		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
 			n.Column(c).Grow(1).MinWidth(16).Height(1).Background(t.Border)
@@ -148,17 +192,12 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 			})
 			n.Column(c).Grow(1).MinWidth(16).Height(1).Background(t.Border)
 		})
-		detail := strings.TrimSpace(notice.Detail)
 		if detail != "" && detail != title {
 			n.Row(c).FillWidth().Justify(n.Center).Children(func() {
 				n.Text(c, detail).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).Selectable().MaxWidth(600)
 			})
 		}
-		if notice.ActionURL != "" && safeExternalURL(notice.ActionURL) {
-			actionLabel := strings.TrimSpace(notice.ActionLabel)
-			if actionLabel == "" {
-				actionLabel = "查看详情"
-			}
+		if hasAction {
 			n.Row(c).FillWidth().Justify(n.Center).Children(func() {
 				if ghost(c.Key("notice-action"), actionLabel, 6).Height(24).Clicked() {
 					if err := mygo.Shell.OpenExternal(notice.ActionURL); err != nil {

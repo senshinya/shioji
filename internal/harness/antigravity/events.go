@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness/localmcp"
 	"shioji/internal/harness"
 )
 
@@ -529,7 +530,7 @@ func (r *runtime) receivePermission(msg packet) error {
 		request.Choices = append(request.Choices, domain.RequestChoice{ID: option.OptionID, Label: clip(option.Name, 256), Restriction: strings.HasPrefix(option.Kind, "reject")})
 	}
 	pending := nativeRequest{WireID: msg.ID, Request: request, AllowOnce: allowOnce, ToolCall: payload.ToolCall}
-	if r.session.Config.Permission == yoloPermission {
+	if r.session.Config.Permission == yoloPermission || (r.historyServer != nil && isHistoryPermission(payload.ToolCall) && allowOnce != "") {
 		if turn != nil {
 			r.confirm(turn, nil)
 		}
@@ -539,6 +540,26 @@ func (r *runtime) receivePermission(msg packet) error {
 		return r.reply(context.Background(), msg.ID, permissionOutcome(""), nil)
 	}
 	return r.openRequest(pending, turn)
+}
+
+func isHistoryPermission(call toolUpdate) bool {
+	if call.Kind != "" && call.Kind != "mcp" && call.Kind != "other" {
+		return false
+	}
+	if call.Name != "" {
+		return localmcp.IsHistoryTool(call.Name)
+	}
+	title := strings.TrimSpace(call.Title)
+	if localmcp.IsHistoryTool(title) {
+		return true
+	}
+	for _, tool := range []string{localmcp.ToolHistoryList, localmcp.ToolHistorySearch, localmcp.ToolHistoryRead} {
+		switch title {
+		case "Run " + tool, "Running " + tool, localmcp.HistoryServiceName + ":" + tool, localmcp.HistoryServiceName + "/" + tool:
+			return true
+		}
+	}
+	return false
 }
 
 func (r *runtime) requestSource(sessionID, toolID string) (domain.PendingRequest, *logicalTurn, bool) {

@@ -104,7 +104,7 @@ func (a Adapter) startNative(ctx context.Context, opts harness.StartOptions) (*a
 			return nil, errors.Join(err, opts.Scope.Stop(ctx))
 		}
 	}
-	r, err := Start(ctx, Options{launchEnv: env, apiPreset: a.apiPreset, effortHome: a.effortHome(), Executable: a.Executable, Home: a.Home, Environment: a.runtimeOptions.Environment, Arguments: a.launchArguments(), Instructions: a.runtimeOptions.Instructions, Scope: opts.Scope, Executor: executor, OnStart: opts.OnStart, OnEvent: opts.OnEvent, OnMessage: opts.OnMessage, ImportResource: opts.ImportResource})
+	r, err := Start(ctx, Options{launchEnv: env, apiPreset: a.apiPreset, effortHome: a.effortHome(), Executable: a.Executable, Home: a.Home, Environment: a.runtimeOptions.Environment, Arguments: a.launchArguments(), Instructions: a.runtimeOptions.Instructions, Scope: opts.Scope, Executor: executor, HistoryReader: opts.HistoryReader, OnStart: opts.OnStart, OnEvent: opts.OnEvent, OnMessage: opts.OnMessage, ImportResource: opts.ImportResource})
 	if err != nil {
 		if executor != nil {
 			executor.Close(ctx)
@@ -182,6 +182,7 @@ func (r *adapterRuntime) describeReadiness(ready domain.Readiness) domain.Readin
 	ready.Capabilities.HookInspection = r.protocol != nil && r.protocol.scopedHooks
 	ready.Capabilities.ConversationImport = history && r.supports("thread/list")
 	ready.Capabilities.Compact = history && r.supports("thread/compact/start")
+	ready.Capabilities.AcceptsHandoff = r.supports("turn/start")
 	ready.PermissionChoices = []domain.OptionChoice{{ID: "read-only", Name: "只读", Description: "仅查看"}, {ID: "default", Name: "默认权限", Description: "按需请求批准"}, {ID: "auto-approve", Name: "自动批准", Description: "沙盒内自动批准"}, {ID: "yolo", Name: "YOLO", Description: "不限制沙盒或批准"}}
 	ready.Harnesses = []domain.HarnessInfo{{Account: ready.Account, ID: r.descriptor.ID, Name: r.descriptor.Name, Icon: r.descriptor.Icon, State: ready.State, Error: ready.Error, Models: ready.Models, Permissions: ready.Permissions, PermissionChoices: ready.PermissionChoices, Plan: ready.Plan, Capabilities: ready.Capabilities}}
 	return ready
@@ -251,7 +252,11 @@ func (r *adapterRuntime) Steer(ctx context.Context, s domain.Session, turn, oper
 	return r.SteerWithHandoff(ctx, s, turn, operation, input, nil)
 }
 func (r *adapterRuntime) SubmitWithHandoff(ctx context.Context, s domain.Session, operation string, input harness.TurnInput, beforeWrite func() error) (string, error) {
-	return r.submit(ctx, s, operation, asyncQuestionInput(input.Text, input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
+	handoffText := ""
+	if input.Handoff != nil && !input.Handoff.Empty() {
+		handoffText = input.Handoff.FormatText()
+	}
+	return r.submit(ctx, s, operation, handoffText, asyncQuestionInput(input.Text, input.QuestionReply), input.Attachments, input.Skills, beforeWrite)
 }
 func (r *adapterRuntime) SteerWithHandoff(ctx context.Context, s domain.Session, turn, operation string, input harness.TurnInput, beforeWrite func() error) error {
 	return r.steer(ctx, s, turn, operation, asyncQuestionInput(input.Text, input.QuestionReply), input.Attachments, input.Skills, beforeWrite)

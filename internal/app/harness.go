@@ -3,19 +3,147 @@ package app
 import (
 	"errors"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 	"slices"
 	"strings"
 )
 
+func (m *Model) sessionByID(id string) (domain.Session, bool) {
+	if id == "" {
+		return domain.Session{}, false
+	}
+	var found domain.Session
+	ok := false
+	for _, s := range m.Snapshot.Sessions {
+		if s.ID == id {
+			found, ok = s, true
+			break
+		}
+	}
+	if d, hasDetail := m.Details[id]; hasDetail && d.Session.ID == id {
+		if !ok || d.Session.Revision > found.Revision {
+			found, ok = d.Session, true
+		}
+	}
+	return found, ok
+}
+
+func (m *Model) deviceReadinessAndMinor(workspaceID string) (domain.Readiness, int) {
+	ready, minor := m.Readiness, m.WorkerMinor
+	if state := m.DeviceStates[m.WorkspaceConnection(workspaceID)]; state != nil {
+		ready, minor = state.Readiness, state.WorkerMinor
+	}
+	return ready, minor
+}
+
+func (m *Model) workspaceArchived(workspaceID string) bool {
+	for _, w := range m.Snapshot.Workspaces {
+		if w.ID == workspaceID {
+			return w.Archived
+		}
+	}
+	return false
+}
+
+func (m *Model) sessionCanCarrySwitchDraft(s domain.Session) bool {
+	if s.ID == "" {
+		return false
+	}
+	_, minor := m.deviceReadinessAndMinor(s.WorkspaceID)
+	if minor < protocol.SessionHarnessSwitchMinor {
+		return false
+	}
+	if s.Archived || s.ReadOnlyHistory() || m.workspaceArchived(s.WorkspaceID) {
+		return false
+	}
+	if s.Status.Active() || s.Status == domain.ExecutionUnknown || s.ExecutionGuard != "" || s.Goal.Active() {
+		return false
+	}
+	if m.ActiveQueueEdit(s.ID).ID != "" {
+		return false
+	}
+	if d, ok := m.Details[s.ID]; ok {
+		if len(d.Queue.Items) > 0 {
+			return false
+		}
+		for _, req := range d.Requests {
+			if req.State.AwaitingResolution() {
+				return false
+			}
+		}
+		for _, w := range d.Works {
+			if w.State == "starting" || w.State == "running" || w.State == "waiting" {
+				return false
+			}
+		}
+	}
+	for _, req := range m.Snapshot.PendingRequests {
+		if req.SessionID == s.ID && req.State.AwaitingResolution() {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Model) sessionDraftHarness(s domain.Session) string {
+	d := m.sessionConfigDrafts[s.ID]
+	if d.HarnessID == nil || *d.HarnessID == "" || *d.HarnessID == s.HarnessID {
+		return s.HarnessID
+	}
+	if !m.sessionCanCarrySwitchDraft(s) {
+		return s.HarnessID
+	}
+	return *d.HarnessID
+}
+
+func (m *Model) SessionHarnessID(s domain.Session) string {
+	return m.sessionDraftHarness(s)
+}
+
+func (m *Model) PendingSessionHarness(id string) string {
+	s, ok := m.sessionByID(id)
+	if !ok {
+		return ""
+	}
+	if h := m.sessionDraftHarness(s); h != s.HarnessID {
+		return h
+	}
+	return ""
+}
+
+func (m *Model) SwitchableHarnesses(sessionID string) []domain.HarnessInfo {
+	if sessionID == "" {
+		return m.Readiness.Harnesses
+	}
+	s, ok := m.sessionByID(sessionID)
+	if !ok || !m.sessionCanCarrySwitchDraft(s) {
+		return nil
+	}
+	ready, _ := m.deviceReadinessAndMinor(s.WorkspaceID)
+	var out []domain.HarnessInfo
+	for _, h := range ready.Harnesses {
+		if h.ID == s.HarnessID || h.Capabilities.AcceptsHandoff {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func (m *Model) CanSwitchSessionHarness(sessionID string) bool {
+	if sessionID == "" {
+		return len(m.Readiness.Harnesses) > 1
+	}
+	return len(m.SwitchableHarnesses(sessionID)) > 1
+}
+
+func (m *Model) CanSwitchHarness() bool {
+	return m.CanSwitchSessionHarness(m.SessionID)
+}
+
 func (m *Model) HarnessID() string {
 	if m.SessionID != "" {
-		if d := m.Details[m.SessionID]; d.Session.HarnessID != "" {
-			return d.Session.HarnessID
-		}
-		for _, s := range m.Snapshot.Sessions {
-			if s.ID == m.SessionID {
-				return s.HarnessID
-			}
+		if s, ok := m.sessionByID(m.SessionID); ok && s.HarnessID != "" {
+			return m.sessionDraftHarness(s)
 		}
 	}
 	m.initializeHomeDefaults()
@@ -124,25 +252,21 @@ func (m *Model) SetConfig(key string, config domain.RunConfig) {
 	m.Configs[key] = config
 }
 func (m *Model) SessionReadiness(s domain.Session) domain.Readiness {
-	ready := m.Readiness
-	if state := m.DeviceStates[m.WorkspaceConnection(s.WorkspaceID)]; state != nil {
-		ready = state.Readiness
-	}
-	minor := m.WorkerMinor
-	if state := m.DeviceStates[m.WorkspaceConnection(s.WorkspaceID)]; state != nil {
-		minor = state.WorkerMinor
-	}
-	selected := selectReadiness(ready, s.HarnessID, minor)
+	ready, minor := m.deviceReadinessAndMinor(s.WorkspaceID)
+	effective := m.sessionDraftHarness(s)
+	selected := selectReadiness(ready, effective, minor)
 	// Next-turn model choices follow current availability; live control actions
 	// belong to the process actually executing this session.
-	if own, ok := ready.Sessions[s.ID]; ok && own.ID == s.HarnessID && own.State == domain.RuntimeReady {
-		live := own.Capabilities
-		live.Skills = live.Skills && selected.Capabilities.Skills
-		live.Fork = live.Fork && selected.Capabilities.Fork
-		live.Restart = live.Restart && selected.Capabilities.Restart
-		live.Continue = live.Continue && selected.Capabilities.Continue
-		live.Reload = live.Reload && selected.Capabilities.Reload
-		selected.Capabilities = live
+	if effective == s.HarnessID {
+		if own, ok := ready.Sessions[s.ID]; ok && own.ID == s.HarnessID && own.State == domain.RuntimeReady {
+			live := own.Capabilities
+			live.Skills = live.Skills && selected.Capabilities.Skills
+			live.Fork = live.Fork && selected.Capabilities.Fork
+			live.Restart = live.Restart && selected.Capabilities.Restart
+			live.Continue = live.Continue && selected.Capabilities.Continue
+			live.Reload = live.Reload && selected.Capabilities.Reload
+			selected.Capabilities = live
+		}
 	}
 	return selected
 }
@@ -193,8 +317,46 @@ func selectReadiness(ready domain.Readiness, id string, minor int) domain.Readin
 	return domain.Readiness{Sessions: ready.Sessions, HarnessID: id, State: domain.RuntimeUnavailable, Error: "所选 Agent 暂不可用，草稿已保留"}
 }
 func (m *Model) SelectHarness(id string) error {
-	if m.SessionID != "" {
-		return errors.New("会话的 Agent 创建后不能更改")
+	return m.SelectSessionHarness(m.SessionID, id)
+}
+
+func (m *Model) SelectSessionHarness(sessionID, id string) error {
+	if sessionID != "" {
+		s, ok := m.sessionByID(sessionID)
+		if !ok {
+			return errors.New("会话不存在")
+		}
+		if m.HasPendingInputForSession(sessionID) {
+			return errors.New("请等待当前提交确认")
+		}
+		if m.PermissionChangePending(sessionID) {
+			return errors.New("正在更改会话权限")
+		}
+		if id == s.HarnessID {
+			if d := m.sessionConfigDrafts[sessionID]; d.HarnessID != nil {
+				delete(m.sessionConfigDrafts, sessionID)
+			}
+			return nil
+		}
+		if !m.sessionCanCarrySwitchDraft(s) {
+			return errors.New("当前会话状态暂不支持切换 Agent")
+		}
+		allowed := false
+		for _, info := range m.SwitchableHarnesses(sessionID) {
+			if info.ID == id {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return errors.New("所选 Agent 不支持会话内上下文交接")
+		}
+		if m.sessionDraftHarness(s) == id {
+			return nil
+		}
+		target := id
+		m.storeSessionConfigDraft(sessionID, sessionConfigDraft{HarnessID: &target})
+		return nil
 	}
 	if len(m.Readiness.Harnesses) == 0 {
 		return errors.New("执行服务尚未提供 Agent 目录")

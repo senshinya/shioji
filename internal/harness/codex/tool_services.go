@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
+	"shioji/internal/harness/localmcp"
 	"sort"
 	"strconv"
 )
@@ -44,7 +45,7 @@ func (r *Runtime) ToolServices(ctx context.Context) (domain.ToolServiceCatalog, 
 			return catalog, errors.New("无法检查工具服务，请重试")
 		}
 		for _, source := range result.Data {
-			if source.Name == "" {
+			if source.Name == "" || source.Name == localmcp.HistoryServiceName {
 				continue
 			}
 			service := domain.ToolService{ID: source.Name, Name: source.Name, Origin: publicOrigin(source.HTTPOrigin), Tools: len(source.Tools), State: domain.ToolServiceUnknown}

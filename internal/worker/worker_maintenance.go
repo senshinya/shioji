@@ -704,6 +704,7 @@ func (s *Server) advanceWorkerMaintenance(now time.Time) error {
 func (s *Server) releaseMaintenanceRuntime(id string) {
 	s.runtimeMu.Lock()
 	delete(s.runtimes, id)
+	delete(s.runtimeHarnesses, id)
 	delete(s.runtimeCatalogs, id)
 	delete(s.runtimeEvents, id)
 	s.runtimeMu.Unlock()

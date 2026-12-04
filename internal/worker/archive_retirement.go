@@ -124,6 +124,7 @@ func (s *Server) cleanRuntimeRetirement(r store.RuntimeRetirement) error {
 		s.runtimeMu.Lock()
 		if old == nil || old.Stopped() {
 			delete(s.runtimes, r.SessionID)
+			delete(s.runtimeHarnesses, r.SessionID)
 			delete(s.runtimeCatalogs, r.SessionID)
 			delete(s.runtimeEvents, r.SessionID)
 		}

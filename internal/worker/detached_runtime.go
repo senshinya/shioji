@@ -104,6 +104,7 @@ func (s *Server) detachRuntimeInstance(id string, cause error, releaseExecution 
 	s.retirementMu.Unlock()
 	s.runtimeMu.Lock()
 	delete(s.runtimes, id)
+	delete(s.runtimeHarnesses, id)
 	delete(s.runtimeCatalogs, id)
 	delete(s.runtimeEvents, id)
 	delete(s.idleRuntimes, id)

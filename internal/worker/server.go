@@ -98,6 +98,7 @@ type Server struct {
 	store                  *store.Store
 	runtime                harness.Runtime
 	runtimes               map[string]harness.Runtime
+	runtimeHarnesses       map[string]string
 	runtimeCatalogs        map[string]harness.Runtime
 	runtimeEvents          map[string]*runtimeEventGate
 	adapters               map[string]harness.Adapter
@@ -256,6 +257,7 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	s.tools = map[string]recoveryToolProcess{}
 	s.titleWake = make(chan struct{}, 1)
 	s.runtimes = map[string]harness.Runtime{}
+	s.runtimeHarnesses = map[string]string{}
 	s.runtimeEvents = map[string]*runtimeEventGate{}
 	s.runtimeCatalogs = map[string]harness.Runtime{}
 	s.initQuotaState()
@@ -1287,7 +1289,8 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 	if _, err = s.attachmentInputsOutsideDispatch(in); err != nil {
 		return domain.Operation{}, err
 	}
-	id, err := s.inputHarness(in)
+	allowSwitch := in.SessionID != "" && queueRevision == 0 && !in.Continue && goal == nil && in.GoalObjective == ""
+	id, switching, fromHarnessID, err := s.submissionHarness(in, allowSwitch)
 	if err != nil {
 		return domain.Operation{}, err
 	}
@@ -1296,6 +1299,20 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		return domain.Operation{}, err
 	}
 	defer release()
+	if switching {
+		if !s.agentEnabled(id) {
+			return domain.Operation{}, errors.New("目标 Agent 未启用")
+		}
+		if err = s.runtimeSettingError(id); err != nil {
+			return domain.Operation{}, err
+		}
+		if !catalog.Readiness().Capabilities.AcceptsHandoff {
+			return domain.Operation{}, harness.Unsupported("accepts-handoff")
+		}
+		if in.QuestionReply != nil {
+			return domain.Operation{}, errors.New("切换 Agent 时无法回复原 Agent 的提问")
+		}
+	}
 	if err = validateAvailableConfiguration(catalog, in.Config); err != nil {
 		return domain.Operation{}, err
 	}
@@ -1356,7 +1373,7 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 				return domain.Operation{}, errors.New("session has queued messages")
 			}
 		}
-		if queueRevision > 0 || in.Continue || goal != nil {
+		if queueRevision > 0 || in.Continue || goal != nil || switching {
 			for _, req := range d.Requests {
 				if req.State.AwaitingResolution() {
 					return domain.Operation{}, errors.New("session has pending requests")
@@ -1368,6 +1385,19 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 			}
 			if busy {
 				return domain.Operation{}, errors.New("session has unsettled input")
+			}
+		}
+		if switching {
+			if d.Session.Goal.Active() {
+				return domain.Operation{}, errors.New("当前会话有进行中的 Goal，请结束后再切换 Agent")
+			}
+			if busyWork, e := s.store.HasActiveWork(in.SessionID); e != nil {
+				return domain.Operation{}, e
+			} else if busyWork {
+				return domain.Operation{}, errors.New("当前会话有活跃的子 Agent 或后台任务，请完成后再切换 Agent")
+			}
+			if d.Session.ExecutionGuard != "" {
+				return domain.Operation{}, errors.New("当前会话正在核对执行状态，暂不可切换 Agent")
 			}
 		}
 		if in.Continue {
@@ -1418,6 +1448,8 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		op, err = s.store.AcceptQueuedNow(in, queueRevision)
 	} else if queueRevision > 0 {
 		op, err = s.store.AcceptQueued(in, queueRevision)
+	} else if switching {
+		op, err = s.store.AcceptForHarnessSwitch(in, id, s.harnessDisplayName(fromHarnessID), s.harnessDisplayName(id), launch)
 	} else {
 		id, e := s.inputHarness(in)
 		if e != nil {
@@ -1515,7 +1547,14 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 		var receipt <-chan error
 		var err error
 		handed := false
-		if !gate.Load() {
+		_, hasSwitch, switchErr := s.store.PendingHarnessSwitch(op.ID)
+		if switchErr != nil {
+			err = switchErr
+		}
+		fallbackFull := false
+		if err != nil {
+			// propagate switch lookup error
+		} else if !gate.Load() {
 			err = errRuntimeRetired
 		} else if session.ThreadID == "" {
 			if session.Origin != nil {
@@ -1547,7 +1586,19 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 			s.mu.Unlock()
 			if !bound {
 				err = runtime.Resume(ctx, session)
-				if err == nil && gate.Load() {
+				if err != nil && hasSwitch && gate.Load() && ctx.Err() == nil {
+					// Saved target thread could not be resumed (e.g. pruned externally).
+					// Fall back to creating a fresh thread and pushing a full handoff.
+					_ = s.store.MarkHarnessBindingInvalidated(session.ID, session.HarnessID)
+					session.ThreadID = ""
+					fallbackFull = true
+					session.ThreadID, err = runtime.Create(ctx, session)
+					if err == nil {
+						err = gate.apply(func() error {
+							return s.store.BindPreparedInput(op.ID, session)
+						})
+					}
+				} else if err == nil && gate.Load() {
 					if restorer, ok := runtime.(harness.WorkRestorer); ok {
 						restorer.RestoreWork(session, detail.Works)
 					}
@@ -1574,15 +1625,37 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 					return err
 				}
 				input := harness.TurnInput{Text: in.Text, Attachments: inputs, Skills: in.Skills, QuestionReply: in.QuestionReply}
-				if session.PortableFork {
-					var prefix domain.ForkContext
-					prefix, err = s.store.PortableForkContext(session.ID, op.ID)
+				if hasSwitch {
+					var handoff domain.ContextHandoff
+					handoff, err = s.store.ContextHandoff(session.ID, op.ID, fallbackFull, true)
 					if err != nil {
 						settled <- result{session: session, err: err}
 						return
 					}
-					if len(prefix.Entries) > 0 || prefix.Omitted {
-						input.ForkContext = &prefix
+					if !handoff.Empty() {
+						input.Handoff = &handoff
+					}
+				} else if session.PortableFork {
+					if !runtime.Readiness().Capabilities.PortableFork && runtime.Readiness().Capabilities.AcceptsHandoff {
+						var handoff domain.ContextHandoff
+						handoff, err = s.store.ContextHandoff(session.ID, op.ID, true, true)
+						if err != nil {
+							settled <- result{session: session, err: err}
+							return
+						}
+						if !handoff.Empty() {
+							input.Handoff = &handoff
+						}
+					} else {
+						var prefix domain.ForkContext
+						prefix, err = s.store.PortableForkContext(session.ID, op.ID)
+						if err != nil {
+							settled <- result{session: session, err: err}
+							return
+						}
+						if len(prefix.Entries) > 0 || prefix.Omitted {
+							input.ForkContext = &prefix
+						}
 					}
 				}
 				workerGoal := runtime.Readiness().Capabilities.WorkerGoals

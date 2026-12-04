@@ -5,6 +5,7 @@ import "shioji/internal/domain"
 // A session draft holds only the choices made in this composer's menus.
 // Its other fields follow the owning worker's latest session configuration.
 type sessionConfigDraft struct {
+	HarnessID  *string `json:"harnessId,omitempty"`
 	Model      *string `json:"model,omitempty"`
 	Effort     *string `json:"effort,omitempty"`
 	Permission *string `json:"permission,omitempty"`
@@ -13,12 +14,17 @@ type sessionConfigDraft struct {
 }
 
 func (m *Model) acceptedSessionConfig(id string) domain.RunConfig {
-	for _, s := range m.Snapshot.Sessions {
-		if s.ID == id {
-			return s.Config
-		}
+	if s, ok := m.sessionByID(id); ok {
+		return s.Config
 	}
 	return domain.RunConfig{}
+}
+
+func (m *Model) acceptedSessionHarness(id string) string {
+	if s, ok := m.sessionByID(id); ok {
+		return s.HarnessID
+	}
+	return ""
 }
 
 func (d sessionConfigDraft) apply(c domain.RunConfig) domain.RunConfig {
@@ -41,6 +47,9 @@ func runChoice[T comparable](choice *T, accepted T) T {
 func (m *Model) setSessionConfig(id string, ready domain.Readiness, next domain.RunConfig) {
 	accepted := m.acceptedSessionConfig(id)
 	d := m.sessionConfigDrafts[id]
+	if d.HarnessID != nil && *d.HarnessID != m.acceptedSessionHarness(id) {
+		accepted = domain.RunConfig{}
+	}
 	current := normalizeRunConfig(d.apply(accepted), ready)
 	base := normalizeRunConfig(accepted, ready)
 	updateRunChoice(&d.Model, current.Model, next.Model, base.Model)
@@ -58,8 +67,14 @@ func updateRunChoice[T comparable](choice **T, current, next, base T) {
 	}
 }
 
-func (m *Model) reconcileSessionConfig(id string, config domain.RunConfig) {
+func (m *Model) reconcileSessionConfig(id, harnessID string, config domain.RunConfig) {
 	d := m.sessionConfigDrafts[id]
+	if d.HarnessID != nil {
+		if harnessID == "" || *d.HarnessID != harnessID {
+			return
+		}
+		d.HarnessID = nil
+	}
 	if change := m.permissionChanges[id]; change != nil && change.permission == config.Permission {
 		delete(m.permissionChanges, id)
 		d.Permission = nil
@@ -85,6 +100,9 @@ func (m *Model) storeSessionConfigDraft(id string, draft sessionConfigDraft) {
 	if draft == (sessionConfigDraft{}) {
 		delete(m.sessionConfigDrafts, id)
 		return
+	}
+	if m.sessionConfigDrafts == nil {
+		m.sessionConfigDrafts = map[string]sessionConfigDraft{}
 	}
 	m.sessionConfigDrafts[id] = draft
 }
