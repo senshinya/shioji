@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
@@ -444,50 +445,84 @@ func (a *mobileApp) forkAvailable(s domain.Session) bool {
 		a.model.SessionReadiness(s).Capabilities.Fork
 }
 
+type mobileHistoryStatusSnapshot struct {
+	busy, showComplete, canContinue bool
+	err                             string
+	pending                         domain.HistoryChange
+}
+
 func (a *mobileApp) historyStatus(c *ui.Context, parent *mygo.Window, s domain.Session) {
 	m := a.model
 	pending := m.HistoryActions[s.ID]
-	if pending.OperationID == "" {
-		a.historyDraftRecovery(c.Key("history-draft"), parent, s)
-	}
+	a.historyDraftRecovery(c.Key("history-draft"), parent, s, pending.OperationID == "")
 	req := a.historyRequests[m.WorkKey(s.ID, "")]
 	showComplete := req != nil && c.Now().Before(req.completedUntil)
-	if pending.OperationID == "" && (req == nil || !req.busy && req.err == "" && !showComplete) {
-		return
-	}
 	if showComplete {
 		c.After(req.completedUntil.Sub(c.Now()))
 	}
-	query, resume := "查询分叉回执", "继续完成分叉"
-	run := func(intent historyIntent) { a.submitFork(parent, s, "", intent) }
-	if pending.Restart {
-		query, resume = "核对重开回执", "继续完成重开"
-		run = func(intent historyIntent) { a.submitHistoryEdit(parent, s, nil, intent) }
+	// While a local restart/fork visual handoff is active, keep the dock quiet:
+	// the transcript owns the in-place running state, avoiding transient
+	// "正在处理…" or recovery button flashes before journal confirmation.
+	inProgressVisual := req != nil && req.visual != nil && req.err == "" && !showComplete
+	// When no operation is pending and the inline editor is mounted, the editor
+	// displays local validation/failure errors in place rather than repeating
+	// them in a second dock card.
+	inlineEditorOwnsErr := pending.OperationID == "" && !showComplete && (req == nil || !req.busy) &&
+		m.HistoryEdits[s.ID].ItemID != "" && a.detachedHistoryEdit(s.ID).ItemID == ""
+	present := !inProgressVisual && !inlineEditorOwnsErr &&
+		(pending.OperationID != "" || req != nil && (req.busy || req.err != "" || showComplete))
+
+	frame := ui.Column(c.Key("history-status:" + s.ID)).FillWidth().Clip().Shrink(0)
+	retained := ui.Local(frame, "snapshot", func() mobileHistoryStatusSnapshot { return mobileHistoryStatusSnapshot{} })
+	if present {
+		snap := mobileHistoryStatusSnapshot{
+			showComplete: showComplete,
+			pending:      pending,
+		}
+		if req != nil {
+			snap.busy = req.busy
+			snap.err = req.err
+			snap.canContinue = req.canContinue(pending.OperationID, m.ConnectionEpoch)
+		}
+		*retained = snap
 	}
-	panel := mobileContent(c.Key("history-status"), contentMaxWidth).Padding(2, pageInset, 4)
-	panel.Children(func() {
-		inset := c.Key("history-panel")
-		mobileInlinePanel(inset).Padding(4, panelInset).Children(func() {
-			if req != nil && req.busy {
-				oneLine(inset, "正在处理…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-				return
-			}
-			if req != nil && req.err != "" {
-				label(inset, req.err, captionTextSize, palette(c).warning)
-			}
-			if showComplete {
-				label(inset, "操作已完成", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-			}
-			if pending.OperationID != "" {
-				ui.Row(inset).Wrap().Gap(4).Children(func() {
-					action(inset, query, func() { run(historyLookup) }).KeepFocus().Disabled(!m.Connected)
-					if req != nil && req.canContinue(pending.OperationID, m.ConnectionEpoch) {
-						action(inset, resume, func() { run(historyContinue) }).KeepFocus().Disabled(!m.Connected)
-					}
-					action(inset, "取消本次操作", func() { a.cancelHistory(parent, s) }).KeepFocus().Disabled(!m.Connected)
-				})
-			}
+	conversationui.AnimatedContentHeight(c, frame, present, false, mobileReplyFade, func() float32 {
+		snap := *retained
+		if snap.pending.OperationID == "" && !snap.busy && snap.err == "" && !snap.showComplete {
+			return 0
+		}
+		query, resume := "查询分叉回执", "继续完成分叉"
+		run := func(intent historyIntent) { a.submitFork(parent, s, "", intent) }
+		if snap.pending.Restart {
+			query, resume = "核对重开回执", "继续完成重开"
+			run = func(intent historyIntent) { a.submitHistoryEdit(parent, s, nil, intent) }
+		}
+		panel := mobileContent(c.Key("history-status"), contentMaxWidth).Padding(2, pageInset, 4)
+		panel.Children(func() {
+			inset := c.Key("history-panel")
+			mobileInlinePanel(inset).Padding(4, panelInset).Children(func() {
+				if snap.busy {
+					oneLine(inset, "正在处理…", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+					return
+				}
+				if snap.err != "" {
+					label(inset, snap.err, captionTextSize, palette(c).warning)
+				}
+				if snap.showComplete {
+					label(inset, "操作已完成", captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
+				}
+				if snap.pending.OperationID != "" {
+					ui.Row(inset).Wrap().Gap(4).Children(func() {
+						action(inset, query, func() { run(historyLookup) }).KeepFocus().Disabled(!m.Connected)
+						if snap.canContinue {
+							action(inset, resume, func() { run(historyContinue) }).KeepFocus().Disabled(!m.Connected)
+						}
+						action(inset, "取消本次操作", func() { a.cancelHistory(parent, s) }).KeepFocus().Disabled(!m.Connected)
+					})
+				}
+			})
 		})
+		return 0
 	})
 }
 
@@ -504,57 +539,70 @@ func (a *mobileApp) detachedHistoryEdit(sid string) app.HistoryEdit {
 	return edit
 }
 
-func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s domain.Session) {
+func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s domain.Session, allowed bool) {
 	m := a.model
-	edit := a.detachedHistoryEdit(s.ID)
-	if edit.ItemID == "" {
-		return
+	var edit app.HistoryEdit
+	if allowed {
+		edit = a.detachedHistoryEdit(s.ID)
 	}
-	current := func() bool {
-		return a.model == m && a.visibleLinkSource(parent, s) && m.HistoryActions[s.ID].OperationID == "" &&
-			a.detachedHistoryEdit(s.ID).ItemID == edit.ItemID
+	present := edit.ItemID != ""
+	frame := ui.Column(c.Key("history-draft:" + s.ID)).FillWidth().Clip().Shrink(0)
+	retained := ui.Local(frame, "edit", func() app.HistoryEdit { return app.HistoryEdit{} })
+	if present {
+		*retained = edit
 	}
-	key := m.SessionHistoryDraftKey(s.ID)
-	mobileContent(c, contentMaxWidth).Padding(2, pageInset, 4).Children(func() {
-		mobileInlinePanel(c).Padding(4, panelInset).Children(func() {
-			ui.Row(c).Wrap().Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
-				label(c, "修改稿已保留", captionTextSize, palette(c).secondary).Role(ui.RoleStatus).Grow(1)
-				action(c.Key("locate"), "定位原消息", func() {
-					if !current() {
-						return
-					}
-					detail := m.Details[s.ID]
-					detail.Session = s
-					a.requestTranscriptHistory(s.ID, detail, domain.HistoryQuery{AroundID: edit.ItemID}, parent, func(err error) {
-						if err == nil {
-							a.historyJump = transcriptJump{session: s.ID, thread: s.ThreadID, item: edit.ItemID, center: true}
+	conversationui.AnimatedContentHeight(c, frame, present, false, mobileReplyFade, func() float32 {
+		saved := *retained
+		if saved.ItemID == "" {
+			return 0
+		}
+		current := func() bool {
+			return a.model == m && a.visibleLinkSource(parent, s) && m.HistoryActions[s.ID].OperationID == "" &&
+				a.detachedHistoryEdit(s.ID).ItemID == saved.ItemID
+		}
+		key := m.SessionHistoryDraftKey(s.ID)
+		mobileContent(c, contentMaxWidth).Padding(2, pageInset, 4).Children(func() {
+			mobileInlinePanel(c).Padding(4, panelInset).Children(func() {
+				ui.Row(c).Wrap().Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
+					label(c, "修改稿已保留", captionTextSize, palette(c).secondary).Role(ui.RoleStatus).Grow(1)
+					action(c.Key("locate"), "定位原消息", func() {
+						if !current() {
+							return
+						}
+						detail := m.Details[s.ID]
+						detail.Session = s
+						a.requestTranscriptHistory(s.ID, detail, domain.HistoryQuery{AroundID: saved.ItemID}, parent, func(err error) {
+							if err == nil {
+								a.historyJump = transcriptJump{session: s.ID, thread: s.ThreadID, item: saved.ItemID, center: true}
+								a.refresh()
+							}
+						})
+					}).PaddingX(4).KeepFocus().Disabled(!m.Connected)
+					action(c.Key("copy"), "复制修改稿", func() {
+						if !current() {
+							return
+						}
+						item := domain.Item{Text: m.Drafts[key], ReferencePositions: m.DraftReferencePositions(key)}
+						for _, file := range m.Attachments[key] {
+							item.Attachments = append(item.Attachments, file.Attachment)
+						}
+						for _, skill := range m.DraftSkills[key] {
+							item.Skills = append(item.Skills, skill.Reference)
+						}
+						mygo.Clipboard.WriteText(sentMessageText(mobileclient.SentMessageRuns(item)))
+						c.AddToast(ui.Toast{ID: key, Title: "修改稿已复制"})
+					}).PaddingX(4).KeepFocus().Disabled(!m.HasDraftContent(key))
+					action(c.Key("discard"), "放弃编辑", func() {
+						if current() {
+							m.CancelSessionHistoryEdit(s.ID)
+							a.save()
 							a.refresh()
 						}
-					})
-				}).PaddingX(4).KeepFocus().Disabled(!m.Connected)
-				action(c.Key("copy"), "复制修改稿", func() {
-					if !current() {
-						return
-					}
-					item := domain.Item{Text: m.Drafts[key], ReferencePositions: m.DraftReferencePositions(key)}
-					for _, file := range m.Attachments[key] {
-						item.Attachments = append(item.Attachments, file.Attachment)
-					}
-					for _, skill := range m.DraftSkills[key] {
-						item.Skills = append(item.Skills, skill.Reference)
-					}
-					mygo.Clipboard.WriteText(sentMessageText(mobileclient.SentMessageRuns(item)))
-					c.AddToast(ui.Toast{ID: key, Title: "修改稿已复制"})
-				}).PaddingX(4).KeepFocus().Disabled(!m.HasDraftContent(key))
-				action(c.Key("discard"), "放弃编辑", func() {
-					if current() {
-						m.CancelSessionHistoryEdit(s.ID)
-						a.save()
-						a.refresh()
-					}
-				}).PaddingX(4).Label("放弃历史编辑").KeepFocus()
+					}).PaddingX(4).Label("放弃历史编辑").KeepFocus()
+				})
 			})
 		})
+		return 0
 	})
 }
 
@@ -568,7 +616,7 @@ func (a *mobileApp) openFork(parent *mygo.Window, s domain.Session, turn string)
 	}
 	detail := a.model.Details[s.ID]
 	in := domain.HistoryChange{SessionID: s.ID, Revision: s.Revision, TurnID: turn}
-	if detail.Session.ID == "" {
+	if detail.Session.ID == "" || (parent != a.chat && parent != a.detail) {
 		a.submitFork(parent, s, turn, historySubmit)
 		return
 	}
@@ -642,6 +690,7 @@ func (a *mobileApp) submitFork(parent *mygo.Window, s domain.Session, turn strin
 		case domain.HistoryFailed:
 			clear()
 		case domain.HistoryForked:
+			req.visual = nil
 			req.prepared, req.epoch = op.ID, epoch
 		case domain.HistoryComplete:
 			clear()
@@ -929,6 +978,7 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 type mobileHistoryRequest struct {
 	mobileRequest
 	prepared, epoch string
+	restartedThread string
 	completedUntil  time.Time
 	visual          *mobileHistoryVisual
 	anchorY         float32
@@ -977,27 +1027,11 @@ func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.S
 		})
 		a.draftReferences(c, parent, editor)
 		editor.referencePanel(a, c, parent)
-		if req != nil && req.err != "" {
+		if req != nil && req.err != "" && edit.OperationID == "" {
 			label(c.Key("history-edit-err"), req.err, captionTextSize, p.warning).Padding(2, 8, 0)
 		}
 		if edit.OperationID == "" {
-			downstream := 0
-			foundTurn := false
-			for _, turn := range m.Details[s.ID].Turns {
-				if turn.ID == item.TurnID {
-					foundTurn = true
-					continue
-				}
-				if foundTurn {
-					downstream++
-				}
-			}
-			hint := "将重新生成此轮回复"
-			if downstream > 0 {
-				hint = fmt.Sprintf("将清除后续 %d 轮并重新生成", downstream)
-			}
-			ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(0, 4, 0, 8).Children(func() {
-				label(c.Key("history-impact"), hint, captionTextSize, p.warning).Grow(1).MinWidth(0)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(4).Padding(0, 4, 0, 8).Children(func() {
 				action(c, "取消", func() {
 					delete(a.historyRequests, m.WorkKey(s.ID, ""))
 					m.CancelSessionHistoryEdit(s.ID)
@@ -1085,10 +1119,16 @@ func (a *mobileApp) submitHistoryEdit(parent *mygo.Window, s domain.Session, edi
 				return fmt.Errorf("%s", op.Error)
 			}
 			if op.State == domain.HistoryForked {
+				req.visual = nil
 				req.prepared, req.epoch = op.ID, m.ConnectionEpoch
 			}
-			if op.State == domain.HistoryComplete && m.SessionID == s.ID {
-				a.controller.Select(s.ID)
+			if op.State == domain.HistoryComplete {
+				if req.visual != nil && req.visual.input.OperationID == op.ID {
+					req.visual.confirmed = true
+				}
+				if m.WorkerMinor < 37 && m.SessionID == s.ID {
+					a.controller.Select(s.ID)
+				}
 			}
 			return nil
 		}))

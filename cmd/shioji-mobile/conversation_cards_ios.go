@@ -602,6 +602,14 @@ func mobileAssistantQuestionPreamble(item domain.Item) string {
 	return text
 }
 
+type mobileContextUsageSnapshot struct {
+	initialized  bool
+	contextLabel string
+	contextRatio float32
+	quotaLabel   string
+	quotaColor   ui.Color
+}
+
 func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Session) {
 	p := palette(c)
 	var contextLabel string
@@ -642,29 +650,93 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 		}
 	}
 
-	if !hasContext && quotaLabel == "" {
-		return
+	hasQuota := quotaLabel != ""
+	// Always reserve the strip's single-line height above the composer so clearing
+	// or receiving ContextUsage (e.g., on history reset or first turn) never shifts
+	// the composer layout; keep the slot empty until data is reported.
+	_, lineHeight := c.MeasureText(0, ui.Span{
+		Text: "上下文 0%",
+		Font: c.Theme().Font,
+		Size: mobileToolTextSize * c.Preferences().TextScale,
+	})
+	row := ui.Row(c.Key("context-quota-strip:" + session.ID)).FillWidth().
+		Height(lineHeight + 4).Padding(2, 6).Gap(8).AlignItems(ui.Center).Shrink(0).PassThrough()
+	retained := ui.Local(row, "snapshot", func() mobileContextUsageSnapshot { return mobileContextUsageSnapshot{} })
+	firstMount := !retained.initialized
+	retained.initialized = true
+	contextEntering := retained.contextLabel == "" && hasContext
+	if hasContext {
+		retained.contextLabel = contextLabel
+		retained.contextRatio = contextRatio
+	}
+	if hasQuota {
+		retained.quotaLabel = quotaLabel
+		retained.quotaColor = quotaColor
 	}
 
-	ui.Row(c.Key("context-quota-strip")).FillWidth().Padding(2, 6).Gap(8).AlignItems(ui.Center).
-		Transition(mobilePanelTransition).Children(func() {
-		if hasContext {
-			if contextRatio > 0 {
-				barColor := p.secondary
-				if contextRatio >= 0.88 {
-					barColor = p.danger
-				} else if contextRatio >= 0.72 {
-					barColor = p.warning
-				}
-				ui.Column(c.Key("bar-track")).Width(32).Height(3).Radius(2).Background(p.line).Shrink(0).Children(func() {
-					ui.Column(c.Key("bar-fill")).Width(max(2, 32*contextRatio)).Height(3).Radius(2).Background(barColor)
-				})
+	reduced := c.Preferences().ReduceMotion
+	fadeAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+	ctxTarget := float32(0)
+	if hasContext {
+		ctxTarget = 1
+	}
+	quotaTarget := float32(0)
+	if hasQuota {
+		quotaTarget = 1
+	}
+	ctxAlpha, quotaAlpha := ctxTarget, quotaTarget
+	if firstMount || reduced {
+		row.Jump("context-alpha", ctxTarget)
+		row.Jump("quota-alpha", quotaTarget)
+	} else {
+		ctxAlpha = row.AnimateTo("context-alpha", ctxTarget, fadeAnim)
+		quotaAlpha = row.AnimateTo("quota-alpha", quotaTarget, fadeAnim)
+	}
+	if !hasContext && ctxAlpha == 0 {
+		retained.contextLabel = ""
+		retained.contextRatio = 0
+	}
+	if !hasQuota && quotaAlpha == 0 {
+		retained.quotaLabel = ""
+	}
+
+	snap := *retained
+	row.Children(func() {
+		if snap.contextLabel != "" && ctxAlpha > 0 {
+			ctxGroup := ui.Row(c.Key("context-group")).AlignItems(ui.Center).Gap(8).Shrink(1).MinWidth(0).PassThrough()
+			if ctxAlpha < 1 {
+				ctxGroup.Opacity(ctxAlpha)
 			}
-			oneLine(c.Key("context-label"), contextLabel, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(1)
+			ctxGroup.Children(func() {
+				if snap.contextRatio > 0 {
+					ratio := snap.contextRatio
+					if firstMount || contextEntering || reduced {
+						ctxGroup.Jump("context-ratio", ratio)
+					} else {
+						ratio = ctxGroup.AnimateTo("context-ratio", ratio, ui.Animation{Duration: 240 * time.Millisecond, Ease: ui.EaseOut})
+					}
+					barColor := p.secondary
+					if snap.contextRatio >= 0.88 {
+						barColor = p.danger
+					} else if snap.contextRatio >= 0.72 {
+						barColor = p.warning
+					}
+					ui.Column(c.Key("bar-track")).Width(32).Height(3).Radius(2).Background(p.line).Shrink(0).PassThrough().Children(func() {
+						ui.Column(c.Key("bar-fill")).Width(max(2, 32*ratio)).Height(3).Radius(2).Background(barColor).PassThrough()
+					})
+				}
+				oneLine(c.Key("context-label"), snap.contextLabel, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(1).PassThrough()
+			})
 		}
 		ui.Spacer(c.Key("spacer")).PassThrough()
-		if quotaLabel != "" {
-			oneLine(c.Key("quota-label"), quotaLabel, mobileToolTextSize, quotaColor).FontFeatures("tnum").Shrink(0)
+		if snap.quotaLabel != "" && quotaAlpha > 0 {
+			quotaGroup := ui.Row(c.Key("quota-group")).AlignItems(ui.Center).Shrink(0).PassThrough()
+			if quotaAlpha < 1 {
+				quotaGroup.Opacity(quotaAlpha)
+			}
+			quotaGroup.Children(func() {
+				oneLine(c.Key("quota-label"), snap.quotaLabel, mobileToolTextSize, snap.quotaColor).FontFeatures("tnum").Shrink(0).PassThrough()
+			})
 		}
 	})
 }

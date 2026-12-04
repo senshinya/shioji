@@ -12,14 +12,20 @@ import (
 	"shioji/internal/mobileclient"
 )
 
+const mobileHistoryRestartWait = 15 * time.Second
+
 type mobileHistoryVisual struct {
-	input               domain.HistoryChange
-	epoch               string
-	started             time.Time
-	suffix              map[string]bool
-	preview             domain.Item
-	y                   float32
-	placed, bound, sent bool
+	input                           domain.HistoryChange
+	epoch                           string
+	started                         time.Time
+	confirmedAt                     time.Time
+	suffix                          map[string]bool
+	originalTurns                   map[string]bool
+	preview                         domain.Item
+	y                               float32
+	placed, bound, sent, confirmed  bool
+	handedOff                       bool
+	dispatch                        func()
 }
 
 func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Session, req *mobileHistoryRequest, in domain.HistoryChange, send func()) {
@@ -27,7 +33,18 @@ func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Sessi
 		return
 	}
 	detail := a.model.Details[session.ID]
-	visual := &mobileHistoryVisual{input: in, epoch: a.model.ConnectionEpoch, suffix: make(map[string]bool)}
+	originalTurns := make(map[string]bool, len(detail.Turns))
+	for _, turn := range detail.Turns {
+		if turn.ID != "" {
+			originalTurns[turn.ID] = true
+		}
+	}
+	visual := &mobileHistoryVisual{
+		input:         in,
+		epoch:         a.model.ConnectionEpoch,
+		suffix:        make(map[string]bool),
+		originalTurns: originalTurns,
+	}
 	target := in.TurnID
 	if in.Restart {
 		for _, item := range detail.Items {
@@ -63,6 +80,7 @@ func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Sessi
 		delay = 0
 	}
 	dispatch := func() {
+		visual.dispatch = nil
 		if req.visual != visual || a.model != model || model.ConnectionEpoch != epoch || !a.visibleLinkSource(parent, session) ||
 			!a.historyActionAvailable(a.sessionByID(session.ID)) || a.sessionByID(session.ID).Revision != in.Revision ||
 			in.Restart && model.HistoryEdits[session.ID].ItemID != in.ItemID {
@@ -78,9 +96,17 @@ func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Sessi
 	if delay == 0 {
 		dispatch()
 	} else {
-		time.AfterFunc(delay, func() { mygo.RunOnMain(dispatch) })
+		visual.dispatch = dispatch
 		a.refresh()
 	}
+}
+
+func (a *mobileApp) activeHistoryVisual(sid string) *mobileHistoryVisual {
+	req := a.historyRequests[a.model.WorkKey(sid, "")]
+	if req == nil {
+		return nil
+	}
+	return req.visual
 }
 
 func (a *mobileApp) historyVisualDetail(detail domain.SessionDetail, sid string) (domain.SessionDetail, *mobileHistoryVisual) {
@@ -90,7 +116,8 @@ func (a *mobileApp) historyVisualDetail(detail domain.SessionDetail, sid string)
 	}
 	visual := req.visual
 	if req.err != "" || (visual.epoch != "" && a.model.ConnectionEpoch != visual.epoch) ||
-		(visual.sent && !visual.input.Restart && !req.busy && a.model.HistoryActions[sid].OperationID == "") {
+		(visual.sent && !visual.input.Restart && !req.busy && a.model.HistoryActions[sid].OperationID == "") ||
+		(visual.sent && visual.input.Restart && !req.busy && !visual.confirmed && a.model.HistoryActions[sid].OperationID == "") {
 		req.visual = nil
 		return detail, nil
 	}
@@ -99,6 +126,10 @@ func (a *mobileApp) historyVisualDetail(detail domain.SessionDetail, sid string)
 	}
 	for i, item := range detail.Items {
 		if item.ID == "input:"+visual.input.OperationID {
+			if item.Status == "failed" {
+				req.visual = nil
+				return detail, nil
+			}
 			return detail, visual
 		}
 		if item.ID == visual.preview.ID {
@@ -109,6 +140,28 @@ func (a *mobileApp) historyVisualDetail(detail domain.SessionDetail, sid string)
 	}
 	detail.Items = append(slices.Clone(detail.Items), visual.preview)
 	return detail, visual
+}
+
+func (m *mobileHistoryVisual) hasNewTurn(detail domain.SessionDetail) bool {
+	if m == nil || !m.input.Restart || !m.sent || m.originalTurns == nil {
+		return false
+	}
+	for _, turn := range detail.Turns {
+		if turn.ID != "" && !m.originalTurns[turn.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *mobileHistoryVisual) showRunning(now time.Time, reduced bool) bool {
+	if m == nil || !m.input.Restart {
+		return false
+	}
+	if reduced || m.sent {
+		return true
+	}
+	return !m.started.IsZero() && now.Sub(m.started) >= conversationui.HistoryShatterDuration
 }
 
 func (m *mobileHistoryVisual) rowExits(row mobileclient.TranscriptRow, items []domain.Item) bool {
@@ -142,8 +195,12 @@ var mobileHistoryBubbleMotion = ui.ElementTransition{Duration: 280 * time.Millis
 func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render func(*ui.Context, bool)) {
 	wrapper := ui.Column(c.Key("history-message-height")).FillWidth()
 	active := ui.Local(wrapper, "has-editor", func() bool { return false })
+	entering := false
 	if editing || restarting {
-		*active = true
+		if !*active {
+			*active = true
+			entering = true
+		}
 	} else if *active && wrapper.Settled("height") {
 		*active = false
 	}
@@ -151,6 +208,11 @@ func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render 
 		// Keep the ordinary send's lifted text free of an editor clip.
 		wrapper.Children(func() { render(c.Key("history-message-body"), false) })
 		return
+	}
+	if entering {
+		if lb := wrapper.LayoutBounds(); lb.H > 0 {
+			conversationui.SyncAnimatedContentHeight(wrapper, lb.H, lb.H)
+		}
 	}
 	wrapper.Clip()
 	conversationui.AnimatedContentHeight(c, wrapper, true, true, 280*time.Millisecond, func() float32 {

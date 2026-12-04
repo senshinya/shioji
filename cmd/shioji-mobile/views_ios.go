@@ -393,6 +393,21 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			historyPose = conversationui.HistoryExitAt(c.Now(), historyVisual.started, historyVisual.input.Restart, a.reduceConversationMotion)
 			if !historyPose.Dispatch {
 				c.AnimationFrame()
+			} else if !historyVisual.sent && historyVisual.dispatch != nil {
+				dispatch := historyVisual.dispatch
+				dispatch()
+				detail, historyVisual = a.historyVisualDetail(detail, sid)
+			}
+			if historyVisual != nil && historyVisual.confirmed {
+				if historyVisual.confirmedAt.IsZero() {
+					historyVisual.confirmedAt = c.Now()
+				}
+				if remaining := mobileHistoryRestartWait - c.Now().Sub(historyVisual.confirmedAt); remaining > 0 {
+					c.After(remaining)
+				} else {
+					a.historyRequest(a.model.WorkKey(sid, "")).visual = nil
+					historyVisual = nil
+				}
 			}
 		}
 	}
@@ -498,6 +513,18 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		return conversationui.TranscriptRefreshMotion{}
 	})
 	refreshAllow := preview == nil && find == nil && front && initial.caption == "" && !*emergingFade && !c.Preferences().ReduceMotion
+	if historyVisual != nil && historyVisual.input.Restart {
+		refreshAllow = false
+	} else if req := a.historyRequests[a.model.WorkKey(sid, "")]; req != nil && req.restartedThread != "" {
+		if req.restartedThread == session.ThreadID {
+			refreshAllow = false
+			if detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated) {
+				req.restartedThread = ""
+			}
+		} else {
+			req.restartedThread = ""
+		}
+	}
 	refreshMotion.Observe(c, frame, sid, detail, items, refreshAllow, emerging)
 	reopening := preview == nil && a.model.FoldToolHistory[sid]
 	if reopening && detail.Session.ID != "" {
@@ -651,7 +678,24 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			transcript[last].Footer == workTurn.ID && transcript[last].Receipt.BeforeInput == "" {
 			progressRow = last
 		}
-		if progressRow < 0 && submissionCaption != "" {
+		if progressRow < 0 && historyVisual.showRunning(c.Now(), a.reduceConversationMotion) {
+			insertAt := len(transcript)
+			for i, row := range transcript {
+				if row.Footer != "" {
+					continue
+				}
+				id := items[row.First].ID
+				if id == historyVisual.preview.ID || id == "input:"+historyVisual.input.OperationID {
+					insertAt = i + 1
+					break
+				}
+			}
+			progressRow = insertAt
+			transcript = slices.Insert(slices.Clone(transcript), insertAt, mobileclient.TranscriptRow{Footer: viewKey})
+			if submissionCaption == "" {
+				submissionCaption = "进行中"
+			}
+		} else if progressRow < 0 && submissionCaption != "" {
 			progressRow = len(transcript)
 			transcript = append(slices.Clone(transcript), mobileclient.TranscriptRow{Footer: viewKey})
 		}
@@ -903,7 +947,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		state.FollowAnimation = nil
 		for i, d := range displayRows {
 			index := i + offset
-			if historyVisual.rowExits(d.row, items) && historyPose.Height < 1 {
+			if d.baseIndex != progressRow && historyVisual.rowExits(d.row, items) && historyPose.Height < 1 {
 				covered := false
 				for _, rv := range state.Reveals {
 					if index >= rv.First && index < rv.End {
@@ -921,13 +965,20 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					state.KeepRowWithinContent(index, historyVisual.y)
 					historyVisual.bound = true
 				}
-				if id == "input:"+historyVisual.input.OperationID {
+				if id == "input:"+historyVisual.input.OperationID && !historyVisual.handedOff {
 					if historyVisual.placed {
 						state.AnchorRow(index, historyVisual.y)
 					}
-					a.historyRequest(a.model.WorkKey(sid, "")).visual = nil
+					historyVisual.handedOff = true
 				}
 			}
+		}
+		if historyVisual.hasNewTurn(detail) {
+			req := a.historyRequest(a.model.WorkKey(sid, ""))
+			if session.ThreadID != "" {
+				req.restartedThread = session.ThreadID
+			}
+			req.visual = nil
 		}
 	}
 	slices.SortFunc(state.Reveals, func(a, b ui.ListReveal) int { return a.First - b.First })
@@ -1057,7 +1108,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				bottom := float32(transcriptItemGap / 2)
 				if previewTail {
 					bottom = transcriptItemGap
-				} else if receipt.BeforeInput != "" || baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" && items[transcript[baseIdx+1].First].Kind == "user" {
+				} else if baseIdx != progressRow && (receipt.BeforeInput != "" || baseIdx+1 < len(transcript) && transcript[baseIdx+1].Footer == "" && items[transcript[baseIdx+1].First].Kind == "user") {
 					bottom = transcriptTurnGap - transcriptItemGap/2
 				}
 				body := row
@@ -1077,7 +1128,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				if previewTail {
 					preview.fitTail(c, footer)
 				}
-				if historyVisual != nil && historyVisual.rowExits(entry, items) {
+				if historyVisual != nil && baseIdx != progressRow && historyVisual.rowExits(entry, items) {
 					historyVisual.paint(footer, entry.Footer, historyPose)
 				}
 
@@ -1142,8 +1193,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			if historyVisual != nil {
 				if historyVisual.rowExits(entry, items) {
 					historyVisual.paint(content, item.ID, historyPose)
-				} else if historyVisual.bound && item.ID == historyVisual.preview.ID && historyPose.Height < 1 {
-					content.DrawOver(func(_ *ui.Painter, r ui.Rect) { historyVisual.y = r.Y - state.Bounds(c).Y })
+				} else if historyVisual.bound && item.ID == historyVisual.preview.ID {
+					content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+						if viewport := state.Bounds(c); viewport.H > 0 && r.H > 0 {
+							historyVisual.y = r.Y - viewport.Y
+						}
+					})
 				}
 			}
 			if previewTail {
@@ -1189,6 +1244,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						fit := ui.Local(content, "history-editor-fit", func() [2]float32 { return [2]float32{} })
 						content.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 							viewport, dockBounds := state.Bounds(c), dockPosition.Bounds(c)
+							if viewport.H > 0 && r.H > 0 {
+								req := a.historyRequest(a.model.WorkKey(sid, ""))
+								req.anchorY, req.hasAnchor = r.Y-viewport.Y, true
+							}
 							if viewport.H > 0 && dockBounds.H > 0 && *fit != [2]float32{r.H, dockBounds.Y} {
 								*fit = [2]float32{r.H, dockBounds.Y}
 								if overflow := r.Y + r.H - dockBounds.Y; overflow > 0 {
@@ -1236,9 +1295,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							}
 						}
 						userMessageFooter(row, message, item.SentAt, item.Kind == "user" && item.Status == "failed", edit, canEdit && !restarting, previewTail, sendMotion.actionsOpacity(item.ID))
-						if restarting && historyPose.Shatter == 0 && c.Now().Sub(historyVisual.started) >= conversationui.HistoryShatterDuration {
-							mobileReplyProgress(row.Key("history-running"), "进行中", nil, nil, true)
-						}
 					}
 					if preview != nil || item.Kind != "user" {
 						render(row, false)
@@ -1365,7 +1421,8 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			})
 		}).Grow(1).Basis(0).MinHeight(0).Padding(startGap, 0, endGap)
 		a.prefetchTranscript(c, list, state, prefetch, parent, detail, current, parent != nil && preview == nil && historyActions && find == nil && !reveal)
-		if interactive && find == nil && (newer || !state.AtEnd() && !state.FollowingEnd()) && a.model.HistoryEdits[sid].ItemID == "" {
+		if interactive && find == nil && (newer || !state.AtEnd() && !state.FollowingEnd()) &&
+			a.model.HistoryEdits[sid].ItemID == "" && historyVisual == nil {
 			if !workLive {
 				workCaption = "最新消息"
 				if workTurn.ID != "" && !presentConnected {
@@ -1575,29 +1632,41 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 			conversationui.ComposerNotice(c.Key("usage-limit:"+key), limit, item, p.panel, p.ink, p.secondary, c.Preferences().TextScale, 52, 0, mobileTapSize(c), retry)
 			if !waitingForSession {
 				a.mobileContextUsageStrip(c.Key("context-quota"), session)
-				if !active && draftText == "" && m.PromptSuggestions != nil {
-					if suggestion := strings.TrimSpace(m.PromptSuggestions[sid]); suggestion != "" {
-						mobileButton(c.Key("prompt-suggestion"), "填入建议："+suggestion, func() {
-							if !editor.current(a, parent) {
-								return
-							}
-							prevLen := editor.Doc.Text().Len()
-							editor.Doc.Edit(func(edit *richtext.Edit) {
-								edit.ReplaceString(0, prevLen, suggestion, richtext.Attributes{})
-								caret := utf8.RuneCountInString(suggestion)
-								edit.Select(caret, caret)
-							})
-							if editor.Publish(m, key) {
-								a.save()
-								a.refresh()
-							}
-						}).FillWidth().MinHeight(36).Padding(6, 10).Radius(panelRadius).Background(p.panel).Border(1, p.line).
-							AlignItems(ui.Center).Justify(ui.Start).Gap(6).KeepFocus().Transition(mobilePanelTransition).Children(func() {
-							oneLine(c.Key("suggest-badge"), "建议", mobileToolTextSize, p.secondary).FontWeight(500).Shrink(0)
-							oneLine(c.Key("suggest-text"), suggestion, captionTextSize, p.ink).Grow(1).MinWidth(0)
-						})
-					}
+				var suggestion string
+				if !active && draftText == "" && m.PromptSuggestions != nil &&
+					m.HistoryEdits[sid].ItemID == "" && a.activeHistoryVisual(sid) == nil {
+					suggestion = strings.TrimSpace(m.PromptSuggestions[sid])
 				}
+				suggestFrame := ui.Column(c.Key("prompt-suggestion-presence:" + sid)).FillWidth().Clip().Shrink(0)
+				retainedSuggestion := ui.Local(suggestFrame, "suggestion", func() string { return "" })
+				if suggestion != "" {
+					*retainedSuggestion = suggestion
+				}
+				mobilePanelPresence(c, suggestFrame, suggestion != "", mobileReplyFade, func(c *ui.Context) {
+					text := *retainedSuggestion
+					if text == "" {
+						return
+					}
+					mobileButton(c.Key("prompt-suggestion"), "填入建议："+text, func() {
+						if !editor.current(a, parent) {
+							return
+						}
+						prevLen := editor.Doc.Text().Len()
+						editor.Doc.Edit(func(edit *richtext.Edit) {
+							edit.ReplaceString(0, prevLen, text, richtext.Attributes{})
+							caret := utf8.RuneCountInString(text)
+							edit.Select(caret, caret)
+						})
+						if editor.Publish(m, key) {
+							a.save()
+							a.refresh()
+						}
+					}).FillWidth().MinHeight(36).Padding(6, 10).Radius(panelRadius).Background(p.panel).Border(1, p.line).
+						AlignItems(ui.Center).Justify(ui.Start).Gap(6).KeepFocus().Children(func() {
+						oneLine(c.Key("suggest-badge"), "建议", mobileToolTextSize, p.secondary).FontWeight(500).Shrink(0)
+						oneLine(c.Key("suggest-text"), text, captionTextSize, p.ink).Grow(1).MinWidth(0)
+					})
+				})
 			}
 		}
 		a.pathAttachmentPanel(c, parent, editor)
