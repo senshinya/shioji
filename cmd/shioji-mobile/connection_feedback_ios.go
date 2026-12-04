@@ -98,6 +98,18 @@ func (a *mobileApp) transientConnectionDeferred(c *ui.Context) bool {
 	return !conversationui.DeferredNoticeVisible(c, delayKey, true, true, a.connectionNoticeDeferDelay(c.Now()))
 }
 
+func isMobileTransientPhase(phase app.ConnectionPhase) bool {
+	switch phase {
+	case app.ConnectionOpening, app.ConnectionSyncing, app.ConnectionReconnecting, app.ConnectionSwitching:
+		return true
+	}
+	return false
+}
+
+func (a *mobileApp) presentationConnected(c *ui.Context) bool {
+	return a.model.Connected || a.transientConnectionDeferred(c)
+}
+
 func (a *mobileApp) agentReadinessPending() bool {
 	r := a.model.Readiness
 	return r.State == "" && len(r.Harnesses) == 0 && r.Error == ""

@@ -819,7 +819,7 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 		name, status = fmt.Sprintf("%d 项待处理", requests), p.warning
 	case session.Status.Active():
 		name = "进行中"
-		if !item.cached && (live == nil || live.model.Connected) {
+		if !item.cached && (live == nil || live.presentationConnected(c)) {
 			status = p.active
 			pulse = !c.Preferences().ReduceMotion
 		}

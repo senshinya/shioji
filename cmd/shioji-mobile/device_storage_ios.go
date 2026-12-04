@@ -45,7 +45,11 @@ func (a *mobileApp) deviceStorageView(c *ui.Context, w *mygo.Window, s *mobileDe
 	reason := ""
 	if !a.preview {
 		if !a.model.Connected || owner == nil || device == "" {
-			reason = "设备未连接"
+			if owner != nil && device != "" && isMobileTransientPhase(a.connectionPhase()) {
+				reason = mobileConnectionLabel(a.connectionPhase())
+			} else {
+				reason = "设备未连接"
+			}
 		} else if a.model.WorkerMinor < 31 {
 			reason = "更新执行服务后可管理存储"
 		}

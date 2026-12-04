@@ -218,7 +218,7 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 	available := workInputAllowed(w)
 	if !available && !s.open && s.draft == "" && s.retry == "" && s.operation.OperationID == "" {
 		label := "此子 Agent 暂不可发送"
-		if !v.Model.Connected {
+		if !v.currentPresentationConnected(c) {
 			label = "设备已断开"
 		}
 		n.Text(c.Key("unavailable-input"), label).FontSize(11).TextColor(t.TextMuted).Padding(0, 12, 12, 12)
@@ -297,7 +297,7 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 							label = "正在查询"
 						} else if s.phase == workInputUnknown {
 							label = "尚未确认"
-						} else if !v.Model.Connected {
+						} else if !v.currentPresentationConnected(c) {
 							label = "设备已断开"
 						}
 						if s.phase == workInputSending || s.phase == workInputChecking {

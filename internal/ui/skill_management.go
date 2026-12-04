@@ -276,7 +276,7 @@ func (v *View) skillManagementFeedback(c *n.Context, t *n.Theme, u *skillManagem
 	if detail && u.detailError != "" {
 		message = u.detailError
 	}
-	if !v.deviceState(u.key).Connected {
+	if !v.devicePresentationConnected(c, u.key) {
 		message = "设备未连接，显示上次结果"
 	} else if u.phase == skillLoading && u.confirming == "" {
 		message = "正在读取 Skills"

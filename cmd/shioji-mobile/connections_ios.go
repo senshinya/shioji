@@ -572,11 +572,14 @@ func (a *mobileApp) deviceRowPresentation(saved savedMobileDevice, p colors, now
 	ep := saved.Endpoint
 	live := a.poolDevice(ep.DeviceID)
 	name = mobileDeviceName(saved.Name, ep.Address)
-	catalog := a.sessionCatalogs[ep.DeviceID]
+	root := a.splitRoot()
+	catalog := root.sessionCatalogs[ep.DeviceID]
 	fresh := !catalog.RequestedAt.IsZero() && now.Sub(catalog.CheckedAt) < 2*sessionCatalogInterval
 	timing := catalog.Timing
 	status, statusInk = "正在检查", p.secondary
-	if !catalog.CheckedAt.IsZero() {
+	refreshing := root.sessionCatalogCancels[ep.DeviceID] != nil
+	resyncGrace := !root.backgroundResyncAt.IsZero() && now.Sub(root.backgroundResyncAt) >= 0 && now.Sub(root.backgroundResyncAt) < backgroundCatalogGrace
+	if !catalog.CheckedAt.IsZero() && !refreshing && !resyncGrace {
 		status = "离线"
 	}
 	online := fresh

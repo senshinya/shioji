@@ -42,7 +42,11 @@ func (a *mobileApp) workerUpgradeView(c *ui.Context, w *mygo.Window, scope strin
 		}
 	}
 	if !a.model.Connected && (service.Phase == app.WorkerCurrent || service.Phase == app.WorkerAvailable || service.Phase == app.WorkerNewer) {
-		state, detail = "尚未连接执行服务", "恢复连接后可核对版本及升级状态。"
+		if phase := a.connectionPhase(); a.controller != nil && isMobileTransientPhase(phase) {
+			state, detail = mobileConnectionLabel(phase), "连接恢复后可核对版本及升级状态。"
+		} else {
+			state, detail = "尚未连接执行服务", "恢复连接后可核对版本及升级状态。"
+		}
 	}
 	submit := func(method string, input any) { a.workerUpgradeJob(w, req, method, input) }
 	confirmation := app.AuthenticatedWorkerConfirmation{SourceBuild: source, TargetBuild: target, OperationID: service.OperationID}

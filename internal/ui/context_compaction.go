@@ -434,7 +434,7 @@ func contextActionLabel(state domain.ExecutionState) string {
 // All compaction surfaces use the same current activity as tool summaries,
 // the reply footer and the offscreen latest indicator.
 func (v *View) currentCompaction() string {
-	if !v.Model.Connected || v.sessionStopInFlight(v.Model.SessionID) {
+	if !v.currentPresentationConnected(nil) || v.sessionStopInFlight(v.Model.SessionID) {
 		return ""
 	}
 	action := v.contextAction()
@@ -471,6 +471,7 @@ func (v *View) compactionItemLabel(item domain.Item, live bool) string {
 }
 
 func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item, transcriptAnchor ...bool) {
+	v.currentPresentationConnected(c)
 	live := !item.Final && item.WorkID == "" && v.currentCompaction() == item.ID
 	label := v.compactionItemLabel(item, live)
 	var started *time.Time

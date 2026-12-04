@@ -287,7 +287,7 @@ func (v *View) workspaceToolScope(c *n.Context, t *n.Theme, u *workspaceToolsUI)
 }
 func (v *View) workspaceToolFeedback(c *n.Context, t *n.Theme, u *workspaceToolsUI) {
 	message := u.message
-	if !v.deviceState(u.key).Connected {
+	if !v.devicePresentationConnected(c, u.key) {
 		message = "设备未连接，显示上次结果"
 	}
 	if message == "" && len(u.catalog.Warnings) > 0 {

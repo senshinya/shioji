@@ -335,7 +335,7 @@ func (v *View) workspaceHooks(c *n.Context, t *n.Theme, e *workspaceEditor) {
 }
 func (v *View) hookFeedback(c *n.Context, t *n.Theme, u *hookManagementUI) {
 	message := u.message
-	if !v.deviceState(u.key).Connected {
+	if !v.devicePresentationConnected(c, u.key) {
 		message = "设备未连接，显示上次结果"
 	} else if u.phase == skillLoading && !u.quietRefresh {
 		message = "正在读取 Hooks"

@@ -2,12 +2,93 @@ package ui
 
 import (
 	"slices"
+	"time"
 
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+const transientConnectionGrace = 450 * time.Millisecond
+
+func isTransientConnectionPhase(phase app.ConnectionPhase) bool {
+	switch phase {
+	case app.ConnectionOpening, app.ConnectionSwitching, app.ConnectionReconnecting, app.ConnectionSyncing:
+		return true
+	}
+	return false
+}
+
+func readinessCheckPending(readiness domain.Readiness) bool {
+	return readiness.State == domain.RuntimeRefreshing ||
+		(readiness.State == "" && len(readiness.Harnesses) == 0 && readiness.Error == "")
+}
+
+func (v *View) transientDisconnectMap() map[string]time.Time {
+	root := v
+	if root.parent != nil {
+		root = root.parent
+	}
+	if root.transientDisconnect == nil {
+		root.transientDisconnect = map[string]time.Time{}
+	}
+	return root.transientDisconnect
+}
+
+func (v *View) deviceTransientDeferred(c *n.Context, key string, connected bool, rawPhase app.ConnectionPhase, paths []app.DevicePathStatus) bool {
+	if connected {
+		delete(v.transientDisconnectMap(), key)
+		return false
+	}
+	if v.Controller == nil && rawPhase == app.ConnectionIdle {
+		delete(v.transientDisconnectMap(), key)
+		return false
+	}
+	if !isTransientConnectionPhase(connectionPhase(connected, rawPhase, paths)) {
+		delete(v.transientDisconnectMap(), key)
+		return false
+	}
+	now := v.frameTime
+	if c != nil {
+		now = c.Now()
+	}
+	if now.IsZero() {
+		return false
+	}
+	m := v.transientDisconnectMap()
+	start, ok := m[key]
+	if !ok {
+		start = now
+		m[key] = start
+	}
+	remaining := transientConnectionGrace - now.Sub(start)
+	if remaining <= 0 {
+		return false
+	}
+	if c != nil {
+		c.After(remaining)
+	}
+	return true
+}
+
+func (v *View) currentPresentationConnected(c *n.Context) bool {
+	m := v.Model
+	if m.Connected {
+		delete(v.transientDisconnectMap(), m.ConnectionID())
+		return true
+	}
+	return v.deviceTransientDeferred(c, m.ConnectionID(), m.Connected, m.ConnectionPhase, m.DevicePaths)
+}
+
+func (v *View) devicePresentationConnected(c *n.Context, key string) bool {
+	state := v.deviceState(key)
+	if state.Connected {
+		delete(v.transientDisconnectMap(), key)
+		return true
+	}
+	return v.deviceTransientDeferred(c, key, state.Connected, state.ConnectionPhase, state.Paths)
+}
 
 func connectionPhase(connected bool, phase app.ConnectionPhase, paths []app.DevicePathStatus) app.ConnectionPhase {
 	if !connected && len(paths) != 0 {
@@ -91,8 +172,7 @@ func (v *View) connectionBlocker() string {
 func (v *View) agentCheckPending() bool {
 	m := v.Model
 	return m.Connected && v.currentConnectionPhase() == app.ConnectionIdle &&
-		(m.Readiness.State == domain.RuntimeRefreshing || m.RunReadiness().State == domain.RuntimeRefreshing ||
-			m.Readiness.State == "" && len(m.Readiness.Harnesses) == 0 && m.Readiness.Error == "")
+		(readinessCheckPending(m.Readiness) || m.RunReadiness().State == domain.RuntimeRefreshing)
 }
 
 func (v *View) agentBlocker() (title, details string) {

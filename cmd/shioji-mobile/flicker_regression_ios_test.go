@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"math"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
+	"shioji/internal/tailnet"
 )
 
 func TestMobileEmptyLiveReasoningMergesIntoToolGroupWithoutRowSwapOrHeightJump(t *testing.T) {
@@ -591,5 +593,103 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("正在刷新运行配置…") {
 		t.Fatalf("expected RuntimeRefreshing banner to remain visible, got %v", tester.Texts())
+	}
+}
+
+func TestNonPooledDeviceRowDoesNotFlashOfflineDuringResumeRefresh(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	p := lightColors
+	root := &mobileApp{mobileShared: newMobileShared()}
+	saved := savedMobileDevice{
+		Slot: "builder",
+		Name: "构建机",
+		Endpoint: mobileclient.Endpoint{
+			DeviceID:      "builder",
+			Address:       "100.64.0.20:22",
+			User:          "alice",
+			TailnetPeerID: "peer-builder",
+		},
+	}
+	root.savedDevices.Devices = []savedMobileDevice{saved}
+	root.tailnetStatus = tailnet.Snapshot{
+		State: "Running",
+		Peers: []tailnet.Peer{{ID: "peer-builder", Address: "100.64.0.20", Online: true}},
+	}
+	// Stale catalog from before background suspend (> 2*sessionCatalogInterval).
+	root.sessionCatalogs = map[string]mobileclient.DeviceCatalog{
+		"builder": {
+			RequestedAt: now.Add(-10 * time.Minute),
+			CheckedAt:   now.Add(-10 * time.Minute),
+		},
+	}
+
+	// While a catalog refresh is in flight, row must not flash 离线.
+	root.sessionCatalogCancels = map[string]context.CancelFunc{"builder": func() {}}
+	if _, _, status, _ := root.deviceRowPresentation(saved, p, now); status != "正在连接" {
+		t.Fatalf("in-flight refresh status = %q, want 正在连接", status)
+	}
+
+	// Without in-flight cancel but still inside backgroundResyncAt grace, still not 离线.
+	delete(root.sessionCatalogCancels, "builder")
+	root.backgroundResyncAt = now.Add(-1 * time.Second)
+	if _, _, status, _ := root.deviceRowPresentation(saved, p, now); status != "正在连接" {
+		t.Fatalf("resync grace status = %q, want 正在连接", status)
+	}
+
+	// Once grace expires and no fresh catalog arrived, row becomes 离线.
+	if _, _, status, _ := root.deviceRowPresentation(saved, p, now.Add(backgroundCatalogGrace)); status != "离线" {
+		t.Fatalf("post-grace stale status = %q, want 离线", status)
+	}
+
+	// Explicit Tailnet peer offline overrides refresh/grace immediately.
+	root.sessionCatalogCancels["builder"] = func() {}
+	root.tailnetStatus.Peers[0].Online = false
+	if _, _, status, _ := root.deviceRowPresentation(saved, p, now); status != "离线" {
+		t.Fatalf("peer-offline status = %q, want 离线", status)
+	}
+}
+
+func TestMobileTransientPresentationConnectedMatchesGrace(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionPhase = app.ConnectionIdle
+	m.Snapshot = domain.Snapshot{DeviceID: "dev-1"}
+	a := &mobileApp{
+		mobileShared: newMobileShared(),
+		controller:   app.NewController(""),
+		endpoint:     mobileclient.Endpoint{DeviceID: "dev-1", Address: "10.0.0.1:22"},
+		model:        m,
+	}
+	var connected bool
+	tester := ui.NewTester(func(c *ui.Context) {
+		connected = a.presentationConnected(c)
+	}, 390, 200)
+	tester.Frame()
+	if !connected {
+		t.Fatal("expected connected=true when model.Connected is true")
+	}
+
+	m.Connected = false
+	m.ConnectionPhase = app.ConnectionReconnecting
+	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
+	if !connected {
+		t.Fatal("expected presentationConnected=true inside transient reconnect grace")
+	}
+
+	tester.Advance(connectionNoticeBusyDelay)
+	if connected {
+		t.Fatal("expected presentationConnected=false after grace expires")
+	}
+
+	// Hard ConnectionUnavailable drops presentationConnected immediately.
+	m.Connected = true
+	m.ConnectionPhase = app.ConnectionIdle
+	tester.Frame()
+	m.Connected = false
+	m.ConnectionPhase = app.ConnectionUnavailable
+	tester.Frame()
+	if connected {
+		t.Fatal("expected presentationConnected=false immediately on ConnectionUnavailable")
 	}
 }

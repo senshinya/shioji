@@ -186,7 +186,7 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 				case request.err != "":
 					request.status(c)
 					action(c, "重试读取提问", load).AlignSelf(ui.Start).Disabled(!model.Connected)
-				case !model.Connected && len(index) == 0:
+				case !a.presentationConnected(c) && len(index) == 0:
 					label(c, "当前已离线，仅显示本地已加载的提问", captionTextSize, p.warning).Padding(6, 0)
 				case readErr != "":
 					label(c, readErr, captionTextSize, p.warning).Padding(6, 0)

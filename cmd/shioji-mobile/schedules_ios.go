@@ -307,7 +307,18 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 			if closeInspector != nil {
 				nextStatus := ""
 				if !a.preview && !d.scheduleConnected(task) {
-					nextStatus = "设备离线"
+					switch {
+					case d.model.Connected && d.model.ConnectionEpoch != "" && d.model.Snapshot.DeviceID == task.DeviceID:
+						nextStatus = "执行服务需更新"
+					case d.connectionPhase() == app.ConnectionWorkerUnavailable:
+						nextStatus = "服务未就绪"
+					case d.transientConnectionDeferred(c):
+						nextStatus = ""
+					case d.controller != nil && isMobileTransientPhase(d.connectionPhase()):
+						nextStatus = "正在连接"
+					default:
+						nextStatus = "设备离线"
+					}
 				}
 				d.drawScheduleFacts(c, task, zone, nextStatus)
 			} else {

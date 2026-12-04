@@ -56,7 +56,7 @@ func (s *mobileHooks) feedback(a *mobileApp, c *ui.Context, w *mygo.Window, agen
 	pending := s.receipts.pending
 	message := s.message
 	switch {
-	case !a.model.Connected:
+	case !a.presentationConnected(c):
 		message = "设备未连接，显示上次结果"
 	case s.request == "runtime.hooks.change":
 		message = "正在保存…"

@@ -92,6 +92,8 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 				agentStatus = "不可用"
 			} else if a.agentSetupNeedsPreparation() {
 				agentStatus = "执行服务需要更新"
+			} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
+				agentStatus = "正在检查"
 			}
 			mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
 				if a.agentSetupNeedsPreparation() {
@@ -301,9 +303,12 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 		if a.model.Connected {
 			state = "执行服务已就绪"
 			detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", a.model.WorkerMinor)
-		} else if a.connectionPhase() == app.ConnectionWorkerUnavailable {
+		} else if phase := a.connectionPhase(); phase == app.ConnectionWorkerUnavailable {
 			state = "执行服务未运行"
 			detail = ""
+		} else if a.controller != nil && isMobileTransientPhase(phase) {
+			state = mobileConnectionLabel(phase)
+			detail = "连接恢复后将自动核对执行服务状态。"
 		}
 		if requiresPreparation {
 			state, detail = "执行服务需要更新", "更新完成后即可配置远程 Agent。"
@@ -475,7 +480,11 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 			}
 			mobileRow(c, "执行服务", workerDetail, workerStatus, serverSymbol, nil)
 			if a.model.Connected || a.preview {
-				mobileRow(c, "Agent 就绪状态", "", readinessName(a.model.Readiness.State), infoSymbol, nil)
+				agentStatus := readinessName(a.model.Readiness.State)
+				if !a.preview && a.agentReadinessPending() {
+					agentStatus = "正在检查"
+				}
+				mobileRow(c, "Agent 就绪状态", "", agentStatus, infoSymbol, nil)
 			}
 			workerAction := "查看执行服务"
 			if a.preview || a.model.WorkerService != nil && a.model.WorkerService.Phase == app.WorkerAvailable {

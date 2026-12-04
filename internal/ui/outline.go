@@ -318,7 +318,7 @@ func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock
 		if active {
 			a = v.runningActivity(turn)
 		}
-		if !active || !v.Model.Connected || a.waiting && a.sending == "" {
+		if !active || !v.currentPresentationConnected(c) || a.waiting && a.sending == "" {
 			textWidth := v.singleLineTextWidth("最新消息", font)
 			width += 14 + 5 + textWidth
 			inlineIconText(c.Key("latest-idle"), latestIcon, "最新消息", font, 14, 5, color).Shrink(0).Transition(fadeMotion(c, 160*time.Millisecond))

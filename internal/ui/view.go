@@ -159,6 +159,7 @@ type View struct {
 	pendingToolReveal                                                                                               *pendingToolReveal
 	toolArrivals                                                                                                    *toolArrivalState
 	frameTime                                                                                                       time.Time
+	transientDisconnect                                                                                             map[string]time.Time
 	toolsAnimating                                                                                                  bool
 	homeSend                                                                                                        *homeSendPresentation
 	previousSends                                                                                                   []presentedSend
@@ -350,6 +351,7 @@ func (v *View) View(c *n.Context) {
 	v.services = c.Services()
 	v.viewportWidth, _ = c.Size()
 	v.frameTime, v.reduceMotion = c.Now(), c.Preferences().ReduceMotion
+	v.currentPresentationConnected(c)
 	if v.Controller != nil && v.nativeWindow == nil {
 		v.Controller.SetInvalidate(c.Services().Invalidate)
 	}
@@ -1854,14 +1856,15 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	frame := n.Column(c.Key(frameKey)).Label("回复信息").FillWidth().MinHeight(24).Clip()
 	replySummary := turn.ID != "" && (turn.Status == domain.ExecutionCompleted || turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionAbandoned)
 	state := string(turn.Status)
-	if (turn.Status == "running" || turn.Status == "starting") && !v.Model.Connected {
+	connected := v.currentPresentationConnected(c)
+	if (turn.Status == "running" || turn.Status == "starting") && !connected {
 		state = "disconnected"
 	}
 	activity := v.runningActivity(turn)
 	standaloneCompaction := activity.compaction != "" && !v.compactionInToolSpan(v.Model.Details[v.Model.SessionID], activity.compaction)
 	liveEmptyReasoning := v.runningReasoning != "" && activity.hiddenReasoning && v.activityTurn == turn.ID
-	delegated := activity.sending == "" && turn.Status.Active() && ((v.runningGroup != "" && v.activityTurn == turn.ID) || liveEmptyReasoning || v.Model.Connected && standaloneCompaction)
-	waiting := activity.sending == "" && turn.Status.Active() && v.Model.Connected && activity.waiting
+	delegated := activity.sending == "" && turn.Status.Active() && ((v.runningGroup != "" && v.activityTurn == turn.ID) || liveEmptyReasoning || connected && standaloneCompaction)
+	waiting := activity.sending == "" && turn.Status.Active() && connected && activity.waiting
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
 		p := h.fraction(c.Now())
 		height := 24 * p

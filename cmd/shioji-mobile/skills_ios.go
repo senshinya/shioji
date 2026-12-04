@@ -238,7 +238,7 @@ func (s *mobileManagedSkills) notice(a *mobileApp, c *ui.Context) {
 	message := ""
 	warning := false
 	switch {
-	case !a.model.Connected:
+	case !a.presentationConnected(c):
 		message = "设备未连接，显示上次结果"
 	case req.change.busy:
 		message = "正在保存…"

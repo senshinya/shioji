@@ -68,6 +68,9 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 		p.AgentBusy = state.Readiness.State == domain.RuntimeRefreshing
 		p.AgentStatus = "不可用"
 	}
+	if state.Connected && readinessCheckPending(state.Readiness) {
+		p.AgentBusy = true
+	}
 	if p.AgentReady {
 		p.Title, p.AgentStatus = "设备已就绪", "已配置"
 	} else if p.AgentBusy {
@@ -90,14 +93,24 @@ func (v *View) deviceSceneProjection(key string, state *app.DeviceState, now tim
 		p.Title = connectionPhaseLabel(phase)
 		p.WorkerReady, p.WorkerUnavailable, p.AgentReady, p.AgentBusy, p.Busy = false, true, false, false, false
 		p.WorkerStatus, p.AgentStatus = "未运行", "不可用"
+	} else if phase == app.ConnectionSyncing && state.Connected {
+		p.Title = connectionPhaseLabel(phase)
+		p.WorkerReady, p.AgentReady, p.AgentBusy, p.Busy = true, false, true, true
+		p.WorkerStatus, p.AgentStatus = "可用", "检测中"
 	} else if phase == app.ConnectionSwitching || phase == app.ConnectionSyncing || phase == app.ConnectionSyncFailed || !state.Connected {
 		p.Title = connectionPhaseLabel(phase)
-		if !state.Connected && state.ConnectionPhase == app.ConnectionIdle && phase == app.ConnectionOpening && v.Controller == nil {
+		staticOffline := !state.Connected && state.ConnectionPhase == app.ConnectionIdle && phase == app.ConnectionOpening && v.Controller == nil
+		if staticOffline {
 			p.Title = "连接已断开"
 		}
-		p.WorkerReady, p.AgentReady, p.AgentBusy = false, false, false
-		p.Busy = phase != app.ConnectionUnavailable && phase != app.ConnectionSyncFailed
-		p.WorkerStatus, p.AgentStatus = "状态未知", "状态未知"
+		transient := !staticOffline && isTransientConnectionPhase(phase)
+		p.WorkerReady, p.AgentReady = false, false
+		p.AgentBusy, p.Busy = transient, transient
+		if transient {
+			p.WorkerStatus, p.AgentStatus = "连接中", "检测中"
+		} else {
+			p.WorkerStatus, p.AgentStatus = "状态未知", "状态未知"
+		}
 	}
 	for _, connection := range v.Model.Connections {
 		if connection.ID == key {

@@ -52,6 +52,11 @@ func (a *mobileApp) deviceName() string {
 
 func (a *mobileApp) devicesView(c *ui.Context) {
 	a.maintainSessionCatalogs(c)
+	if root := a.splitRoot(); !root.backgroundResyncAt.IsZero() {
+		if remaining := backgroundCatalogGrace - c.Now().Sub(root.backgroundResyncAt); remaining > 0 {
+			c.After(remaining)
+		}
+	}
 	p := palette(c)
 	scroll := mobilePageBody(c, func() {
 		mobileSection(c, "远程设备")
