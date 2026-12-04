@@ -90,6 +90,27 @@ func (h *ReconnectHysteresis) Resolve(now time.Time, phase app.ConnectionPhase, 
 	return h.shownLabel
 }
 
+// NextUpdate reports how long the caller should wait before re-evaluating
+// Resolve so a transient label held by ReconnectRefineThreshold or
+// ReconnectMinDwell transitions without waiting for another state change.
+func (h *ReconnectHysteresis) NextUpdate(now time.Time, phase app.ConnectionPhase, rawLabel string) time.Duration {
+	if rawLabel == "" || !IsTransientConnectionPhase(phase) || h.shownLabel == "" || h.shownLabel == rawLabel {
+		return 0
+	}
+	var wait time.Duration
+	if !h.startedAt.IsZero() {
+		if refineWait := ReconnectRefineThreshold - now.Sub(h.startedAt); refineWait > wait && h.shownLabel == UnifiedReconnectLabel {
+			wait = refineWait
+		}
+	}
+	if !h.shownAt.IsZero() {
+		if dwellWait := ReconnectMinDwell - now.Sub(h.shownAt); dwellWait > wait {
+			wait = dwellWait
+		}
+	}
+	return wait
+}
+
 // ShouldRebuildStaleSockets reports whether foreground resumption after an
 // away duration should aggressively rebuild stale mobile sockets (>= 3s when
 // network path changed or any pooled device dropped, or >= 10s unconditionally).

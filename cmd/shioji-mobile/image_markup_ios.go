@@ -8,9 +8,11 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,18 +57,91 @@ func (s *mobileImageMarkupState) renderBitmap() *ui.Bitmap {
 	if s.baseSrc == nil {
 		return nil
 	}
-	// If actively dragging, render composite including drawing op; otherwise cache by version.
-	if s.drawing != nil {
-		doc := s.doc.Clone()
-		doc.Annotations = append(doc.Annotations, *s.drawing)
-		return ui.NewBitmap(markup.RenderToImage(s.baseSrc, doc))
-	}
+	// Cache the rasterized committed document; active drags are painted as
+	// lightweight vector overlays directly in Draw so moves stay smooth.
 	if s.cachedBitmap != nil && s.cachedVersion == len(s.doc.Annotations)+1 {
 		return s.cachedBitmap
 	}
 	s.cachedBitmap = ui.NewBitmap(markup.RenderToImage(s.baseSrc, s.doc))
 	s.cachedVersion = len(s.doc.Annotations) + 1
 	return s.cachedBitmap
+}
+
+func paintMobileMarkupPreview(p *ui.Painter, r ui.Rect, ann markup.Annotation) {
+	col := ui.Hex(ann.Color)
+	minDim := min(r.W, r.H)
+	stroke := max(float32(2), float32(ann.StrokeWidth)*minDim)
+	toScreen := func(pt markup.Point) (float32, float32) {
+		return r.X + float32(pt.X)*r.W, r.Y + float32(pt.Y)*r.H
+	}
+	switch ann.Tool {
+	case markup.ToolBrush:
+		if len(ann.Points) == 1 {
+			x, y := toScreen(ann.Points[0])
+			p.Fill(ui.Rect{X: x - stroke/2, Y: y - stroke/2, W: stroke, H: stroke}, col, stroke/2)
+		} else if len(ann.Points) >= 2 {
+			pts := make([][2]float32, len(ann.Points))
+			for i, pt := range ann.Points {
+				x, y := toScreen(pt)
+				pts[i] = [2]float32{x, y}
+			}
+			p.StrokePolyline(pts, stroke, col)
+		}
+	case markup.ToolRect:
+		if len(ann.Points) >= 2 {
+			x0, y0 := toScreen(ann.Points[0])
+			x1, y1 := toScreen(ann.Points[1])
+			rx, ry := min(x0, x1), min(y0, y1)
+			rw, rh := float32(math.Abs(float64(x1-x0))), float32(math.Abs(float64(y1-y0)))
+			if rw > 0 || rh > 0 {
+				p.Stroke(ui.Rect{X: rx, Y: ry, W: rw, H: rh}, col, 3, stroke)
+			}
+		}
+	case markup.ToolArrow:
+		if len(ann.Points) >= 2 {
+			x0, y0 := toScreen(ann.Points[0])
+			x1, y1 := toScreen(ann.Points[1])
+			p.StrokePolyline([][2]float32{{x0, y0}, {x1, y1}}, stroke, col)
+			dx, dy := float64(x1-x0), float64(y1-y0)
+			dist := math.Hypot(dx, dy)
+			if dist > 4 {
+				ux, uy := dx/dist, dy/dist
+				head := math.Min(dist*0.4, math.Max(12, float64(stroke)*3.2))
+				wing := head * 0.52
+				bx, by := float64(x1)-ux*head, float64(y1)-uy*head
+				p.StrokePolyline([][2]float32{
+					{float32(bx - uy*wing), float32(by + ux*wing)},
+					{x1, y1},
+					{float32(bx + uy*wing), float32(by - ux*wing)},
+				}, stroke, col)
+			}
+		}
+	case markup.ToolStep:
+		if len(ann.Points) >= 1 {
+			cx, cy := toScreen(ann.Points[0])
+			rad := max(float32(11), minDim*0.028)
+			p.Fill(ui.Rect{X: cx - rad - 1.5, Y: cy - rad - 1.5, W: (rad + 1.5) * 2, H: (rad + 1.5) * 2}, ui.RGB(255, 255, 255), rad+1.5)
+			p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, col, rad)
+			num := ann.StepNumber
+			if num <= 0 {
+				num = 1
+			}
+			label := strconv.Itoa(num)
+			tw, th := p.MeasureText(rad*2, ui.Span{Text: label, Size: 12})
+			p.Text(cx-tw/2, cy-th/2, label, 12, ui.RGB(255, 255, 255))
+		}
+	case markup.ToolText:
+		if len(ann.Points) >= 1 {
+			paintMobileMarkupTextPin(p, r, ann.Points[0], ann.Color)
+		}
+	}
+}
+
+func paintMobileMarkupTextPin(p *ui.Painter, r ui.Rect, pt markup.Point, hex string) {
+	cx := r.X + float32(pt.X)*r.W
+	cy := r.Y + float32(pt.Y)*r.H
+	p.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, ui.RGB(255, 255, 255), 6)
+	p.Fill(ui.Rect{X: cx - 4.5, Y: cy - 4.5, W: 9, H: 9}, ui.Hex(hex), 4.5)
 }
 
 func (s *mobileImageMarkupState) invalidateBitmap() {
@@ -106,6 +181,87 @@ func mobileNormalizeMarkupPoint(r ui.Rect, x, y float32) (markup.Point, bool) {
 		ny = 1
 	}
 	return markup.Point{X: nx, Y: ny}, true
+}
+
+func (s *mobileImageMarkupState) handleCanvasInput(ev ui.InputEvent) bool {
+	if s.saving {
+		return false
+	}
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		r := s.canvasRect
+		if ev.Button != 0 || ev.X < r.X || ev.X > r.X+r.W || ev.Y < r.Y || ev.Y > r.Y+r.H {
+			return false
+		}
+		pt, ok := mobileNormalizeMarkupPoint(r, ev.X, ev.Y)
+		if !ok {
+			return false
+		}
+		s.drawing = &markup.Annotation{
+			ID:          domain.NewID(),
+			Tool:        s.activeTool,
+			Color:       s.activeColor,
+			StrokeWidth: s.strokeWidth,
+			Points:      []markup.Point{pt},
+		}
+		if s.activeTool == markup.ToolArrow || s.activeTool == markup.ToolRect {
+			s.drawing.Points = append(s.drawing.Points, pt)
+		} else if s.activeTool == markup.ToolStep {
+			s.drawing.StepNumber = s.doc.NextStepNumber()
+		}
+		return true
+	case ui.InputPointerMove:
+		if s.drawing == nil {
+			return false
+		}
+		s.updateCanvasDrawing(ev.X, ev.Y)
+		return true
+	case ui.InputPointerUp:
+		if s.drawing == nil {
+			return false
+		}
+		if ev.Canceled {
+			s.drawing = nil
+			return true
+		}
+		s.updateCanvasDrawing(ev.X, ev.Y)
+		drawing := *s.drawing
+		s.drawing = nil
+		switch drawing.Tool {
+		case markup.ToolText:
+			s.pendingTextPos = &drawing.Points[0]
+			s.pendingText = ""
+			return true
+		case markup.ToolStep:
+			drawing.StepNumber = s.doc.NextStepNumber()
+		case markup.ToolArrow, markup.ToolRect:
+			if drawing.Points[0] == drawing.Points[1] {
+				return true
+			}
+		}
+		s.doc.Annotations = append(s.doc.Annotations, drawing)
+		s.invalidateBitmap()
+		return true
+	}
+	return false
+}
+
+func (s *mobileImageMarkupState) updateCanvasDrawing(x, y float32) {
+	pt, ok := mobileNormalizeMarkupPoint(s.canvasRect, x, y)
+	if !ok {
+		return
+	}
+	points := s.drawing.Points
+	switch s.drawing.Tool {
+	case markup.ToolBrush:
+		if points[len(points)-1] != pt {
+			s.drawing.Points = append(points, pt)
+		}
+	case markup.ToolArrow, markup.ToolRect:
+		points[1] = pt
+	case markup.ToolStep, markup.ToolText:
+		points[0] = pt
+	}
 }
 
 func (a *mobileApp) openImageMarkup(parent *mygo.Window, target mobileDraftTarget, editor *mobileDraftEditor, entry app.DraftAttachment) {
@@ -314,91 +470,25 @@ func (a *mobileApp) mobileImageMarkupView(c *ui.Context, st *mobileImageMarkupSt
 			canvas = ui.Column(c.Key("mk-canvas")).Fill().Radius(cardRadius).Clip().
 				Background(p.panel).Border(1, p.line).Label("图片标注画布")
 		})
+		// Keep the canvas fixed while giving it both axes of a touch drag.
+		canvas.Draggable(nil, ui.DraggableOptions{Bounds: &ui.Rect{}, Rigid: true})
 		canvas.Draw(func(painter *ui.Painter, r ui.Rect) {
-			imgRect := mobileFitImageRect(r, st.imgWidth, st.imgHeight)
-			st.canvasRect = imgRect
+			// HandleInput reports positions relative to the canvas, while Draw
+			// paints in window coordinates.
+			st.canvasRect = mobileFitImageRect(ui.Rect{W: r.W, H: r.H}, st.imgWidth, st.imgHeight)
+			imgRect := st.canvasRect
+			imgRect.X += r.X
+			imgRect.Y += r.Y
 			if bmp := st.renderBitmap(); bmp != nil {
 				painter.Image(bmp, imgRect, ui.Contain)
 			}
-		})
-		canvas.HandleInput(func(ev ui.InputEvent) bool {
-			if st.saving {
-				return false
+			if st.drawing != nil {
+				paintMobileMarkupPreview(painter, imgRect, *st.drawing)
+			} else if st.pendingTextPos != nil {
+				paintMobileMarkupTextPin(painter, imgRect, *st.pendingTextPos, st.activeColor)
 			}
-			switch ev.Kind {
-			case ui.InputPointerDown:
-				pt, ok := mobileNormalizeMarkupPoint(st.canvasRect, ev.X, ev.Y)
-				if !ok {
-					return false
-				}
-				switch st.activeTool {
-				case markup.ToolStep:
-					st.doc.Annotations = append(st.doc.Annotations, markup.Annotation{
-						ID:          domain.NewID(),
-						Tool:        markup.ToolStep,
-						Color:       st.activeColor,
-						StrokeWidth: st.strokeWidth,
-						Points:      []markup.Point{pt},
-						StepNumber:  st.doc.NextStepNumber(),
-					})
-					st.invalidateBitmap()
-					return true
-				case markup.ToolText:
-					ptCopy := pt
-					st.pendingTextPos = &ptCopy
-					st.pendingText = ""
-					return true
-				case markup.ToolBrush:
-					st.drawing = &markup.Annotation{
-						ID:          domain.NewID(),
-						Tool:        markup.ToolBrush,
-						Color:       st.activeColor,
-						StrokeWidth: st.strokeWidth,
-						Points:      []markup.Point{pt},
-					}
-					return true
-				default:
-					st.drawing = &markup.Annotation{
-						ID:          domain.NewID(),
-						Tool:        st.activeTool,
-						Color:       st.activeColor,
-						StrokeWidth: st.strokeWidth,
-						Points:      []markup.Point{pt, pt},
-					}
-					return true
-				}
-			case ui.InputPointerMove:
-				if st.drawing == nil {
-					return false
-				}
-				pt, ok := mobileNormalizeMarkupPoint(st.canvasRect, ev.X, ev.Y)
-				if !ok {
-					return true
-				}
-				if st.drawing.Tool == markup.ToolBrush {
-					st.drawing.Points = append(st.drawing.Points, pt)
-				} else if len(st.drawing.Points) >= 2 {
-					st.drawing.Points[1] = pt
-				}
-				return true
-			case ui.InputPointerUp:
-				if st.drawing == nil {
-					return false
-				}
-				if pt, ok := mobileNormalizeMarkupPoint(st.canvasRect, ev.X, ev.Y); ok {
-					if st.drawing.Tool == markup.ToolBrush {
-						st.drawing.Points = append(st.drawing.Points, pt)
-					} else if len(st.drawing.Points) >= 2 {
-						st.drawing.Points[1] = pt
-					}
-				}
-				st.doc.Annotations = append(st.doc.Annotations, *st.drawing)
-				st.drawing = nil
-				st.invalidateBitmap()
-				return true
-			}
-			return false
 		})
+		canvas.HandleInput(st.handleCanvasInput)
 
 		if st.err != "" {
 			label(c.Key("mk-err"), st.err, captionTextSize, p.warning).Padding(0, pageInset, 6)

@@ -550,32 +550,48 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 		t.Fatalf("unexpected post-resume state: %v", tester.Texts())
 	}
 
-	// Step 4: Real ConnectionUnavailable surfaces immediately in both header and footer.
+	// A failed connection is reported in the header, even if the cached turn was active.
 	a.backgroundResyncAt = frameNow
 	m.Connected = false
 	m.ConnectionEpoch = ""
 	m.ConnectionPhase = app.ConnectionUnavailable
 	tester.Frame()
-	if !tester.HasText("连接不可用") || !tester.HasText("执行状态待核对") {
-		t.Fatalf("real ConnectionUnavailable must appear immediately in header and footer, got %v", tester.Texts())
+	if !tester.HasText("连接不可用") || tester.HasText("执行状态待核对") {
+		t.Fatalf("expected the unavailable banner alone, got %v", tester.Texts())
 	}
 
-	// Step 5: Prolonged ConnectionReconnecting past grace reveals banner and turn notice in lockstep.
+	// After resume grace, Tailnet startup owns the connection status.
 	m.Connected = true
 	m.ConnectionEpoch = "epoch-3"
 	m.ConnectionPhase = app.ConnectionIdle
 	tester.Frame()
 	a.backgroundResyncAt = frameNow
+	a.savedDevices.Devices = []savedMobileDevice{{Slot: "dev", Endpoint: a.endpoint}}
+	a.tailnetStatus.State = "Starting"
 	m.Connected = false
 	m.ConnectionEpoch = ""
 	m.ConnectionPhase = app.ConnectionReconnecting
 	tester.Frame()
 	tester.Advance(backgroundCatalogGrace + 100*time.Millisecond)
-	if !tester.HasText("正在重连") || !tester.HasText("执行状态待核对") {
-		t.Fatalf("expected prolonged reconnect to show banner and live turn notice together, got %v", tester.Texts())
+	if !tester.HasText("正在连接 Tailnet") || tester.HasText("执行状态待核对") || tester.HasText("正在回复") {
+		t.Fatalf("expected the Tailnet banner alone after resume grace, got %v", tester.Texts())
 	}
 
-	// Step 6: Real RuntimeUnavailable and RuntimeRefreshing still render when idle.
+	m.Connected = true
+	m.ConnectionPhase = app.ConnectionSyncing
+	tester.Frame()
+	tester.Advance(backgroundCatalogGrace + 100*time.Millisecond)
+	count := 0
+	for _, message := range tester.Texts() {
+		if message == "正在同步会话" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one sync notice, got %d: %v", count, tester.Texts())
+	}
+
+	// Agent readiness and live turn status return after the connection settles.
 	m.Connected = true
 	m.ConnectionEpoch = "epoch-4"
 	m.ConnectionPhase = app.ConnectionIdle
@@ -585,7 +601,7 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 		Harnesses: []domain.HarnessInfo{{ID: "codex", Name: "Codex", State: domain.RuntimeUnavailable}},
 	}
 	tester.Frame()
-	if !tester.HasText("下一轮 Agent 尚未就绪") {
+	if !tester.HasText("下一轮 Agent 尚未就绪") || !tester.HasText("正在回复") {
 		t.Fatalf("expected real RuntimeUnavailable banner when idle, got %v", tester.Texts())
 	}
 	m.Readiness.State = domain.RuntimeRefreshing

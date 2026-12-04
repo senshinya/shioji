@@ -1417,7 +1417,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(app.buttons["重连"].firstMatch.isHittable)
         let draft = app.textFields["消息"].firstMatch
         XCTAssertTrue((draft.value as? String)?.contains("恢复连接") == true)
-        XCTAssertTrue(app.staticTexts["执行状态待核对"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["执行状态待核对"].exists)
         XCTAssertFalse(app.staticTexts["Git 操作未完成"].exists)
         capture("Connection unavailable with the draft retained", app: app)
 
@@ -7207,7 +7207,8 @@ final class ShiojiMobileUITests: XCTestCase {
 
     func testLiveTurnClockRetainsComposerAndEarlierReceiptOnReconnect() {
         let app = launch("--preview-board-transcript-offline")
-        XCTAssertTrue(app.staticTexts["执行状态待核对"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["重连"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["执行状态待核对"].exists)
         XCTAssertFalse(app.staticTexts["本轮完成"].exists)
         app.buttons["重连"].tap()
         let summaries = app.buttons.matching(identifier: "1 次工具调用")

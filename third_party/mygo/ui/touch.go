@@ -583,21 +583,21 @@ func (rt *engine) pressDraggable(d *state, x, y float32) {
 	rt.requestFrame()
 }
 
-// cancelPress ends the press of a finger that pans, without a click.
+// cancelPress ends the press of a finger that pans or cancels, without a click.
 func (rt *engine) cancelPress() {
 	p := rt.pressed
 	if p == nil {
 		return
 	}
+	p.pressed, p.canceled = false, true
+	rt.pressed = nil
 	if p.input != nil {
-		rt.deliver(p, InputEvent{Kind: InputPointerUp, Button: rt.pressButton, Mods: rt.mods, Clicks: rt.pressClicks})
+		rt.deliver(p, InputEvent{Kind: InputPointerUp, Button: rt.pressButton, Mods: rt.mods, Clicks: rt.pressClicks, Canceled: true})
 	}
 	if p.editor != nil {
 		p.editor.release()
 	}
 	rt.selection.dragging = false
-	p.pressed = false
-	rt.pressed = nil
 	rt.setHover(nil)
 	rt.requestFrame()
 }

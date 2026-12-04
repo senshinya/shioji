@@ -140,6 +140,9 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
 		case deviceTailnetStarting:
 			display := hyst.Resolve(c.Now(), phase, "正在连接 Tailnet")
+			if wait := hyst.NextUpdate(c.Now(), phase, "正在连接 Tailnet"); wait > 0 {
+				c.After(wait)
+			}
 			mobileOverlayCardStyle(
 				ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
 				p,
@@ -170,6 +173,9 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		}
 	}
 	message := hyst.Resolve(c.Now(), phase, rawMessage)
+	if wait := hyst.NextUpdate(c.Now(), phase, rawMessage); wait > 0 {
+		c.After(wait)
+	}
 	if message == "" {
 		return
 	}

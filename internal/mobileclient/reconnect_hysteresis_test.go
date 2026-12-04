@@ -18,9 +18,15 @@ func TestReconnectHysteresisLifecycleAndSupersedeSkip(t *testing.T) {
 	if got := h.Resolve(t0.Add(800*time.Millisecond), app.ConnectionOpening, "正在连接"); got != UnifiedReconnectLabel {
 		t.Fatalf("at 800ms got %q, want %q", got, UnifiedReconnectLabel)
 	}
+	if wait := h.NextUpdate(t0.Add(800*time.Millisecond), app.ConnectionOpening, "正在连接"); wait != 500*time.Millisecond {
+		t.Fatalf("at 800ms NextUpdate = %v, want 500ms", wait)
+	}
 	// Even if substage changes at 1000ms, stay on unified label.
 	if got := h.Resolve(t0.Add(1000*time.Millisecond), app.ConnectionReconnecting, "正在重连"); got != UnifiedReconnectLabel {
 		t.Fatalf("at 1000ms got %q, want %q", got, UnifiedReconnectLabel)
+	}
+	if wait := h.NextUpdate(t0.Add(1000*time.Millisecond), app.ConnectionReconnecting, "正在重连"); wait != 300*time.Millisecond {
+		t.Fatalf("at 1000ms NextUpdate = %v, want 300ms", wait)
 	}
 
 	// At 1200ms elapsed, only 400ms has elapsed since 800ms shownAt (< 500ms min dwell),
@@ -28,10 +34,16 @@ func TestReconnectHysteresisLifecycleAndSupersedeSkip(t *testing.T) {
 	if got := h.Resolve(t0.Add(1200*time.Millisecond), app.ConnectionReconnecting, "正在重连"); got != UnifiedReconnectLabel {
 		t.Fatalf("at 1200ms (dwell 400ms) got %q, want %q", got, UnifiedReconnectLabel)
 	}
+	if wait := h.NextUpdate(t0.Add(1200*time.Millisecond), app.ConnectionReconnecting, "正在重连"); wait != 100*time.Millisecond {
+		t.Fatalf("at 1200ms NextUpdate = %v, want 100ms", wait)
+	}
 	// At 1300ms (dwell 500ms), intermediate "正在重连" was superseded by "正在同步会话" —
 	// supersede-skip jumps straight to "正在同步会话" without flashing "正在重连".
 	if got := h.Resolve(t0.Add(1300*time.Millisecond), app.ConnectionSyncing, "正在同步会话"); got != "正在同步会话" {
 		t.Fatalf("at 1300ms supersede-skip got %q, want %q", got, "正在同步会话")
+	}
+	if wait := h.NextUpdate(t0.Add(1300*time.Millisecond), app.ConnectionSyncing, "正在同步会话"); wait != 0 {
+		t.Fatalf("at 1300ms NextUpdate = %v, want 0", wait)
 	}
 
 	// Instant Ready unlock (0ms): even 10ms after a label change, idle dismisses immediately.

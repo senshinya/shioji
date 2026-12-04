@@ -142,3 +142,23 @@ func TestFlingHandsItsLastStepToTheSpringAtEitherEndOfTheTranscript(t *testing.T
 		s.over, s.overV = [2]float32{}, [2]float32{}
 	}
 }
+
+func TestTouchCancelMarksPointerUpCanceled(t *testing.T) {
+	var ups []InputEvent
+	tester := NewTester(func(c *Context) {
+		box := Box(c.Key("canvas")).Fill()
+		box.Draggable(nil, DraggableOptions{Bounds: &Rect{}, Rigid: true})
+		box.HandleInput(func(ev InputEvent) bool {
+			if ev.Kind == InputPointerUp {
+				ups = append(ups, ev)
+			}
+			return true
+		})
+	}, 240, 200)
+	tester.FingerDown(60, 60)
+	tester.FingerMove(120, 100)
+	tester.FingerCancel()
+	if len(ups) != 1 || !ups[0].Canceled {
+		t.Fatalf("expected one canceled PointerUp, got %+v", ups)
+	}
+}

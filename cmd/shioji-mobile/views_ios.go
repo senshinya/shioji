@@ -414,7 +414,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	transientDeferred := a.transientConnectionDeferred(c)
 	presentConnected := a.model.Connected || transientDeferred
-	projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, interactive || preview != nil,
+	// The top overlay reports transport problems. Cached turns can resume
+	// showing live progress once the connection and its snapshot are usable.
+	showLiveTurn := transientDeferred || a.model.Connected && a.connectionPhase() == app.ConnectionIdle
+	projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, showLiveTurn && (interactive || preview != nil),
 		!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
 	items, transcript, groups := projection.items, projection.rows, projection.groups
 	liveCompaction := projection.liveCompaction
@@ -555,7 +558,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	for _, turn := range slices.Backward(detail.Turns) {
 		if turn.Status.Active() {
 			workTurn = turn
-			workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, transientDeferred)
+			workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, showLiveTurn)
 			if workLive {
 				if empty, ok := liveEmptyReasoningItem(detail.Items, turn.ID); ok {
 					hiddenLiveReasoning, hasHiddenLiveReasoning = empty, true
@@ -1180,7 +1183,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					shell.Children(func() {
 						mobileContent(row.Key("running-footer"), contentMaxWidth).Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2).Children(func() {
 							turn := turns[entry.Footer]
-							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, transientDeferred)
+							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, showLiveTurn)
 							if live && workCaption != "" {
 								status = workCaption
 							}
@@ -1238,7 +1241,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							running.Opacity(steer.incomingOpacity(c))
 						}
 						running.Children(func() {
-							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, transientDeferred)
+							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, showLiveTurn)
 							sweeping := live
 							if live && workCaption != "" {
 								status = workCaption
@@ -1259,7 +1262,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						return
 					}
 					a.turnReceipt(body, parent, sid, turn, receipt, detail.Requests, items,
-						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, atEnd, workCaption, liveSweepStart, transientDeferred)
+						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, atEnd, workCaption, liveSweepStart, showLiveTurn)
 				})
 				return
 			}
@@ -1514,9 +1517,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			a.model.HistoryEdits[sid].ItemID == "" && historyVisual == nil {
 			if !workLive {
 				workCaption = "最新消息"
-				if workTurn.ID != "" && !presentConnected {
-					workCaption = "状态待确认"
-				}
 			}
 			latest = func() {
 				a.transcriptLatest(c.Key("return-latest"), dock, sid, detail, state, prefetch, newer, workCaption, workStart, workLive)
@@ -1991,7 +1991,7 @@ func (a *mobileApp) toolStopFooter(c *ui.Context, parent *mygo.Window, sid strin
 }
 
 func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt, requests []domain.PendingRequest, items []domain.Item,
-	historyActions, holding, toolsShowProgress, previewTail, atEnd bool, caption string, sweepPhase time.Time, deferTransient bool) {
+	historyActions, holding, toolsShowProgress, previewTail, atEnd bool, caption string, sweepPhase time.Time, showLiveTurn bool) {
 	p := palette(c)
 	if holding {
 		mobileReplyProgress(c, "正在回复", turn.StartedAt, turn.CompletedAt, true, sweepPhase)
@@ -2001,8 +2001,8 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		if turn.Retry != nil {
 			mobileTurnRetryBanner(c, turn.Retry)
 		}
-		if !toolsShowProgress {
-			status, start, live := a.liveTurnStatus(sid, turn, requests, items, deferTransient)
+		if !toolsShowProgress && showLiveTurn {
+			status, start, live := a.liveTurnStatus(sid, turn, requests, items, showLiveTurn)
 			if live && caption != "" {
 				status = caption
 			}
@@ -2174,15 +2174,9 @@ func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bo
 	return domain.Item{}, false
 }
 
-func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []domain.PendingRequest, items []domain.Item, deferTransient bool) (string, *time.Time, bool) {
-	if !a.model.Connected && !deferTransient {
-		return "执行状态待核对", nil, false
-	}
-	if a.model.ConnectionPhase == app.ConnectionSyncing && !deferTransient {
-		return "正在同步会话", nil, false
-	}
-	if a.model.ConnectionPhase == app.ConnectionSyncFailed {
-		return "会话同步受阻", nil, false
+func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []domain.PendingRequest, items []domain.Item, showLiveTurn bool) (string, *time.Time, bool) {
+	if !showLiveTurn {
+		return "", nil, false
 	}
 	waiting := func(r domain.PendingRequest) bool {
 		return r.SessionID == sid && r.WorkID == "" && (r.TurnID == "" || r.TurnID == turn.ID) && pendingRequest(r)
