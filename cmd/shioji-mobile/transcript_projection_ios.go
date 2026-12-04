@@ -44,21 +44,21 @@ func firstTranscriptEntry[T any](entries []T) *T {
 }
 
 func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.SessionDetail, compaction *mobileCompaction,
-	timeline *mobileToolTimeline, latest, observe, cache bool) *mobileTranscriptProjection {
+	timeline *mobileToolTimeline, latest, observe, cache, connected bool) *mobileTranscriptProjection {
 	stamp := mobileTranscriptStamp{
 		sequence: a.model.Sequence, snapshot: detail.Sequence, history: detail.History,
 		items: firstTranscriptEntry(detail.Items), turns: firstTranscriptEntry(detail.Turns),
 		requests: firstTranscriptEntry(detail.Requests), works: firstTranscriptEntry(detail.Works),
 		itemCount: len(detail.Items), turnCount: len(detail.Turns), requestCount: len(detail.Requests), workCount: len(detail.Works),
 		disclosures: timeline.disclosureVersion, latest: latest, observe: observe, fold: a.model.Preferences.CollapseLatestTools,
-		connected: a.model.Connected, loaded: detail.HasLoadedHistory(),
+		connected: connected, loaded: detail.HasLoadedHistory(),
 	}
 	if cached := timeline.projection; cache && cached != nil && cached.stamp == stamp {
 		return cached
 	}
 	p := &mobileTranscriptProjection{stamp: stamp}
 	p.items = compaction.project(mobileclient.ConversationItems(detail), session, detail.Turns, latest && stamp.loaded)
-	p.liveCompaction = a.currentLiveCompaction(session, detail, p.items)
+	p.liveCompaction = a.currentLiveCompaction(session, detail, p.items, stamp.connected)
 	p.rows = mobileclient.TranscriptRows(p.items, detail.Turns, latest && p.liveCompaction == "" && observe, detail.History)
 	p.groups = timeline.Groups(p.items, p.rows, detail, latest && stamp.connected, stamp.fold)
 	p.turns = make(map[string]domain.Turn, len(detail.Turns))

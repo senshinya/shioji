@@ -30,7 +30,8 @@ func (a *mobileApp) recoveryControls(c *ui.Context, parent *mygo.Window, s domai
 	})
 	checking := !canContinue && s.Status.NeedsRecovery() && (info == nil || info.Phase == domain.RecoveryChecking)
 	busy := state.request.busy || state.confirming
-	if checking && m.Connected && m.WorkerMinor >= 7 && !busy && state.request.err == "" {
+	checkingConnected := m.Connected || a.transientConnectionDeferred(c)
+	if checking && checkingConnected && m.WorkerMinor >= 7 && !busy && state.request.err == "" {
 		if state.checkingSince.IsZero() {
 			state.checkingSince = c.Now()
 		}
@@ -76,6 +77,7 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 	busy := state.request.busy || state.confirming
 	p := palette(c)
 	connected := m.Connected && m.ConnectionEpoch != "" && m.WorkerMinor >= 7
+	transientDeferred := a.transientConnectionDeferred(c)
 	historyReady := m.Details[s.ID].HasLoadedHistory()
 	draftReady := !busy && a.draftPage == nil && historyReady &&
 		!m.HasPendingInputForSession("") && m.ActiveQueueEdit(s.ID).ID == "" && !editor.pending()
@@ -113,13 +115,17 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 				reason := ""
 				switch {
 				case !connected:
-					reason = "当前离线，连接设备后可继续原会话"
+					if !transientDeferred {
+						reason = "当前离线，连接设备后可继续原会话"
+					}
 				case !historyReady:
 					reason = "正在同步会话历史，稍后可继续"
 				case s.ContextChanged:
 					reason = "工作区上下文已变更，建议在新会话中接续"
 				case m.HasPendingInputForSession(s.ID):
 					reason = "存在待核对发送，请先处理"
+				case a.agentReadinessPending():
+					reason = "正在同步运行配置，稍后可继续"
 				case ready.State != domain.RuntimeReady:
 					reason = "当前 Agent 尚未就绪，请先检查配置"
 				case !ready.Capabilities.Continue:
@@ -135,11 +141,12 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 				}
 			}
 		} else if checking && state.request.err == "" {
+			presentConnected := connected || transientDeferred
 			title := "正在恢复会话…"
-			if !connected {
+			if !presentConnected {
 				title = "连接设备后自动恢复会话"
 			}
-			ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Children(func() { recoveryHeading(c, title, connected) })
+			ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Children(func() { recoveryHeading(c, title, presentConnected) })
 		} else {
 			title := "暂时无法继续"
 			if s.Status == domain.ExecutionAbandoned {

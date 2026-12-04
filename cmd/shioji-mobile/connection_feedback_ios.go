@@ -48,8 +48,63 @@ func mobileConnectionLabel(phase app.ConnectionPhase) string {
 	}
 }
 
+func (a *mobileApp) connectionNoticeDelayKey() string {
+	return "connection-notice-delay:" + a.endpoint.DeviceID
+}
+
+func (a *mobileApp) connectionNoticeDeferring(phase app.ConnectionPhase) bool {
+	if a.preview || a.model.Snapshot.DeviceID == "" {
+		return false
+	}
+	if phase == app.ConnectionUnavailable || phase == app.ConnectionWorkerUnavailable || phase == app.ConnectionSyncFailed {
+		return false
+	}
+	if !a.model.Connected {
+		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
+		case deviceTailnetPaused, deviceTailnetPeerOffline:
+			return false
+		}
+	}
+	return true
+}
+
+func (a *mobileApp) connectionNoticeDeferDelay(now time.Time) time.Duration {
+	root := a.splitRoot()
+	if !root.backgroundResyncAt.IsZero() {
+		if elapsed := now.Sub(root.backgroundResyncAt); elapsed >= 0 && elapsed < backgroundCatalogGrace {
+			return backgroundCatalogGrace
+		}
+	}
+	return connectionNoticeBusyDelay
+}
+
+// transientConnectionDeferred reports whether a live session is inside the
+// grace window of a transient reconnect/sync while the top connection notice
+// is still hidden, so read-only execution indicators transition in lockstep
+// with the connection banner instead of flashing ahead of it.
+func (a *mobileApp) transientConnectionDeferred(c *ui.Context) bool {
+	if a.preview || a.controller == nil || a.model.Snapshot.DeviceID == "" {
+		return false
+	}
+	delayKey := a.connectionNoticeDelayKey()
+	phase := a.connectionPhase()
+	if mobileConnectionLabel(phase) == "" {
+		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
+		return false
+	}
+	if !a.connectionNoticeDeferring(phase) {
+		return false
+	}
+	return !conversationui.DeferredNoticeVisible(c, delayKey, true, true, a.connectionNoticeDeferDelay(c.Now()))
+}
+
+func (a *mobileApp) agentReadinessPending() bool {
+	r := a.model.Readiness
+	return r.State == "" && len(r.Harnesses) == 0 && r.Error == ""
+}
+
 func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
-	delayKey := "connection-notice-delay:" + a.endpoint.DeviceID
+	delayKey := a.connectionNoticeDelayKey()
 	if a.endpoint.Address == "" && !a.preview {
 		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
 		return
@@ -60,15 +115,10 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
 		return
 	}
-	tailnetPaused := false
-	if !a.model.Connected && phase != app.ConnectionWorkerUnavailable {
-		tailnetPaused = a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) == deviceTailnetPaused
-	}
 	// Defer transient reconnect/sync banners briefly when cached content is
 	// already on screen so fast background resumes do not push the transcript.
-	deferring := !a.preview && a.model.Snapshot.DeviceID != "" &&
-		phase != app.ConnectionUnavailable && phase != app.ConnectionWorkerUnavailable && phase != app.ConnectionSyncFailed && !tailnetPaused
-	if !conversationui.DeferredNoticeVisible(c, delayKey, true, deferring, connectionNoticeBusyDelay) {
+	deferring := a.connectionNoticeDeferring(phase)
+	if !conversationui.DeferredNoticeVisible(c, delayKey, true, deferring, a.connectionNoticeDeferDelay(c.Now())) {
 		return
 	}
 	p := palette(c)

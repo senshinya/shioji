@@ -305,8 +305,8 @@ func (a *mobileApp) sendCompaction(session domain.Session, state *mobileCompacti
 	a.refresh()
 }
 
-func (a *mobileApp) currentLiveCompaction(session domain.Session, detail domain.SessionDetail, items []domain.Item) string {
-	if !a.model.Connected || session.Archived {
+func (a *mobileApp) currentLiveCompaction(session domain.Session, detail domain.SessionDetail, items []domain.Item, connected bool) string {
+	if !connected || session.Archived {
 		return ""
 	}
 	for _, requests := range [][]domain.PendingRequest{detail.Requests, a.model.Snapshot.PendingRequests} {

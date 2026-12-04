@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
 )
 
 func TestMobileEmptyLiveReasoningMergesIntoToolGroupWithoutRowSwapOrHeightJump(t *testing.T) {
@@ -432,5 +434,162 @@ func TestDisconnectedSessionEntryShowsRetryWhenUnavailableOrTimedOut(t *testing.
 	tester.Frame()
 	if !tester.HasText("暂时连不上所属设备") || !tester.HasText("重试") {
 		t.Fatalf("expected unavailable problem with retry action, got %v", tester.Texts())
+	}
+}
+
+func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
+	started := time.Now().Add(-4 * time.Second)
+	ws := domain.Workspace{ID: "w1", DeviceID: "dev", Name: "Shioji"}
+	sess := domain.Session{
+		ID:          "s1",
+		WorkspaceID: "w1",
+		ThreadID:    "th1",
+		Title:       "后台恢复测试",
+		HarnessID:   "codex",
+		Status:      domain.ExecutionRunning,
+	}
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-1"
+	m.ConnectionPhase = app.ConnectionIdle
+	m.WorkerMinor = 38
+	m.WorkspaceID = ws.ID
+	m.SessionID = sess.ID
+	m.Readiness = domain.Readiness{
+		State:     domain.RuntimeReady,
+		HarnessID: "codex",
+		Harnesses: []domain.HarnessInfo{{ID: "codex", Name: "Codex", State: domain.RuntimeReady}},
+	}
+	m.Snapshot = domain.Snapshot{
+		DeviceID:   "dev",
+		Generation: "gen-1",
+		Sequence:   10,
+		Workspaces: []domain.Workspace{ws},
+		Sessions:   []domain.Session{sess},
+	}
+	m.Details[sess.ID] = domain.SessionDetail{
+		Session:       sess,
+		Sequence:      10,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 2},
+		Turns:         []domain.Turn{{ID: "t1", Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "检查状态", Status: "sent", Final: true},
+			{ID: "a1", TurnID: "t1", Order: 2, Kind: "assistant", Text: "正在处理中", Status: "running"},
+		},
+	}
+
+	ctrl := app.NewController(t.TempDir())
+	a := &mobileApp{
+		mobileShared: newMobileShared(),
+		model:        m,
+		controller:   ctrl,
+		endpoint:     mobileclient.Endpoint{DeviceID: "dev", Address: "100.64.0.1:22", TailnetPeerID: "peer-1"},
+		history:      make(map[string]*ui.ListState),
+	}
+	var editor mobileDraftEditor
+	editor.Doc = richtext.NewDocument(richtext.NewText(""))
+
+	var frameNow time.Time
+	tester := ui.NewTester(func(c *ui.Context) {
+		frameNow = c.Now()
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			a.connectionNotice(c.Key("connection"), nil)
+			s := a.session()
+			editor.model = a.model
+			editor.target = a.draftTarget()
+			a.conversationBody(c.Key("body"), nil, s, a.model.Details[s.ID], nil, &editor, false, firstSubmissionView{})
+		})
+	}, 390, 740)
+
+	// Baseline connected active session.
+	tester.Frame()
+	if !tester.HasText("正在回复") {
+		t.Fatalf("expected live reply caption before resume, got %v", tester.Texts())
+	}
+
+	// Step 1: Foreground resume starts reconnect within backgroundCatalogGrace.
+	a.backgroundResyncAt = frameNow
+	m.Connected = false
+	m.ConnectionEpoch = ""
+	m.ConnectionPhase = app.ConnectionReconnecting
+	tester.Frame()
+	tester.Advance(1500 * time.Millisecond)
+	for _, forbidden := range []string{"连接不可用", "正在重连", "正在连接 Tailnet", "执行状态待核对", "状态待确认", "当前 Agent 尚未就绪", "下一轮 Agent 尚未就绪"} {
+		if tester.HasText(forbidden) {
+			t.Fatalf("unexpected transient notice %q during resume reconnect: %v", forbidden, tester.Texts())
+		}
+	}
+	if !tester.HasText("正在回复") {
+		t.Fatalf("expected live reply caption to remain steady during transient resume, got %v", tester.Texts())
+	}
+
+	// Step 2: Dial succeeds, ConnectionSyncing clears Readiness before catalog returns.
+	m.Connected = true
+	m.ConnectionPhase = app.ConnectionSyncing
+	m.Readiness = domain.Readiness{}
+	tester.Frame()
+	for _, forbidden := range []string{"正在同步会话", "当前 Agent 尚未就绪", "下一轮 Agent 尚未就绪", "执行状态待核对"} {
+		if tester.HasText(forbidden) {
+			t.Fatalf("unexpected transient notice %q during ConnectionSyncing: %v", forbidden, tester.Texts())
+		}
+	}
+
+	// Step 3: Catalog arrives and settles cleanly.
+	m.ConnectionEpoch = "epoch-2"
+	m.ConnectionPhase = app.ConnectionIdle
+	m.Readiness = domain.Readiness{
+		State:     domain.RuntimeReady,
+		HarnessID: "codex",
+		Harnesses: []domain.HarnessInfo{{ID: "codex", Name: "Codex", State: domain.RuntimeReady}},
+	}
+	tester.Frame()
+	if !tester.HasText("正在回复") || tester.HasText("当前 Agent 尚未就绪") || tester.HasText("下一轮 Agent 尚未就绪") {
+		t.Fatalf("unexpected post-resume state: %v", tester.Texts())
+	}
+
+	// Step 4: Real ConnectionUnavailable surfaces immediately in both header and footer.
+	a.backgroundResyncAt = frameNow
+	m.Connected = false
+	m.ConnectionEpoch = ""
+	m.ConnectionPhase = app.ConnectionUnavailable
+	tester.Frame()
+	if !tester.HasText("连接不可用") || !tester.HasText("执行状态待核对") {
+		t.Fatalf("real ConnectionUnavailable must appear immediately in header and footer, got %v", tester.Texts())
+	}
+
+	// Step 5: Prolonged ConnectionReconnecting past grace reveals banner and turn notice in lockstep.
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-3"
+	m.ConnectionPhase = app.ConnectionIdle
+	tester.Frame()
+	a.backgroundResyncAt = frameNow
+	m.Connected = false
+	m.ConnectionEpoch = ""
+	m.ConnectionPhase = app.ConnectionReconnecting
+	tester.Frame()
+	tester.Advance(backgroundCatalogGrace + 100*time.Millisecond)
+	if !tester.HasText("正在重连") || !tester.HasText("执行状态待核对") {
+		t.Fatalf("expected prolonged reconnect to show banner and live turn notice together, got %v", tester.Texts())
+	}
+
+	// Step 6: Real RuntimeUnavailable and RuntimeRefreshing still render when idle.
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-4"
+	m.ConnectionPhase = app.ConnectionIdle
+	m.Readiness = domain.Readiness{
+		State:     domain.RuntimeUnavailable,
+		HarnessID: "codex",
+		Harnesses: []domain.HarnessInfo{{ID: "codex", Name: "Codex", State: domain.RuntimeUnavailable}},
+	}
+	tester.Frame()
+	if !tester.HasText("下一轮 Agent 尚未就绪") {
+		t.Fatalf("expected real RuntimeUnavailable banner when idle, got %v", tester.Texts())
+	}
+	m.Readiness.State = domain.RuntimeRefreshing
+	m.Readiness.Harnesses[0].State = domain.RuntimeRefreshing
+	tester.Frame()
+	if !tester.HasText("正在刷新运行配置…") {
+		t.Fatalf("expected RuntimeRefreshing banner to remain visible, got %v", tester.Texts())
 	}
 }

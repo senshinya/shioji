@@ -497,3 +497,94 @@ func TestDevicePathsProbeAbortsStalledDialOnAttemptTimeout(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestDevicePathsDialTailnetStartingPreservesConnectingAndAvoidsUnavailable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var dialErr atomic.Pointer[error]
+	starting := error(tailnet.ErrTailnetStarting)
+	dialErr.Store(&starting)
+
+	c := NewAuthenticatedDeviceController(t.TempDir(), "worker", "tailnet", []AuthenticatedDevicePath{
+		{
+			ID: "tailnet",
+			Dial: func(context.Context) (net.Conn, error) {
+				if errp := dialErr.Load(); errp != nil && *errp != nil {
+					return nil, *errp
+				}
+				return handoffPipe(ctx, "worker"), nil
+			},
+		},
+	})
+
+	// Seed a recent pre-suspend healthy sample so dial() attempts the active
+	// route immediately after foreground resume.
+	now := time.Now()
+	c.paths.record("tailnet", 10*time.Millisecond, now, nil)
+	if _, err := c.paths.dial(ctx); !errors.Is(err, tailnet.ErrTailnetStarting) {
+		t.Fatalf("dial error = %v, want ErrTailnetStarting", err)
+	}
+	states := c.paths.states(time.Now())
+	if len(states) != 1 || states[0].Phase != PathConnecting {
+		t.Fatalf("Tailnet starting dial marked route unavailable: %+v", states)
+	}
+
+	// Next dial sees no healthy sample yet and waits cleanly instead of failing.
+	if _, err := c.paths.dial(ctx); !errors.Is(err, errDevicePathsWaiting) {
+		t.Fatalf("second dial error = %v, want errDevicePathsWaiting", err)
+	}
+
+	// Paused Tailnet is a real unavailable state and must still mark PathUnavailable.
+	c.paths.record("tailnet", 10*time.Millisecond, time.Now(), nil)
+	paused := error(tailnet.ErrTailnetPaused)
+	dialErr.Store(&paused)
+	if _, err := c.paths.dial(ctx); !errors.Is(err, tailnet.ErrTailnetPaused) {
+		t.Fatalf("paused dial error = %v, want ErrTailnetPaused", err)
+	}
+	states = c.paths.states(time.Now())
+	if len(states) != 1 || states[0].Phase != PathUnavailable {
+		t.Fatalf("Tailnet paused dial phase = %+v, want PathUnavailable", states)
+	}
+}
+
+func TestControllerDialTailnetStartingDoesNotPublishUnavailable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attempts atomic.Int32
+	c := NewController(t.TempDir())
+	c.ExpectedDeviceID = "worker"
+	c.Dial = func(context.Context) (net.Conn, error) {
+		attempts.Add(1)
+		return nil, tailnet.ErrTailnetStarting
+	}
+	m := NewModel()
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for attempts.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("controller did not attempt dial")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	for {
+		select {
+		case update := <-c.Updates:
+			update(m)
+		default:
+			goto drained
+		}
+	}
+drained:
+	if m.ConnectionPhase == ConnectionUnavailable {
+		t.Fatalf("ErrTailnetStarting falsely marked ConnectionUnavailable (error=%q)", m.ConnectionError)
+	}
+	if m.ConnectionError != "" {
+		t.Fatalf("ErrTailnetStarting set ConnectionError = %q, want empty", m.ConnectionError)
+	}
+}

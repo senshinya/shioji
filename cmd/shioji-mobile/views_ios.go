@@ -396,8 +396,10 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 	}
+	transientDeferred := a.transientConnectionDeferred(c)
+	presentConnected := a.model.Connected || transientDeferred
 	projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, interactive || preview != nil,
-		!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil)
+		!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
 	items, transcript, groups := projection.items, projection.rows, projection.groups
 	liveCompaction := projection.liveCompaction
 	var questionStatuses map[string]string
@@ -525,7 +527,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	for _, turn := range slices.Backward(detail.Turns) {
 		if turn.Status.Active() {
 			workTurn = turn
-			workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items)
+			workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, transientDeferred)
 			if workLive {
 				if empty, ok := liveEmptyReasoningItem(detail.Items, turn.ID); ok {
 					hiddenLiveReasoning, hasHiddenLiveReasoning = empty, true
@@ -1096,14 +1098,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							running.Opacity(steer.incomingOpacity(c))
 						}
 						running.Children(func() {
-							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items)
+							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, transientDeferred)
 							sweeping := live
 							if live && workCaption != "" {
 								status = workCaption
 							}
 							if submissionCaption != "" {
 								status, live = submissionCaption, submissionCaption == "进行中"
-								sweeping = a.model.Connected
+								sweeping = presentConnected
 							}
 							mobileTranscriptProgress(body, status, start, live, sweeping)
 						})
@@ -1117,7 +1119,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						return
 					}
 					a.turnReceipt(body, parent, sid, turn, receipt, detail.Requests, items,
-						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, atEnd, workCaption)
+						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, atEnd, workCaption, transientDeferred)
 				})
 				return
 			}
@@ -1164,7 +1166,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				}
 				if item.Presentation == "compaction" {
 					live := liveCompaction != "" && item.ID == liveCompaction
-					if action := compaction.action(session); a.model.Connected && action != nil && action.State.Active() && !item.Final &&
+					if action := compaction.action(session); presentConnected && action != nil && action.State.Active() && !item.Final &&
 						item.ID == "context-compaction:"+action.OperationID {
 						live = true
 					}
@@ -1366,7 +1368,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		if interactive && find == nil && (newer || !state.AtEnd() && !state.FollowingEnd()) && a.model.HistoryEdits[sid].ItemID == "" {
 			if !workLive {
 				workCaption = "最新消息"
-				if workTurn.ID != "" && !a.model.Connected {
+				if workTurn.ID != "" && !presentConnected {
 					workCaption = "状态待确认"
 				}
 			}
@@ -1544,7 +1546,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 		if saveFailed {
 			a.draftSaveRecovery(c.Key("draft-save"), parent, editor)
 		}
-		if connected && runtimeBlocked {
+		if connected && readyPhase && runtimeBlocked && !a.agentReadinessPending() {
 			a.composerRuntimeStatus(c.Key("runtime-status"), parent, editor, ready.State, active)
 		}
 		if !home {
@@ -1827,7 +1829,7 @@ func (a *mobileApp) toolStopFooter(c *ui.Context, parent *mygo.Window, sid strin
 }
 
 func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt, requests []domain.PendingRequest, items []domain.Item,
-	historyActions, holding, toolsShowProgress, previewTail, atEnd bool, caption string) {
+	historyActions, holding, toolsShowProgress, previewTail, atEnd bool, caption string, deferTransient bool) {
 	p := palette(c)
 	if holding {
 		mobileReplyProgress(c, "正在回复", turn.StartedAt, turn.CompletedAt, true)
@@ -1838,7 +1840,7 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 			mobileTurnRetryBanner(c, turn.Retry)
 		}
 		if !toolsShowProgress {
-			status, start, live := a.liveTurnStatus(sid, turn, requests, items)
+			status, start, live := a.liveTurnStatus(sid, turn, requests, items, deferTransient)
 			if live && caption != "" {
 				status = caption
 			}
@@ -1993,11 +1995,11 @@ func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bo
 	return domain.Item{}, false
 }
 
-func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []domain.PendingRequest, items []domain.Item) (string, *time.Time, bool) {
-	if !a.model.Connected {
+func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []domain.PendingRequest, items []domain.Item, deferTransient bool) (string, *time.Time, bool) {
+	if !a.model.Connected && !deferTransient {
 		return "执行状态待核对", nil, false
 	}
-	if a.model.ConnectionPhase == app.ConnectionSyncing {
+	if a.model.ConnectionPhase == app.ConnectionSyncing && !deferTransient {
 		return "正在同步会话", nil, false
 	}
 	if a.model.ConnectionPhase == app.ConnectionSyncFailed {

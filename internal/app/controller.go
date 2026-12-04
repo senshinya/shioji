@@ -2492,7 +2492,7 @@ func (c *Controller) Run(ctx context.Context) {
 				client, err = protocol.Dial(ctx, c.dial, c.ExpectedDeviceID)
 				if err != nil {
 					client = nil
-					if errors.Is(err, errDevicePathsWaiting) {
+					if errors.Is(err, errDevicePathsWaiting) || errors.Is(err, tailnet.ErrTailnetStarting) {
 						if c.paths != nil {
 							states := c.paths.states(time.Now())
 							if pathsWorkerUnavailable(states) {
@@ -2504,6 +2504,8 @@ func (c *Controller) Run(ctx context.Context) {
 							} else if len(states) > 0 && !slices.ContainsFunc(states, func(s DevicePathStatus) bool { return s.Phase != PathUnavailable }) {
 								publishConnectionPhase(ConnectionUnavailable)
 							}
+						} else if connectionPhase == ConnectionUnavailable {
+							publishConnectionPhase(ConnectionReconnecting)
 						}
 						continue
 					}

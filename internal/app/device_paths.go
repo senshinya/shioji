@@ -454,7 +454,11 @@ func (p *devicePaths) dial(ctx context.Context) (net.Conn, error) {
 	}
 	conn, err := p.dialRoute(ctx, id)
 	if err != nil {
-		p.record(id, 0, time.Now(), err)
+		if errors.Is(err, tailnet.ErrTailnetStarting) {
+			p.recordWaiting(id, err)
+		} else {
+			p.record(id, 0, time.Now(), err)
+		}
 		return nil, err
 	}
 	if p.active() != id {
