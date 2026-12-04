@@ -130,7 +130,7 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 		baseShown = frame.AnimateTo("height", target, *animation)
 	}
 	shown := max(0, baseShown+*childOffset)
-	if *natural > 0 || *childOffset > 0 || !*baseline {
+	if !visible || *natural > 0 || *childOffset > 0 || !*baseline {
 		frame.Height(shown)
 	}
 	n.Inert(frame, !visible)
@@ -141,16 +141,19 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 	}
 	frame.Children(func() {
 		content := n.Column(c.Key("natural-content")).FillWidth().Shrink(0)
-		if *natural > 0 || *childOffset > 0 || !*baseline {
+		if !visible || *natural > 0 || *childOffset > 0 || !*baseline {
 			content.Absolute().Left(0).Right(0).Top(0)
 		}
 		invalidate := c.Services().Invalidate
 		content.DrawOver(func(_ *n.Painter, r n.Rect) {
+			if !visible {
+				return
+			}
 			base := max(0, r.H-*childOffset)
 			widthChanged := *lastWidth > 0 && math.Abs(float64(r.W-*lastWidth)) > .5
 			*lastWidth = r.W
 			if frame.Valid() && math.Abs(float64(*natural-base)) > .5 {
-				if (visible && *natural == 0 && *baseline) || (visible && widthChanged) {
+				if (*natural == 0 && *baseline) || widthChanged {
 					frame.Jump("height", base)
 				}
 				*natural = base

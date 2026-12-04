@@ -229,15 +229,16 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 // New event rows get real space as they enter. Replies grow inside their own
 // measured clip, and accepted local inputs use the composer handoff.
 func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item,
-	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) {
+	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[string]float32 {
 	if c.Preferences().ReduceMotion {
 		clear(s.arrivals)
-		return
+		return nil
 	}
 	fresh := s.continuous && s.order > s.previousOrder
 	if !fresh && len(s.arrivals) == 0 {
-		return
+		return nil
 	}
+	var groupProgress map[string]float32
 	for index, row := range rows {
 		if row.Footer != "" {
 			continue
@@ -289,6 +290,10 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 		p := ui.EaseOut(progress)
 		if displayIdx >= 0 && displayIdx < len(displayRows) && displayRows[displayIdx].kind == mobileRowToolHeading {
 			heading := displayRows[displayIdx]
+			if groupProgress == nil {
+				groupProgress = make(map[string]float32)
+			}
+			groupProgress[heading.group.Key] = p
 			bodyEnd := displayIdx + 1
 			for bodyEnd < len(displayRows) {
 				d := displayRows[bodyEnd]
@@ -321,6 +326,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			delete(s.arrivals, key)
 		}
 	}
+	return groupProgress
 }
 
 // Markdown owns pacing, selection and the reveal buffer. Prepare the latest

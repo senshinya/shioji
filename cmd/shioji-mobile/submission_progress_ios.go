@@ -111,16 +111,23 @@ func mobileWaitingCaption(m *app.Model) string {
 	return "正在发送"
 }
 
-// Sending, preparation and execution reuse the text and dot slots. The
-// message or composer can move independently without starting an entry fade.
-func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, live, sweeping bool) {
+// Sending, preparation and execution reuse the exact status typography, height,
+// dot slot and sweep phase as toolGroupStatus (matching macOS progressStatus)
+// so handoff into a live tool group has zero height, font or shimmer jump.
+func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool) {
 	p := palette(c)
-	font := mobileStatusFont(c, captionTextSize)
-	ui.Row(c).MinHeight(transcriptMetadataHeight).AlignItems(ui.Center).Children(func() {
+	font := mobileStatusFont(c, mobileToolTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	ui.Row(c).MinHeight(lineHeight).AlignItems(ui.Center).Children(func() {
 		line := c.Key("line")
-		row := ui.Row(line).MinWidth(0).Shrink(1).Gap(6).AlignItems(ui.Baseline)
+		row := ui.Row(line).MinWidth(0).MinHeight(lineHeight).AlignSelf(ui.Start).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
 		ink := p.secondary
 		phase := *ui.Local(row, "progress-sweep-start", c.Now)
+		if !sweepPhase.IsZero() {
+			phase = sweepPhase
+		} else if started != nil && !started.IsZero() {
+			phase = *started
+		}
 		var sweep *mobileToolSweep
 		if sweeping {
 			sweep = newMobileToolSweep(line, row, phase)
@@ -138,7 +145,7 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 				p.Fill(bounds, mobileBreathingInk(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion), 3)
 			})
 			transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-			sweep.caption(line.Key("status"), caption, ui.ContentTransition{Animation: &transition})
+			sweep.captionSized(line.Key("status"), caption, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
 			if started != nil && !started.IsZero() {
 				mobileClock(line.Key("elapsed"), *started, nil, font, sweep)
 			}

@@ -68,6 +68,7 @@ var (
 	branchSymbol        = mobileSymbol(`<path d="M15 6a9 9 0 0 0-9 9V3"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle>`)
 	forkSymbol          = mobileSymbol(`<circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v2a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9m6 4v2"></path>`)
 	infoSymbol          = mobileSymbol(`<circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path>`)
+	alertTriangleSymbol = mobileSymbol(`<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path>`)
 	layersSymbol        = mobileSymbol(`<path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 12 10 5 10-5M2 17l10 5 10-5"/>`)
 	filesSymbol         = mobileSymbol(`<path d="M15 2H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"/><path d="M14 2v6h6M4 6v14a2 2 0 0 0 2 2h10"/>`)
 	closeSymbol         = mobileSymbol(`<path d="m18 6-12 12M6 6l12 12"/>`)

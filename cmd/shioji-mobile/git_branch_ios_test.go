@@ -246,11 +246,16 @@ func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 	failed := drainMobileJob(t, c, "git.status")
 	failed.Apply(a.model, nil, errors.New("context deadline exceeded"))
 	tester.Frame()
+	tester.Advance(time.Second)
 
 	// Redrawing must not spin-retry the same failed epoch/revision tag.
 	assertNoMobileJob(t, c, "git.status")
 	if !tester.HasText("无法读取分支") || !tester.HasText("重新读取分支") {
 		t.Fatalf("expected inline branch failure and retry button, got %v", tester.Texts())
+	}
+	errorY, ok := tester.Find("选择工作区，Shioji")
+	if !ok {
+		t.Fatalf("workspace row missing in error state: %v", tester.Texts())
 	}
 
 	if err := tester.Click("重新读取分支"); err != nil {
@@ -264,6 +269,10 @@ func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 	if !tester.HasText("正在读取分支…") {
 		t.Fatalf("expected loading status after tapping retry, got %v", tester.Texts())
 	}
+	checkingY, ok := tester.Find("选择工作区，Shioji")
+	if !ok || checkingY.Y != errorY.Y {
+		t.Fatalf("expected equal-height in-place transition from error to checking: errorY=%g checkingY=%g", errorY.Y, checkingY.Y)
+	}
 
 	raw, err := json.Marshal(domain.GitStatus{Applicable: true, Repository: "/repo", Branch: "main", Branches: []string{"main", "feature"}})
 	if err != nil {
@@ -273,6 +282,10 @@ func TestMobileFailedBranchReadShowsRetryAndRecoversInPlace(t *testing.T) {
 	tester.Frame()
 	if tester.HasText("无法读取分支") || !tester.HasText("新建 worktree") {
 		t.Fatalf("expected branch controls restored after retry, got %v", tester.Texts())
+	}
+	readyY, ok := tester.Find("选择工作区，Shioji")
+	if !ok || readyY.Y != errorY.Y {
+		t.Fatalf("expected equal-height in-place transition from checking to ready: errorY=%g readyY=%g", errorY.Y, readyY.Y)
 	}
 }
 
@@ -317,5 +330,82 @@ func TestMobileSubmitOnFailedBranchReadForcesRetryAndRecovers(t *testing.T) {
 	a.submit(false, nil)
 	if sub := awaitMobileSubmission(t, c); sub.Git.Branch != "main" {
 		t.Fatalf("expected submission on main after retry, got %q", sub.Git.Branch)
+	}
+}
+
+func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
+	a, c := newGitBranchTestApp(t, true, "epoch-1")
+	a.model.GitDrafts["w1"] = domain.GitChoice{Branch: "main"}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.newConversationView(c, false)
+	}, 390, 640)
+	tester.Frame()
+
+	workspaceY := func() float32 {
+		t.Helper()
+		bounds, ok := tester.Find("选择工作区，Shioji")
+		if !ok {
+			t.Fatalf("workspace row missing: %v", tester.Texts())
+		}
+		return bounds.Y
+	}
+
+	// 1. Initial checking state (cached branch draft triggers checking track).
+	firstJob := drainMobileJob(t, c, "git.status")
+	if !tester.HasText("正在核对当前分支…") {
+		t.Fatalf("expected initial checking track, got %v", tester.Texts())
+	}
+	checkingY := workspaceY()
+
+	// 2. Branch ready arrives in-place: 0pt height shift, Worktree pill appears.
+	readyRaw, err := json.Marshal(domain.GitStatus{
+		Applicable: true, Repository: "/repo", Branch: "main", Branches: []string{"main", "feat/handoff"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstJob.Apply(a.model, readyRaw, nil)
+	tester.Frame()
+	if !tester.HasText("main") || !tester.HasText("新建 worktree") {
+		t.Fatalf("expected branch trigger and worktree pill, got %v", tester.Texts())
+	}
+	readyY := workspaceY()
+	if readyY != checkingY {
+		t.Fatalf("checking -> ready changed card height: checkingY=%g readyY=%g", checkingY, readyY)
+	}
+
+	// 3. Reconnect triggers cached recheck: single 40pt row with inline whisper (no dual-row stacking).
+	a.model.ConnectionEpoch = "epoch-2"
+	tester.Frame()
+	recheckJob := drainMobileJob(t, c, "git.status")
+	if !tester.HasText("main") || !tester.HasText("正在核对当前分支…") {
+		t.Fatalf("expected in-place cached recheck whisper alongside branch, got %v", tester.Texts())
+	}
+	if tester.HasText("新建 worktree") {
+		t.Fatalf("expected worktree pill to yield to inline recheck whisper without stacking, got %v", tester.Texts())
+	}
+	recheckY := workspaceY()
+	if recheckY != readyY {
+		t.Fatalf("ready -> cached recheck stacked or shifted height: readyY=%g recheckY=%g", readyY, recheckY)
+	}
+
+	// 4. Non-Git result collapses the Git slot smoothly downward.
+	nonGitRaw, err := json.Marshal(domain.GitStatus{Applicable: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recheckJob.Apply(a.model, nonGitRaw, nil)
+	tester.Frame()
+	collapseStart := workspaceY()
+	tester.Advance(80 * time.Millisecond)
+	collapseMid := workspaceY()
+	tester.Advance(time.Second)
+	collapseEnd := workspaceY()
+	if collapseStart != recheckY || collapseMid <= collapseStart || collapseEnd <= collapseMid {
+		t.Fatalf("expected smooth non-Git collapse downward: start=%g mid=%g end=%g", collapseStart, collapseMid, collapseEnd)
+	}
+	if tester.HasText("新建 worktree") || tester.HasText("正在核对当前分支…") {
+		t.Fatalf("expected Git track hidden for non-Git workspace, got %v", tester.Texts())
 	}
 }

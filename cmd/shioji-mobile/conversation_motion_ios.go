@@ -69,11 +69,16 @@ func mobilePanelPresence(c *ui.Context, frame ui.Element, visible bool, duration
 }
 
 type mobileActivityCaption struct {
+	owner              string
 	current, candidate string
 	since, keepUntil   time.Time
 }
 
-func (m *mobileActivityCaption) update(c *ui.Context, label string) string {
+func (m *mobileActivityCaption) update(c *ui.Context, owner, label string) string {
+	if m.owner != owner {
+		m.owner = owner
+		m.keepUntil = time.Time{}
+	}
 	if m.current == "" {
 		m.current = label
 	}

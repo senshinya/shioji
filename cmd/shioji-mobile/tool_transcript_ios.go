@@ -200,6 +200,7 @@ type mobileDisplayRowsStamp struct {
 	phase             string
 	hasStarted        bool
 	startedUnixNano   int64
+	sweepPhaseUnix    int64
 	observed          bool
 	liveCompaction    string
 	immediate         bool
@@ -270,11 +271,14 @@ type mobileToolTimeline struct {
 	cachedDisplay     []mobileTranscriptDisplayRow
 	cachedBaseToDisp  []int
 	hasLiveOpenGroup  bool
-	activeTurn        string
-	runningGroup      string
-	runningTurn       string
-	runningReasoning  string
-	toolStop          *mobileToolStopMotion
+	activeTurn         string
+	runningGroup       string
+	runningTurn        string
+	runningReasoning   string
+	showingProgressRow bool
+	prepSweepStart     time.Time
+	foldedHandoff      map[string]bool
+	toolStop           *mobileToolStopMotion
 	pendingReveal     *mobilePendingToolReveal
 	keepStatus        map[string]bool
 	groupKeys         map[string]string
@@ -754,12 +758,15 @@ func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclie
 }
 
 func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item,
-	groups map[int]mobileclient.ToolGroup, list *ui.ListState, dock ui.Element, phase string, started *time.Time,
+	groups map[int]mobileclient.ToolGroup, list *ui.ListState, dock ui.Element, phase string, started *time.Time, sweepPhase time.Time,
 	observed bool, liveCompaction string, immediate bool, offset int, previewTail bool, steerTool *steerToolStatus, steerOutOpacity float32) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
-	var startedUnix int64
+	var startedUnix, sweepPhaseUnix int64
 	hasStarted := started != nil && !started.IsZero()
 	if hasStarted {
 		startedUnix = started.UnixNano()
+	}
+	if !sweepPhase.IsZero() {
+		sweepPhaseUnix = sweepPhase.UnixNano()
 	}
 	stamp := mobileDisplayRowsStamp{
 		projection:        projection,
@@ -772,13 +779,14 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 		phase:             phase,
 		hasStarted:        hasStarted,
 		startedUnixNano:   startedUnix,
+		sweepPhaseUnix:    sweepPhaseUnix,
 		observed:          observed,
 		liveCompaction:    liveCompaction,
 		immediate:         immediate,
 		offset:            offset,
 		reduceMotion:      c.Preferences().ReduceMotion,
 	}
-	if len(t.morphs) == 0 && len(t.motions) == 0 && len(t.keepStatus) == 0 && steerTool == nil && t.toolStop == nil && t.displayValid && t.displayStamp == stamp {
+	if len(t.morphs) == 0 && len(t.motions) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && steerTool == nil && t.toolStop == nil && t.displayValid && t.displayStamp == stamp {
 		return t.cachedDisplay, t.cachedBaseToDisp, nil
 	}
 	display := make([]mobileTranscriptDisplayRow, 0, len(transcript))
@@ -841,7 +849,9 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 			sweepStart = now
 			t.sweepStarts[group.Key] = sweepStart
 		}
-		if started != nil && !started.IsZero() {
+		if !sweepPhase.IsZero() {
+			sweepStart = sweepPhase
+		} else if started != nil && !started.IsZero() {
 			sweepStart = *started
 		}
 		if morph != nil && morph.origin.wasLive && !morph.origin.phase.IsZero() {
@@ -964,7 +974,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 		}
 	}
 	t.hasLiveOpenGroup = hasLiveOpen
-	if len(t.morphs) == 0 && len(t.motions) == 0 && len(reveals) == 0 && len(t.keepStatus) == 0 && steerTool == nil && t.toolStop == nil {
+	if len(t.morphs) == 0 && len(t.motions) == 0 && len(reveals) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && steerTool == nil && t.toolStop == nil {
 		t.displayStamp = stamp
 		t.displayValid = true
 		t.cachedDisplay = display

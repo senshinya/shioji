@@ -237,11 +237,15 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 		text := []rune(title)
 		glyphs := ui.Shape(title, font)
 		available := width
-		var element ui.Element
-		element = mobileInlineText(c.Key(title), title, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
-			space := available
-			if element.Valid() {
-				space = element.LayoutBounds().W
+		mobileInlineText(c.Key(title), title, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
+			// Match macOS: let slot.ClipX reveal width growth cleanly without
+			// shrinking into mid-animation ellipsis truncation. Only elide when
+			// an outer container constrains slot below its animated extent.
+			space := width
+			if slot.Valid() {
+				if slotW := slot.LayoutBounds().W; slotW > 0 && slotW < extent.shown-.5 {
+					space = slotW
+				}
 			}
 			if space != available {
 				available = space
@@ -262,7 +266,7 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 				glyphs = ui.Shape(display, font)
 			}
 			s.text(p, glyphs, r.X, baseline, ink)
-		}).MinWidth(0).Shrink(1).ClipX().Transition(fade)
+		}).Shrink(0).Transition(fade)
 	})
 }
 
