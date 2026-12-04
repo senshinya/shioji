@@ -36,6 +36,7 @@ type Config struct {
 	CheckStartupBuild                               func() error `json:"-"`
 	BackgroundManaged                               bool
 	RuntimeHosted                                   bool
+	PowerServiceExecutable                          string
 	DisableBackground                               func(context.Context, string) (domain.BackgroundService, error) `json:"-"`
 	ReplaceWorker                                   func(domain.WorkerReplacement) error                            `json:"-"`
 	VerifyReplacement                               func(context.Context, domain.WorkerReplacement) error           `json:"-"`
@@ -268,6 +269,7 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		return nil, err
 	}
 	s.build.Managed = config.BackgroundManaged
+	s.build.PowerService = config.PowerServiceExecutable != ""
 	s.build.RuntimeHost = domain.RuntimeHostRegistrationRefresh
 	s.build.RuntimeHosted = config.RuntimeHosted
 	s.executions = manager
@@ -334,7 +336,11 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		}
 	}
 
-	s.health = devicehealth.New(config.Directory)
+	if config.PowerServiceExecutable != "" {
+		s.health = devicehealth.NewManaged(config.Directory, config.PowerServiceExecutable)
+	} else {
+		s.health = devicehealth.New(config.Directory)
+	}
 	s.wg.Add(1)
 	go func() { defer s.wg.Done(); s.health.Run(s.ctx) }()
 	s.readiness = s.runtimeReadiness()

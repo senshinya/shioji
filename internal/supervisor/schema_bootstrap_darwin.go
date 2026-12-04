@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
+	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
@@ -230,6 +232,12 @@ func RunSchemaBootstrap(ctx context.Context, directory, id, device, path string,
 		}
 		if err = ctx.Err(); err != nil {
 			return fail(err, false)
+		}
+		if candidate.PowerService {
+			power := devicehealth.PowerService{Directory: directory, Executable: path}
+			if _, err := power.PrepareUpgrade(ctx); err != nil {
+				return fail(fmt.Errorf("接管保持唤醒失败：%w", err), false)
+			}
 		}
 		call, end := context.WithTimeout(ctx, 5*time.Second)
 		active, e := Call(call, directory, Request{Action: "status"})

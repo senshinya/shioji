@@ -138,14 +138,14 @@ func (c *Controller) prepareService(ctx context.Context, in PrepareService) (Ser
 	ssh.Worker, ssh.StateDirectory = p.Info.Worker, p.Info.Directory
 	return RunServicePreparation(ctx, in, ssh.Dial, func(ctx context.Context) (domain.WorkerBuild, error) {
 		return ssh.StageWorker(ctx, c.fleet.workerBinary)
-	})
+	}, ssh.PrepareWorkerPower)
 }
 
 // RunServicePreparation uses an authenticated route and its signed staging
 // implementation. The preparation protocol and build checks are shared by
 // OpenSSH on Mac and the native SSH client on mobile.
 func RunServicePreparation(ctx context.Context, in PrepareService, dial func(context.Context) (net.Conn, error),
-	stage func(context.Context) (domain.WorkerBuild, error)) (ServicePreparationResult, error) {
+	stage func(context.Context) (domain.WorkerBuild, error), preparePower func(context.Context, string) error) (ServicePreparationResult, error) {
 	p := in.Preparation
 	result := ServicePreparationResult{Preparation: p}
 	if !p.valid() {
@@ -181,6 +181,15 @@ func RunServicePreparation(ctx context.Context, in PrepareService, dial func(con
 	case "update":
 		if p.Phase != ServiceDispatching {
 			return result, errors.New("更新请求未保存为待发送状态")
+		}
+		if p.Candidate.PowerService && client.Worker != nil && !client.Worker.PowerService &&
+			client.Worker.BuildID == p.Info.Build.BuildID {
+			if preparePower == nil {
+				return result, &protocol.RemoteError{Code: "notSent", Message: "无法在所属设备上接管保持唤醒"}
+			}
+			if err := preparePower(ctx, p.Candidate.BuildID); err != nil {
+				return result, &protocol.RemoteError{Code: "notSent", Message: "接管保持唤醒失败：" + err.Error()}
+			}
 		}
 		result.Preparation, err = updatePreparedService(ctx, client, p)
 		return result, err

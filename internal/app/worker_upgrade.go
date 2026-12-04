@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,7 @@ type workerUpgradeClient struct {
 	runtimeHandoffRequired bool
 	runtimeHandoffReason   string
 	runtimeHostTarget      string
+	preparePower           func(context.Context, string) error
 	control                func(context.Context, string, string) (supervisor.Operation, error)
 	legacy                 func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error)
 	repair                 func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error)
@@ -360,6 +362,7 @@ func (c *Controller) upgradeObserver(device string, known *domain.WorkerBuild) w
 	if c.paths != nil && c.paths.authenticated != nil {
 		u := workerUpgradeClient{directory: c.workerUpdateDirectory, device: device, knownBuild: known}
 		remote := c.authenticatedWorker()
+		u.preparePower = remote.PrepareWorkerPower
 		u.control = func(ctx context.Context, action, id string) (supervisor.Operation, error) {
 			if remote.Run == nil {
 				return supervisor.Operation{}, errors.New("设备当前没有可用的 SSH 路径")
@@ -398,7 +401,15 @@ func (c *Controller) upgradeObserver(device string, known *domain.WorkerBuild) w
 		}
 		return u
 	}
-	return workerUpgradeClient{directory: c.workerUpdateDirectory, device: device, knownBuild: known, repair: func(ctx context.Context, in domain.WorkerReplacement) (supervisor.Operation, error) {
+	return workerUpgradeClient{directory: c.workerUpdateDirectory, device: device, knownBuild: known, preparePower: func(ctx context.Context, digest string) error {
+		if ssh := c.currentSSH(); ssh != nil {
+			return ssh.PrepareWorkerPower(ctx, digest)
+		}
+		if c.configuredSSH() != nil {
+			return errors.New("设备当前没有可用的 SSH 路径")
+		}
+		return transport.PrepareWorkerPower(ctx, c.Directory, digest)
+	}, repair: func(ctx context.Context, in domain.WorkerReplacement) (supervisor.Operation, error) {
 		return c.runWorkerInstaller(ctx, device, in, true)
 	}, legacy: func(ctx context.Context, in domain.WorkerReplacement) (supervisor.Operation, error) {
 		return c.startLegacyWorkerUpgrade(ctx, device, in)
@@ -506,6 +517,21 @@ func (u workerUpgradeClient) update(ctx context.Context, client *protocol.Client
 			state := u.baseService(current, candidate)
 			state.Phase, state.Message = WorkerUpdateFailed, "执行服务版本已变化，请重新检查"
 			return state, nil
+		}
+	}
+	if candidate.PowerService && (current == nil || !current.PowerService) {
+		var err error
+		if u.preparePower == nil {
+			err = errors.New("无法在所属设备上接管保持唤醒")
+		} else {
+			err = u.preparePower(ctx, candidate.BuildID)
+		}
+		if err != nil {
+			state := u.baseService(current, candidate)
+			state.Phase = WorkerUpdateFailed
+			err = fmt.Errorf("接管保持唤醒失败：%w", err)
+			state.Message = err.Error()
+			return state, err
 		}
 	}
 	runtimeHandoff := !repairing && candidate.RuntimeHost > 0 && current != nil && current.Lifecycle == 1 &&

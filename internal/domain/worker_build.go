@@ -14,20 +14,21 @@ type WorkerBuild struct {
 	RuntimeHostStale  bool   `json:"runtimeHostStale,omitempty"`
 	RuntimeHostReason string `json:"runtimeHostReason,omitempty"`
 	RuntimeHostTarget string `json:"runtimeHostTarget,omitempty"`
+	PowerService      bool   `json:"powerService,omitempty"`
 	PrivateControl    int    `json:"privateControl,omitempty"`
-	Lifecycle      int    `json:"lifecycle,omitempty"`
-	RecoveryHelper bool   `json:"recoveryHelper,omitempty"`
-	ForceRecovery  bool   `json:"forceRecovery,omitempty"`
-	Maintenance    bool   `json:"maintenance,omitempty"`
-	Managed        bool   `json:"managed,omitempty"`
-	BuildID        string `json:"buildId"`
-	Revision       string `json:"revision,omitempty"`
-	BuiltAt        int64  `json:"builtAt,omitempty"`
-	Schema         int    `json:"schema"`
-	MigrationFrom  int    `json:"migrationFrom,omitempty"`
-	SafeUpdate     bool   `json:"safeUpdate"`
-	ContextUsage   bool   `json:"contextUsage"`
-	OutputFiles    bool   `json:"outputFiles"`
+	Lifecycle         int    `json:"lifecycle,omitempty"`
+	RecoveryHelper    bool   `json:"recoveryHelper,omitempty"`
+	ForceRecovery     bool   `json:"forceRecovery,omitempty"`
+	Maintenance       bool   `json:"maintenance,omitempty"`
+	Managed           bool   `json:"managed,omitempty"`
+	BuildID           string `json:"buildId"`
+	Revision          string `json:"revision,omitempty"`
+	BuiltAt           int64  `json:"builtAt,omitempty"`
+	Schema            int    `json:"schema"`
+	MigrationFrom     int    `json:"migrationFrom,omitempty"`
+	SafeUpdate        bool   `json:"safeUpdate"`
+	ContextUsage      bool   `json:"contextUsage"`
+	OutputFiles       bool   `json:"outputFiles"`
 }
 
 type WorkerReplacement struct {

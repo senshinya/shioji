@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
@@ -53,6 +54,7 @@ func run() error {
 	serviceDevice := flag.String("service-device", "", "Expected authenticated service device")
 	serviceID := flag.String("service-id", "", "Stable service update operation identifier")
 	serviceChild := flag.Bool("service-child", false, "Run only as the fixed supervisor child")
+	power := flag.String("keep-awake", "", "Prepare or serve the device keep-awake job")
 	probe := flag.Bool("probe", false, "Probe isolated local storage without harnesses or credentials")
 	describe := flag.Bool("describe", false, "Print worker build metadata without opening state")
 	ensure := flag.Bool("ensure", false, "Start or reuse the developer worker and print connection metadata")
@@ -72,6 +74,7 @@ func run() error {
 	build.MigrationFrom = store.WorkerMigrationFrom
 	build.SafeUpdate = true
 	build.Lifecycle = 1
+	build.PowerService = true
 	build.RuntimeHost = domain.RuntimeHostRegistrationRefresh
 	build.PrivateControl = supervisor.PrivateControlVersion
 	build.Maintenance = true
@@ -100,6 +103,24 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *power != "" {
+		switch *power {
+		case "serve":
+			return devicehealth.ServePower(ctx, dir)
+		case "prepare":
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			state, err := (devicehealth.PowerService{Directory: dir, Executable: exe}).PrepareUpgrade(ctx)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(state)
+		default:
+			return errors.New("未知的保持唤醒操作")
+		}
+	}
 	if *schemaUpgrade != "" {
 		exe, e := os.Executable()
 		if e != nil {
@@ -173,6 +194,9 @@ func run() error {
 				}
 				exe, executableErr := os.Executable()
 				e = executableErr
+				if e == nil {
+					_, e = (devicehealth.PowerService{Directory: dir, Executable: exe}).PrepareUpgrade(ctx)
+				}
 				if e == nil {
 					restore, cancel := context.WithTimeout(ctx, 20*time.Second)
 					var recovered bool
@@ -482,6 +506,11 @@ func run() error {
 			return errors.New("已有更新正在进行")
 		}
 	}}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	config.PowerServiceExecutable = executable
 	if *serviceChild {
 		config.CheckStartupBuild = nil
 		config.ServiceInstance = os.Getenv("SHIOJI_WORKER_INSTANCE")

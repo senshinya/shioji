@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
@@ -212,6 +213,16 @@ func RunLegacyUpgrade(ctx context.Context, directory, executable, id, device str
 	previous, err := transport.ActiveWorkerBuild(directory)
 	if err != nil {
 		return failure(err, false)
+	}
+	if candidate.PowerService {
+		path, e := transport.StagedWorkerPath(directory, candidate.BuildID)
+		if e != nil {
+			return failure(e, false)
+		}
+		power := devicehealth.PowerService{Directory: directory, Executable: path}
+		if _, e = power.PrepareUpgrade(ctx); e != nil {
+			return failure(fmt.Errorf("接管保持唤醒失败：%w", e), false)
+		}
 	}
 	op.SourcePID = source.Identity.PID
 	op.SourceInstance = "legacy-" + domain.NewID()

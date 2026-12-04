@@ -336,6 +336,32 @@ func (s RemoteWorker) Stage(ctx context.Context, expected string, artifact Worke
 	return nil
 }
 
+// PrepareWorkerPower invokes the verified staged helper even while an older
+// business writer is still running. It never changes the device's setting.
+func (s RemoteWorker) PrepareWorkerPower(ctx context.Context, digest string) error {
+	if s.Run == nil {
+		return errors.New("设备当前没有可用的 SSH 路径")
+	}
+	_, err := s.runStagedWorker(ctx, digest, nil, 4096, []string{"--keep-awake", "prepare"})
+	return err
+}
+
+func (s SSH) PrepareWorkerPower(ctx context.Context, digest string) error {
+	remote := RemoteWorker{Directory: s.StateDirectory, Run: func(ctx context.Context, command string, input io.Reader, output, diagnostics io.Writer) (int, error) {
+		cmd, err := s.command(ctx, command)
+		if err != nil {
+			return -1, err
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, diagnostics
+		err = cmd.Run()
+		if cmd.ProcessState == nil {
+			return -1, err
+		}
+		return cmd.ProcessState.ExitCode(), err
+	}}
+	return remote.PrepareWorkerPower(ctx, digest)
+}
+
 func (s RemoteWorker) Control(ctx context.Context, digest, device, action, id string) (supervisor.Operation, error) {
 	if action != "status" && action != "cancel" {
 		return supervisor.Operation{}, errors.New("未知服务控制操作")

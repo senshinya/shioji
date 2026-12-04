@@ -578,3 +578,27 @@ func testRejectedWorkerReceiptFollowsApplied(t *testing.T, source, target string
 		t.Fatalf("reconciliation lost the rejected receipt: record=%+v err=%v", archived, err)
 	}
 }
+
+func TestFirstUpgradeWithIndependentPowerRequiresSuccessfulHandoff(t *testing.T) {
+	refusal := errors.New("device power service unavailable")
+	client := workerUpgradeClient{
+		directory:  t.TempDir(),
+		device:     "device",
+		knownBuild: &domain.WorkerBuild{BuildID: "old", Schema: 18},
+		preparePower: func(context.Context, string) error {
+			return refusal
+		},
+		legacy: func(context.Context, domain.WorkerReplacement) (supervisor.Operation, error) {
+			t.Fatal("installer would stop the only process holding the assertions")
+			return supervisor.Operation{}, nil
+		},
+	}
+	candidate := &domain.WorkerBuild{BuildID: "new", Schema: 18, PowerService: true}
+	state, err := client.update(t.Context(), nil, candidate, true, "when-idle", false)
+	if !errors.Is(err, refusal) || state == nil || state.Phase != WorkerUpdateFailed {
+		t.Fatalf("power failure must be definite before upgrade submission: state=%+v err=%v", state, err)
+	}
+	if intent, err := client.load(); err != nil || intent != nil {
+		t.Fatalf("upgrade intent persisted despite failed preflight: %+v %v", intent, err)
+	}
+}

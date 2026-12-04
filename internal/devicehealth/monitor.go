@@ -24,6 +24,7 @@ type Monitor struct {
 	read      func() reading
 	acquire   func() (func() error, error)
 	release   func() error
+	power     *PowerService
 	directory string
 	state     domain.DeviceHealth
 	closed    bool
@@ -37,32 +38,62 @@ func New(directory string) *Monitor {
 	read, acquire := platform()
 	return newMonitor(directory, read, acquire)
 }
-func newMonitor(directory string, read func() reading, acquire func() (func() error, error)) *Monitor {
-	m := &Monitor{directory: directory, read: read, acquire: acquire}
-	m.state.KeepAwake.Available = true
-	b, err := os.ReadFile(filepath.Join(directory, "keep-awake.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return m
-	}
-	var saved savedPower
-	if err == nil {
-		err = json.Unmarshal(b, &saved)
-	}
-	if err != nil || saved.Revision < 0 {
-		m.state.KeepAwake.Available = false
-		m.state.KeepAwake.Error = "无法读取保持唤醒设置"
-		return m
-	}
-	m.state.KeepAwake.Revision = saved.Revision
-	if saved.Enabled {
-		m.release, err = acquire()
-		m.state.KeepAwake.Enabled = err == nil
-		if err != nil {
-			m.state.KeepAwake.Error = err.Error()
-		}
-	}
+
+func NewManaged(directory, executable string) *Monitor {
+	read, _ := platform()
+	power := PowerService{Directory: directory, Executable: executable}
+	m := &Monitor{directory: directory, read: read, power: &power}
+	m.restorePower()
 	return m
 }
+func newMonitor(directory string, read func() reading, acquire func() (func() error, error)) *Monitor {
+	m := &Monitor{directory: directory, read: read, acquire: acquire}
+	m.restorePower()
+	return m
+}
+
+func (m *Monitor) restorePower() {
+	m.state.KeepAwake.Available = true
+	saved, err := readSavedPower(m.directory)
+	if err != nil {
+		m.state.KeepAwake.Available = false
+		m.state.KeepAwake.Error = "无法读取保持唤醒设置"
+		return
+	}
+	m.state.KeepAwake.Revision = saved.Revision
+	if !saved.Enabled {
+		return
+	}
+	if m.power != nil {
+		m.state.KeepAwake, err = m.power.prepareSaved(context.Background(), saved)
+		m.state.KeepAwake.Revision = saved.Revision
+	} else {
+		m.release, err = m.acquire()
+		m.state.KeepAwake.Enabled = err == nil
+	}
+	if err != nil {
+		m.state.KeepAwake.Error = err.Error()
+	}
+}
+
+func readSavedPower(directory string) (savedPower, error) {
+	b, err := os.ReadFile(filepath.Join(directory, "keep-awake.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return savedPower{}, nil
+	}
+	if err != nil {
+		return savedPower{}, err
+	}
+	var saved savedPower
+	if err := json.Unmarshal(b, &saved); err != nil {
+		return savedPower{}, err
+	}
+	if saved.Revision < 0 {
+		return savedPower{}, errors.New("保持唤醒设置修订无效")
+	}
+	return saved, nil
+}
+
 func (m *Monitor) Run(ctx context.Context) {
 	m.sample(time.Now())
 	ticker := time.NewTicker(2 * time.Second)
@@ -82,6 +113,9 @@ func (m *Monitor) sample(at time.Time) {
 	defer m.mu.Unlock()
 	if m.closed {
 		return
+	}
+	if m.power != nil && (m.state.KeepAwake.Enabled || m.state.KeepAwake.Error != "") {
+		m.refreshManagedPower()
 	}
 	cutoff := at.Add(-time.Minute)
 	samples := m.state.Samples
@@ -142,7 +176,13 @@ func (m *Monitor) save(s savedPower) error {
 func (m *Monitor) SetKeepAwake(enabled bool, revision int64) (domain.DeviceHealth, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || !m.state.KeepAwake.Available {
+	if m.closed {
+		return m.snapshotLocked(), errors.New("保持唤醒不可用")
+	}
+	if m.power != nil {
+		return m.setManagedPower(enabled, revision)
+	}
+	if !m.state.KeepAwake.Available {
 		return m.snapshotLocked(), errors.New("保持唤醒不可用")
 	}
 	old := m.state.KeepAwake
@@ -176,6 +216,54 @@ func (m *Monitor) SetKeepAwake(enabled bool, revision int64) (domain.DeviceHealt
 	m.state.KeepAwake = domain.KeepAwakeState{Available: true, Enabled: enabled, Revision: next.Revision}
 	return m.snapshotLocked(), nil
 }
+
+// Called with m.mu held. The settings file remains single-writer on the
+// owning device; the independent process only applies its saved revision.
+func (m *Monitor) setManagedPower(enabled bool, revision int64) (domain.DeviceHealth, error) {
+	old, err := readSavedPower(m.directory)
+	if err != nil {
+		return m.snapshotLocked(), err
+	}
+	if revision != old.Revision {
+		return m.snapshotLocked(), errors.New("保持唤醒状态已改变，请核对后重试")
+	}
+	if !enabled && !old.Enabled {
+		m.refreshManagedPower()
+		return m.snapshotLocked(), nil
+	}
+	next := old
+	if enabled != old.Enabled {
+		next = savedPower{Enabled: enabled, Revision: revision + 1}
+		if err = m.save(next); err != nil {
+			return m.snapshotLocked(), fmt.Errorf("无法保存保持唤醒设置：%w", err)
+		}
+	}
+	state, err := m.power.prepareSaved(context.Background(), next)
+	if err != nil && next != old {
+		err = errors.Join(err, m.save(old))
+		m.refreshManagedPower()
+		return m.snapshotLocked(), err
+	}
+	m.state.KeepAwake = state
+	return m.snapshotLocked(), err
+}
+
+func (m *Monitor) refreshManagedPower() {
+	saved, err := readSavedPower(m.directory)
+	if err == nil {
+		state, checkErr := m.power.Current(context.Background())
+		if checkErr == nil {
+			m.state.KeepAwake = state
+			return
+		}
+		if !saved.Enabled {
+			m.state.KeepAwake = domain.KeepAwakeState{Available: true, Revision: saved.Revision}
+			return
+		}
+	}
+	m.state.KeepAwake = domain.KeepAwakeState{Revision: saved.Revision, Error: "设备保持唤醒服务不可用"}
+}
+
 func (m *Monitor) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

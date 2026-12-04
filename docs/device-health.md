@@ -14,11 +14,11 @@ CPU 使用 macOS `host_statistics(HOST_CPU_LOAD_INFO)` 的相邻 tick 差值计�
 
 ## 保持唤醒
 
-worker 直接调用 IOKit，持有与 `caffeinate -is` 对应的两项断言。`PreventUserIdleSystemSleep` 防止因闲置而自动睡眠，`PreventSystemSleep` 在接通电源时生效，可让系统留在 DarkWake。屏幕仍可熄灭。合盖、手动睡眠及关机由 macOS 决定。参见 [Apple power assertion 类型](https://developer.apple.com/documentation/iokit/iopmlib_h/iopmassertiontypes)。
+独立的设备保持唤醒进程通过 IOKit 持有与 `caffeinate -is` 对应的两项断言。`PreventUserIdleSystemSleep` 防止因闲置而自动睡眠，`PreventSystemSleep` 在接通电源时生效，可让系统留在 DarkWake。屏幕仍可熄灭。合盖、手动睡眠及关机由 macOS 决定。参见 [Apple power assertion 类型](https://developer.apple.com/documentation/iokit/iopmlib_h/iopmassertiontypes)。
 
 开关属于设备，由同一 worker 的各客户端共享；命令携带明确目标值及修订版本，拒绝过期修改。GUI 等待权威回执，不乐观显示成功；未知结果只查询，不重发。慢到达的旧状态不能覆盖较新修订的回执。旧连接的迟到回执不回填替换连接或其他设备。
 
-明确保存的目标状态写入 worker 私有目录的 `keep-awake.json`。断言的持有者是 worker，GUI 退出或 SSH 断开后仍生效。关闭开关或 worker 正常退出时释放本 worker 创建的两项断言，启动时按保存状态恢复。只有两项断言都创建成功且设置已保存，才报告已启用。
+明确保存的目标状态写入所属设备私有目录的 `keep-awake.json`。worker 校验修订版本、保存开关并查询实际状态，设备用户域的独立 launchd 任务读取同一份设置并持有两项断言。关闭开关释放断言。GUI 退出、SSH 断开、worker 重启或候选启动失败时，已开启的断言由该任务继续持有。首次从旧 worker 升级时，先在所属设备用已校验的候选制品接管断言，确认后再提交升级。只有设置已保存且两项断言均已取得，才报告已启用。
 
 ## 验证
 

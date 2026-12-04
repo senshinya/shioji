@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"shioji/internal/runtimebuild"
@@ -127,4 +128,16 @@ func VerifyStagedWorker(ctx context.Context, directory, buildID string) (domain.
 		err = errors.New("暂存执行服务已改变")
 	}
 	return info, err
+}
+
+func PrepareWorkerPower(ctx context.Context, directory, digest string) error {
+	if _, err := VerifyStagedWorker(ctx, directory, digest); err != nil {
+		return err
+	}
+	path, err := StagedWorkerPath(directory, digest)
+	if err != nil {
+		return err
+	}
+	_, err = (devicehealth.PowerService{Directory: directory, Executable: path}).PrepareUpgrade(ctx)
+	return err
 }

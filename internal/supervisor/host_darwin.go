@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
@@ -895,6 +896,17 @@ waitForIdle:
 			failed(errors.New("prepared update expired"), false)
 			return
 		case <-time.After(prepareRetry):
+		}
+	}
+	if old.build.PowerService || b.PowerService {
+		powerExecutable := path
+		if old.build.PowerService {
+			powerExecutable = old.cmd.Path
+		}
+		power := devicehealth.PowerService{Directory: h.options.Directory, Executable: powerExecutable}
+		if _, err = power.PrepareUpgrade(ctx); err != nil {
+			failed(fmt.Errorf("接管保持唤醒失败：%w", err), false)
+			return
 		}
 	}
 	h.mu.Lock()

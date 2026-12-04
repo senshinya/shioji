@@ -170,7 +170,7 @@ func (a *mobileApp) openServicePreparation(parent *mygo.Window, record mobileSer
 				return pool.DialRoute(ctx, request.Endpoint, signer, route)
 			}, func(ctx context.Context) (domain.WorkerBuild, error) {
 				return p.Candidate, remote.Stage(ctx, p.Candidate.BuildID, bundledWorkerArtifact)
-			})
+			}, remote.PrepareWorkerPower)
 			mygo.RunOnMain(func() {
 				if ctx.Err() != nil || !a.pageCurrent(w) {
 					return
