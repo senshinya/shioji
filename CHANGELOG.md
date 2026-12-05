@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-05
+
+[源码](https://github.com/senshinya/shioji/tree/v0.15.0) · [与上一正式版 v0.14.2 比较](https://github.com/senshinya/shioji/compare/v0.14.2...v0.15.0)
+
+### Added
+
+- iPad 横屏支持分栏，可在侧栏切换会话，在对话旁查看文件与更改。
+
+### Changed
+
+- iPhone 和 iPad 使用更小的安装包。首次设置设备或遇到执行服务版本过旧时，请在目标 Mac 上安装或更新 Shioji，再回到移动端重新检查。
+- 调整 macOS 和移动端的界面动效，并改善移动端的发送选项和自定义回答输入框与键盘的衔接。
+
+### Fixed
+
+- 修复 macOS 快速切换会话时出现过期的历史重新加载提示。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。本版沿用协议 2.68 与 schema 18。
+
 ## [0.14.2] - 2026-12-05
 
 [源码](https://github.com/senshinya/shioji/tree/v0.14.2) · [与上一正式版 v0.14.1 比较](https://github.com/senshinya/shioji/compare/v0.14.1...v0.14.2)
