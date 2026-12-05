@@ -168,7 +168,12 @@ func (s *mobileWorkspaceTools) view(a *mobileApp, c *ui.Context, w *mygo.Window)
 }
 
 func (s *mobileWorkspaceTools) feedback(a *mobileApp, c *ui.Context) {
+	recovery, recovering := a.inlineConnectionRecovery(c)
 	switch {
+	case recovering:
+		if recovery != "" {
+			mobileMessage(c, recovery)
+		}
 	case !a.presentationConnected(c):
 		mobileMessage(c, "设备未连接")
 	case s.request.err != "":

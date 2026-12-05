@@ -520,7 +520,7 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	m.ConnectionPhase = app.ConnectionReconnecting
 	tester.Frame()
 	tester.Advance(1500 * time.Millisecond)
-	for _, forbidden := range []string{"连接不可用", "正在重连", "正在连接 Tailnet", "执行状态待核对", "状态待确认", "当前 Agent 尚未就绪", "下一轮 Agent 尚未就绪"} {
+	for _, forbidden := range []string{"连接不可用", "正在重连", "正在连接 Tailnet", "执行状态待核对", "状态待确认", "暂时无法查看回复进度", "当前 Agent 尚未就绪", "下一轮 Agent 尚未就绪"} {
 		if tester.HasText(forbidden) {
 			t.Fatalf("unexpected transient notice %q during resume reconnect: %v", forbidden, tester.Texts())
 		}
@@ -576,8 +576,14 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	m.ConnectionPhase = app.ConnectionReconnecting
 	tester.Frame()
 	tester.Advance(backgroundCatalogGrace + 100*time.Millisecond)
-	if !tester.HasText("正在连接 Tailnet") || tester.HasText("执行状态待核对") || tester.HasText("正在回复") {
+	if !tester.HasText("正在连接 Tailnet") || tester.HasText("执行状态待核对") || tester.HasText("暂时无法查看回复进度") || tester.HasText("正在回复") {
 		t.Fatalf("expected the Tailnet banner alone after resume grace, got %v", tester.Texts())
+	}
+	// The last device dial can fail while the Tailnet node is still starting.
+	m.ConnectionPhase = app.ConnectionUnavailable
+	tester.Frame()
+	if !tester.HasText("正在连接 Tailnet") || tester.HasText("暂时无法查看回复进度") {
+		t.Fatalf("expected Tailnet startup to own the notice after a failed dial, got %v", tester.Texts())
 	}
 
 	m.Connected = true
@@ -593,7 +599,7 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("expected one sync notice, got %d: %v", count, tester.Texts())
 	}
-	if !tester.HasText("正在回复") {
+	if !tester.HasText("正在回复") || tester.HasText("暂时无法查看回复进度") {
 		t.Fatalf("the active reply should remain visible while the connected worker synchronizes: %v", tester.Texts())
 	}
 

@@ -157,11 +157,10 @@ func TestMobileDisconnectedActiveTurnShowsMutedProgressMessage(t *testing.T) {
 		t.Fatalf("expected live status while connected, got %v", tester.Texts())
 	}
 
-	// Disconnect and advance past the reconnect grace window.
+	// A connection that cannot recover should show muted progress.
 	a.model.Connected = false
 	a.model.ConnectionEpoch = ""
-	a.model.ConnectionPhase = app.ConnectionIdle
-	tester.Advance(2 * time.Second)
+	a.model.ConnectionPhase = app.ConnectionUnavailable
 	tester.Frame()
 	if !tester.HasText("暂时无法查看回复进度") {
 		t.Fatalf("expected muted disconnected progress text, got %v", tester.Texts())
@@ -173,6 +172,7 @@ func TestMobileDisconnectedActiveTurnShowsMutedProgressMessage(t *testing.T) {
 	// Reconnect restores the live turn progress footer.
 	a.model.Connected = true
 	a.model.ConnectionEpoch = "epoch-2"
+	a.model.ConnectionPhase = app.ConnectionIdle
 	tester.Advance(50 * time.Millisecond)
 	tester.Frame()
 	if !tester.HasText("正在回复") || tester.HasText("暂时无法查看回复进度") {

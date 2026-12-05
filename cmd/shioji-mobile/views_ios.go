@@ -401,6 +401,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}
 	older := detail.History != nil && detail.History.Older
 	newer := detail.History != nil && detail.History.Newer
+	recovering := a.connectionPresentation(c).recovering()
 	entryLayer := c.Key("session-entry:" + viewKey)
 	var emerging bool
 	if sid != "" && a.latestSessionEntry == sid && interactive && preview == nil {
@@ -410,7 +411,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				if !a.model.Connected {
 					caption, problem, retry := a.disconnectedSessionLoadingState(c, loading)
 					mobileSessionLoading(c.Key(sid), caption, problem, false, retry)
-				} else if read := a.model.HistoryReads[sid]; read != nil && read.Error != "" {
+				} else if read := a.model.HistoryReads[sid]; !recovering && read != nil && read.Error != "" {
 					mobileSessionLoading(c.Key(sid), "", "无法读取会话历史", false, func() {
 						if a.controller != nil {
 							a.controller.Select(sid)
@@ -543,7 +544,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				return
 			}
 			read := a.model.HistoryReads[sid]
-			if read != nil && read.Error != "" {
+			if !recovering && read != nil && read.Error != "" {
 				var retry func()
 				if a.controller != nil && a.model.Connected {
 					if interactive {
@@ -830,7 +831,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		liveSweepStart = *workStart
 	}
 	timeline.liveSweepStart = liveSweepStart
-	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, canAnimate, fromReplyFooter, detail.Items)
+	timeline.observeTranscript(c, projection, transcript, items, groups, toolsShowProgress, liveReasoning, liveEmptyReasoning, liveCompaction, recovering, canAnimate, fromReplyFooter, detail.Items)
 	replyOrder, lastReply := projection.replyOrder, projection.lastReply
 
 	offset := 0
@@ -1391,7 +1392,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						}
 						running.Children(func() {
 							if !presentConnected && submissionCaption == "" {
-								mobileDisconnectedProgress(body)
+								a.disconnectedReplyProgress(body)
 								return
 							}
 							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
@@ -2204,7 +2205,7 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 			mobileTurnRetryBanner(c, turn.Retry)
 		}
 		if !showLiveTurn {
-			mobileDisconnectedProgress(c)
+			a.disconnectedReplyProgress(c)
 			return
 		}
 		if !toolsShowProgress {

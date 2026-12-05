@@ -155,6 +155,7 @@ type mobileApp struct {
 	owner                   *mobileApp
 	closed                  bool
 	model                   *app.Model
+	connectionRecoveryUntil time.Time
 	controller              *app.Controller
 	cancel                  context.CancelFunc
 	directory               string
@@ -936,6 +937,7 @@ func (a *mobileApp) connect(endpoint mobileclient.Endpoint) {
 	a.model.ConnectionPhase = app.ConnectionOpening
 	a.model.ConnectionError = ""
 	a.model.DevicePaths = nil
+	clear(a.model.HistoryReads)
 	var c *app.Controller
 	if paths := a.authenticatedPaths(a.savedDevice(endpoint.DeviceID), signer); endpoint.DeviceID != "" && len(paths) != 0 {
 		c = app.NewAuthenticatedDeviceController(a.directory, endpoint.DeviceID, endpoint.RouteID(), paths)
@@ -972,7 +974,9 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 	for {
 		select {
 		case update := <-controller.Updates:
+			previous := a.model.ConnectionPhase
 			update(a.model)
+			a.connectionPhaseChanged(previous)
 		default:
 			a.model.Readiness = redactRuntimeReadiness(a.model.Readiness)
 			a.model.Snapshot.PendingRequests = mobileclient.LivePendingRequests(a.model)

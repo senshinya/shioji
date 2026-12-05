@@ -38,12 +38,15 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 }
 
 func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
-	deviceID := a.endpoint.DeviceID
 	p := palette(c)
 	mobileSection(c, "连接")
-	phase := a.connectionPhase()
+	connection := a.connectionPresentation(c)
+	phase := connection.phase
 	status, statusInk := mobileConnectionLabel(phase), p.secondary
 	diagnostic := mobileclient.RedactOperationDiagnostics(a.model.ConnectionError)
+	if connection.recovering() {
+		diagnostic = ""
+	}
 	if phase == app.ConnectionIdle {
 		status, statusInk = "已连接", p.active
 		diagnostic = ""
@@ -51,7 +54,7 @@ func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
 		status, statusInk = "仅 SSH", p.warning
 		diagnostic = ""
 	} else if !a.model.Connected {
-		switch a.deviceTailnetState(a.splitRoot().savedDevice(deviceID)) {
+		switch connection.tailnet {
 		case deviceTailnetStarting:
 			status, statusInk = "等待网络", p.secondary
 			diagnostic = "内置 Tailnet 正在启动，就绪后自动连接"

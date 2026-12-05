@@ -27,6 +27,64 @@ func (a *mobileApp) connectionPhase() app.ConnectionPhase {
 	return phase
 }
 
+type mobileConnectionPresentation struct {
+	phase   app.ConnectionPhase
+	tailnet deviceTailnetAvailability
+}
+
+func (s mobileConnectionPresentation) recovering() bool {
+	return isMobileTransientPhase(s.phase)
+}
+
+func (s mobileConnectionPresentation) label() string {
+	if s.tailnet == deviceTailnetStarting {
+		return "正在连接 Tailnet"
+	}
+	return mobileConnectionLabel(s.phase)
+}
+
+func (a *mobileApp) connectionPresentation(c *ui.Context) mobileConnectionPresentation {
+	state := mobileConnectionPresentation{phase: a.connectionPhase()}
+	if a.model.Connected || state.phase == app.ConnectionWorkerUnavailable || state.phase == app.ConnectionSyncFailed {
+		return state
+	}
+	state.tailnet = a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID))
+	switch state.tailnet {
+	case deviceTailnetStarting:
+		state.phase = app.ConnectionReconnecting
+	case deviceTailnetPaused, deviceTailnetPeerOffline:
+		state.phase = app.ConnectionUnavailable
+	default:
+		// A failed dial is provisional during the existing device recovery window.
+		if remaining := a.connectionRecoveryUntil.Sub(c.Now()); state.phase == app.ConnectionUnavailable && remaining > 0 {
+			state.phase = app.ConnectionReconnecting
+			c.After(remaining)
+		}
+	}
+	return state
+}
+
+func (a *mobileApp) connectionPhaseChanged(previous app.ConnectionPhase) {
+	phase := a.model.ConnectionPhase
+	if phase == previous {
+		return
+	}
+	if phase == app.ConnectionIdle && a.model.Connected {
+		a.connectionRecoveryUntil = time.Time{}
+	}
+	if phase == app.ConnectionReconnecting && previous == app.ConnectionIdle && a.connectionRecoveryUntil.IsZero() {
+		a.connectionRecoveryUntil = time.Now().Add(sessionCatalogTimeout)
+	}
+	if phase == app.ConnectionReconnecting || phase == app.ConnectionSyncing {
+		// Reads from the previous connection cannot establish the result of a fresh read.
+		clear(a.model.HistoryReads)
+		for _, state := range a.gitLoads {
+			state.active = nil
+			state.tag, state.problem, state.details = "", "", ""
+		}
+	}
+}
+
 func mobileConnectionLabel(phase app.ConnectionPhase) string {
 	switch phase {
 	case app.ConnectionOpening:
@@ -53,19 +111,7 @@ func (a *mobileApp) connectionNoticeDelayKey() string {
 }
 
 func (a *mobileApp) connectionNoticeDeferring(phase app.ConnectionPhase) bool {
-	if a.preview || a.model.Snapshot.DeviceID == "" {
-		return false
-	}
-	if phase == app.ConnectionUnavailable || phase == app.ConnectionWorkerUnavailable || phase == app.ConnectionSyncFailed {
-		return false
-	}
-	if !a.model.Connected {
-		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
-		case deviceTailnetPaused, deviceTailnetPeerOffline:
-			return false
-		}
-	}
-	return true
+	return !a.preview && a.model.Snapshot.DeviceID != "" && isMobileTransientPhase(phase)
 }
 
 func (a *mobileApp) connectionNoticeDeferDelay(now time.Time) time.Duration {
@@ -87,7 +133,7 @@ func (a *mobileApp) transientConnectionDeferred(c *ui.Context) bool {
 		return false
 	}
 	delayKey := a.connectionNoticeDelayKey()
-	phase := a.connectionPhase()
+	phase := a.connectionPresentation(c).phase
 	if mobileConnectionLabel(phase) == "" {
 		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
 		return false
@@ -106,6 +152,17 @@ func (a *mobileApp) presentationConnected(c *ui.Context) bool {
 	return a.model.Connected || a.transientConnectionDeferred(c)
 }
 
+func (a *mobileApp) inlineConnectionRecovery(c *ui.Context) (string, bool) {
+	state := a.connectionPresentation(c)
+	if !state.recovering() {
+		return "", false
+	}
+	if a.transientConnectionDeferred(c) {
+		return "", true
+	}
+	return state.label(), true
+}
+
 func (a *mobileApp) agentReadinessPending() bool {
 	r := a.model.Readiness
 	return r.State == "" && len(r.Harnesses) == 0 && r.Error == ""
@@ -119,8 +176,8 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		hyst.Resolve(c.Now(), app.ConnectionIdle, "")
 		return
 	}
-	phase := a.connectionPhase()
-	rawMessage := mobileConnectionLabel(phase)
+	state := a.connectionPresentation(c)
+	phase, rawMessage := state.phase, state.label()
 	if rawMessage == "" {
 		conversationui.DeferredNoticeVisible(c, delayKey, false, false, 0)
 		hyst.Resolve(c.Now(), app.ConnectionIdle, "")
@@ -136,41 +193,22 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 		return
 	}
 	p := palette(c)
-	if !a.model.Connected && phase != app.ConnectionWorkerUnavailable {
-		switch a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID)) {
-		case deviceTailnetStarting:
-			display := hyst.Resolve(c.Now(), phase, "正在连接 Tailnet")
-			if wait := hyst.NextUpdate(c.Now(), phase, "正在连接 Tailnet"); wait > 0 {
-				c.After(wait)
+	if state.tailnet == deviceTailnetPaused {
+		hyst.Resolve(c.Now(), app.ConnectionUnavailable, a.tailnetPausedRowLabel())
+		mobileOverlayCardStyle(
+			ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
+			p,
+		).Children(func() {
+			ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
+				label(c, a.tailnetPausedRowLabel(), captionTextSize, p.warning).Role(ui.RoleStatus)
+				label(c, "前往 Tailnet 恢复连接后可重新访问此设备", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+			})
+			if parent != nil {
+				action(c.Key("tailnet"), "Tailnet", func() { a.splitRoot().openTailnet(parent) }).PaddingX(2)
 			}
-			mobileOverlayCardStyle(
-				ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
-				p,
-			).Children(func() {
-				ui.Spinner(c).Size(15, 15).TextColor(p.secondary).PassThrough()
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
-					label(c, display, captionTextSize, p.secondary).Role(ui.RoleStatus)
-					label(c, "内置 Tailnet 就绪后自动连接", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
-				})
-			})
-			return
-		case deviceTailnetPaused:
-			hyst.Resolve(c.Now(), app.ConnectionUnavailable, a.tailnetPausedRowLabel())
-			mobileOverlayCardStyle(
-				ui.Row(c).Margin(3, pageInset).PaddingX(10).MinHeight(mobileTapSize(c)).Gap(7).AlignItems(ui.Center),
-				p,
-			).Children(func() {
-				ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.secondary).PassThrough()
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).PaddingY(5).Children(func() {
-					label(c, a.tailnetPausedRowLabel(), captionTextSize, p.warning).Role(ui.RoleStatus)
-					label(c, "前往 Tailnet 恢复连接后可重新访问此设备", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
-				})
-				if parent != nil {
-					action(c.Key("tailnet"), "Tailnet", func() { a.splitRoot().openTailnet(parent) }).PaddingX(2)
-				}
-			})
-			return
-		}
+		})
+		return
 	}
 	message := hyst.Resolve(c.Now(), phase, rawMessage)
 	if wait := hyst.NextUpdate(c.Now(), phase, rawMessage); wait > 0 {
@@ -197,7 +235,9 @@ func (a *mobileApp) connectionNotice(c *ui.Context, parent *mygo.Window) {
 			}
 			label(c, message, captionTextSize, tint).Role(ui.RoleStatus)
 			reason := friendlyMobileError(a.model.ConnectionError)
-			if phase == app.ConnectionUnavailable {
+			if state.tailnet == deviceTailnetStarting {
+				label(c, "内置 Tailnet 就绪后自动连接", captionTextSize, p.secondary).MaxLines(2).Ellipsis("…")
+			} else if phase == app.ConnectionUnavailable {
 				detail := "草稿已保留"
 				if observed := a.model.Snapshot.ObservedAt; !observed.IsZero() {
 					detail = "历史保留至 " + observed.Local().Format("15:04")
@@ -257,6 +297,7 @@ func (a *mobileApp) retryConnection() {
 		a.model.Connected, a.model.ConnectionPhase = true, app.ConnectionIdle
 		a.model.ConnectionError = ""
 	} else {
+		a.connectionRecoveryUntil = time.Now().Add(sessionCatalogTimeout)
 		root := a.splitRoot()
 		if a.endpoint.TailnetPeerID != "" || deviceHasTailnetRoute(root.savedDevice(a.endpoint.DeviceID)) {
 			root.wakeTailnetForForeground()

@@ -50,17 +50,13 @@ func (h *ReconnectHysteresis) NoteTransientStart(now time.Time, phase app.Connec
 // guaranteeing instant 0ms dismissal when connected/idle and immediate
 // surfacing for actionable failures (unavailable / worker / sync failed).
 func (h *ReconnectHysteresis) Resolve(now time.Time, phase app.ConnectionPhase, rawLabel string) string {
-	if rawLabel == "" || phase == app.ConnectionIdle {
-		// Instant Ready unlock (0ms): reset immediately.
-		h.startedAt = time.Time{}
-		h.shownLabel = ""
-		h.shownAt = time.Time{}
+	if phase == app.ConnectionIdle {
+		*h = ReconnectHysteresis{}
 		return ""
 	}
-	// Terminal / actionable failures bypass grace and dwell immediately.
-	if !IsTransientConnectionPhase(phase) {
-		h.shownLabel = rawLabel
-		h.shownAt = now
+	// The dwell applies only between recovery stages.
+	if rawLabel == "" || !IsTransientConnectionPhase(phase) {
+		*h = ReconnectHysteresis{}
 		return rawLabel
 	}
 	if h.startedAt.IsZero() {

@@ -77,7 +77,7 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 	busy := state.request.busy || state.confirming
 	p := palette(c)
 	connected := m.Connected && m.ConnectionEpoch != "" && m.WorkerMinor >= 7
-	transientDeferred := a.transientConnectionDeferred(c)
+	recovering := a.connectionPresentation(c).recovering()
 	historyReady := m.Details[s.ID].HasLoadedHistory()
 	draftReady := !busy && a.draftPage == nil && historyReady &&
 		!m.HasPendingInputForSession("") && m.ActiveQueueEdit(s.ID).ID == "" && !editor.pending()
@@ -114,10 +114,9 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 			if continueDisabled && !busy {
 				reason := ""
 				switch {
+				case recovering:
 				case !connected:
-					if !transientDeferred {
-						reason = "当前离线，连接设备后可继续原会话"
-					}
+					reason = "当前离线，连接设备后可继续原会话"
 				case !historyReady:
 					reason = "正在同步会话历史，稍后可继续"
 				case s.ContextChanged:
@@ -141,12 +140,11 @@ func (a *mobileApp) recoveryPanel(c *ui.Context, parent *mygo.Window, s domain.S
 				}
 			}
 		} else if checking && state.request.err == "" {
-			presentConnected := connected || transientDeferred
 			title := "正在恢复会话…"
-			if !presentConnected {
+			if !connected && !recovering {
 				title = "连接设备后自动恢复会话"
 			}
-			ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Children(func() { recoveryHeading(c, title, presentConnected) })
+			ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Children(func() { recoveryHeading(c, title, connected && !recovering) })
 		} else {
 			title := "暂时无法继续"
 			if s.Status == domain.ExecutionAbandoned {

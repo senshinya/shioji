@@ -184,7 +184,7 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 			gitLoading := a.gitLoading(ws.ID)
 			gitBlocks := a.gitBlocksSend(ws.ID)
 			gitChecking := gitLoading && (a.gitSendWait == gitKey || gitBlocks || status.Applicable || gitState != nil && gitState.showProblem)
-			gitShowIssue := !gitLoading && m.Connected && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
+			gitShowIssue := !gitLoading && m.Connected && !a.connectionPresentation(c).recovering() && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
 			showGitSlot := status.Applicable || gitChecking || gitShowIssue
 			reduceMotion := c.Preferences().ReduceMotion
 

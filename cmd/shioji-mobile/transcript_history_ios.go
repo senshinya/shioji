@@ -74,6 +74,7 @@ func (p *transcriptPrefetch) stop() {
 func (a *mobileApp) historyRefreshNotice(c *ui.Context, session domain.Session, detail domain.SessionDetail, interactive bool) {
 	sid := session.ID
 	if sid == "" || (!a.preview && a.controller == nil) || !a.model.Connected ||
+		a.connectionPresentation(c).recovering() ||
 		a.latestSessionEntry == sid || a.sessionLoadingTarget == sid ||
 		len(detail.Items) == 0 || hasFreshLatestSessionHistory(detail, session) {
 		return
@@ -199,7 +200,7 @@ func (a *mobileApp) transcriptHistoryControl(c *ui.Context, parent *mygo.Window,
 		})
 		return
 	}
-	if read == nil || read.Pending || read.Error == "" || edge != failedEdge {
+	if read == nil || read.Pending || read.Error == "" || edge != failedEdge || a.connectionPresentation(c).recovering() {
 		ui.Spacer(c.Key(edge)).Height(0)
 		return
 	}

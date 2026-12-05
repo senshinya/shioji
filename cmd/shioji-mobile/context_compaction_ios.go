@@ -355,12 +355,15 @@ func (s *mobileCompaction) rowKey(id string) string {
 	return id
 }
 
-func mobileCompactionTitle(item domain.Item, live bool, stopping ...bool) string {
+func mobileCompactionTitle(item domain.Item, live, recovering, stopping bool) string {
 	title := item.Name
-	if len(stopping) > 0 && stopping[0] {
+	if stopping {
 		title = "正在停止上下文压缩"
 	} else if !item.Final && !live {
 		title = "压缩状态待确认"
+		if recovering {
+			title = "上下文压缩"
+		}
 	} else if title == "" {
 		title = mobileclient.ContextCompactionLabel(domain.ExecutionState(item.Status))
 		if title == "" {
@@ -377,7 +380,7 @@ func mobileCompactionTitle(item domain.Item, live bool, stopping ...bool) string
 
 func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item domain.Item,
 	live bool, turn domain.Turn, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, sweepPhase time.Time, stopping bool) {
-	title := mobileCompactionTitle(item, live, stopping)
+	title := mobileCompactionTitle(item, live, a.connectionPresentation(c).recovering(), stopping)
 	glyph := toolCompactSymbol
 	if item.Status == string(domain.ExecutionCompleted) {
 		glyph = toolCheckSymbol

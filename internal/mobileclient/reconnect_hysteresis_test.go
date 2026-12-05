@@ -67,6 +67,9 @@ func TestReconnectHysteresisFailureBypassesDwell(t *testing.T) {
 	if got := h.Resolve(t0.Add(920*time.Millisecond), app.ConnectionWorkerUnavailable, "服务未就绪"); got != "服务未就绪" {
 		t.Fatalf("expected immediate worker failure label, got %q", got)
 	}
+	if got := h.Resolve(t0.Add(930*time.Millisecond), app.ConnectionReconnecting, "正在重连"); got != UnifiedReconnectLabel {
+		t.Fatalf("recovery should replace the previous failure immediately, got %q", got)
+	}
 }
 
 func TestReconnectHysteresisRefinesImmediatelyAfterLongBackgroundGrace(t *testing.T) {

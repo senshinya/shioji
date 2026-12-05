@@ -55,7 +55,10 @@ func (s *mobileHooks) view(a *mobileApp, c *ui.Context, w *mygo.Window, agent do
 func (s *mobileHooks) feedback(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {
 	pending := s.receipts.pending
 	message := s.message
+	recovery, recovering := a.inlineConnectionRecovery(c)
 	switch {
+	case recovering:
+		message = recovery
 	case !a.presentationConnected(c):
 		message = "设备未连接，显示上次结果"
 	case s.request == "runtime.hooks.change":

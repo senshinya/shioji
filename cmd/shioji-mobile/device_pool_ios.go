@@ -761,6 +761,7 @@ func (a *mobileApp) resyncPoolDevicesAfterBackground() {
 		if dev.preview {
 			continue
 		}
+		dev.connectionRecoveryUntil = a.splitRoot().backgroundResyncAt.Add(sessionCatalogTimeout)
 		if dev.controller != nil {
 			dev.controller.ResumeFromBackground()
 		} else if !dev.model.Connected && dev.endpoint.Address != "" {
@@ -779,6 +780,7 @@ func (a *mobileApp) resyncTailnetPoolDevicesAfterBackground() {
 		if !usesTailnet {
 			continue
 		}
+		dev.connectionRecoveryUntil = a.splitRoot().backgroundResyncAt.Add(sessionCatalogTimeout)
 		if dev.controller != nil {
 			dev.controller.ResumeFromBackground()
 		} else if !dev.model.Connected && dev.endpoint.Address != "" {

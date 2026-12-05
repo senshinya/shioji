@@ -180,7 +180,12 @@ func (a *mobileApp) openConversationOutline(parent, conversation *mygo.Window, s
 			read := model.HistoryReads[sid]
 			pending := read != nil && read.Pending
 			mobileContent(c.Key("status"), contentMaxWidth).PaddingX(pageInset).Children(func() {
+				recovery, recovering := a.inlineConnectionRecovery(c)
 				switch {
+				case recovering:
+					if recovery != "" {
+						mobileMessage(c, recovery)
+					}
 				case request.busy || pending:
 					mobileMessage(c, "正在读取历史…")
 				case request.err != "":

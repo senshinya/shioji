@@ -111,10 +111,15 @@ func mobileWaitingCaption(m *app.Model) string {
 	return "正在发送"
 }
 
-func mobileDisconnectedProgress(c *ui.Context) {
+func (a *mobileApp) disconnectedReplyProgress(c *ui.Context) {
 	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
-	ui.Row(c.Key("disconnected-progress")).MinHeight(lineHeight).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c.Key("disconnected-progress")).MinHeight(lineHeight).AlignItems(ui.Center)
+	// The top banner reports recovery. Keep the footer's height until the connection settles.
+	if a.connectionPresentation(c).recovering() {
+		return
+	}
+	row.Children(func() {
 		oneLine(c, "暂时无法查看回复进度", mobileToolTextSize, palette(c).secondary).Font(font.Family).FixedLineHeight(lineHeight).Role(ui.RoleStatus)
 	})
 }

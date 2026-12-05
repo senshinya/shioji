@@ -237,7 +237,10 @@ func (s *mobileManagedSkills) notice(a *mobileApp, c *ui.Context) {
 	req := s.requests
 	message := ""
 	warning := false
+	recovery, recovering := a.inlineConnectionRecovery(c)
 	switch {
+	case recovering:
+		message = recovery
 	case !a.presentationConnected(c):
 		message = "设备未连接，显示上次结果"
 	case req.change.busy:

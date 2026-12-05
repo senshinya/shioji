@@ -185,6 +185,7 @@ type mobileObserveStamp struct {
 	liveReasoning      string
 	liveEmptyReasoning bool
 	liveCompaction     string
+	recovering         bool
 	canAnimate         bool
 	fromReplyFooter    bool
 	reduceMotion       bool
@@ -409,7 +410,7 @@ func (t *mobileToolTimeline) activeMorph(c *ui.Context, groupKey string) (*mobil
 	return m, p
 }
 
-func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, canAnimate, fromReplyFooter bool, rawItems ...[]domain.Item) {
+func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, liveEmptyReasoning bool, liveCompaction string, recovering, canAnimate, fromReplyFooter bool, rawItems ...[]domain.Item) {
 	now := c.Now()
 	reduce := c.Preferences().ReduceMotion
 	stamp := mobileObserveStamp{
@@ -424,6 +425,7 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 		liveReasoning:      liveReasoning,
 		liveEmptyReasoning: liveEmptyReasoning,
 		liveCompaction:     liveCompaction,
+		recovering:         recovering,
 		canAnimate:         canAnimate,
 		fromReplyFooter:    fromReplyFooter,
 		reduceMotion:       reduce,
@@ -485,14 +487,14 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 				if prev, exists := t.standalone[item.ID]; exists {
 					prev.wasLive = wasLive
 					prev.turnID = item.TurnID
-					prev.label = mobileCompactionTitle(item, wasLive)
+					prev.label = mobileCompactionTitle(item, wasLive, recovering, false)
 					prev.settledIcon = settledIcon
 					nextStandalone[item.ID] = prev
 				} else {
 					nextStandalone[item.ID] = mobileStandaloneReasoning{
 						itemID:      item.ID,
 						turnID:      item.TurnID,
-						label:       mobileCompactionTitle(item, wasLive),
+						label:       mobileCompactionTitle(item, wasLive, recovering, false),
 						wasLive:     wasLive,
 						settledIcon: settledIcon,
 					}
@@ -1414,7 +1416,7 @@ func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session do
 				return
 			}
 			if domain.ContextCompaction(tool) {
-				mobileToolCompaction(row, tool, liveCompaction == tool.ID, font)
+				mobileToolCompaction(row, tool, liveCompaction == tool.ID, a.connectionPresentation(row).recovering(), font)
 				return
 			}
 			body := timeline.bodies[tool.ID]
@@ -1491,8 +1493,8 @@ func (a *mobileApp) mobileToolReasoning(c *ui.Context, parent *mygo.Window, sess
 	return text
 }
 
-func mobileToolCompaction(c *ui.Context, item domain.Item, live bool, font ui.Font) ui.Element {
-	title := mobileCompactionTitle(item, live)
+func mobileToolCompaction(c *ui.Context, item domain.Item, live, recovering bool, font ui.Font) ui.Element {
+	title := mobileCompactionTitle(item, live, recovering, false)
 	text := ui.Text(c.Key("compaction"), title).Font(font.Family).FontSize(font.Size).
 		FixedLineHeight(mobileStatusLineHeight(font)).TextColor(palette(c).secondary).
 		MaxLines(2).AlignSelf(ui.Stretch).MinWidth(0).MarginStart(mobileToolTextColumn).

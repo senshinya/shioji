@@ -62,26 +62,22 @@ func (a *mobileApp) disconnectedSessionLoadingState(c *ui.Context, host ui.Eleme
 		*waitStart = time.Now()
 		a.retryConnection()
 	}
-	phase := a.connectionPhase()
+	state := a.connectionPresentation(c)
+	phase := state.phase
 	if phase == app.ConnectionWorkerUnavailable {
 		return caption, "所属设备执行服务未就绪", func() {
 			*waitStart = time.Now()
 			a.checkWorkerService()
 		}
 	}
-	if a.endpoint.DeviceID != "" {
-		saved := a.splitRoot().savedDevice(a.endpoint.DeviceID)
-		if saved.Endpoint.DeviceID != "" {
-			switch a.deviceTailnetState(saved) {
-			case deviceTailnetPaused:
-				return caption, a.tailnetPausedRowLabel(), retryFn
-			case deviceTailnetPeerOffline:
-				return caption, "暂时连不上所属设备", retryFn
-			}
-		}
+	if state.tailnet == deviceTailnetPaused {
+		return caption, a.tailnetPausedRowLabel(), retryFn
 	}
 	if phase == app.ConnectionUnavailable || phase == app.ConnectionSyncFailed {
 		return caption, "暂时连不上所属设备", retryFn
+	}
+	if state.recovering() && phase != app.ConnectionOpening {
+		return caption, "", nil
 	}
 	elapsed := c.Now().Sub(*waitStart)
 	if elapsed >= sessionCatalogTimeout {
@@ -119,7 +115,7 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 		title, scope = session.Title, a.conversationHeaderScope(session)
 		if !a.model.Connected {
 			caption = "等待设备连接后读取会话"
-		} else if read != nil && read.Error != "" {
+		} else if !a.connectionPresentation(c).recovering() && read != nil && read.Error != "" {
 			problem = "无法读取会话历史"
 			retry = func() {
 				if a.controller != nil {
