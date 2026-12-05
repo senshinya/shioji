@@ -1975,36 +1975,29 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 					if right {
 						title = "停止右侧回复"
 					}
-					sendButton(c, title, stopSymbol, home, !canStop, stopTurn)
+					sendButton(c.Key("running-action"), title, stopSymbol, home, !canStop, stopTurn)
 				case active && !stopping && (canStop || ready.Capabilities.Steer):
-					if canStop {
-						stopTitle := "停止"
-						if right {
-							stopTitle = "停止右侧回复"
-						}
-						sendButton(c.Key("quick-stop"), stopTitle, stopSymbol, home, false, stopTurn)
-					}
 					title := "发送选项"
 					if right {
 						title = "右侧发送选项"
 					}
 					isCompact := mobileCompactCommand(m.Drafts[key])
 					canQueueDraft := canSubmit() && !isCompact
-					sendButton(c, title, sendSymbol, home, !canQueueDraft && !canSteer() && !canStop, nil).Menu(func(menu *ui.Menu) {
-						queueItem := menu.Item("加入待发队列").Disabled(!canQueueDraft)
+					sendButton(c.Key("running-action"), title, sendSymbol, home, !canQueueDraft && !canSteer() && !canStop, nil).PopoverMenuButton(func(menu *ui.Menu) {
+						queueItem := menu.Item("加入待发").Disabled(!canQueueDraft)
 						if isCompact {
 							queueItem.Subtitle("等待当前轮完成后再执行 /compact")
 						}
 						if queueItem.Chosen() {
 							submit(false)
 						}
-						if ready.Capabilities.Steer && menu.Item("介入当前轮").Disabled(!canSteer()).Chosen() {
+						if ready.Capabilities.Steer && menu.Item("立即接入").Disabled(!canSteer()).Chosen() {
 							submit(true)
 						}
-						if menu.Item("停止当前轮").Disabled(!canStop).Chosen() {
+						if menu.Item("停止当前").Disabled(!canStop).Chosen() {
 							stopTurn()
 						}
-					})
+					}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopEnd, Self: ui.AnchorBottomEnd})
 				default:
 					title := "发送"
 					if right {
@@ -2034,13 +2027,32 @@ func sendButton(c *ui.Context, title string, symbol *ui.SVG, home, disabled bool
 			fill, ink = p.selected, p.secondary
 		}
 	}
-	return mobileButton(c, title, onClick).KeepFocus().Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
-		Disabled(disabled).DimDisabled(!home).Children(func() {
+	button := mobileButton(c, title, onClick).KeepFocus().Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).
+		AlignItems(ui.Center).Justify(ui.Center).Disabled(disabled).DimDisabled(!home)
+	var arrow float32
+	if !home && (symbol == stopSymbol || symbol == sendSymbol) {
+		target := float32(0)
+		if symbol == sendSymbol {
+			target = 1
+		}
+		arrow = button.AnimateWith("action-glyph", target, 200*time.Millisecond, ui.EaseInOut)
+		if arrow == 0 {
+			symbol = stopSymbol
+		} else if arrow == 1 {
+			symbol = sendSymbol
+		}
+	}
+	return button.Children(func() {
 		ui.Column(c).Size(size, size).Radius(size / 2).AlignItems(ui.Center).Justify(ui.Center).Background(fill).
 			PassThrough().Children(func() {
-			if symbol == nil {
+			switch {
+			case arrow > 0 && arrow < 1:
+				ui.Box(c).Size(glyph, glyph).PassThrough().DrawOver(func(p *ui.Painter, r ui.Rect) {
+					drawComposerActionMorph(p, r, ink, arrow)
+				})
+			case symbol == nil:
 				ui.Spinner(c).Size(glyph, glyph).TextColor(ink).PassThrough()
-			} else {
+			default:
 				ui.Icon(c, symbol).Size(glyph, glyph).TextColor(ink).PassThrough()
 			}
 		})

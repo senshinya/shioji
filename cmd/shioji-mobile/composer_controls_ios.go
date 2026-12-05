@@ -11,6 +11,27 @@ import (
 	"shioji/internal/mobileclient"
 )
 
+func drawComposerActionMorph(p *ui.Painter, r ui.Rect, ink ui.Color, progress float32) {
+	// In the glyphs' 24-point coordinate space, the top of the square folds
+	// into the arrowhead while the lower sides move together to form its shaft.
+	scale := r.W / 24
+	mix := func(from, to float32) float32 { return from + (to-from)*progress }
+	y := func(from, to float32) float32 { return r.Y + scale*mix(from, to) }
+	var path ui.Path
+	for _, side := range [...]float32{-1, 1} {
+		x := func(from, to float32) float32 { return r.X + scale*(12+side*mix(from, to)) }
+		path.MoveTo(x(9, 7), y(12, 12)).
+			LineTo(x(9, 4), y(5, 9)).
+			QuadTo(x(9, 3), y(3, 8), x(7, 2), y(3, 7)).
+			LineTo(x(0, 0), y(3, 5))
+		path.MoveTo(x(9, 0), y(12, 5)).
+			LineTo(x(9, 0), y(19, 14)).
+			QuadTo(x(9, 0), y(21, 16), x(7, 0), y(21, 17)).
+			LineTo(x(0, 0), y(21, 19))
+	}
+	p.StrokePath(&path, 2*scale, ink)
+}
+
 // Composer menus open into the conversation, clear of the software keyboard.
 func (a *mobileApp) composerRuntimeStatus(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, state domain.ReadinessState, active bool) {
 	p := palette(c)
