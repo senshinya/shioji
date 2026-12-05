@@ -108,8 +108,10 @@ func TestMobileToolGroupHeadingOmitsSettledOutcome(t *testing.T) {
 			if !tester.HasText(tc.count) {
 				t.Fatalf("expected heading %q, got texts %v", tc.count, tester.Texts())
 			}
-			if tester.HasText("已完成") || tester.HasText("调用结束") {
-				t.Fatalf("settled tool group heading must omit 已完成/调用结束, got texts %v", tester.Texts())
+			heading, ok := tester.AccessByRole(ui.RoleButton, tc.count)
+			completed, hasCompleted := tester.Find("已完成")
+			if !ok || !hasCompleted || completed.Y < heading.Bounds.Y+heading.Bounds.H || tester.HasText("调用结束") {
+				t.Fatalf("expected completion on the reply receipt, below the tool heading: %v", tester.Texts())
 			}
 			info, ok := tester.AccessByRole(ui.RoleButton, tc.count)
 			if !ok {

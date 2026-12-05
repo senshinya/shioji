@@ -170,7 +170,12 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 	}
 	detail := a.model.Details[s.ID]
 	initial := a.initialSubmissionDetail(parent, c.Now(), s, &detail)
-	ui.Column(c).Fill().Background(p.canvas).Children(func() {
+	// The iPad form retains its transcript while UIKit dismisses it. The
+	// accepted session may already render underneath, but becomes accessible
+	// only when the form has gone away.
+	coveredByDraft := parent != nil && parent == a.detail && a.draftPage != nil &&
+		s.ID != "" && s.ID == a.promotedDraftSession
+	ui.Column(c).Fill().Background(p.canvas).AccessHidden(coveredByDraft).Children(func() {
 		if split {
 			a.conversationHeader(c, s.Title, a.conversationHeaderScope(s),
 				func() { a.openDevice(parent) }, func() { a.openActivity(parent, s.ID) })
@@ -186,6 +191,10 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 		ui.Box(c.Key("conversation-stage")).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			a.conversationBody(c, parent, s, detail, find, draft, false, initial)
 			a.conversationTopOverlay(c, parent, s, detail, find, false, true, true)
+			if release := a.previewReleaseReceipt; a.preview && release != nil {
+				action(c.Key("preview-release-receipt"), "确认测试回执", release).
+					Absolute().Top(2).Right(16).ZIndex(3).KeepFocus().Background(p.panel)
+			}
 		})
 	})
 }
@@ -454,7 +463,13 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if submission != nil && submission.caption != "" {
 		submissionCaption = submission.caption
 	}
+	localSteerInput := ""
 	if draft != nil && preview == nil && !newer {
+		if draft.sendScroll.steer && !draft.sendScroll.queued {
+			if op := draft.sendScroll.provisionalOperation(); op != "" {
+				localSteerInput = "input:" + op
+			}
+		}
 		if pending := draft.sendScroll.syncProvisional(a.model, items, submission); pending != nil {
 			// The worker's item uses the same key and takes over this row.
 			if pending.SentAt == nil || pending.SentAt.IsZero() {
@@ -546,7 +561,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if draft != nil {
 		onSteerHandoff = draft.sendScroll.markAfterToolFooter
 	}
-	transcript = steer.project(c, scope, transcript, items, a.model.UncertainSubmissions, canReveal, onSteerHandoff)
+	transcript = steer.project(c, scope, transcript, items, a.model.UncertainSubmissions, canReveal, onSteerHandoff, localSteerInput)
 	turns := projection.turns
 
 	var workTurn domain.Turn
@@ -1324,14 +1339,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						return
 					}
 					if intermediate {
-						a.replyFooter(body, parent, sid, turn, receipt, false, "", previewTail, false)
+						a.replyFooter(body, parent, sid, turn, receipt, historyActions, "", previewTail)
 						return
 					}
-					if turn.StopReason == "" && a.toolStopFooter(body, parent, sid, turn, receipt, historyActions, previewTail, atEnd, stop, timeline.toolStop) {
+					if turn.StopReason == "" && a.toolStopFooter(body, parent, sid, turn, receipt, historyActions, previewTail, stop, timeline.toolStop) {
 						return
 					}
 					a.turnReceipt(body, parent, sid, turn, receipt, detail.Requests, items,
-						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, atEnd, workCaption, liveSweepStart, showLiveTurn)
+						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, workCaption, liveSweepStart, showLiveTurn)
 				})
 				return
 			}
@@ -1513,7 +1528,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 								mobileReplyProgress(footer, "正在回复", nil, nil, true)
 							} else {
 								receipt := mobileclient.ReplyReceipt{Reply: []string{item.Text}}
-								a.replyFooter(footer, parent, sid, turn, receipt, historyActions, "", previewTail, atEnd)
+								a.replyFooter(footer, parent, sid, turn, receipt, historyActions, "", previewTail)
 							}
 						})
 					}
@@ -1716,7 +1731,11 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 			}
 			a.goalControl(c.Key("session-goal"), parent, session)
 			referencePanelOpen := editor.query.Marker != 0 && editor.query != editor.dismissed
-			a.queue(c, parent, session, editor, queue, !isTablet() && keyboard && referencePanelOpen)
+			// While the inline editor owns the keyboard, give its actions room above
+			// the ordinary composer. The queue resumes drawing as soon as focus leaves.
+			if !keyboard || editor.focused || m.HistoryEdits[sid].ItemID == "" {
+				a.queue(c, parent, session, editor, queue, !isTablet() && keyboard && referencePanelOpen)
+			}
 			if compact.message != "" {
 				ui.Column(c.Key("compaction-notice")).Transition(mobilePanelTransition).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
@@ -2029,7 +2048,7 @@ func sendButton(c *ui.Context, title string, symbol *ui.SVG, home, disabled bool
 }
 
 func (a *mobileApp) toolStopFooter(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt,
-	historyActions, previewTail, atEnd bool, stop *mobileSessionStop, motion *mobileToolStopMotion) bool {
+	historyActions, previewTail bool, stop *mobileSessionStop, motion *mobileToolStopMotion) bool {
 	isPending := stop != nil && stop.pending() && stop.turn == turn.ID && (stop.toolGroup != "" || stop.duringTool)
 	if motion != nil && motion.stop.turn != turn.ID {
 		motion = nil
@@ -2041,13 +2060,25 @@ func (a *mobileApp) toolStopFooter(c *ui.Context, parent *mygo.Window, sid strin
 	lineHeight := mobileStatusLineHeight(font)
 	frame := ui.Column(c.Key("interrupted-reply-footer")).FillWidth().Clip()
 	opacity := float32(1)
+	measuredHeight := ui.Local(frame, "natural-height", func() float32 { return 0 })
 	if motion != nil && motion.folded {
 		p := motion.fraction(c.Now())
-		frame.Height(lineHeight * p)
+		if p < 1 {
+			height := lineHeight
+			if !isPending {
+				height = max(height, *measuredHeight)
+				if !previewTail {
+					height = max(height, mobileTapSize(c))
+				}
+			}
+			frame.Height(height * p)
+		}
 		opacity = max(0, (p-.25)/.75)
 	}
 	frame.Children(func() {
-		body := ui.Column(c.Key("natural-content")).FillWidth().Shrink(0)
+		body := ui.Column(c.Key("natural-content")).FillWidth().Shrink(0).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			*measuredHeight = r.H
+		})
 		if opacity < 1 {
 			body.Opacity(opacity)
 		}
@@ -2062,15 +2093,14 @@ func (a *mobileApp) toolStopFooter(c *ui.Context, parent *mygo.Window, sid strin
 				})
 				return
 			}
-			a.replyFooter(c, parent, sid, turn, receipt, historyActions, "已停止", previewTail, atEnd)
+			a.replyFooter(c, parent, sid, turn, receipt, historyActions, "已停止", previewTail)
 		})
 	})
 	return true
 }
 
 func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, turn domain.Turn, receipt mobileclient.ReplyReceipt, requests []domain.PendingRequest, items []domain.Item,
-	historyActions, holding, toolsShowProgress, previewTail, atEnd bool, caption string, sweepPhase time.Time, showLiveTurn bool) {
-	p := palette(c)
+	historyActions, holding, toolsShowProgress, previewTail bool, caption string, sweepPhase time.Time, showLiveTurn bool) {
 	if holding {
 		mobileReplyProgress(c, "正在回复", turn.StartedAt, turn.CompletedAt, true, sweepPhase)
 		return
@@ -2098,6 +2128,7 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 	failed := false
 	switch turn.Status {
 	case domain.ExecutionCompleted:
+		status = "已完成"
 	case domain.ExecutionInterrupted:
 		if turn.StopReason == "" {
 			status = "已停止"
@@ -2107,37 +2138,17 @@ func (a *mobileApp) turnReceipt(c *ui.Context, parent *mygo.Window, sid string, 
 		status = "本轮失败"
 		if turn.UsageLimit != nil {
 			status = "用量耗尽"
-			if reset := mobileFormatResetTime(turn.UsageLimit.ResetAt); reset != "" {
-				status += " · " + reset + " 后重置"
-			}
 		}
 	case domain.ExecutionAbandoned:
 		status = "已结束 · 结果未确认"
 	default:
 		status = "执行状态待核实"
 	}
-	if turn.Status == domain.ExecutionFailed && len(receipt.Reply) == 0 {
-		if turn.Failure != nil {
-			mobileTurnFailureCard(c, turn.Failure)
-			return
-		}
-		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, infoSymbol).Size(13, 13).TextColor(p.warning).PassThrough()
-			oneLine(c, status, captionTextSize, p.warning)
-			if turn.Error != "" && turn.UsageLimit == nil {
-				label(c, turn.Error, captionTextSize, p.warning).MinWidth(0).Shrink(1).Selectable()
-			}
-			if turn.DurationMS != nil {
-				footerLabel(c, mobileElapsed(*turn.DurationMS))
-			}
-		})
-		return
-	}
-	a.replyFooter(c, parent, sid, turn, receipt, historyActions, status, previewTail, atEnd)
+	a.replyFooter(c, parent, sid, turn, receipt, historyActions, status, previewTail)
 	if failed && turn.Failure != nil {
 		mobileTurnFailureCard(c, turn.Failure)
 	} else if failed && turn.Error != "" && turn.UsageLimit == nil {
-		label(c, turn.Error, captionTextSize, p.warning).Selectable()
+		label(c, turn.Error, captionTextSize, palette(c).warning).Selectable()
 	}
 }
 
@@ -2296,65 +2307,6 @@ func (a *mobileApp) liveTurnStatus(sid string, turn domain.Turn, requests []doma
 	return status, start, true
 }
 
-func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, timing domain.Turn, receipt mobileclient.ReplyReceipt, historyActions bool, status string, previewTail, atEnd bool) {
-	s := a.sessionByID(sid)
-	intermediate := receipt.BeforeInput != ""
-	if intermediate {
-		timing.CompletedAt, timing.DurationMS = receipt.CompletedAt, receipt.DurationMS
-	}
-	reply := strings.Join(receipt.Reply, "\n\n")
-	elapsed := "用时 —"
-	if timing.DurationMS != nil {
-		elapsed = "用时 " + strings.ReplaceAll(mobileElapsed(*timing.DurationMS), " ", "")
-	}
-	canFork := historyActions && parent != nil && timing.ID != "" && a.forkAvailable(s)
-	anchor := ui.Local(ui.Spacer(c.Key("fork-anchor")).Absolute().Size(0, 0), "rect", func() ui.Rect { return ui.Rect{} })
-	fork := footerAction{title: "从这里分叉", icon: forkSymbol, disabled: !canFork, click: func() {
-		if list := a.history[sid]; list != nil && anchor.H > 0 {
-			req := a.historyRequest(a.model.WorkKey(sid, ""))
-			req.anchorY, req.hasAnchor = anchor.Y-list.Bounds(c).Y, true
-		}
-		a.openFork(parent, s, timing.ID)
-	}}
-	if intermediate {
-		fork.title = "轮次中途无法分叉"
-	}
-	copyTitle, copyText := "复制回复", reply
-	if reply == "" {
-		copyTitle, copyText = "复制工具输出", strings.Join(receipt.ToolOutput, "\n\n")
-	}
-	copy := copyFooterAction(copyTitle, copyText)
-	copy.disabled = copyText == ""
-	quote := footerAction{
-		title:    "引用此回复",
-		icon:     quoteSymbol,
-		disabled: copyText == "" || !historyActions,
-		click: func() {
-			a.stageReplyQuote(sid, timing.ID, copyText)
-		},
-	}
-	messageFooter(c, false).DrawOver(func(_ *ui.Painter, r ui.Rect) { *anchor = r }).Children(func() {
-		actions := []footerAction{quote, copy, fork}
-		if !intermediate && parent != nil && conversationui.HasTurnUsage(timing) {
-			actions = append(actions, footerAction{title: "本轮用量", icon: infoSymbol, click: func() {
-				go mygo.Dialog.Message(mygo.MessageOptions{Parent: parent, Title: "本轮用量", Message: conversationui.FormatTurnUsageDialogMessage(timing), Buttons: []string{"好"}})
-			}})
-		}
-		footerActions(c, previewTail, atEnd, actions...)
-		footerClock(c, timing.CompletedAt, "完成时间未知")
-		if status != "" {
-			if timing.Status == domain.ExecutionFailed {
-				footerMetadata(c).Children(func() {
-					oneLine(c, status, captionTextSize, palette(c).warning).PassThrough()
-				})
-			} else {
-				footerLabel(c, status)
-			}
-		}
-		footerLabel(c, elapsed)
-	})
-}
-
 func footerMetadataHeight(c *ui.Context) float32 {
 	_, height := c.MeasureText(0, ui.Span{Text: "用时 00:00", Size: captionTextSize * c.Preferences().TextScale})
 	return max(transcriptMetadataHeight, height)
@@ -2406,8 +2358,7 @@ func footerActionWidth(c *ui.Context) float32 {
 }
 
 func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerAction) {
-	// Keep every footer glyph centered inside its own compact horizontal slot
-	// and full vertical touch target so stopped footers stay on one line on iPhone.
+	// User-message actions share the space beside the bubble while retaining a full vertical hit area.
 	actionWidth := footerActionWidth(c)
 	edgeInset := (actionWidth - footerIconSize) / 2
 	lineHeight := footerMetadataHeight(c)
@@ -2425,38 +2376,42 @@ func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerActi
 	}
 	ui.Row(c).Shrink(0).Margin(-touchOverflow, -edgeInset).Children(func() {
 		for _, action := range actions {
-			key := c.Key(action.title)
-			activate := action.click
-			var copied *mobileCopyFeedback
-			button := mobileButton(key, action.title, nil).MinHeight(targetHeight).Size(actionWidth, targetHeight).Shrink(0).
-				AlignItems(ui.Center).Justify(ui.Center).Disabled(action.disabled)
-			if action.copy != "" {
-				copied = ui.Local(button, "copy-feedback", func() mobileCopyFeedback { return mobileCopyFeedback{} })
-				if copied.pending {
-					copied.pending = false
-					copied.until = c.Now().Add(2 * time.Second)
-				}
-				activate = func() {
-					action.click()
-					mygo.Haptics.Light()
-					copied.pending = true
-				}
-			}
-			if activate != nil {
-				button.OnClick(activate)
-			}
-			button.Children(func() {
-				glyph, copiedNow := action.icon, copied != nil && c.Now().Before(copied.until)
-				if copiedNow {
-					glyph = checkSymbol
-					c.After(copied.until.Sub(c.Now()))
-				}
-				alignedSymbol(key.Key(copiedNow), glyph, "00:00", mobileStatusFont(key, captionTextSize), footerIconSize, palette(key).secondary).
-					Transition(mobileFeedbackFade(120 * time.Millisecond))
-			})
-			button.Padding(touchOverflow, 0, padding-touchOverflow)
+			footerActionButton(c.Key(action.title), actionWidth, targetHeight, action).
+				Padding(touchOverflow, 0, padding-touchOverflow)
 		}
 	})
+}
+
+func footerActionButton(c *ui.Context, width, height float32, action footerAction) ui.Element {
+	activate := action.click
+	var copied *mobileCopyFeedback
+	button := mobileButton(c, action.title, nil).MinHeight(height).Size(width, height).Shrink(0).
+		AlignItems(ui.Center).Justify(ui.Center).Disabled(action.disabled)
+	if action.copy != "" {
+		copied = ui.Local(button, "copy-feedback", func() mobileCopyFeedback { return mobileCopyFeedback{} })
+		if copied.pending {
+			copied.pending = false
+			copied.until = c.Now().Add(2 * time.Second)
+		}
+		activate = func() {
+			action.click()
+			mygo.Haptics.Light()
+			copied.pending = true
+		}
+	}
+	if activate != nil {
+		button.OnClick(activate)
+	}
+	button.Children(func() {
+		glyph, copiedNow := action.icon, copied != nil && c.Now().Before(copied.until)
+		if copiedNow {
+			glyph = checkSymbol
+			c.After(copied.until.Sub(c.Now()))
+		}
+		alignedSymbol(c.Key(copiedNow), glyph, "00:00", mobileStatusFont(c, captionTextSize), footerIconSize, palette(c).secondary).
+			Transition(mobileFeedbackFade(120 * time.Millisecond))
+	})
+	return button
 }
 
 func copyFooterAction(title, text string) footerAction {

@@ -47,25 +47,35 @@ final class SubmissionStatusUITests: XCTestCase {
         XCTAssertTrue(sending.waitForExistence(timeout: 3))
         XCTAssertTrue(message.exists)
         XCTAssertLessThan(message.frame.maxY, sending.frame.minY)
-        let line = sending.frame
+        let readingColumn = sending.frame.minX - message.frame.minX
+        let readingGap = sending.frame.minY - message.frame.maxY
         XCTAssertTrue(preparing.waitForExistence(timeout: 9))
         XCTAssertFalse(sending.exists)
-        XCTAssertEqual(preparing.frame.minX, line.minX, accuracy: 1)
-        if !tablet {
-            XCTAssertEqual(preparing.frame.midY, line.midY, accuracy: 1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "正在准备会话").count, 1)
+        XCTAssertLessThan(message.frame.maxY, preparing.frame.minY)
+        let composer = app.textFields["消息"].firstMatch
+        XCTAssertTrue(composer.exists, "Worker acceptance opens the conversation before the harness confirms delivery")
+        if tablet {
+            // The draft sheet and split pane use different reading columns.
+            XCTAssertLessThan(abs(preparing.frame.minX - composer.frame.minX), 48)
+        } else {
+            XCTAssertEqual(preparing.frame.minX - message.frame.minX, readingColumn, accuracy: 2)
+            XCTAssertEqual(preparing.frame.minY - message.frame.maxY, readingGap, accuracy: 8)
         }
-        XCTAssertTrue(app.textFields["消息"].firstMatch.exists, "Worker acceptance opens the conversation before the harness confirms delivery")
         XCTAssertTrue(running.waitForExistence(timeout: 10))
         XCTAssertFalse(preparing.exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "进行中").count, 1)
         if !tablet {
-            XCTAssertEqual(running.frame.minX, line.minX, accuracy: 1)
-            XCTAssertEqual(running.frame.midY, line.midY, accuracy: 2)
+            XCTAssertEqual(running.frame.minX - message.frame.minX, readingColumn, accuracy: 2)
+            XCTAssertEqual(running.frame.minY - message.frame.maxY, readingGap, accuracy: 8)
+        } else {
+            XCTAssertLessThan(abs(running.frame.minX - composer.frame.minX), 48)
         }
         XCTAssertLessThan(message.frame.maxY, running.frame.minY)
     }
 
     func testSteeringWithKeyboardShowsMessageBeforeTheReceipt() {
-        let app = launch("motion-steer-delayed")
+        let app = launch("motion-steer-held")
         let composer = app.textFields["消息"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 8))
         composer.tap()
@@ -75,8 +85,13 @@ final class SubmissionStatusUITests: XCTestCase {
 
         let input = app.staticTexts.matching(identifier: "插入当前执行轮的消息")
         XCTAssertTrue(app.staticTexts["正在发送"].firstMatch.waitForExistence(timeout: 2))
-        XCTAssertTrue(input.firstMatch.exists, "The bubble should take over as the composer clears, before the worker receipt")
+        XCTAssertTrue(input.firstMatch.waitForExistence(timeout: 5), "The bubble should take over as the composer clears, before the worker receipt")
         XCTAssertNotEqual(composer.value as? String, "插入当前执行轮的消息")
+        XCTAssertEqual(input.count, 1)
+        XCTAssertTrue(app.staticTexts["正在发送"].firstMatch.exists)
+        let release = app.buttons["确认测试回执"].firstMatch
+        XCTAssertTrue(release.exists)
+        release.tap()
         XCTAssertTrue(app.staticTexts["进行中"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertEqual(input.count, 1, "The journal item should take over the local bubble")
     }
@@ -84,9 +99,12 @@ final class SubmissionStatusUITests: XCTestCase {
     func testSteeringWithKeyboardKeepsRunningToolDetailsOpen() {
         let app = launch("motion-steer-tool")
         let composer = app.textFields["消息"].firstMatch
-        let heading = app.staticTexts["核对介入前的命令"].firstMatch
+        let heading = app.buttons["核对介入前的命令"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 8))
         XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        heading.tap()
+        let output = app.otherElements["命令输出：核对介入前的命令"].firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.buttons["发送选项"].firstMatch.tap()
@@ -95,8 +113,11 @@ final class SubmissionStatusUITests: XCTestCase {
         let input = app.staticTexts["插入当前执行轮的消息"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         XCTAssertTrue(heading.exists, "Inserting input must preserve the outgoing tool disclosure")
+        XCTAssertTrue((heading.value as? String ?? "").contains("已展开"))
         let copyOutput = app.buttons["复制工具输出"].firstMatch
         XCTAssertTrue(copyOutput.waitForExistence(timeout: 5), "The preceding tool-only reply should have its own footer")
+        XCTAssertTrue(copyOutput.isEnabled)
+        XCTAssertTrue(app.staticTexts["已介入"].firstMatch.exists)
         XCTAssertLessThan(heading.frame.midY, copyOutput.frame.midY)
         XCTAssertLessThan(copyOutput.frame.midY, input.frame.minY)
         XCTAssertLessThan(input.frame.maxY, composer.frame.minY)

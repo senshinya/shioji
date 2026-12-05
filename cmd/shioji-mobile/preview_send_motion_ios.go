@@ -31,13 +31,14 @@ func (a *mobileApp) seedConversationMotion(board, sid string) {
 			order = max(order, item.ActivityOrder)
 		}
 		detail.Items = append(detail.Items, domain.Item{ID: "steer-tool", Kind: "tool", TurnID: turn,
-			Presentation: "command", Name: "核对介入前的命令", Status: "running", ActivityOrder: order + 1})
+			Presentation: "command", Name: "核对介入前的命令", Text: "已记录当前分支", Status: "running", ActivityOrder: order + 1})
 	}
 	m.Drafts["session:"+sid] = map[string]string{
 		"motion-send":           "发送后的新消息",
 		"motion-send-delayed":   "发送后的新消息",
 		"motion-send-uncertain": "发送后的新消息",
 		"motion-steer-delayed":  "插入当前执行轮的消息",
+		"motion-steer-held":     "插入当前执行轮的消息",
 		"motion-steer":          "插入当前执行轮的消息",
 		"motion-steer-tool":     "插入当前执行轮的消息",
 		"motion-queue":          "先排队再强制插入",
@@ -128,6 +129,19 @@ func (a *mobileApp) previewAcceptMotion(in domain.Submission, method, turn strin
 				})
 			})
 		}
+		return
+	}
+	if board == "motion-steer-held" {
+		model := a.model
+		a.previewReleaseReceipt = func() {
+			a.previewReleaseReceipt = nil
+			if a.model == model && a.model.SessionID == in.SessionID {
+				if _, pending := model.Pending[in.OperationID]; pending {
+					a.confirmPreviewMotion(in, method, turn)
+				}
+			}
+		}
+		a.refresh()
 		return
 	}
 	if board == "motion-send-delayed" || board == "motion-send-uncertain" || board == "motion-steer-delayed" {

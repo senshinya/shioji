@@ -25,6 +25,8 @@ type steerFooterHandoff struct {
 	runningReasoning    *steerToolStatus
 	insertion, released string
 	insertionTurn       string
+	localInput          string
+	localInsertion      bool
 	toolOnly            bool
 	tool                *steerToolStatus
 	reasoning           *steerToolStatus
@@ -111,16 +113,21 @@ func (s *steerFooterHandoff) recordSeen(rows []mobileclient.TranscriptRow, items
 	}
 }
 
-func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool, onHandoff func(insertionID string)) []mobileclient.TranscriptRow {
+func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool, onHandoff func(insertionID string), localInput string) []mobileclient.TranscriptRow {
 	if !enabled || s.scope != scope {
 		*s = steerFooterHandoff{scope: scope}
 		s.recordSeen(rows, items)
 		return rows
 	}
+	if localInput != "" {
+		s.localInput = localInput
+	}
+	localInput = s.localInput
 	s.holdingDispatch = false
 	clear(s.heldItems)
 	if s.insertion != "" && c.Now().Sub(s.started) >= mobileReplyFade {
 		s.released, s.insertion = s.insertion, ""
+		s.localInsertion = false
 		s.insertionTurn = ""
 		s.toolOnly, s.tool, s.reasoning = false, nil, nil
 		s.recordSeen(rows, items)
@@ -135,6 +142,7 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 			if row.Footer == turn && row.Receipt.AfterInput == after && row.Receipt.BeforeInput != "" && row.Receipt.BeforeInput != s.released &&
 				(!delegated || len(row.Receipt.Reply) != 0) {
 				s.insertion, s.started = row.Receipt.BeforeInput, c.Now()
+				s.localInsertion = s.insertion == localInput
 				s.insertionTurn = turn
 				// Keep any active delegated tool/reasoning status so it fades out
 				// smoothly alongside the intermediate prose receipt instead of snapping off.
@@ -160,14 +168,14 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 				if item.ID == after {
 					break
 				}
-				if item.Kind == "user" && item.WorkID == "" && !s.seen[item.ID] {
+				if item.Kind == "user" && item.WorkID == "" && (!s.seen[item.ID] || item.ID == localInput) {
 					if (item.Status == "" || item.Status == "sent") && item.ID != s.released {
 						s.insertion, s.started = item.ID, c.Now()
 						s.insertionTurn = turn
 						s.toolOnly, s.tool, s.reasoning = true, tool, reasoning
 						break
 					}
-					if item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
+					if item.ID != localInput && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
 						s.runningTurn, s.after, s.runningDelegated = turn, after, true
 						s.runningTool, s.runningReasoning = tool, reasoning
 						s.holdingDispatch = true
@@ -192,7 +200,7 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 				for i, row := range slices.Backward(rows[:len(rows)-1]) {
 					if row.Footer == "" && items[row.First].TurnID == turn {
 						item := items[row.First]
-						if item.Kind == "user" && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
+						if item.ID != localInput && item.Kind == "user" && item.Status == "dispatching" && !uncertain[strings.TrimPrefix(item.ID, "input:")] {
 							s.runningTurn, s.after = turn, after
 							s.holdingDispatch = true
 							s.recordHeldRows(rows[i:len(rows)-1], items)
@@ -218,10 +226,13 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 				s.recordSeen(rows, items)
 				return rows
 			}
-			// Prose steer handoff: let the old progress morph into its summary
-			// before letting the accepted input and the next live footer enter.
+			// Keep local input already on screen while the old progress turns into
+			// its summary. Hold new output until the handoff finishes.
 			if onHandoff != nil {
 				onHandoff(s.insertion)
+			}
+			if s.localInsertion {
+				cut++
 			}
 			s.recordHeldRows(rows[cut:], items)
 			kept := rows[:cut]
@@ -229,6 +240,7 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 			return kept
 		}
 		s.insertion, s.insertionTurn = "", ""
+		s.localInsertion = false
 		s.toolOnly, s.tool, s.reasoning = false, nil, nil
 	}
 	s.recordSeen(rows, items)

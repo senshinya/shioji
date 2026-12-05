@@ -284,7 +284,12 @@ func (a *mobileApp) openAuditPreviewBoard(board string) bool {
 		w = a.page("图片标注", func(c *ui.Context) {
 			a.mobileImageMarkupView(c, st, func() {})
 		})
-		a.pushWithCommit(a.home, w, "完成标注", func() {})
+		parent := a.home
+		if a.wide && a.detail != nil {
+			a.openSession(s1.ID)
+			parent = a.detail
+		}
+		a.pushWithCommit(parent, w, "完成标注", func() {})
 	case "audit-session-migration":
 		st := &mobileMigrationState{
 			session:       s1,

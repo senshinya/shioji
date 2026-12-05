@@ -227,9 +227,7 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 		}
 		if item.Status != "sent" {
 			if s.steer {
-				// Steered messages wait until accepted by the harness so the prior
-				// footer can complete its handoff before mounting the user row.
-				if item.Status != "" {
+				if item.Status != "" && (!pending || item.Status != "dispatching") {
 					if item.Status != "dispatching" {
 						s.finishCurrent()
 					}

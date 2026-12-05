@@ -2910,24 +2910,23 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Worker preparing the new session environment", app: app)
     }
 
-    func testStopWithoutOutputKeepsStatusBetweenTimeAndDuration() {
+    func testStopWithoutOutputKeepsStatusAndDurationOnOneLine() {
         let app = launch("--preview-board-stopped-before-output")
         let stopped = app.staticTexts["已停止"].firstMatch
         XCTAssertTrue(stopped.waitForExistence(timeout: 8))
-        let unknownTime = app.staticTexts["完成时间未知"].firstMatch
         let unknownDuration = app.staticTexts["用时 —"].firstMatch
-        XCTAssertTrue(unknownTime.exists)
+        let details = app.buttons["更多回执操作"].firstMatch
         XCTAssertTrue(unknownDuration.exists)
-        XCTAssertEqual(stopped.frame.midY, unknownTime.frame.midY, accuracy: 1)
+        XCTAssertTrue(details.exists)
         XCTAssertEqual(stopped.frame.midY, unknownDuration.frame.midY, accuracy: 1)
-        XCTAssertLessThan(unknownTime.frame.maxX, stopped.frame.minX)
         XCTAssertLessThan(stopped.frame.maxX, unknownDuration.frame.minX)
+        XCTAssertLessThan(unknownDuration.frame.maxX, details.frame.minX)
         capture("Stopped before any output while awaiting the Worker", app: app)
         let duration = app.staticTexts["用时 5秒"].firstMatch
-        XCTAssertTrue(duration.waitForExistence(timeout: 12))
+        XCTAssertTrue(duration.waitForExistence(timeout: 14))
         XCTAssertEqual(stopped.frame.midY, duration.frame.midY, accuracy: 1)
         XCTAssertLessThan(stopped.frame.maxX, duration.frame.minX)
-        XCTAssertFalse(unknownTime.exists)
+        XCTAssertFalse(app.staticTexts["完成时间未知"].exists)
         capture("Stopped receipt remains on the same line", app: app)
     }
 
@@ -3173,6 +3172,8 @@ final class ShiojiMobileUITests: XCTestCase {
         let header = app.buttons["回答问题"].firstMatch
         XCTAssertTrue(submit.waitForExistence(timeout: 8))
         let expandedTop = header.frame.minY
+        let composer = app.textFields["消息"].firstMatch
+        let composerTop = composer.frame.minY
         capture("Board request-question", app: app)
         XCTAssertTrue(deferAnswer.exists)
         XCTAssertFalse(submit.isEnabled)
@@ -3188,10 +3189,9 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Deferred question remains pending above the composer", app: app)
         app.buttons["查看请求来源"].firstMatch.tap()
         XCTAssertTrue(submit.waitForExistence(timeout: 5))
-        let returnedToExpandedHeight = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(header.frame.minY - expandedTop) < 2
-        }, object: header)
-        XCTAssertEqual(XCTWaiter.wait(for: [returnedToExpandedHeight], timeout: 4), .completed)
+        XCTAssertTrue(submit.isHittable)
+        XCTAssertLessThan(submit.frame.maxY, composer.frame.minY)
+        XCTAssertEqual(composer.frame.minY, composerTop, accuracy: 2)
         XCTAssertTrue(choice.isSelected)
         XCTAssertTrue(submit.isEnabled)
         capture("Reopened question retains the answer", app: app)
@@ -5405,39 +5405,40 @@ final class ShiojiMobileUITests: XCTestCase {
 
     func testConversationFootersFollowApprovedGeometry() {
         let app = launch("--preview-board-chat")
-        let zoom: CGFloat = 1.12
-        let copyReply = app.buttons["复制回复"].firstMatch
-        XCTAssertTrue(copyReply.waitForExistence(timeout: 8))
-        let replyTime = app.staticTexts["09:38"].firstMatch
+        let copy = app.buttons["复制回复"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 8))
         let duration = app.staticTexts["用时 2分18秒"].firstMatch
-        let copyUser = app.buttons["复制消息"].firstMatch
-        let userTime = app.staticTexts["09:36"].firstMatch
-        XCTAssertTrue(replyTime.exists)
-        XCTAssertTrue(userTime.exists)
-        XCTAssertEqual(copyReply.frame.width, 44 * zoom, accuracy: 1)
-        XCTAssertEqual(copyReply.frame.height, 44 * zoom, accuracy: 1)
+        let completed = app.staticTexts["已完成"].firstMatch
         let fork = app.buttons["从这里分叉"].firstMatch
-        XCTAssertFalse(app.buttons["回复详情"].exists)
-        XCTAssertEqual(fork.frame.midX - copyReply.frame.midX, copyReply.frame.width, accuracy: 1)
-        XCTAssertEqual(replyTime.frame.minX - (fork.frame.midX + 4 * zoom), 24 * zoom, accuracy: 1)
+        let more = app.buttons["更多回执操作"].firstMatch
+        XCTAssertTrue(completed.exists)
         XCTAssertTrue(duration.exists)
-        XCTAssertEqual(duration.frame.minX - replyTime.frame.maxX, 24 * zoom, accuracy: 1)
-        XCTAssertEqual(replyTime.frame.midY - copyReply.frame.minY, 12 * zoom, accuracy: 1)
-        let replyBody = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "接下来验证恢复连接后的状态交接")).firstMatch
-        XCTAssertTrue(replyBody.exists)
-        XCTAssertEqual(copyReply.frame.midX - 4 * zoom, replyBody.frame.minX, accuracy: 1)
-        XCTAssertEqual(copyReply.frame.minY - replyBody.frame.maxY, 4 * zoom, accuracy: 1)
-        let edit = app.buttons["编辑消息"].firstMatch
-        XCTAssertEqual(edit.frame.midX - copyUser.frame.midX, 44 * zoom, accuracy: 1)
-        XCTAssertEqual(userTime.frame.minX - (edit.frame.midX + 4 * zoom), 24 * zoom, accuracy: 1)
-        XCTAssertEqual(copyUser.frame.width, 44 * zoom, accuracy: 1)
-        XCTAssertEqual(copyUser.frame.height, 44 * zoom, accuracy: 1)
-        XCTAssertEqual(userTime.frame.midY - copyUser.frame.minY, 12 * zoom, accuracy: 1)
-        let userBody = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "帮我测试 Worker 断线重连")).firstMatch
-        XCTAssertTrue(userBody.exists)
-        XCTAssertEqual(copyUser.frame.minY - userBody.frame.maxY, 13 * zoom, accuracy: 1)
-        XCTAssertTrue(app.staticTexts["进行中"].exists)
+        XCTAssertTrue(fork.exists)
+        XCTAssertTrue(more.exists)
+        XCTAssertFalse(app.staticTexts["09:38"].exists)
+        XCTAssertLessThan(completed.frame.maxX, duration.frame.minX)
+        XCTAssertLessThan(duration.frame.maxX, copy.frame.minX)
+        XCTAssertLessThanOrEqual(copy.frame.maxX, fork.frame.minX + 1)
+        XCTAssertLessThanOrEqual(fork.frame.maxX, more.frame.minX + 1)
+        XCTAssertEqual(completed.frame.midY, duration.frame.midY, accuracy: 1)
+        for button in [copy, fork, more] {
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertEqual(button.frame.midY, completed.frame.midY, accuracy: 3)
+        }
+        let userCopy = app.buttons["复制消息"].firstMatch
+        let userTime = app.staticTexts["09:36"].firstMatch
+        XCTAssertTrue(userCopy.exists && userTime.exists)
+        XCTAssertLessThan(userCopy.frame.midX, userTime.frame.midX)
         capture("Conversation footers", app: app)
+
+        more.tap()
+        let details = app.descendants(matching: .any)["本轮详情"].firstMatch
+        let quote = app.descendants(matching: .any)["引用此回复"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        XCTAssertTrue(quote.exists)
+        quote.tap()
+        XCTAssertTrue(app.buttons["移除引用"].firstMatch.waitForExistence(timeout: 5))
     }
 
     func testRequestDisclosuresShareTranscriptSpacing() {
@@ -5447,13 +5448,15 @@ final class ShiojiMobileUITests: XCTestCase {
             XCTAssertTrue(tools.waitForExistence(timeout: 8), route)
             let source = app.buttons["查看请求来源"].firstMatch
             XCTAssertTrue(source.exists)
-            XCTAssertEqual(tools.frame.height, 24, accuracy: 1)
-            XCTAssertEqual(source.frame.height, tools.frame.height, accuracy: 1)
-            XCTAssertEqual(source.frame.minY - tools.frame.maxY, 4, accuracy: 1)
-            let pending = app.staticTexts["等待处理"].firstMatch
-            XCTAssertTrue(pending.exists)
-            XCTAssertEqual(source.frame.midY - tools.frame.midY, pending.frame.midY - source.frame.midY, accuracy: 1)
+            XCTAssertEqual(tools.frame.height, 20 * 1.12, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(source.frame.height, 44)
+            XCTAssertEqual(source.frame.minY - tools.frame.maxY, 4 * 1.12, accuracy: 1)
+            XCTAssertEqual(source.frame.minX, tools.frame.minX, accuracy: 1)
             XCTAssertEqual(source.frame.width, tools.frame.width, accuracy: 1)
+            XCTAssertTrue(tools.isHittable)
+            XCTAssertTrue(source.isHittable)
+            source.tap()
+            XCTAssertTrue(app.textFields["消息"].firstMatch.exists)
             capture("Compact transcript " + route, app: app)
             app.terminate()
         }
@@ -5962,9 +5965,13 @@ final class ShiojiMobileUITests: XCTestCase {
         let fork = app.buttons["从这里分叉"].firstMatch
         XCTAssertTrue(fork.exists)
         XCTAssertFalse(fork.isEnabled)
-        XCTAssertTrue(app.staticTexts["完成时间未知"].exists)
         XCTAssertTrue(app.staticTexts["用时 —"].exists)
-        XCTAssertFalse(app.buttons["回复详情"].exists)
+        app.buttons["更多回执操作"].firstMatch.tap()
+        let details = app.descendants(matching: .any)["本轮详情"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        details.tap()
+        let unknownTime = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "结束时间 未知")).firstMatch
+        XCTAssertTrue(unknownTime.waitForExistence(timeout: 5))
     }
 
     func testContextCompactionPreservesDraftAndRetriesTheIndependentStatus() {
@@ -6239,14 +6246,10 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(copyOutput.isEnabled)
         let fork = app.buttons["从这里分叉"].firstMatch
         let duration = app.staticTexts["用时 18秒"].firstMatch
-        // The submitted message and the reply can display the same minute.
-        let times = app.staticTexts.matching(identifier: "09:36").allElementsBoundByIndex
-        guard let time = times.first(where: { abs($0.frame.midY - duration.frame.midY) <= 1 }) else {
-            return XCTFail("The tool receipt should show its completion time beside its duration")
-        }
+        let more = app.buttons["更多回执操作"].firstMatch
+        XCTAssertLessThan(duration.frame.midX, copyOutput.frame.midX)
         XCTAssertLessThan(copyOutput.frame.midX, fork.frame.midX)
-        XCTAssertLessThan(fork.frame.midX, time.frame.midX)
-        XCTAssertLessThan(time.frame.midX, duration.frame.midX)
+        XCTAssertLessThan(fork.frame.midX, more.frame.midX)
         let group = app.buttons["1 次工具调用"].firstMatch
         group.tap()
         XCTAssertTrue(app.buttons["核对重连逻辑"].exists)
@@ -6565,6 +6568,44 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Recovered revision pasted independently of the Worker history", app: app)
     }
 
+    func testTabletCancelsHistoryEditWithKeyboardOpen() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("--preview-board-draft-references-history")
+        let ordinary = app.textFields["消息"].firstMatch
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8))
+        app.buttons["编辑消息"].firstMatch.tap()
+        let editor = app.textFields["编辑已发送消息"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let cancel = app.buttons["取消"].firstMatch
+        let aboveComposer = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            cancel.exists && cancel.frame.maxY < ordinary.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aboveComposer], timeout: 5), .completed)
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(ordinary.value as? String, "ordinary draft")
+    }
+
+    func testTabletMarkupClearsAndDrawsInTheConversationPane() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("--preview-board-audit-image-markup")
+        let canvas = app.descendants(matching: .any)["图片标注画布"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8))
+        let clear = app.buttons["清空"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 5) && clear.isHittable)
+        clear.tap()
+        XCTAssertTrue(app.staticTexts["无损标注 · 共 0 处"].waitForExistence(timeout: 6))
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.44))
+        let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.58))
+        start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.staticTexts["无损标注 · 共 1 处"].waitForExistence(timeout: 5))
+    }
+
     func testHistoryReferencesUseAnIndependentNativeEditor() {
         let app = launch("--preview-board-draft-references-history")
         let composer = app.textFields["消息"].firstMatch
@@ -6592,7 +6633,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 8))
         XCTAssertFalse((group.value as? String ?? "").contains("已完成"))
         XCTAssertFalse((group.value as? String ?? "").contains("调用结束"))
-        XCTAssertFalse(app.staticTexts["已完成"].exists)
+        XCTAssertLessThan(group.frame.maxY, app.staticTexts["已完成"].firstMatch.frame.minY)
         XCTAssertFalse(app.staticTexts["调用结束"].exists)
         capture("Completed tool group folded", app: app)
         group.tap()
@@ -6687,7 +6728,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(completedCopy.isEnabled)
         let time = app.staticTexts["用时 18秒"]
         XCTAssertTrue(time.exists)
-        XCTAssertLessThan(completedCopy.frame.midX, time.frame.midX)
+        XCTAssertLessThan(time.frame.midX, completedCopy.frame.midX)
         XCTAssertLessThan(completedCopy.frame.midY, group.frame.midY)
         XCTAssertEqual(app.buttons.matching(identifier: "复制工具输出").count, 1)
         XCTAssertFalse(app.buttons["回复详情"].exists)
@@ -10331,7 +10372,8 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
     }
 
-    func testTabletNewSessionForm() {
+    func testTabletNewSessionForm() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "The Cancel button belongs to the iPad form sheet")
         let app = launch("--preview")
         let compose = app.buttons["新建会话"].firstMatch
         XCTAssertTrue(compose.waitForExistence(timeout: 8), app.debugDescription)

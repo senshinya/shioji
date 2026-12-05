@@ -237,7 +237,7 @@ func TestMobileSteerProseAfterToolPreservesOutgoingToolFadeAndEaseOut(t *testing
 	var easeAtQuarter float32
 	tester := ui.NewTester(func(c *ui.Context) {
 		if handoff.scope == (replyHistoryScope{}) {
-			handoff.project(c, scope, rowsBefore, itemsBefore, nil, true, nil)
+			handoff.project(c, scope, rowsBefore, itemsBefore, nil, true, nil, "")
 			handoff.observeDelegated("t1", "u1", &steerToolStatus{groupKey: "g1", phase: "正在执行工具", started: &started}, nil)
 		} else {
 			// Prose + accepted steer user message arrive in the same turn.
@@ -255,7 +255,7 @@ func TestMobileSteerProseAfterToolPreservesOutgoingToolFadeAndEaseOut(t *testing
 				{First: 3, End: 4},
 				{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "input:op2"}},
 			}
-			handoff.project(c, scope, rowsAfter, itemsAfter, nil, true, nil)
+			handoff.project(c, scope, rowsAfter, itemsAfter, nil, true, nil, "")
 			easeAtQuarter = handoff.progress(c)
 		}
 	}, 320, 200)

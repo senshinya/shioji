@@ -135,6 +135,7 @@ type mobileShared struct {
 	previewDeviceName         string
 	previewSessionOpening     bool
 	previewConversationMotion string
+	previewReleaseReceipt     func()
 	previewReviewBoard        bool
 	previewDisabledSkills     map[string]bool
 	previewSkillRevision      int
@@ -1142,7 +1143,7 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 				motion.began = time.Now()
 				a.newSessionSend = &mobileFirstSubmission{mobileSendScroll: motion, input: in, list: ui.ListState{FollowEnd: true}}
 				editor.sendScroll.finishCurrent()
-			} else if !in.Continue && !send.steer {
+			} else if !in.Continue {
 				send.setProvisional(&domain.Item{
 					ID: "input:" + in.OperationID, TurnID: turn, Kind: "user", Status: "dispatching", Final: true,
 					Text: in.Text, Attachments: in.Attachments, Skills: in.Skills, ReferencePositions: in.ReferencePositions,

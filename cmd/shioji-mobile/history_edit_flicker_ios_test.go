@@ -535,19 +535,44 @@ func TestMobileStoppedReplyFooterFitsSingleLineOnPhone(t *testing.T) {
 	// 316pt matches a 390pt iPhone at 1.12 baseline zoom after 2*16pt horizontal insets.
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() {
-			a.replyFooter(c, parent, sess.ID, turn, receipt, true, "已停止", false, true)
+			a.replyFooter(c, parent, sess.ID, turn, receipt, true, "已停止", false)
 		})
 	}, 316, 120)
 
-	tester.Frame()
-	clockRect, okClock := tester.Find("23:46")
-	statusRect, okStatus := tester.Find("已停止")
-	elapsedRect, okElapsed := tester.Find("用时 4分48秒")
-	if !okClock || !okStatus || !okElapsed {
-		t.Fatalf("expected clock/status/elapsed in footer, got %v", tester.Texts())
+	for _, textScale := range []float32{1, 1.6} {
+		tester.SetPreferences(ui.Preferences{TextScale: textScale})
+		tester.Frame()
+		status, hasStatus := tester.Find("已停止")
+		elapsed, hasElapsed := tester.Find("用时 4分48秒")
+		copy, hasCopy := tester.Find("复制回复")
+		more, hasMore := tester.Find("更多回执操作")
+		if !hasStatus || !hasElapsed || !hasCopy || !hasMore || tester.HasText("23:46") {
+			t.Fatalf("expected status and duration, with time behind More: %v", tester.Texts())
+		}
+		for _, button := range []ui.Rect{copy, more} {
+			if button.W < 44 || button.H < 44 || button.X < 0 || button.X+button.W > 316 {
+				t.Fatalf("expected the full touch target inside the receipt: %+v", button)
+			}
+		}
+		if textScale == 1 && (status.Y != elapsed.Y || elapsed.X+elapsed.W > copy.X || more.Y != copy.Y) {
+			t.Fatalf("standard text should leave room for actions on the same row: status=%+v elapsed=%+v copy=%+v more=%+v", status, elapsed, copy, more)
+		}
+		if textScale > 1 && copy.Y < status.Y+status.H {
+			t.Fatalf("large text should put the actions beneath the receipt: status=%+v copy=%+v", status, copy)
+		}
 	}
-	if statusRect.Y != clockRect.Y || elapsedRect.Y != clockRect.Y {
-		t.Fatalf("stopped footer wrapped onto multiple lines: clock=%+v status=%+v elapsed=%+v", clockRect, statusRect, elapsedRect)
+	if err := tester.Click("更多回执操作"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(tester.Menu(), ","); !strings.Contains(got, "引用此回复") || !strings.Contains(got, "本轮详情") {
+		t.Fatalf("expected quote and details in More, got %q", got)
+	}
+	failed := replyReceiptDetails(domain.Turn{Status: domain.ExecutionFailed,
+		Failure: &domain.TurnFailure{Detail: "工作区校验失败。"}}, "本轮失败", "—", false)
+	for _, want := range []string{"结束时间 未知", "用时 未知", "失败原因 工作区校验失败。", "用量 未知"} {
+		if !strings.Contains(failed, want) {
+			t.Errorf("missing %q in failure details: %s", want, failed)
+		}
 	}
 }
 
