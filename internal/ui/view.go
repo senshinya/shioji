@@ -164,10 +164,11 @@ type View struct {
 	secretBindings                                                                                                  map[string]*editBinding
 	activityPatches                                                                                                 map[string]*activityPatch
 	replyStreams                                                                                                    map[string]*replyStream
-	replySession                                                                                                    string
+	replySource                                                                                                     replyHistorySource
 	replyEpoch                                                                                                      string
 	replyFrame                                                                                                      uint64
 	replyLatestOrder                                                                                                int64
+	replyCatchupAfter                                                                                               int64
 	toolMotions                                                                                                     map[string]*toolDisclosureMotion
 	pendingToolReveal                                                                                               *pendingToolReveal
 	toolArrivals                                                                                                    *toolArrivalState

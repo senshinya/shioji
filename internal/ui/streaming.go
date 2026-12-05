@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
@@ -18,6 +20,7 @@ type replyStream struct {
 	phase       replyPhase
 	changedAt   time.Time
 	revealAfter time.Time
+	recoveredAt time.Time
 	revealing   bool
 	stopping    bool
 	seen        uint64
@@ -70,15 +73,44 @@ func (v *View) reasoningStreamEntry(key string) *reasoningStreamEntry {
 	return entry
 }
 
-const receiptEntranceDuration = 200 * time.Millisecond
+const (
+	receiptEntranceDuration = 200 * time.Millisecond
+	recoveredReplyFade      = 180 * time.Millisecond
+)
+
+type replyHistorySource struct {
+	device, session, thread string
+}
 
 func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 	m := v.Model
 	v.replyFrame++
+	source := replyHistorySource{m.Snapshot.DeviceID, m.SessionID, historySessionSource(m, m.SessionID, detail)}
+	sourceChanged := v.replySource != source
 	opening := m.FoldToolHistory[m.SessionID] && detail.Session.ID != ""
-	reset := v.replyStreams == nil || v.replySession != m.SessionID || v.replyEpoch != m.ConnectionEpoch || opening
+	reconnected := v.replyEpoch != m.ConnectionEpoch
+	if sourceChanged || opening || v.reduceMotion {
+		v.replyCatchupAfter = 0
+	} else if (reconnected || !m.Connected) && v.replyCatchupAfter == 0 {
+		v.replyCatchupAfter = v.replyLatestOrder
+	}
+	// The connection can settle before its history page returns. Keep the
+	// previous tail until we can tell which completed replies were recovered.
+	var catchupAfter int64
+	read := m.HistoryReads[m.SessionID]
+	if v.replyCatchupAfter > 0 && m.Connected && m.ConnectionPhase == app.ConnectionIdle &&
+		detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated) && (read == nil || !read.Pending) {
+		if slices.ContainsFunc(detail.Items, func(item domain.Item) bool {
+			return item.Order > 0 && item.Order <= v.replyCatchupAfter &&
+				(detail.History == nil || item.Order >= detail.History.First)
+		}) {
+			catchupAfter = v.replyCatchupAfter
+		}
+		v.replyCatchupAfter = 0
+	}
+	reset := v.replyStreams == nil || sourceChanged || reconnected || opening
 	if reset {
-		v.replySession, v.replyEpoch = m.SessionID, m.ConnectionEpoch
+		v.replySource, v.replyEpoch = source, m.ConnectionEpoch
 		v.replyStreams = make(map[string]*replyStream)
 		v.reasoningStreams = make(map[string]*reasoningStreamEntry)
 		v.activityPatches = nil
@@ -135,11 +167,15 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 			continue
 		}
 		if stream == nil {
-			live := !reset
+			recovered := catchupAfter > 0 && item.Order > catchupAfter && item.Kind == "assistant" && item.Final && item.Text != ""
+			live := !reset && !recovered
 			if item.Kind == "request_result" && item.Order > 0 && item.Order <= previousOrder {
 				live = false
 			}
 			stream = &replyStream{text: item.Text, phase: replyPhaseFor(live, live), changedAt: v.frameTime, revealing: live && !v.reduceMotion && item.Text != ""}
+			if recovered {
+				stream.recoveredAt = v.frameTime
+			}
 			if item.Kind == "assistant" && live && v.frameTime.Before(receiptUntil) {
 				stream.revealAfter = receiptUntil
 			}
@@ -255,6 +291,16 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	if v.reduceMotion || stream == nil || !stream.live() {
 		v.md.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
+	opacity := float32(1)
+	if stream != nil && !stream.recoveredAt.IsZero() {
+		elapsed := c.Now().Sub(stream.recoveredAt)
+		if v.reduceMotion || elapsed >= recoveredReplyFade {
+			stream.recoveredAt = time.Time{}
+		} else {
+			opacity = .25 + .75*n.EaseOut(max(0, float32(elapsed)/float32(recoveredReplyFade)))
+			c.AnimationFrame()
+		}
+	}
 	list := v.lists[v.Model.SessionID]
 	scrollable := conversationui.TranscriptScrollable(list)
 	var heightAnimation *n.Animation
@@ -290,7 +336,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 				if streaming {
 					markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
 				} else {
-					markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+					markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
 				}
 			} else if v.md.OnRevealState != nil {
 				v.md.OnRevealState(false)
@@ -353,7 +399,7 @@ func (v *View) markdownHeightDelta(build func()) float32 {
 }
 
 func (v *View) visibleOutputAnimating() bool {
-	if v.devices || v.reduceMotion || v.replySession != v.Model.SessionID {
+	if v.devices || v.reduceMotion || v.replySource.session != v.Model.SessionID {
 		return false
 	}
 	for _, stream := range v.replyStreams {

@@ -610,7 +610,7 @@ func TestMobileBoundarySystemNoticeCentersAndAnimatesOnHarnessSwitch(t *testing.
 		{ID: "a1", TurnID: "t1", Order: 3, Kind: "assistant", Text: "stopped reply", Final: true},
 	}
 	scope1 := replyHistoryScope{session: "s1", thread: "th1", connection: "dev", snapshot: 1, activation: 1}
-	tail.observe(t0, scope1, 3, initialItems, true, nil, nil)
+	tail.observe(t0, scope1, 3, initialItems, mobileReplyMotion{stream: true, arrivals: true}, nil, nil)
 
 	switchedItems := []domain.Item{
 		initialItems[0],
@@ -619,7 +619,7 @@ func TestMobileBoundarySystemNoticeCentersAndAnimatesOnHarnessSwitch(t *testing.
 	}
 	scope2 := replyHistoryScope{session: "s1", thread: "th2", connection: "dev", snapshot: 1, activation: 1}
 	t1 := t0.Add(50 * time.Millisecond)
-	tail.observe(t1, scope2, 3, switchedItems, true, nil, nil)
+	tail.observe(t1, scope2, 3, switchedItems, mobileReplyMotion{stream: true, arrivals: true}, nil, nil)
 	if !tail.continuous {
 		t.Fatal("expected replyTail to stay continuous across mid-session ThreadID change")
 	}

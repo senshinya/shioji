@@ -13,6 +13,7 @@ import (
 
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/harness/codex"
 )
@@ -342,6 +343,71 @@ func TestRecoveredSnapshotFinishesAnOldRevealImmediately(t *testing.T) {
 	ui.Frame()
 	if !ui.HasText("Stream tail.") || ui.FramePending() {
 		t.Fatal("recovered history keeps replaying the old live buffer")
+	}
+}
+
+func TestReconnectedHistoryFadesOnlyNewCompletedReplies(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reduce-motion=%t", reduced), func(t *testing.T) {
+			m := layoutModel()
+			m.ConnectionEpoch = "before"
+			const retained, recovered = "Retained reply.", "Recovered reply, immediately readable."
+			cached := m.Details["s"]
+			cached.Sequence = 1
+			cached.History = &domain.HistoryWindow{First: 1, Last: 1}
+			cached.Items = []domain.Item{{ID: "old", Order: 1, Kind: "assistant", Text: retained, Final: true}}
+			m.Details["s"] = cached
+			ui := n.NewTester(New(m, nil, "").View, 1200, 720)
+			ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+			ink := func(message string) (n.Rect, uint8) {
+				t.Helper()
+				r, ok := ui.Find(message)
+				if !ok {
+					t.Fatalf("%q is missing from the frame: %v", message, ui.Texts())
+				}
+				darkest := uint8(255)
+				frame := ui.Image()
+				for y := int(r.Y); y < int(r.Y+r.H); y++ {
+					for x := int(r.X); x < int(r.X+r.W); x++ {
+						darkest = min(darkest, frame.RGBAAt(x, y).R)
+					}
+				}
+				return r, darkest
+			}
+			anchor, oldInk := ink(retained)
+
+			m.ConnectionEpoch, m.Connected, m.ConnectionPhase = "", false, app.ConnectionReconnecting
+			ui.Frame()
+			m.ConnectionEpoch, m.Connected, m.ConnectionPhase = "after", true, app.ConnectionIdle
+			snapshot := m.Snapshot
+			snapshot.Sequence = 2
+			m.ApplySnapshot(snapshot)
+			read := m.BeginHistoryRead("s")
+			ui.Frame()
+			fresh := cached
+			fresh.Sequence = 2
+			fresh.History = &domain.HistoryWindow{First: 1, Last: 2}
+			fresh.Items = append(cached.Items, domain.Item{ID: "new", Order: 2, Kind: "assistant", Text: recovered, Final: true})
+			if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
+				t.Fatal(err)
+			}
+			ui.Frame()
+			if !reduced {
+				saveNativeSkillImage(t, ui, "mac-recovered-reply-first.png")
+			}
+			first, start := ink(recovered)
+			ui.Advance(40 * time.Millisecond)
+			_, middle := ink(recovered)
+			ui.Advance(200 * time.Millisecond)
+			last, settled := ink(recovered)
+			if reduced && (start != settled || middle != settled) || !reduced && !(start > middle && middle > settled) {
+				t.Fatalf("unexpected recovered reply ink: first=%d middle=%d settled=%d", start, middle, settled)
+			}
+			after, retainedInk := ink(retained)
+			if first != last || after != anchor || retainedInk != oldInk {
+				t.Fatalf("the fade moved text or affected the cached reply: new=%v → %v, old=%v → %v, ink=%d → %d", first, last, anchor, after, oldInk, retainedInk)
+			}
+		})
 	}
 }
 

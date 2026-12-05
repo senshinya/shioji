@@ -36,7 +36,8 @@ type replyTail struct {
 	scope                replyHistoryScope
 	frame, previousFrame time.Time
 	order, previousOrder int64
-	enabled, continuous  bool
+	motion               mobileReplyMotion
+	continuous           bool
 	hadHeld              bool
 	projection           *mobileTranscriptProjection
 	nextReveal           time.Time
@@ -47,6 +48,10 @@ type replyTail struct {
 	reasoningFresh       map[string]bool
 	receipts             map[string]time.Time
 	requests             map[string]bool
+}
+
+type mobileReplyMotion struct {
+	stream, arrivals, recovering bool
 }
 
 type mobileReplyPresentation struct {
@@ -60,8 +65,8 @@ type mobileReplyPresentation struct {
 
 const mobileReceiptEntrance = 200 * time.Millisecond
 
-func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, enabled bool, projection *mobileTranscriptProjection, held func(string) bool, turns ...map[string]domain.Turn) {
-	continuous := enabled && s.enabled && s.scope.sameTranscript(scope)
+func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, motion mobileReplyMotion, projection *mobileTranscriptProjection, held func(string) bool, turns ...map[string]domain.Turn) {
+	continuous := motion.stream && s.motion.stream && s.scope.sameTranscript(scope)
 	var turnMap map[string]domain.Turn
 	if len(turns) > 0 {
 		turnMap = turns[0]
@@ -69,7 +74,11 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	// Preserve visible item identity across a transient disconnect or history
 	// invalidation within the same session so overlapping reconnect catch-up can
 	// reveal only newly caught-up suffixes and tail items without fading retained prose.
-	if !enabled && s.scope.sameSession(scope) && len(s.seen) > 0 {
+	if !motion.arrivals {
+		clear(s.arrivals)
+		clear(s.receipts)
+	}
+	if !motion.stream && motion.recovering && s.scope.sameSession(scope) && len(s.seen) > 0 {
 		clear(s.arrivals)
 		clear(s.freshItems)
 		for _, entry := range s.streams {
@@ -81,11 +90,11 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		s.continuous = false
 		s.projection = projection
 		s.nextReveal = time.Time{}
-		s.scope, s.frame, s.enabled = scope, now, false
+		s.scope, s.frame, s.motion = scope, now, motion
 		return
 	}
 	catchup := false
-	if !continuous && enabled && s.scope.sameSession(scope) && len(s.seen) > 0 {
+	if !continuous && motion.stream && s.scope.sameSession(scope) && len(s.seen) > 0 {
 		for _, item := range items {
 			if item.ID != "" && s.seen[item.ID] {
 				catchup = true
@@ -110,7 +119,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	}
 	// A new model revision builds a new projection, even when it updates a
 	// journal item in place. Reuse the entries between those model updates.
-	if !hasHeld && !s.hadHeld && projection != nil && projection == s.projection && enabled == s.enabled && s.scope.sameTranscript(scope) &&
+	if !hasHeld && !s.hadHeld && projection != nil && projection == s.projection && motion == s.motion && s.scope.sameTranscript(scope) &&
 		(s.nextReveal.IsZero() || now.Before(s.nextReveal)) {
 		s.scope = scope
 		s.frame = now
@@ -169,7 +178,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 			if item.Kind == "request" {
 				requests[item.ID] = inline
 			}
-			if revealActive && (inline || item.Kind == "request_result") && s.receipts[item.ID].IsZero() &&
+			if motion.arrivals && revealActive && (inline || item.Kind == "request_result") && s.receipts[item.ID].IsZero() &&
 				(item.Order > s.previousOrder || seen && !hadReceipt || s.freshItems[item.ID]) {
 				s.receipts[item.ID] = now
 			}
@@ -211,7 +220,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		entry.revealAfter = time.Time{}
 		itemContinuous := revealActive && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
 		// For a newly caught-up already-final reply, keep full text mounted on frame 0
-		// and reveal it gently via catchupAt opacity + height instead of character pacing.
+		// and fade it in instead of pacing characters.
 		streamFresh := (fresh && !(catchup && item.Final)) || deferred
 		added := entry.stream.prepare(now, item, itemContinuous, mounted, streamFresh)
 		entry.revealing = entry.stream.live && (added || entry.revealing)
@@ -232,22 +241,34 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		order = min(order, visibleOrder)
 	}
 	s.hadHeld = hasHeld
-	s.scope, s.frame, s.order, s.enabled = scope, now, order, enabled
+	s.scope, s.frame, s.order, s.motion = scope, now, order, motion
 }
 
-func (s *replyTail) holdReceipt(c *ui.Context, turnID string) bool {
+func (s *replyTail) holdReceipt(c *ui.Context, turnID, replyID string) bool {
+	if turnID == "" {
+		// A legacy reply without a turn owns its own receipt. Another
+		// unlinked reply can be streaming without changing this row.
+		return s.streams[replyID].holdsReceipt(c, s.previousFrame)
+	}
 	for _, entry := range s.streams {
-		if entry.turn != turnID || !entry.revealing {
-			continue
-		}
-		if c.Now().Before(entry.revealAfter) {
-			c.After(entry.revealAfter.Sub(c.Now()))
+		if entry.turn == turnID && entry.holdsReceipt(c, s.previousFrame) {
 			return true
 		}
-		if entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == s.previousFrame || entry.stream.appendedAt == c.Now() {
-			c.AnimationFrame()
-			return true
-		}
+	}
+	return false
+}
+
+func (entry *mobileReplyPresentation) holdsReceipt(c *ui.Context, previousFrame time.Time) bool {
+	if entry == nil || !entry.revealing {
+		return false
+	}
+	if wait := entry.revealAfter.Sub(c.Now()); wait > 0 {
+		c.After(wait)
+		return true
+	}
+	if entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == previousFrame || entry.stream.appendedAt == c.Now() {
+		c.AnimationFrame()
+		return true
 	}
 	return false
 }
@@ -268,11 +289,17 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 	var stream replyStream
 	catchupOpacity := float32(1)
 	if entry := s.streams[item.ID]; entry != nil {
-		entry.drawnAt = c.Now()
 		if c.Now().Before(entry.revealAfter) {
 			c.After(entry.revealAfter.Sub(c.Now()))
 			return
 		}
+		// Rows first displayed after their update and rows remounted after
+		// scrolling start at the received text, even without a model update.
+		firstDelta := entry.drawnAt.IsZero() && entry.stream.appendedAt == c.Now()
+		if !firstDelta && entry.drawnAt != c.Now() && entry.drawnAt != s.previousFrame {
+			entry.stream.live, entry.revealing = false, false
+		}
+		entry.drawnAt = c.Now()
 		stream = entry.stream
 		if !entry.catchupAt.IsZero() {
 			if c.Preferences().ReduceMotion {
@@ -323,7 +350,7 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 // measured clip, and accepted local inputs use the composer handoff.
 func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item,
 	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[any]float32 {
-	if c.Preferences().ReduceMotion {
+	if !s.motion.arrivals || c.Preferences().ReduceMotion {
 		clear(s.arrivals)
 		return nil
 	}

@@ -448,13 +448,13 @@ func TestMobileReplyTailInterruptedTurnDoesNotWipeSiblingStreams(t *testing.T) {
 	}
 
 	// Initial baseline observation; mark a-live as mounted on screen.
-	tail.observe(now, scope, 2, items, true, nil, nil, turns)
+	tail.observe(now, scope, 2, items, mobileReplyMotion{stream: true, arrivals: true}, nil, nil, turns)
 	if entry := tail.streams["a-live"]; entry != nil {
 		entry.drawnAt = now
 	}
 	// Stream delta arrives on t2 while t1 remains interrupted.
 	items[1].Text = "hello world"
-	tail.observe(now.Add(50*time.Millisecond), scope, 2, items, true, nil, nil, turns)
+	tail.observe(now.Add(50*time.Millisecond), scope, 2, items, mobileReplyMotion{stream: true, arrivals: true}, nil, nil, turns)
 
 	if entry := tail.streams["a-old"]; entry == nil || entry.stream.live {
 		t.Fatalf("expected interrupted turn item a-old to stay non-live, got %+v", entry)

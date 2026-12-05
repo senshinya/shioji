@@ -598,13 +598,13 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		a.model.Connected && detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated && !newer) &&
 		(reading == nil || !reading.Pending) && front && initial.caption == "" && !c.Preferences().ReduceMotion
 	canAnimate := motionAllowed && state.FollowingEnd()
-	canReveal := interactive && canAnimate
+	animateArrivals := interactive && canAnimate
 	steer := ui.Local(frame, "steer-footer", func() steerFooterHandoff { return steerFooterHandoff{} })
 	var onSteerHandoff func(string)
 	if draft != nil {
 		onSteerHandoff = draft.sendScroll.markAfterToolFooter
 	}
-	transcript = steer.project(c, scope, transcript, items, a.model.UncertainSubmissions, canReveal, onSteerHandoff, localSteerInput)
+	transcript = steer.project(c, scope, transcript, items, a.model.UncertainSubmissions, animateArrivals, onSteerHandoff, localSteerInput)
 	turns := projection.turns
 
 	var workTurn domain.Turn
@@ -764,7 +764,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if (toolsShowProgress || liveEmptyReasoning || standaloneLiveCompaction) && !stop.pending() && len(transcript) > 0 {
 		last := transcript[len(transcript)-1]
 		if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
-			if canReveal {
+			if animateArrivals {
 				var toolStatus, reasoningStatus *steerToolStatus
 				if toolsShowProgress && liveToolGroupKey != "" {
 					toolStatus = &steerToolStatus{groupKey: liveToolGroupKey, phase: workCaption, started: workStart}
@@ -1070,7 +1070,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if !canReadReply {
 		*readVisit = [3]string{}
 	}
-	tail.observe(c.Now(), scope, replyOrder, items, canReveal, projection, steer.itemHeld, turns)
+	tail.observe(c.Now(), scope, replyOrder, items, mobileReplyMotion{
+		stream:   motionAllowed && preview == nil,
+		arrivals: animateArrivals,
+		recovering: find == nil && !c.Preferences().ReduceMotion &&
+			(reconnecting || detail.History != nil && detail.History.Invalidated || reading != nil && reading.Pending),
+	}, projection, steer.itemHeld, turns)
 	rowArrival := tail.revealEvents(c, state, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 		if group, ok := groups[row.First]; ok && (timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil) {
 			return true
@@ -1326,7 +1331,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				turn := turns[entry.Footer]
 				receipt := entry.Receipt
 				intermediate := receipt.BeforeInput != ""
-				hold := !intermediate && turn.Status == domain.ExecutionCompleted && tail.holdReceipt(row, turn.ID)
+				hold := !intermediate && turn.Status == domain.ExecutionCompleted && tail.holdReceipt(row, turn.ID, "")
 				settled := baseIdx != progressRow && !hold && (intermediate || !turn.Status.Active() && turn.Status != domain.ExecutionInterrupted)
 				bottom := float32(transcriptItemGap / 2)
 				if previewTail {
@@ -1374,7 +1379,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							}
 						}
 						running := ui.Column(body).FillWidth().Transition(runTransition).DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
-							if canReveal && bounds.H > 0 {
+							if animateArrivals && bounds.H > 0 {
 								steer.observeRunning(entry)
 							}
 						})
@@ -1593,7 +1598,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						turn.ID = item.TurnID
 						footer := row.Key("reply-footer")
 						ui.Column(footer).FillWidth().Margin(transcriptItemGap, 0, 0).Children(func() {
-							if tail.holdReceipt(footer, turn.ID) {
+							if tail.holdReceipt(footer, turn.ID, item.ID) {
 								mobileReplyProgress(footer, "正在回复", nil, nil, true)
 							} else {
 								receipt := mobileclient.ReplyReceipt{Reply: []string{item.Text}}

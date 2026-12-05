@@ -42,7 +42,7 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 	}
 	var tail replyTail
 	scope1 := replyHistoryScope{session: "s1", thread: "th1", connection: "epoch-1", snapshot: 3, activation: 1}
-	tail.observe(now, scope1, 3, baseItems, true, &mobileTranscriptProjection{}, nil)
+	tail.observe(now, scope1, 3, baseItems, mobileReplyMotion{stream: true, arrivals: true}, &mobileTranscriptProjection{}, nil)
 	// Mark items as drawn on frame 1 so retained vs grown suffix is accurately distinguished.
 	for _, entry := range tail.streams {
 		entry.drawnAt = now
@@ -51,7 +51,7 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 	// Disconnect across a transient network drop (enabled=false).
 	now = now.Add(50 * time.Millisecond)
 	scopeOff := replyHistoryScope{session: "s1", thread: "th1", connection: "", snapshot: 3, activation: 1}
-	tail.observe(now, scopeOff, 3, baseItems, false, &mobileTranscriptProjection{}, nil)
+	tail.observe(now, scopeOff, 3, baseItems, mobileReplyMotion{recovering: true}, &mobileTranscriptProjection{}, nil)
 
 	// Reconnect on a new epoch with overlapping history:
 	// - a1 unchanged (must stay completely steady)
@@ -67,7 +67,7 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 		{ID: "a3", TurnID: "t1", Order: 5, Kind: "assistant", Text: "Caught up reply.", Final: true},
 	}
 	scope2 := replyHistoryScope{session: "s1", thread: "th1", connection: "epoch-2", snapshot: 5, activation: 1}
-	tail.observe(now, scope2, 5, catchupItems, true, &mobileTranscriptProjection{}, nil)
+	tail.observe(now, scope2, 5, catchupItems, mobileReplyMotion{stream: true, arrivals: true}, &mobileTranscriptProjection{}, nil)
 
 	if entry := tail.streams["a1"]; entry == nil || entry.stream.live || !entry.catchupAt.IsZero() {
 		t.Fatalf("retained reply a1 should not stream or fade: %+v", entry)
@@ -86,7 +86,7 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 	now = now.Add(50 * time.Millisecond)
 	scope3 := replyHistoryScope{session: "s1", thread: "th1", connection: "epoch-3", snapshot: 40, activation: 1}
 	disjoint := []domain.Item{{ID: "a40", TurnID: "t20", Order: 40, Kind: "assistant", Text: "Disjoint jump.", Final: true}}
-	tail.observe(now, scope3, 40, disjoint, true, &mobileTranscriptProjection{}, nil)
+	tail.observe(now, scope3, 40, disjoint, mobileReplyMotion{stream: true, arrivals: true}, &mobileTranscriptProjection{}, nil)
 	if entry := tail.streams["a40"]; entry == nil || entry.stream.live || !entry.catchupAt.IsZero() {
 		t.Fatalf("disjoint history jump should render steady without catch-up animation: %+v", entry)
 	}

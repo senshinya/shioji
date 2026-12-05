@@ -462,8 +462,9 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 		for _, item := range items {
 			order = max(order, item.Order)
 		}
+		animate := conversation && a.model.Connected && inputState.ready && list.FollowingEnd() && !c.Preferences().ReduceMotion
 		tail.observe(c.Now(), replyHistoryScope{session: work.ID, thread: source.ThreadID, connection: a.model.ConnectionEpoch},
-			order, items, conversation && a.model.Connected && inputState.ready && list.FollowingEnd() && !c.Preferences().ReduceMotion, nil, nil)
+			order, items, mobileReplyMotion{stream: animate, arrivals: animate, recovering: !a.model.Connected}, nil, nil)
 		var replies map[string]string
 		if conversation {
 			replies = childReplyFooters(items)
@@ -500,7 +501,7 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 					tail.draw(body, item, options, &list, &embedDelta)
 				}, &embedDelta)
 				a.contentParts(row, w, session, item.Parts)
-				if text := replies[item.ID]; text != "" && !tail.holdReceipt(row, item.TurnID) {
+				if text := replies[item.ID]; text != "" && !tail.holdReceipt(row, item.TurnID, item.ID) {
 					messageFooter(row, false).Margin(transcriptItemGap, 0, 0).Children(func() {
 						footerActions(row, false, false, copyFooterAction("复制回复", text))
 					})

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,100 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+func TestMobileMarkdownStreamingIsIndependentOfEndFollowing(t *testing.T) {
+	for _, mode := range []string{"reading", "parallel", "search"} {
+		t.Run(mode, func(t *testing.T) {
+			const prefix, suffix = "Already visible reply.", "Last words of the new paragraph."
+			session := domain.Session{ID: "s", ThreadID: "thread", Status: domain.ExecutionRunning}
+			detail := domain.SessionDetail{Session: session, Sequence: 30, HistoryLoaded: true}
+			for i := int64(1); i < 30; i++ {
+				detail.Items = append(detail.Items, domain.Item{ID: fmt.Sprint(i), Order: i, Kind: "assistant",
+					Text: fmt.Sprintf("History line %d.", i), Final: true})
+			}
+			live := len(detail.Items)
+			detail.Items = append(detail.Items, domain.Item{ID: "live", Order: 30, Kind: "assistant", Text: prefix})
+			if mode == "reading" {
+				// Keep the streaming reply visible while the reader is away
+				// from the bottom, with later commentary below it.
+				for i := int64(31); i <= 34; i++ {
+					detail.Items = append(detail.Items, domain.Item{ID: fmt.Sprint(i), Order: i, Kind: "assistant",
+						Text: fmt.Sprintf("Later commentary %d.", i), Final: true})
+				}
+			}
+			a := newAlignmentTestApp(session, detail)
+			var find *mobileConversationFind
+			if mode == "search" {
+				find = &mobileConversationFind{run: &transcriptFindRun{}}
+			}
+			tester := ui.NewTester(func(c *ui.Context) {
+				ui.Column(c).Fill().Children(func() {
+					a.renderTranscript(c, nil, session, a.model.Details[session.ID], mode != "parallel", find, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 393, 700)
+			tester.Advance(time.Second)
+			state := a.history[session.ID]
+			if mode == "reading" {
+				tester.Scroll(180, 300, 0, -48)
+				tester.Frame()
+				if state.FollowingEnd() {
+					t.Fatal("fixture did not leave end following")
+				}
+			}
+			before, ok := tester.Find(prefix)
+			if !ok || before.H <= 0 {
+				t.Fatal("the active reply should start in the viewport")
+			}
+
+			detail.Items = slices.Clone(detail.Items)
+			detail.Items[live].Text += "\n\n" + strings.Repeat("New text arrives in the visible reply. ", 3) + suffix
+			a.model.Details[session.ID] = detail
+			a.model.Sequence++
+			tester.Frame()
+			if !tester.HasText(prefix) || tester.HasText(suffix) != (mode == "search") {
+				t.Fatalf("unexpected first frame for %s: %v", mode, tester.Texts())
+			}
+			checkReadingPosition := func() {
+				t.Helper()
+				after, ok := tester.Find(prefix)
+				if !ok || math.Abs(float64(after.Y-before.Y)) > 1 || state.FollowingEnd() {
+					t.Fatalf("streaming moved the reader: before=%v after=%v following=%t", before, after, state.FollowingEnd())
+				}
+			}
+			if mode == "reading" {
+				for range 10 {
+					checkReadingPosition()
+					tester.Advance(40 * time.Millisecond)
+				}
+			}
+			tester.Advance(time.Second)
+			if !tester.HasText(suffix) {
+				t.Fatal("reply did not finish revealing")
+			}
+			if mode == "reading" {
+				checkReadingPosition()
+			} else if mode == "parallel" {
+				state.ScrollTo(0, ui.Start)
+				tester.Frame()
+				if tester.HasText(prefix) {
+					t.Fatal("fixture did not move the streaming reply offscreen")
+				}
+				tester.Advance(40 * time.Millisecond)
+				state.ScrollToEnd()
+				tester.Frame()
+				if !tester.HasText(prefix) || !tester.HasText(suffix) {
+					t.Fatal("returning to the right pane's end replayed received text")
+				}
+			} else if mode == "search" {
+				find = nil
+				tester.Frame()
+				if !tester.HasText(suffix) {
+					t.Fatal("closing search replayed text shown in the results")
+				}
+			}
+		})
+	}
+}
 
 func cachedMobileTranscript(t *testing.T) (*mobileApp, *ui.Tester, domain.SessionDetail) {
 	t.Helper()
