@@ -336,15 +336,11 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 	if req.visual != nil {
 		t.Fatal("expected history visual to release once new turn t2 arrived")
 	}
-	if req.restartedThread != "th2" {
-		t.Fatalf("expected restartedThread=th2 to suppress post-restart refresh flash, got %q", req.restartedThread)
-	}
 	_ = runningBefore
 	_ = runningAfterInput
 	_ = runningAfterTurn
 
-	// Simulate background invalidation reload completing for th2.
-	// TranscriptRefreshMotion must NOT trigger a fade/rise flash.
+	// The history read takes over the revised message when it catches up.
 	m.Details["s1"] = domain.SessionDetail{
 		Session:       sess,
 		Sequence:      5,
@@ -358,8 +354,8 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 		History: &domain.HistoryWindow{First: 1, Last: 1, Invalidated: false},
 	}
 	tester.Frame()
-	if req.restartedThread != "" {
-		t.Fatalf("expected restartedThread to clear after invalidation reload settled, got %q", req.restartedThread)
+	if !tester.HasText("修改后的消息") || tester.HasText("旧消息") || tester.HasText("旧回复") {
+		t.Fatalf("history refresh should keep the revised conversation visible: %v", tester.Texts())
 	}
 }
 

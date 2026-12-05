@@ -421,12 +421,8 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 		}
 	}
-	transientDeferred := a.transientConnectionDeferred(c)
-	presentConnected := a.model.Connected || transientDeferred
-	// The top overlay reports transport problems. Cached turns can resume
-	// showing live progress once the connection and its snapshot are usable.
-	showLiveTurn := transientDeferred || a.model.Connected && a.connectionPhase() == app.ConnectionIdle
-	projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, showLiveTurn && (interactive || preview != nil),
+	presentConnected := a.presentationConnected(c)
+	projection := a.transcriptProjection(session, detail, compaction, timeline, !newer, presentConnected && (interactive || preview != nil),
 		!a.preview && preview == nil && historyVisual == nil && !stop.pending() && compaction.action(session) == nil, presentConnected)
 	items, transcript, groups := projection.items, projection.rows, projection.groups
 	liveCompaction := projection.liveCompaction
@@ -496,8 +492,14 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			read := a.model.HistoryReads[sid]
 			if read != nil && read.Error != "" {
 				var retry func()
-				if interactive && a.controller != nil && a.model.Connected {
-					retry = func() { a.controller.Select(sid) }
+				if a.controller != nil && a.model.Connected {
+					if interactive {
+						retry = func() { a.controller.Select(sid) }
+					} else if historyActions && a.model.WorkerMinor >= 37 {
+						retry = func() {
+							a.beginTranscriptHistory(sid, domain.SessionDetail{Session: session}, domain.HistoryQuery{}, parent, current, nil)
+						}
+					}
 				}
 				mobileSessionLoading(c.Key(sid), "", "无法读取会话历史", false, retry)
 			} else if !detail.HasLoadedHistory() && (!a.preview || read != nil && read.Pending) && a.model.Connected {
@@ -528,23 +530,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		snapshot: detail.Sequence, activation: a.replyActivation}
 	// UIKit keeps a pushed page mounted while another view is in front.
 	front := parent == nil || parent != a.chat || c.WindowActive()
-	refreshMotion := ui.Local(frame, "transcript-refresh-motion", func() conversationui.TranscriptRefreshMotion {
-		return conversationui.TranscriptRefreshMotion{}
-	})
-	refreshAllow := preview == nil && find == nil && front && initial.caption == "" && !*emergingFade && !c.Preferences().ReduceMotion
-	if historyVisual != nil && historyVisual.input.Restart {
-		refreshAllow = false
-	} else if req := a.historyRequests[a.model.WorkKey(sid, "")]; req != nil && req.restartedThread != "" {
-		if req.restartedThread == session.ThreadID {
-			refreshAllow = false
-			if detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated) {
-				req.restartedThread = ""
-			}
-		} else {
-			req.restartedThread = ""
-		}
-	}
-	refreshMotion.Observe(c, frame, sid, detail, items, refreshAllow, emerging)
 	reopening := preview == nil && a.model.FoldToolHistory[sid]
 	if reopening && detail.Session.ID != "" {
 		delete(a.model.FoldToolHistory, sid)
@@ -573,7 +558,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	for _, turn := range slices.Backward(detail.Turns) {
 		if turn.Status.Active() {
 			workTurn = turn
-			workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, showLiveTurn)
+			workCaption, workStart, workLive = a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
 			if workLive {
 				if empty, ok := liveEmptyReasoningItem(detail.Items, turn.ID); ok {
 					hiddenLiveReasoning, hasHiddenLiveReasoning = empty, true
@@ -852,7 +837,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	state.FollowAnimation = nil
 	// Measure the cached tail while disconnected or awaiting history, so a
 	// background refresh has a starting position. Item entrances remain live-only.
-	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil && !refreshMotion.Swapping() {
+	if front && preview == nil && find == nil && initial.caption == "" && !reopening && !c.Preferences().ReduceMotion && !steer.holding(c.Now()) && timeline.toolStop == nil {
 		state.FollowAnimation = &conversationui.TranscriptFollowAnimation
 	}
 	sendMotion := initial.motion
@@ -1098,11 +1083,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		}
 		flushExitRange()
 		if historyVisual.hasNewTurn(detail) {
-			req := a.historyRequest(a.model.WorkKey(sid, ""))
-			if session.ThreadID != "" {
-				req.restartedThread = session.ThreadID
-			}
-			req.visual = nil
+			a.historyRequest(a.model.WorkKey(sid, "")).visual = nil
 		}
 	}
 	slices.SortFunc(state.Reveals, func(a, b ui.ListReveal) int { return a.First - b.First })
@@ -1254,7 +1235,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					shell.Children(func() {
 						mobileContent(row.Key("running-footer"), contentMaxWidth).Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2).Children(func() {
 							turn := turns[entry.Footer]
-							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, showLiveTurn)
+							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
 							if live && workCaption != "" {
 								status = workCaption
 							}
@@ -1325,7 +1306,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							running.Opacity(timeline.handoff.fraction(c.Now()))
 						}
 						running.Children(func() {
-							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, showLiveTurn)
+							status, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
 							sweeping := live
 							if live && workCaption != "" {
 								status = workCaption
@@ -1346,7 +1327,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						return
 					}
 					a.turnReceipt(body, parent, sid, turn, receipt, detail.Requests, items,
-						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, workCaption, liveSweepStart, showLiveTurn)
+						historyActions, hold, toolsShowProgress && turn.ID == workTurn.ID, previewTail, workCaption, liveSweepStart, presentConnected)
 				})
 				return
 			}

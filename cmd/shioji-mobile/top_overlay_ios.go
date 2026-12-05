@@ -33,9 +33,8 @@ func mobileOverlayCardStyle(el ui.Element, p colors) ui.Element {
 }
 
 // conversationTopOverlay hosts ALL top-of-conversation banners/bars
-// (connectionNotice, Tailnet starting/paused, Worker unavailable,
-// ConnectionSyncFailed, historyRefreshNotice, parallel pane loading/error,
-// and conversationFind) as a single floating frosted-glass overlay anchored
+// (connectionNotice, historyRefreshNotice and conversationFind) as a
+// single floating frosted-glass overlay anchored
 // at the top of the conversation pane, eliminating vertical layout shift on
 // the underlying transcript.
 func (a *mobileApp) conversationTopOverlay(
@@ -48,7 +47,6 @@ func (a *mobileApp) conversationTopOverlay(
 	showConnection bool,
 	interactiveHistory bool,
 ) {
-	p := palette(c)
 	// Absolute container covers only the top edge and passes through empty hits
 	// so scrolling and tapping the transcript remain completely unobstructed.
 	overlay := ui.Column(c.Key("conversation-top-overlay")).
@@ -60,27 +58,6 @@ func (a *mobileApp) conversationTopOverlay(
 		}
 		if s.ID != "" {
 			a.historyRefreshNotice(c.Key("history-refresh"), s, detail, interactiveHistory)
-			if right {
-				if read := a.model.HistoryReads[s.ID]; !detail.HasLoadedHistory() && read != nil {
-					if read.Pending {
-						mobileOverlayCardStyle(
-							ui.Row(c.Key("parallel-history-loading")).Margin(3, pageInset).Padding(8, 12).Gap(7).AlignItems(ui.Center),
-							p,
-						).Children(func() {
-							ui.Spinner(c).Size(14, 14).TextColor(p.secondary).PassThrough()
-							oneLine(c, "正在读取历史…", captionTextSize, p.secondary)
-						})
-					} else if read.Error != "" {
-						mobileOverlayCardStyle(
-							ui.Row(c.Key("parallel-history-error")).Margin(3, pageInset).Padding(8, 12).Gap(7).AlignItems(ui.Center),
-							p,
-						).Children(func() {
-							ui.Icon(c, wifiOffSymbol).Size(15, 15).TextColor(p.warning).PassThrough()
-							label(c, read.Error, captionTextSize, p.warning).Grow(1).MinWidth(0)
-						})
-					}
-				}
-			}
 			if find != nil {
 				a.renderConversationFindBar(c, parent, s, detail, right, find)
 			}

@@ -1006,7 +1006,6 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 type mobileHistoryRequest struct {
 	mobileRequest
 	prepared, epoch string
-	restartedThread string
 	completedUntil  time.Time
 	visual          *mobileHistoryVisual
 	anchorY         float32

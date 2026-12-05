@@ -4,6 +4,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -59,6 +60,44 @@ func TestMobileConversationTopOverlayDoesNotShiftBodyBounds(t *testing.T) {
 	}
 	if _, ok := tester.Find("连接不可用"); !ok {
 		t.Fatal("expected overlay connectionNotice to render inside conversationTopOverlay")
+	}
+}
+
+func TestMobileParallelHistoryShowsOneLoadingOrFailureNotice(t *testing.T) {
+	session := domain.Session{ID: "right", ThreadID: "thread", Status: domain.ExecutionCompleted}
+	m := app.NewModel()
+	m.Connected, m.WorkerMinor, m.SessionID = true, 37, "left"
+	m.HistoryReads[session.ID] = &app.HistoryRead{Pending: true}
+	controller := app.NewController(t.TempDir())
+	page := &mygo.Window{}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, controller: controller, history: make(map[string]*ui.ListState)}
+	a.detail, a.parallel = page, session.ID
+	a.windows[page] = true
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Children(func() {
+			a.conversationBody(c.Key("body"), page, session, domain.SessionDetail{}, nil, nil, true, firstSubmissionView{})
+			a.conversationTopOverlay(c, page, session, domain.SessionDetail{}, nil, true, false, false)
+		})
+	}, 390, 640)
+	tester.Advance(250 * time.Millisecond)
+	if texts := tester.Texts(); !slices.Contains(texts, "正在读取会话") || slices.Contains(texts, "正在读取历史…") {
+		t.Fatalf("expected one loading notice in the right pane: %v", texts)
+	}
+
+	m.HistoryReads[session.ID] = &app.HistoryRead{Error: "connection reset"}
+	tester.Frame()
+	if texts := tester.Texts(); !slices.Contains(texts, "无法读取会话历史") || slices.Contains(texts, "connection reset") {
+		t.Fatalf("expected one history failure in the right pane: %v", texts)
+	}
+	tester.Click("重试")
+	select {
+	case job := <-controller.Jobs:
+		query, ok := job.Input.(domain.HistoryQuery)
+		if job.Method != "session.history" || !ok || query.SessionID != session.ID || query.ThreadID != session.ThreadID {
+			t.Fatalf("retry did not target the right pane's history: %s %+v", job.Method, job.Input)
+		}
+	default:
+		t.Fatal("retry did not queue a history read")
 	}
 }
 

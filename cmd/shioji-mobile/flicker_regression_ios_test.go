@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 
@@ -590,6 +592,9 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("expected one sync notice, got %d: %v", count, tester.Texts())
 	}
+	if !tester.HasText("正在回复") {
+		t.Fatalf("the active reply should remain visible while the connected worker synchronizes: %v", tester.Texts())
+	}
 
 	// Agent readiness and live turn status return after the connection settles.
 	m.Connected = true
@@ -609,6 +614,155 @@ func TestMobileResumeDoesNotFlashConnectionAgentOrLiveTurnErrors(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("正在刷新运行配置…") {
 		t.Fatalf("expected RuntimeRefreshing banner to remain visible, got %v", tester.Texts())
+	}
+}
+
+func TestMobileResumeUpdatesTranscriptWithoutFading(t *testing.T) {
+	const retained = "Previously visible reply"
+	const appended = "Reply received while away"
+	const replaced = "Latest reply after a long suspension"
+	session := domain.Session{ID: "s1", ThreadID: "th1", Status: domain.ExecutionCompleted}
+	m := app.NewModel()
+	m.Connected = true
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Generation: "gen-1", Sequence: 2, Sessions: []domain.Session{session}}
+	m.SessionID = session.ID
+	cached := domain.SessionDetail{
+		Session: session, Sequence: 2, HistoryLoaded: true,
+		History: &domain.HistoryWindow{First: 1, Last: 2},
+		Items: []domain.Item{
+			{ID: "u1", Order: 1, Kind: "user", Text: "Check the connection", Final: true},
+			{ID: "a1", Order: 2, Kind: "assistant", Text: retained, Final: true},
+		},
+	}
+	m.Details[session.ID] = cached
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			a.renderTranscript(c, nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	ink := func(text string) uint8 {
+		t.Helper()
+		bounds, ok := tester.Find(text)
+		if !ok {
+			t.Fatalf("reply %q is missing: %v", text, tester.Texts())
+		}
+		frame := tester.Image()
+		darkest := uint8(255)
+		for y := int(bounds.Y); y < int(bounds.Y+bounds.H); y++ {
+			for x := int(bounds.X); x < int(bounds.X+bounds.W); x++ {
+				darkest = min(darkest, frame.RGBAAt(x, y).R)
+			}
+		}
+		return darkest
+	}
+	syncHistory := func(first, last int64, items []domain.Item) {
+		t.Helper()
+		// A resume snapshot ahead of the cached history invalidates the old page.
+		snapshot := m.Snapshot
+		snapshot.Sequence = last
+		m.ApplySnapshot(snapshot)
+		tester.Frame()
+
+		fresh := cached
+		fresh.Sequence = last
+		fresh.History = &domain.HistoryWindow{First: first, Last: last}
+		fresh.Items = items
+		read := m.BeginHistoryRead(session.ID)
+		if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	assertSteady := func(text string) {
+		t.Helper()
+		immediate := ink(text)
+		tester.Advance(60 * time.Millisecond)
+		mid := ink(text)
+		tester.Advance(time.Second)
+		settled := ink(text)
+		if settled > 100 || immediate != settled || mid != settled {
+			t.Fatalf("reply %q flashed on resume: red channel first=%d mid=%d settled=%d", text, immediate, mid, settled)
+		}
+	}
+	tester.Frame()
+	before := ink(retained)
+	syncHistory(1, 3, append(cached.Items, domain.Item{ID: "a2", Order: 3, Kind: "assistant", Text: appended, Final: true}))
+	if !tester.HasText(appended) {
+		t.Fatalf("recovered reply did not appear: %v", tester.Texts())
+	}
+	assertSteady(retained)
+	if ink(retained) != before {
+		t.Fatal("the retained reply changed brightness after the refresh")
+	}
+
+	syncHistory(20, 20, []domain.Item{{ID: "a20", Order: 20, Kind: "assistant", Text: replaced, Final: true}})
+	if tester.HasText(retained) {
+		t.Fatal("the replaced history page is still visible")
+	}
+	assertSteady(replaced)
+}
+
+func TestMobileInvalidatedTranscriptCompletesItsBackgroundRead(t *testing.T) {
+	session := domain.Session{ID: "s1", ThreadID: "th1", Status: domain.ExecutionCompleted}
+	m := app.NewModel()
+	m.Connected, m.ConnectionEpoch, m.WorkerMinor = true, "connected", 37
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Generation: "gen-1", Sessions: []domain.Session{session}}
+	m.SessionID = session.ID
+	detail := domain.SessionDetail{
+		Session: session, HistoryLoaded: true, Sequence: 1,
+		History: &domain.HistoryWindow{First: 1, Last: 1, Invalidated: true},
+		Items:   []domain.Item{{ID: "a1", Order: 1, Kind: "assistant", Text: "Cached reply", Final: true}},
+	}
+	m.Details[session.ID] = detail
+	controller := app.NewController(t.TempDir())
+	page := &mygo.Window{}
+	a := &mobileApp{
+		mobileShared: newMobileShared(), model: m, controller: controller,
+		history: make(map[string]*ui.ListState),
+	}
+	a.chat = page
+	a.windows[page] = true
+	var mounted bool
+	tester := ui.NewTester(func(c *ui.Context) {
+		if !mounted {
+			return
+		}
+		ui.Column(c).Fill().Children(func() {
+			a.renderTranscript(c, page, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.SetWindowActive(false)
+	mounted = true
+	tester.Frame()
+	var read app.Job
+	select {
+	case read = <-controller.Jobs:
+	default:
+		t.Fatal("no background history read was queued")
+	}
+	if read.Method != "session.history" {
+		t.Fatalf("unexpected job: %s", read.Method)
+	}
+	if err := read.Context.Err(); err != nil {
+		t.Fatalf("scroll prefetch canceled the background history read: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("Cached reply") || len(controller.Jobs) != 0 {
+		t.Fatalf("background read did not keep the cached page steady: %v", tester.Texts())
+	}
+	fresh := detail
+	fresh.Sequence = 2
+	fresh.History = &domain.HistoryWindow{First: 1, Last: 2}
+	fresh.Items = append(fresh.Items, domain.Item{ID: "a2", Order: 2, Kind: "assistant", Text: "Recovered reply", Final: true})
+	data, err := json.Marshal(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.Apply(m, data, nil)
+	tester.Frame()
+	if !tester.HasText("Cached reply") || !tester.HasText("Recovered reply") {
+		t.Fatalf("background read did not update the visible history: %v", tester.Texts())
 	}
 }
 

@@ -20,6 +20,7 @@ type transcriptEdge uint8
 const (
 	transcriptOlder transcriptEdge = iota
 	transcriptNewer
+	transcriptRefresh
 )
 
 type transcriptTurnKey string
@@ -96,6 +97,7 @@ func (a *mobileApp) reloadInvalidatedTranscript(parent *mygo.Window, detail doma
 		return
 	}
 	p.stop()
+	p.edge = transcriptRefresh
 	p.cancel = a.beginTranscriptHistory(sid, detail, domain.HistoryQuery{}, parent, current, func(error) { p.cancel = nil })
 }
 
@@ -103,6 +105,10 @@ func (a *mobileApp) prefetchTranscript(c *ui.Context, list ui.Element, state *ui
 	parent *mygo.Window, detail domain.SessionDetail, current func() bool, allow bool) {
 	list.OnUnmount(p.stop)
 	h := detail.History
+	// A refresh of the displayed page owns the read until it completes.
+	if h != nil && h.Invalidated && p.edge == transcriptRefresh && a.model.Connected {
+		return
+	}
 	if !allow || h == nil || h.Invalidated || (!h.Older && !h.Newer) || !a.model.Connected || (!a.preview && a.model.WorkerMinor < 37) {
 		p.stop()
 		return
