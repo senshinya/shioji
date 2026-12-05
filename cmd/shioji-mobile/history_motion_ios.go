@@ -15,17 +15,17 @@ import (
 const mobileHistoryRestartWait = 15 * time.Second
 
 type mobileHistoryVisual struct {
-	input                          domain.HistoryChange
-	epoch                          string
-	started                        time.Time
-	confirmedAt                    time.Time
-	suffix                         map[string]bool
-	originalTurns                  map[string]bool
-	preview                        domain.Item
-	y                              float32
-	placed, bound, bounded         bool
-	sent, confirmed, handedOff     bool
-	dispatch                       func()
+	input                      domain.HistoryChange
+	epoch                      string
+	started                    time.Time
+	confirmedAt                time.Time
+	suffix                     map[string]bool
+	originalTurns              map[string]bool
+	preview                    domain.Item
+	y                          float32
+	placed, bound, bounded     bool
+	sent, confirmed, handedOff bool
+	dispatch                   func()
 }
 
 func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Session, req *mobileHistoryRequest, in domain.HistoryChange, send func()) {
@@ -147,8 +147,13 @@ func (m *mobileHistoryVisual) hasNewTurn(detail domain.SessionDetail) bool {
 		return false
 	}
 	for _, turn := range detail.Turns {
-		if turn.ID != "" && !m.originalTurns[turn.ID] {
-			return true
+		if turn.ID == "" || m.originalTurns[turn.ID] {
+			continue
+		}
+		for _, item := range detail.Items {
+			if item.TurnID == turn.ID && !domain.HistorySpacer(item) {
+				return true
+			}
 		}
 	}
 	return false
@@ -169,14 +174,15 @@ func (m *mobileHistoryVisual) rowExits(row mobileclient.TranscriptRow, items []d
 		return m.suffix[row.Footer]
 	}
 	item := items[row.First]
-	return item.ID != m.input.ItemID && m.suffix[item.TurnID]
+	return item.ID != m.input.ItemID && item.ID != "input:"+m.input.OperationID && m.suffix[item.TurnID]
 }
 
-func (m *mobileHistoryVisual) paint(e ui.Element, key string, frame conversationui.HistoryExitFrame) {
+func (m *mobileHistoryVisual) paint(c *ui.Context, e ui.Element, key string, frame conversationui.HistoryExitFrame) {
 	ui.Inert(e, true)
 	e.Opacity(frame.Opacity)
 	if frame.Shatter > 0 {
-		if bounds := e.Bounds(); bounds.W > 0 && bounds.H > 0 && !conversationui.HistoryShatterFits(bounds.W, bounds.H, 3) {
+		scale := max(float32(1), c.Zoom())
+		if bounds := e.Bounds(); bounds.W > 0 && bounds.H > 0 && !conversationui.HistoryShatterFits(bounds.W, bounds.H, scale) {
 			e.Opacity(frame.Opacity * (1 - ui.EaseOut(max(0, min(1, frame.Shatter)))))
 			return
 		}

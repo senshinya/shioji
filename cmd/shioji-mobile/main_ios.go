@@ -289,6 +289,18 @@ func (a *mobileApp) handleForegroundResume(now time.Time) {
 	}
 }
 
+func (a *mobileApp) handleDidBecomeActive() {
+	if a.model == nil || !a.model.Connected || a.model.ConnectionEpoch == "" {
+		a.replyActivation++
+	}
+	if a.backgroundResyncAt.IsZero() || time.Since(a.backgroundResyncAt) >= 2*time.Second {
+		a.wakeTailnetForForeground()
+		a.retryDisconnectedPoolDevices()
+	}
+	a.refreshSessionCatalogs()
+	a.refresh()
+}
+
 func (a *mobileApp) start() {
 	a.startTailnet()
 	mygo.Network.OnChanged(a.handleNetworkPathChanged)
@@ -298,15 +310,7 @@ func (a *mobileApp) start() {
 	mygo.Power.OnResume(func() {
 		a.handleForegroundResume(time.Now().Round(0))
 	})
-	mygo.App.OnDidBecomeActive(func() {
-		a.replyActivation++
-		if a.backgroundResyncAt.IsZero() || time.Since(a.backgroundResyncAt) >= 2*time.Second {
-			a.wakeTailnetForForeground()
-			a.retryDisconnectedPoolDevices()
-		}
-		a.refreshSessionCatalogs()
-		a.refresh()
-	})
+	mygo.App.OnDidBecomeActive(a.handleDidBecomeActive)
 	a.home = a.page("", a.homeView)
 	a.sessionListMenu.listen(a, a.home)
 	a.devices = a.page("", a.devicesView)

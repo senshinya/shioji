@@ -16,7 +16,7 @@ final class SubmissionStatusUITests: XCTestCase {
         XCTAssertTrue(running.waitForExistence(timeout: 12))
         let progress = running.frame
         app.buttons["发送选项"].firstMatch.tap()
-        app.descendants(matching: .any).matching(identifier: "立即接入").firstMatch.tap()
+        app.descendants(matching: .any).matching(identifier: "立即介入").firstMatch.tap()
 
         let sending = app.staticTexts["正在发送"]
         XCTAssertTrue(sending.waitForExistence(timeout: 3))
@@ -81,7 +81,7 @@ final class SubmissionStatusUITests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.buttons["发送选项"].firstMatch.tap()
-        app.descendants(matching: .any)["立即接入"].firstMatch.tap()
+        app.descendants(matching: .any)["立即介入"].firstMatch.tap()
 
         let input = app.staticTexts.matching(identifier: "插入当前执行轮的消息")
         XCTAssertTrue(app.staticTexts["正在发送"].firstMatch.waitForExistence(timeout: 2))
@@ -108,7 +108,7 @@ final class SubmissionStatusUITests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.buttons["发送选项"].firstMatch.tap()
-        app.descendants(matching: .any)["立即接入"].firstMatch.tap()
+        app.descendants(matching: .any)["立即介入"].firstMatch.tap()
 
         let input = app.staticTexts["插入当前执行轮的消息"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 8))

@@ -111,10 +111,21 @@ func mobileWaitingCaption(m *app.Model) string {
 	return "正在发送"
 }
 
+func mobileDisconnectedProgress(c *ui.Context) {
+	font := mobileStatusFont(c, mobileToolTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	ui.Row(c.Key("disconnected-progress")).MinHeight(lineHeight).AlignItems(ui.Center).Children(func() {
+		oneLine(c, "暂时无法查看回复进度", mobileToolTextSize, palette(c).secondary).Font(font.Family).FixedLineHeight(lineHeight).Role(ui.RoleStatus)
+	})
+}
+
 // Sending, preparation and execution reuse the exact status typography, height,
 // dot slot and sweep phase as toolGroupStatus (matching macOS progressStatus)
 // so handoff into a live tool group has zero height, font or shimmer jump.
 func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool) {
+	if caption == "" {
+		return
+	}
 	p := palette(c)
 	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)

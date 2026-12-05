@@ -31,6 +31,12 @@ func (t *ToolTimeline) Toggle(key string) {
 	}
 }
 
+// ResetDisclosures clears remembered per-group disclosures so the next Groups
+// projection folds historical tool groups and expands only the latest active one.
+func (t *ToolTimeline) ResetDisclosures() {
+	t.disclosures = nil
+}
+
 // Groups keeps disclosures outside virtual list rows. Completion changes the
 // heading, while visible content seals a group and folds it only once.
 func (t *ToolTimeline) Groups(items []domain.Item, rows []TranscriptRow, detail domain.SessionDetail, observeLatest, collapse bool) map[int]ToolGroup {

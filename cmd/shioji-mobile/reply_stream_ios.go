@@ -22,6 +22,14 @@ func (a replyHistoryScope) sameTranscript(b replyHistoryScope) bool {
 	return a.session == b.session && a.connection == b.connection && a.snapshot == b.snapshot && a.activation == b.activation
 }
 
+func (a replyHistoryScope) sameSession(b replyHistoryScope) bool {
+	return a.session != "" && a.session == b.session && a.activation == b.activation
+}
+
+func (a replyHistoryScope) sameSteerScope(b replyHistoryScope) bool {
+	return a.session != "" && a.session == b.session && a.connection == b.connection && a.activation == b.activation
+}
+
 // Keep a high-water mark per visible history window. A virtualized row may be
 // new to the view even when it was already present in the worker's history.
 type replyTail struct {
@@ -46,6 +54,7 @@ type mobileReplyPresentation struct {
 	turn        string
 	drawnAt     time.Time
 	revealAfter time.Time
+	catchupAt   time.Time
 	revealing   bool
 }
 
@@ -57,9 +66,37 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	if len(turns) > 0 {
 		turnMap = turns[0]
 	}
-	if !continuous || s.frame != now {
+	// Preserve visible item identity across a transient disconnect or history
+	// invalidation within the same session so overlapping reconnect catch-up can
+	// reveal only newly caught-up suffixes and tail items without fading retained prose.
+	if !enabled && s.scope.sameSession(scope) && len(s.seen) > 0 {
+		clear(s.arrivals)
+		clear(s.freshItems)
+		for _, entry := range s.streams {
+			entry.stream.live = false
+			entry.revealing = false
+			entry.catchupAt = time.Time{}
+		}
 		s.previousFrame = s.frame
-		s.previousOrder, s.continuous = s.order, continuous
+		s.continuous = false
+		s.projection = projection
+		s.nextReveal = time.Time{}
+		s.scope, s.frame, s.enabled = scope, now, false
+		return
+	}
+	catchup := false
+	if !continuous && enabled && s.scope.sameSession(scope) && len(s.seen) > 0 {
+		for _, item := range items {
+			if item.ID != "" && s.seen[item.ID] {
+				catchup = true
+				break
+			}
+		}
+	}
+	revealActive := continuous || catchup
+	if !revealActive || s.frame != now {
+		s.previousFrame = s.frame
+		s.previousOrder, s.continuous = s.order, revealActive
 		clear(s.freshItems)
 	}
 	hasHeld := false
@@ -79,7 +116,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		s.frame = now
 		return
 	}
-	if !continuous {
+	if !revealActive {
 		clear(s.streams)
 		clear(s.reasoningFresh)
 		clear(s.arrivals)
@@ -108,7 +145,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 			continue
 		}
 		if item.ID != "" {
-			if continuous && !s.seen[item.ID] {
+			if revealActive && !s.seen[item.ID] && (!catchup || item.Order > s.previousOrder) {
 				if s.freshItems == nil {
 					s.freshItems = make(map[string]bool)
 				}
@@ -121,7 +158,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 		if domain.ReasoningSummary(item) && item.ID != "" {
 			if _, seen := s.reasoningFresh[item.ID]; !seen {
-				s.reasoningFresh[item.ID] = continuous || conversationui.ReasoningSummaryText(item) == ""
+				s.reasoningFresh[item.ID] = revealActive || conversationui.ReasoningSummaryText(item) == ""
 			}
 			continue
 		}
@@ -132,8 +169,8 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 			if item.Kind == "request" {
 				requests[item.ID] = inline
 			}
-			if continuous && (inline || item.Kind == "request_result") && s.receipts[item.ID].IsZero() &&
-				(item.Order > s.previousOrder || seen && !hadReceipt) {
+			if revealActive && (inline || item.Kind == "request_result") && s.receipts[item.ID].IsZero() &&
+				(item.Order > s.previousOrder || seen && !hadReceipt || s.freshItems[item.ID]) {
 				s.receipts[item.ID] = now
 			}
 			if at := s.receipts[item.ID]; !at.IsZero() {
@@ -148,15 +185,18 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 		known[item.ID] = true
 		entry := s.streams[item.ID]
-		fresh := continuous && item.Order > s.previousOrder
+		fresh := revealActive && item.Order > s.previousOrder
 		if entry == nil {
 			entry = &mobileReplyPresentation{turn: item.TurnID}
 			if fresh && item.TurnID == receiptTurn && now.Before(receiptUntil) {
 				entry.revealAfter = receiptUntil
 			}
+			if catchup && fresh && item.Final && item.Text != "" {
+				entry.catchupAt = now
+			}
 			s.streams[item.ID] = entry
 		}
-		mounted := !entry.drawnAt.IsZero() && (entry.drawnAt == s.frame || entry.drawnAt == now)
+		mounted := !entry.drawnAt.IsZero() && (catchup || entry.drawnAt == s.frame || entry.drawnAt == s.previousFrame || entry.drawnAt == now)
 		waiting := !entry.revealAfter.IsZero() && now.Before(entry.revealAfter)
 		// While waiting to reveal the reply, receive deltas normally but don't
 		// establish them as the already painted prefix.
@@ -169,8 +209,11 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 		deferred := !entry.revealAfter.IsZero()
 		entry.revealAfter = time.Time{}
-		itemContinuous := continuous && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
-		added := entry.stream.prepare(now, item, itemContinuous, mounted, fresh || deferred)
+		itemContinuous := revealActive && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
+		// For a newly caught-up already-final reply, keep full text mounted on frame 0
+		// and reveal it gently via catchupAt opacity + height instead of character pacing.
+		streamFresh := (fresh && !(catchup && item.Final)) || deferred
+		added := entry.stream.prepare(now, item, itemContinuous, mounted, streamFresh)
 		entry.revealing = entry.stream.live && (added || entry.revealing)
 	}
 	for id := range s.streams {
@@ -223,6 +266,7 @@ func (s *replyTail) receiptProgress(c *ui.Context, id string) float32 {
 
 func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Options, list *ui.ListState, embedDelta *float32) {
 	var stream replyStream
+	catchupOpacity := float32(1)
 	if entry := s.streams[item.ID]; entry != nil {
 		entry.drawnAt = c.Now()
 		if c.Now().Before(entry.revealAfter) {
@@ -230,6 +274,19 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 			return
 		}
 		stream = entry.stream
+		if !entry.catchupAt.IsZero() {
+			if c.Preferences().ReduceMotion {
+				entry.catchupAt = time.Time{}
+			} else {
+				progress := float32(c.Now().Sub(entry.catchupAt)) / float32(mobileReplyFade)
+				if progress >= 1 {
+					entry.catchupAt = time.Time{}
+				} else {
+					catchupOpacity = .25 + .75*ui.EaseOut(max(0, progress))
+					c.AnimationFrame()
+				}
+			}
+		}
 		options.OnRevealState = func(active bool) {
 			if entry.revealing != active {
 				entry.revealing = active
@@ -239,6 +296,9 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 	}
 	measured := c.Key("reply-height")
 	frame := ui.Column(measured).FillWidth().Clip()
+	if catchupOpacity < 1 {
+		frame.Opacity(catchupOpacity)
+	}
 	scrollable := conversationui.TranscriptScrollable(list)
 	var heightAnimation *ui.Animation
 	if stream.live && (!scrollable || conversationui.ContentHeightPending(frame)) {
@@ -262,7 +322,7 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 // New event rows get real space as they enter. Replies grow inside their own
 // measured clip, and accepted local inputs use the composer handoff.
 func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobileclient.TranscriptRow, items []domain.Item,
-	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[string]float32 {
+	displayRows []mobileTranscriptDisplayRow, baseToDisplay []int, offset int, skip ...func(mobileclient.TranscriptRow) bool) map[any]float32 {
 	if c.Preferences().ReduceMotion {
 		clear(s.arrivals)
 		return nil
@@ -271,7 +331,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 	if !fresh && len(s.arrivals) == 0 {
 		return nil
 	}
-	var groupProgress map[string]float32
+	var rowProgress map[any]float32
 	for index, row := range rows {
 		if row.Footer != "" {
 			continue
@@ -281,10 +341,12 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 		}
 		item := items[row.First]
 		switch item.Kind {
-		case "user", "command", "request":
+		case "command":
 			continue
 		case "assistant":
-			if len(item.Questions) == 0 && (item.Text != "" || len(item.Parts) == 0) {
+			entry := s.streams[item.ID]
+			catchupFinal := entry != nil && !entry.catchupAt.IsZero()
+			if !catchupFinal && len(item.Questions) == 0 && (item.Text != "" || len(item.Parts) == 0) {
 				continue // prose already animates its measured content height
 			}
 		}
@@ -314,7 +376,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			s.arrivals[key] = start
 		}
 		duration := mobileReplyFade
-		if item.Kind == "request_result" || item.SystemNotice != nil {
+		if item.Kind == "request" || item.Kind == "request_result" || item.Kind == "user" || item.SystemNotice != nil {
 			duration = mobileReceiptEntrance
 		}
 		progress := float32(c.Now().Sub(start)) / float32(duration)
@@ -323,12 +385,13 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			continue
 		}
 		p := ui.EaseOut(progress)
+		if rowProgress == nil {
+			rowProgress = make(map[any]float32)
+		}
+		rowProgress[key] = p
 		if displayIdx >= 0 && displayIdx < len(displayRows) && displayRows[displayIdx].kind == mobileRowToolHeading {
 			heading := displayRows[displayIdx]
-			if groupProgress == nil {
-				groupProgress = make(map[string]float32)
-			}
-			groupProgress[heading.group.Key] = p
+			rowProgress[heading.group.Key] = p
 			bodyEnd := displayIdx + 1
 			for bodyEnd < len(displayRows) {
 				d := displayRows[bodyEnd]
@@ -361,7 +424,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			delete(s.arrivals, key)
 		}
 	}
-	return groupProgress
+	return rowProgress
 }
 
 // Markdown owns pacing, selection and the reveal buffer. Prepare the latest

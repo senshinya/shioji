@@ -320,38 +320,39 @@ type mobilePendingToolReveal struct {
 }
 
 type mobileToolTimeline struct {
-	thread            string
-	bodies            map[string]*bool
-	disclosureVersion uint64
-	projection        *mobileTranscriptProjection
-	observeStamp      mobileObserveStamp
-	observeValid      bool
-	displayStamp      mobileDisplayRowsStamp
-	displayValid      bool
-	cachedDisplay     []mobileTranscriptDisplayRow
-	cachedBaseToDisp  []int
-	hasLiveOpenGroup  bool
+	thread             string
+	bodies             map[string]*bool
+	disclosureVersion  uint64
+	projection         *mobileTranscriptProjection
+	observeStamp       mobileObserveStamp
+	observeValid       bool
+	displayStamp       mobileDisplayRowsStamp
+	displayValid       bool
+	cachedDisplay      []mobileTranscriptDisplayRow
+	cachedBaseToDisp   []int
+	hasLiveOpenGroup   bool
 	activeTurn         string
 	runningGroup       string
 	runningTurn        string
 	runningReasoning   string
 	showingProgressRow bool
+	prevFooterCaption  string
 	prepSweepStart     time.Time
 	liveSweepStart     time.Time
-	foldedHandoff      map[string]bool
+	foldedHandoff      map[any]bool
 	handoff            *mobileProgressHandoff
 	toolStop           *mobileToolStopMotion
-	pendingReveal     *mobilePendingToolReveal
-	keepStatus        map[string]bool
-	groupKeys         map[string]string
-	morphs            map[string]*mobileToolGroupMorph
-	standalone        map[string]mobileStandaloneReasoning
-	seenGroups        map[string]bool
-	motions           map[string]*mobileToolDisclosure
-	lastOpen          map[string]bool
-	arrivals          map[string]mobileToolCallArrivals
-	trailing          map[string]mobileToolTrailingProgress
-	sweepStarts       map[string]time.Time
+	pendingReveal      *mobilePendingToolReveal
+	keepStatus         map[string]bool
+	groupKeys          map[string]string
+	morphs             map[string]*mobileToolGroupMorph
+	standalone         map[string]mobileStandaloneReasoning
+	seenGroups         map[string]bool
+	motions            map[string]*mobileToolDisclosure
+	lastOpen           map[string]bool
+	arrivals           map[string]mobileToolCallArrivals
+	trailing           map[string]mobileToolTrailingProgress
+	sweepStarts        map[string]time.Time
 	mobileclient.ToolTimeline
 }
 
@@ -905,7 +906,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 					outgoingPhase, outgoingStarted = phase, started
 				}
 			}
-		} else if !live && t.toolStop != nil && t.toolStop.stop.toolGroup == group.Key && t.toolStop.folded {
+		} else if !live && t.toolStop != nil && t.toolStop.stop.toolGroup == group.Key {
 			if frac := t.toolStop.fraction(now); frac < 1 {
 				hasOutgoing = true
 				outgoingFade = max(0, 1-frac/.75)

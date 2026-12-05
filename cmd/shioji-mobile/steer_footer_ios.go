@@ -114,11 +114,12 @@ func (s *steerFooterHandoff) recordSeen(rows []mobileclient.TranscriptRow, items
 }
 
 func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, rows []mobileclient.TranscriptRow, items []domain.Item, uncertain map[string]bool, enabled bool, onHandoff func(insertionID string), localInput string) []mobileclient.TranscriptRow {
-	if !enabled || s.scope != scope {
+	if !enabled || !s.scope.sameSteerScope(scope) {
 		*s = steerFooterHandoff{scope: scope}
 		s.recordSeen(rows, items)
 		return rows
 	}
+	s.scope = scope
 	if localInput != "" {
 		s.localInput = localInput
 	}
