@@ -118,8 +118,20 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(fork.waitForExistence(timeout: 8), app.debugDescription)
         let originalDraft = app.textFields["消息"].firstMatch
         XCTAssertEqual(originalDraft.value as? String, "保留原会话草稿")
-        fork.tap()
         let title = app.staticTexts.matching(NSPredicate(format: "label == %@", "测试断线重连（分叉）")).firstMatch
+        fork.tap()
+        let confirmation = app.alerts["分叉会话？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(title.exists, "The fork must wait for confirmation")
+        capture("Confirm before forking", app: app)
+        confirmation.buttons["取消"].tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(title.exists)
+        XCTAssertEqual(originalDraft.value as? String, "保留原会话草稿")
+
+        fork.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["分叉会话"].tap()
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(app.navigationBars["分叉会话"].exists)
         XCTAssertFalse(app.buttons["创建分叉"].exists)
@@ -128,6 +140,27 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "也确认一下，重复连线时")).firstMatch.exists)
         XCTAssertNotEqual(app.textFields["消息"].firstMatch.value as? String, "保留原会话草稿")
         capture("Board fork-session", app: app)
+    }
+
+    func testSessionActionsCanCancelAFork() {
+        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        let app = launch("--preview-board-fork-session")
+        let activity = app.buttons["会话活动"].firstMatch
+        XCTAssertTrue(activity.waitForExistence(timeout: 8))
+        activity.tap()
+        let actions = app.buttons["会话操作"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        let fork = app.buttons["分叉会话"].firstMatch
+        XCTAssertTrue(fork.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(fork.isEnabled)
+        fork.tap()
+        let confirmation = app.alerts["分叉会话？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), app.debugDescription)
+        confirmation.buttons["取消"].tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(fork.isHittable)
+        capture("Session action remains open after canceling a fork", app: app)
     }
 
     func testComposerHasRoomForAccessibilityText() throws {
@@ -9652,6 +9685,9 @@ final class ShiojiMobileUITests: XCTestCase {
         let fork = try XCTUnwrap(rightAction("从这里分叉"))
         XCTAssertTrue(fork.isEnabled)
         fork.tap()
+        let confirmation = app.alerts["分叉会话？"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["分叉会话"].tap()
         XCTAssertFalse(app.navigationBars["分叉会话"].exists)
         if environment["SHIOJI_PARALLEL_HISTORY_RETRY"] == "1" {
             let rejected = app.staticTexts["fixture fork rejected"].firstMatch
@@ -9660,6 +9696,8 @@ final class ShiojiMobileUITests: XCTestCase {
             let retry = try XCTUnwrap(rightAction("从这里分叉"), "A failed receipt must release the original fork action")
             XCTAssertTrue(retry.isEnabled)
             retry.tap()
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+            confirmation.buttons["分叉会话"].tap()
         }
         if environment["SHIOJI_PARALLEL_HISTORY_CONTINUE"] == "1" {
             XCTAssertTrue(app.staticTexts["fixture fork prepared"].waitForExistence(timeout: 10), app.debugDescription)

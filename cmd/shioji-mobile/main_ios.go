@@ -74,6 +74,8 @@ type mobileShared struct {
 	forwards                  *portforward.Manager
 	forwardedPageOpen         bool
 	linkExport                *mobileLinkExport
+	filePreviewTransfer       *mobileFileTransfer
+	forkConfirmation          *mygo.Window
 	sessionReloads            map[mobileclient.SessionReloadTarget]*mobileSessionReload
 	reloadStorageError        string
 	windows                   map[*mygo.Window]bool
@@ -347,6 +349,7 @@ func (a *mobileApp) page(title string, draw func(*ui.Context)) *mygo.Window {
 			return
 		}
 		draw(c)
+		a.fileTransferDialog(c, w)
 		a.showZoomFeedback(c, w)
 		if a.searchAfterDetailBlur && w == a.detail {
 			a.searchAfterDetailBlur = false

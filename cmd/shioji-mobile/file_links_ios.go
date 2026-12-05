@@ -27,6 +27,7 @@ type mobileLinkedPreview struct {
 	snapshot    *domain.Attachment
 	file        app.LinkedFile
 	req         mobileRequest
+	transfer    *mobileFileTransfer
 	cancel      context.CancelFunc
 	options     markdown.Options
 	reader      *editor.State
@@ -89,7 +90,7 @@ func (p *mobileLinkedPreview) stop() {
 }
 
 func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, sourcePath string, p *mobileLinkedPreview) {
-	if !a.pageCurrent(parent) || source.ID == "" || a.sessionByID(source.ID).WorkspaceID != source.WorkspaceID {
+	if !a.visibleLinkSource(parent, source) {
 		return
 	}
 	r := &reviewState{parent: parent, session: source, linked: p}
@@ -110,8 +111,28 @@ func (a *mobileApp) openLinkedFile(parent *mygo.Window, source domain.Session, s
 	}
 	if p.file.Path != "" {
 		show()
-	} else {
+	} else if a.preview {
 		a.loadLinkedFile(r, show)
+	} else {
+		transfer := a.beginFileTransfer(parent, source, path.Base(p.target), p.stop)
+		p.transfer = transfer
+		if p.snapshot != nil {
+			transfer.total.Store(p.snapshot.Size)
+		}
+		a.loadLinkedFile(r, func() {
+			if a.splitRoot().filePreviewTransfer != transfer {
+				return
+			}
+			p.transfer = nil
+			if p.req.err != "" {
+				transfer.problem = p.req.err
+				transfer.retry = func() { a.openLinkedFile(parent, source, sourcePath, p) }
+				parent.Invalidate()
+				return
+			}
+			transfer.finish()
+			show()
+		})
 	}
 }
 
@@ -169,6 +190,7 @@ func (a *mobileApp) loadLinkedFile(r *reviewState, ready func()) {
 	dir := filepath.Join(a.directory, "cache", "linked-files")
 	staging := filepath.Join(a.directory, "attachments")
 	name, snapshot := p.target, p.snapshot
+	transfer := p.transfer
 	target := app.RemoteAttachmentTarget(device, r.session.WorkspaceID, owner.DialDeviceStream)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	unregister := r.parent.OnClosed(cancel)
@@ -179,11 +201,22 @@ func (a *mobileApp) loadLinkedFile(r *reviewState, ready func()) {
 		var file app.LinkedFile
 		var err error
 		if snapshot == nil {
-			file, err = target.FetchFile(ctx, dir, r.session.ID, name, nil)
+			var progress func(domain.FileResource, int64)
+			if transfer != nil {
+				progress = func(resource domain.FileResource, done int64) {
+					transfer.total.Store(resource.Size)
+					transfer.done.Store(done)
+				}
+			}
+			file, err = target.FetchFile(ctx, dir, r.session.ID, name, progress)
 		} else {
 			// Resolve by the saved attachment identity. The original file may
 			// have moved or changed since the tool completed.
-			file.Path, err = target.Download(ctx, attachments.New(staging), *snapshot)
+			var progress func(int64)
+			if transfer != nil {
+				progress = transfer.done.Store
+			}
+			file.Path, err = target.DownloadProgress(ctx, attachments.New(staging), *snapshot, progress)
 			file.Resource = domain.FileResource{Name: snapshot.Name, MIME: snapshot.MIME, Size: snapshot.Size}
 		}
 		var text string
@@ -200,6 +233,9 @@ func (a *mobileApp) loadLinkedFile(r *reviewState, ready func()) {
 			if ctx.Err() == context.Canceled || p.cancel == nil || !a.pageCurrent(r.parent) ||
 				(ready == nil && r.parent == a.detail && a.review != r) ||
 				(ready != nil && !a.visibleLinkSource(r.parent, r.session)) {
+				if transfer != nil {
+					transfer.finish()
+				}
 				return
 			}
 			p.cancel = nil

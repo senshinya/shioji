@@ -147,7 +147,7 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 				a.openSideChat(sid, "")
 			})
 			mobileRow(c, "搜索对话内容", "", "", searchSymbol, func() { a.openConversationFindFromActions(w, parent, sid) })
-			mobileDetailRow(c, "分叉会话", "", "分叉会话", branchSymbol, func() { a.openFork(w, s, "") }, nil).Disabled(!a.forkAvailable(s))
+			mobileDetailRow(c, "分叉会话", "", "分叉会话", branchSymbol, func() { a.confirmFork(w, s, "", nil) }, nil).Disabled(!a.forkAvailable(s))
 			if s.ForkedFrom != "" {
 				origin := a.forkOrigin(s)
 				subtitle := origin.Title
@@ -637,13 +637,53 @@ func (a *mobileApp) historyDraftRecovery(c *ui.Context, parent *mygo.Window, s d
 	})
 }
 
-func (a *mobileApp) openFork(parent *mygo.Window, s domain.Session, turn string) {
-	if !a.forkAvailable(s) {
+func (a *mobileApp) confirmFork(parent *mygo.Window, source domain.Session, turn string, anchorY *float32) {
+	if a.forkConfirmation != nil || !a.visibleLinkSource(parent, source) || !a.forkAvailable(source) {
 		return
 	}
+	m := a.model
+	epoch, generation := m.ConnectionEpoch, m.Snapshot.Generation
+	detail := "将从当前会话创建一个独立会话。"
+	if turn != "" {
+		detail = "将从这条回复创建一个独立会话，保留截至这条回复的对话。"
+	}
+	args := map[string]any{"window": parent.NativeHandle(), "title": "分叉会话？",
+		"detail": detail, "confirmTitle": "分叉会话"}
+	a.forkConfirmation = parent
+	ctx, cancel := context.WithCancel(context.Background())
+	unregister := parent.OnClosed(cancel)
+	go func() {
+		defer cancel()
+		var confirmed bool
+		err := uikit.Call(ctx, "confirmAction", args, &confirmed)
+		mygo.RunOnMain(func() {
+			unregister()
+			a.forkConfirmation = nil
+			if a.model != m || m.ConnectionEpoch != epoch || m.Snapshot.Generation != generation ||
+				!a.visibleLinkSource(parent, source) {
+				return
+			}
+			if err != nil {
+				a.linkError(err)
+				return
+			}
+			if confirmed {
+				current := a.sessionByID(source.ID)
+				if current.Revision != source.Revision || !a.forkAvailable(current) {
+					a.linkError(errors.New("会话已改变，请重新确认分叉"))
+					return
+				}
+				a.openFork(parent, current, turn, anchorY)
+			}
+		})
+	}()
+}
+
+func (a *mobileApp) openFork(parent *mygo.Window, s domain.Session, turn string, anchorY *float32) {
 	req := a.historyRequest(a.model.WorkKey(s.ID, ""))
-	if turn == "" {
-		req.hasAnchor = false
+	req.hasAnchor = anchorY != nil
+	if anchorY != nil {
+		req.anchorY = *anchorY
 	}
 	detail := a.model.Details[s.ID]
 	in := domain.HistoryChange{SessionID: s.ID, Revision: s.Revision, TurnID: turn}

@@ -125,6 +125,10 @@ func (t AttachmentTarget) UploadProgress(ctx context.Context, staging *attachmen
 	return nil
 }
 func (t AttachmentTarget) Download(ctx context.Context, staging *attachments.Repository, a domain.Attachment) (string, error) {
+	return t.DownloadProgress(ctx, staging, a, nil)
+}
+
+func (t AttachmentTarget) DownloadProgress(ctx context.Context, staging *attachments.Repository, a domain.Attachment, progress func(int64)) (string, error) {
 	if path, err := staging.Path(attachments.StagingWorkspace, a); err == nil {
 		return path, nil
 	}
@@ -145,6 +149,9 @@ func (t AttachmentTarget) Download(ctx context.Context, staging *attachments.Rep
 			return "", err
 		}
 		offset = out.Offset
+		if progress != nil {
+			progress(offset)
+		}
 	}
 	return staging.Path(attachments.StagingWorkspace, a)
 }

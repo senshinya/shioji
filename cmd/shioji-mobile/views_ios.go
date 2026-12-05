@@ -406,7 +406,11 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			} else if !historyVisual.sent && historyVisual.dispatch != nil {
 				dispatch := historyVisual.dispatch
 				dispatch()
-				detail, historyVisual = a.historyVisualDetail(detail, sid)
+				// A fork can replace the session as soon as it is dispatched.
+				// Finish painting this source frame with its suffix still faded.
+				if historyVisual.input.Restart || !historyVisual.sent {
+					detail, historyVisual = a.historyVisualDetail(detail, sid)
+				}
 			}
 			if historyVisual != nil && historyVisual.confirmed {
 				if historyVisual.confirmedAt.IsZero() {
