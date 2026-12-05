@@ -35,6 +35,34 @@ type transcriptPrefetch struct {
 	cancel    func()
 }
 
+type transcriptRefreshPosition struct {
+	thread     string
+	stale      *domain.HistoryWindow
+	sequence   int64
+	preserveAt time.Time
+}
+
+func (p *transcriptRefreshPosition) preserve(now time.Time, detail domain.SessionDetail, reconnecting bool, snapshotSequence int64) bool {
+	if p.thread != detail.Session.ThreadID {
+		*p = transcriptRefreshPosition{thread: detail.Session.ThreadID}
+	}
+	window := detail.History
+	switch {
+	case window == nil:
+		p.stale = nil
+	case (reconnecting || window.Invalidated) && detail.HasLoadedHistory():
+		p.stale = window
+		p.sequence = max(detail.Sequence, window.LiveSequence)
+	case p.stale != nil:
+		refreshed := p.stale.Invalidated || snapshotSequence > p.sequence && detail.Sequence > p.sequence
+		if refreshed && window.First <= p.stale.Last && window.Last > p.stale.Last {
+			p.preserveAt = now
+		}
+		p.stale = nil
+	}
+	return p.preserveAt == now
+}
+
 func (p *transcriptPrefetch) stop() {
 	p.direction = 0
 	if p.cancel != nil {

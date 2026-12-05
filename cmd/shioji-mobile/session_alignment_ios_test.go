@@ -114,11 +114,12 @@ func TestMobileReconnectCatchupGentlyRevealsNewTextAndToolsWithoutFadingRetained
 	tester.Frame()
 	a.model.Connected = true
 	a.model.ConnectionEpoch = "epoch-2"
+	a.model.Snapshot.Sequence = 5
 	a.model.Details[session.ID] = domain.SessionDetail{
 		Session:       session,
-		Sequence:      5,
+		Sequence:      detail.Sequence,
 		HistoryLoaded: true,
-		History:       &domain.HistoryWindow{First: 1, Last: 5},
+		History:       &domain.HistoryWindow{First: 1, Last: 5, LiveSequence: 5},
 		Turns:         []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionCompleted}},
 		Items:         catchupItems,
 	}

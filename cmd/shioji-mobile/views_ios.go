@@ -583,7 +583,16 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		snapshot: detail.Sequence, activation: a.replyActivation}
 	// UIKit keeps a pushed page mounted while another view is in front.
 	front := parent == nil || parent != a.chat || c.WindowActive()
-	state.FollowEnd = !newer
+	refreshPosition := ui.Local(frame, "history-refresh-position", func() transcriptRefreshPosition {
+		return transcriptRefreshPosition{}
+	})
+	// The catalog and refreshed page can arrive in the same frame. Remember
+	// the cached window during reconnect even if no invalidated frame is drawn.
+	reconnecting := !a.model.Connected || a.connectionPhase() == app.ConnectionSyncing
+	// Pause end following for the layout that installs a refreshed page with
+	// appended history. The list keeps its keyed reading anchor and can follow
+	// the end again once the reader scrolls to the new messages.
+	state.FollowEnd = !refreshPosition.preserve(c.Now(), detail, reconnecting, a.model.Snapshot.Sequence) && !newer
 	reading := a.model.HistoryReads[sid]
 	motionAllowed := find == nil && !session.Archived && !session.ReadOnlyHistory() &&
 		a.model.Connected && detail.HasLoadedHistory() && (detail.History == nil || !detail.History.Invalidated && !newer) &&

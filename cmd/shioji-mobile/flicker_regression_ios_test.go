@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -701,6 +702,75 @@ func TestMobileResumeUpdatesTranscriptWithoutFading(t *testing.T) {
 		t.Fatal("the replaced history page is still visible")
 	}
 	assertSteady(replaced)
+}
+
+func TestMobileReconnectHistoryRefreshKeepsVisibleTailPosition(t *testing.T) {
+	const marker = "Last reply before suspension"
+	session := domain.Session{ID: "s1", ThreadID: "th1", Status: domain.ExecutionCompleted}
+	var items []domain.Item
+	for i := int64(1); i <= 24; i++ {
+		items = append(items, domain.Item{
+			ID: fmt.Sprintf("reply-%d", i), Order: i, Kind: "assistant",
+			Text: fmt.Sprintf("Reply %d", i), Final: true,
+		})
+	}
+	items[11].Text = marker
+	cached := domain.SessionDetail{
+		Session: session, Sequence: 12, HistoryLoaded: true,
+		History: &domain.HistoryWindow{First: 1, Last: 12},
+		Items:   items[:12],
+	}
+	a := newAlignmentTestApp(session, cached)
+	m := a.model
+	a.endpoint = mobileclient.Endpoint{DeviceID: m.Snapshot.DeviceID, Address: "fixture.local"}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Children(func() {
+			detail := m.Details[session.ID]
+			a.renderTranscript(c.Key("body"), nil, session, detail, true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			a.conversationTopOverlay(c, nil, session, detail, nil, false, true, true)
+		})
+	}, 390, 420)
+	tester.Advance(time.Second)
+	before, ok := tester.Find(marker)
+	if !ok || !a.history[session.ID].FollowingEnd() {
+		t.Fatalf("expected to start at the cached tail: %v", tester.Texts())
+	}
+
+	m.Connected, m.ConnectionEpoch, m.ConnectionPhase = false, "", app.ConnectionUnavailable
+	tester.Frame()
+	tester.Advance(time.Second)
+	if !tester.HasText("连接不可用") {
+		t.Fatal("connection notice never appeared")
+	}
+
+	m.Connected, m.ConnectionEpoch, m.ConnectionPhase = true, "epoch-2", app.ConnectionIdle
+	snapshot := m.Snapshot
+	snapshot.Sequence = 24
+	m.ApplySnapshot(snapshot)
+	read := m.BeginHistoryRead(session.ID)
+	// A fast worker can deliver both updates before the next UI frame.
+	fresh := cached
+	fresh.Sequence, fresh.Items = 24, items
+	fresh.History = &domain.HistoryWindow{First: 1, Last: 24}
+	if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	for _, step := range []time.Duration{0, 16 * time.Millisecond, 80 * time.Millisecond, time.Second} {
+		tester.Advance(step)
+		got, ok := tester.Find(marker)
+		if !ok || math.Abs(float64(got.Y-before.Y)) > 1 {
+			t.Fatalf("reading position shifted on reconnect: before=%v after=%v rows=%v", before, got, tester.Texts())
+		}
+	}
+	if tester.HasText("连接不可用") {
+		t.Fatal("old connection notice remained after recovery")
+	}
+	a.history[session.ID].ScrollToEnd()
+	tester.Frame()
+	if !tester.HasText("Reply 24") {
+		t.Fatalf("caught-up history is unreachable: %v", tester.Texts())
+	}
 }
 
 func TestMobileInvalidatedTranscriptCompletesItsBackgroundRead(t *testing.T) {
