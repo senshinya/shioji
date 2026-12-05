@@ -13,9 +13,8 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 command = ['go', 'list', '-deps', '-json']
 if args.mobile_output:
-    output = subprocess.check_output(command + ['./cmd/shioji-worker'], cwd=root, text=True)
-    output += subprocess.check_output(command + ['./cmd/shioji-mobile'], cwd=root, text=True,
-                                      env={**os.environ, 'GOOS': 'ios', 'GOARCH': 'arm64', 'CGO_ENABLED': '1'})
+    output = subprocess.check_output(command + ['./cmd/shioji-mobile'], cwd=root, text=True,
+                                     env={**os.environ, 'GOOS': 'ios', 'GOARCH': 'arm64', 'CGO_ENABLED': '1'})
 else:
     output = subprocess.check_output(command + ['./cmd/shioji', './cmd/shioji-worker'], cwd=root, text=True)
 decoder = json.JSONDecoder()

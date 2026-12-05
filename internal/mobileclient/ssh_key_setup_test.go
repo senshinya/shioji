@@ -61,7 +61,7 @@ func TestPasswordEnrollmentAuthorizesOnlyTheReviewedHost(t *testing.T) {
 	enroll := func(endpoint Endpoint, secret string) error {
 		return endpoint.AuthorizeKeyWithPassword(ctx, phone, nil, secret)
 	}
-	if _, _, err := endpoint.Bootstrap(ctx, phone, nil, nil); !errors.Is(err, ErrSSHKeyRejected) {
+	if _, _, err := endpoint.Bootstrap(ctx, phone, nil); !errors.Is(err, ErrSSHKeyRejected) {
 		t.Fatalf("unapproved key did not produce an enrollment error: %v", err)
 	}
 	replaced := endpoint

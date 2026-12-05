@@ -248,7 +248,7 @@ Avoid unnecessary secondary labels and descriptions. Let the layout do the expla
 
 ### 移动端验收
 
-- 使用 `packaging/build-mobile.sh ios/simulator` 构建包含执行服务安装包的移动端。发布时可用 `SHIOJI_MOBILE_WORKER` 传入已经签名的同版 Apple Silicon Worker。iOS 只读取包内资源，由通过主机指纹验证的目标 Mac 校验摘要和签名后安装。仅确认服务缺失并点击安装才上传，已绑定设备添加连接路径时只接受原 Worker 身份。
+- 使用 `packaging/build-mobile.sh ios/simulator` 构建移动端。移动端不内置 macOS 执行服务或后台宿主，也不从移动端远程安装、迁移或升级目标 Mac 上的 Worker；目标 Mac 缺失或版本过旧时提示在目标 Mac 上安装／更新 Shioji 后重新检查，已绑定设备添加连接路径时只接受原 Worker 身份。
 - 用生产控制器和确定性的设备、Worker 与 Agent 夹具建立可独立复位的原生离线场景。覆盖共享控件的各个宿主，测试从明确场景入口开始，等待可观测状态，避免固定延时。保留系统签名与模拟器隔离，验收不要使用用户凭据、生产设备或云连接。
 - 首轮原生实现覆盖会话列表、会话与输入框，以及 iPad 双栏。每个页面按画板对应的 iPhone 或 iPad 尺寸、内容、主题和状态截取原生截图，并排核对 App 自绘区域和系统控件。重点检查标题与返回按钮的间距、浮层遮挡与材质、键盘避让、分栏折叠及选中态。修正可见偏差后再标记视觉验收通过。
 - iPhone 和 iPad 都检查浅／深色静态状态、原生返回手势、搜索和键盘、窄窗切换、审阅与断线保留。动态交互提供原生录像，另外核对中文、英文及混排对齐和 IME。HTML 画板可验证布局与演示路径，模拟器验收用于原生渲染、手势和键盘，真实设备接纳另行验证。

@@ -1,3 +1,5 @@
+//go:build darwin && !ios
+
 package transport
 
 import (
@@ -10,22 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"shioji/internal/supervisor"
 )
-
-type WorkerInfo struct {
-	Migration *domain.WorkerMigrationStatus `json:"migration,omitempty"`
-	Legacy    *domain.LegacyWorkerInfo      `json:"legacy,omitempty"`
-	Build     *domain.WorkerBuild           `json:"build,omitempty"`
-	Home      string                        `json:"home"`
-	Directory string                        `json:"directory"`
-	Worker    string                        `json:"worker"`
-	DeviceID  string                        `json:"deviceId"`
-	Minor     int                           `json:"minor"`
-	Started   bool                          `json:"started"`
-}
 
 // Resolve after the worker has prepared its owning user's launch environment.
 // A GUI PATH must not pin a different installation before that discovery.

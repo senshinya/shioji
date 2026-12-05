@@ -277,7 +277,7 @@ final class ShiojiMobileUITests: XCTestCase {
         for (route, formLabel, actionLabel) in [
             ("pair", "主机", "检查连接"),
             ("verify", "密钥类型", "取消"),
-            ("worker-setup", "尚未安装", "安装执行服务"),
+            ("worker-setup", "尚未安装", "重新检查"),
         ] {
             XCTContext.runActivity(named: route) { _ in
                 let app = launch("--preview-board-" + route)
@@ -1151,7 +1151,7 @@ final class ShiojiMobileUITests: XCTestCase {
 
     func testRemoteSetupReviewBoards() {
         captureBoards([
-            ("ssh-auth", "验证 SSH 登录"), ("worker-setup", "安装执行服务"), ("agent-config", "开始登录"),
+            ("ssh-auth", "验证 SSH 登录"), ("worker-setup", "重新检查"), ("agent-config", "开始登录"),
             ("directory-picker", "选择此目录"), ("tailnet-setup", "在浏览器授权"), ("device-health", "清理缓存"),
             ("hook-review", "信任所选"), ("port-forwards", "建立转发"), ("import-session", "导入所选会话"),
         ])
@@ -3559,181 +3559,22 @@ final class ShiojiMobileUITests: XCTestCase {
         capture("Another device keeps its separate login item", app: app)
     }
 
-    func testWorkerUpgradeCanWaitCancelAndResumeFromItsReceipt() {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            XCUIDevice.shared.orientation = .landscapeLeft
-        }
-        let app = launch("--preview-board-worker-upgrade")
-        let upgrade = app.buttons["准备并升级"]
-        XCTAssertTrue(upgrade.waitForExistence(timeout: 8))
-        capture("Worker update available", app: app)
-        upgrade.tap()
-        let cancel = app.buttons["取消升级"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        let status = app.buttons["检查升级状态"]
-        XCTAssertTrue(status.exists)
-        capture("Worker update waiting", app: app)
-        cancel.tap()
-        XCTAssertTrue(upgrade.waitForExistence(timeout: 5))
-        upgrade.tap()
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
-        status.tap()
-        XCTAssertTrue(app.buttons["配置远程 Agent"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["升级已完成"].exists)
-        capture("Worker update completed", app: app)
-    }
-
-    func testWorkerUpgradeConfirmsStoppingAndMigratingWithSystemAlerts() {
-        let app = launch("--preview-board-worker-upgrade")
-        XCTAssertTrue(app.buttons["准备并升级"].waitForExistence(timeout: 8))
-        app.buttons["准备并升级"].tap()
-        let stop = app.buttons["停止任务并升级"]
-        XCTAssertTrue(stop.waitForExistence(timeout: 5))
-        stop.tap()
-        let stopAlert = app.alerts["停止任务并升级？"]
-        XCTAssertTrue(stopAlert.waitForExistence(timeout: 5))
-        stopAlert.buttons["取消"].tap()
-        XCTAssertTrue(app.staticTexts["等待空闲"].exists)
-        stop.tap()
-        XCTAssertTrue(stopAlert.waitForExistence(timeout: 5))
-        stopAlert.buttons["停止任务并升级"].tap()
-        XCTAssertTrue(app.staticTexts["升级已完成"].waitForExistence(timeout: 5))
-        app.terminate()
-
-        let migrate = launch("--preview-board-worker-schema-upgrade")
-        XCTAssertTrue(migrate.buttons["准备并升级"].waitForExistence(timeout: 8))
-        migrate.buttons["准备并升级"].tap()
-        let migrateAlert = migrate.alerts["备份并迁移设备数据库？"]
-        XCTAssertTrue(migrateAlert.waitForExistence(timeout: 5))
-        capture("Worker migration confirmation", app: migrate)
-        migrateAlert.buttons["备份并迁移"].tap()
-        XCTAssertTrue(migrate.staticTexts["等待空闲"].waitForExistence(timeout: 5))
-        XCTAssertFalse(migrate.buttons["停止任务并升级"].exists)
-    }
-
-    func testNewDeviceInstallsOnlyAfterSSHCredentialsAreVerified() {
+    func testNewDeviceChecksWorkerOnlyAfterSSHCredentialsAreVerified() {
         let app = launch("--preview-board-verify")
         let trust = app.buttons["信任并继续"]
         XCTAssertTrue(trust.waitForExistence(timeout: 8))
         trust.tap()
         let verify = app.buttons["验证 SSH 登录"]
         XCTAssertTrue(verify.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["安装执行服务"].exists)
+        XCTAssertFalse(app.buttons["重新检查"].exists)
         verify.tap()
-        let install = app.buttons["安装执行服务"]
-        XCTAssertTrue(install.waitForExistence(timeout: 5))
+        let recheck = app.buttons["重新检查"]
+        XCTAssertTrue(recheck.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["配置远程 Agent"].exists)
         capture("Missing worker after SSH verification", app: app)
-        install.tap()
+        recheck.tap()
         XCTAssertTrue(app.buttons["配置远程 Agent"].waitForExistence(timeout: 5))
-        capture("Installed worker is ready", app: app)
-    }
-
-    func testLegacyServiceMigrationReconnectsToTheOriginalDevice() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHIOJI_LEGACY_MIGRATION_FIXTURE"] == "1")
-        let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        XCUIDevice.shared.orientation = tablet ? .landscapeLeft : .portrait
-        continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "ai.shioji.mobile")
-        app.launch()
-        let devices = app.buttons["设备"].firstMatch
-        XCTAssertTrue(devices.waitForExistence(timeout: 8))
-        devices.tap()
-        let worker = app.buttons["Shioji Worker"].firstMatch
-        let env = ProcessInfo.processInfo.environment
-        if let port = env["SHIOJI_LEGACY_SSH_PORT"], let user = env["SHIOJI_LEGACY_SSH_USER"], let fingerprint = env["SHIOJI_LEGACY_SSH_FINGERPRINT"] {
-            let add = app.buttons["添加设备"].firstMatch
-            XCTAssertTrue(add.waitForExistence(timeout: 8))
-            add.tap()
-            let host = app.textFields["主机"].firstMatch
-            XCTAssertTrue(host.waitForExistence(timeout: 6))
-            host.tap()
-            app.typeText("127.0.0.1")
-            let portField = app.textFields["端口"].firstMatch
-            portField.tap()
-            app.typeKey("a", modifierFlags: .command)
-            app.typeText(port)
-            XCTAssertEqual(portField.value as? String, port)
-            app.textFields["用户名"].firstMatch.tap()
-            app.typeText(user + "\n")
-            let trust = app.buttons["信任并继续"].firstMatch
-            XCTAssertTrue(trust.waitForExistence(timeout: 12))
-            XCTAssertTrue(app.staticTexts[fingerprint].waitForExistence(timeout: 6))
-            trust.tap()
-            let verify = app.buttons["验证 SSH 登录"].firstMatch
-            XCTAssertTrue(verify.waitForExistence(timeout: 8))
-            verify.tap()
-        } else {
-            let device = app.buttons["旧版迁移验收设备"].firstMatch
-            XCTAssertTrue(device.waitForExistence(timeout: 8))
-            device.tap()
-            XCTAssertTrue(worker.waitForExistence(timeout: 8))
-            worker.tap()
-            let check = app.buttons["检查连接"].firstMatch
-            XCTAssertTrue(check.waitForExistence(timeout: 8))
-            check.tap()
-        }
-        let inspect = app.buttons["检查旧版服务"].firstMatch
-        capture("Legacy SSH endpoint checked", app: app)
-        XCTAssertTrue(inspect.waitForExistence(timeout: 12), "Legacy service should offer the migration flow")
-        inspect.tap()
-        let migrate = app.buttons["停止旧版并迁移"].firstMatch
-        XCTAssertTrue(migrate.waitForExistence(timeout: 30))
-        migrate.tap()
-        let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 6))
-        capture("Confirming migration of the verified legacy worker", app: app)
-        alert.buttons["取消"].tap()
-        XCTAssertTrue(migrate.waitForExistence(timeout: 5))
-        XCTAssertTrue(migrate.isEnabled)
-        migrate.tap()
-        XCTAssertTrue(alert.waitForExistence(timeout: 6))
-        alert.buttons["开始迁移"].tap()
-        app.terminate()
-
-        app.launch()
-        XCTAssertTrue(devices.waitForExistence(timeout: 8))
-        devices.tap()
-        let receipt = app.buttons["执行服务迁移"].firstMatch
-        XCTAssertTrue(receipt.waitForExistence(timeout: 8), "The migration must keep a restartable receipt")
-        receipt.tap()
-        let connect = app.buttons["连接设备"].firstMatch
-        let recheck = app.buttons["重新检查"].firstMatch
-        let recovered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            connect.exists || recheck.exists
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [recovered], timeout: 35), .completed, app.debugDescription)
-        if recheck.exists {
-            // The app may close before the SSH start is accepted. The same
-            // receipt is queried, then a fresh start needs explicit approval.
-            XCTAssertTrue(app.staticTexts["迁移状态待核对"].firstMatch.exists)
-            recheck.tap()
-            XCTAssertTrue(migrate.waitForExistence(timeout: 12))
-            migrate.tap()
-            XCTAssertTrue(alert.waitForExistence(timeout: 6))
-            alert.buttons["开始迁移"].tap()
-        }
-        XCTAssertTrue(connect.waitForExistence(timeout: 35), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["迁移已完成"].firstMatch.exists)
-        capture("The original device is verified after relaunch", app: app)
-        connect.tap()
-        if env["SHIOJI_LEGACY_SSH_PORT"] != nil {
-            XCTAssertTrue(app.navigationBars["远程 Agent"].firstMatch.waitForExistence(timeout: 12))
-            app.navigationBars["远程 Agent"].buttons["BackButton"].firstMatch.tap()
-        } else {
-            XCTAssertTrue(worker.waitForExistence(timeout: 12))
-            app.navigationBars["旧版迁移验收设备"].buttons["BackButton"].firstMatch.tap()
-        }
-        let sessions = app.buttons["会话"].firstMatch
-        XCTAssertTrue(sessions.waitForExistence(timeout: 8))
-        sessions.tap()
-        let preserved = app.buttons["保留旧版会话"].firstMatch
-        XCTAssertTrue(preserved.waitForExistence(timeout: 15), app.debugDescription)
-        preserved.tap()
-        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Legacy reply retained.")).firstMatch
-        XCTAssertTrue(reply.waitForExistence(timeout: 12))
-        XCTAssertEqual(app.textFields["消息"].firstMatch.value as? String, "Unsent draft retained.")
-        capture("Reading the original conversation on the migrated worker", app: app)
+        capture("Verified worker is ready", app: app)
     }
 
     func testNotificationSettingsUseSystemPermissionAndSendATest() throws {
@@ -3824,80 +3665,6 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertNotEqual(sound.isSelected, originalSound)
         permission.tap()
         XCTAssertFalse(testNotice.isEnabled)
-    }
-
-    func testOlderSafeWorkerFinishesPreparationBeforeAgentSetup() throws {
-        let env = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(env["SHIOJI_SERVICE_PREPARATION_FIXTURE"] == "1")
-        let port = try XCTUnwrap(env["SHIOJI_LEGACY_SSH_PORT"])
-        let user = try XCTUnwrap(env["SHIOJI_LEGACY_SSH_USER"])
-        let fingerprint = try XCTUnwrap(env["SHIOJI_LEGACY_SSH_FINGERPRINT"])
-        XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
-        continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "ai.shioji.mobile")
-        app.launch()
-        let devices = app.buttons["设备"].firstMatch
-        XCTAssertTrue(devices.waitForExistence(timeout: 8))
-        devices.tap()
-        let add = app.buttons["添加设备"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 8))
-        add.tap()
-        let host = app.textFields["主机"].firstMatch
-        XCTAssertTrue(host.waitForExistence(timeout: 6))
-        host.tap()
-        app.typeText("127.0.0.1")
-        let portField = app.textFields["端口"].firstMatch
-        let defaultPort = try XCTUnwrap(portField.value as? String)
-        portField.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
-        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: defaultPort.count) + port)
-        XCTAssertEqual(portField.value as? String, port)
-        app.textFields["用户名"].firstMatch.tap()
-        app.typeText(user + "\n")
-        let trust = app.buttons["信任并继续"].firstMatch
-        XCTAssertTrue(trust.waitForExistence(timeout: 12))
-        XCTAssertTrue(app.staticTexts[fingerprint].waitForExistence(timeout: 6))
-        trust.tap()
-        let verify = app.buttons["验证 SSH 登录"].firstMatch
-        XCTAssertTrue(verify.waitForExistence(timeout: 8))
-        verify.tap()
-        let prepare = app.buttons["准备更新"].firstMatch
-        let configure = app.buttons["配置远程 Agent"].firstMatch
-        let recognized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            prepare.exists || configure.exists
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [recognized], timeout: 12), .completed, app.debugDescription)
-        capture("Older safe service before preparation", app: app)
-        XCTAssertTrue(prepare.exists, "A service without Agent configuration must be prepared first")
-        XCTAssertFalse(configure.exists)
-        prepare.tap()
-        if env["SHIOJI_PREPARATION_BUSY"] == "1" {
-            XCTAssertTrue(app.staticTexts["等待设备空闲"].firstMatch.waitForExistence(timeout: 15))
-            XCTAssertFalse(configure.exists)
-            capture("Waiting for the owning worker to finish its work", app: app)
-            app.terminate()
-            app.launch()
-            XCTAssertTrue(devices.waitForExistence(timeout: 8))
-            devices.tap()
-            let receipt = app.buttons["执行服务准备"].firstMatch
-            XCTAssertTrue(receipt.waitForExistence(timeout: 8))
-            receipt.tap()
-        }
-        XCTAssertTrue(configure.waitForExistence(timeout: 45), app.debugDescription)
-        capture("Agent configuration is available after protocol verification", app: app)
-        configure.tap()
-        let agents = app.navigationBars["远程 Agent"].firstMatch
-        XCTAssertTrue(agents.waitForExistence(timeout: 12))
-        agents.buttons["BackButton"].firstMatch.tap()
-        let conversations = app.buttons["会话"].firstMatch
-        XCTAssertTrue(conversations.waitForExistence(timeout: 8))
-        conversations.tap()
-        let conversation = app.buttons["保留旧版会话"].firstMatch
-        XCTAssertTrue(conversation.waitForExistence(timeout: 15))
-        conversation.tap()
-        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Legacy reply retained.")).firstMatch
-        XCTAssertTrue(reply.waitForExistence(timeout: 12))
-        XCTAssertEqual(app.textFields["消息"].firstMatch.value as? String, "Unsent draft retained.")
-        capture("Opening the original conversation after service preparation", app: app)
     }
 
     func testCommandApprovalStaysInConversation() {

@@ -255,16 +255,13 @@ type sshCallbackStream struct {
 func (s *sshCallbackStream) Close() error { return s.client.Close() }
 
 // Bootstrap checks a pinned SSH login for its existing Shioji worker. A route
-// for a known device can only connect to that identity and cannot install a new one.
-func (e Endpoint) Bootstrap(ctx context.Context, signer ssh.Signer, route RouteDial, artifact transport.WorkerArtifact) (Endpoint, transport.WorkerInfo, error) {
+// for a known device can only connect to that identity.
+func (e Endpoint) Bootstrap(ctx context.Context, signer ssh.Signer, route RouteDial) (Endpoint, transport.WorkerInfo, error) {
 	if err := e.Validate(); err != nil {
 		return e, transport.WorkerInfo{}, err
 	}
-	if e.DeviceID != "" {
-		artifact = nil
-	}
 	remote := e.WorkerSSH(signer, route)
-	info, err := transport.BootstrapWorker(ctx, e.WorkerPath, e.StateDirectory, remote.Run, artifact)
+	info, err := transport.BootstrapWorker(ctx, e.WorkerPath, e.StateDirectory, remote.Run, nil)
 	if err != nil {
 		return e.legacyBootstrap(info, err)
 	}

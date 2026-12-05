@@ -1,6 +1,7 @@
 package diagram
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ var jsc struct {
 	err           error
 	create        func(uintptr) uintptr
 	release       func(uintptr)
+	globalContext func(uintptr) uintptr
 	stringCreate  func(string) uintptr
 	stringRelease func(uintptr)
 	evaluate      func(uintptr, uintptr, uintptr, uintptr, int32, *uintptr) uintptr
@@ -36,7 +38,13 @@ var jsc struct {
 	setProperty   func(uintptr, uintptr, uintptr, uintptr, uint32, *uintptr)
 	number        func(uintptr, uintptr, *uintptr) float64
 	makeNumber    func(uintptr, float64) uintptr
+	makeString    func(uintptr, uintptr) uintptr
 	measure       uintptr
+}
+
+var jscRuns struct {
+	mu sync.RWMutex
+	m  map[uintptr]context.Context
 }
 
 func loadJSC() {
@@ -47,6 +55,7 @@ func loadJSC() {
 	}
 	purego.RegisterLibFunc(&jsc.create, lib, "JSGlobalContextCreate")
 	purego.RegisterLibFunc(&jsc.release, lib, "JSGlobalContextRelease")
+	purego.RegisterLibFunc(&jsc.globalContext, lib, "JSContextGetGlobalContext")
 	purego.RegisterLibFunc(&jsc.stringCreate, lib, "JSStringCreateWithUTF8CString")
 	purego.RegisterLibFunc(&jsc.stringRelease, lib, "JSStringRelease")
 	purego.RegisterLibFunc(&jsc.evaluate, lib, "JSEvaluateScript")
@@ -58,8 +67,31 @@ func loadJSC() {
 	purego.RegisterLibFunc(&jsc.setProperty, lib, "JSObjectSetProperty")
 	purego.RegisterLibFunc(&jsc.number, lib, "JSValueToNumber")
 	purego.RegisterLibFunc(&jsc.makeNumber, lib, "JSValueMakeNumber")
+	purego.RegisterLibFunc(&jsc.makeString, lib, "JSValueMakeString")
 	// One callback for the process, never one per diagram/context/window.
 	jsc.measure = purego.NewCallback(measureText)
+}
+
+func registerJSCRun(jsCtx uintptr, goCtx context.Context) {
+	jscRuns.mu.Lock()
+	if jscRuns.m == nil {
+		jscRuns.m = make(map[uintptr]context.Context)
+	}
+	jscRuns.m[jsCtx] = goCtx
+	jscRuns.mu.Unlock()
+}
+
+func unregisterJSCRun(jsCtx uintptr) {
+	jscRuns.mu.Lock()
+	delete(jscRuns.m, jsCtx)
+	jscRuns.mu.Unlock()
+}
+
+func lookupJSCRun(jsCtx uintptr) context.Context {
+	jscRuns.mu.RLock()
+	goCtx := jscRuns.m[jsCtx]
+	jscRuns.mu.RUnlock()
+	return goCtx
 }
 
 func jsText(ctx, value uintptr) (string, error) {
@@ -81,11 +113,19 @@ func jsText(ctx, value uintptr) (string, error) {
 	return string(data[:count-1]), nil
 }
 
-func measureText(ctx, _ uintptr, _ uintptr, count uintptr, values uintptr, _ uintptr) uintptr {
-	if count != 3 {
+func measureText(ctx, _ uintptr, _ uintptr, count uintptr, values *uintptr, exception *uintptr) uintptr {
+	if goCtx := lookupJSCRun(jsc.globalContext(ctx)); goCtx != nil && goCtx.Err() != nil {
+		if exception != nil {
+			msg := jsc.stringCreate("canceled")
+			*exception = jsc.makeString(ctx, msg)
+			jsc.stringRelease(msg)
+		}
 		return jsc.makeNumber(ctx, 0)
 	}
-	args := unsafe.Slice((*uintptr)(unsafe.Pointer(values)), 3)
+	if count != 3 || values == nil {
+		return jsc.makeNumber(ctx, 0)
+	}
+	args := unsafe.Slice(values, 3)
 	text, err := jsText(ctx, args[0])
 	size := jsc.number(ctx, args[1], nil)
 	style := jsc.number(ctx, args[2], nil)
@@ -114,6 +154,15 @@ func diagramTextWidth(text string, size, style float64) float64 {
 }
 
 func evaluatePele(req Request) (string, error) {
+	return evaluatePeleContext(context.Background(), req)
+}
+
+func evaluatePeleContext(goCtx context.Context, req Request) (string, error) {
+	if goCtx != nil {
+		if err := goCtx.Err(); err != nil {
+			return "", err
+		}
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	jsc.once.Do(loadJSC)
@@ -125,16 +174,30 @@ func evaluatePele(req Request) (string, error) {
 		return "", errors.New("无法创建图表渲染环境")
 	}
 	defer jsc.release(ctx)
+	if goCtx != nil && goCtx.Done() != nil {
+		registerJSCRun(ctx, goCtx)
+		defer unregisterJSCRun(ctx)
+	}
 	name := jsc.stringCreate("nativeMeasure")
 	fn := jsc.makeFunction(ctx, name, jsc.measure)
 	jsc.setProperty(ctx, jsc.global(ctx), name, fn, 0, nil)
 	jsc.stringRelease(name)
 	eval := func(source string) (string, error) {
+		if goCtx != nil {
+			if err := goCtx.Err(); err != nil {
+				return "", err
+			}
+		}
 		script := jsc.stringCreate(source)
 		defer jsc.stringRelease(script)
 		var exception uintptr
 		value := jsc.evaluate(ctx, script, 0, 0, 1, &exception)
 		if exception != 0 {
+			if goCtx != nil {
+				if err := goCtx.Err(); err != nil {
+					return "", err
+				}
+			}
 			message, err := jsText(ctx, exception)
 			if err != nil {
 				return "", errors.New("无法解析 Mermaid 图表")
@@ -144,12 +207,23 @@ func evaluatePele(req Request) (string, error) {
 			}
 			return "", fmt.Errorf("%s", strings.TrimSpace(message))
 		}
+		if goCtx != nil {
+			if err := goCtx.Err(); err != nil {
+				return "", err
+			}
+		}
 		return jsText(ctx, value)
 	}
 	if _, err := eval(peleSource); err != nil {
 		return "", err
 	}
-	request, _ := json.Marshal(req)
-	quoted, _ := json.Marshal(string(request))
+	request, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	quoted, err := json.Marshal(string(request))
+	if err != nil {
+		return "", err
+	}
 	return eval("shiojiDiagram(" + string(quoted) + ")")
 }

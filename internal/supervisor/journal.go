@@ -1,3 +1,5 @@
+//go:build darwin && !ios
+
 // Package supervisor owns service control independently of the business writer.
 package supervisor
 

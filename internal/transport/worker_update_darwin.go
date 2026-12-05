@@ -1,3 +1,5 @@
+//go:build darwin && !ios
+
 package transport
 
 import (
@@ -104,13 +106,6 @@ func StageWorker(ctx context.Context, directory, binary string) (domain.WorkerBu
 	return VerifyStagedWorker(ctx, directory, info.BuildID)
 }
 
-func StagedWorkerPath(directory, buildID string) (string, error) {
-	digest, err := hex.DecodeString(buildID)
-	if err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != buildID {
-		return "", errors.New("执行服务构建标识无效")
-	}
-	return filepath.Join(directory, "updates", buildID, "shioji-worker"), nil
-}
 func VerifyStagedWorker(ctx context.Context, directory, buildID string) (domain.WorkerBuild, error) {
 	path, err := StagedWorkerPath(directory, buildID)
 	if err != nil {

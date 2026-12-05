@@ -197,7 +197,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		return
 	}
 	switch board {
-	case "ssh-auth", "worker-setup", "worker-upgrade", "worker-schema-upgrade", "agent-config", "agent-agy-quota", "directory-picker", "device-health", "hook-review", "port-forwards", "import-session", "device-paths":
+	case "ssh-auth", "worker-setup", "agent-config", "agent-agy-quota", "directory-picker", "device-health", "hook-review", "port-forwards", "import-session", "device-paths":
 		a.seedArtboardDevices()
 	case "message-search", "history-match", "session-actions", "session-archive", "session-archive-progress", "fork-session", "branch-switch", "attachment-transfer",
 		"schedule-list", "schedule-editor", "schedule-detail", "schedule-run":
@@ -723,18 +723,6 @@ func (a *mobileApp) openPreviewBoard(board string) {
 	case "worker-setup":
 		a.endpoint.HostFingerprint = "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8"
 		a.openVerifiedWorker(a.home, a.endpoint, nil)
-	case "worker-upgrade", "worker-schema-upgrade":
-		a.seedWorkerUpgrade()
-		if board == "worker-schema-upgrade" {
-			a.model.WorkerService.Build.Schema = 15
-			a.model.WorkerService.Available.Schema, a.model.WorkerService.Available.MigrationFrom = 16, 15
-		}
-		a.endpoint.HostFingerprint = "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8"
-		a.callUIKit("selectTab", map[string]int{"index": 1}, func(err error) {
-			if err == nil {
-				a.openWorker(a.devices)
-			}
-		})
 	case "agent-config", "agent-config-linked":
 		a.model.WorkerMinor = protocol.Minor
 		account := &domain.RuntimeAccount{Mode: "chatgpt", Label: "尚未登录", State: "required"}

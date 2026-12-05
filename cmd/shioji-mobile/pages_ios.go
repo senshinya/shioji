@@ -90,8 +90,6 @@ func (a *mobileApp) devicesView(c *ui.Context) {
 				oneLine(c, status, 13, statusInk).PassThrough()
 			}).Value(status + "，" + subtitle)
 		}
-		a.legacyMigrationRows(c)
-		a.servicePreparationRows(c)
 		mobileGroupHeading(c, "自动化")
 		mobileRow(c.Key("all-schedules"), "定时任务", "", "", clockSymbol, func() {
 			a.openSchedules(a.devices, "")

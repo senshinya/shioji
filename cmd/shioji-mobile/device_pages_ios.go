@@ -283,14 +283,6 @@ func (a *mobileApp) agentSetupNeedsPreparation() bool {
 }
 
 func (a *mobileApp) openWorker(parent *mygo.Window) {
-	if receipt, ok := a.legacyMigrations[a.endpoint.DeviceID]; ok {
-		a.openLegacyMigration(parent, receipt.Endpoint, transport.WorkerInfo{})
-		return
-	}
-	if preparation, ok := a.workerPreparations[a.endpoint.DeviceID]; ok {
-		a.openServicePreparation(parent, preparation)
-		return
-	}
 	var w *mygo.Window
 	var stop context.CancelFunc
 	req, background := mobileRequest{}, mobileRequest{}
@@ -300,10 +292,6 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 			scope = "SSH 身份已验证"
 		}
 		requiresPreparation := a.agentSetupNeedsPreparation()
-		if service := a.model.WorkerService; !requiresPreparation && service != nil && (service.Available != nil || service.OperationID != "") {
-			a.workerUpgradeView(c, w, scope, service, &req, &background)
-			return
-		}
 		state, detail := "尚未连接执行服务", "检查已保存的 SSH 连接和执行服务路径。"
 		if a.model.Connected {
 			state = "执行服务已就绪"
@@ -316,9 +304,12 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 			detail = "连接恢复后将自动核对执行服务状态。"
 		}
 		if requiresPreparation {
-			state, detail = "执行服务需要更新", "更新完成后即可配置远程 Agent。"
+			state, detail = "执行服务需要更新", "请在目标 Mac 上更新 Shioji 后重新检查。"
 		}
 		workerSetupView(c, a.deviceName(), scope, state, detail, &req, func() {
+			if service := a.model.WorkerService; service != nil && service.Build != nil {
+				mobileRow(c, "当前构建", "", app.WorkerBuildLabel(service.Build), nil, nil)
+			}
 			a.workerBackgroundControls(c, w, &background, req.busy)
 		}, func() {
 			if a.model.Connected && !requiresPreparation {
@@ -329,10 +320,10 @@ func (a *mobileApp) openWorker(parent *mygo.Window) {
 					actionTitle = "检查服务"
 				}
 				if requiresPreparation {
-					actionTitle = "更新执行服务"
+					actionTitle = "重新检查"
 				}
 				primaryAction(c, actionTitle, func() {
-					stop = a.runWorkerSetup(w, a.activeEndpoint(), nil, "", &req, func(verified mobileclient.Endpoint, _ *transport.WorkerInfo) {
+					stop = a.runWorkerSetup(w, a.activeEndpoint(), "", &req, func(verified mobileclient.Endpoint, _ *transport.WorkerInfo) {
 						if _, err := a.enrollDevice(verified); err != nil {
 							req.err = friendlyMobileError(err.Error())
 						}
@@ -477,7 +468,7 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 				workerStatus = label
 			}
 			if a.preview {
-				workerDetail, workerStatus = "当前 v0.6.1", "可更新"
+				workerDetail, workerStatus = "协议 2.60", "已连接"
 			} else if service := a.model.WorkerService; service != nil {
 				workerDetail, workerStatus = app.WorkerBuildLabel(service.Build), service.Label()
 			} else if a.model.WorkerMinor != 0 {
@@ -491,14 +482,7 @@ func (a *mobileApp) openDeviceHealth(parent *mygo.Window) {
 				}
 				mobileRow(c, "Agent 就绪状态", "", agentStatus, infoSymbol, nil)
 			}
-			workerAction := "查看执行服务"
-			if a.preview || a.model.WorkerService != nil && a.model.WorkerService.Phase == app.WorkerAvailable {
-				workerAction = "准备执行服务升级"
-			}
-			mobileRow(c, workerAction, "", "", downloadSymbol, func() {
-				if a.preview && a.model.WorkerService == nil {
-					a.seedWorkerUpgrade()
-				}
+			mobileRow(c, "查看执行服务", "", "", serverSymbol, func() {
 				a.openWorker(w)
 			})
 			req.status(c)

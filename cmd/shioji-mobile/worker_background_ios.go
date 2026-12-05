@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -9,7 +11,7 @@ import (
 	"shioji/internal/mobileclient"
 )
 
-func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window, req *mobileRequest, upgrading bool) {
+func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window, req *mobileRequest, disabled bool) {
 	if a.preview || a.endpoint.DeviceID == "" {
 		return
 	}
@@ -22,7 +24,7 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 		a.connectionPhase() == app.ConnectionWorkerUnavailable
 	busy := req.busy || state.State == "enabling" || state.State == "disabling"
 	submit := func(method string) {
-		a.workerUpgradeJob(parent, req, method, nil)
+		a.workerServiceJob(parent, req, method, nil)
 	}
 	mobileGroupHeading(c, "后台服务")
 	switch state.State {
@@ -35,7 +37,7 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 					method = "$background.enable"
 				}
 				submit(method)
-			}).Disabled(!ready || busy || upgrading)
+			}).Disabled(!ready || busy || disabled)
 		})
 	default:
 		status := "待核对"
@@ -62,4 +64,32 @@ func (a *mobileApp) workerBackgroundControls(c *ui.Context, parent *mygo.Window,
 		action(c.Key("background-refresh"), "重新检测后台服务", func() { submit("$background.status") }).
 			AlignSelf(ui.Start).PaddingX(0).Disabled(busy)
 	}
+}
+
+func (a *mobileApp) workerServiceJob(w *mygo.Window, req *mobileRequest, method string, input any) {
+	if req.busy || !a.pageCurrent(w) {
+		return
+	}
+	controller := a.controller
+	if controller == nil {
+		req.err = "请先连接执行设备"
+		w.Invalidate()
+		return
+	}
+	req.busy, req.err = true, ""
+	if !controller.Do(app.Job{Method: method, Input: input, ConnectionEpoch: a.model.ConnectionEpoch,
+		Apply: func(_ *app.Model, _ json.RawMessage, err error) {
+			req.busy = false
+			if !a.pageCurrent(w) || a.controller != controller {
+				return
+			}
+			if err != nil {
+				req.err = err.Error()
+			}
+			w.Invalidate()
+		},
+	}) {
+		req.busy, req.err = false, "请求繁忙，请稍后重试"
+	}
+	w.Invalidate()
 }

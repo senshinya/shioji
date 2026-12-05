@@ -175,7 +175,7 @@ exec "$target/Contents/MacOS/shioji-runtime" --action ` + shellQuote(action) + "
 		return status, err
 	}
 	if artifact == nil {
-		return status, errors.New("此客户端缺少签名后台宿主，请更新 Shioji")
+		return status, errors.New("目标 Mac 未找到已安装的 Shioji，请先在目标 Mac 上安装 Shioji")
 	}
 	content, digest, err := artifact(ctx)
 	if err != nil {

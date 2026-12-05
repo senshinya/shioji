@@ -175,6 +175,11 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 	if out, err := exec.CommandContext(ctx, "xcrun", link...).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("swiftc failed: %v\n%s", err, bytes.TrimSpace(out))
 	}
+	if !opts.debug {
+		if out, err := exec.CommandContext(ctx, "xcrun", "--sdk", t.sdkName, "strip", "-x", filepath.Join(bundle, exe)).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("strip failed: %v\n%s", err, bytes.TrimSpace(out))
+		}
+	}
 
 	if err := t.iosModules(ctx, c, tk, work, bundle, opts.debug); err != nil {
 		return "", err

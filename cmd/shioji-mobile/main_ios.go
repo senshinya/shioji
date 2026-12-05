@@ -39,10 +39,6 @@ type mobileShared struct {
 	evictedDetailsOrder       []string
 	focusedDeviceID           string
 	savedDevices              savedMobileDevices
-	legacyMigrations          map[string]mobileLegacyReceipt
-	legacyMigrationLoadError  error
-	workerPreparations        map[string]mobileServicePreparation
-	workerPreparationError    error
 	sessionPins               []app.SessionLocation
 	pinLoadError              error
 	navigationOrder           mobileclient.NavigationOrder
@@ -240,8 +236,6 @@ func main() {
 			a.loadLegacyEndpoint()
 			a.loadSavedDevices()
 			a.loadPreferences()
-			a.loadLegacyMigrations()
-			a.loadWorkerPreparations()
 			a.loadSessionPins()
 			a.loadSessionBrowsing()
 			a.loadTailnetLastPeers()
@@ -945,13 +939,6 @@ func (a *mobileApp) connect(endpoint mobileclient.Endpoint) {
 	var c *app.Controller
 	if paths := a.authenticatedPaths(a.savedDevice(endpoint.DeviceID), signer); endpoint.DeviceID != "" && len(paths) != 0 {
 		c = app.NewAuthenticatedDeviceController(a.directory, endpoint.DeviceID, endpoint.RouteID(), paths)
-		c.AuthenticatedRuntimeArtifact = bundledWorkerRuntimeArtifact
-		if path, err := bundledWorkerPath(); err == nil {
-			if build, err := mobileclient.InspectWorkerArtifact(path); err == nil && build.Lifecycle == 1 {
-				c.AuthenticatedWorkerBuild = &build
-				c.AuthenticatedWorkerArtifact = bundledWorkerArtifact
-			}
-		}
 	} else {
 		c = app.NewController(a.directory)
 		c.ExpectedDeviceID = endpoint.DeviceID

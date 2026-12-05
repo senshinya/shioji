@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,11 +14,10 @@ import (
 
 	"shioji/internal/app"
 	"shioji/internal/mobileclient"
-	"shioji/internal/runtimebuild"
 	"shioji/internal/transport"
 )
 
-func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoint, installer transport.WorkerArtifact, password string, req *mobileRequest,
+func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoint, password string, req *mobileRequest,
 	done func(mobileclient.Endpoint, *transport.WorkerInfo)) context.CancelFunc {
 	signer, err := a.identity()
 	if err != nil {
@@ -44,11 +40,7 @@ func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoin
 		var verified mobileclient.Endpoint
 		var info transport.WorkerInfo
 		if err == nil {
-			verified, info, err = endpoint.Bootstrap(ctx, signer, route, installer)
-		}
-		var preparation *app.ServicePreparation
-		if err == nil && info.Legacy == nil && info.Migration == nil && info.Minor < app.AgentSetupWorkerMinor {
-			preparation, err = planMobileServicePreparation(info)
+			verified, info, err = endpoint.Bootstrap(ctx, signer, route)
 		}
 		mygo.RunOnMain(func() {
 			if !a.pageCurrent(w) {
@@ -57,14 +49,12 @@ func (a *mobileApp) runWorkerSetup(w *mygo.Window, endpoint mobileclient.Endpoin
 			req.busy = false
 			switch {
 			case err == nil && (info.Legacy != nil || info.Migration != nil):
-				a.openLegacyMigration(w, verified, info)
-			case err == nil && a.workerPreparations[verified.DeviceID].Preparation.ID != "":
-				a.openServicePreparation(w, a.workerPreparations[verified.DeviceID])
-			case err == nil && preparation != nil:
-				a.openServicePreparation(w, mobileServicePreparation{Endpoint: verified, Preparation: *preparation})
+				req.err = "目标 Mac 上的执行服务版本过旧，请在目标 Mac 上更新 Shioji 后重新检查。"
+			case err == nil && info.Minor < app.AgentSetupWorkerMinor:
+				req.err = "目标 Mac 上的执行服务需要更新，请在目标 Mac 上更新 Shioji 后重新检查。"
 			case err == nil:
 				done(verified, &info)
-			case installer == nil && endpoint.DeviceID == "" && errors.Is(err, transport.ErrWorkerMissing):
+			case endpoint.DeviceID == "" && errors.Is(err, transport.ErrWorkerMissing):
 				done(endpoint, nil)
 			case errors.Is(err, mobileclient.ErrSSHKeyRejected) && enrolling:
 				req.err = "公钥已写入，但目标 Mac 未接受。请检查目标帐户的 SSH 公钥登录设置。"
@@ -99,7 +89,7 @@ func (a *mobileApp) openSSHCredentials(parent *mygo.Window, endpoint mobileclien
 		}
 		secret := password
 		password = ""
-		stop = a.runWorkerSetup(w, endpoint, nil, secret, &req, func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
+		stop = a.runWorkerSetup(w, endpoint, secret, &req, func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
 			a.openVerifiedWorker(w, verified, info)
 		})
 	}
@@ -208,24 +198,26 @@ func (a *mobileApp) openVerifiedWorker(parent *mygo.Window, endpoint mobileclien
 		}
 	}
 	w = a.page("执行服务", func(c *ui.Context) {
-		state, detail := "尚未安装", "通过已验证的 SSH 连接安装已签名的执行服务。安装完成后即可配置远程 Agent。"
+		state, detail := "尚未安装", "请在目标 Mac 上安装并启动 Shioji，然后重新检查。"
 		if worker != nil {
 			state = "执行服务已就绪"
 			detail = fmt.Sprintf("协议 2.%d · 保留设备身份、工作区与会话。", worker.Minor)
 		}
 		workerSetupView(c, name, "SSH 身份已验证", state, detail, &req, nil, func() {
 			if worker == nil {
-				primaryAction(c, "安装执行服务", func() {
+				primaryAction(c, "重新检查", func() {
 					if a.preview {
 						worker = &transport.WorkerInfo{Minor: 50}
 						w.Invalidate()
 						return
 					}
-					stop = a.runWorkerSetup(w, endpoint, bundledWorkerArtifact, "", &req,
+					stop = a.runWorkerSetup(w, endpoint, "", &req,
 						func(verified mobileclient.Endpoint, info *transport.WorkerInfo) {
 							endpoint, worker = verified, info
-							if err := register(verified); err != nil {
-								req.err = err.Error()
+							if info != nil {
+								if err := register(verified); err != nil {
+									req.err = err.Error()
+								}
 							}
 						})
 				}).Disabled(req.busy)
@@ -265,43 +257,4 @@ func (a *mobileApp) configureVerifiedRemoteAgent(w *mygo.Window, endpoint mobile
 			dev.openRemoteAgents(a.devices)
 		}
 	})
-}
-
-// These assets are part of the signed iOS bundle. The remote bootstrap checks
-// the digest and the Mach-O code signature again before starting the service.
-func bundledWorkerArtifact(_ context.Context) (io.ReadCloser, string, error) {
-	path, err := bundledWorkerPath()
-	if err != nil {
-		return nil, "", err
-	}
-	file, digest, err := mobileclient.OpenWorkerArtifact(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", errors.New("此版本未包含安装包，请在目标 Mac 安装 Shioji 后重新验证")
-	}
-	return file, digest, err
-}
-
-func bundledWorkerPath() (string, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(executable), "worker-macos-arm64.data"), nil
-}
-
-func bundledWorkerRuntimeArtifact(_ context.Context) (io.ReadCloser, string, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return nil, "", err
-	}
-	path := filepath.Join(filepath.Dir(executable), "worker-runtime-macos-arm64.data")
-	digest, err := runtimebuild.Digest(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", errors.New("此版本未包含签名后台宿主，请更新 Shioji")
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	file, err := os.Open(path)
-	return file, digest, err
 }

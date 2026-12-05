@@ -495,16 +495,23 @@ func (p *Painter) drawSVG(s *SVG, box Rect, fit Fit, pos [2]float32, radius [4]f
 	}
 	d := p.snap(dst)
 	w, h := int(d.W), int(d.H)
-	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+	if w <= 0 || h <= 0 {
 		return
+	}
+	const maxSVGPicture = 4096
+	rw, rh := w, h
+	if rw > maxSVGPicture || rh > maxSVGPicture {
+		scale := float64(maxSVGPicture) / float64(max(rw, rh))
+		rw = max(1, int(math.Round(float64(rw)*scale)))
+		rh = max(1, int(math.Round(float64(rh)*scale)))
 	}
 	if !s.doc.UsesCurrentColor() {
 		current = Color{}
 	}
 	// Pictures are bitmaps in sRGB: current draws there as its nearest
 	// sRGB color.
-	img := p.rt.picture(pictureKey{s: s, w: w, h: h, color: current.SRGB(), stretch: fit == FillBox, dark: s.darkIn(p.Theme().Dark)})
-	op := scene.Op{Kind: scene.OpImage, Rect: d, Radii: p.radii(radius), Continuous: continuousCorners, Image: img, Src: scene.Rect{W: float32(w), H: float32(h)}, Opacity: p.opacity, Grayscale: gray}
+	img := p.rt.picture(pictureKey{s: s, w: rw, h: rh, color: current.SRGB(), stretch: fit == FillBox, dark: s.darkIn(p.Theme().Dark)})
+	op := scene.Op{Kind: scene.OpImage, Rect: d, Radii: p.radii(radius), Continuous: continuousCorners, Image: img, Src: scene.Rect{W: float32(rw), H: float32(rh)}, Opacity: p.opacity, Grayscale: gray}
 	if fit != FillBox {
 		// Only what falls in the box shows: of Cover and NaturalSize, or
 		// placed past its edges (ObjectPosition).
@@ -512,7 +519,9 @@ func (p *Painter) drawSVG(s *SVG, box Rect, fit Fit, pos [2]float32, radius [4]f
 		if b.W <= 0 || b.H <= 0 {
 			return
 		}
-		op.Rect, op.Src = b, scene.Rect{X: b.X - d.X, Y: b.Y - d.Y, W: b.W, H: b.H}
+		sx, sy := float32(rw)/d.W, float32(rh)/d.H
+		op.Rect = b
+		op.Src = scene.Rect{X: (b.X - d.X) * sx, Y: (b.Y - d.Y) * sy, W: b.W * sx, H: b.H * sy}
 	}
 	p.add(op)
 }

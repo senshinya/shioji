@@ -260,3 +260,8 @@ relaunching via `/usr/bin/open` (without `-n`, preserving the Dock tile), and
 cleans up the staging directory. This avoids corrupting macOS Local Network
 privacy (`nehelper` UUID cache) across app upgrades. Covered by
 `updater_validation_test.go`.
+
+`ui/svg.go`: `drawSVG` proportionally clamps oversized SVG rasterization to
+4096 px per side and maps `OpImage.Src` into the clamped texture instead of
+dropping tall or zoomed diagrams on 3x displays. Covered by
+`ui/svg_oversize_test.go`.
