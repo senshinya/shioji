@@ -14,6 +14,7 @@ import (
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
 )
 
@@ -290,7 +291,7 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 }
 
 func isMobileSelectionQuote(a domain.Attachment) bool {
-	return a.Kind == domain.QuotedExcerptResource && strings.HasPrefix(a.SourcePath, "item:")
+	return mobileclient.IsSelectionQuote(a)
 }
 
 func (a *mobileApp) stageReplyQuote(sid, itemID, excerpt string) {

@@ -29,10 +29,16 @@ type draftContent struct {
 	refs []DraftReference
 }
 
+// IsSelectionQuote reports whether a is a reply/selection quote rendered in the
+// dedicated quote tray above the composer rather than inline inside the editor.
+func IsSelectionQuote(a domain.Attachment) bool {
+	return a.Kind == domain.QuotedExcerptResource && strings.HasPrefix(a.SourcePath, "item:")
+}
+
 func readDraft(m *app.Model, key string) draftContent {
 	d := draftContent{text: m.Drafts[key]}
 	for _, file := range m.Attachments[key] {
-		if file.Attachment.InlineReference() && file.Ready && !unplacedPathUpload(file) {
+		if file.Attachment.InlineReference() && !IsSelectionQuote(file.Attachment) && file.Ready && !unplacedPathUpload(file) {
 			file.Transferred = 0
 			d.refs = append(d.refs, DraftReference{File: file})
 		}
@@ -185,7 +191,7 @@ func (d *DraftDocument) Publish(m *app.Model, key string) bool {
 	var files []app.DraftAttachment
 	var skills []app.DraftSkill
 	for _, file := range d.VisibleAttachments(m, key) {
-		if !file.Attachment.InlineReference() || !file.Ready || unplacedPathUpload(file) {
+		if !file.Attachment.InlineReference() || IsSelectionQuote(file.Attachment) || !file.Ready || unplacedPathUpload(file) {
 			files = append(files, file)
 		}
 	}

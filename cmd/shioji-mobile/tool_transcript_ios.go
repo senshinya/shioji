@@ -1150,9 +1150,22 @@ func (a *mobileApp) toolTimeline(s domain.Session) *mobileToolTimeline {
 	}
 	key := a.model.WorkKey(s.ID, "")
 	scope := a.toolTimelines[key]
-	if scope == nil || scope.thread != s.ThreadID {
+	if scope == nil {
 		scope = &mobileToolTimeline{thread: s.ThreadID, bodies: make(map[string]*bool)}
 		a.toolTimelines[key] = scope
+		return scope
+	}
+	if scope.thread != s.ThreadID {
+		// Preserve live tool state across mid-session harness switches (ThreadID
+		// changes while history stays loaded); reset only on history invalidation
+		// or before history is loaded.
+		detail := a.model.Details[s.ID]
+		if detail.Session.ID == "" || !detail.HasLoadedHistory() || (detail.History != nil && detail.History.Invalidated) {
+			scope = &mobileToolTimeline{thread: s.ThreadID, bodies: make(map[string]*bool)}
+			a.toolTimelines[key] = scope
+		} else {
+			scope.thread = s.ThreadID
+		}
 	}
 	return scope
 }

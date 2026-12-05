@@ -11,6 +11,7 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
 )
 
@@ -362,7 +363,7 @@ func TestMobileHistoryRestartKeepsRunningIndicatorContinuousAcrossInputAndTurnSt
 	}
 }
 
-func TestMobileContextUsageStripReservesSlotHeightAcrossResetAndArrival(t *testing.T) {
+func TestMobileContextUsageStripCollapsesWhenEmptyAndAnimatesAcrossTransitions(t *testing.T) {
 	m := app.NewModel()
 	sess := domain.Session{
 		ID:          "s1",
@@ -377,11 +378,11 @@ func TestMobileContextUsageStripReservesSlotHeightAcrossResetAndArrival(t *testi
 		})
 	}, 360, 200)
 
-	// Initial empty state: slot reserves height without showing stale/empty text.
+	// Initial empty state: collapses to zero height without phantom gap above composer.
 	tester.Frame()
 	initial, ok := tester.Find("composer")
-	if !ok || initial.Y <= 0 {
-		t.Fatalf("expected reserved strip height above composer when empty, got %+v (ok=%v)", initial, ok)
+	if !ok || initial.Y != 0 {
+		t.Fatalf("expected zero strip height above composer when empty, got %+v (ok=%v)", initial, ok)
 	}
 	for _, txt := range tester.Texts() {
 		if strings.Contains(txt, "上下文") {
@@ -389,27 +390,29 @@ func TestMobileContextUsageStripReservesSlotHeightAcrossResetAndArrival(t *testi
 		}
 	}
 
-	// Context data arrives: composer Y stays completely fixed, label appears.
+	// Context data arrives: strip expands smoothly and label appears.
 	used, limit := int64(42000), int64(200000)
 	sess.ContextUsage = &domain.ContextUsage{UsedTokens: &used, LimitTokens: &limit}
 	tester.Frame()
+	tester.Advance(60 * time.Millisecond)
+	expanding, _ := tester.Find("composer")
 	tester.Advance(200 * time.Millisecond)
 	withData, _ := tester.Find("composer")
-	if withData.Y != initial.Y {
-		t.Fatalf("composer shifted when context data arrived: initial=%.1f withData=%.1f", initial.Y, withData.Y)
+	if expanding.Y <= initial.Y || expanding.Y >= withData.Y || withData.Y <= 0 {
+		t.Fatalf("expected smooth strip expansion: initial=%.1f expanding=%.1f withData=%.1f", initial.Y, expanding.Y, withData.Y)
 	}
 	if _, ok := tester.Find("上下文 21% · 42K / 200K"); !ok {
 		t.Fatalf("expected context label once data arrived, got %v", tester.Texts())
 	}
 
-	// history.reset clears ContextUsage: slot stays reserved (zero layout shift),
-	// label fades out smoothly and clears while waiting for new turn data.
+	// Clearing ContextUsage without quota (e.g., harness switch): smoothly collapses
+	// back to zero height so no phantom empty gap remains above the composer.
 	sess.ContextUsage = nil
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	mid, _ := tester.Find("composer")
-	if mid.Y != initial.Y {
-		t.Fatalf("composer shifted during context fade-out: initial=%.1f mid=%.1f", initial.Y, mid.Y)
+	if mid.Y <= initial.Y || mid.Y >= withData.Y {
+		t.Fatalf("expected smooth strip collapse: initial=%.1f mid=%.1f withData=%.1f", initial.Y, mid.Y, withData.Y)
 	}
 	if _, ok := tester.Find("上下文 21% · 42K / 200K"); !ok {
 		t.Fatalf("expected context label to fade out rather than vanishing on frame 1: %v", tester.Texts())
@@ -418,20 +421,20 @@ func TestMobileContextUsageStripReservesSlotHeightAcrossResetAndArrival(t *testi
 	tester.Advance(200 * time.Millisecond)
 	afterReset, _ := tester.Find("composer")
 	if afterReset.Y != initial.Y {
-		t.Fatalf("composer shifted after context cleared: initial=%.1f afterReset=%.1f", initial.Y, afterReset.Y)
+		t.Fatalf("expected empty strip to reclaim full height and gap: initial=%.1f afterReset=%.1f", initial.Y, afterReset.Y)
 	}
 	if _, ok := tester.Find("上下文 21% · 42K / 200K"); ok {
 		t.Fatalf("expected stale context label to clear while waiting for new data, got %v", tester.Texts())
 	}
 
-	// New turn reports ContextUsage: slot fills again with zero layout shift.
+	// New turn reports ContextUsage: strip smoothly expands again.
 	used2 := int64(24000)
 	sess.ContextUsage = &domain.ContextUsage{UsedTokens: &used2, LimitTokens: &limit}
 	tester.Frame()
 	tester.Advance(200 * time.Millisecond)
 	afterNew, _ := tester.Find("composer")
-	if afterNew.Y != initial.Y {
-		t.Fatalf("composer shifted when new context data arrived: initial=%.1f afterNew=%.1f", initial.Y, afterNew.Y)
+	if afterNew.Y != withData.Y {
+		t.Fatalf("expected expanded height to match previous data state: withData=%.1f afterNew=%.1f", withData.Y, afterNew.Y)
 	}
 	if _, ok := tester.Find("上下文 12% · 24K / 200K"); !ok {
 		t.Fatalf("expected updated context label, got %v", tester.Texts())
@@ -501,5 +504,136 @@ func TestMobileContextUsageFadesOutWithoutSnapWhenQuotaRemains(t *testing.T) {
 	}
 	if _, ok := tester.Find("5h 剩余 72%"); !ok {
 		t.Fatalf("expected quota label to remain visible, got %v", tester.Texts())
+	}
+}
+
+func TestMobileStoppedReplyFooterFitsSingleLineOnPhone(t *testing.T) {
+	m := app.NewModel()
+	sess := domain.Session{
+		ID:          "s1",
+		WorkspaceID: "w1",
+		Status:      domain.ExecutionInterrupted,
+	}
+	m.Snapshot.Sessions = []domain.Session{sess}
+	completed := time.Date(2026, 12, 5, 23, 46, 0, 0, time.Local)
+	dur := int64((4*time.Minute + 48*time.Second).Milliseconds())
+	inTok, outTok := int64(1200), int64(340)
+	turn := domain.Turn{
+		ID:           "t1",
+		Status:       domain.ExecutionInterrupted,
+		CompletedAt:  &completed,
+		DurationMS:   &dur,
+		InputTokens:  &inTok,
+		OutputTokens: &outTok,
+	}
+	receipt := mobileclient.ReplyReceipt{
+		Reply: []string{"已中止回复内容"},
+	}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
+	parent := &mygo.Window{}
+
+	// 316pt matches a 390pt iPhone at 1.12 baseline zoom after 2*16pt horizontal insets.
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.replyFooter(c, parent, sess.ID, turn, receipt, true, "已停止", false, true)
+		})
+	}, 316, 120)
+
+	tester.Frame()
+	clockRect, okClock := tester.Find("23:46")
+	statusRect, okStatus := tester.Find("已停止")
+	elapsedRect, okElapsed := tester.Find("用时 4分48秒")
+	if !okClock || !okStatus || !okElapsed {
+		t.Fatalf("expected clock/status/elapsed in footer, got %v", tester.Texts())
+	}
+	if statusRect.Y != clockRect.Y || elapsedRect.Y != clockRect.Y {
+		t.Fatalf("stopped footer wrapped onto multiple lines: clock=%+v status=%+v elapsed=%+v", clockRect, statusRect, elapsedRect)
+	}
+}
+
+func TestMobileBoundarySystemNoticeCentersAndAnimatesOnHarnessSwitch(t *testing.T) {
+	noticeItem := domain.Item{
+		ID:    "switch:op-1",
+		Order: 2,
+		Kind:  "system",
+		SystemNotice: &domain.SystemNotice{
+			Category: "harness_switch",
+			Title:    "已切换至 Claude Code",
+			Level:    "info",
+		},
+	}
+
+	// Verify centered horizontal alignment of boundary notice text.
+	a := &mobileApp{mobileShared: newMobileShared(), model: app.NewModel()}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.mobileSystemNoticeItem(c, noticeItem)
+		})
+	}, 320, 120)
+	tester.Frame()
+	titleRect, ok := tester.Find("已切换至 Claude Code")
+	if !ok {
+		t.Fatalf("expected boundary notice title, got %v", tester.Texts())
+	}
+	center := titleRect.X + titleRect.W/2
+	if center < 140 || center > 180 {
+		t.Fatalf("expected boundary notice title centered near x=160, got rect=%+v (center=%.1f)", titleRect, center)
+	}
+
+	// Verify mid-session harness switch (ThreadID change + switch notice order <= previousOrder)
+	// still triggers the reveal entrance instead of resetting or snapping.
+	var tail replyTail
+	t0 := time.Date(2026, 12, 5, 23, 50, 0, 0, time.UTC)
+	initialItems := []domain.Item{
+		{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "first"},
+		{ID: "a1", TurnID: "t1", Order: 3, Kind: "assistant", Text: "stopped reply", Final: true},
+	}
+	scope1 := replyHistoryScope{session: "s1", thread: "th1", connection: "dev", snapshot: 1, activation: 1}
+	tail.observe(t0, scope1, 3, initialItems, true, nil, nil)
+
+	switchedItems := []domain.Item{
+		initialItems[0],
+		initialItems[1],
+		noticeItem, // Order 2 <= previousOrder 3
+	}
+	scope2 := replyHistoryScope{session: "s1", thread: "th2", connection: "dev", snapshot: 1, activation: 1}
+	t1 := t0.Add(50 * time.Millisecond)
+	tail.observe(t1, scope2, 3, switchedItems, true, nil, nil)
+	if !tail.continuous {
+		t.Fatal("expected replyTail to stay continuous across mid-session ThreadID change")
+	}
+	if !tail.freshItems[noticeItem.ID] {
+		t.Fatalf("expected newly inserted harness switch notice to be marked fresh, got %v", tail.freshItems)
+	}
+}
+
+func TestMobileToolTimelinePreservesStateAcrossMidSessionHarnessSwitch(t *testing.T) {
+	m := app.NewModel()
+	sess := domain.Session{
+		ID:          "s1",
+		WorkspaceID: "w1",
+		ThreadID:    "th1",
+	}
+	m.Details["s1"] = domain.SessionDetail{
+		Session:       sess,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 3, Invalidated: false},
+	}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
+	first := a.toolTimeline(sess)
+
+	// Mid-session harness switch changes ThreadID while loaded history remains valid.
+	sess.ThreadID = "th2"
+	m.Details["s1"] = domain.SessionDetail{
+		Session:       sess,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 4, Invalidated: false},
+	}
+	second := a.toolTimeline(sess)
+	if second != first {
+		t.Fatal("expected toolTimeline to preserve state across mid-session ThreadID change")
+	}
+	if second.thread != "th2" {
+		t.Fatalf("expected toolTimeline thread updated to th2, got %q", second.thread)
 	}
 }

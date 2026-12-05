@@ -2401,10 +2401,15 @@ type footerAction struct {
 	disabled bool
 }
 
+func footerActionWidth(c *ui.Context) float32 {
+	return footerActionSize / min(1, c.Zoom())
+}
+
 func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerAction) {
-	// Keep every footer glyph centered inside its own 44-point touch target
-	// so adjacent actions never bleed into neighboring hit boxes.
-	edgeInset := (mobileTapSize(c) - footerIconSize) / 2
+	// Keep every footer glyph centered inside its own compact horizontal slot
+	// and full vertical touch target so stopped footers stay on one line on iPhone.
+	actionWidth := footerActionWidth(c)
+	edgeInset := (actionWidth - footerIconSize) / 2
 	lineHeight := footerMetadataHeight(c)
 	targetHeight := max(mobileTapSize(c), lineHeight)
 	if previewTail {
@@ -2423,7 +2428,7 @@ func footerActions(c *ui.Context, previewTail, atEnd bool, actions ...footerActi
 			key := c.Key(action.title)
 			activate := action.click
 			var copied *mobileCopyFeedback
-			button := mobileButton(key, action.title, nil).MinHeight(targetHeight).Size(mobileTapSize(c), targetHeight).Shrink(0).
+			button := mobileButton(key, action.title, nil).MinHeight(targetHeight).Size(actionWidth, targetHeight).Shrink(0).
 				AlignItems(ui.Center).Justify(ui.Center).Disabled(action.disabled)
 			if action.copy != "" {
 				copied = ui.Local(button, "copy-feedback", func() mobileCopyFeedback { return mobileCopyFeedback{} })
@@ -2459,7 +2464,7 @@ func copyFooterAction(title, text string) footerAction {
 }
 
 func userMessageFooter(c *ui.Context, text string, stamp *time.Time, failed bool, edit func(), canEdit, previewTail bool, opacity float32) {
-	footer := messageFooter(c, true).Margin(transcriptItemGap, 0, 0).Padding(0, transcriptItemGap, 0, (mobileTapSize(c)-footerIconSize)/2).Justify(ui.End)
+	footer := messageFooter(c, true).Margin(transcriptItemGap, 0, 0).Padding(0, transcriptItemGap, 0, (footerActionWidth(c)-footerIconSize)/2).Justify(ui.End)
 	if opacity < 1 {
 		footer.Opacity(opacity)
 		ui.Inert(footer, true)

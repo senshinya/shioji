@@ -238,3 +238,56 @@ func TestDraftGoalTagRetainsCommandAcrossRestoreAndUndo(t *testing.T) {
 		t.Fatalf("undo did not restore the original input: %q", m.Drafts[key])
 	}
 }
+
+func TestDraftDocumentExcludesSelectionQuotesFromInlineEditorWhilePreservingThem(t *testing.T) {
+	m := app.NewModel()
+	const key = "session:s1"
+	replyQuote := app.DraftAttachment{
+		Attachment: domain.Attachment{
+			ID:         "quote-1",
+			Kind:       domain.QuotedExcerptResource,
+			SourcePath: "item:turn-1",
+			Name:       "引用的回复片段",
+		},
+		Ready: true,
+	}
+	fileQuote := app.DraftAttachment{
+		Attachment: domain.Attachment{
+			ID:         "file-quote-1",
+			Kind:       domain.QuotedExcerptResource,
+			SourcePath: "cmd/shioji-mobile/views_ios.go",
+			Name:       "views_ios.go:10-20",
+		},
+		Ready:          true,
+		InlinePosition: 3,
+	}
+	m.Drafts[key] = "看看这里"
+	m.Attachments[key] = []app.DraftAttachment{replyQuote, fileQuote}
+
+	chip := func(ref DraftReference) *richtext.Attachment {
+		return &richtext.Attachment{Data: ref, Name: ref.File.Attachment.Name}
+	}
+	var doc DraftDocument
+	doc.Sync(m, key, chip)
+
+	// Only the file-viewer quote should appear inline; reply selection quotes belong
+	// exclusively to the quote tray above the composer.
+	if got := doc.Doc.Text().String(); got != "看看￼这里" {
+		t.Fatalf("editor text = %q, want reply quote excluded and file quote inline", got)
+	}
+
+	// Typing inside the editor must publish the new text while keeping the reply quote intact.
+	end := doc.Doc.Text().Len()
+	doc.Doc.Edit(func(edit *richtext.Edit) {
+		edit.ReplaceString(end, end, "的细节", richtext.Attributes{})
+	})
+	if !doc.Publish(m, key) {
+		t.Fatal("expected Publish to commit editor text change")
+	}
+	if m.Drafts[key] != "看看这里的细节" {
+		t.Fatalf("published draft = %q, want %q", m.Drafts[key], "看看这里的细节")
+	}
+	if len(m.Attachments[key]) != 2 || m.Attachments[key][0].Attachment != replyQuote.Attachment || m.Attachments[key][1].Attachment != fileQuote.Attachment {
+		t.Fatalf("selection quote or file quote lost during Publish: %+v", m.Attachments[key])
+	}
+}

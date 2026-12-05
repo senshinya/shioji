@@ -191,23 +191,30 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 		symbol = keySymbol
 	}
 	boundary := mobileIsBoundarySystemNotice(notice.Category)
+	fade := mobileFeedbackFade(160 * time.Millisecond)
+	if c.Preferences().ReduceMotion {
+		fade = ui.ElementTransition{}
+	}
+	font := ui.Font{Family: c.Theme().Font, Size: mobileToolTextSize * c.Preferences().TextScale, Weight: 500}
 
-	ui.Column(c.Key("system-notice")).FillWidth().Gap(4).Padding(6, 0).Transition(mobilePanelTransition).Children(func() {
+	ui.Column(c.Key("system-notice:"+item.ID)).FillWidth().Gap(4).Padding(6, 0).Transition(fade).Label(title).Children(func() {
 		if boundary {
-			ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Column(c.Key("rule-left")).Width(16).Height(1).Background(p.line).Shrink(0)
-				ui.Icon(c.Key("icon"), symbol).Size(12, 12).TextColor(tone).Shrink(0).PassThrough()
-				oneLine(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).Shrink(1)
-				if delta != "" {
-					oneLine(c.Key("delta"), delta, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
-				}
-				if trigger != "" {
-					oneLine(c.Key("trigger"), trigger, mobileToolTextSize, p.secondary).Shrink(0)
-				}
-				ui.Column(c.Key("rule-right")).Grow(1).MinWidth(12).Height(1).Background(p.line)
+			lineHeight := mobileStatusLineHeight(font)
+			ui.Row(c.Key("header")).FillWidth().MinHeight(lineHeight).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Column(c.Key("rule-left")).Grow(1).MinWidth(16).Height(1).Background(p.line)
+				ui.Row(c.Key("content")).MinWidth(0).Shrink(1).Gap(6).AlignItems(ui.Baseline).Children(func() {
+					transcriptSymbol(c.Key("icon"), symbol, title, font, 12, tone)
+					oneLine(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1)
+					if delta != "" {
+						oneLine(c.Key("delta"), delta, mobileToolTextSize, p.secondary).FontFeatures("tnum").FixedLineHeight(lineHeight).Shrink(0)
+					}
+					if trigger != "" {
+						oneLine(c.Key("trigger"), trigger, mobileToolTextSize, p.secondary).FixedLineHeight(lineHeight).Shrink(0)
+					}
+				})
+				ui.Column(c.Key("rule-right")).Grow(1).MinWidth(16).Height(1).Background(p.line)
 			})
 		} else {
-			font := ui.Font{Size: mobileToolTextSize * c.Preferences().TextScale, Weight: 500}
 			ui.Row(c.Key("header")).FillWidth().Gap(6).AlignItems(ui.Start).Children(func() {
 				alignedSymbol(c.Key("icon"), symbol, title, font, 14, tone)
 				label(c.Key("title"), title, mobileToolTextSize, tone).FontWeight(500).MinWidth(0).Grow(1).Selectable()
@@ -218,10 +225,22 @@ func (a *mobileApp) mobileSystemNoticeItem(c *ui.Context, item domain.Item) {
 			detail = strings.TrimSpace(item.Text)
 		}
 		if detail != "" {
-			label(c.Key("detail"), detail, captionTextSize, p.secondary).Padding(0, 0, 0, 22).Selectable()
+			if boundary {
+				ui.Row(c.Key("detail-row")).FillWidth().Justify(ui.Center).Children(func() {
+					label(c.Key("detail"), detail, captionTextSize, p.secondary).TextAlign(ui.Center).Selectable()
+				})
+			} else {
+				label(c.Key("detail"), detail, captionTextSize, p.secondary).Padding(0, 0, 0, 22).Selectable()
+			}
 		}
 		if actionURL != "" {
-			ui.Row(c.Key("action-row")).Padding(2, 0, 0, 22).AlignItems(ui.Center).Children(func() {
+			actionRow := ui.Row(c.Key("action-row")).FillWidth().AlignItems(ui.Center)
+			if boundary {
+				actionRow.Padding(2, 0, 0, 0).Justify(ui.Center)
+			} else {
+				actionRow.Padding(2, 0, 0, 22)
+			}
+			actionRow.Children(func() {
 				action(c.Key("open-url"), actionLabel, func() { mobileOpenExternalURL(actionURL) }).
 					MinHeight(34).Padding(4, 10).Radius(8).Background(p.inset)
 			})
@@ -676,16 +695,15 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 	}
 
 	hasQuota := quotaLabel != ""
-	// Always reserve the strip's single-line height above the composer so clearing
-	// or receiving ContextUsage (e.g., on history reset or first turn) never shifts
-	// the composer layout; keep the slot empty until data is reported.
+	hasAny := hasContext || hasQuota
 	_, lineHeight := c.MeasureText(0, ui.Span{
 		Text: "上下文 0%",
 		Font: c.Theme().Font,
 		Size: mobileToolTextSize * c.Preferences().TextScale,
 	})
+	stripHeight := lineHeight + 4
 	row := ui.Row(c.Key("context-quota-strip:" + session.ID)).FillWidth().
-		Height(lineHeight + 4).Padding(2, 6).Gap(8).AlignItems(ui.Center).Shrink(0).PassThrough()
+		Gap(8).AlignItems(ui.Center).Shrink(0).PassThrough()
 	retained := ui.Local(row, "snapshot", func() mobileContextUsageSnapshot { return mobileContextUsageSnapshot{} })
 	firstMount := !retained.initialized
 	retained.initialized = true
@@ -701,6 +719,10 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 
 	reduced := c.Preferences().ReduceMotion
 	fadeAnim := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+	presenceTarget := float32(0)
+	if hasAny {
+		presenceTarget = 1
+	}
 	ctxTarget := float32(0)
 	if hasContext {
 		ctxTarget = 1
@@ -709,11 +731,13 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 	if hasQuota {
 		quotaTarget = 1
 	}
-	ctxAlpha, quotaAlpha := ctxTarget, quotaTarget
+	presence, ctxAlpha, quotaAlpha := presenceTarget, ctxTarget, quotaTarget
 	if firstMount || reduced {
+		row.Jump("presence", presenceTarget)
 		row.Jump("context-alpha", ctxTarget)
 		row.Jump("quota-alpha", quotaTarget)
 	} else {
+		presence = row.AnimateTo("presence", presenceTarget, fadeAnim)
 		ctxAlpha = row.AnimateTo("context-alpha", ctxTarget, fadeAnim)
 		quotaAlpha = row.AnimateTo("quota-alpha", quotaTarget, fadeAnim)
 	}
@@ -723,6 +747,16 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 	}
 	if !hasQuota && quotaAlpha == 0 {
 		retained.quotaLabel = ""
+	}
+	if !hasAny && presence == 0 {
+		row.Height(0).Hidden(true)
+		return
+	}
+	if presence < 1 {
+		row.Clip().Height(stripHeight*presence).Padding(2*presence, 6).
+			Margin(0, 0, -composerPanelGap*(1-presence))
+	} else {
+		row.Height(stripHeight).Padding(2, 6)
 	}
 
 	snap := *retained

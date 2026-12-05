@@ -18,6 +18,10 @@ type replyHistoryScope struct {
 	activation                  uint64
 }
 
+func (a replyHistoryScope) sameTranscript(b replyHistoryScope) bool {
+	return a.session == b.session && a.connection == b.connection && a.snapshot == b.snapshot && a.activation == b.activation
+}
+
 // Keep a high-water mark per visible history window. A virtualized row may be
 // new to the view even when it was already present in the worker's history.
 type replyTail struct {
@@ -29,6 +33,8 @@ type replyTail struct {
 	projection           *mobileTranscriptProjection
 	nextReveal           time.Time
 	arrivals             map[any]time.Time
+	seen                 map[string]bool
+	freshItems           map[string]bool
 	streams              map[string]*mobileReplyPresentation
 	reasoningFresh       map[string]bool
 	receipts             map[string]time.Time
@@ -46,7 +52,7 @@ type mobileReplyPresentation struct {
 const mobileReceiptEntrance = 200 * time.Millisecond
 
 func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, enabled bool, projection *mobileTranscriptProjection, held func(string) bool, turns ...map[string]domain.Turn) {
-	continuous := enabled && s.enabled && s.scope == scope
+	continuous := enabled && s.enabled && s.scope.sameTranscript(scope)
 	var turnMap map[string]domain.Turn
 	if len(turns) > 0 {
 		turnMap = turns[0]
@@ -54,6 +60,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	if !continuous || s.frame != now {
 		s.previousFrame = s.frame
 		s.previousOrder, s.continuous = s.order, continuous
+		clear(s.freshItems)
 	}
 	hasHeld := false
 	if held != nil {
@@ -66,8 +73,9 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	}
 	// A new model revision builds a new projection, even when it updates a
 	// journal item in place. Reuse the entries between those model updates.
-	if !hasHeld && !s.hadHeld && projection != nil && projection == s.projection && enabled == s.enabled && scope == s.scope &&
+	if !hasHeld && !s.hadHeld && projection != nil && projection == s.projection && enabled == s.enabled && s.scope.sameTranscript(scope) &&
 		(s.nextReveal.IsZero() || now.Before(s.nextReveal)) {
+		s.scope = scope
 		s.frame = now
 		return
 	}
@@ -75,6 +83,8 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		clear(s.streams)
 		clear(s.reasoningFresh)
 		clear(s.arrivals)
+		clear(s.seen)
+		clear(s.freshItems)
 		clear(s.receipts)
 		clear(s.requests)
 	}
@@ -87,6 +97,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	if s.reasoningFresh == nil {
 		s.reasoningFresh = make(map[string]bool)
 	}
+	nextSeen := make(map[string]bool, len(items))
 	known := make(map[string]bool)
 	requests := make(map[string]bool, len(s.requests))
 	var receiptTurn string
@@ -95,6 +106,15 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 	for _, item := range items {
 		if held != nil && held(item.ID) {
 			continue
+		}
+		if item.ID != "" {
+			if continuous && !s.seen[item.ID] {
+				if s.freshItems == nil {
+					s.freshItems = make(map[string]bool)
+				}
+				s.freshItems[item.ID] = true
+			}
+			nextSeen[item.ID] = true
 		}
 		if item.Order > visibleOrder {
 			visibleOrder = item.Order
@@ -164,6 +184,7 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 	}
 	s.requests = requests
+	s.seen = nextSeen
 	if hasHeld {
 		order = min(order, visibleOrder)
 	}
@@ -246,7 +267,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 		clear(s.arrivals)
 		return nil
 	}
-	fresh := s.continuous && s.order > s.previousOrder
+	fresh := s.continuous && (s.order > s.previousOrder || len(s.freshItems) > 0)
 	if !fresh && len(s.arrivals) == 0 {
 		return nil
 	}
@@ -275,9 +296,11 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 		key := state.Key(listIdx)
 		start, entering := s.arrivals[key]
 		if !entering {
-			if !fresh || item.Order <= s.previousOrder {
+			itemFresh := item.Order > s.previousOrder || (item.ID != "" && s.freshItems[item.ID])
+			if !fresh || !itemFresh {
 				continue
 			}
+			delete(s.freshItems, item.ID)
 			start = c.Now()
 			if item.Kind == "request_result" {
 				start = s.receipts[item.ID]
@@ -291,7 +314,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			s.arrivals[key] = start
 		}
 		duration := mobileReplyFade
-		if item.Kind == "request_result" {
+		if item.Kind == "request_result" || item.SystemNotice != nil {
 			duration = mobileReceiptEntrance
 		}
 		progress := float32(c.Now().Sub(start)) / float32(duration)

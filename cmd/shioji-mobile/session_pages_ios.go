@@ -1046,6 +1046,7 @@ func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.S
 	busy := req != nil && req.busy
 	p := palette(c)
 	ui.Column(c.Key("user-surface")).WidthPercent(92).AlignSelf(ui.End).Padding(8).Gap(4).Background(p.inset).Radius(16).Transition(mobileHistoryBubbleMotion).Children(func() {
+		a.mobileQuoteTray(c, parent, editor)
 		ui.Column(c).MinHeight(mobileTapSize(c)).Padding(8).Children(func() {
 			editor.field(a, c, parent, "编辑已发送消息", "", edit.OperationID != "", 6, func(bool) {
 				if !busy && !editor.pending() && m.Connected && m.HasDraftContent(key) {

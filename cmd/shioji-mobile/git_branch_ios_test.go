@@ -409,3 +409,28 @@ func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
 		t.Fatalf("expected Git track hidden for non-Git workspace, got %v", tester.Texts())
 	}
 }
+
+func TestMobileNewSessionOmitsDirtyWorkspaceNotice(t *testing.T) {
+	a, c := newGitBranchTestApp(t, true, "epoch-1")
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.newConversationView(c, false)
+	}, 390, 640)
+	tester.Frame()
+	job := drainMobileJob(t, c, "git.status")
+	raw, err := json.Marshal(domain.GitStatus{
+		Applicable: true,
+		Repository: "/repo",
+		Branch:     "main",
+		Branches:   []string{"main"},
+		Dirty:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Apply(a.model, raw, nil)
+	tester.Frame()
+	tester.Advance(time.Second)
+	if tester.HasText("工作区有未提交改动") || tester.HasText("当前工作区有未提交改动") {
+		t.Fatalf("dirty workspace notice should be removed, got %v", tester.Texts())
+	}
+}

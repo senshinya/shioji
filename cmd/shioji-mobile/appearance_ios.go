@@ -30,7 +30,8 @@ const (
 	transcriptMetadataHeight             = 24
 	transcriptLeading                    = 1.48
 	footerIconSize                       = 14
-	footerElementGap                     = 16
+	footerActionSize             float32 = 34
+	footerElementGap                     = 10
 	panelInset                           = 10
 	panelContentGap                      = 6
 	searchResultsGap                     = 12
