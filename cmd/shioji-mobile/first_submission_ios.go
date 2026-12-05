@@ -28,7 +28,8 @@ type firstSubmissionView struct {
 
 func (a *mobileApp) firstSubmissionVisible(parent *mygo.Window) bool {
 	first, m := a.newSessionSend, a.model
-	if first == nil || parent == nil || parent != a.draftPage || first.epoch != m.ConnectionEpoch ||
+	draft := a.activeDraftWindow()
+	if first == nil || parent == nil || parent != draft || first.epoch != m.ConnectionEpoch ||
 		first.workspace != m.WorkspaceID || m.UncertainSubmissions[first.operation] {
 		return false
 	}
@@ -48,7 +49,7 @@ func (a *mobileApp) noteFirstSubmissionReceipt(op domain.Operation) {
 }
 
 func (a *mobileApp) selectAcceptedFirstSubmission() {
-	if !a.firstSubmissionVisible(a.draftPage) || a.model.SessionID != "" {
+	if !a.firstSubmissionVisible(a.activeDraftWindow()) || a.model.SessionID != "" {
 		return
 	}
 	first := a.newSessionSend
@@ -126,7 +127,20 @@ func (a *mobileApp) firstSubmissionFailed(first *mobileFirstSubmission) bool {
 
 func (a *mobileApp) completeDraftSubmission(id string) {
 	draft := a.draftPage
-	if draft == nil || (a.draftOwner != nil && a.draftOwner != a) {
+	if draft == nil {
+		if !a.wide || a.detail == nil || (a.draftOwner != nil && a.draftOwner != a) {
+			return
+		}
+		a.goalEntranceSession = a.model.WorkKey(id, "")
+		if a.firstSubmissionVisible(a.detail) {
+			a.promotedDraftSession, a.promotedDraftOperation = id, a.newSessionSend.operation
+		}
+		a.draftOwner, a.draftReturnOwner, a.draftReturnSession = nil, nil, ""
+		a.openSession(id)
+		a.detail.Invalidate()
+		return
+	}
+	if a.draftOwner != nil && a.draftOwner != a {
 		return
 	}
 	a.goalEntranceSession = a.model.WorkKey(id, "")

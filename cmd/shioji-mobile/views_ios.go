@@ -40,7 +40,10 @@ func (a *mobileApp) homeView(c *ui.Context) {
 		ui.Column(c.Key("session-browser")).Fill().Opacity(1 - progress).
 			IgnoreInput(a.searching).AccessHidden(a.searching).Children(func() {
 			a.sessionList(c)
-			if !a.prominentCompose {
+			if a.wide {
+				a.homeComposeBounds = ui.Rect{}
+				a.padSidebarBar(c)
+			} else if !a.prominentCompose {
 				noDevice := !a.hasSavedDevices() && !a.preview
 				size := mobileTapSize(c)
 				button := iconButton(c.Key("home-compose"), "新建会话", composeSymbol, toolbarIconSize, func() {
@@ -66,6 +69,10 @@ func (a *mobileApp) homeView(c *ui.Context) {
 }
 
 func (a *mobileApp) detailView(c *ui.Context) {
+	if a.wide {
+		a.padDetailView(c)
+		return
+	}
 	left := a.focusDevice()
 	a.detailQueueMenu.drawQueues(c, left, a.detail)
 	p := palette(c)
@@ -201,7 +208,9 @@ func (a *mobileApp) conversation(c *ui.Context, parent *mygo.Window, split bool)
 
 func (a *mobileApp) conversationHeader(c *ui.Context, title, scope string, device, activity func()) {
 	p := palette(c)
-	ui.Row(c).Gap(16).AlignItems(ui.Center).MinHeight(mobileHeaderSize(c)).PaddingX(16).Children(func() {
+	root := a.splitRoot()
+	inspectorOpen := root.padInspectorOpen || a.currentSplitReview().state != nil
+	padTopBar(c, "conversation-header", func() {
 		mobileHeaderButton(c, "切换侧栏", panelSymbol, func() { a.callUIKit("toggleSidebar", nil, nil) })
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Baseline).Gap(8).Children(func() {
 			oneLine(c.Key("conversation-title"), title, conversationTitle, p.ink).FontWeight(650).Grow(1).Shrink(1).
@@ -225,17 +234,22 @@ func (a *mobileApp) conversationHeader(c *ui.Context, title, scope string, devic
 		if activity != nil {
 			sid := a.model.SessionID
 			activeWorks, pendingCount := a.sessionActivityCounts(sid)
-			slot := ui.Box(c.Key("activity-slot")).Shrink(0)
-			slot.Children(func() {
-				mobileHeaderButton(c, "会话活动", moreSymbol, activity)
+			inspSlot := ui.Box(c.Key("inspector-toggle-slot")).Shrink(0)
+			inspSlot.Children(func() {
+				btn := mobileHeaderButton(c.Key("inspector-toggle"), "切换检查器", filesSymbol, func() { root.togglePadInspector() }).
+					AccessSelected(inspectorOpen)
+				if inspectorOpen {
+					btn.Background(p.selected)
+				}
 				if pendingCount > 0 || activeWorks > 0 {
 					dotColor := p.active
 					if pendingCount > 0 {
 						dotColor = p.warning
 					}
-					ui.Box(c.Key("activity-badge")).Absolute().Top(6).Right(6).Size(8, 8).Radius(4).Background(dotColor).PassThrough()
+					ui.Box(c.Key("inspector-badge")).Absolute().Top(6).Right(6).Size(8, 8).Radius(4).Background(dotColor).PassThrough()
 				}
 			})
+			mobileHeaderButton(c.Key("activity-more"), "会话活动", moreSymbol, activity)
 		}
 	})
 }

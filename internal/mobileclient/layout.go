@@ -4,6 +4,14 @@ package mobileclient
 const QueueRowHeight float32 = 44
 const SidebarMinWidth = 840
 const (
+	PadSidebarWidth          float32 = 304
+	PadThreeColumnMinWidth   float32 = 1320
+	PadInspectorMinWidth     float32 = 360
+	PadInspectorMaxWidth     float32 = 620
+	PadInspectorDefaultRatio float32 = 0.415
+	PadConversationMinWidth  float32 = 420
+)
+const (
 	ComposerEditorPadding = 10
 	ComposerControlInset  = 5
 	ComposerControlGap    = 2
@@ -17,6 +25,38 @@ func QueueViewport(count int) float32 {
 
 func UsesSidebar(tablet bool, width float32) bool {
 	return tablet && width >= SidebarMinWidth
+}
+
+// PadShouldAutoHideSidebar returns true when an iPad regular-width window is
+// too narrow for persistent 3-column layout (e.g. 11" landscape 1194pt), so
+// opening the right inspector or parallel conversation should auto-hide the
+// primary sidebar (matching Lody's adaptive column budget).
+func PadShouldAutoHideSidebar(sceneWidth float32) bool {
+	return sceneWidth > 0 && sceneWidth < PadThreeColumnMinWidth
+}
+
+// PadInspectorWidth computes the clamped right-inspector width for an iPad
+// regular-width detail pane while reserving readable room for the conversation.
+func PadInspectorWidth(detailWidth, preferred float32) float32 {
+	if detailWidth <= 0 {
+		return PadInspectorMinWidth
+	}
+	maxAllowed := min(PadInspectorMaxWidth, detailWidth-PadConversationMinWidth)
+	if maxAllowed < PadInspectorMinWidth {
+		maxAllowed = min(detailWidth*0.52, PadInspectorMaxWidth)
+	}
+	minAllowed := min(PadInspectorMinWidth, maxAllowed)
+	width := preferred
+	if width <= 0 {
+		width = detailWidth * PadInspectorDefaultRatio
+	}
+	if width < minAllowed {
+		width = minAllowed
+	}
+	if width > maxAllowed {
+		width = maxAllowed
+	}
+	return width
 }
 
 type ComposerMetrics struct {

@@ -168,7 +168,9 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 	}
 	top := float32(6)
 	bottom := float32(28)
-	if !a.prominentCompose {
+	if a.wide {
+		bottom = 12
+	} else if !a.prominentCompose {
 		bottom = max(bottom, mobileTapSize(c)+20)
 	}
 	ui.Column(c.Key("session-list-body")).Grow(1).Basis(0).MinHeight(0).Children(func() {
@@ -500,7 +502,15 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 	scopedWorkspaces := a.scopedWorkspaces(workspaces)
 	attentionCount := a.totalAttentionCount()
 	size := mobileHeaderSize(c)
-	ui.Row(c.Key("session-list-toolbar")).Height(size).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center).Children(func() {
+	barHeight := size
+	if a.wide {
+		barHeight = padBarHeight(c)
+	}
+	bar := ui.Row(c.Key("session-list-toolbar")).Height(barHeight).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center)
+	if a.wide {
+		bar.BorderWidth(0, 0, 1, 0).BorderColor(p.line)
+	}
+	bar.Children(func() {
 		floatingSurface(c, iconAction(c, title, "切换会话范围", scopeIcon, inlineIconSize, pickerSymbol, pickerIconSize, 15, 650, nil).
 			MinHeight(size).Height(size).Shrink(1), size/2).
 			Menu(func(m *ui.Menu) {

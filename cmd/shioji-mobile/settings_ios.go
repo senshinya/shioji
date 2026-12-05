@@ -67,175 +67,183 @@ func appearanceName(appearance string) string {
 func (a *mobileApp) openConnectionSettings(parent *mygo.Window, target string) {
 	w := a.page(settingsConnections, func(c *ui.Context) {
 		mobilePageBody(c, func() {
-			p := palette(c)
-			limit := a.connectionLimit()
-			mobileSection(c, "多设备连接")
-			revealSetting(&target, "connection-limit", formChoice(c.Key("connection-limit"), "同时连接设备上限", fmt.Sprintf("%d 台", limit), func(m *ui.Menu) {
-				choices := []int{1, 2, 3, 5, 8, 10}
-				found := false
-				for _, n := range choices {
-					if n == limit {
-						found = true
-					}
-					choice := n
-					label := fmt.Sprintf("%d 台", choice)
-					if choice == app.DefaultMobileMaxConnections {
-						label += "（默认）"
-					}
-					menuChoice(m, label, choice == limit, func() {
-						a.setConnectionLimit(choice)
-					})
-				}
-				if !found {
-					menuChoice(m, fmt.Sprintf("%d 台", limit), true, func() {})
-				}
-			}))
-			label(c, "同时保持实时连接的远程设备数量。超出上限的设备会按最近使用顺序休眠，仅保留后台会话目录同步，打开会话或设备详情时自动连接。", captionTextSize, p.secondary).Padding(8, 0, 12)
-			savedCount := len(a.savedDevices.Devices)
-			if savedCount > 0 {
-				active := a.devicePool.Len()
-				connected := a.connectedDeviceCount()
-				status := fmt.Sprintf("活跃连接 %d / %d（已在线 %d / 共 %d 台）", active, limit, connected, savedCount)
-				mobileRow(c.Key("connection-pool-status"), "当前连接池", status, "", deviceSymbol, nil)
-			}
-			if a.preferencesSaveFailed() {
-				label(c, "偏好尚未保存", captionTextSize, p.warning).Role(ui.RoleStatus).Padding(6, 0, 0)
-			}
+			a.drawConnectionSettingsBody(c, &target)
 		})
 	})
 	a.pushNative(parent, w)
 }
 
+func (a *mobileApp) drawConnectionSettingsBody(c *ui.Context, target *string) {
+	p := palette(c)
+	limit := a.connectionLimit()
+	mobileSection(c, "多设备连接")
+	revealSetting(target, "connection-limit", formChoice(c.Key("connection-limit"), "同时连接设备上限", fmt.Sprintf("%d 台", limit), func(m *ui.Menu) {
+		choices := []int{1, 2, 3, 5, 8, 10}
+		found := false
+		for _, n := range choices {
+			if n == limit {
+				found = true
+			}
+			choice := n
+			label := fmt.Sprintf("%d 台", choice)
+			if choice == app.DefaultMobileMaxConnections {
+				label += "（默认）"
+			}
+			menuChoice(m, label, choice == limit, func() {
+				a.setConnectionLimit(choice)
+			})
+		}
+		if !found {
+			menuChoice(m, fmt.Sprintf("%d 台", limit), true, func() {})
+		}
+	}))
+	label(c, "同时保持实时连接的远程设备数量。超出上限的设备会按最近使用顺序休眠，仅保留后台会话目录同步，打开会话或设备详情时自动连接。", captionTextSize, p.secondary).Padding(8, 0, 12)
+	savedCount := len(a.savedDevices.Devices)
+	if savedCount > 0 {
+		active := a.devicePool.Len()
+		connected := a.connectedDeviceCount()
+		status := fmt.Sprintf("活跃连接 %d / %d（已在线 %d / 共 %d 台）", active, limit, connected, savedCount)
+		mobileRow(c.Key("connection-pool-status"), "当前连接池", status, "", deviceSymbol, nil)
+	}
+	if a.preferencesSaveFailed() {
+		label(c, "偏好尚未保存", captionTextSize, p.warning).Role(ui.RoleStatus).Padding(6, 0, 0)
+	}
+}
+
 func (a *mobileApp) openInputSettings(parent *mygo.Window, target string) {
 	var shortcutError string
 	var showPreview bool
+	var w *mygo.Window
+	w = a.page(settingsAppearance, func(c *ui.Context) {
+		mobilePageBody(c, func() {
+			a.drawInputSettingsBody(c, w, &target, &shortcutError, &showPreview)
+		})
+	})
+	a.pushNative(parent, w)
+}
+
+func (a *mobileApp) drawInputSettingsBody(c *ui.Context, host *mygo.Window, target *string, shortcutError *string, showPreview *bool) {
 	commit := func() {
 		_ = a.savePreferences()
 		a.refresh()
 	}
-	var w *mygo.Window
-	w = a.page(settingsAppearance, func(c *ui.Context) {
-		mobilePageBody(c, func() {
-			prefs := &a.preferences
-			showTools := !prefs.CollapseLatestTools
-			mobileSection(c, "外观")
-			revealSetting(&target, "theme", formChoice(c.Key("theme"), "主题", appearanceName(prefs.Appearance), func(m *ui.Menu) {
-				for _, theme := range []string{"system", "light", "dark"} {
-					menuChoice(m, appearanceName(theme), prefs.Appearance == theme, func() {
-						prefs.Appearance = theme
-						mygo.Theme.SetSource(mygo.ThemeSource(theme))
-						commit()
-					})
-				}
-			}))
-			revealSetting(&target, "interface-zoom", a.interfaceZoom(c.Key("interface-zoom")))
-			revealSetting(&target, "interface-font", formRow(c.Key("interface-font"), "界面字体", func() {
-				name := interfaceFontName(prefs.Normalized().InterfaceFont)
-				iconAction(c, name, "界面字体", nil, 0, rightSymbol, pickerIconSize, bodyTextSize, 400,
-					func() { a.openInterfaceFont(w, commit) }).
-					PaddingX(0).MaxWidthPercent(62).Value(name)
-			}))
-			revealSetting(&target, "reply-size", formChoice(c.Key("reply-size"), "会话字号", fmt.Sprint(prefs.ReplySize)+" pt", func(m *ui.Menu) {
-				for size := 12; size <= 20; size++ {
-					size := size
-					menuChoice(m, fmt.Sprint(size)+" pt", size == prefs.ReplySize, func() {
-						prefs.ReplySize = size
-						commit()
-					})
-				}
-			}))
-			fontName := prefs.Normalized().CodeFont
-			if fontName == "SF Mono" {
-				fontName = "系统等宽字体"
+	prefs := &a.preferences
+	showTools := !prefs.CollapseLatestTools
+	mobileSection(c, "外观")
+	revealSetting(target, "theme", formChoice(c.Key("theme"), "主题", appearanceName(prefs.Appearance), func(m *ui.Menu) {
+		for _, theme := range []string{"system", "light", "dark"} {
+			menuChoice(m, appearanceName(theme), prefs.Appearance == theme, func() {
+				prefs.Appearance = theme
+				mygo.Theme.SetSource(mygo.ThemeSource(theme))
+				commit()
+			})
+		}
+	}))
+	revealSetting(target, "interface-zoom", a.interfaceZoom(c.Key("interface-zoom")))
+	revealSetting(target, "interface-font", formRow(c.Key("interface-font"), "界面字体", func() {
+		name := interfaceFontName(prefs.Normalized().InterfaceFont)
+		iconAction(c, name, "界面字体", nil, 0, rightSymbol, pickerIconSize, bodyTextSize, 400,
+			func() { a.openInterfaceFont(host, commit) }).
+			PaddingX(0).MaxWidthPercent(62).Value(name)
+	}))
+	revealSetting(target, "reply-size", formChoice(c.Key("reply-size"), "会话字号", fmt.Sprint(prefs.ReplySize)+" pt", func(m *ui.Menu) {
+		for size := 12; size <= 20; size++ {
+			size := size
+			menuChoice(m, fmt.Sprint(size)+" pt", size == prefs.ReplySize, func() {
+				prefs.ReplySize = size
+				commit()
+			})
+		}
+	}))
+	fontName := prefs.Normalized().CodeFont
+	if fontName == "SF Mono" {
+		fontName = "系统等宽字体"
+	}
+	revealSetting(target, "code-font", formChoice(c.Key("code-font"), "代码字体", fontName, func(m *ui.Menu) {
+		choose := func(name, family string) {
+			menuChoice(m, name, prefs.Normalized().CodeFont == family, func() {
+				prefs.CodeFont = family
+				commit()
+			})
+		}
+		choose("系统等宽字体", "SF Mono")
+		for _, family := range ui.FontFamilies() {
+			if !family.Registered && family.Monospaced && family.Name != "SF Mono" {
+				choose(family.Name, family.Name)
 			}
-			revealSetting(&target, "code-font", formChoice(c.Key("code-font"), "代码字体", fontName, func(m *ui.Menu) {
-				choose := func(name, family string) {
-					menuChoice(m, name, prefs.Normalized().CodeFont == family, func() {
-						prefs.CodeFont = family
-						commit()
-					})
-				}
-				choose("系统等宽字体", "SF Mono")
-				for _, family := range ui.FontFamilies() {
-					if !family.Registered && family.Monospaced && family.Name != "SF Mono" {
-						choose(family.Name, family.Name)
-					}
-				}
-			}))
-			motion := "跟随系统"
-			if prefs.ReduceMotion {
-				motion = "开启"
-			}
-			revealSetting(&target, "motion", formChoice(c.Key("motion"), "减少动态效果", motion, func(m *ui.Menu) {
-				menuChoice(m, "跟随系统", !prefs.ReduceMotion, func() {
-					prefs.ReduceMotion = false
-					a.callUIKit("tabMotion", map[string]bool{"reduceMotion": false}, nil)
-					commit()
-				})
-				menuChoice(m, "开启", prefs.ReduceMotion, func() {
-					prefs.ReduceMotion = true
-					a.callUIKit("tabMotion", map[string]bool{"reduceMotion": true}, nil)
-					commit()
-				})
-			}))
-			revealSetting(&target, "appearance-preview", a.appearancePreview(c, w, &showPreview))
-			mobileGroupHeading(c, "会话")
-			revealSetting(&target, "history-rounds", formChoice(c.Key("history-rounds"), "每次加载轮次", fmt.Sprint(prefs.HistoryPageRounds), func(m *ui.Menu) {
-				for _, rounds := range []int{5, 10, 20, 50, 100} {
-					menuChoice(m, fmt.Sprint(rounds), rounds == prefs.HistoryPageRounds, func() {
-						prefs.HistoryPageRounds = rounds
-						_ = a.savePreferences()
-					})
-				}
-			}))
-			revealSetting(&target, "tools", mobileToggle(c.Key("tools"), "自动展开最新工具调用", &showTools, func() {
-				prefs.CollapseLatestTools = !showTools
-				_ = a.savePreferences()
-				a.refresh()
-			}))
-			mobileGroupHeading(c, "硬件键盘")
-			bindings := prefs.MobileShortcuts()
-			for _, item := range []struct{ id, title, binding string }{
-				{"send", "发送或加入队列", bindings.Send},
-				{"newline", "换行", bindings.Newline},
-				{"steer", "立即介入当前轮", bindings.Steer},
-			} {
-				revealSetting(&target, item.id, formChoice(c.Key(item.id), item.title, mobileBindingLabel(item.binding), func(menu *ui.Menu) {
-					for _, binding := range app.ComposerBindings {
-						menuChoice(menu, mobileBindingLabel(binding), item.binding == binding, func() {
-							swapped, err := a.preferences.SwapMobileShortcut(item.id, binding)
-							if err != nil {
-								shortcutError = err.Error()
-								w.Invalidate()
-								return
-							}
-							shortcutError = ""
-							if swapped != "" {
-								c.AddToast(ui.Toast{ID: "shortcut-swapped", Title: "已与“" + swapped + "”互换按键", Timeout: 1800 * time.Millisecond})
-							}
-							_ = a.savePreferences()
-							a.refresh()
-						})
-					}
-				}))
-			}
-			message := shortcutError
-			if a.preferencesSaveFailed() {
-				message = "偏好尚未保存"
-			}
-			if message != "" {
-				label(c, message, captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(6, 0, 0)
-			}
-			revealSetting(&target, "restore-shortcuts", action(c.Key("restore-shortcuts"), "恢复默认按键", func() {
-				a.preferences.ResetMobileShortcuts()
-				shortcutError = ""
-				_ = a.savePreferences()
-				a.refresh()
-			}).AlignSelf(ui.Start).PaddingX(0))
-			label(c, "软件键盘的 Return 用于换行。", captionTextSize, palette(c).secondary)
+		}
+	}))
+	motion := "跟随系统"
+	if prefs.ReduceMotion {
+		motion = "开启"
+	}
+	revealSetting(target, "motion", formChoice(c.Key("motion"), "减少动态效果", motion, func(m *ui.Menu) {
+		menuChoice(m, "跟随系统", !prefs.ReduceMotion, func() {
+			prefs.ReduceMotion = false
+			a.callUIKit("tabMotion", map[string]bool{"reduceMotion": false}, nil)
+			commit()
 		})
-	})
-	a.pushNative(parent, w)
+		menuChoice(m, "开启", prefs.ReduceMotion, func() {
+			prefs.ReduceMotion = true
+			a.callUIKit("tabMotion", map[string]bool{"reduceMotion": true}, nil)
+			commit()
+		})
+	}))
+	revealSetting(target, "appearance-preview", a.appearancePreview(c, host, showPreview))
+	mobileGroupHeading(c, "会话")
+	revealSetting(target, "history-rounds", formChoice(c.Key("history-rounds"), "每次加载轮次", fmt.Sprint(prefs.HistoryPageRounds), func(m *ui.Menu) {
+		for _, rounds := range []int{5, 10, 20, 50, 100} {
+			menuChoice(m, fmt.Sprint(rounds), rounds == prefs.HistoryPageRounds, func() {
+				prefs.HistoryPageRounds = rounds
+				_ = a.savePreferences()
+			})
+		}
+	}))
+	revealSetting(target, "tools", mobileToggle(c.Key("tools"), "自动展开最新工具调用", &showTools, func() {
+		prefs.CollapseLatestTools = !showTools
+		_ = a.savePreferences()
+		a.refresh()
+	}))
+	mobileGroupHeading(c, "硬件键盘")
+	bindings := prefs.MobileShortcuts()
+	for _, item := range []struct{ id, title, binding string }{
+		{"send", "发送或加入队列", bindings.Send},
+		{"newline", "换行", bindings.Newline},
+		{"steer", "立即介入当前轮", bindings.Steer},
+	} {
+		revealSetting(target, item.id, formChoice(c.Key(item.id), item.title, mobileBindingLabel(item.binding), func(menu *ui.Menu) {
+			for _, binding := range app.ComposerBindings {
+				menuChoice(menu, mobileBindingLabel(binding), item.binding == binding, func() {
+					swapped, err := a.preferences.SwapMobileShortcut(item.id, binding)
+					if err != nil {
+						*shortcutError = err.Error()
+						host.Invalidate()
+						return
+					}
+					*shortcutError = ""
+					if swapped != "" {
+						c.AddToast(ui.Toast{ID: "shortcut-swapped", Title: "已与“" + swapped + "”互换按键", Timeout: 1800 * time.Millisecond})
+					}
+					_ = a.savePreferences()
+					a.refresh()
+				})
+			}
+		}))
+	}
+	message := *shortcutError
+	if a.preferencesSaveFailed() {
+		message = "偏好尚未保存"
+	}
+	if message != "" {
+		label(c, message, captionTextSize, palette(c).warning).Role(ui.RoleStatus).Padding(6, 0, 0)
+	}
+	revealSetting(target, "restore-shortcuts", action(c.Key("restore-shortcuts"), "恢复默认按键", func() {
+		a.preferences.ResetMobileShortcuts()
+		*shortcutError = ""
+		_ = a.savePreferences()
+		a.refresh()
+	}).AlignSelf(ui.Start).PaddingX(0))
+	label(c, "软件键盘的 Return 用于换行。", captionTextSize, palette(c).secondary)
 }
 
 func (a *mobileApp) appearancePreview(c *ui.Context, owner *mygo.Window, expanded *bool) ui.Element {

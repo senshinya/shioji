@@ -150,7 +150,8 @@ type mobileShared struct {
 	uiConfigured              bool
 	widthReported             bool
 	wide                      bool
-	zoomFeedback              *mygo.Window
+	padLayoutState
+	zoomFeedback *mygo.Window
 }
 
 type mobileApp struct {
@@ -536,6 +537,9 @@ func (a *mobileApp) openConversationFrom(parent *mygo.Window, id string, jump tr
 			review.owner.replaceReview(nil)
 		}
 	}
+	if a.wide {
+		a.splitRoot().padRoute = padRouteSessions
+	}
 	a.setFocusedDevice(a)
 	a.selectConversation(id, jump)
 	if a.chat != nil {
@@ -696,6 +700,10 @@ func (a *mobileApp) hasActiveWorkspace() bool {
 
 func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 	if a.draftPage != nil {
+		return
+	}
+	if a.wide && a.detail != nil {
+		a.enterPadInlineDraft()
 		return
 	}
 	current := a.workspace(a.model.WorkspaceID)
@@ -986,7 +994,7 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 				a.releaseMarkdownImages("")
 				a.gitSendWait = ""
 			}
-			if a.draftPage != nil && (a.draftOwner == nil || a.draftOwner == a) && a.model.SessionID == "" && a.model.WorkspaceID != "" {
+			if a.activeDraftWindow() != nil && (a.draftOwner == nil || a.draftOwner == a) && a.model.SessionID == "" && a.model.WorkspaceID != "" {
 				a.requestGit(a.model.WorkspaceID, false)
 			}
 			if oldID != "" && a.model.SessionID == "" && a.sessionByID(oldID).ID == "" {

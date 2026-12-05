@@ -76,6 +76,12 @@ func (a *mobileApp) replaceReview(r *reviewState) {
 		a.review.comment.stop()
 	}
 	a.review = r
+	if r != nil && a.wide {
+		root := a.splitRoot()
+		root.padInspectorOpen = true
+		root.padInspectorTab = padInspectorChanges
+		root.syncPadSidebarForDetail()
+	}
 	if home := a.splitRoot().home; home != nil {
 		home.Invalidate()
 	}

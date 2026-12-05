@@ -87,3 +87,29 @@ func TestZoomedOutComposerReservesRoomForTouchTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestPadRegularLayoutBudgets(t *testing.T) {
+	if !PadShouldAutoHideSidebar(1194) || !PadShouldAutoHideSidebar(1024) {
+		t.Fatal("11-inch and Stage Manager widths should auto-hide sidebar when opening secondary panes")
+	}
+	if PadShouldAutoHideSidebar(1366) || PadShouldAutoHideSidebar(0) {
+		t.Fatal("13-inch landscape (1366pt) should support persistent 3-column layout")
+	}
+	w11 := PadInspectorWidth(1194, 0)
+	if w11 < 460 || w11 > 520 {
+		t.Fatalf("11-inch default inspector width = %g, want ~495", w11)
+	}
+	w13 := PadInspectorWidth(1062, 0)
+	if w13 < 420 || w13 > 460 {
+		t.Fatalf("13-inch 3-column default inspector width = %g, want ~440", w13)
+	}
+	if got := PadInspectorWidth(1194, 200); got != PadInspectorMinWidth {
+		t.Fatalf("below-min preferred width = %g, want %g", got, PadInspectorMinWidth)
+	}
+	if got := PadInspectorWidth(1194, 900); got != PadInspectorMaxWidth {
+		t.Fatalf("above-max preferred width = %g, want %g", got, PadInspectorMaxWidth)
+	}
+	if got := PadInspectorWidth(900, 620); got != 900-PadConversationMinWidth {
+		t.Fatalf("clamped inspector width = %g, want %g", got, 900-PadConversationMinWidth)
+	}
+}

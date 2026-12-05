@@ -246,6 +246,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 split.show(.primary)
             }
             reply(.success(nil))
+        case "hideSidebar":
+            if let split, !split.isCollapsed, split.displayMode != .secondaryOnly {
+                split.hide(.primary)
+            }
+            reply(.success(nil))
         case "selectTab":
             if let index = args["index"] as? Int {
                 selectTab(index)
@@ -304,25 +309,38 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
                 return
             }
             let title = args["title"] as? String
+            let hideBar = args["hideBar"] as? Bool == true
             page.title = title ?? "新建会话"
             page.navigationItem.largeTitleDisplayMode = .never
             page.view.backgroundColor = canvasColor
             if let screen = page as? WindowController {
-                screen.barAtRoot = true
+                screen.barAtRoot = !hideBar
                 screen.window.backgroundColor = canvasColor
             }
             let form = UINavigationController(rootViewController: page)
             form.view.backgroundColor = canvasColor
-            form.modalPresentationStyle = .formSheet
-            form.preferredContentSize = CGSize(width: title == nil ? 590 : 460, height: 540)
+            if hideBar {
+                form.setNavigationBarHidden(true, animated: false)
+            }
+            if args["presentationStyle"] as? String == "pageSheet" {
+                form.modalPresentationStyle = .pageSheet
+            } else {
+                form.modalPresentationStyle = .formSheet
+            }
+            let sheetWidth = (args["width"] as? NSNumber).map { CGFloat($0.doubleValue) } ?? (title == nil ? 590 : 460)
+            let sheetHeight = (args["height"] as? NSNumber).map { CGFloat($0.doubleValue) } ?? 540
+            form.preferredContentSize = CGSize(width: sheetWidth, height: sheetHeight)
             if title != nil, page.traitCollection.userInterfaceIdiom == .phone,
                let sheet = form.sheetPresentationController {
                 sheet.detents = [.medium(), .large()]
                 sheet.prefersGrabberVisible = true
             }
-            page.navigationItem.leftBarButtonItem = UIBarButtonItem(title: title == nil ? "取消" : "关闭", primaryAction: UIAction { [weak self] _ in
-                self?.dismissForm(id)
-            })
+            if !hideBar {
+                let closeTitle = (args["closeTitle"] as? String) ?? (title == nil ? "取消" : "关闭")
+                page.navigationItem.leftBarButtonItem = UIBarButtonItem(title: closeTitle, primaryAction: UIAction { [weak self] _ in
+                    self?.dismissForm(id)
+                })
+            }
             forms[id] = form
             PluginHost.present(form)
             form.presentationController?.delegate = self
@@ -782,6 +800,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private var shouldHideSplitTabs: Bool {
         guard let tabs else { return false }
         if tabs.traitCollection.userInterfaceIdiom == .pad {
+            // Regular-width iPad uses the unified split shell + sidebar PadBar
+            // instead of the floating top UITabBarController pill.
+            if let split, !split.isCollapsed {
+                return true
+            }
             if let nav = tabs.selectedViewController as? UINavigationController {
                 return nav.viewControllers.count > 1 && nav.topViewController?.hidesBottomBarWhenPushed == true
             }
@@ -883,7 +906,13 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         split.tabHost = tabs
         split.updateSidebar = { [weak self, weak home] wide in
             if let home { self?.sidebarBackground(for: home, wide: wide) }
-            DispatchQueue.main.async { [weak self] in self?.syncSplitTabs() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if wide, let split = self.split, let tabs = self.tabs, tabs.selectedViewController !== split {
+                    tabs.selectedViewController = split
+                }
+                self.syncSplitTabs()
+            }
         }
         let wasSelected = tabs.selectedViewController === primary
         controllers[index] = split
@@ -894,10 +923,10 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
         split.preferredSplitBehavior = .tile
         split.preferredDisplayMode = .oneBesideSecondary
-        split.preferredPrimaryColumnWidthFraction = 0.3
+        split.preferredPrimaryColumnWidthFraction = 0.26
         split.minimumPrimaryColumnWidth = 280
-        split.maximumPrimaryColumnWidth = 320
-        split.preferredPrimaryColumnWidth = 320
+        split.maximumPrimaryColumnWidth = 304
+        split.preferredPrimaryColumnWidth = 304
         split.presentsWithGesture = true
         split.displayModeButtonVisibility = .never
         split.delegate = split
@@ -1374,6 +1403,8 @@ private final class TerminalTitleView: UIStackView {
 
 private final class SessionSplitController: UISplitViewController, UISplitViewControllerDelegate {
     private var reportedWide: Bool?
+    private var reportedSceneWidth: CGFloat = 0
+    private var reportedSidebarVisible: Bool?
     private var forcedCompact = false
     var wideLayout: Bool { reportedWide == true }
     var minimumWidth: CGFloat = 840
@@ -1399,18 +1430,51 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
         // UIKit finishes reparenting the primary navigation stack before Go pushes another page.
         if narrow && !isCollapsed { return }
         let wide = !isCollapsed
+        reportMetricsIfNeeded(wide: wide)
         guard reportedWide != wide else { return }
         reportedWide = wide
         updateSidebar?(wide)
         let notify: () -> Void = { [weak self] in
             guard let self, self.reportedWide == wide else { return }
             self.alignSidebarToolbar(wide: wide)
+            self.reportMetricsIfNeeded(wide: wide)
             PluginHost.emit("shiojiUIKit", "wideChanged", wide)
         }
         if let transition = transitionCoordinator {
             transition.animate(alongsideTransition: nil) { _ in notify() }
         } else {
             DispatchQueue.main.async(execute: notify)
+        }
+    }
+
+    private func reportMetricsIfNeeded(wide: Bool) {
+        let width = wide ? view.bounds.width.rounded() : 0
+        let sidebarVisible = wide && displayMode != .secondaryOnly
+        if abs(width - reportedSceneWidth) >= 1 || reportedSidebarVisible != sidebarVisible {
+            reportedSceneWidth = width
+            reportedSidebarVisible = sidebarVisible
+            PluginHost.emit("shiojiUIKit", "splitMetrics", [
+                "width": Double(width),
+                "sidebarVisible": sidebarVisible,
+            ])
+        }
+    }
+
+    func splitViewController(_ svc: UISplitViewController, willHide column: UISplitViewController.Column) {
+        if column == .primary {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.reportMetricsIfNeeded(wide: !self.isCollapsed)
+            }
+        }
+    }
+
+    func splitViewController(_ svc: UISplitViewController, willShow column: UISplitViewController.Column) {
+        if column == .primary {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.reportMetricsIfNeeded(wide: !self.isCollapsed)
+            }
         }
     }
 
@@ -1445,9 +1509,10 @@ private final class SessionSplitController: UISplitViewController, UISplitViewCo
             tabBarHidden = tabHost?.tabBar.isHidden == true
         }
         var detailEdge = view.convert(CGPoint(x: 0, y: view.safeAreaInsets.top), to: nil)
-        if #available(iOS 18.0, *), tabBarHidden {
+        if tabBarHidden {
             // The hidden system tab still contributes safe area to its host.
-            // Use the window's status area as the reference for both toolbars.
+            // Use the window's status area as the reference for both toolbars so
+            // sidebar, conversation, parallel and inspector headers share one axis.
             detailEdge = statusEdge
         } else {
             if #available(iOS 26.0, *), let guide = tabHost?.contentLayoutGuide,

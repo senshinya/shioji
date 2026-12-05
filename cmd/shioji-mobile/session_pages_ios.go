@@ -969,6 +969,7 @@ func (a *mobileApp) setParallel(id string) {
 		}
 		a.controller.Do(app.Job{Method: "$visible", Input: visible})
 	}
+	a.syncPadSidebarForDetail()
 }
 
 func (a *mobileApp) parallelContent(c *ui.Context) {
@@ -1004,7 +1005,8 @@ func (a *mobileApp) drawParallelPane(c *ui.Context, id string, closePane func())
 	pane := ui.Column(c).Grow(1).Basis(0).MinWidth(0).HeightPercent(100).BorderStartWidth(1).BorderColor(p.line).
 		Bind(&a.splitRoot().parallelFindHandle)
 	pane.Children(func() {
-		ui.Row(c).MinHeight(mobileHeaderSize(c)).PaddingX(12).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(padBarHeight(c)).Shrink(0).PaddingX(12).Gap(6).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(p.line).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 				oneLine(c, title, 16, p.ink).FontWeight(650)
 				scope := a.conversationWorkspaceScope(s)

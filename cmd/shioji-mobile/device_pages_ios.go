@@ -24,94 +24,7 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 	var w *mygo.Window
 	w = a.page(a.deviceName(), func(c *ui.Context) {
 		mobilePageBody(c, func() {
-			p := palette(c)
-			mobileSection(c, "连接")
-			phase := a.connectionPhase()
-			status, statusInk := mobileConnectionLabel(phase), p.secondary
-			diagnostic := mobileclient.RedactOperationDiagnostics(a.model.ConnectionError)
-			if phase == app.ConnectionIdle {
-				status, statusInk = "已连接", p.active
-				diagnostic = ""
-			} else if phase == app.ConnectionWorkerUnavailable {
-				status, statusInk = "仅 SSH", p.warning
-				diagnostic = ""
-			} else if !a.model.Connected {
-				switch a.deviceTailnetState(a.splitRoot().savedDevice(deviceID)) {
-				case deviceTailnetStarting:
-					status, statusInk = "等待网络", p.secondary
-					diagnostic = "内置 Tailnet 正在启动，就绪后自动连接"
-				case deviceTailnetPaused:
-					status, statusInk = a.tailnetPausedRowLabel(), p.warning
-					diagnostic = "前往 Tailnet 恢复连接后可重新访问此设备"
-				}
-			}
-			mobileDetailRow(c, "连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
-				oneLine(c, status, 13, statusInk)
-			})
-			endpoint := a.activeEndpoint()
-			transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
-			route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
-			if endpoint.TailnetPeerID != "" {
-				devicePathRow(c, "当前线路", route.summary())
-				devicePathRow(c, "连接方式", route.tailnet.Mode)
-				if route.tailnet.Region != "" {
-					devicePathRow(c, "DERP 区域", route.tailnet.Region)
-				}
-			} else {
-				devicePathRow(c, "当前线路", route.name)
-				latency := route.latency
-				if latency == "" {
-					latency = "尚未测得"
-				}
-				mobileRow(c, "往返延迟", "", latency, clockSymbol, nil)
-			}
-			host := deviceHost(endpoint)
-			mobileDetailRow(c, "主机", "", "主机", deviceSymbol, nil, func() {
-				oneLine(c, host, 11.5, p.secondary).Font("monospace").MaxWidthPercent(64)
-			})
-			mobileRow(c, "管理连接", "", "", linkSymbol, func() { a.openDevicePaths(w) })
-			mobileRow(c, "设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(w) })
-			mobileGroupHeading(c, "运行环境")
-			terminalRouteLabel := "直连"
-			if endpoint.TailnetPeerID != "" {
-				terminalRouteLabel = "Tailnet"
-			}
-			mobileRow(c, "远程终端", "", terminalRouteLabel, terminalSymbol, func() {
-				a.openRemoteTerminal(w)
-			})
-			workerStatus := status
-			if phase == app.ConnectionWorkerUnavailable {
-				workerStatus = "未运行"
-			}
-			if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
-				workerStatus = service.Label()
-			}
-			mobileRow(c, "Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(w) })
-			agentStatus := readinessName(a.model.Readiness.State)
-			if phase == app.ConnectionWorkerUnavailable {
-				agentStatus = "不可用"
-			} else if a.agentSetupNeedsPreparation() {
-				agentStatus = "执行服务需要更新"
-			} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
-				agentStatus = "正在检查"
-			}
-			mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
-				if a.agentSetupNeedsPreparation() {
-					a.openWorker(w)
-					return
-				}
-				a.openRemoteAgents(w)
-			})
-			mobileGroupHeading(c, "工作区")
-			for _, workspace := range a.model.Snapshot.Workspaces {
-				if workspace.Archived {
-					continue
-				}
-				mobileRow(c.Key(workspace.ID), workspace.Name, "", "", folderSymbol, func() { a.openWorkspace(w, workspace) })
-			}
-			mobileRow(c, "新建工作区", "", "", folderSymbol, func() { a.openWorkspace(w, domain.Workspace{}) })
-			mobileGroupHeading(c, "自动化")
-			mobileRow(c, "定时任务", "", "", clockSymbol, func() { a.openSchedules(w, a.endpoint.DeviceID) })
+			a.drawDeviceDetailBody(c, w)
 		})
 	})
 	if deviceID != "" && a.splitRoot().savedDevice(deviceID).Endpoint.DeviceID == deviceID {
@@ -122,6 +35,98 @@ func (a *mobileApp) openDevice(parent *mygo.Window) {
 		}})
 	}
 	a.pushNative(parent, w)
+}
+
+func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
+	deviceID := a.endpoint.DeviceID
+	p := palette(c)
+	mobileSection(c, "连接")
+	phase := a.connectionPhase()
+	status, statusInk := mobileConnectionLabel(phase), p.secondary
+	diagnostic := mobileclient.RedactOperationDiagnostics(a.model.ConnectionError)
+	if phase == app.ConnectionIdle {
+		status, statusInk = "已连接", p.active
+		diagnostic = ""
+	} else if phase == app.ConnectionWorkerUnavailable {
+		status, statusInk = "仅 SSH", p.warning
+		diagnostic = ""
+	} else if !a.model.Connected {
+		switch a.deviceTailnetState(a.splitRoot().savedDevice(deviceID)) {
+		case deviceTailnetStarting:
+			status, statusInk = "等待网络", p.secondary
+			diagnostic = "内置 Tailnet 正在启动，就绪后自动连接"
+		case deviceTailnetPaused:
+			status, statusInk = a.tailnetPausedRowLabel(), p.warning
+			diagnostic = "前往 Tailnet 恢复连接后可重新访问此设备"
+		}
+	}
+	mobileDetailRow(c, "连接状态", diagnostic, "连接状态", infoSymbol, nil, func() {
+		oneLine(c, status, 13, statusInk)
+	})
+	endpoint := a.activeEndpoint()
+	transportLive := a.model.Connected || phase == app.ConnectionWorkerUnavailable
+	route := a.deviceRouteDisplay(endpoint, a.activeDeviceTiming(endpoint.RouteID()), transportLive, c.Now())
+	if endpoint.TailnetPeerID != "" {
+		devicePathRow(c, "当前线路", route.summary())
+		devicePathRow(c, "连接方式", route.tailnet.Mode)
+		if route.tailnet.Region != "" {
+			devicePathRow(c, "DERP 区域", route.tailnet.Region)
+		}
+	} else {
+		devicePathRow(c, "当前线路", route.name)
+		latency := route.latency
+		if latency == "" {
+			latency = "尚未测得"
+		}
+		mobileRow(c, "往返延迟", "", latency, clockSymbol, nil)
+	}
+	host := deviceHost(endpoint)
+	mobileDetailRow(c, "主机", "", "主机", deviceSymbol, nil, func() {
+		oneLine(c, host, 11.5, p.secondary).Font("monospace").MaxWidthPercent(64)
+	})
+	mobileRow(c, "管理连接", "", "", linkSymbol, func() { a.openDevicePaths(parent) })
+	mobileRow(c, "设备诊断", "", "", infoSymbol, func() { a.openDeviceHealth(parent) })
+	mobileGroupHeading(c, "运行环境")
+	terminalRouteLabel := "直连"
+	if endpoint.TailnetPeerID != "" {
+		terminalRouteLabel = "Tailnet"
+	}
+	mobileRow(c, "远程终端", "", terminalRouteLabel, terminalSymbol, func() {
+		a.openRemoteTerminal(parent)
+	})
+	workerStatus := status
+	if phase == app.ConnectionWorkerUnavailable {
+		workerStatus = "未运行"
+	}
+	if service := a.model.WorkerService; service != nil && service.Phase != app.WorkerCurrent {
+		workerStatus = service.Label()
+	}
+	mobileRow(c, "Shioji Worker", "", workerStatus, terminalSymbol, func() { a.openWorker(parent) })
+	agentStatus := readinessName(a.model.Readiness.State)
+	if phase == app.ConnectionWorkerUnavailable {
+		agentStatus = "不可用"
+	} else if a.agentSetupNeedsPreparation() {
+		agentStatus = "执行服务需要更新"
+	} else if a.agentReadinessPending() && (a.model.Connected || a.controller != nil && isMobileTransientPhase(phase)) {
+		agentStatus = "正在检查"
+	}
+	mobileRow(c, "远程 Agent", "", agentStatus, terminalSymbol, func() {
+		if a.agentSetupNeedsPreparation() {
+			a.openWorker(parent)
+			return
+		}
+		a.openRemoteAgents(parent)
+	})
+	mobileGroupHeading(c, "工作区")
+	for _, workspace := range a.model.Snapshot.Workspaces {
+		if workspace.Archived {
+			continue
+		}
+		mobileRow(c.Key(workspace.ID), workspace.Name, "", "", folderSymbol, func() { a.openWorkspace(parent, workspace) })
+	}
+	mobileRow(c, "新建工作区", "", "", folderSymbol, func() { a.openWorkspace(parent, domain.Workspace{}) })
+	mobileGroupHeading(c, "自动化")
+	mobileRow(c, "定时任务", "", "", clockSymbol, func() { a.openSchedules(parent, a.endpoint.DeviceID) })
 }
 
 func (a *mobileApp) openDevicePaths(parent *mygo.Window) {

@@ -133,8 +133,11 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 	m := a.model
 	ws := a.workspace(m.WorkspaceID)
 	parent := a.draftPage
+	if parent == nil && a.wide {
+		parent = a.detail
+	}
 	if a.firstSubmissionVisible(parent) {
-		a.conversation(c, parent, false)
+		a.conversation(c, parent, parent == a.detail)
 		return
 	}
 	workspaces := m.Snapshot.Workspaces
@@ -616,7 +619,14 @@ func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {
 				a.openConversationFind(parent, a.sessionByID(sid), false)
 				a.callUIKit("showPage", map[string]uintptr{"window": parent.NativeHandle()}, nil)
 			})
-			mobileRow(c.Key("plan"), "计划与任务", "", "", planSymbol, func() { a.openPlan(w, sid) })
+			mobileRow(c.Key("plan"), "计划与任务", "", "", planSymbol, func() {
+				if a.wide && parent == a.detail {
+					a.openPadInspector(padInspectorTasks)
+					a.callUIKit("showPage", map[string]uintptr{"window": parent.NativeHandle()}, nil)
+					return
+				}
+				a.openPlan(w, sid)
+			})
 			mobileGroupHeading(c, "操作")
 			mobileRow(c.Key("actions"), "会话操作", "", "", moreSymbol, func() { a.openSessionActions(w, sid) })
 			if session := a.sessionByID(sid); session.ID != "" {
@@ -682,9 +692,19 @@ func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {
 				return strings.Join(labels, " · ")
 			}
 			mobileRow(c.Key("agent"), "子 Agent", summary("agent"), "", branchSymbol, func() {
+				if a.wide && parent == a.detail {
+					a.openPadInspector(padInspectorAgents)
+					a.callUIKit("showPage", map[string]uintptr{"window": parent.NativeHandle()}, nil)
+					return
+				}
 				a.openWorkList(w, sid, "agent", "子 Agent")
 			})
 			mobileRow(c.Key("background"), "后台任务", summary("background"), "", terminalSymbol, func() {
+				if a.wide && parent == a.detail {
+					a.openPadInspector(padInspectorBackground)
+					a.callUIKit("showPage", map[string]uintptr{"window": parent.NativeHandle()}, nil)
+					return
+				}
 				a.openWorkList(w, sid, "background", "后台任务")
 			})
 		})

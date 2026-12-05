@@ -93,7 +93,7 @@ func (a *mobileApp) configureUIKit() {
 		"settings": a.settings.NativeHandle(), "minimumWidth": mobileclient.SidebarMinWidth,
 		"composeIcon": tabIconImage(composeSymbol), "appearance": nativeAppearance(),
 		"reduceMotion": a.preferences.ReduceMotion,
-		"shortcuts": slices.Concat(conversationShortcuts, interfaceShortcuts)}
+		"shortcuts":    slices.Concat(conversationShortcuts, interfaceShortcuts)}
 	if isTablet() {
 		detail := a.page("", a.detailView)
 		args["detail"] = detail.NativeHandle()
@@ -169,6 +169,11 @@ func (a *mobileApp) configureUIKit() {
 		wasWide := a.wide
 		if wasWide && !wide {
 			a.focusDevice().suspendRightPaneFind()
+			if sheet := a.padSettingsPage; sheet != nil {
+				a.callUIKit("dismissForm", map[string]uintptr{"window": sheet.NativeHandle()}, nil)
+			}
+			a.padSidebarAutoHidden = false
+			a.padRoute = padRouteSessions
 		}
 		a.wide, a.widthReported = wide, true
 		if a.draftPage == nil {
@@ -183,12 +188,29 @@ func (a *mobileApp) configureUIKit() {
 		a.openQueuedNotification()
 		a.refresh()
 	})
+	uikit.On("splitMetrics", func(raw []byte) {
+		var metrics struct {
+			Width          float32 `json:"width"`
+			SidebarVisible bool    `json:"sidebarVisible"`
+		}
+		if json.Unmarshal(raw, &metrics) != nil {
+			return
+		}
+		a.padSceneWidth = metrics.Width
+		a.padSidebarVisible = metrics.SidebarVisible
+		if metrics.SidebarVisible && a.padSidebarAutoHidden {
+			a.padSidebarAutoHidden = false
+		}
+	})
 	uikit.On("formDismissed", func(raw []byte) {
 		var id uintptr
 		if json.Unmarshal(raw, &id) != nil {
 			return
 		}
 		if w := a.draftPage; w != nil && w.NativeHandle() == id {
+			w.Close()
+		}
+		if w := a.padSettingsPage; w != nil && w.NativeHandle() == id {
 			w.Close()
 		}
 	})
@@ -264,6 +286,10 @@ func (a *mobileApp) navigationShortcut(raw []byte) {
 			a.openDraft(source)
 			return
 		}
+		if a.wide {
+			a.openDraft(a.home)
+			return
+		}
 		a.callUIKit("selectTab", map[string]int{"index": 0}, func(err error) {
 			if err == nil {
 				a.openDraft(a.home)
@@ -298,6 +324,10 @@ func (a *mobileApp) navigationShortcut(raw []byte) {
 		a.openNextAttention(source)
 	case "settings":
 		a.cancelAttentionShortcut()
+		if a.wide {
+			a.openPadSettingsSheet("")
+			return
+		}
 		a.callUIKit("selectTab", map[string]int{"index": 2}, nil)
 	}
 }

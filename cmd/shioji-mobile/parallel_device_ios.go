@@ -49,6 +49,7 @@ func (a *mobileApp) openParallelSession(ref app.SessionLocation) error {
 	root.parallelDevice = dev
 	dev.model.WorkspaceID = ref.WorkspaceID
 	dev.selectSession(ref.SessionID)
+	root.syncPadSidebarForDetail()
 	root.refresh()
 	return nil
 }
@@ -68,6 +69,7 @@ func (a *mobileApp) closeParallelDevice() error {
 	pane.suspendParallelFind()
 	pane.replaceReview(nil)
 	root.parallelDevice = nil
+	root.syncPadSidebarForDetail()
 	root.enforceConnectionLimit()
 	return nil
 }
