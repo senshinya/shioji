@@ -7,6 +7,34 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestSpaceKeyIsLeftToTheTextInputClient(t *testing.T) {
+	doc := NewDocument(NewText("one"))
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Scroll(c).Fill().Children(func() {
+			EditorBase(c.Key("input"), doc, EditorOptions{Label: "input", PlainText: true}).FillWidth().Height(30)
+			ui.Box(c.Key("tail")).Height(160)
+		})
+	}, 220, 61)
+	if err := tt.Click("input"); err != nil {
+		t.Fatal(err)
+	}
+	doc.SetSelection(3, 3)
+	before, _ := tt.Find("input")
+	for _, mods := range []ui.Modifiers{0, ui.Shift} {
+		client := doc.shownIn.Value()
+		if client.input(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeySpace, Mods: mods}) {
+			t.Fatalf("rich-text editor consumed Space before native text input (modifiers: %v)", mods)
+		}
+		tt.TypeKey(mods, ui.KeySpace, " ")
+	}
+	if got := doc.Text().String(); got != "one  " {
+		t.Fatalf("native space commits produced %q, want %q", got, "one  ")
+	}
+	if after, ok := tt.Find("input"); !ok || before.Y != after.Y {
+		t.Fatalf("typing spaces paged the surrounding scroll area: before=%v after=%v", before, after)
+	}
+}
+
 func TestCaretScrollReachesNextLineOverSeveralFrames(t *testing.T) {
 	doc := NewDocument(NewText("one\ntwo\nthree\nfour\nfive\n"))
 	doc.SetSelection(0, 0)
