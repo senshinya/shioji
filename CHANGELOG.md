@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-05
+
+[源码](https://github.com/senshinya/shioji/tree/v0.14.1) · [与上一正式版 v0.14.0 比较](https://github.com/senshinya/shioji/compare/v0.14.0...v0.14.1)
+
+### Changed
+
+- iPhone 和 iPad 统一回复回执的执行状态、用时和操作。可以从回执查看本轮详情，以及管理已引用的回复。
+- 移动端从回复或会话操作发起分叉时会先确认。确认后，分叉点之后的内容淡出，新会话接续所选回复的阅读位置。
+- 移动端打开远端视频时立即显示文件名和下载进度，可以取消或重试。传输完成后自动打开系统预览。
+
+### Fixed
+
+- 修复移动端短暂重连时底栏重复提示、回执闪动和阅读位置跳动，以及发送、介入、停止和重开历史消息时的状态衔接。
+- 修复移动端离开会话后键盘残留、图片标注的触点偏移，以及新会话 Git 状态行切换时的跳动。
+- 修复执行服务升级前后保持唤醒断言丢失的问题。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发并内置同版本正式签名的 macOS 执行服务。本版沿用协议 2.68 与 schema 18。
+
 ## [0.14.0] - 2026-12-04
 
 [源码](https://github.com/senshinya/shioji/tree/v0.14.0) · [与上一正式版 v0.13.0 比较](https://github.com/senshinya/shioji/compare/v0.13.0...v0.14.0)
@@ -1055,7 +1073,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.14.1...HEAD
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/senshinya/shioji/compare/v0.1.2...v0.2.0
