@@ -444,7 +444,9 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		if liveState.phase.IsZero() {
 			liveState.phase = c.Now()
 		}
-		if started != nil && !started.IsZero() {
+		if timeline != nil && !timeline.liveSweepStart.IsZero() {
+			liveState.phase = timeline.liveSweepStart
+		} else if started != nil && !started.IsZero() {
 			liveState.phase = *started
 		}
 		liveState.caption = phaseLabel
@@ -474,6 +476,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		}
 		timeline.standalone[item.ID] = mobileStandaloneReasoning{
 			itemID:  item.ID,
+			turnID:  item.TurnID,
 			label:   displayName,
 			wasLive: liveStatus,
 			wasOpen: visible,
@@ -971,7 +974,7 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 						label(rawContext, title, size, p.secondary).FixedLineHeight(lineHeight)
 						paintMobileToolChevron(rawContext.Key("chevron"), title, font, -90*(1-progress), nil)
 					})
-					rawHeightDelta = toolResultPanel(rawContext.Key("body"), *expanded, mark != nil || !grouped, nil, func(body *ui.Context) {
+					rawHeightDelta = toolResultPanel(rawContext.Key("body"), *expanded, mark != nil, nil, func(body *ui.Context) {
 						a.contentParts(body, parent, session, raw)
 					})
 				})

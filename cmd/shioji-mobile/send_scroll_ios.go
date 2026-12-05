@@ -423,7 +423,7 @@ func (s *mobileSendScroll) bubbleActive(id string) bool {
 
 func (s *mobileSendScroll) actionsOpacity(id string) float32 {
 	motion := s.motionFor(id)
-	if motion != nil && motion.started && motion.progress < 1 && motion.source.W > 0 {
+	if motion != nil && motion.started && motion.progress < 1 {
 		dur := motion.animation().Duration
 		if dur <= 0 {
 			return 1
@@ -445,7 +445,13 @@ func (s *mobileSendScroll) replyFooterDelay(id string) time.Duration {
 
 func (s *mobileSendScroll) bubble(c *ui.Context, bubble ui.Element, id string) {
 	motion := s.motionFor(id)
-	if motion == nil || !motion.started || motion.source.W <= 0 {
+	if motion == nil || !motion.started {
+		return
+	}
+	if motion.source.W <= 0 {
+		if motion.progress < 1 && !c.Preferences().ReduceMotion {
+			bubble.Opacity(motion.progress).Transform(ui.Translation(0, 12*(1-motion.progress)))
+		}
 		return
 	}
 	if motion.progress >= 1 && motion.bubbleDuration <= 0 {

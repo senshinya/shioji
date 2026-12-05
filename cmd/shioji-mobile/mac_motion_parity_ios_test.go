@@ -1,0 +1,513 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
+)
+
+func TestMobileToolToProseHandoffReclaimsSlotAfterFade(t *testing.T) {
+	tl := &mobileToolTimeline{
+		runningGroup: "group:1",
+		runningTurn:  "t1",
+	}
+	stage := 0
+	var startedAt time.Time
+	tester := ui.NewTester(func(c *ui.Context) {
+		switch stage {
+		case 0:
+			// Expanded live tool group owns live status (no prose yet).
+			tl.syncProgressHandoff(c, "group:1", "t1", "t1", true, "", false, true)
+		case 1:
+			// Assistant prose arrives in the same turn, taking over live status.
+			if startedAt.IsZero() {
+				startedAt = c.Now()
+			}
+			tl.runningGroup = ""
+			tl.syncProgressHandoff(c, "group:1", "t1", "t1", false, "", true, true)
+		case 2:
+			tl.syncProgressHandoff(c, "", "t1", "t1", false, "", true, true)
+		}
+	}, 320, 120)
+
+	tester.Frame()
+	if tl.handoff != nil {
+		t.Fatalf("did not expect handoff while tool still owns live status")
+	}
+
+	stage = 1
+	tester.Frame()
+	if tl.handoff == nil {
+		t.Fatalf("expected tool->prose progress handoff to start")
+	}
+
+	// During the 140ms fade phase: outgoing status fades while its slot stays at 1.0,
+	// and incoming prose footer crossfades in lockstep with fraction.
+	midFade := startedAt.Add(70 * time.Millisecond)
+	if got := tl.handoff.slotExtent(midFade); got != 1 {
+		t.Fatalf("expected slotExtent=1 during fade phase, got %.3f", got)
+	}
+	if got := tl.handoff.fraction(midFade); got <= 0.4 || got >= 0.6 {
+		t.Fatalf("expected midpoint crossfade fraction near 0.5 during fade phase, got %.3f", got)
+	}
+
+	// During the 180ms reclaim phase: fade is complete (fraction=1) while outgoing slot shrinks.
+	midReclaim := startedAt.Add(mobileProgressFadeDuration + mobileProgressReclaimDuration/2)
+	slot := tl.handoff.slotExtent(midReclaim)
+	frac := tl.handoff.fraction(midReclaim)
+	if slot <= 0.05 || slot >= 0.95 {
+		t.Fatalf("expected intermediate slotExtent during reclaim phase, got %.3f", slot)
+	}
+	if frac != 1 {
+		t.Fatalf("expected fade fraction=1 during reclaim phase, got %.3f", frac)
+	}
+
+	// After fade+reclaim completes, handoff clears cleanly.
+	stage = 2
+	tester.Advance(mobileProgressFadeDuration + mobileProgressReclaimDuration + 20*time.Millisecond)
+	if tl.handoff != nil {
+		t.Fatalf("expected handoff to settle and clear after fade+reclaim")
+	}
+}
+
+func TestMobileFoldedToolGroupStopFadesInlineStatusAndExpandsFooter(t *testing.T) {
+	started := time.Now().Add(-2 * time.Second)
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-1"
+	ws := domain.Workspace{ID: "w1", DeviceID: "dev", Name: "Shioji"}
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "StopFold", Status: domain.ExecutionRunning}
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Workspaces: []domain.Workspace{ws}, Sessions: []domain.Session{sess}}
+	m.WorkspaceID = "w1"
+	m.SessionID = "s1"
+	m.Details["s1"] = domain.SessionDetail{
+		Session:       sess,
+		Sequence:      1,
+		HistoryLoaded: true,
+		Turns:         []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "run checks", Status: "sent", Final: true},
+			{ID: "cmd1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "Bash", Text: "go test ./...", Status: "running", Final: false},
+		},
+		History: &domain.HistoryWindow{First: 1, Last: 2},
+	}
+
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+
+	tester.Frame()
+	key := m.WorkKey("s1", "")
+	tl := a.toolTimelines[key]
+	if tl == nil || tl.runningGroup == "" {
+		t.Fatalf("expected tracked running tool group before stop, got %+v", tl)
+	}
+	// Ensure the running tool group is folded before triggering stop.
+	if tl.lastOpen[tl.runningGroup] {
+		heading, ok := tester.AccessByRole(ui.RoleButton, "1 次工具调用")
+		if !ok {
+			t.Fatalf("expected tool group heading button, got texts=%v", tester.Texts())
+		}
+		tester.ClickAt(heading.Bounds.X+heading.Bounds.W/2, heading.Bounds.Y+heading.Bounds.H/2)
+		tester.Advance(300 * time.Millisecond)
+	}
+
+	// Trigger session stop while the tool group is folded.
+	a.sessionStops = map[app.WorkKey]*mobileSessionStop{
+		key: {
+			generation: m.ConversationGeneration(),
+			thread:     sess.ThreadID,
+			turn:       "t1",
+			toolGroup:  tl.runningGroup,
+			duringTool: true,
+			items: map[string]domain.Item{
+				"u1":   m.Details["s1"].Items[0],
+				"cmd1": m.Details["s1"].Items[1],
+			},
+		},
+	}
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatalf("expected folded tool stop transition to animate")
+	}
+	if tl.toolStop == nil || !tl.toolStop.folded {
+		t.Fatalf("expected folded tool stop motion state, got %+v", tl.toolStop)
+	}
+	if _, ok := tester.Find("回复状态：正在停止"); !ok {
+		t.Fatalf("expected 正在停止 footer row when stopping a folded tool group, got %v", tester.Texts())
+	}
+	tester.Advance(300 * time.Millisecond)
+	if footer, ok := tester.Find("回复状态：正在停止"); !ok || footer.H <= 0 {
+		t.Fatalf("expected 正在停止 footer to be visible and expanded after folded stop settles, ok=%v bounds=%+v texts=%v", ok, footer, tester.Texts())
+	}
+}
+
+func TestMobileSessionStopMatchesStartingToRunningTurnTransition(t *testing.T) {
+	sess := domain.Session{ID: "s1", ThreadID: "th1", Status: domain.ExecutionStarting}
+	stop := mobileSessionStop{
+		generation: "gen-1",
+		thread:     "th1",
+		turn:       "",
+	}
+	if !stop.matches("gen-1", sess, nil) {
+		t.Fatalf("expected stop without turn ID to match starting session")
+	}
+	// Turn ID arrives as session moves from ExecutionStarting to ExecutionRunning.
+	sess.Status = domain.ExecutionRunning
+	turns := []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionRunning}}
+	if !stop.matches("gen-1", sess, turns) {
+		t.Fatalf("expected stop requested before turn ID existed to remain active once turn starts")
+	}
+	// Once turn completes and session goes idle, stop clears.
+	sess.Status = domain.ExecutionCompleted
+	turns[0].Status = domain.ExecutionCompleted
+	if stop.matches("gen-1", sess, turns) {
+		t.Fatalf("expected stop to clear once session is no longer active")
+	}
+}
+
+func TestMobilePanelPresenceClipsFrameZeroOpen(t *testing.T) {
+	visible := false
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			frame := ui.Column(c.Key("panel")).FillWidth()
+			mobilePanelPresence(c, frame, visible, 180*time.Millisecond, func(body *ui.Context) {
+				ui.Box(body.Key("content")).FillWidth().Height(100)
+			})
+			label(c.Key("below"), "below", 13, ui.Hex("#111111"))
+		})
+	}, 320, 300)
+
+	tester.Frame()
+	closedBelow, ok := tester.Find("below")
+	if !ok || closedBelow.Y > 1 {
+		t.Fatalf("expected below at Y=0 when closed, got %+v", closedBelow)
+	}
+
+	// Open the panel: on frame 0, cached height is 0 so below must NOT flash to Y>=100.
+	visible = true
+	tester.Frame()
+	openFrame0, ok := tester.Find("below")
+	if !ok {
+		t.Fatal("missing below marker on open frame 0")
+	}
+	if openFrame0.Y > 10 {
+		t.Fatalf("mobilePanelPresence flashed unclipped height on frame 0: below.Y=%.1f", openFrame0.Y)
+	}
+
+	tester.Advance(90 * time.Millisecond)
+	midBelow, _ := tester.Find("below")
+	if midBelow.Y <= openFrame0.Y || midBelow.Y >= 99 {
+		t.Fatalf("expected smooth intermediate height mid-open, got below.Y=%.1f", midBelow.Y)
+	}
+
+	tester.Advance(200 * time.Millisecond)
+	settledBelow, _ := tester.Find("below")
+	if settledBelow.Y < 99 {
+		t.Fatalf("expected settled height near 100, got below.Y=%.1f", settledBelow.Y)
+	}
+}
+
+func TestMobileSteerProseAfterToolPreservesOutgoingToolFadeAndEaseOut(t *testing.T) {
+	started := time.Unix(1_700_000_000, 0)
+	scope := replyHistoryScope{session: "s1", thread: "th1", connection: "e1", snapshot: 1}
+	handoff := &steerFooterHandoff{}
+
+	// Initial state: active turn with delegated tool status.
+	itemsBefore := []domain.Item{
+		{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "first", Status: "sent", Final: true},
+		{ID: "cmd1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "Bash", Text: "ls", Status: "running"},
+	}
+	rowsBefore := []mobileclient.TranscriptRow{
+		{First: 0, End: 1},
+		{First: 1, End: 2},
+		{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "u1"}},
+	}
+
+	var easeAtQuarter float32
+	tester := ui.NewTester(func(c *ui.Context) {
+		if handoff.scope == (replyHistoryScope{}) {
+			handoff.project(c, scope, rowsBefore, itemsBefore, nil, true, nil)
+			handoff.observeDelegated("t1", "u1", &steerToolStatus{groupKey: "g1", phase: "正在执行工具", started: &started}, nil)
+		} else {
+			// Prose + accepted steer user message arrive in the same turn.
+			itemsAfter := []domain.Item{
+				{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "first", Status: "sent", Final: true},
+				{ID: "cmd1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "Bash", Text: "ls", Status: "completed", Final: true},
+				{ID: "a1", TurnID: "t1", Order: 3, Kind: "assistant", Text: "interim prose", Final: true},
+				{ID: "input:op2", TurnID: "t1", Order: 4, Kind: "user", Text: "steer now", Status: "sent", Final: true},
+			}
+			rowsAfter := []mobileclient.TranscriptRow{
+				{First: 0, End: 1},
+				{First: 1, End: 2},
+				{First: 2, End: 3},
+				{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "u1", BeforeInput: "input:op2", Reply: []string{"interim prose"}}},
+				{First: 3, End: 4},
+				{Footer: "t1", Receipt: mobileclient.ReplyReceipt{AfterInput: "input:op2"}},
+			}
+			handoff.project(c, scope, rowsAfter, itemsAfter, nil, true, nil)
+			easeAtQuarter = handoff.progress(c)
+		}
+	}, 320, 200)
+
+	tester.Frame()
+	tester.Frame()
+	if handoff.insertion != "input:op2" {
+		t.Fatalf("expected prose steer handoff to activate for input:op2, got %q", handoff.insertion)
+	}
+	if handoff.toolOnly {
+		t.Fatalf("expected prose steer handoff (toolOnly=false)")
+	}
+	if handoff.tool == nil || handoff.tool.groupKey != "g1" {
+		t.Fatalf("expected prose steer after delegated tool to preserve outgoing tool status for fade-out, got %+v", handoff.tool)
+	}
+	// At 1/4 duration (45ms of 180ms), ui.EaseOut must be strictly ahead of linear 0.25.
+	tester.Advance(mobileReplyFade / 4)
+	if easeAtQuarter <= 0.30 || easeAtQuarter >= 0.90 {
+		t.Fatalf("expected EaseOut progress at 1/4 duration > 0.30, got %.3f", easeAtQuarter)
+	}
+}
+
+func TestMobileSendScrollFallbackEntranceWhenSourceUnmeasured(t *testing.T) {
+	send := &mobileSendScroll{
+		operation: "op-remote",
+		epoch:     "e1",
+		started:   true,
+		steer:     true,
+		elapsed:   0.25,
+		progress:  0.25,
+		source:    ui.Rect{}, // Unmeasured source (remote steer / auto-dispatched queue)
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			el := ui.Box(c.Key("bubble")).Size(200, 44)
+			send.bubble(c, el, "input:op-remote")
+		})
+	}, 320, 200)
+
+	tester.Frame()
+	// actionsOpacity must stay at 0 early in the entrance rather than snapping to 1.
+	if op := send.actionsOpacity("input:op-remote"); op != 0 {
+		t.Fatalf("expected actionsOpacity=0 early in fallback entrance, got %.3f", op)
+	}
+	// Near the end of the entrance, actionsOpacity fades in smoothly.
+	send.elapsed, send.progress = 0.90, 0.90
+	if op := send.actionsOpacity("input:op-remote"); op <= 0.05 || op >= 0.99 {
+		t.Fatalf("expected intermediate actionsOpacity near end of fallback entrance, got %.3f", op)
+	}
+}
+
+func TestMobileRequestSourceStatusTransitionAndInlineReceiptChevron(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1"}
+	m.Snapshot = domain.Snapshot{Sessions: []domain.Session{sess}}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
+
+	reqItem := domain.Item{
+		ID:     "request:r1",
+		Kind:   "request",
+		Name:   "执行命令",
+		Status: string(domain.RequestPending),
+	}
+	pending := []domain.PendingRequest{{ID: "r1", SessionID: "s1", Title: "执行命令", State: domain.RequestPending}}
+
+	receiptItem := domain.Item{
+		ID:           "request:r2",
+		Kind:         "request",
+		Name:         "回答问题",
+		Presentation: "questions",
+		Status:       string(domain.RequestAnswered),
+		Parts: []domain.ContentPart{
+			{Kind: "text", Text: "选择方案 A"},
+			{Kind: "text", Text: "补充说明"},
+		},
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.requestSource(c.Key("r1"), nil, "s1", reqItem, pending, true, 1, nil)
+			a.requestSource(c.Key("r2"), nil, "s1", receiptItem, nil, true, 1, nil)
+		})
+	}, 360, 400)
+
+	tester.Frame()
+	if _, ok := tester.Find("执行命令"); !ok {
+		t.Fatalf("expected pending request title")
+	}
+
+	// Transition pending request to resolved: must animate status change smoothly.
+	pending = nil
+	reqItem.Status = string(domain.RequestResolved)
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatalf("expected requestSource status transition to animate")
+	}
+	if _, ok := tester.Find("执行命令 · 已结束"); !ok {
+		t.Fatalf("expected resolved status text, got %v", tester.Texts())
+	}
+	tester.Advance(mobileReceiptEntrance + 20*time.Millisecond)
+
+	// Toggle inline receipt expansion: chevron rotates & body opens smoothly.
+	btn, ok := tester.AccessByRole(ui.RoleButton, "已回答 2 个问题")
+	if !ok {
+		t.Fatalf("expected inline receipt disclosure button, got texts=%v", tester.Texts())
+	}
+	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.Frame()
+	if !tester.FramePending() {
+		t.Fatalf("expected inline receipt chevron/body disclosure to animate")
+	}
+	tester.Advance(300 * time.Millisecond)
+	if _, ok := tester.Find("补充说明"); !ok {
+		t.Fatalf("expected expanded inline receipt detail text, got %v", tester.Texts())
+	}
+}
+
+func TestMobileAsyncQuestionCardAnimatesHeightOnSubmit(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	ws := domain.Workspace{ID: "w1", DeviceID: "dev", Name: "Shioji"}
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Status: domain.ExecutionIdle}
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Workspaces: []domain.Workspace{ws}, Sessions: []domain.Session{sess}}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
+	w := &mygo.Window{}
+	a.chat = w
+	a.windows[w] = true
+
+	item := domain.Item{
+		ID:    "a-q1",
+		Kind:  "assistant",
+		Final: true,
+		Questions: []domain.Question{{
+			ID:     "q1",
+			Header: "选择方案",
+			Text:   "需要采用哪种方式？",
+			Options: []domain.Option{
+				{Label: "方案 A", Description: "保持等高"},
+				{Label: "方案 B", Description: "动态缩放"},
+				{Label: "方案 C", Description: "固定高度"},
+			},
+		}},
+	}
+	statuses := map[string]string{}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.asyncQuestionMessage(c.Key("aq"), w, sess, item, statuses, true)
+			label(c.Key("below"), "below", 13, ui.Hex("#111111"))
+		})
+	}, 360, 500)
+
+	tester.Frame()
+	openBelow, ok := tester.Find("below")
+	if !ok || openBelow.Y < 160 {
+		t.Fatalf("expected tall interactive async question card, got below.Y=%.1f", openBelow.Y)
+	}
+
+	// Mark question answered: card must animate height down smoothly instead of snapping on frame 0.
+	statuses = map[string]string{"q1": "sent"}
+	tester.Frame()
+	tester.Advance(60 * time.Millisecond)
+	midBelow, _ := tester.Find("below")
+	tester.Advance(250 * time.Millisecond)
+	settledBelow, _ := tester.Find("below")
+
+	if settledBelow.Y >= openBelow.Y-40 {
+		t.Fatalf("expected answered card to be noticeably shorter: open=%.1f settled=%.1f", openBelow.Y, settledBelow.Y)
+	}
+	if midBelow.Y <= settledBelow.Y+5 || midBelow.Y >= openBelow.Y-5 {
+		t.Fatalf("expected smooth intermediate height during async question submit collapse: open=%.1f mid=%.1f settled=%.1f",
+			openBelow.Y, midBelow.Y, settledBelow.Y)
+	}
+}
+
+func TestMobileReplyTailInterruptedTurnDoesNotWipeSiblingStreams(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	scope := replyHistoryScope{session: "s1", thread: "th1", connection: "e1", snapshot: 1}
+	tail := &replyTail{}
+
+	items := []domain.Item{
+		{ID: "a-old", TurnID: "t1", Order: 1, Kind: "assistant", Text: "stopped text", Final: true},
+		{ID: "a-live", TurnID: "t2", Order: 2, Kind: "assistant", Text: "hello", Final: false},
+	}
+	turns := map[string]domain.Turn{
+		"t1": {ID: "t1", Order: 1, Status: domain.ExecutionInterrupted},
+		"t2": {ID: "t2", Order: 2, Status: domain.ExecutionRunning},
+	}
+
+	// Initial baseline observation; mark a-live as mounted on screen.
+	tail.observe(now, scope, 2, items, true, nil, nil, turns)
+	if entry := tail.streams["a-live"]; entry != nil {
+		entry.drawnAt = now
+	}
+	// Stream delta arrives on t2 while t1 remains interrupted.
+	items[1].Text = "hello world"
+	tail.observe(now.Add(50*time.Millisecond), scope, 2, items, true, nil, nil, turns)
+
+	if entry := tail.streams["a-old"]; entry == nil || entry.stream.live {
+		t.Fatalf("expected interrupted turn item a-old to stay non-live, got %+v", entry)
+	}
+	if entry := tail.streams["a-live"]; entry == nil || !entry.stream.live {
+		t.Fatalf("expected active turn item a-live to keep streaming even when another turn is interrupted, got %+v", entry)
+	}
+}
+
+func TestMobileCompactionUnifiedRowStoppingTitle(t *testing.T) {
+	started := time.Now().Add(-3 * time.Second)
+	m := app.NewModel()
+	m.Connected = true
+	m.ConnectionEpoch = "epoch-1"
+	ws := domain.Workspace{ID: "w1", DeviceID: "dev", Name: "Shioji"}
+	sess := domain.Session{ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Status: domain.ExecutionRunning}
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Workspaces: []domain.Workspace{ws}, Sessions: []domain.Session{sess}}
+	m.Details["s1"] = domain.SessionDetail{
+		Session: sess,
+		Turns:   []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items: []domain.Item{
+			{ID: "c1", TurnID: "t1", Order: 1, Kind: "activity", Presentation: "compaction", Status: string(domain.ExecutionRunning)},
+		},
+	}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m}
+
+	// Before stopping, currentLiveCompaction identifies c1.
+	detail := m.Details["s1"]
+	if got := a.currentLiveCompaction(sess, detail, detail.Items, true); got != "c1" {
+		t.Fatalf("expected live compaction ID c1, got %q", got)
+	}
+
+	// Mark stopping: currentLiveCompaction yields and compactionRow renders stopping title.
+	key := m.WorkKey("s1", "")
+	a.sessionStops = map[app.WorkKey]*mobileSessionStop{
+		key: {
+			generation: m.ConversationGeneration(),
+			thread:     sess.ThreadID,
+			turn:       "t1",
+			duringTool: true,
+		},
+	}
+	if got := a.currentLiveCompaction(sess, detail, detail.Items, true); got != "" {
+		t.Fatalf("expected live compaction ID to clear while stopping, got %q", got)
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.compactionRow(c.Key("comp"), sess, m.Details["s1"].Items[0], true, m.Details["s1"].Turns[0], true, nil, nil, started, true)
+		})
+	}, 360, 120)
+	tester.Frame()
+	if _, ok := tester.Find("正在停止上下文压缩"); !ok {
+		t.Fatalf("expected 正在停止上下文压缩 title while stopping compaction, got %v", tester.Texts())
+	}
+}

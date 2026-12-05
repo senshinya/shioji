@@ -145,9 +145,28 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 				p.Fill(bounds, mobileBreathingInk(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion), 3)
 			})
 			transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-			sweep.captionSized(line.Key("status"), caption, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+			settled := sweep.captionSized(line.Key("status"), caption, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
 			if started != nil && !started.IsZero() {
-				mobileClock(line.Key("elapsed"), *started, nil, font, sweep)
+				// Match macOS running_activity.go: wait for a shrinking preparation
+				// caption to settle before fading the newly available clock in over 120ms.
+				clockVisible := ui.Local(row, "clock-visible", func() bool { return false })
+				if settled || c.Preferences().ReduceMotion {
+					*clockVisible = true
+				}
+				alpha := float32(0)
+				if *clockVisible {
+					alpha = 1
+				}
+				clockKey := line.Key("elapsed")
+				clockSlot := ui.Row(clockKey).AlignItems(ui.Baseline)
+				if c.Preferences().ReduceMotion {
+					clockSlot.Jump("entrance", alpha)
+				} else {
+					alpha = clockSlot.AnimateTo("entrance", alpha, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+				}
+				clockSlot.Opacity(alpha).Children(func() {
+					mobileClock(clockKey.Key("value"), *started, nil, font, sweep)
+				})
 			}
 		})
 	})

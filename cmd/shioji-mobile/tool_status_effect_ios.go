@@ -198,17 +198,13 @@ func (s *mobileToolSweep) captionMorph(c *ui.Context, origin, target string, siz
 	}
 }
 
-func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32, transition ui.ContentTransition) {
+func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32, transition ui.ContentTransition) bool {
 	ink := palette(c).secondary
 	font := mobileStatusFont(c, size)
-	if s == nil {
-		oneLine(c, title, size, ink).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).
-			Shrink(1).ContentTransition(transition)
-		return
-	}
 	layout := ui.ShapeText(title, font, 0)
 	width, _ := layout.Size()
-	// Keep the caller's key so adjacent captions have independent widths.
+	// Keep the caller's key and a single Row/inline-text tree whether sweep is
+	// active or settled so live <-> settled transitions never swap element types.
 	slot := ui.Row(c).MinWidth(0).Shrink(1).ClipX().AlignItems(ui.Baseline)
 	extent := ui.Local(slot, "extent", func() mobileCaptionExtent {
 		return mobileCaptionExtent{target: width, shown: width}
@@ -221,9 +217,11 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 		extent.target = width
 	}
 	target := width
-	if wait := extent.release.Sub(c.Now()); wait > 0 {
-		target = max(width, extent.shown)
-		c.After(wait)
+	if !c.Preferences().ReduceMotion {
+		if wait := extent.release.Sub(c.Now()); wait > 0 {
+			target = max(width, extent.shown)
+			c.After(wait)
+		}
 	}
 	fade := mobileFeedbackFade(mobileReplyFade)
 	if transition.Animation != nil && transition.Animation.Duration > 0 {
@@ -232,12 +230,16 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 			fade.Ease = transition.Animation.Ease
 		}
 	}
-	extent.shown = slot.AnimateTo("caption-width", target, ui.Animation{Duration: fade.Duration, Ease: ui.EaseOut})
+	if c.Preferences().ReduceMotion {
+		extent.shown = slot.Jump("caption-width", width)
+	} else {
+		extent.shown = slot.AnimateTo("caption-width", target, ui.Animation{Duration: fade.Duration, Ease: ui.EaseOut})
+	}
 	slot.Width(extent.shown).Children(func() {
 		text := []rune(title)
 		glyphs := ui.Shape(title, font)
 		available := width
-		mobileInlineText(c.Key(title), title, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
+		inline := mobileInlineText(c.Key(title), title, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
 			// Match macOS: let slot.ClipX reveal width growth cleanly without
 			// shrinking into mid-animation ellipsis truncation. Only elide when
 			// an outer container constrains slot below its animated extent.
@@ -266,8 +268,12 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 				glyphs = ui.Shape(display, font)
 			}
 			s.text(p, glyphs, r.X, baseline, ink)
-		}).Shrink(0).Transition(fade)
+		}).Shrink(0)
+		if !c.Preferences().ReduceMotion {
+			inline.Transition(fade)
+		}
 	})
+	return math.Abs(float64(extent.shown-extent.target)) < .5
 }
 
 type mobileCaptionExtent struct {

@@ -47,7 +47,7 @@ func (s *steerFooterHandoff) progress(c *ui.Context) float32 {
 		return 1
 	}
 	elapsed := c.Now().Sub(s.started)
-	return min(1, max(0, float32(elapsed)/float32(mobileReplyFade)))
+	return ui.EaseOut(min(1, max(0, float32(elapsed)/float32(mobileReplyFade))))
 }
 
 func (s *steerFooterHandoff) outgoingOpacity(c *ui.Context) float32 {
@@ -136,7 +136,9 @@ func (s *steerFooterHandoff) project(c *ui.Context, scope replyHistoryScope, row
 				(!delegated || len(row.Receipt.Reply) != 0) {
 				s.insertion, s.started = row.Receipt.BeforeInput, c.Now()
 				s.insertionTurn = turn
-				s.toolOnly, s.tool, s.reasoning = false, nil, nil
+				// Keep any active delegated tool/reasoning status so it fades out
+				// smoothly alongside the intermediate prose receipt instead of snapping off.
+				s.toolOnly, s.tool, s.reasoning = false, tool, reasoning
 				if onHandoff != nil {
 					onHandoff(s.insertion)
 				}

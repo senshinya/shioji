@@ -309,6 +309,9 @@ func (a *mobileApp) currentLiveCompaction(session domain.Session, detail domain.
 	if !connected || session.Archived {
 		return ""
 	}
+	if a.sessionStop(session).pending() {
+		return ""
+	}
 	for _, requests := range [][]domain.PendingRequest{detail.Requests, a.model.Snapshot.PendingRequests} {
 		if slices.ContainsFunc(requests, func(r domain.PendingRequest) bool {
 			return r.SessionID == session.ID && r.WorkID == "" && r.State.AwaitingResolution()
@@ -352,9 +355,11 @@ func (s *mobileCompaction) rowKey(id string) string {
 	return id
 }
 
-func mobileCompactionTitle(item domain.Item, live bool) string {
+func mobileCompactionTitle(item domain.Item, live bool, stopping ...bool) string {
 	title := item.Name
-	if !item.Final && !live {
+	if len(stopping) > 0 && stopping[0] {
+		title = "正在停止上下文压缩"
+	} else if !item.Final && !live {
 		title = "压缩状态待确认"
 	} else if title == "" {
 		title = mobileclient.ContextCompactionLabel(domain.ExecutionState(item.Status))
@@ -371,26 +376,42 @@ func mobileCompactionTitle(item domain.Item, live bool) string {
 }
 
 func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item domain.Item,
-	live bool, turn domain.Turn, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline) {
-	p := palette(c)
-	title := mobileCompactionTitle(item, live)
+	live bool, turn domain.Turn, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, sweepPhase time.Time, stopping bool) {
+	title := mobileCompactionTitle(item, live, stopping)
 	glyph := toolCompactSymbol
 	if item.Status == string(domain.ExecutionCompleted) {
 		glyph = toolCheckSymbol
 	}
-	phase := c.Now()
-	if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-		phase = *turn.StartedAt
+	font := mobileStatusFont(c, mobileToolTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	heading := ui.Row(c.Key("activity-heading")).MinHeight(lineHeight).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+	if !c.Preferences().ReduceMotion {
+		heading.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Enter: &ui.Motion{Opacity: 0}})
+	}
+	liveState := ui.Local(heading, "compaction-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
+	if live {
+		if liveState.phase.IsZero() {
+			liveState.phase = c.Now()
+		}
+		if !sweepPhase.IsZero() {
+			liveState.phase = sweepPhase
+		} else if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
+			liveState.phase = *turn.StartedAt
+		}
+		liveState.caption = title
+		liveState.started = turn.StartedAt
 	}
 	if timeline != nil {
 		if timeline.standalone == nil {
 			timeline.standalone = make(map[string]mobileStandaloneReasoning)
 		}
-		if prev, ok := timeline.standalone[item.ID]; ok && !prev.phase.IsZero() && (turn.StartedAt == nil || turn.StartedAt.IsZero()) {
-			phase = prev.phase
+		phase := liveState.phase
+		if phase.IsZero() && turn.StartedAt != nil && !turn.StartedAt.IsZero() {
+			phase = *turn.StartedAt
 		}
 		timeline.standalone[item.ID] = mobileStandaloneReasoning{
 			itemID:      item.ID,
+			turnID:      item.TurnID,
 			label:       title,
 			wasLive:     live,
 			wasOpen:     false,
@@ -400,16 +421,32 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 			settledIcon: glyph,
 		}
 	}
-	if live {
-		mobileReplyProgress(c, title, turn.StartedAt, nil, true)
-		return
-	}
-	font := mobileStatusFont(c, captionTextSize)
-	ui.Row(c).MinHeight(transcriptMetadataHeight).Gap(6).AlignItems(ui.Baseline).Children(func() {
-		mobileToolGlyph(c, glyph, title, font)
-		ui.Text(c, title).Font(font.Family).FontSize(font.Size).FixedLineHeight(mobileStatusLineHeight(font)).TextColor(p.secondary).MaxLines(2).MinWidth(0).Shrink(1).
-			ContentTransition(ui.ContentTransition{Animation: &ui.Animation{Duration: 180 * time.Millisecond}})
-		if interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {
+	heading.Children(func() {
+		lineKey := c.Key("heading-line")
+		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+		var sweep *mobileToolSweep
+		if live {
+			sweep = newMobileToolSweep(lineKey, line, liveState.phase)
+		}
+		line.Children(func() {
+			iconKey := lineKey.Key("icon")
+			ui.Row(iconKey).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline).Children(func() {
+				if live {
+					mobileToolStatusDot(iconKey.Key("dot"), title, font, sweep)
+				} else {
+					mobileToolGlyph(iconKey.Key("summary-icon"), glyph, title, font)
+				}
+			})
+			transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+			sweep.captionSized(lineKey.Key("heading-label"), title, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+			if live && turn.StartedAt != nil && !turn.StartedAt.IsZero() {
+				clockKey := lineKey.Key("elapsed")
+				ui.Row(clockKey).AlignItems(ui.Baseline).Children(func() {
+					mobileClock(clockKey.Key("value"), *turn.StartedAt, nil, font, sweep)
+				})
+			}
+		})
+		if !live && interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {
 			action(c.Key("retry"), "重试", func() { a.beginCompaction(session, nil) }).Label("重试压缩").
 				KeepFocus().PaddingX(4).Disabled(a.compactionReason(session, s) != "")
 		}
@@ -418,8 +455,12 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 
 func compactCommandChip(c *ui.Context, text string) {
 	p := palette(c)
-	ui.Row(c).AlignSelf(ui.End).AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(8).
-		Border(1, p.line).Background(p.inset).Children(func() {
+	chip := ui.Row(c).AlignSelf(ui.End).AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(8).
+		Border(1, p.line).Background(p.inset)
+	if !c.Preferences().ReduceMotion {
+		chip.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Enter: &ui.Motion{Opacity: 0}})
+	}
+	chip.Children(func() {
 		alignedSymbol(c, compactSymbol, text, ui.Font{Size: captionTextSize * c.Preferences().TextScale}, 14, p.secondary)
 		label(c, text, controlTextSize, p.ink).Selectable()
 	})

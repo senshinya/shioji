@@ -46,8 +46,11 @@ func mobilePanelPresence(c *ui.Context, frame ui.Element, visible bool, duration
 		frame.Height(0).Hidden(true)
 		return 0
 	}
-	if presence < 1 && *height > 0 {
-		frame.Height(*height*presence).Margin(0, 0, -composerPanelGap*(1-presence))
+	if presence < 1 {
+		frame.Clip().Height(*height * presence)
+		if *height > 0 {
+			frame.Margin(0, 0, -composerPanelGap*(1-presence))
+		}
 	}
 	ui.Inert(frame, !visible)
 	frame.Children(func() {
@@ -64,6 +67,17 @@ func mobilePanelPresence(c *ui.Context, frame ui.Element, visible bool, duration
 				}
 			}
 		}).Children(func() { build(body) })
+		if visible && *height == 0 {
+			if h := natural.LayoutBounds().H; h > 0 {
+				*height = h
+				if presence < 1 {
+					frame.Height(*height * presence)
+					c.AnimationFrame()
+				}
+			} else {
+				c.AnimationFrame()
+			}
+		}
 	})
 	return (*height + composerPanelGap) * presence
 }
@@ -82,13 +96,15 @@ func (m *mobileActivityCaption) update(c *ui.Context, owner, label string) strin
 	if m.current == "" {
 		m.current = label
 	}
-	if m.current == label || c.Preferences().ReduceMotion {
-		m.current, m.candidate = label, ""
+	if m.current == label {
+		m.candidate = ""
 		return label
 	}
 	now := c.Now()
 	transient := label == "正在思考" || label == "正在执行命令" || label == "正在执行工具"
-	if m.candidate != label {
+	if !transient {
+		m.candidate = ""
+	} else if m.candidate != label {
 		m.candidate, m.since = label, now
 	}
 	wait := m.keepUntil
@@ -101,7 +117,11 @@ func (m *mobileActivityCaption) update(c *ui.Context, owner, label string) strin
 	}
 	m.current, m.candidate = label, ""
 	if transient {
-		m.keepUntil = now.Add(500 * time.Millisecond)
+		hold := 500 * time.Millisecond
+		if !c.Preferences().ReduceMotion {
+			hold += mobileProgressReclaimDuration
+		}
+		m.keepUntil = now.Add(hold)
 	}
 	return label
 }

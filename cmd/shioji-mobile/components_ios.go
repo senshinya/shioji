@@ -29,12 +29,15 @@ func mobileInlinePanel(c *ui.Context) ui.Element {
 
 // Animate the space reserved by the panel so the conversation and composer
 // follow the same geometry as the clipped content.
-func mobileDisclosureBody(c *ui.Context, expanded bool, content func(*ui.Context)) {
+func mobileDisclosureBody(c *ui.Context, expanded bool, content func(*ui.Context), list ...*ui.ListState) {
 	frame := ui.Column(c).FillWidth().Clip().Shrink(0)
-	conversationui.AnimatedContentHeight(c, frame, expanded, expanded, mobilePanelTransition.Duration, func() float32 {
+	delta := conversationui.AnimatedContentHeight(c, frame, expanded, expanded, mobilePanelTransition.Duration, func() float32 {
 		content(c.Key("disclosure-content"))
 		return 0
 	})
+	if delta != 0 && len(list) > 0 && list[0] != nil {
+		list[0].FollowAnimation = nil
+	}
 }
 
 const mobileUserBubbleInsetX, mobileUserBubbleInsetY = 14, 10

@@ -43,8 +43,20 @@ func (s *mobileCommandOutput) render(c *ui.Context, item domain.Item, open bool,
 	live := !item.Final && (item.Status == "running" || item.Status == "starting")
 	previouslyLive, previouslyOpen := s.live, s.open
 	s.live, s.open = live, open && display != ""
+	if !open {
+		s.tail, s.appends = false, nil
+		return
+	}
 	if !s.open {
-		s.text, s.tail, s.appends = display, false, nil
+		s.tail, s.appends = false, nil
+		// Retain the last painted output if display empties while the disclosure
+		// panel is still collapsing, so it never folds an empty box.
+		if s.text == "" {
+			return
+		}
+		p := palette(c)
+		codeViewportSurface(c, "命令输出："+name, s.text, commandOutputHeight, nil, nil, &s.codeViewport,
+			p.panel, p.secondary, font, mobileToolTextSize)
 		return
 	}
 	follow := live || previouslyLive
@@ -165,12 +177,11 @@ func codeViewportSurface(c *ui.Context, title, text string, height float32, span
 	}
 	return view.Children(func() {
 		scale := c.Preferences().TextScale
-		var code ui.Element
-		if len(spans) != 0 {
-			code = ui.RichText(c, spans...).Label(text).Wrap()
-		} else {
-			code = ui.Text(c, text).Wrap()
+		rich := spans
+		if len(rich) == 0 {
+			rich = []ui.Span{{Text: text}}
 		}
+		code := ui.RichText(c, rich...).Label(text).Wrap()
 		code.Font(font).FontSize(fontSize*scale).FixedLineHeight(18*scale).TextColor(ink).
 			FillWidth().Padding(8, 10).Selectable()
 		decorateTranscriptText(c, code, text, mark, nil)

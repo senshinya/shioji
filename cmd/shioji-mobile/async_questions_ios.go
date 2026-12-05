@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -33,7 +34,7 @@ func asyncQuestionStatuses(items []domain.Item, model *app.Model, session string
 	return statuses
 }
 
-func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, statuses map[string]string, interactive bool) {
+func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, statuses map[string]string, interactive bool, list ...*ui.ListState) {
 	p := palette(c)
 	m := a.model
 	editable := interactive && item.Final && !session.Archived && !session.ReadOnlyHistory() && !a.workspace(session.WorkspaceID).Archived
@@ -43,8 +44,9 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 		for _, question := range item.Questions {
 			question := question
 			row := c.Key(question.ID)
-			ui.Column(row).FillWidth().Gap(panelContentGap).Padding(panelInset).Radius(panelRadius).
-				Background(p.panel).Clip().Transition(mobilePanelTransition).Children(func() {
+			card := ui.Column(row).FillWidth().Radius(panelRadius).Background(p.panel).Clip().Transition(mobilePanelTransition)
+			delta := conversationui.AnimatedContentHeight(row, card, true, true, mobilePanelTransition.Duration, func() float32 {
+				ui.Column(row.Key("card-body")).FillWidth().Gap(panelContentGap).Padding(panelInset).Children(func() {
 				if header := strings.TrimSpace(question.Header); header != "" {
 					oneLine(row.Key("header"), header, captionTextSize, p.secondary).FontWeight(600)
 				}
@@ -200,7 +202,12 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 					}
 					a.deliverInput(input, "question.reply", reply, "答案未发送，填写内容已保留")
 				}).KeepFocus().Disabled(!canSend || strings.TrimSpace(answer) == "")
+				})
+				return 0
 			})
+			if delta != 0 && len(list) > 0 && list[0] != nil {
+				list[0].FollowAnimation = nil
+			}
 		}
 	})
 }

@@ -15,17 +15,17 @@ import (
 const mobileHistoryRestartWait = 15 * time.Second
 
 type mobileHistoryVisual struct {
-	input                           domain.HistoryChange
-	epoch                           string
-	started                         time.Time
-	confirmedAt                     time.Time
-	suffix                          map[string]bool
-	originalTurns                   map[string]bool
-	preview                         domain.Item
-	y                               float32
-	placed, bound, sent, confirmed  bool
-	handedOff                       bool
-	dispatch                        func()
+	input                          domain.HistoryChange
+	epoch                          string
+	started                        time.Time
+	confirmedAt                    time.Time
+	suffix                         map[string]bool
+	originalTurns                  map[string]bool
+	preview                        domain.Item
+	y                              float32
+	placed, bound, bounded         bool
+	sent, confirmed, handedOff     bool
+	dispatch                       func()
 }
 
 func (a *mobileApp) animateHistoryExit(parent *mygo.Window, session domain.Session, req *mobileHistoryRequest, in domain.HistoryChange, send func()) {
@@ -192,31 +192,27 @@ type mobileForkPosition struct {
 var mobileHistoryBubbleMotion = ui.ElementTransition{Duration: 280 * time.Millisecond,
 	Ease: mobileComposerMotionEase, Size: true, Colors: true, Position: true}
 
-func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render func(*ui.Context, bool)) {
+func mobileHistoryMessageHeight(c *ui.Context, editing, restarting bool, render func(*ui.Context, bool), list ...*ui.ListState) {
 	wrapper := ui.Column(c.Key("history-message-height")).FillWidth()
 	active := ui.Local(wrapper, "has-editor", func() bool { return false })
-	entering := false
 	if editing || restarting {
-		if !*active {
-			*active = true
-			entering = true
-		}
+		*active = true
 	} else if *active && wrapper.Settled("height") {
 		*active = false
 	}
-	if !*active {
-		// Keep the ordinary send's lifted text free of an editor clip.
-		wrapper.Children(func() { render(c.Key("history-message-body"), false) })
-		return
+	var animation *ui.Animation
+	if *active {
+		// Keep the ordinary send's lifted text free of an editor clip when inactive,
+		// while preserving the exact same natural-content parent tree across toggles.
+		wrapper.Clip()
+		anim := ui.Animation{Duration: 280 * time.Millisecond, Ease: ui.EaseOut}
+		animation = &anim
 	}
-	if entering {
-		if lb := wrapper.LayoutBounds(); lb.H > 0 {
-			conversationui.SyncAnimatedContentHeight(wrapper, lb.H, lb.H)
-		}
-	}
-	wrapper.Clip()
-	conversationui.AnimatedContentHeight(c, wrapper, true, true, 280*time.Millisecond, func() float32 {
-		render(c.Key("history-message-body"), true)
+	delta := conversationui.AnimatedContentHeightWith(c, wrapper, true, true, animation, func() float32 {
+		render(c.Key("history-message-body"), *active)
 		return 0
 	})
+	if delta != 0 && len(list) > 0 && list[0] != nil {
+		list[0].FollowAnimation = nil
+	}
 }

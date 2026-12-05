@@ -45,8 +45,12 @@ type mobileReplyPresentation struct {
 
 const mobileReceiptEntrance = 200 * time.Millisecond
 
-func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, enabled bool, projection *mobileTranscriptProjection, held func(string) bool) {
+func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64, items []domain.Item, enabled bool, projection *mobileTranscriptProjection, held func(string) bool, turns ...map[string]domain.Turn) {
 	continuous := enabled && s.enabled && s.scope == scope
+	var turnMap map[string]domain.Turn
+	if len(turns) > 0 {
+		turnMap = turns[0]
+	}
 	if !continuous || s.frame != now {
 		s.previousFrame = s.frame
 		s.previousOrder, s.continuous = s.order, continuous
@@ -145,7 +149,8 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 		}
 		deferred := !entry.revealAfter.IsZero()
 		entry.revealAfter = time.Time{}
-		added := entry.stream.prepare(now, item, continuous, mounted, fresh || deferred)
+		itemContinuous := continuous && (turnMap == nil || turnMap[item.TurnID].Status != domain.ExecutionInterrupted)
+		added := entry.stream.prepare(now, item, itemContinuous, mounted, fresh || deferred)
 		entry.revealing = entry.stream.live && (added || entry.revealing)
 	}
 	for id := range s.streams {
@@ -168,7 +173,14 @@ func (s *replyTail) observe(now time.Time, scope replyHistoryScope, order int64,
 
 func (s *replyTail) holdReceipt(c *ui.Context, turnID string) bool {
 	for _, entry := range s.streams {
-		if entry.turn == turnID && entry.revealing && (entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == s.previousFrame || c.Now().Before(entry.revealAfter) || entry.stream.appendedAt == c.Now()) {
+		if entry.turn != turnID || !entry.revealing {
+			continue
+		}
+		if c.Now().Before(entry.revealAfter) {
+			c.After(entry.revealAfter.Sub(c.Now()))
+			return true
+		}
+		if entry.drawnAt == c.Now() || !entry.drawnAt.IsZero() && entry.drawnAt == s.previousFrame || entry.stream.appendedAt == c.Now() {
 			c.AnimationFrame()
 			return true
 		}
@@ -193,7 +205,7 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 	if entry := s.streams[item.ID]; entry != nil {
 		entry.drawnAt = c.Now()
 		if c.Now().Before(entry.revealAfter) {
-			c.AnimationFrame()
+			c.After(entry.revealAfter.Sub(c.Now()))
 			return
 		}
 		stream = entry.stream

@@ -14,6 +14,7 @@ type mobileSessionStop struct {
 	generation, thread string
 	turn               string
 	toolGroup          string
+	duringTool         bool
 	revision           int64
 	items              map[string]domain.Item
 	err                string
@@ -45,7 +46,7 @@ func (s *mobileSessionStop) matches(generation string, session domain.Session, t
 		return false
 	}
 	if s.turn == "" {
-		return session.Status == domain.ExecutionStarting
+		return session.Status.Active()
 	}
 	awaiting := session.Status.Active()
 	for _, turn := range turns {
@@ -109,11 +110,16 @@ func (a *mobileApp) stopSession(id string) {
 	if turn != "" {
 		if tl := a.toolTimelines[key]; tl != nil && tl.runningTurn == turn && tl.runningGroup != "" {
 			stop.toolGroup = tl.runningGroup
+			stop.duringTool = true
 		}
 		stop.items = make(map[string]domain.Item)
 		for _, item := range detail.Items {
 			if item.TurnID == turn {
 				stop.items[item.ID] = item
+				if !item.Final && (item.Kind == "tool" || item.Kind == "activity" || item.Presentation == "compaction") &&
+					(item.Status == "running" || item.Status == "starting" || item.Status == "") {
+					stop.duringTool = true
+				}
 			}
 		}
 	}

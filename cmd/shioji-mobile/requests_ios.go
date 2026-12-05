@@ -53,8 +53,26 @@ func pendingRequest(request domain.PendingRequest) bool {
 }
 
 func (a *mobileApp) requestSource(c *ui.Context, parent *mygo.Window, sid string, item domain.Item,
-	requests []domain.PendingRequest, interactive bool, progress float32, reveal func()) {
+	requests []domain.PendingRequest, interactive bool, progress float32, reveal func(), list ...*ui.ListState) {
 	p := palette(c)
+	status := domain.RequestState(item.Status)
+	statusState := ui.Local(c.Root(), struct {
+		reqSource string
+		sid       string
+		item      string
+	}{"req-source-status", sid, item.ID}, func() struct {
+		status    domain.RequestState
+		changedAt time.Time
+	} {
+		return struct {
+			status    domain.RequestState
+			changedAt time.Time
+		}{status: status}
+	})
+	if statusState.status != status {
+		statusState.status = status
+		statusState.changedAt = c.Now()
+	}
 	if interactive {
 		for _, request := range requests {
 			if request.SessionID == sid && request.WorkID == item.WorkID && item.ID == "request:"+request.ID && pendingRequest(request) {
@@ -75,12 +93,12 @@ func (a *mobileApp) requestSource(c *ui.Context, parent *mygo.Window, sid string
 	if title == "" {
 		title = item.Text
 	}
-	switch domain.RequestState(item.Status) {
+	switch status {
 	case domain.RequestAnswered:
 		if domain.HasInlineRequestReceipt(item.Presentation) && len(item.Parts) > 0 {
 			body := c.Key("inline-receipt")
 			ui.Column(body).Opacity(progress).Transform(ui.Translation(0, 6*(1-progress))).Children(func() {
-				a.inlineRequestReceipt(body, parent, sid, item, title)
+				a.inlineRequestReceipt(body, parent, sid, item, title, list...)
 			})
 			return
 		}
@@ -92,10 +110,18 @@ func (a *mobileApp) requestSource(c *ui.Context, parent *mygo.Window, sid string
 	case domain.RequestSubmitting:
 		title += " · 提交中"
 	}
-	label(c, title, captionTextSize, p.secondary).Padding(transcriptItemGap, 0)
+	el := label(c, title, captionTextSize, p.secondary).Padding(transcriptItemGap, 0)
+	if !statusState.changedAt.IsZero() && !c.Preferences().ReduceMotion {
+		elapsed := c.Now().Sub(statusState.changedAt)
+		if elapsed < mobileReceiptEntrance {
+			sp := ui.EaseOut(max(0, min(1, float32(elapsed)/float32(mobileReceiptEntrance))))
+			el.Opacity(0.3 + 0.7*sp).Transform(ui.Translation(0, 4*(1-sp)))
+			c.AnimationFrame()
+		}
+	}
 }
 
-func (a *mobileApp) inlineRequestReceipt(c *ui.Context, parent *mygo.Window, sid string, item domain.Item, title string) {
+func (a *mobileApp) inlineRequestReceipt(c *ui.Context, parent *mygo.Window, sid string, item domain.Item, title string, list ...*ui.ListState) {
 	scope := a.model.WorkKey(sid, item.WorkID)
 	expanded := ui.Local(c.Root(), struct {
 		receipt app.WorkKey
@@ -129,31 +155,42 @@ func (a *mobileApp) inlineRequestReceipt(c *ui.Context, parent *mygo.Window, sid
 		})
 		return
 	}
-	chevron := rightSymbol
-	if *expanded {
-		chevron = downSymbol
-	}
 	ui.Column(c.Key("request-receipt")).Children(func() {
-		button := transcriptRequestAction(c.Key("summary"), title, title, glyph, chevron,
-			func() { *expanded = !*expanded }).Expanded(*expanded)
+		button := transcriptRequestAction(c.Key("summary"), title, title, glyph, rightSymbol,
+			func() { *expanded = !*expanded }, *expanded).Expanded(*expanded)
 		transcriptDisclosure(button)
 		mobileDisclosureBody(c.Key("details"), *expanded, func(body *ui.Context) {
 			ui.Column(body).Gap(6).Padding(0, 0, 5, transcriptGlyphSlot+6).Children(func() {
 				a.contentParts(body, parent, a.sessionByID(sid), parts)
 			})
-		})
+		}, list...)
 	})
 }
 
-func transcriptRequestAction(c *ui.Context, title, accessible string, glyph, arrow *ui.SVG, click func()) ui.Element {
+func transcriptRequestAction(c *ui.Context, title, accessible string, glyph, arrow *ui.SVG, click func(), rotated ...bool) ui.Element {
 	font := mobileStatusFont(c, captionTextSize)
 	ink := palette(c)
 	return mobileButton(c, accessible, click).AlignItems(ui.Center).Children(func() {
 		ui.Row(c).MinWidth(0).Gap(6).AlignItems(ui.Baseline).PassThrough().Children(func() {
 			transcriptSymbol(c, glyph, title, font, 14, ink.secondary)
 			oneLine(c, title, captionTextSize, ink.ink).Font(font.Family).FixedLineHeight(mobileStatusLineHeight(font)).Shrink(1)
-			transcriptSymbol(c.Key("request-source-arrow"), arrow, title, font, 12, ink.secondary).
+			arrowEl := transcriptSymbol(c.Key("request-source-arrow"), arrow, title, font, 12, ink.secondary).
 				Transition(mobileFeedbackFade(mobileReplyFade))
+			if len(rotated) > 0 {
+				target := float32(0)
+				if rotated[0] {
+					target = 90
+				}
+				angle := target
+				if c.Preferences().ReduceMotion {
+					arrowEl.Jump("rot", target)
+				} else {
+					angle = arrowEl.AnimateTo("rot", target, ui.Animation{Duration: mobilePanelTransition.Duration, Ease: ui.EaseOut})
+				}
+				if angle != 0 {
+					arrowEl.Transform(ui.Rotation(angle))
+				}
+			}
 		})
 	})
 }
