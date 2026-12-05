@@ -53,17 +53,33 @@ func (v *View) cancelPagedHistory() {
 	v.historyPage = nil
 }
 
+func historySessionSource(m *app.Model, id string, d domain.SessionDetail) string {
+	if d.Session.ThreadID != "" {
+		return d.Session.ThreadID
+	}
+	for _, s := range m.Snapshot.Sessions {
+		if s.ID == id {
+			return s.ThreadID
+		}
+	}
+	return ""
+}
+
 func (v *View) syncPagedHistory(c *n.Context) {
 	m := v.Model
 	d := m.Details[m.SessionID]
-	if p := v.historyPage; p != nil && (p.session != m.SessionID || p.epoch != m.ConnectionEpoch || p.source != d.Session.ThreadID || v.devices) {
+	source := historySessionSource(m, m.SessionID, d)
+	if p := v.historyPage; p != nil && (p.session != m.SessionID || p.epoch != m.ConnectionEpoch || p.source != source || v.devices) {
 		v.cancelPagedHistory()
 	}
 	if d.History == nil || !m.Connected || m.WorkerMinor < 37 || v.Controller == nil {
 		return
 	}
+	if v.parent == nil && (v.selected != m.SessionID || v.selectedDevice != m.ConnectionID()) {
+		return
+	}
 	if v.historyPage == nil {
-		v.historyPage = &conversationHistory{session: m.SessionID, epoch: m.ConnectionEpoch, source: d.Session.ThreadID, connection: m.ConnectionID()}
+		v.historyPage = &conversationHistory{session: m.SessionID, epoch: m.ConnectionEpoch, source: source, connection: m.ConnectionID()}
 	}
 	p := v.historyPage
 	if m.HistoryOpenings[m.SessionID] {
@@ -71,9 +87,21 @@ func (v *View) syncPagedHistory(c *n.Context) {
 		// The list follows newly hydrated rows unless the reader has scrolled;
 		// repeating the request here would override that interruption.
 		delete(m.HistoryOpenings, m.SessionID)
+		if p.cancel != nil {
+			p.cancel()
+			p.cancel = nil
+		}
+		p.read = nil
+		p.error = ""
 	}
 	if r := m.HistoryReads[m.SessionID]; r != nil && r != p.read {
+		if p.cancel != nil {
+			p.cancel()
+			p.cancel = nil
+		}
+		p.read = nil
 		if r.Pending {
+			p.error = ""
 			return
 		}
 		if r.Error != "" {
@@ -97,7 +125,7 @@ func (v *View) syncPagedHistory(c *n.Context) {
 			v.readHistorySummary()
 		}
 	}
-	if !p.indexBusy && !p.indexDone && p.indexError == "" {
+	if !d.History.Invalidated && (d.History.Older || d.History.Newer || p.indexBefore > 0) && !p.indexBusy && !p.indexDone && p.indexError == "" {
 		v.readHistoryOutline()
 	}
 	if f := v.findState(); f.placement == findAwaitingHistory && f.result.ItemID != "" && p.read == nil && p.error == "" {
@@ -135,15 +163,17 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 	p.read = r
 	finish := func() {
 		cancel()
-		p.read = nil
-		p.cancel = nil
-		p.direction = 0
+		if p.read == r {
+			p.read = nil
+			p.cancel = nil
+			p.direction = 0
+		}
 		if v.Model.HistoryReads[p.session] == r {
 			delete(v.Model.HistoryReads, p.session)
 		}
 	}
 	if !v.do(app.Job{Context: ctx, Method: "session.history", Input: q, Apply: func(m *app.Model, b json.RawMessage, err error) {
-		if v.historyPage != p || historyConnectionEpoch(m, p.connection) != p.epoch || m.Details[p.session].Session.ThreadID != p.source || ctx.Err() != nil {
+		if v.historyPage != p || historyConnectionEpoch(m, p.connection) != p.epoch || historySessionSource(m, p.session, m.Details[p.session]) != p.source || ctx.Err() != nil || m.HistoryReads[p.session] != r {
 			finish()
 			return
 		}
@@ -195,7 +225,7 @@ func (v *View) readHistoryOutline() {
 	p.indexBusy = true
 	if !v.do(app.Job{Context: ctx, Method: "session.outline", Input: q, Apply: func(m *app.Model, b json.RawMessage, err error) {
 		defer cancel()
-		if v.historyPage != p || historyConnectionEpoch(m, p.connection) != p.epoch || ctx.Err() != nil || m.Details[p.session].Session.ThreadID != p.source {
+		if v.historyPage != p || historyConnectionEpoch(m, p.connection) != p.epoch || ctx.Err() != nil || historySessionSource(m, p.session, m.Details[p.session]) != p.source {
 			return
 		}
 		p.indexBusy = false
@@ -316,7 +346,8 @@ func (v *View) prefetchHistory(c *n.Context, state *n.ListState, rows []transcri
 			}
 		}
 	}
-	if d.History == nil || p == nil || p.read != nil || p.error != "" || v.historyTarget != "" || v.findState().mode != findClosed || p.direction == 0 || v.frameTime.Sub(p.directionAt) > 350*time.Millisecond {
+	initial := v.Model.HistoryReads[v.Model.SessionID]
+	if d.History == nil || d.History.Invalidated || p == nil || p.read != nil || initial != nil && initial.Pending || p.error != "" || v.historyTarget != "" || v.findState().mode != findClosed || p.direction == 0 || v.frameTime.Sub(p.directionAt) > 350*time.Millisecond {
 		return
 	}
 	before, after := state.ScrollEdges()
@@ -380,7 +411,7 @@ func (v *View) readHistorySummary() {
 		p.summaryBusy = false
 		p.summaryCancel = nil
 		current := m.Details[p.session]
-		if current.History == nil || current.History.Invalidated || current.Session.ThreadID != p.source {
+		if current.History == nil || current.History.Invalidated || historySessionSource(m, p.session, current) != p.source {
 			return
 		}
 		var page domain.SessionDetail

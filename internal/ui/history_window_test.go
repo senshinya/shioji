@@ -546,3 +546,298 @@ func TestOpeningShortSessionDoesNotFlashAHistoryLoaderAtTheTop(t *testing.T) {
 		})
 	}
 }
+
+func TestFastSwitchSupersededHistoryReadDoesNotShowRetryOnShortSession(t *testing.T) {
+	for _, uiReplyErr := range []error{nil, fmt.Errorf("transient read error")} {
+		t.Run(fmt.Sprintf("err=%v", uiReplyErr != nil), func(t *testing.T) {
+			m := layoutModel()
+			m.WorkerMinor = 37
+			d := m.Details["s"]
+			d.Session.ThreadID = "short-source"
+			m.Snapshot.Sessions[0].ThreadID = "short-source"
+			short := []domain.Item{
+				{ID: "short-question", Order: 1, Kind: "user", Text: "A short question", Final: true},
+				{ID: "short-answer", Order: 2, Kind: "assistant", Text: "A short answer", Final: true},
+			}
+			// Fast switching away before the previous opening read finished leaves
+			// cached items invalidated with no pending HistoryRead entry.
+			d.Items = short
+			d.History = &domain.HistoryWindow{First: 1, Last: 2, Invalidated: true}
+			m.Details["s"] = d
+			v := New(m, app.NewController(""), "")
+			ui := n.NewTester(v.View, 1240, 820)
+			ui.Frame()
+			j := historyJob(t, v, "session.history")
+
+			// The controller's $select read arrives and supersedes the UI read.
+			ctrlRead := m.BeginHistoryRead("s")
+			ui.Frame()
+			if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
+				t.Fatal("superseded UI read flashed retry while controller read was pending", ui.Texts())
+			}
+
+			// The superseded UI read finishes late (either with data or an error).
+			page := d
+			page.History = &domain.HistoryWindow{First: 1, Last: 2, WindowFirst: 1, WindowLast: 2}
+			b, _ := json.Marshal(page)
+			j.Apply(m, b, uiReplyErr)
+			ui.Frame()
+			if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
+				t.Fatal("late superseded UI read exposed retry", ui.Texts())
+			}
+
+			// The controller read completes with the full single-screen session.
+			if err := m.MergeHistoryPage(page, ctrlRead, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
+				t.Fatal(err)
+			}
+			m.HistoryOpenings["s"] = true
+			ui.Frame()
+			ui.Advance(time.Second)
+			if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
+				t.Fatal("short session kept retry button after controller read completed", ui.Texts())
+			}
+			for len(v.Controller.Jobs) > 0 {
+				if job := <-v.Controller.Jobs; job.Method == "session.outline" {
+					t.Fatal("single-screen session requested an unnecessary outline RPC")
+				}
+			}
+		})
+	}
+}
+
+func TestFastSwitchAcrossDevicesClearsStaleHistoryErrorWithoutFlashingRetry(t *testing.T) {
+	m := deviceUIModel()
+	m.ApplyDeviceUpdate("local", func(p *app.Model) {
+		p.WorkerMinor = 37
+		p.Snapshot.Generation = "gen-local"
+		p.Snapshot.Sessions = []domain.Session{{ID: "local-s", WorkspaceID: "wa", ThreadID: "local-thread", Title: "本地会话"}}
+		p.Details["local-s"] = domain.SessionDetail{
+			Session: p.Snapshot.Sessions[0],
+			History: &domain.HistoryWindow{First: 1, Last: 1},
+			Items:   []domain.Item{{ID: "l1", Order: 1, Kind: "assistant", Text: "Local reply", Final: true}},
+		}
+	})
+	m.ApplyDeviceUpdate("air", func(p *app.Model) {
+		p.WorkerMinor = 37
+		p.Snapshot.Generation = "gen-air"
+		p.Snapshot.Sessions = []domain.Session{{ID: "remote-s", WorkspaceID: "wb", ThreadID: "remote-thread", Title: "远端会话"}}
+		p.Details["remote-s"] = domain.SessionDetail{
+			Session: p.Snapshot.Sessions[0],
+			History: &domain.HistoryWindow{First: 1, Last: 2, Invalidated: true},
+			Items: []domain.Item{
+				{ID: "r1", Order: 1, Kind: "user", Text: "Remote question", Final: true},
+				{ID: "r2", Order: 2, Kind: "assistant", Text: "Remote answer", Final: true},
+			},
+		}
+	})
+	m.SessionID, m.WorkspaceID, m.ActiveConnection = "local-s", "wa", "local"
+	m.RefreshDevices()
+	// A failed read from an earlier visit must not flash when switching back.
+	m.HistoryReads["remote-s"] = &app.HistoryRead{Error: "previous timeout"}
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Frame()
+	for len(v.Controller.Jobs) > 0 {
+		<-v.Controller.Jobs
+	}
+
+	// Click the remote session in the sidebar so navigation happens mid-frame
+	// before View.View dispatches SelectDevice.
+	if err := ui.Click("远端会话"); err != nil {
+		t.Fatal(err)
+	}
+	if m.ConnectionEpoch != "b" || m.Snapshot.Generation != "gen-air" {
+		t.Fatalf("device switch did not refresh epoch/generation immediately: epoch=%q gen=%q", m.ConnectionEpoch, m.Snapshot.Generation)
+	}
+	if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
+		t.Fatal("stale remote history error flashed on switch frame", ui.Texts())
+	}
+	var pendingUI []app.Job
+	for len(v.Controller.Jobs) > 0 {
+		job := <-v.Controller.Jobs
+		if job.Method == "session.outline" {
+			t.Fatalf("unexpected outline RPC on invalidated remote session: %+v", job)
+		}
+		if job.Method == "session.history" {
+			q := job.Input.(domain.HistoryQuery)
+			if job.ConnectionID != "air" || job.ConnectionEpoch != "b" || q.Generation != "gen-air" {
+				t.Fatalf("remote history read used stale device context: conn=%q epoch=%q gen=%q", job.ConnectionID, job.ConnectionEpoch, q.Generation)
+			}
+			pendingUI = append(pendingUI, job)
+		}
+	}
+	// Controller processes $select and finishes loading the 1-screen session;
+	// any superseded UI read finishing late must not surface a retry control.
+	read := m.BeginHistoryRead("remote-s")
+	ui.Frame()
+	for _, job := range pendingUI {
+		job.Apply(m, nil, fmt.Errorf("superseded read failed"))
+	}
+	ui.Frame()
+	if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
+		t.Fatal("superseded remote history error flashed while controller read was pending", ui.Texts())
+	}
+	page := m.Details["remote-s"]
+	page.History = &domain.HistoryWindow{First: 1, Last: 2, WindowFirst: 1, WindowLast: 2}
+	if err := m.MergeHistoryPage(page, read, true, domain.HistoryQuery{SessionID: "remote-s"}); err != nil {
+		t.Fatal(err)
+	}
+	m.HistoryOpenings["remote-s"] = true
+	ui.Frame()
+	ui.Advance(time.Second)
+	if ui.HasText("重试加载历史") || ui.HasText("重试加载提问目录") {
+		t.Fatal("retry button remained after remote session loaded", ui.Texts())
+	}
+}
+
+func TestControllerInitialReadClearsPreviousPagedHistoryError(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = 37
+	d := m.Details["s"]
+	d.History = &domain.HistoryWindow{First: 1, Last: 2, Invalidated: true}
+	d.Items = []domain.Item{
+		{ID: "u1", Order: 1, Kind: "user", Text: "Short prompt", Final: true},
+		{ID: "a1", Order: 2, Kind: "assistant", Text: "Short answer", Final: true},
+	}
+	m.Details["s"] = d
+	m.HistoryReads["s"] = &app.HistoryRead{Error: "temporary failure"}
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Frame()
+	if !ui.HasText("重试加载历史") {
+		t.Fatal("expected initial error to show retry button")
+	}
+	read := m.BeginHistoryRead("s")
+	ui.Frame()
+	if ui.HasText("重试加载历史") {
+		t.Fatal("retry button stayed visible while controller read was pending")
+	}
+	page := d
+	page.History = &domain.HistoryWindow{First: 1, Last: 2, WindowFirst: 1, WindowLast: 2}
+	if err := m.MergeHistoryPage(page, read, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	m.HistoryOpenings["s"] = true
+	ui.Frame()
+	ui.Advance(time.Second)
+	if ui.HasText("重试加载历史") {
+		t.Fatal("retry button reappeared after controller read succeeded")
+	}
+}
+
+func TestScrollDuringPendingOpeningReadPreservesOpeningAndLoadsOlderAfterward(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = 37
+	d := m.Details["s"]
+	d.History = &domain.HistoryWindow{First: 100, Last: 100, Older: true, Invalidated: true}
+	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Text: "latest body", Order: 100, Final: true}}
+	m.Details["s"] = d
+	opening := m.BeginHistoryRead("s")
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Frame()
+	for len(v.Controller.Jobs) > 0 {
+		<-v.Controller.Jobs
+	}
+	// Scrolling up while the controller's opening refresh is still pending must not
+	// overwrite m.HistoryReads["s"] or send a conflicting older-page RPC.
+	ui.Scroll(900, 350, 0, -1)
+	ui.Advance(20 * time.Millisecond)
+	for len(v.Controller.Jobs) > 0 {
+		job := <-v.Controller.Jobs
+		if job.Method == "session.history" {
+			t.Fatalf("prefetch fired during pending opening read: %+v", job.Input)
+		}
+	}
+	if m.HistoryReads["s"] != opening {
+		t.Fatal("scroll clobbered pending controller opening read")
+	}
+	// Once the opening refresh finishes, scrolling up must load the older page normally.
+	fresh := d
+	fresh.History = &domain.HistoryWindow{First: 100, Last: 100, Older: true}
+	if err := m.MergeHistoryPage(fresh, opening, true, domain.HistoryQuery{SessionID: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	m.HistoryOpenings["s"] = true
+	ui.Frame()
+	ui.Scroll(900, 350, 0, -1)
+	ui.Advance(20 * time.Millisecond)
+	var seenOlder bool
+	for len(v.Controller.Jobs) > 0 {
+		job := <-v.Controller.Jobs
+		if job.Method != "session.history" {
+			continue
+		}
+		q := job.Input.(domain.HistoryQuery)
+		if q.Before != 100 {
+			t.Fatalf("unexpected older query: %+v", q)
+		}
+		seenOlder = true
+		page := fresh
+		page.Items = []domain.Item{{ID: "old-q", Kind: "user", Order: 1, Text: "older prompt", Final: true}}
+		page.History = &domain.HistoryWindow{First: 1, Last: 99, Newer: true}
+		b, _ := json.Marshal(page)
+		job.Apply(m, b, nil)
+	}
+	ui.Frame()
+	if !seenOlder || !ui.HasText("older prompt") || !ui.HasText("latest body") {
+		t.Fatalf("scrolling after opening read did not load older page: seenOlder=%v texts=%v", seenOlder, ui.Texts())
+	}
+}
+
+func TestOutlinePaginationFinishesAfterScrollingLoadsAllOlderPages(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = 37
+	d := m.Details["s"]
+	d.History = &domain.HistoryWindow{First: 100, Last: 100, Older: true}
+	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Text: "latest body", Order: 100, Final: true}}
+	m.Details["s"] = d
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Frame()
+	var firstOutline app.Job
+	for len(v.Controller.Jobs) > 0 {
+		job := <-v.Controller.Jobs
+		if job.Method == "session.outline" {
+			firstOutline = job
+		}
+	}
+	if firstOutline.Method != "session.outline" {
+		t.Fatal("expected initial outline RPC on multi-page session")
+	}
+	// First outline page reports more older prompts (Before will advance to 50).
+	b1, _ := json.Marshal(domain.HistoryOutline{
+		SessionID: "s",
+		Older:     true,
+		Prompts:   []domain.HistoryPrompt{{ID: "p2", Order: 50, Text: "middle prompt"}},
+	})
+	firstOutline.Apply(m, b1, nil)
+	// Meanwhile, scrolling finishes loading all older history so Older/Newer are both false.
+	loaded := m.Details["s"]
+	loaded.History = &domain.HistoryWindow{First: 1, Last: 100}
+	m.Details["s"] = loaded
+	ui.Frame()
+	var secondOutline app.Job
+	for len(v.Controller.Jobs) > 0 {
+		job := <-v.Controller.Jobs
+		if job.Method == "session.outline" {
+			secondOutline = job
+		}
+	}
+	if secondOutline.Method != "session.outline" {
+		t.Fatal("expected in-progress outline pagination to finish even after Older became false")
+	}
+	q := secondOutline.Input.(domain.HistoryQuery)
+	if q.Before != 50 {
+		t.Fatalf("expected second outline page with Before=50, got %+v", q)
+	}
+	b2, _ := json.Marshal(domain.HistoryOutline{
+		SessionID: "s",
+		Older:     false,
+		Prompts:   []domain.HistoryPrompt{{ID: "p1", Order: 1, Text: "first prompt"}},
+	})
+	secondOutline.Apply(m, b2, nil)
+	if len(m.HistoryOutlines["s"].Prompts) != 2 || m.HistoryOutlines["s"].Older {
+		t.Fatalf("outline pagination did not complete: %+v", m.HistoryOutlines["s"])
+	}
+}

@@ -94,9 +94,16 @@ func (v *View) navigateSession(id, workspace string) {
 	} else if m.FocusSecondary && m.SecondarySessionID != "" {
 		m.SecondarySessionID = id
 		m.SecondaryWorkspaceID = workspace
+		if r := m.HistoryReads[id]; r != nil && !r.Pending && r.Error != "" {
+			delete(m.HistoryReads, id)
+		}
 	} else {
 		m.SessionID = id
 		m.WorkspaceID = workspace
+		m.RefreshDevices()
+		if r := m.HistoryReads[id]; r != nil && !r.Pending && r.Error != "" {
+			delete(m.HistoryReads, id)
+		}
 	}
 	m.FoldToolHistory[id] = true
 	root.readCompletedReply(id)
