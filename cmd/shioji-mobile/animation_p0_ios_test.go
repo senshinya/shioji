@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"image"
 	"image/color"
+	"math"
 	"testing"
 	"time"
 
@@ -11,6 +13,97 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+func TestMobileComposerSendAndStopInkAlign(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		tester := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Row(c).Gap(8).Children(func() {
+				sendButton(c.Key("stop"), "停止", stopSymbol, false, false, nil)
+				sendButton(c.Key("send"), "发送", sendSymbol, false, false, nil)
+			})
+		}, 120, 52, ui.TesterOptions{Dark: dark})
+		const scale = 3
+		tester.SetScale(scale)
+		frame := tester.Image()
+		ink := func(title string) (image.Rectangle, image.Point) {
+			t.Helper()
+			button, ok := tester.AccessByRole(ui.RoleButton, title)
+			if !ok {
+				t.Fatalf("missing %q button", title)
+			}
+			b := button.Bounds
+			center := image.Pt(int(math.Round(float64((b.X+b.W/2)*scale))), int(math.Round(float64((b.Y+b.H/2)*scale))))
+			var bounds image.Rectangle
+			const radius = 11 * scale
+			for y := center.Y - radius; y < center.Y+radius; y++ {
+				for x := center.X - radius; x < center.X+radius; x++ {
+					red := frame.RGBAAt(x, y).R
+					if dark && red < 100 || !dark && red > 155 {
+						bounds = bounds.Union(image.Rect(x, y, x+1, y+1))
+					}
+				}
+			}
+			if bounds.Empty() {
+				t.Fatalf("missing %q glyph ink in dark=%t", title, dark)
+			}
+			return bounds, center
+		}
+		stop, stopCenter := ink("停止")
+		send, sendCenter := ink("发送")
+		withinOnePoint := func(delta int) bool { return -scale <= delta && delta <= scale }
+		if !withinOnePoint(send.Dx()-stop.Dx()) || !withinOnePoint(send.Dy()-stop.Dy()) {
+			t.Fatalf("glyph ink in dark=%t at %dx: send=%v stop=%v", dark, scale, send.Size(), stop.Size())
+		}
+		if offset := (send.Min.Add(send.Max)).Div(2).Sub(sendCenter).Sub((stop.Min.Add(stop.Max)).Div(2).Sub(stopCenter)); !withinOnePoint(offset.X) || !withinOnePoint(offset.Y) {
+			t.Fatalf("glyph centers differ by %v px in dark=%t at %dx", offset, dark, scale)
+		}
+	}
+}
+
+func TestMobileComposerActionMorphsInPlace(t *testing.T) {
+	for _, reduceMotion := range []bool{false, true} {
+		symbol := stopSymbol
+		tester := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Row(c).Children(func() {
+				sendButton(c.Key("running-action"), "当前操作", symbol, false, false, nil)
+			})
+		}, 52, 52, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduceMotion}})
+		tester.SetScale(3)
+		for _, next := range []*ui.SVG{sendSymbol, stopSymbol} {
+			from := bytes.Clone(tester.Image().Pix)
+			button, _ := tester.AccessByRole(ui.RoleButton, "当前操作")
+			symbol = next
+			tester.Frame()
+			first := bytes.Clone(tester.Image().Pix)
+			tester.Advance(80 * time.Millisecond)
+			middle := bytes.Clone(tester.Image().Pix)
+			current, _ := tester.AccessByRole(ui.RoleButton, "当前操作")
+			if current.Bounds != button.Bounds {
+				t.Fatalf("composer action moved from %+v to %+v", button.Bounds, current.Bounds)
+			}
+			tester.Advance(160 * time.Millisecond)
+			to := tester.Image().Pix
+			if bytes.Equal(from, to) {
+				t.Fatal("composer action did not change glyphs")
+			}
+			if reduceMotion {
+				if !bytes.Equal(first, to) || !bytes.Equal(middle, to) {
+					t.Fatal("composer action animated with Reduce Motion enabled")
+				}
+				continue
+			}
+			var intermediateInk int
+			for i := 0; i < len(to); i += 4 {
+				if from[i] < 65 && to[i] < 65 && middle[i] > 155 {
+					intermediateInk++
+				}
+			}
+			if intermediateInk < 10 {
+				t.Fatalf("expected a distinct intermediate glyph, got %d ink pixels", intermediateInk)
+			}
+		}
+	}
+}
 
 func TestMobileToolResultPanelEmptyContentStopsRequestingFrames(t *testing.T) {
 	visible := false

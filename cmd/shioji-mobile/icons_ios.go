@@ -50,6 +50,7 @@ var (
 	rightSymbol         = mobileSymbol(`<path d="m9 18 6-6-6-6"></path>`)
 	backSymbol          = mobileSymbol(`<path d="m15 18-6-6 6-6"></path>`)
 	sendSymbol          = mobileSymbol(`<path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path>`)
+	composerSendSymbol  = mobileSymbol(`<path d="M3 12 12 3l9 9M12 3v18"/>`)
 	stopSymbol          = mobileSymbol(`<rect width="18" height="18" x="3" y="3" rx="2"></rect>`)
 	checkSymbol         = mobileSymbol(`<path d="M20 6 9 17l-5-5"></path>`)
 	deviceSymbol        = mobileSymbol(`<rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line>`)

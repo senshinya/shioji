@@ -2014,17 +2014,20 @@ func sendButton(c *ui.Context, title string, symbol *ui.SVG, home, disabled bool
 	}
 	button := mobileButton(c, title, onClick).KeepFocus().Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0).
 		AlignItems(ui.Center).Justify(ui.Center).Disabled(disabled).DimDisabled(!home)
+	if symbol == sendSymbol {
+		symbol = composerSendSymbol
+	}
 	var arrow float32
-	if !home && (symbol == stopSymbol || symbol == sendSymbol) {
+	if !home && (symbol == stopSymbol || symbol == composerSendSymbol) {
 		target := float32(0)
-		if symbol == sendSymbol {
+		if symbol == composerSendSymbol {
 			target = 1
 		}
 		arrow = button.AnimateWith("action-glyph", target, 200*time.Millisecond, ui.EaseInOut)
 		if arrow == 0 {
 			symbol = stopSymbol
 		} else if arrow == 1 {
-			symbol = sendSymbol
+			symbol = composerSendSymbol
 		}
 	}
 	return button.Children(func() {
