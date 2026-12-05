@@ -25,6 +25,20 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private var scopeSize: CGFloat?
     private var titleGap: CGFloat = 4
 
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneWillDeactivate(_:)),
+                                               name: UIScene.willDeactivateNotification, object: nil)
+    }
+
+    @objc private func sceneWillDeactivate(_ notification: Notification) {
+        guard let scene = notification.object as? UIWindowScene else { return }
+        // Dismiss before the scene is captured for the app switcher.
+        for window in scene.windows {
+            window.endEditing(true)
+        }
+    }
+
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
         switch method {
         case "configureHome":
