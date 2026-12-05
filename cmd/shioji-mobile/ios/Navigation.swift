@@ -12,6 +12,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private let keyboardTiming = KeyboardTiming()
     private var tabRoots: [UIViewController] = []
     private var reduceTabMotion = false
+    private var effectiveReduceMotion: Bool {
+        reduceTabMotion || UIAccessibility.isReduceMotionEnabled
+    }
     private let rowMenus = NSMapTable<UIView, RowContextMenus>.weakToStrongObjects()
     private var forwardedPage: (browser: SFSafariViewController, close: PluginReply)?
     private let linkExporter = LinkExporter()
@@ -283,12 +286,12 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             reply(.success(nil))
         case "showPage":
             if let id = args["window"] as? Int, let page = controller(id) {
-                page.navigationController?.popToViewController(page, animated: true)
+                page.navigationController?.popToViewController(page, animated: !effectiveReduceMotion)
             }
             reply(.success(nil))
         case "tabsHidden":
             if let hidden = args["hidden"] as? Bool, let tabs {
-                let animated = !UIAccessibility.isReduceMotionEnabled && (args["reduceMotion"] as? Bool != true)
+                let animated = !effectiveReduceMotion && (args["reduceMotion"] as? Bool != true)
                 if #available(iOS 18.0, *) {
                     tabs.setTabBarHidden(hidden || shouldHideSplitTabs, animated: animated)
                 } else {
@@ -505,7 +508,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
            let label = view.arrangedSubviews.first as? UILabel,
            (view.arrangedSubviews.dropFirst().first as? ConversationScopeStack)?.arrangedSubviews.last.flatMap({ $0 as? UILabel })?.text ?? "" == subtitle {
             if label.text != title {
-                if reduceMotion || UIAccessibility.isReduceMotionEnabled {
+                if reduceMotion || effectiveReduceMotion {
                     label.text = title
                 } else {
                     UIView.transition(with: label, duration: 0.16, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]) {
@@ -559,7 +562,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
 
     private func setTerminalTitle(_ title: String, subtitle: String, status: String, windowID: Int, on page: UIViewController) {
         if let view = page.navigationItem.titleView as? TerminalTitleView {
-            view.update(title: title, subtitle: subtitle, status: status, secondaryInk: secondaryInk)
+            view.update(title: title, subtitle: subtitle, status: status, secondaryInk: secondaryInk, reduceMotion: effectiveReduceMotion)
             return
         }
         let view = TerminalTitleView(
@@ -568,7 +571,8 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             status: status,
             titleFont: scaledFont(titleSize, style: .headline, weight: .semibold),
             subtitleFont: scaledFont(scopeSize, style: .caption2),
-            secondaryInk: secondaryInk
+            secondaryInk: secondaryInk,
+            reduceMotion: effectiveReduceMotion
         ) {
             PluginHost.emit("shiojiUIKit", "terminalTitleTapped", windowID)
         }
@@ -658,7 +662,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             selectTab(0)
             if let split, !split.isCollapsed, split.displayMode == .secondaryOnly { split.show(.primary) }
             if let nav = page.navigationController, nav.topViewController !== page {
-                nav.popToViewController(page, animated: true)
+                nav.popToViewController(page, animated: !effectiveReduceMotion)
                 if let transition = nav.transitionCoordinator,
                    transition.animate(alongsideTransition: nil, completion: { [weak self] context in
                        if !context.isCancelled { self?.openSearch(home: id, toggle: false, anchor: anchor, reduceMotion: reduceMotion) }
@@ -674,7 +678,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         let safeArea = page.view.safeAreaLayoutGuide
         let safeFrame = safeArea.layoutFrame
         let trailingOffset = safeFrame.width > 0 ? max(0, safeFrame.maxX - frame.maxX) : 68
-        let search = SessionSearchBar(anchorSize: frame.size, trailingOffset: trailingOffset, reduceMotion: reduceMotion)
+        let search = SessionSearchBar(anchorSize: frame.size, trailingOffset: trailingOffset, reduceMotion: reduceMotion || effectiveReduceMotion)
         sessionSearch = search
         search.onQuery = { PluginHost.emit("shiojiUIKit", "searchQuery", $0) }
         search.onSubmit = { PluginHost.emit("shiojiUIKit", "searchSubmit", true) }
@@ -838,7 +842,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     func tabBarController(_ tabBarController: UITabBarController,
                           animationControllerForTransitionFrom fromVC: UIViewController,
                           to toVC: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? {
-        guard !reduceTabMotion, !UIAccessibility.isReduceMotionEnabled, fromVC !== toVC else { return nil }
+        guard !effectiveReduceMotion, fromVC !== toVC else { return nil }
         let roots = tabRoots.isEmpty ? tabBarController.viewControllers ?? [] : tabRoots
         guard let previous = roots.firstIndex(of: fromVC),
               let next = roots.firstIndex(of: toVC) else { return nil }
@@ -1308,6 +1312,7 @@ private final class TerminalTitleView: UIStackView {
         titleFont: UIFont,
         subtitleFont: UIFont,
         secondaryInk: UIColor,
+        reduceMotion: Bool = false,
         onTap: @escaping () -> Void
     ) {
         self.onTap = onTap
@@ -1351,7 +1356,7 @@ private final class TerminalTitleView: UIStackView {
         addArrangedSubview(subRow)
 
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
-        update(title: title, subtitle: subtitle, status: status, secondaryInk: secondaryInk)
+        update(title: title, subtitle: subtitle, status: status, secondaryInk: secondaryInk, reduceMotion: reduceMotion)
     }
 
     @available(*, unavailable)
@@ -1362,12 +1367,35 @@ private final class TerminalTitleView: UIStackView {
         return CGSize(width: UIView.layoutFittingExpandedSize.width, height: measured.height)
     }
 
-    func update(title: String, subtitle: String, status: String, secondaryInk: UIColor) {
-        titleLabel.text = title
-        subtitleLabel.text = subtitle
-        subtitleLabel.textColor = secondaryInk
-        subRow.isHidden = subtitle.isEmpty && status == "connected"
+    func update(title: String, subtitle: String, status: String, secondaryInk: UIColor, reduceMotion: Bool = false) {
+        let changed = titleLabel.text != nil && (titleLabel.text != title || subtitleLabel.text != subtitle)
+        let applyText = {
+            self.titleLabel.text = title
+            self.subtitleLabel.text = subtitle
+            self.subtitleLabel.textColor = secondaryInk
+            self.subRow.isHidden = subtitle.isEmpty && status == "connected"
+        }
+        if changed && !reduceMotion && !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: self, duration: 0.16, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction], animations: applyText)
+        } else {
+            applyText()
+        }
         dotView.backgroundColor = Self.statusColor(status, secondaryInk: secondaryInk)
+        let pulseKey = "shioji.terminal.connectingPulse"
+        if status == "connecting" && !reduceMotion && !UIAccessibility.isReduceMotionEnabled {
+            if dotView.layer.animation(forKey: pulseKey) == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1.0
+                pulse.toValue = 0.35
+                pulse.duration = 0.7
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                dotView.layer.add(pulse, forKey: pulseKey)
+            }
+        } else {
+            dotView.layer.removeAnimation(forKey: pulseKey)
+        }
         accessibilityLabel = subtitle.isEmpty ? title : "\(title)，\(subtitle)"
     }
 

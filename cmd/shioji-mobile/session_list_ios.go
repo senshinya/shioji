@@ -711,6 +711,7 @@ func (a *mobileApp) sessionGroupWithTransition(c *ui.Context, menu *contextMenuF
 	if toggled {
 		*wasExpanded = *expanded
 		(*folding)[group.key] = true
+		mygo.Haptics.Selection()
 	}
 	transition := sessionListItemTransition
 	if len(*folding) > 0 {
@@ -859,7 +860,7 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 	if !selected && button.Pressed() {
 		rowBg = p.selected
 	}
-	button.Background(button.AnimateColor("row-bg", rowBg, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})).Children(func() {
+	button.Background(button.AnimateColor("row-bg", rowBg, mobileNonMotion(140*time.Millisecond))).Children(func() {
 		ui.Column(row).WidthPercent(100).Gap(3).PassThrough().Children(func() {
 			ui.Row(row).Gap(10).AlignItems(ui.Center).Children(func() {
 				font := mobileStatusFont(row, 15)

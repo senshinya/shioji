@@ -42,11 +42,15 @@ func mobileToolCallLayout(c *ui.Context, progress float32, build func(ui.Element
 	slot.Children(func() {
 		content := ui.Column(c.Key("natural-call")).FillWidth().Shrink(0)
 		if progress < 1 {
-			// The outer virtual list measures this slot. Keep the call's text
-			// and controls at their natural size inside the animated clip.
-			slot.Height(content.LayoutBounds().H * progress).ClipY().Opacity(progress)
-			content.Absolute().Left(0).Top(0).Right(0)
-			ui.Inert(slot, progress == 0)
+			if c.Preferences().ReduceMotion {
+				slot.Opacity(progress)
+			} else {
+				// The outer virtual list measures this slot. Keep the call's text
+				// and controls at their natural size inside the animated clip.
+				slot.Height(content.LayoutBounds().H * progress).ClipY().Opacity(progress)
+				content.Absolute().Left(0).Top(0).Right(0)
+				ui.Inert(slot, progress == 0)
+			}
 		}
 		build(content)
 	})

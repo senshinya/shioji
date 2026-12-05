@@ -145,31 +145,44 @@ func (v *View) quickPanel(c *n.Context, t *n.Theme, color n.Color, available flo
 	s := v.quickUI()
 	v.syncQuotaScheduler(c)
 	host := n.Column(c.Key("global-quick-panel")).Absolute().Left(0).Right(0).Bottom(quickFooterHeight).Clip().Label("全局快捷面板")
+	reduceMotion := c.Preferences().ReduceMotion
 	animation := motionAnimation(c, 260*time.Millisecond)
 	maxCap := float32(360)
 	if s.last == "quota" && !s.quotaPickerOpen {
 		maxCap = quickQuotaMaxHeight
 	}
 	target := min(v.quickPanelHeight(s.last), min(maxCap, max(0, available-quickFooterHeight-40)))
-	height := host.AnimateTo("height", target, animation)
-	index := host.AnimateTo("index", float32(quickIndex(s.last)), animation)
-	if s.reset {
+	var height, index float32
+	if s.reset || reduceMotion {
 		height = host.Jump("height", target)
 		index = host.Jump("index", float32(quickIndex(s.last)))
 		s.reset = false
+	} else {
+		height = host.AnimateTo("height", target, animation)
+		index = host.AnimateTo("index", float32(quickIndex(s.last)), animation)
 	}
 	open := float32(0)
 	if s.selected != "" {
 		open = 1
 	}
-	reveal := host.AnimateTo("reveal", open, animation)
+	revealAnim := animation
+	if reduceMotion {
+		revealAnim = nonMotionAnimation(c, 100*time.Millisecond)
+	}
+	reveal := host.AnimateTo("reveal", open, revealAnim)
 	host.Height(height)
 	n.Inert(host, s.selected == "")
 	if reveal <= 0 {
 		return
 	}
 	host.Children(func() {
-		n.Column(c).Fill().Background(color).BorderWidth(quickPanelBorderWidth, 0, 0, 0).BorderColor(t.Border).Transform(n.Translation(0, height*(1-reveal))).Children(func() {
+		sheet := n.Column(c).Fill().Background(color).BorderWidth(quickPanelBorderWidth, 0, 0, 0).BorderColor(t.Border)
+		if reduceMotion {
+			sheet.Opacity(reveal)
+		} else {
+			sheet.Transform(n.Translation(0, height*(1-reveal)))
+		}
+		sheet.Children(func() {
 			width := host.LayoutBounds().W
 			if width == 0 {
 				width = host.Bounds().W

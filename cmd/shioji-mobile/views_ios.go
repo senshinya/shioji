@@ -112,13 +112,24 @@ func (a *mobileApp) detailView(c *ui.Context) {
 				target = inspectorWidth
 			}
 			panel := ui.Column(c).Clip().Shrink(0).HeightPercent(100).BorderWidth(0, 0, 0, 1).BorderColor(p.line)
-			width := panel.AnimateTo("changes-panel-width", target, mobileLayoutMotion)
+			reduced := c.Preferences().ReduceMotion
+			var width float32
+			if reduced {
+				width = target
+				panel.Jump("changes-panel-width", target)
+			} else {
+				width = panel.AnimateTo("changes-panel-width", target, ui.Animation{Spring: ui.SpringOptions{Duration: 360 * time.Millisecond}})
+			}
 			panel.Width(width)
 			visible := ui.Local(panel, "changes-panel", func() splitReview { return splitReview{} })
 			if current.state != nil {
 				*visible = current
 			}
 			if shown := *visible; width > 0 && shown.state != nil {
+				if !reduced && inspectorWidth > 0 && width < inspectorWidth {
+					t := min(1, max(0, width/inspectorWidth))
+					panel.Opacity(t * t * (3 - 2*t))
+				}
 				panel.Disabled(target == 0).Children(func() {
 					ui.Column(c).Width(inspectorWidth).HeightPercent(100).Children(func() {
 						shown.owner.reviewContent(c, shown.state, func() {
@@ -157,9 +168,16 @@ func splitColumn(c *ui.Context, visible bool, render func()) {
 	if visible {
 		target = 1
 	}
-	weight := pane.AnimateTo("pane-width", target, mobileLayoutMotion)
-	pane.Grow(weight).Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut,
-		Colors: true, Exit: &ui.Motion{Collapse: true, Opacity: 1}})
+	var weight float32
+	if c.Preferences().ReduceMotion {
+		weight = target
+		pane.Jump("pane-width", target)
+		pane.Grow(weight)
+	} else {
+		weight = pane.AnimateTo("pane-width", target, mobileLayoutMotion)
+		pane.Grow(weight).Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut,
+			Colors: true, Exit: &ui.Motion{Collapse: true, Opacity: 1}})
+	}
 	if weight > 0 {
 		pane.Disabled(!visible).Children(render)
 	}
@@ -2026,15 +2044,15 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 					isCompact := mobileCompactCommand(m.Drafts[key])
 					canQueueDraft := canSubmit() && !isCompact
 					sendButton(c.Key("running-action"), title, sendSymbol, home, !canQueueDraft && !canSteer() && !canStop, nil).Menu(func(menu *ui.Menu) {
-						queueItem := menu.Item("加入待发").Disabled(!canQueueDraft)
+						if ready.Capabilities.Steer && menu.Item("立即介入").Disabled(!canSteer()).Chosen() {
+							submit(true)
+						}
+						queueItem := menu.Item("加入队列").Disabled(!canQueueDraft)
 						if isCompact {
 							queueItem.Subtitle("等待当前轮完成后再执行 /compact")
 						}
 						if queueItem.Chosen() {
 							submit(false)
-						}
-						if ready.Capabilities.Steer && menu.Item("立即介入").Disabled(!canSteer()).Chosen() {
-							submit(true)
 						}
 						if menu.Item("停止当前").Disabled(!canStop).Chosen() {
 							stopTurn()

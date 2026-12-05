@@ -117,19 +117,22 @@ func (v *View) anchorSentMessage(c *n.Context, state *n.ListState, rows []transc
 				continue
 			}
 			s.started, s.phase = c.Now(), sentAnimating
+			scrollAnim := s.animation()
+			if c.Preferences().ReduceMotion {
+				scrollAnim = n.Animation{}
+			}
 			if s.steer {
 				// Start the measured end reveal at the previous reading position.
 				// The bubble uses the same curve as the room it is entering.
-				state.ScrollToEnd(s.animation())
+				state.ScrollToEnd(scrollAnim)
 			} else if !s.queued || state.AtEnd() {
 				// Automatic queue dispatch only follows an existing bottom reader.
-				animation := s.animation()
 				if s.origin != "" {
 					// Existing conversations settle at their measured end. Only a
 					// newly created session reserves top reading space on entry.
-					state.ScrollToEnd(animation)
+					state.ScrollToEnd(scrollAnim)
 				} else {
-					state.AnchorRow(i+1, 100, animation)
+					state.AnchorRow(i+1, 100, scrollAnim)
 				}
 			}
 			c.AnimationFrame()
@@ -213,7 +216,7 @@ func (s *sentMessageMotion) progress(c *n.Context) float32 {
 func (v *View) composerSendTransition(c *n.Context, composer n.Element, home bool) {
 	composer.DrawOver(func(_ *n.Painter, r n.Rect) { v.composerBounds = r })
 	s := v.sent
-	if s == nil || s.queued || s.steer {
+	if s == nil || s.queued || s.steer || c.Preferences().ReduceMotion {
 		return
 	}
 	t := n.ElementTransition{Duration: 360 * time.Millisecond, Ease: n.EaseOut, Size: true}

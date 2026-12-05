@@ -61,6 +61,23 @@ func mobileHorizontalTransition(percent float32) ui.ElementTransition {
 	return ui.ElementTransition{Duration: mobileTabDuration, Enter: motion, Exit: motion}
 }
 
+func mobileNonMotion(d time.Duration) ui.Animation {
+	return ui.Animation{Duration: d, Ease: ui.EaseOut, NonMotion: true}
+}
+
+func mobileLiftFade(c *ui.Context, dur time.Duration, y float32) ui.ElementTransition {
+	if c.Preferences().ReduceMotion {
+		return ui.ElementTransition{
+			Duration: 100 * time.Millisecond, Ease: ui.EaseOut,
+			Enter: &ui.Motion{Opacity: 0}, Exit: &ui.Motion{Opacity: 0},
+		}
+	}
+	return ui.ElementTransition{
+		Duration: dur, Ease: ui.EaseOut,
+		Enter: &ui.Motion{Y: y, Opacity: 0}, Exit: &ui.Motion{Y: y / 2, Opacity: 0},
+	}
+}
+
 type colors struct {
 	canvas, panel, inset, selected, ink, secondary, line, active, warning, danger ui.Color
 	toolVerb, toolTarget                                                          ui.Color

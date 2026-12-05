@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -91,6 +92,8 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 		}
 		desired := min(viewport(len(q.Items)), rowsHeight) + headerHeight*headerScale
 		height = panel.Jump("queue-height", desired)
+	} else if c.Preferences().ReduceMotion {
+		height = panel.Jump("queue-height", target)
 	} else {
 		height = panel.AnimateTo("queue-height", target, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	}
@@ -212,7 +215,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 		})
 	})
 	if req.err != "" {
-		label(c, req.err, captionTextSize, p.warning).Role(ui.RoleStatus)
+		label(c.Key("queue-error"), req.err, captionTextSize, p.warning).Role(ui.RoleStatus).Transition(mobileLiftFade(c, 160*time.Millisecond, 4))
 	}
 }
 

@@ -173,10 +173,13 @@ func (a *mobileApp) contentParts(c *ui.Context, parent *mygo.Window, session dom
 }
 
 func animateToolResultBlock(c *ui.Context, block ui.Element) {
-	if !c.Preferences().ReduceMotion {
-		block.Transition(ui.ElementTransition{Duration: mobilePanelTransition.Duration, Position: true,
+	if c.Preferences().ReduceMotion {
+		block.Transition(ui.ElementTransition{Duration: 100 * time.Millisecond, Ease: ui.EaseOut,
 			Enter: &ui.Motion{Opacity: 0}, Exit: &ui.Motion{Opacity: 0}})
+		return
 	}
+	block.Transition(ui.ElementTransition{Duration: mobilePanelTransition.Duration, Position: true,
+		Enter: &ui.Motion{Opacity: 0}, Exit: &ui.Motion{Opacity: 0}})
 }
 
 func toolResultText(c *ui.Context, text string, mark *markdown.RangeDecoration) {

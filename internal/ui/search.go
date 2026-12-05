@@ -73,9 +73,7 @@ func (v *View) searchControl(c *n.Context, t *n.Theme) {
 	}
 	panel := n.PopoverBase(c.Key("search-panel"), trigger, &v.searchOpen, func(panel n.Element) {
 		width, height := c.Size()
-		entrance := popupMotion(c)
-		entrance.Exit = nil
-		panel.Width(min(560, width-40)).Padding(10).Gap(6).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14)).Transition(entrance).Children(func() {
+		panel.Width(min(560, width-40)).Padding(10).Gap(6).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14)).Transition(popupMotion(c)).Children(func() {
 			field := textField(c.Key("search-input"), &v.searchText).FillWidth().Height(32).Label("搜索会话").Placeholder("搜索会话与对话内容…").FontSize(13).Bind(&v.searchInput)
 			field.Changed()
 			query := strings.TrimSpace(v.searchText)
@@ -155,6 +153,15 @@ func (v *View) searchControl(c *n.Context, t *n.Theme) {
 					resultHeight += 20
 				}
 			}
+			targetHeight := min(resultHeight, 360, max(52, height-mainToolbarHeight-90))
+			initialized := n.Local(panel, "search-height-init", func() bool { return false })
+			listHeight := targetHeight
+			if !*initialized || c.Preferences().ReduceMotion {
+				*initialized = true
+				listHeight = panel.Jump("search-results-height", targetHeight)
+			} else {
+				listHeight = panel.AnimateTo("search-results-height", targetHeight, n.Animation{Duration: 160 * time.Millisecond, Ease: n.EaseOut})
+			}
 			v.searchList.Key = func(i int) any { return results[i].SessionID }
 			n.List(c, &v.searchList, len(results), func(i int) {
 				r := results[i]
@@ -186,7 +193,7 @@ func (v *View) searchControl(c *n.Context, t *n.Theme) {
 				if row.Clicked() {
 					v.openSearchResult(r)
 				}
-			}).FillWidth().Height(min(resultHeight, 360, max(52, height-mainToolbarHeight-90)))
+			}).FillWidth().Height(listHeight)
 		})
 	})
 	if panel.Dismissed() {

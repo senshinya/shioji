@@ -198,7 +198,6 @@ func mobileCopyButton(c *ui.Context, title, value string) {
 		copy := func() {
 			c.WriteClipboardThen(value, func(err error) {
 				if err == nil {
-					mygo.Haptics.Light()
 					copied.pending = true
 				}
 			})
@@ -270,6 +269,8 @@ type mobileSegment struct {
 
 func mobileSegments(c *ui.Context, segments []mobileSegment, selection string, change func(string)) {
 	p := palette(c)
+	reduced := c.Preferences().ReduceMotion
+	segSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond}}
 	if len(segments) >= 5 {
 		scroll := ui.ScrollHorizontal(c).FillWidth()
 		width, _ := c.Size()
@@ -301,19 +302,34 @@ func mobileSegments(c *ui.Context, segments []mobileSegment, selection string, c
 					Radius(16).Background(p.inset).ZIndex(-2).PassThrough()
 				marker := ui.Box(c.Key("indicator")).Absolute().Top(7).Bottom(7).
 					Radius(14).Background(p.canvas).ZIndex(-1).PassThrough()
-				animation := ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut}
-				marker.Left(marker.AnimateTo("segment-x", x, animation)).
-					Width(marker.AnimateTo("segment-width", selectedWidth, animation))
+				if reduced {
+					marker.Jump("segment-x", x)
+					marker.Jump("segment-width", selectedWidth)
+					marker.Left(x).Width(selectedWidth)
+				} else {
+					marker.Left(marker.AnimateTo("segment-x", x, segSpring)).
+						Width(marker.AnimateTo("segment-width", selectedWidth, segSpring))
+				}
 				for i, segment := range segments {
 					title := segment.title
-					tab := action(c.Key(title), title, func() {
-						if title != selection {
-							mygo.Haptics.Selection()
-						}
-						change(title)
-					}).Role(ui.RoleTab).
-						Width(widths[i]).AccessSelected(title == selection).Disabled(segment.disabled).Shrink(0)
-					if reveal && title == selection {
+					selected := title == selection
+					ink, weight := p.secondary, 400
+					if selected {
+						ink, weight = p.ink, 620
+					}
+					tab := ui.ButtonBase(c.Key(title)).MinHeight(mobileTapSize(c)).Width(widths[i]).PaddingX(8).
+						Radius(16).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
+						Role(ui.RoleTab).Label(title).AccessSelected(selected).Disabled(segment.disabled).
+						OnClick(func() {
+							if title != selection {
+								mygo.Haptics.Selection()
+							}
+							change(title)
+						})
+					applyButtonPress(tab)
+					tabInk := tab.AnimateColor("seg-ink", ink, mobileNonMotion(140*time.Millisecond))
+					tab.Children(func() { oneLine(c, title, controlTextSize, tabInk).FontWeight(weight).PassThrough() })
+					if reveal && selected {
 						tab.ScrollIntoView()
 					}
 				}
@@ -328,17 +344,23 @@ func mobileSegments(c *ui.Context, segments []mobileSegment, selection string, c
 			width := 100 / float32(len(segments))
 			marker := ui.Box(c.Key("indicator")).Absolute().Top(7).Bottom(7).WidthPercent(width).
 				Radius(15).Background(p.canvas).ZIndex(-1).PassThrough()
-			position := marker.AnimateTo("segment", float32(mobileSegmentIndex(segments, selection))*width, ui.Animation{Duration: mobileTabDuration})
-			marker.LeftPercent(position)
+			target := float32(mobileSegmentIndex(segments, selection)) * width
+			if reduced {
+				marker.Jump("segment", target)
+				marker.LeftPercent(target)
+			} else {
+				marker.LeftPercent(marker.AnimateTo("segment", target, segSpring))
+			}
 			for _, segment := range segments {
 				title := segment.title
+				selected := title == selection
 				ink, weight := p.secondary, 400
-				if title == selection {
+				if selected {
 					ink, weight = p.ink, 620
 				}
 				tab := ui.ButtonBase(c.Key(title)).Grow(1).Basis(0).MinWidth(0).MinHeight(mobileTapSize(c)).PaddingX(2).
 					Radius(21).AlignItems(ui.Center).Justify(ui.Center).
-					Role(ui.RoleTab).Label(title).AccessSelected(title == selection).Disabled(segment.disabled).
+					Role(ui.RoleTab).Label(title).AccessSelected(selected).Disabled(segment.disabled).
 					OnClick(func() {
 						if title != selection {
 							mygo.Haptics.Selection()
@@ -346,7 +368,8 @@ func mobileSegments(c *ui.Context, segments []mobileSegment, selection string, c
 						change(title)
 					})
 				applyButtonPress(tab)
-				tab.Children(func() { oneLine(c, title, 13, ink).FontWeight(weight).PassThrough() })
+				tabInk := tab.AnimateColor("seg-ink", ink, mobileNonMotion(140*time.Millisecond))
+				tab.Children(func() { oneLine(c, title, 13, tabInk).FontWeight(weight).PassThrough() })
 			}
 		})
 	})
@@ -385,9 +408,15 @@ func mobileSettingsPanel(c *ui.Context, tab string, index int, content func()) {
 		motion.exits[tab] = &ui.Motion{Opacity: 1}
 	}
 	frame.Children(func() {
-		ui.Column(c.Key(tab)).Fill().Transition(ui.ElementTransition{Duration: mobileTabDuration,
+		tr := ui.ElementTransition{Duration: mobileTabDuration,
 			Enter: &ui.Motion{XPercent: motion.direction, Opacity: 1}, Exit: motion.exits[tab],
-		}).Children(content)
+		}
+		if c.Preferences().ReduceMotion {
+			tr = ui.ElementTransition{Duration: 100 * time.Millisecond, Ease: ui.EaseOut,
+				Enter: &ui.Motion{Opacity: 0}, Exit: &ui.Motion{Opacity: 0},
+			}
+		}
+		ui.Column(c.Key(tab)).Fill().Transition(tr).Children(content)
 	})
 }
 
@@ -460,15 +489,23 @@ func mobileRow(c *ui.Context, title, subtitle, value string, icon *ui.SVG, open 
 }
 
 func applyButtonPress(el ui.Element) ui.Element {
+	target := float32(1)
 	if el.Pressed() {
-		el.Opacity(0.68)
+		target = 0.68
+	}
+	if op := el.AnimateTo("btn-press", target, mobileNonMotion(90*time.Millisecond)); op < 0.999 {
+		el.Opacity(op)
 	}
 	return el
 }
 
 func applyRowPress(c *ui.Context, el ui.Element) ui.Element {
+	target := palette(c).selected.Alpha(0)
 	if el.Pressed() {
-		el.Background(palette(c).selected).Radius(8)
+		target = palette(c).selected
+	}
+	if bg := el.AnimateColor("row-press-bg", target, mobileNonMotion(110*time.Millisecond)); bg.A > 0 {
+		el.Background(bg).Radius(8)
 	}
 	return el
 }
@@ -615,34 +652,55 @@ func mobileMultiChoiceRow(c *ui.Context, title, subtitle string, selected bool, 
 
 func mobileChoiceRowKind(c *ui.Context, title, subtitle string, selected, multi bool, choose func()) {
 	p := palette(c)
-	fill := p.canvas
+	targetFill := p.canvas
 	if selected {
-		fill = p.selected
+		targetFill = p.selected
 	}
 	radius := float32(9)
 	if multi {
 		radius = 5
 	}
-	mobileButton(c, title, choose).Padding(6, 10).Gap(10).Radius(9).Background(fill).
-		AlignItems(ui.Center).AccessSelected(selected).Children(func() {
+	colorAnim := mobileNonMotion(130 * time.Millisecond)
+	onChoose := choose
+	if choose != nil {
+		onChoose = func() {
+			mygo.Haptics.Selection()
+			choose()
+		}
+	}
+	btn := ui.ButtonBase(c).MinHeight(mobileTapSize(c)).MinWidth(mobileTapSize(c)).
+		Role(ui.RoleButton).Label(title).OnClick(onChoose).
+		Padding(6, 10).Gap(10).Radius(9).
+		AlignItems(ui.Center).AccessSelected(selected)
+	applyButtonPress(btn)
+	btn.Background(btn.AnimateColor("choice-bg", targetFill, colorAnim))
+	btn.Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).PassThrough().Children(func() {
 			label(c, title, controlTextSize, p.ink).FontWeight(570).PassThrough()
 			if subtitle != "" {
 				label(c, subtitle, captionTextSize, p.secondary).PassThrough()
 			}
 		})
-		mark := ui.Box(c).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Radius(radius).PassThrough()
-		if selected && multi {
-			mark.Background(p.ink).Children(func() {
-				ui.Icon(c, checkSymbol).Size(12, 12).TextColor(p.canvas).PassThrough()
-			})
-		} else {
-			mark.Border(1, p.secondary).Children(func() {
-				if selected {
-					ui.Icon(c, checkSymbol).Size(12, 12).TextColor(p.ink).PassThrough()
-				}
-			})
+		mark := ui.Box(c.Key("choice-mark")).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Radius(radius).PassThrough()
+		targetBg, targetBorder, targetCheckOp, targetScale := ui.Transparent, p.secondary, float32(0), float32(.72)
+		checkInk := p.ink
+		if selected {
+			targetCheckOp, targetScale = 1, 1
+			if multi {
+				targetBg, targetBorder, checkInk = p.ink, p.ink, p.canvas
+			}
 		}
+		mark.Background(mark.AnimateColor("mark-bg", targetBg, colorAnim)).Border(1, mark.AnimateColor("mark-border", targetBorder, colorAnim))
+		checkOp := mark.AnimateTo("mark-check-op", targetCheckOp, colorAnim)
+		checkScale := float32(1)
+		if !c.Preferences().ReduceMotion {
+			checkScale = mark.AnimateTo("mark-check-scale", targetScale, ui.Animation{Duration: 130 * time.Millisecond, Ease: ui.EaseOut})
+		}
+		mark.Children(func() {
+			if checkOp > .01 {
+				ui.Icon(c, checkSymbol).Size(12, 12).TextColor(checkInk).Opacity(checkOp).Transform(ui.Scaling(checkScale, checkScale)).PassThrough()
+			}
+		})
 	})
 }
 
@@ -673,12 +731,18 @@ func mobileSwitch(c *ui.Context, title string, value *bool, changed func()) ui.E
 				fill, thumb = p.ink, p.canvas
 				offset = 18
 			}
-			anim := ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
+			colorAnim := mobileNonMotion(160 * time.Millisecond)
+			posAnim := ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond}}
 			track := ui.Column(c).Size(43, 25).Radius(13).Border(1, p.line).PassThrough()
-			track.Background(track.AnimateColor("toggle-track", fill, anim)).Children(func() {
+			track.Background(track.AnimateColor("toggle-track", fill, colorAnim)).Children(func() {
 				knob := ui.Box(c).Size(17, 17).Radius(8.5).Absolute().Top(3).PassThrough()
-				knob.Background(knob.AnimateColor("toggle-thumb", thumb, anim)).
-					Left(3 + knob.AnimateTo("toggle-position", offset, anim))
+				knob.Background(knob.AnimateColor("toggle-thumb", thumb, colorAnim))
+				if c.Preferences().ReduceMotion {
+					knob.Jump("toggle-position", offset)
+					knob.Left(3 + offset)
+				} else {
+					knob.Left(3 + knob.AnimateTo("toggle-position", offset, posAnim))
+				}
 			})
 		})
 }

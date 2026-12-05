@@ -250,7 +250,8 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 	p := palette(c)
 	r := f.run
 	showCount := r.current >= 0
-	controls := mobileContent(c.Key("find"), contentMaxWidth).Padding(4, pageInset, 2).Gap(4).Transition(mobilePanelTransition)
+	controls := mobileContent(c.Key("find"), contentMaxWidth).Padding(4, pageInset, 2).Gap(4).
+		Transition(mobileLiftFade(c, 180*time.Millisecond, -8))
 	controls.Children(func() {
 		row := mobileOverlayCardStyle(
 			ui.Row(c.Key("find-field")).FillWidth().MinHeight(mobileTapSize(c)).Padding(0, 1, 0, 10).AlignItems(ui.Center).Gap(0),
@@ -334,7 +335,8 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 			caption += "仅查找已加载的消息"
 		}
 		if caption != "" {
-			ui.Row(c.Key("find-status")).MinHeight(20).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("find-status")).MinHeight(20).PaddingX(10).Gap(6).AlignItems(ui.Center).
+				Transition(mobileLiftFade(c, 140*time.Millisecond, -4)).Children(func() {
 				label(c, caption, captionTextSize, p.secondary).Grow(1).MinWidth(0)
 				if r.message != "" && r.remote || r.readError != "" && r.item != "" {
 					action(c, "重试查找", func() {

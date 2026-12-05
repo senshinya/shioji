@@ -236,6 +236,7 @@ type View struct {
 	importCompletion                                                                                                *conversationImportCompletion
 	collapsedWorkspaces, collapsedGroups                                                                            map[string]bool
 	dockHeight                                                                                                      float32
+	returnToLatestVisible                                                                                           bool
 	searchOpen                                                                                                      bool
 	searchInput                                                                                                     n.Handle
 	searchText, searchSent                                                                                          string
@@ -508,6 +509,7 @@ func (v *View) View(c *n.Context) {
 		v.syncReplyStreams(m.Details[m.SessionID])
 	}
 	owner := v
+	v.returnToLatestVisible = false
 	main := n.Row(c.Key("main-view")).Fill().Background(t.Background)
 	if f := v.welcome; f != nil && f.step == welcomeDone {
 		distance, _ := c.Size()
@@ -1012,7 +1014,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 						Children(func() {
 							input = composerInput{Element: richtext.EditorBase(c.Key("editor"), binding.doc, options).FocusRing(false).Absolute().Left(0).Right(0).Top(0).MinHeight(inputHeight), binding: binding}
 							if suggestion != "" && !waiting {
-								hint := controlFeedback(c, n.ButtonBase(c.Key("accept-prompt-suggestion")).Absolute().Right(textInset).Top(6).Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入"), 4)
+								hint := controlFeedback(c, n.ButtonBase(c.Key("accept-prompt-suggestion")).Absolute().Right(textInset).Top(6).Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入").Transition(fadeMotion(c, 120*time.Millisecond)), 4)
 								hint.Children(func() {
 									n.Text(c, "Tab").Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(16).TextColor(t.TextMuted)
 								})
@@ -1084,6 +1086,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					if editing {
 						icon = check
 						iconSize = 18
+						iconKey = "primary-edit-icon"
 						label = "保存编辑"
 						disabled = disabled || v.pendingQueueCommand(m.SessionID) != nil
 					}
@@ -1103,8 +1106,13 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					if disabled {
 						fill = subtle(t)
 					}
-					send := controlFeedback(c, n.ButtonBase(c), 14, true).Size(28, 28).Radius(14).Background(fill).TextColor(t.AccentText).Label(label).Disabled(disabled).Children(func() {
-						motion := n.ElementTransition{Duration: motionAnimation(c, 120*time.Millisecond).Duration, Ease: n.EaseOut, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}}
+					send := controlFeedback(c, n.ButtonBase(c), 14, true).Size(28, 28).Radius(14).TextColor(t.AccentText).Label(label).Disabled(disabled)
+					send.Background(send.AnimateColor("send-fill", fill, nonMotionAnimation(c, 140*time.Millisecond))).Children(func() {
+						morphScale := float32(.82)
+						if c.Preferences().ReduceMotion {
+							morphScale = 1
+						}
+						motion := n.ElementTransition{Duration: nonMotionAnimation(c, 120*time.Millisecond).Duration, Ease: n.EaseOut, Enter: &n.Motion{Opacity: 0, Scale: morphScale}, Exit: &n.Motion{Opacity: 0, Scale: morphScale}}
 						if canStop {
 							motion.Exit = nil
 						}

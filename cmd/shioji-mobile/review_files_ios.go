@@ -7,6 +7,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -165,8 +166,14 @@ func (a *mobileApp) reviewModeSwitcher(c *ui.Context, selected string, onChange 
 			thumb := ui.Box(c.Key("thumb")).Absolute().Top(5).Bottom(5).WidthPercent(width).
 				Radius(8).Background(thumbBg).Border(0.5, p.floatingEdge).
 				Shadow(0, 1, 3, 0, p.floatingShadow).ZIndex(-1).PassThrough()
-			pos := thumb.AnimateTo("review-seg", float32(selIdx)*width, ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut})
-			thumb.LeftPercent(pos)
+			target := float32(selIdx) * width
+			if c.Preferences().ReduceMotion {
+				thumb.Jump("review-seg", target)
+				thumb.LeftPercent(target)
+			} else {
+				pos := thumb.AnimateTo("review-seg", target, ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond}})
+				thumb.LeftPercent(pos)
+			}
 			for _, title := range tabs {
 				title := title
 				active := title == selected
@@ -183,8 +190,9 @@ func (a *mobileApp) reviewModeSwitcher(c *ui.Context, selected string, onChange 
 					}
 				})
 				applyButtonPress(btn)
+				tabInk := btn.AnimateColor("review-seg-ink", ink, mobileNonMotion(140*time.Millisecond))
 				btn.Children(func() {
-					oneLine(c, title, 13.5, ink).FontWeight(weight).PassThrough()
+					oneLine(c, title, 13.5, tabInk).FontWeight(weight).PassThrough()
 				})
 			}
 		})
@@ -458,7 +466,7 @@ func (a *mobileApp) mobileCodeCommentCard(c *ui.Context, cfg mobileCodeCommentCo
 					btnFg = p.secondary
 				}
 				addBtn := ui.ButtonBase(c.Key(cfg.key+"-add")).Size(32, 32).Radius(16).
-					Background(btnBg).Disabled(!cfg.canSubmit || cfg.busy).KeepFocus().
+					Disabled(!cfg.canSubmit || cfg.busy).KeepFocus().
 					AlignItems(ui.Center).Justify(ui.Center).
 					Role(ui.RoleButton).Label(cfg.submitLabel).OnClick(func() {
 					if cfg.canSubmit && !cfg.busy && cfg.onSubmit != nil {
@@ -466,9 +474,11 @@ func (a *mobileApp) mobileCodeCommentCard(c *ui.Context, cfg mobileCodeCommentCo
 						cfg.onSubmit()
 					}
 				})
+				addBtn.Background(addBtn.AnimateColor("add-bg", btnBg, mobileNonMotion(140*time.Millisecond)))
+				addFg := addBtn.AnimateColor("add-fg", btnFg, mobileNonMotion(140*time.Millisecond))
 				applyButtonPress(addBtn)
 				addBtn.Children(func() {
-					ui.Icon(c, sendSymbol).Size(14, 14).TextColor(btnFg).PassThrough()
+					ui.Icon(c, sendSymbol).Size(14, 14).TextColor(addFg).PassThrough()
 				})
 			})
 			if cfg.statusText != "" {
@@ -505,7 +515,9 @@ func (a *mobileApp) reviewWorkspaceFilesView(c *ui.Context, r *reviewState) {
 				dir = ""
 			}
 			readerLayer := ui.Column(c.Key("review-file-reader:"+fb.selectedPath)).Absolute().Fill().Background(p.canvas)
-			if !c.Preferences().ReduceMotion {
+			if c.Preferences().ReduceMotion {
+				readerLayer.Transition(mobileFeedbackFade(100 * time.Millisecond))
+			} else {
 				pose := ui.Motion{XPercent: 100, Opacity: 1}
 				readerLayer.Transition(ui.ElementTransition{
 					Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,

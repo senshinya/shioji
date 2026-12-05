@@ -551,11 +551,21 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 		state.commands, state.choices, state.searching, state.err = commands, choices, searching, err
 	} else {
 		if c.Preferences().ReduceMotion || !c.Now().Before(state.until) {
+			panel.Jump("ref-op", 0)
 			panel.Height(0).Hidden(true)
 			return
 		}
 		commands, choices, searching, err = state.commands, state.choices, state.searching, state.err
 		c.After(state.until.Sub(c.Now()))
+	}
+	targetOp := float32(0)
+	if present {
+		targetOp = 1
+	}
+	op := panel.AnimateTo("ref-op", targetOp, mobileNonMotion(140*time.Millisecond))
+	panel.Opacity(op)
+	if !c.Preferences().ReduceMotion {
+		panel.Transform(ui.Translation(0, 6*(1-op)))
 	}
 	offset := len(commands)
 	count := len(choices) + offset
@@ -661,9 +671,11 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 func (b *mobileDraftEditor) referenceHighlight(row ui.Element, index int, p colors) {
 	selected := index == b.active
 	row.AccessSelected(selected)
+	target := ui.Transparent
 	if selected {
-		row.Background(p.selected)
+		target = p.selected
 	}
+	row.Background(row.AnimateColor("ref-bg", target, mobileNonMotion(110*time.Millisecond)))
 }
 
 func (b *mobileDraftEditor) slashCommands(q mobileclient.ReferenceQuery) []string {

@@ -320,9 +320,11 @@ func (v *View) draftQuoteTray(c *n.Context, t *n.Theme, key string) {
 		q := quotes[0]
 		itemID := strings.TrimPrefix(q.Attachment.SourcePath, "item:")
 		excerpt := v.quoteExcerptText(q.Attachment, q.WorkspaceID)
+		trayMotion := disclosureMotion(c, 180*time.Millisecond)
 		n.Column(c.Key("draft-quote-tray:"+key)).FillWidth().Margin(2, 9, 4, 9).Clip().
-			Transition(disclosureMotion(c, 180*time.Millisecond)).Label("引用片段").Children(func() {
-			card := n.Row(c.Key("cite-chip:"+q.Attachment.ID)).FillWidth().Radius(8).Background(cardBg).Border(1, t.Border).Clip().AlignItems(n.Stretch)
+			Transition(trayMotion).Label("引用片段").Children(func() {
+			card := n.Row(c.Key("cite-chip:"+q.Attachment.ID)).FillWidth().Radius(8).Background(cardBg).Border(1, t.Border).Clip().AlignItems(n.Stretch).
+				Transition(fadeMotion(c, 140*time.Millisecond))
 			card.Children(func() {
 				n.Box(c).Width(2).Shrink(0).Background(t.TextMuted)
 				main := control(c.Key("cite-jump:"+q.Attachment.ID), 0).Grow(1).MinWidth(0).Padding(7, 9).Label("定位引用原文").Tooltip("点击定位到原文")
@@ -487,28 +489,32 @@ func (v *View) sentQuoteCards(c *n.Context, t *n.Theme, item domain.Item) {
 // selectionQuoteOverlay renders the compact floating "引用 | 复制" toolbar near
 // the active text selection inside an assistant reply or plan card.
 func (v *View) selectionQuoteOverlay(c *n.Context, t *n.Theme) {
-	sel := v.quoteSelection
-	if sel == nil {
-		return
-	}
-	if sel.SessionID != v.Model.SessionID || strings.TrimSpace(sel.Text) == "" {
-		v.quoteSelection = nil
-		return
-	}
-	w, h := c.Size()
-	barW, barH := float32(126), float32(30)
-	x := min(max(12, sel.Anchor.X-barW/2), max(12, w-barW-12))
-	y := sel.Anchor.Y - barH - 8
-	if y < 56 {
-		y = min(h-barH-12, sel.Anchor.Y+14)
-	}
 	n.Overlay(c.Key("selection-quote-overlay"), func() {
+		sel := v.quoteSelection
+		if sel == nil {
+			return
+		}
+		if sel.SessionID != v.Model.SessionID || strings.TrimSpace(sel.Text) == "" {
+			v.quoteSelection = nil
+			return
+		}
+		w, h := c.Size()
+		barW, barH := float32(126), float32(30)
+		x := min(max(12, sel.Anchor.X-barW/2), max(12, w-barW-12))
+		y := sel.Anchor.Y - barH - 8
+		if y < 56 {
+			y = min(h-barH-12, sel.Anchor.Y+14)
+		}
 		bar := n.Row(c.Key(fmt.Sprintf("quote-bar:%s", sel.ItemID))).
 			Absolute().Left(x).Top(y).Height(barH).Padding(3).Gap(2).
 			Radius(7).Background(raised(t)).Border(1, t.Border).
 			Shadow(0, 6, 18, 0, n.RGBA(0, 0, 0, .16)).
 			AlignItems(n.Center).Label("选区操作").
-			Transition(fadeMotion(c, 120*time.Millisecond))
+			Transition(liftFadeMotion(c, 140*time.Millisecond, 110*time.Millisecond, 4, 4))
+		if bar.OverlayShortcut(0, n.KeyEscape) {
+			v.quoteSelection = nil
+			return
+		}
 		bar.Children(func() {
 			quoteBtn := control(c.Key("quote-act:"+sel.ItemID), 4).
 				Height(24).PaddingX(8).Radius(4).Gap(5).

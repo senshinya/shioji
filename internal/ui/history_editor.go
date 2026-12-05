@@ -361,9 +361,11 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item) {
 			if referenceErr != nil && edit.OperationID == "" {
 				tip = referenceErr.Error()
 			}
-			if controlFeedback(c, n.ButtonBase(c), 14, true).Size(28, 28).Radius(14).Background(fill).TextColor(t.AccentText).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
+			confirmBtn := controlFeedback(c, n.ButtonBase(c), 14, true).Size(28, 28).Radius(14).TextColor(t.AccentText).Label(label).Tooltip(tip).Disabled(disabled)
+			confirmBtn.Background(confirmBtn.AnimateColor("history-confirm-fill", fill, nonMotionAnimation(c, 140*time.Millisecond))).Children(func() {
 				n.Icon(c, historyReturnIcon).Size(28.0*14/24, 28.0*14/24)
-			}).Clicked() {
+			})
+			if confirmBtn.Clicked() {
 				v.collectBindings()
 				v.restartHistory()
 			}

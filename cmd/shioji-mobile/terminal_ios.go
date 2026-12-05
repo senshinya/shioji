@@ -723,7 +723,8 @@ func (s *mobileTerminalSession) draw(c *ui.Context) {
 
 			// Floating scroll-to-bottom pill when reading scrollback history.
 			if s.scrollOffset > 0 {
-				ui.Row(c.Key("scroll-bottom-row")).FillWidth().Shrink(0).Justify(ui.Center).Padding(0, 12, 6).Children(func() {
+				ui.Row(c.Key("scroll-bottom-row")).FillWidth().Shrink(0).Justify(ui.Center).Padding(0, 12, 6).
+					Transition(mobileLiftFade(c, 160*time.Millisecond, 6)).Children(func() {
 					pill := floatingSurface(c, mobileButton(c.Key("jump-bottom"), "回到底部", func() {
 						s.scrollOffset = 0
 					}).KeepFocus().MinWidth(0).MinHeight(0).Padding(6, 12).AlignItems(ui.Center).Justify(ui.Center), 16)
@@ -750,7 +751,8 @@ func (s *mobileTerminalSession) draw(c *ui.Context) {
 
 func (s *mobileTerminalSession) drawStatusBanner(c *ui.Context, phase mobileTerminalPhase, errMsg string, exitCode int) {
 	p := palette(c)
-	ui.Row(c.Key("terminal-status-banner")).FillWidth().Shrink(0).Padding(4, 12, 6).Children(func() {
+	ui.Row(c.Key("terminal-status-banner")).FillWidth().Shrink(0).Padding(4, 12, 6).
+		Transition(mobileLiftFade(c, 180*time.Millisecond, 6)).Children(func() {
 		banner := floatingSurface(c, ui.Row(c.Key("banner-card")).FillWidth().Padding(8, 12).
 			AlignItems(ui.Center).Gap(10), 12)
 		banner.Children(func() {
@@ -796,7 +798,6 @@ func (s *mobileTerminalSession) drawDockControlRow(
 			}, tp)
 			if !inKeys {
 				s.dockIconButton(c.Key("dock-strip-toggle"), "切换快捷按键栏", terminalSymbol, !s.input.ShortcutsCollapsed, func() {
-					mygo.Haptics.Selection()
 					s.input.ToggleShortcuts()
 				}, tp)
 			}
@@ -817,7 +818,12 @@ func (s *mobileTerminalSession) drawDockControlRow(
 				if inKeys {
 					targetPct = 50
 				}
-				indicator.LeftPercent(indicator.AnimateTo("terminal-mode-seg", targetPct, ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut}))
+				if c.Preferences().ReduceMotion {
+					indicator.Jump("terminal-mode-seg", targetPct)
+					indicator.LeftPercent(targetPct)
+				} else {
+					indicator.LeftPercent(indicator.AnimateTo("terminal-mode-seg", targetPct, ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond}}))
+				}
 
 				s.modeSegmentButton(c.Key("seg-text"), "文字", !inKeys, tp, func() {
 					if inKeys {
@@ -869,23 +875,26 @@ func (s *mobileTerminalSession) modeSegmentButton(c *ui.Context, title string, a
 	if active {
 		ink, weight = tp.segInk, 620
 	}
-	btn := mobileButton(c, title, onClick).KeepFocus().Grow(1).Basis(0).MinWidth(0).MinHeight(0).Height(44).
-		Role(ui.RoleTab).AccessSelected(active).AlignItems(ui.Center).Justify(ui.Center)
+	btn := ui.ButtonBase(c).KeepFocus().Grow(1).Basis(0).MinWidth(0).MinHeight(0).Height(44).
+		Role(ui.RoleTab).Label(title).AccessSelected(active).AlignItems(ui.Center).Justify(ui.Center).OnClick(onClick)
+	applyButtonPress(btn)
+	tabInk := btn.AnimateColor("seg-ink", ink, mobileNonMotion(140*time.Millisecond))
 	btn.Children(func() {
-		oneLine(c, title, 12, ink).FontWeight(weight).PassThrough()
+		oneLine(c, title, 12, tabInk).FontWeight(weight).PassThrough()
 	})
 }
 
 func (s *mobileTerminalSession) dockIconButton(c *ui.Context, title string, symbol *ui.SVG, active bool, onClick func(), tp terminalDockPalette) {
-	bg := ui.Color{}
+	bg := tp.iconActive.Alpha(0)
 	if active {
 		bg = tp.iconActive
 	}
 	btn := mobileButton(c, title, onClick).KeepFocus().MinWidth(0).MinHeight(0).Size(36, 44).
 		AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
 	btn.Children(func() {
-		surface := ui.Box(c.Key("surface")).Size(28, 28).Radius(14).Background(bg).
+		surface := ui.Box(c.Key("surface")).Size(28, 28).Radius(14).
 			AlignItems(ui.Center).Justify(ui.Center).PassThrough()
+		surface.Background(surface.AnimateColor("dock-icon-bg", bg, mobileNonMotion(130*time.Millisecond)))
 		surface.Children(func() {
 			ui.Icon(c, symbol).Size(15, 15).TextColor(tp.ink).PassThrough()
 		})
@@ -966,7 +975,7 @@ func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, tp terminalDock
 	}
 
 	// Optional horizontally scrollable terminal shortcut strip above the control row.
-	if !s.input.ShortcutsCollapsed {
+	mobileDisclosureBody(c.Key("terminal-shortcut-strip-disclosure"), !s.input.ShortcutsCollapsed, func(c *ui.Context) {
 		strip := ui.Row(c.Key("shortcut-strip-bar")).FillWidth().Shrink(0).Background(tp.stripBG).
 			BorderWidth(1, 0, 0, 0).BorderColor(tp.line).Padding(6, 10, 6, 10).AlignItems(ui.Center).Gap(6)
 		strip.Children(func() {
@@ -1023,7 +1032,7 @@ func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, tp terminalDock
 				})
 			})
 		})
-	}
+	})
 
 	// When keyboard is open, c.Root() already pads above the keyboard, so add
 	// zero extra bottom padding/margin. When closed, extend the control row
@@ -1045,12 +1054,15 @@ func (s *mobileTerminalSession) shortcutPill(c *ui.Context, title string, active
 		ink = tp.activeInk
 	}
 	btn := mobileButton(c, title, onClick).KeepFocus().MinWidth(32).MinHeight(0).Height(28).
-		Padding(0, 10).Radius(14).Background(bg).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+		Padding(0, 10).Radius(14).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+	colorAnim := mobileNonMotion(130 * time.Millisecond)
+	btn.Background(btn.AnimateColor("pill-bg", bg, colorAnim))
+	pillInk := btn.AnimateColor("pill-ink", ink, colorAnim)
 	if !active {
 		btn.Border(1, p.floatingEdge).Shadow(0, 1, 2, 0, p.floatingContactShadow)
 	}
 	btn.Children(func() {
-		oneLine(c, title, 11.5, ink).FontWeight(550).PassThrough()
+		oneLine(c, title, 11.5, pillInk).FontWeight(550).PassThrough()
 	})
 }
 

@@ -254,7 +254,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 					}
 					switch {
 					case upgrade && d != nil:
-						action(c, "更新执行服务", func() { d.openWorker(w) }).AlignSelf(ui.Start)
+						action(c, "查看执行服务", func() { d.openWorker(w) }).AlignSelf(ui.Start)
 					case retry != nil:
 						action(c, "重试", retry).AlignSelf(ui.Start)
 					}
@@ -268,7 +268,7 @@ func (a *mobileApp) scheduleDetailView(parent, w *mygo.Window, seed domain.Sched
 				if upgrade && d != nil {
 					ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
 						label(c, problem, captionTextSize, palette(c).secondary).Role(ui.RoleStatus)
-						action(c, "更新执行服务", func() { d.openWorker(w) })
+						action(c, "查看执行服务", func() { d.openWorker(w) })
 					})
 					return
 				}

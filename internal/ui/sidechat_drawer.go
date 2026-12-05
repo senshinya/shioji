@@ -32,6 +32,9 @@ type sideChatDrawerState struct {
 	Busy             bool
 	FocusInput       bool
 	SnapshotRevision int64
+	Scroll           n.ScrollState
+	lastScrollSig    int
+	pendingSince     time.Time
 }
 
 type sideChatForkPrefill struct {
@@ -332,27 +335,61 @@ func (v *View) sideChatDocked(c *n.Context, t *n.Theme) {
 			n.Box(c).FillWidth().Height(1).Shrink(0).Background(t.Border)
 
 			// Scrollable ephemeral Q&A body
-			n.Scroll(c.Key("sc-scroll")).FillWidth().MaxHeight(188).Background(t.Background).Children(func() {
+			scrollSig := len(st.Entries) * 4
+			if len(st.Entries) > 0 {
+				last := st.Entries[len(st.Entries)-1]
+				if last.Pending {
+					if st.pendingSince.IsZero() {
+						st.pendingSince = c.Now()
+					}
+					scrollSig += 1
+				} else {
+					st.pendingSince = time.Time{}
+					if last.Answer != "" {
+						scrollSig += 2
+					}
+					if last.Error != "" {
+						scrollSig += 3
+					}
+				}
+			} else {
+				st.pendingSince = time.Time{}
+			}
+			if scrollSig != st.lastScrollSig {
+				st.lastScrollSig = scrollSig
+				st.Scroll.ScrollTo(0, st.Scroll.MaxY+10000, motionAnimation(c, 200*time.Millisecond))
+			}
+			n.Scroll(c.Key("sc-scroll")).TrackScroll(&st.Scroll).FillWidth().MaxHeight(188).Background(t.Background).Children(func() {
 				n.Column(c.Key("sc-body")).FillWidth().Padding(10, 12).Gap(9).Children(func() {
 					if len(st.Entries) == 0 {
 						n.Text(c, "基于当前会话只读快照快速追问。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
 					}
 					for _, entry := range st.Entries {
 						e := entry
-						n.Column(c.Key("sc-e:"+e.ID)).FillWidth().Gap(7).Children(func() {
+						n.Column(c.Key("sc-e:"+e.ID)).FillWidth().Gap(7).Transition(liftFadeMotion(c, 160*time.Millisecond, 110*time.Millisecond, 6, 0)).Children(func() {
 							n.Row(c.Key("sc-q-row")).FillWidth().Justify(n.End).Children(func() {
 								n.Column(c.Key("sc-q")).MaxWidth(560).Padding(6, 10).Radius(9).Background(userBubble(t)).Children(func() {
 									n.Text(c, e.Question).FontSize(12).FixedLineHeight(17).TextColor(t.Text).Selectable()
 								})
 							})
 							if e.Pending {
-								n.Text(c, "正在基于只读快照回答…").FontSize(12).TextColor(t.TextMuted)
+								phase := st.pendingSince
+								if phase.IsZero() {
+									phase = c.Now()
+								}
+								font := n.Font{Family: t.Font, Size: 12, Weight: 400}
+								pendingRow := n.Row(c.Key("sc-pending:"+e.ID)).Height(20).AlignItems(n.Baseline).Gap(4).Transition(fadeMotion(c, 140*time.Millisecond))
+								shimmerToolStatus(c, pendingRow, phase, t.Text, 1)
+								pendingRow.Children(func() {
+									statusDot(c, "正在基于只读快照回答…", font, t.Success, true, phase).Width(12)
+									n.Text(c, "正在基于只读快照回答…").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+								})
 							} else if e.Error != "" {
-								n.Column(c.Key("sc-err")).FillWidth().Padding(7, 9).Radius(7).Background(t.Surface).Border(1, t.Danger).Children(func() {
+								n.Column(c.Key("sc-err")).FillWidth().Padding(7, 9).Radius(7).Background(t.Surface).Border(1, t.Danger).Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
 									n.Text(c, e.Error).FontSize(12).TextColor(t.Danger)
 								})
 							} else {
-								n.Column(c.Key("sc-a")).FillWidth().Gap(7).Children(func() {
+								n.Column(c.Key("sc-a")).FillWidth().Gap(7).Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
 									v.reasoningMarkdown(c.Key("sc-md:"+e.ID), "sidechat:"+e.ID, domain.Item{}, e.Answer, 12, 18, false, false)
 									n.Row(c.Key("sc-actions")).FillWidth().Gap(6).Wrap().Children(func() {
 										bring := control(c.Key("sc-bring:"+e.ID), 6).Height(24).PaddingX(8).Radius(6).Background(raised(t)).Border(1, t.Border).Gap(5).AlignItems(n.Center).Label("带结论到主输入框")
@@ -416,9 +453,9 @@ func (v *View) sideChatDocked(c *n.Context, t *n.Theme) {
 					sendBg = subtle(t)
 				}
 				sendBtn := controlFeedback(c.Key("sc-send"), n.ButtonBase(c.Key("sc-send")), 13, true).
-					Size(26, 26).Radius(13).Background(sendBg).TextColor(t.AccentText).
+					Size(26, 26).Radius(13).TextColor(t.AccentText).
 					AlignItems(n.Center).Justify(n.Center).Disabled(!canSend).Label("发送旁聊")
-				sendBtn.Children(func() {
+				sendBtn.Background(sendBtn.AnimateColor("sc-send-fill", sendBg, nonMotionAnimation(c, 140*time.Millisecond))).Children(func() {
 					n.Icon(c, arrow).Size(13, 13)
 				})
 				if sendBtn.Clicked() {

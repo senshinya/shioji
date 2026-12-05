@@ -26,6 +26,7 @@ type navigationDrop struct {
 }
 type navigationDragState struct {
 	source          navigationDragValue
+	label           string
 	phase           navigationDragPhase
 	basis, preview  app.NavigationPreferences
 	pressed, active bool
@@ -58,7 +59,11 @@ func (v *View) navigationDragSource(c *n.Context, row n.Element, r navigationRow
 	row.Drag(payload).Cursor(n.CursorPointer)
 	pressed, moving := row.Pressed(), row.Dragging()
 	if v.navigationDrag == nil && (pressed || moving) {
-		v.navigationDrag = &navigationDragState{source: payload, basis: v.Model.Navigation.Clone(), preview: v.Model.Navigation.Clone()}
+		label := r.session.Title
+		if r.kind == navigationWorkspace {
+			label = r.workspace.Name
+		}
+		v.navigationDrag = &navigationDragState{source: payload, label: label, basis: v.Model.Navigation.Clone(), preview: v.Model.Navigation.Clone()}
 	}
 	if d := v.navigationDrag; d != nil && d.source == payload {
 		d.pressed = d.pressed || pressed
@@ -69,7 +74,7 @@ func (v *View) navigationDragSource(c *n.Context, row n.Element, r navigationRow
 		}
 	}
 	if moving {
-		row.Opacity(0).Cursor(n.CursorGrabbing).Background(c.Theme().SurfaceHover).Shadow(0, 2, 6, 0, n.RGBA(0, 0, 0, .08))
+		row.Opacity(.22).Cursor(n.CursorGrabbing).Background(c.Theme().Text.Alpha(.04)).Border(1, c.Theme().Border).Radius(6)
 	}
 	return moving
 }
@@ -242,11 +247,34 @@ func (v *View) navigationListGestures(c *n.Context, list n.Element, rows []navig
 			})
 		}
 	}
+	if d.label != "" {
+		t := c.Theme()
+		ghostLabel := d.label
+		ghostW := min(max(box.W-8, 120), 224)
+		_, height := c.Size()
+		ghostX := max(8, min(d.x-ghostW/2, v.viewportWidth-ghostW-8))
+		ghostY := max(8, min(d.y-15, height-38))
+		scale := float32(1.02)
+		if c.Preferences().ReduceMotion {
+			scale = 1
+		}
+		n.Overlay(c.Key("navigation-drag-ghost"), func() {
+			ghost := n.Row(c.Key("navigation-drag-ghost-chip")).Absolute().Left(ghostX).Top(ghostY).Width(ghostW).Height(30).Padding(0, 10).Gap(6).AlignItems(n.Center).
+				Radius(7).Background(raised(t)).Border(1, t.Border).Shadow(0, 8, 22, 0, n.RGBA(0, 0, 0, .18)).
+				Transform(n.Scaling(scale, scale)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
+			ghost.Children(func() {
+				if d.source.kind == navigationWorkspace {
+					n.Icon(c, workspaceIcon).Size(14, 14).TextColor(t.TextMuted).Shrink(0)
+				}
+				n.Text(c, ghostLabel).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			})
+		})
+	}
 	if d.action != "" {
 		label := d.action
 		_, height := c.Size()
 		n.Overlay(c, func() {
-			n.Column(c.Key("navigation-drag-action")).Absolute().Left(min(d.x+12, v.viewportWidth-140)).Top(min(d.y+18, height-32)).Padding(3, 7).Radius(5).Background(c.Theme().Surface).Border(1, c.Theme().Border).PassThrough().Transition(fadeMotion(c, 120*time.Millisecond)).Children(func() { n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(c.Theme().TextMuted) })
+			n.Column(c.Key("navigation-drag-action")).Absolute().Left(min(d.x+12, v.viewportWidth-140)).Top(min(d.y+20, height-32)).Padding(3, 7).Radius(5).Background(c.Theme().Surface).Border(1, c.Theme().Border).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 120*time.Millisecond)).Children(func() { n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(c.Theme().TextMuted) })
 		})
 	}
 }

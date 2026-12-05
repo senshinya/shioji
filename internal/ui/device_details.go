@@ -274,13 +274,35 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 			configurationTabPanel(c.Key("device-tab-panel"), v.deviceTab, configurationTabIndex(tabs, v.deviceTab), configurationPanelFill, func() {
 				n.Scroll(c.Key("device-body:" + v.deviceTab)).FillWidth().Grow(1).Children(func() {
 					n.Column(c).FillWidth().Padding(deviceTabContentInset, configurationInset, configurationSectionGap).AlignItems(n.Start).Children(func() {
+						modelErrOpen := m.Error != "" && m.Error != state.Error && !strings.HasPrefix(m.Error, "无法保存草稿：")
+						modelErrHost := n.Column(c.Key("model-error-host")).FillWidth().Clip()
+						modelErrText := n.Local(modelErrHost, "text", func() string { return "" })
+						if modelErrOpen {
+							*modelErrText = m.Error
+						}
+						animatedContentHeight(c, modelErrHost, modelErrOpen, 180*time.Millisecond, func() float32 {
+							if *modelErrText != "" {
+								n.Column(c).FillWidth().Padding(0, 0, configurationSectionGap).Children(func() {
+									configurationInlineError(c.Key("model-error"), "", *modelErrText, "", nil)
+								})
+							}
+							return 0
+						})
+						deviceErrOpen := state.Error != "" && v.migrationForConnection(key) == nil
+						deviceErrHost := n.Column(c.Key("device-error-host")).FillWidth().Clip()
+						deviceErrText := n.Local(deviceErrHost, "text", func() string { return "" })
+						if deviceErrOpen {
+							*deviceErrText = state.Error
+						}
+						animatedContentHeight(c, deviceErrHost, deviceErrOpen, 180*time.Millisecond, func() float32 {
+							if *deviceErrText != "" {
+								n.Column(c).FillWidth().Padding(0, 0, configurationSectionGap).Children(func() {
+									configurationInlineError(c.Key("device-error"), "", *deviceErrText, "", nil)
+								})
+							}
+							return 0
+						})
 						n.Column(c).FillWidth().Gap(configurationSectionGap).Children(func() {
-							if m.Error != "" && m.Error != state.Error && !strings.HasPrefix(m.Error, "无法保存草稿：") {
-								configurationInlineError(c.Key("model-error"), "", m.Error, "", nil)
-							}
-							if state.Error != "" && v.migrationForConnection(key) == nil {
-								configurationInlineError(c.Key("device-error"), "", state.Error, "", nil)
-							}
 							if v.deviceTab == "agents" {
 								v.deviceAgents(c.Key("agents:"+key), t, key, state, agentState)
 								return

@@ -157,20 +157,27 @@ func requestRadio(c *n.Context, t *n.Theme, selected *string, value, label strin
 	on := *selected == value
 	focused := e.FocusVisible()
 	hovered := e.Hovered()
+	targetOn := float32(0)
+	if on {
+		targetOn = 1
+	}
+	onProgress := e.AnimateTo("radio-on", targetOn, nonMotionAnimation(c, 130*time.Millisecond))
+	borderTarget := t.Border.Mix(t.Text, .25)
+	if hovered || on {
+		borderTarget = t.Accent
+	}
+	borderColor := e.AnimateColor("radio-border", borderTarget, nonMotionAnimation(c, 120*time.Millisecond))
+	fillColor := t.Background.Mix(t.Accent, onProgress)
 	e.Children(func() {
 		requestChoiceIndicator(c, label, font, func(p *n.Painter, r n.Rect) {
 			radius := float32(requestChoiceIndicatorSize) / 2
-			if on {
-				p.Fill(r, t.Accent, radius)
-				const dot float32 = 6
-				p.Fill(n.Rect{X: r.X + (r.W-dot)/2, Y: r.Y + (r.H-dot)/2, W: dot, H: dot}, t.AccentText, dot/2)
-			} else {
-				border := t.Border.Mix(t.Text, .25)
-				if hovered {
-					border = t.Accent
-				}
-				p.Fill(r, t.Background, radius)
-				p.Stroke(r, border, radius, 1)
+			p.Fill(r, fillColor, radius)
+			if onProgress < .99 {
+				p.Stroke(r, borderColor.Alpha(1-onProgress), radius, 1)
+			}
+			if onProgress > .02 {
+				dot := float32(6) * (.55 + .45*onProgress)
+				p.Fill(n.Rect{X: r.X + (r.W-dot)/2, Y: r.Y + (r.H-dot)/2, W: dot, H: dot}, t.AccentText.Alpha(onProgress), dot/2)
 			}
 			if focused {
 				p.FocusRing(r, [4]float32{radius, radius, radius, radius})
@@ -190,19 +197,26 @@ func requestCheckbox(c *n.Context, t *n.Theme, checked *bool, label string) n.El
 	on := *checked
 	focused := e.FocusVisible()
 	hovered := e.Hovered()
+	targetOn := float32(0)
+	if on {
+		targetOn = 1
+	}
+	onProgress := e.AnimateTo("check-on", targetOn, nonMotionAnimation(c, 130*time.Millisecond))
+	borderTarget := t.Border.Mix(t.Text, .25)
+	if hovered || on {
+		borderTarget = t.Accent
+	}
+	borderColor := e.AnimateColor("check-border", borderTarget, nonMotionAnimation(c, 120*time.Millisecond))
+	fillColor := t.Background.Mix(t.Accent, onProgress)
 	e.Children(func() {
 		requestChoiceIndicator(c, label, font, func(p *n.Painter, r n.Rect) {
 			const radius float32 = 3
-			if on {
-				p.Fill(r, t.Accent, radius)
-				p.Icon(check, r, t.AccentText)
-			} else {
-				border := t.Border.Mix(t.Text, .25)
-				if hovered {
-					border = t.Accent
-				}
-				p.Fill(r, t.Background, radius)
-				p.Stroke(r, border, radius, 1)
+			p.Fill(r, fillColor, radius)
+			if onProgress < .99 {
+				p.Stroke(r, borderColor.Alpha(1-onProgress), radius, 1)
+			}
+			if onProgress > .02 {
+				p.Icon(check, r, t.AccentText.Alpha(onProgress))
 			}
 			if focused {
 				p.FocusRing(r, [4]float32{radius, radius, radius, radius})
@@ -286,31 +300,40 @@ func (v *View) questionField(c *n.Context, t *n.Theme, r domain.PendingRequest, 
 		return
 	}
 	if len(q.Options) > 0 {
-		options := q.Options
-		if !expanded {
-			options = options[:min(initialQuestionOptions, len(options))]
-		}
+		headCount := min(initialQuestionOptions, len(q.Options))
+		headOptions := q.Options[:headCount]
+		tailOptions := q.Options[headCount:]
 		if q.MultiSelect {
 			selectedValues := v.requestSelection(r, q.ID, nil)
+			renderMultiOption := func(i int, option domain.Option) {
+				if i > 0 {
+					processingPanelDivider(c, t)
+				}
+				checked := containsSelection(selectedValues, option.Label)
+				if controlFeedback(c, requestCheckbox(c.Key(option.Label), t, &checked, option.Label).Tooltip(option.Description), 4).Changed() {
+					selectedValues = toggleSelection(selectedValues, option.Label, checked)
+					v.saveRequestSelection(r, q.ID, selectedValues)
+				}
+				if option.Description != "" {
+					n.Text(c, option.Description).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(0, 6, 6, requestChoiceTextIndent)
+				}
+				if option.Preview != "" {
+					n.Row(c.Key("preview:"+option.Label)).FillWidth().Padding(0, 6, 6, requestChoiceTextIndent).Children(func() {
+						n.Text(c, option.Preview).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).
+							Padding(6, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(6).TextColor(t.TextMuted).Selectable()
+					})
+				}
+			}
 			n.Column(c).FillWidth().Children(func() {
-				for i, option := range options {
-					if i > 0 {
-						processingPanelDivider(c, t)
-					}
-					checked := containsSelection(selectedValues, option.Label)
-					if controlFeedback(c, requestCheckbox(c.Key(option.Label), t, &checked, option.Label).Tooltip(option.Description), 4).Changed() {
-						selectedValues = toggleSelection(selectedValues, option.Label, checked)
-						v.saveRequestSelection(r, q.ID, selectedValues)
-					}
-					if option.Description != "" {
-						n.Text(c, option.Description).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(0, 6, 6, requestChoiceTextIndent)
-					}
-						if option.Preview != "" {
-							n.Row(c.Key("preview:"+option.Label)).FillWidth().Padding(0, 6, 6, requestChoiceTextIndent).Children(func() {
-								n.Text(c, option.Preview).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).
-									Padding(6, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(6).TextColor(t.TextMuted).Selectable()
-							})
+				for i, option := range headOptions {
+					renderMultiOption(i, option)
+				}
+				if expanded && len(tailOptions) > 0 {
+					n.Column(c.Key("extra-options")).FillWidth().Clip().Transition(disclosureMotion(c, 160*time.Millisecond)).Children(func() {
+						for i, option := range tailOptions {
+							renderMultiOption(headCount+i, option)
 						}
+					})
 				}
 			})
 		} else {
@@ -319,25 +342,35 @@ func (v *View) questionField(c *n.Context, t *n.Theme, r domain.PendingRequest, 
 				preset = ""
 			}
 			selected := textBinding(v.answerBindings, key, preset)
+			renderSingleOption := func(i int, option domain.Option) {
+				if i > 0 {
+					processingPanelDivider(c, t)
+				}
+				if controlFeedback(c, requestRadio(c.Key(option.Label), t, &selected.Text, option.Label, option.Label).Tooltip(option.Description), 4).Changed() {
+					v.Model.Answers[key] = selected.Text
+					v.Model.Answers["source:"+key] = "preset"
+					selected.LastModel = selected.Text
+				}
+				if option.Description != "" {
+					n.Text(c, option.Description).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(0, 6, 6, requestChoiceTextIndent)
+				}
+				if option.Preview != "" {
+					n.Row(c.Key("preview:"+option.Label)).FillWidth().Padding(0, 6, 6, requestChoiceTextIndent).Children(func() {
+						n.Text(c, option.Preview).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).
+							Padding(6, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(6).TextColor(t.TextMuted).Selectable()
+					})
+				}
+			}
 			n.Column(c).FillWidth().Children(func() {
-				for i, option := range options {
-					if i > 0 {
-						processingPanelDivider(c, t)
-					}
-					if controlFeedback(c, requestRadio(c.Key(option.Label), t, &selected.Text, option.Label, option.Label).Tooltip(option.Description), 4).Changed() {
-						v.Model.Answers[key] = selected.Text
-						v.Model.Answers["source:"+key] = "preset"
-						selected.LastModel = selected.Text
-					}
-					if option.Description != "" {
-						n.Text(c, option.Description).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Padding(0, 6, 6, requestChoiceTextIndent)
-					}
-						if option.Preview != "" {
-							n.Row(c.Key("preview:"+option.Label)).FillWidth().Padding(0, 6, 6, requestChoiceTextIndent).Children(func() {
-								n.Text(c, option.Preview).Grow(1).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).
-									Padding(6, 8).Background(codeSurface(t)).Border(1, t.Border).Radius(6).TextColor(t.TextMuted).Selectable()
-							})
+				for i, option := range headOptions {
+					renderSingleOption(i, option)
+				}
+				if expanded && len(tailOptions) > 0 {
+					n.Column(c.Key("extra-options")).FillWidth().Clip().Transition(disclosureMotion(c, 160*time.Millisecond)).Children(func() {
+						for i, option := range tailOptions {
+							renderSingleOption(headCount+i, option)
 						}
+					})
 				}
 			})
 		}

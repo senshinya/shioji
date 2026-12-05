@@ -566,6 +566,7 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
                 y: min(surface.bounds.maxY - 1, max(0, c.y)), width: 1, height: 1))
             anchor.isAccessibilityElement = false
             anchor.showsMenuAsPrimaryAction = true
+            anchor.preferredMenuElementOrder = .fixed
             anchor.menu = UIMenu(children: PopupMenuItem.elements(items) { [weak anchor] in anchor?.select($0) })
             anchor.finish = finish
             surface.addSubview(anchor)

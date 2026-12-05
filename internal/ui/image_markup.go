@@ -220,16 +220,22 @@ func fileExt(name string) string {
 }
 
 func (v *View) imageMarkupDialog(c *n.Context, t *n.Theme) {
-	ed := v.imageMarkupModal
-	if ed == nil {
-		return
-	}
-	open := true
-	n.DialogBase(c.Key("image-markup-dialog:"+ed.AttachmentID), &open, func(backdrop, panel n.Element) {
+	n.Overlay(c.Key("image-markup-host"), func() {
+		ed := v.imageMarkupModal
+		if ed == nil {
+			return
+		}
 		w, h := c.Size()
 		panelW := min(float32(900), w-48)
 		panelH := min(float32(680), h-64)
-		backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).Transition(fadeMotion(c, 180*time.Millisecond))
+		backdrop := n.ButtonBase(c.Key("image-markup-backdrop:" + ed.AttachmentID)).
+			Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().
+			Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).
+			Transition(fadeMotion(c, 180*time.Millisecond))
+		dismissed := backdrop.Clicked() || backdrop.OverlayShortcut(0, n.KeyEscape)
+		panel := n.Column(c.Key("image-markup-panel:" + ed.AttachmentID)).
+			Absolute().Left((w - panelW) / 2).Top((h - panelH) / 2).
+			Role(n.RoleDialog)
 		dialogSurface(panel, t).Width(panelW).Height(panelH).Padding(14).Gap(10).Clip().Label("图片标注").
 			Transition(popupMotion(c)).Children(func() {
 			// Top toolbar: 5 tools + colors + Undo + Clear + Cancel/Apply.
@@ -420,10 +426,10 @@ func (v *View) imageMarkupDialog(c *n.Context, t *n.Theme) {
 				}
 			})
 		})
+		if dismissed {
+			v.imageMarkupModal = nil
+		}
 	})
-	if !open {
-		v.imageMarkupModal = nil
-	}
 }
 
 func fitImageRect(container n.Rect, imgW, imgH int) n.Rect {

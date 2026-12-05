@@ -8,6 +8,7 @@ import (
 	"shioji/internal/protocol"
 	"slices"
 	"strings"
+	"time"
 
 	n "github.com/egoist/mygo/ui"
 )
@@ -367,6 +368,9 @@ func (v *View) archivePage(c *n.Context, t *n.Theme) {
 			if a.tab == "workspaces" {
 				index = 1
 			}
+			if a.scope != "" {
+				index = 2
+			}
 			key := a.tab + ":" + a.scope
 			configurationTabPanel(c.Key("archive-panels"), key, index, configurationPanelFill, func() {
 				n.Column(c).FillWidth().Grow(1).MinHeight(0).Margin(16, 0, 0, 0).Children(func() { v.archiveTable(c, t, a, scope, key) })
@@ -510,9 +514,6 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 	locked := pending != nil || exit != nil && exit.motion.To == 0
 	row := n.Row(c).FillWidth().Height(archiveRowHeight).PaddingX(8).Gap(gap).AlignItems(n.Center).BorderWidth(0, 0, .5, 0).BorderColor(t.Border).Opacity(presence)
 	show := row.Hovered() || row.FocusWithin()
-	if show {
-		row.Background(t.Surface)
-	}
 	row.Children(func() {
 		label := "查看归档会话：" + title
 		if isWorkspace {
@@ -532,9 +533,13 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 		}
 		button.Description(metadataLabel + metadata)
 		button.FocusRing(button.FocusVisible())
+		targetBg := n.Transparent
 		if button.Pressed() {
-			row.Background(t.SurfacePressed)
+			targetBg = t.SurfacePressed
+		} else if show {
+			targetBg = t.Surface
 		}
+		row.Background(row.AnimateColor("row-bg", targetBg, nonMotionAnimation(c, 120*time.Millisecond)))
 		if button.Clicked() {
 			if isWorkspace {
 				a.selectList("workspaces", w.ID)
@@ -543,11 +548,13 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 			}
 		}
 		font := n.Font{Family: t.Font, Size: 13}
-		opacity := float32(0)
+		targetOp := float32(0)
 		if show {
-			opacity = 1
+			targetOp = 1
 		}
-		n.Row(c.Key("archive-actions")).Width(archiveActionWidth).Height(28).Gap(4).AlignItems(n.Center).Opacity(opacity).Transform(n.Translation(0, -inlineCenterOffset(title, font))).Children(func() {
+		actions := n.Row(c.Key("archive-actions")).Width(archiveActionWidth).Height(28).Gap(4).AlignItems(n.Center).Transform(n.Translation(0, -inlineCenterOffset(title, font)))
+		actions.Opacity(actions.AnimateTo("actions-op", targetOp, nonMotionAnimation(c, 120*time.Millisecond)))
+		actions.Children(func() {
 			ready := v.canManage(connection)
 			restorable := ready && (isWorkspace || !w.Archived)
 			if a.deletion != nil && a.deletion.busy {

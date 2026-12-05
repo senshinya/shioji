@@ -192,8 +192,20 @@ func mobileSessionLoading(c *ui.Context, caption, problem string, reading bool, 
 				}
 			})
 			ui.Column(c).FillWidth().Gap(12).Role(ui.RoleNone).Children(func() {
-				for _, width := range []float32{88, 100, 72, 42} {
-					ui.Box(c).WidthPercent(width).Height(6).Radius(3).Background(p.line)
+				if elapsed < delay {
+					return
+				}
+				for i, width := range []float32{88, 100, 72, 42} {
+					pulse := reading && !reduced
+					bar := ui.Box(c.Key(i)).WidthPercent(width).Height(6).Radius(3).
+						Transition(mobileFeedbackFade(140 * time.Millisecond))
+					if pulse {
+						bar.Draw(func(painter *ui.Painter, r ui.Rect) {
+							painter.Fill(r, mobileBreathingInk(painter, p.line, true), 3)
+						})
+					} else {
+						bar.Background(p.line)
+					}
 				}
 			})
 		})

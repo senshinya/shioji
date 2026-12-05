@@ -650,23 +650,35 @@ func (a *mobileApp) requestFiles(c *ui.Context, parent *mygo.Window, request dom
 				continue
 			}
 			expanded := state.file == file.Path
-			arrow := rightSymbol
-			if expanded {
-				arrow = downSymbol
-			}
-			iconAction(row, file.Path, filepath.Base(file.Path), fileCodeSymbol, 14, arrow, 12, controlTextSize, 400, func() {
+			btn := mobileButton(row, filepath.Base(file.Path), func() {
 				state.file = file.Path
 				if expanded {
 					state.file = ""
 				}
-			}).AlignSelf(ui.Start).PaddingX(0)
-			// The enclosing request panel owns the changing height.
+			}).AlignSelf(ui.Start).PaddingX(0).Gap(6).AlignItems(ui.Center).Expanded(expanded)
+			targetAngle := float32(0)
 			if expanded {
-				if file.Destination != "" {
-					label(row, file.Destination, captionTextSize, palette(row).secondary).Font("monospace").Selectable()
-				}
-				a.transcriptPatch(row.Key("proposal"), file)
+				targetAngle = 90
 			}
+			angle := targetAngle
+			if c.Preferences().ReduceMotion {
+				btn.Jump("file-chev", targetAngle)
+			} else {
+				angle = btn.AnimateTo("file-chev", targetAngle, ui.Animation{Duration: mobilePanelTransition.Duration, Ease: ui.EaseOut})
+			}
+			btn.Children(func() {
+				ui.Icon(row, fileCodeSymbol).Size(14, 14).TextColor(palette(row).secondary).PassThrough()
+				oneLine(row, filepath.Base(file.Path), controlTextSize, palette(row).ink).PassThrough()
+				ui.Icon(row, rightSymbol).Size(12, 12).TextColor(palette(row).secondary).Transform(ui.Rotation(angle)).PassThrough()
+			})
+			mobileDisclosureBody(row.Key("file-proposal"), expanded, func(body *ui.Context) {
+				ui.Column(body).FillWidth().Gap(4).Children(func() {
+					if file.Destination != "" {
+						label(body, file.Destination, captionTextSize, palette(body).secondary).Font("monospace").Selectable()
+					}
+					a.transcriptPatch(body.Key("proposal"), file)
+				})
+			})
 		}
 		return
 	}
@@ -735,29 +747,32 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 				mobileChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
 			}
 		}
-		if state.custom[question.ID] || len(question.Options) == 0 {
-			text := state.text[question.ID]
-			label(row, "答案", 12, p.secondary).Padding(5, 1, 0)
-			change := func() {
-				state.text[question.ID] = text
-				if !question.MultiSelect {
-					delete(state.values, question.ID)
+		showCustom := state.custom[question.ID] || len(question.Options) == 0
+		mobileDisclosureBody(row.Key("custom-answer-body"), showCustom, func(body *ui.Context) {
+			ui.Column(body).FillWidth().Gap(4).Children(func() {
+				text := state.text[question.ID]
+				label(body, "答案", 12, p.secondary).Padding(5, 1, 0)
+				change := func() {
+					state.text[question.ID] = text
+					if !question.MultiSelect {
+						delete(state.values, question.ID)
+					}
 				}
-			}
-			var input ui.Element
-			if question.Secret {
-				input = ui.TextInputBase(row, &text).Label("自定义答案内容").Height(mobileTapSize(c)).Placeholder("输入你的答案").PaddingX(10).
-					Password().Radius(9).Background(p.canvas).OnChange(change)
-			} else {
-				input = mobileTextArea(row, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").
-					Padding(8, 10).Radius(9).Background(p.canvas).OnChange(change)
-			}
-			if state.focusCustom == question.ID {
-				state.focusCustom = ""
-				input.Focus(ui.FocusOptions{})
-				input.ScrollIntoView(ui.ScrollIntoViewOptions{Animation: &ui.Smooth})
-			}
-		}
+				var input ui.Element
+				if question.Secret {
+					input = ui.TextInputBase(body, &text).Label("自定义答案内容").Height(mobileTapSize(body)).Placeholder("输入你的答案").PaddingX(10).
+						Password().Radius(9).Background(p.canvas).OnChange(change)
+				} else {
+					input = mobileTextArea(body, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").
+						Padding(8, 10).Radius(9).Background(p.canvas).OnChange(change)
+				}
+				if state.focusCustom == question.ID {
+					state.focusCustom = ""
+					input.Focus(ui.FocusOptions{})
+					input.ScrollIntoView(ui.ScrollIntoViewOptions{Animation: &ui.Smooth})
+				}
+			})
+		})
 	}
 	for _, field := range request.Fields {
 		row := c.Key(field.ID)

@@ -48,6 +48,7 @@ type conversationFind struct {
 	cache           map[string]findEntry
 	entries         []findEntry
 	total, current  int
+	lastDirection   int
 	target          findTarget
 	result          domain.SearchResult
 	geometry        n.Rect
@@ -229,6 +230,7 @@ func (v *View) selectFindMatch(index int) {
 
 func (v *View) stepConversationFind(direction int) {
 	s := v.findState()
+	s.lastDirection = direction
 	s.cancelPending()
 	old := s.target
 	index := s.current + direction
@@ -443,7 +445,19 @@ func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
 			c.After(remaining)
 		}
 	}
-	bar := n.Row(c.Key("conversation-find")).Absolute().Right(24).Top(56).Width(min(352, max(200, width-36))).Height(36).Padding(4, 6).Gap(6).AlignItems(n.Center).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 3, 10, 0, n.RGBA(0, 0, 0, .1)).Label("会话内查找").Transition(n.ElementTransition{Duration: 180 * time.Millisecond, Enter: &n.Motion{Y: -6, Opacity: 1}, Exit: &n.Motion{Y: -6, Opacity: 1}})
+	findTransition := n.ElementTransition{
+		Duration:     160 * time.Millisecond,
+		ExitDuration: 120 * time.Millisecond,
+		Ease:         snappyEase,
+		ExitEase:     n.EaseOut,
+		Colors:       true,
+		Enter:        &n.Motion{Y: -6, Opacity: 0},
+		Exit:         &n.Motion{Y: -6, Opacity: 0},
+	}
+	if c.Preferences().ReduceMotion {
+		findTransition = fadeMotion(c, 60*time.Millisecond)
+	}
+	bar := n.Row(c.Key("conversation-find")).Absolute().Right(24).Top(56).Width(min(352, max(200, width-36))).Height(36).Padding(4, 6).Gap(6).AlignItems(n.Center).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 3, 10, 0, n.RGBA(0, 0, 0, .1)).Label("会话内查找").Transition(findTransition)
 	bar.Children(func() {
 		n.Icon(c, searchIcon).Size(14, 14).TextColor(t.TextMuted)
 		field := n.TextInputBase(c.Key("query"), &s.query).Grow(1).MinWidth(0).Height(26).Padding(0).FontSize(13).Label("在会话中查找").Placeholder("查找…")
@@ -476,7 +490,8 @@ func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
 		if r := s.remote; r != nil && (r.loading || !r.done) {
 			count += "…"
 		}
-		n.Text(c, count).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(t.TextMuted).Label("匹配位置：" + count)
+		n.Text(c, count).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(t.TextMuted).Label("匹配位置：" + count).
+			ContentTransition(n.ContentTransition{Numeric: true, Down: s.lastDirection < 0, Animation: animationPointer(c, 140*time.Millisecond)})
 		if r := s.remote; r != nil && r.error != "" {
 			if control(c).KeepFocus().Label("重试查找").Tooltip(r.error).Children(func() { n.Text(c, "重试").FontSize(11) }).Clicked() {
 				r.error = ""
@@ -488,14 +503,14 @@ func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
 			if direction == 1 {
 				label, angle = "下一个匹配", 0
 			}
-			button := n.ButtonBase(c).Size(24, 24).Label(label).Tooltip(label).Disabled(s.total == 0)
+			button := controlFeedback(c, n.ButtonBase(c).Size(24, 24).Radius(5).Label(label).Tooltip(label).Disabled(s.total == 0), 5)
 			color := textHoverColor(c, button, t.TextMuted)
 			button.Children(func() { n.Icon(c, chevron).Size(14, 14).Rotate(angle).TextColor(color) })
 			if button.Clicked() {
 				v.stepConversationFind(direction)
 			}
 		}
-		button := n.ButtonBase(c).Size(24, 24).Label("关闭会话查找").Tooltip("关闭")
+		button := controlFeedback(c, n.ButtonBase(c).Size(24, 24).Radius(5).Label("关闭会话查找").Tooltip("关闭"), 5)
 		color := textHoverColor(c, button, t.TextMuted)
 		button.Children(func() { n.Icon(c, closeIcon).Size(14, 14).TextColor(color) })
 		if button.Clicked() {

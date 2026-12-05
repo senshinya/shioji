@@ -209,12 +209,16 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 	if v.parent != nil {
 		return
 	}
-	u := v.undoToast
-	if u == nil {
-		return
-	}
 	now := c.Now()
 	n.Overlay(c.Key("undo-toast"), func() {
+		u := v.undoToast
+		if u == nil {
+			return
+		}
+		if u.remaining <= 0 {
+			v.undoToast = nil
+			return
+		}
 		width, _ := c.Size()
 		boxW := min(float32(410), max(float32(320), width-32))
 		paneLeft := float32(0)
@@ -226,12 +230,24 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 		bottomY := float32(22)
 		if !v.devices && !v.schedulePageOpen() && (v.archive == nil || !v.archive.open) && v.workspaceEditor == nil && v.Model.SessionID != "" && v.dockHeight > 0 {
 			bottomY = v.dockHeight + 18
+			if v.returnToLatestVisible {
+				bottomY = v.dockHeight + 52
+			}
 		}
 		toast := n.Column(c.Key(fmt.Sprintf("undo-toast:%d", u.id))).
-			Absolute().Left(left).Bottom(bottomY).Width(boxW).
+			Absolute().Left(left).Width(boxW).
 			Radius(9).Background(raised(t)).Border(1, t.Border).
 			Shadow(0, 8, 24, 0, n.RGBA(0, 0, 0, .14)).Clip().Gap(0).Label("撤销提示").
-			Transition(fadeMotion(c, 160*time.Millisecond))
+			Transition(liftFadeMotion(c, 180*time.Millisecond, 140*time.Millisecond, 8, 6))
+		if c.Preferences().ReduceMotion {
+			toast.Bottom(toast.Jump("toast-bottom", bottomY))
+		} else {
+			toast.Bottom(toast.AnimateTo("toast-bottom", bottomY, motionAnimation(c, 160*time.Millisecond)))
+		}
+		if toast.OverlayShortcut(0, n.KeyEscape) {
+			v.undoToast = nil
+			return
+		}
 		paused := toast.Hovered() || toast.FocusWithin() || u.busy
 		if !paused && !u.lastTick.IsZero() {
 			u.remaining -= now.Sub(u.lastTick)
@@ -239,11 +255,10 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 		u.lastTick = now
 		if u.remaining <= 0 {
 			v.undoToast = nil
-			toast.Hidden(true)
 			return
 		}
 		if !paused {
-			c.After(min(50*time.Millisecond, max(time.Millisecond, u.remaining)))
+			c.After(min(16*time.Millisecond, max(time.Millisecond, u.remaining)))
 		}
 		msg := fmt.Sprintf("已归档「%s」", u.title)
 		if u.kind == undoUnpinSession {

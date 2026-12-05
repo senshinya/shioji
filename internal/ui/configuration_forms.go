@@ -152,14 +152,22 @@ func configurationCheckbox(c *n.Context, value *bool, label string, font n.Font,
 	e := n.CheckboxBase(c, value).Height(configurationTextLine).Gap(8).AlignItems(n.Baseline).Label(label)
 	on := *value
 	focused := e.FocusVisible()
+	anim := nonMotionAnimation(c, 140*time.Millisecond)
+	targetFill, targetBorder, targetCheck := t.Background, t.Border.Mix(t.Text, .25), float32(0)
+	if on {
+		targetFill, targetBorder, targetCheck = t.Accent, t.Accent, 1
+	}
+	fill := e.AnimateColor("cb-fill", targetFill, anim)
+	border := e.AnimateColor("cb-border", targetBorder, anim)
+	checkOp := e.AnimateTo("cb-check", targetCheck, anim)
 	e.Children(func() {
 		n.RichText(c, inlineIconSpan(ink, font, 14, 0)).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(configurationTextLine).DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-			if on {
-				p.Fill(r, t.Accent, 3)
-				p.Icon(check, r, t.AccentText)
-			} else {
-				p.Fill(r, t.Background, 3)
-				p.Stroke(r, t.Border.Mix(t.Text, .25), 3, 1)
+			p.Fill(r, fill, 3)
+			if checkOp < 1 {
+				p.Stroke(r, border, 3, 1)
+			}
+			if checkOp > .01 {
+				p.Icon(check, r, t.AccentText.Alpha(checkOp))
 			}
 			if focused {
 				p.FocusRing(r, [4]float32{3, 3, 3, 3})

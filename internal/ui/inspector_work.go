@@ -287,10 +287,15 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 		header.Children(func() {
 			selected := slices.Index(displayViews, g.selected)
 			tabs := n.TabsBase(c.Key("work-tabs"), &selected, len(displayViews))
+			var dragGhost struct {
+				active bool
+				kind   string
+				x, y   float32
+			}
 			tabs.List.Gap(2).Children(func() {
 				for i, kind := range displayViews {
 					if dropSlot == i {
-						n.Spacer(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+						n.Column(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize).Radius(6).Background(t.Text.Alpha(.06)).Border(1, t.TextMuted.Alpha(.45)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
 					}
 					c.Key("inspector-tab:" + kind)
 					button := controlFeedback(c, tabs.Tab(i), 6).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(inspectorWorkName(kind)).Tooltip(inspectorWorkName(kind)).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, kind})
@@ -323,14 +328,34 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 						ink = t.Text
 					}
 					if button.Dragging() {
-						button.Opacity(0).Cursor(n.CursorGrabbing)
+						button.Opacity(.22).Cursor(n.CursorGrabbing)
+						px, py, _ := button.PointerPosition()
+						bb := button.Bounds()
+						dragGhost.active = true
+						dragGhost.kind = kind
+						dragGhost.x = bb.X + px - inspectorTabSize/2
+						dragGhost.y = bb.Y + py - inspectorTabSize/2
 					}
 					button.Children(func() { n.Icon(c, inspectorWorkIcon(kind)).Size(16, 16).TextColor(ink) })
 				}
 				if dropSlot == len(displayViews) {
-					n.Spacer(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+					n.Column(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize).Radius(6).Background(t.Text.Alpha(.06)).Border(1, t.TextMuted.Alpha(.45)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
 				}
 			})
+			if dragGhost.active {
+				scale := float32(1.04)
+				if c.Preferences().ReduceMotion {
+					scale = 1
+				}
+				ghostKind := dragGhost.kind
+				n.Overlay(c.Key("work-tab-ghost:"+ghostKind), func() {
+					n.Column(c.Key("ghost-chip")).Absolute().Left(dragGhost.x).Top(dragGhost.y).
+						Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).
+						Radius(6).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 16, 0, n.RGBA(0, 0, 0, .18)).
+						Transform(n.Scaling(scale, scale)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond)).
+						Children(func() { n.Icon(c, inspectorWorkIcon(ghostKind)).Size(16, 16).TextColor(t.Text) })
+				})
+			}
 			n.Text(c, inspectorWorkName(g.selected)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(6).Grow(1)
 			if slot == "top" {
 				n.Spacer(c).Width(68)

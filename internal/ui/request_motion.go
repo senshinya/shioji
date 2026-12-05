@@ -347,9 +347,15 @@ func (v *View) pending(c *n.Context, t *n.Theme, detail domain.SessionDetail) {
 	if active {
 		target = 1
 	}
+	reduceMotion := c.Preferences().ReduceMotion
 	animation := n.Animation{Duration: 320 * time.Millisecond, Ease: n.CubicBezier(.2, 0, 0, 1)}
+	if reduceMotion {
+		animation = n.Animation{}
+	}
 	presence := card.AnimateTo("presence", target, animation)
-	card.Transform(n.Translation(0, 8*(1-presence)))
+	if !reduceMotion {
+		card.Transform(n.Translation(0, 8*(1-presence)))
+	}
 	n.Inert(card, !active)
 	// The dock owns an 8px gap. Include it in this same progress so there is
 	// no last-frame jump when the closed card leaves the layout. Keep the first
@@ -358,6 +364,8 @@ func (v *View) pending(c *n.Context, t *n.Theme, detail domain.SessionDetail) {
 	card.Margin(0, 0, -8*(1-presence), 0).Hidden(hidden)
 	if presence == 0 {
 		card.Opacity(0)
+	} else if reduceMotion {
+		card.Opacity(card.AnimateTo("presence-op", target, nonMotionAnimation(c, 100*time.Millisecond)))
 	}
 	if len(state.pages) == 0 || hidden {
 		state.pages = nil

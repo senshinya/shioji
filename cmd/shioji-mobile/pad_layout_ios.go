@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -49,6 +50,7 @@ type padLayoutState struct {
 	padInspectorOpen     bool
 	padInspectorTab      string
 	padInspectorWidth    float32
+	padInspectorDragging bool
 	padSceneWidth        float32
 	padSidebarVisible    bool
 	padSidebarAutoHidden bool
@@ -338,17 +340,31 @@ func (a *mobileApp) padDetailView(c *ui.Context) {
 			target = inspectorWidth
 		}
 		panel := ui.Column(c.Key("pad-inspector-shell")).Clip().Shrink(0).HeightPercent(100)
-		animatedWidth := panel.AnimateTo("pad-inspector-width", target, mobileLayoutMotion)
-		if inspectorVisible && root.padInspectorWidth > 0 {
-			// Follow live drag immediately without spring lag when resizing.
-			animatedWidth = inspectorWidth
-			panel.Jump("pad-inspector-width", inspectorWidth)
+		reduced := c.Preferences().ReduceMotion
+		var animatedWidth float32
+		if reduced || (inspectorVisible && root.padInspectorDragging) {
+			// Follow live drag immediately without spring lag, and snap under ReduceMotion.
+			animatedWidth = target
+			panel.Jump("pad-inspector-width", target)
+		} else {
+			inspectorSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 360 * time.Millisecond}}
+			animatedWidth = panel.AnimateTo("pad-inspector-width", target, inspectorSpring)
 		}
 		panel.Width(animatedWidth)
 		if animatedWidth > 0 {
+			reveal := float32(1)
+			if !reduced && inspectorWidth > 0 && animatedWidth < inspectorWidth {
+				t := min(1, max(0, animatedWidth/inspectorWidth))
+				reveal = t * t * (3 - 2*t)
+			}
+			if reveal < 0.999 {
+				panel.Opacity(reveal)
+			}
 			panel.Disabled(!inspectorVisible).Children(func() {
 				root.padInspectorPane(c, left, current, availWidth, inspectorWidth)
 			})
+		} else {
+			root.padInspectorDragging = false
 		}
 	})
 }
@@ -480,14 +496,17 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 								}
 								root.refresh()
 							})
+						targetBg := p.selected.Alpha(0)
 						if active {
-							btn.Background(p.selected)
+							targetBg = p.selected
 						}
+						btn.Background(btn.AnimateColor("insp-tab-bg", targetBg, mobileNonMotion(140*time.Millisecond)))
+						tabInk := btn.AnimateColor("insp-tab-ink", ink, mobileNonMotion(140*time.Millisecond))
 						applyButtonPress(btn)
 						btn.Children(func() {
-							ui.Icon(c, t.icon).Size(14, 14).TextColor(ink).Shrink(0).PassThrough()
+							ui.Icon(c, t.icon).Size(14, 14).TextColor(tabInk).Shrink(0).PassThrough()
 							if showLabel {
-								oneLine(c, t.title, 12.5, ink).FontWeight(weight).PassThrough()
+								oneLine(c, t.title, 12.5, tabInk).FontWeight(weight).PassThrough()
 							}
 							if t.badge > 0 {
 								oneLine(c, fmt.Sprint(t.badge), 11, p.secondary).PassThrough()
@@ -555,11 +574,21 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 			})
 		})
 
-		// Left hairline divider + draggable resize handle (360–620pt)
-		ui.Box(c.Key("pad-inspector-border")).Absolute().Left(0).Top(0).Bottom(0).Width(1).Background(p.line).PassThrough()
+		// Left hairline divider + draggable resize handle
 		grip := ui.Column(c.Key("pad-inspector-resize")).Absolute().Left(0).Top(0).Bottom(0).Width(8).
 			Cursor(ui.CursorResizeEW).Focusable().Role(ui.RoleSplitter).Label("调整右侧检查器宽度")
 		dx, _, held := grip.Dragged()
+		root.padInspectorDragging = held
+		lineTarget := p.line
+		lineWidth := float32(1)
+		if held || grip.Hovered() {
+			lineTarget = p.secondary.Alpha(0.65)
+			if held {
+				lineWidth = 2
+			}
+		}
+		border := ui.Box(c.Key("pad-inspector-border")).Absolute().Left(0).Top(0).Bottom(0).Width(lineWidth).PassThrough()
+		border.Background(border.AnimateColor("resize-line", lineTarget, mobileNonMotion(120*time.Millisecond)))
 		change := float32(0)
 		if held {
 			change = -dx

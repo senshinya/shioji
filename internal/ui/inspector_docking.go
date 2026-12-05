@@ -115,10 +115,16 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 			selected = i
 		}
 	}
+	var dragGhost struct {
+		active bool
+		key    string
+		icon   *n.SVG
+		x, y   float32
+	}
 	tabs.List.Absolute().Left(12).Top(top).Width(float32(len(kinds)*inspectorTabPitch + inspectorTabSize)).Height(inspectorTabSize).Gap(2).Children(func() {
 		for i, k := range displayKinds {
 			if dropSlot == i {
-				n.Spacer(c.Key("inspector-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+				n.Column(c.Key("inspector-drop-slot")).Size(inspectorTabSize, inspectorTabSize).Radius(6).Background(t.Text.Alpha(.06)).Border(1, t.TextMuted.Alpha(.45)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
 			}
 			label, icon := "文件更改", changesIcon
 			if k == "tasks" {
@@ -159,14 +165,34 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 				button.Background(t.SurfacePressed).TextColor(t.Text)
 			}
 			if button.Dragging() {
-				button.Opacity(0).Cursor(n.CursorGrabbing)
+				button.Opacity(.22).Cursor(n.CursorGrabbing)
+				px, py, _ := button.PointerPosition()
+				bb := button.Bounds()
+				dragGhost.active = true
+				dragGhost.key = k
+				dragGhost.icon = icon
+				dragGhost.x = bb.X + px - inspectorTabSize/2
+				dragGhost.y = bb.Y + py - inspectorTabSize/2
 			}
 			button.Children(func() { n.Icon(c, icon).Size(16, 16) })
 		}
 		if dropSlot == len(displayKinds) {
-			n.Spacer(c.Key("inspector-drop-slot")).Size(inspectorTabSize, inspectorTabSize)
+			n.Column(c.Key("inspector-drop-slot")).Size(inspectorTabSize, inspectorTabSize).Radius(6).Background(t.Text.Alpha(.06)).Border(1, t.TextMuted.Alpha(.45)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
 		}
 	})
+	if dragGhost.active {
+		scale := float32(1.04)
+		if c.Preferences().ReduceMotion {
+			scale = 1
+		}
+		n.Overlay(c.Key("inspector-tab-ghost:"+dragGhost.key), func() {
+			n.Column(c.Key("ghost-chip")).Absolute().Left(dragGhost.x).Top(dragGhost.y).
+				Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).
+				Radius(6).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 16, 0, n.RGBA(0, 0, 0, .18)).
+				Transform(n.Scaling(scale, scale)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond)).
+				Children(func() { n.Icon(c, dragGhost.icon).Size(16, 16).TextColor(t.Text) })
+		})
+	}
 	if len(displayKinds) > 1 && displayKinds[selected] != kind {
 		v.Model.InspectorLayout.Selected = displayKinds[selected]
 		c.AnimationFrame()

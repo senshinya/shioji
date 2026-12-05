@@ -11,6 +11,8 @@ import (
 
 var conversationFollowAnimation = conversationui.TranscriptFollowAnimation
 
+var snappyEase = n.CubicBezier(.2, 0, 0, 1)
+
 type toolDisclosureMotion struct {
 	from, to  float32
 	start     time.Time
@@ -94,6 +96,36 @@ func motionAnimation(c *n.Context, duration time.Duration) n.Animation {
 	return n.Animation{Duration: duration, Ease: n.EaseOut}
 }
 
+func nonMotionAnimation(c *n.Context, duration time.Duration) n.Animation {
+	if c.Preferences().ReduceMotion {
+		duration = min(duration, 100*time.Millisecond)
+	}
+	return n.Animation{Duration: duration, Ease: n.EaseOut, NonMotion: true}
+}
+
+func liftFadeMotion(c *n.Context, enterDur, exitDur time.Duration, enterY, exitY float32) n.ElementTransition {
+	if c.Preferences().ReduceMotion {
+		d := min(enterDur, 60*time.Millisecond)
+		return n.ElementTransition{
+			Duration:     d,
+			ExitDuration: d,
+			Ease:         n.EaseOut,
+			Colors:       true,
+			Enter:        &n.Motion{Opacity: 0},
+			Exit:         &n.Motion{Opacity: 0},
+		}
+	}
+	return n.ElementTransition{
+		Duration:     enterDur,
+		ExitDuration: exitDur,
+		Ease:         n.EaseOut,
+		ExitEase:     n.EaseOut,
+		Colors:       true,
+		Enter:        &n.Motion{Y: enterY, Opacity: 0},
+		Exit:         &n.Motion{Y: exitY, Opacity: 0},
+	}
+}
+
 func fadeMotion(c *n.Context, duration time.Duration) n.ElementTransition {
 	a := motionAnimation(c, duration)
 	return n.ElementTransition{Duration: a.Duration, Ease: a.Ease, Colors: true, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}}
@@ -101,11 +133,13 @@ func fadeMotion(c *n.Context, duration time.Duration) n.ElementTransition {
 
 func popupMotion(c *n.Context) n.ElementTransition {
 	a := motionAnimation(c, 120*time.Millisecond)
+	exitDur := 100 * time.Millisecond
 	enter, exit := n.Motion{Scale: .92}, n.Motion{Scale: .96}
 	if c.Preferences().ReduceMotion {
 		enter.Scale, exit.Scale = 1, 1
+		exitDur = a.Duration
 	}
-	return n.ElementTransition{Duration: a.Duration, Ease: a.Ease, Colors: true, AnchorOrigin: true, Enter: &enter, Exit: &exit}
+	return n.ElementTransition{Duration: a.Duration, ExitDuration: exitDur, Ease: a.Ease, Colors: true, AnchorOrigin: true, Enter: &enter, Exit: &exit}
 }
 
 func popover(c *n.Context, trigger n.Element, open *bool, build func(n.Element)) n.Element {

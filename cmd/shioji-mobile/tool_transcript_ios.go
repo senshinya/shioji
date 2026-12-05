@@ -1545,8 +1545,7 @@ func (a *mobileApp) transcriptLatest(c *ui.Context, dock ui.Element, sid string,
 		}
 	}).KeepFocus().Value(caption).AlignItems(ui.Center).Justify(ui.Center).
 		AttachTo(dock, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 4, 0).ZIndex(2).
-		Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Ease: ui.EaseOut, Colors: true,
-			Enter: &ui.Motion{Y: 6, Opacity: 0}, Exit: &ui.Motion{Y: 6, Opacity: 0}}).
+		Transition(mobileLiftFade(c, 160*time.Millisecond, 6)).
 		Disabled(load && (!a.model.Connected || read != nil && read.Pending && prefetch.cancel == nil))
 	const padding, gap, border = 10, 5, 1
 	font := mobileStatusFont(c, captionTextSize)

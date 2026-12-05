@@ -175,7 +175,9 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 			if mode == "文件" {
 				ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
 					pane := ui.Column(c.Key("review-pane-files")).Absolute().Fill().Background(p.canvas)
-					if !c.Preferences().ReduceMotion {
+					if c.Preferences().ReduceMotion {
+						pane.Transition(mobileFeedbackFade(100 * time.Millisecond))
+					} else {
 						pose := ui.Motion{XPercent: 100, Opacity: 1}
 						pane.Transition(ui.ElementTransition{
 							Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
@@ -190,12 +192,12 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 			}
 		}
 		changesBody := func(c *ui.Context) {
-			if r.showRange {
+			mobileDisclosureBody(c.Key("review-range-disclosure"), r.showRange, func(c *ui.Context) {
 				a.reviewRange(c, r)
-				if r.refPicker != nil {
-					a.reviewRefOptions(c, r, r.refPicker)
-					return
-				}
+			})
+			if r.showRange && r.refPicker != nil {
+				a.reviewRefOptions(c, r, r.refPicker)
+				return
 			}
 			hasContent := r.path == "" && r.filesLoaded || r.path != "" && r.diff != nil
 			if failure := r.failedRange; failure != nil && (r.path == "" || r.path == failure.path) {
@@ -278,7 +280,9 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 			slot.Children(func() {
 				page := c.Key(r.path)
 				panel := ui.Column(page).FillWidth().Grow(1).MinHeight(0).Basis(0).Background(p.canvas)
-				if !c.Preferences().ReduceMotion {
+				if c.Preferences().ReduceMotion {
+					panel.Transition(mobileFeedbackFade(100 * time.Millisecond))
+				} else {
 					if r.path != "" {
 						pose := ui.Motion{XPercent: 100, Opacity: 1}
 						panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
@@ -293,7 +297,9 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 		if r.path == "" {
 			ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
 				pane := ui.Column(c.Key("review-pane-changes")).Absolute().Fill().Background(p.canvas)
-				if !c.Preferences().ReduceMotion {
+				if c.Preferences().ReduceMotion {
+					pane.Transition(mobileFeedbackFade(100 * time.Millisecond))
+				} else {
 					pose := ui.Motion{XPercent: -100, Opacity: 1}
 					pane.Transition(ui.ElementTransition{
 						Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
@@ -697,7 +703,8 @@ func (a *mobileApp) reviewRange(c *ui.Context, r *reviewState) {
 			choice("目标", false, comparison.Target)
 		})
 		if r.pendingRange != nil || r.rangeJob.busy {
-			ui.Row(c.Key("range-loading")).Gap(6).Padding(4, 0).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("range-loading")).Gap(6).Padding(4, 0).AlignItems(ui.Center).
+				Transition(mobileLiftFade(c, 160*time.Millisecond, 4)).Children(func() {
 				ui.Spinner(c).Size(13, 13).TextColor(p.secondary).PassThrough()
 				oneLine(c, "正在更新比较范围…", captionTextSize, p.secondary).Role(ui.RoleStatus)
 			})

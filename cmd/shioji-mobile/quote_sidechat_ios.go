@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -21,12 +22,14 @@ import (
 const mobileMaxDraftQuotes = 6
 
 type mobileSideChatState struct {
-	open      bool
-	collapsed bool
-	draft     string
-	busy      bool
-	err       string
-	messages  []protocol.SideChatMessage
+	open          bool
+	collapsed     bool
+	draft         string
+	busy          bool
+	err           string
+	messages      []protocol.SideChatMessage
+	scroll        ui.ScrollState
+	lastScrollSig int
 }
 
 func (a *mobileApp) sideChatFor(sid string) *mobileSideChatState {
@@ -221,7 +224,21 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 						ItemSpacing:  0.15,
 					},
 				}
-				ui.Scroll(c.Key("sc-scroll")).FillWidth().MaxHeight(256).Padding(8, 12, 8, 12).Children(func() {
+				scrollSig := len(st.messages) * 2
+				if st.busy {
+					scrollSig++
+				}
+				if scrollSig > st.lastScrollSig {
+					st.lastScrollSig = scrollSig
+					if c.Preferences().ReduceMotion {
+						st.scroll.ScrollTo(0, 1e9, ui.Animation{})
+					} else {
+						st.scroll.ScrollTo(0, 1e9, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})
+					}
+				} else if scrollSig < st.lastScrollSig {
+					st.lastScrollSig = scrollSig
+				}
+				ui.Scroll(c.Key("sc-scroll")).TrackScroll(&st.scroll).FillWidth().MaxHeight(256).Padding(8, 12, 8, 12).Children(func() {
 					ui.Column(c.Key("sc-msgs")).FillWidth().Gap(8).Children(func() {
 						if len(st.messages) == 0 && !st.busy {
 							oneLine(c, "输入临时问题，随时提问", captionTextSize, p.secondary)
@@ -229,7 +246,7 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 						for i, msg := range st.messages {
 							rowKey := fmt.Sprintf("sc-msg-%d", i)
 							if msg.Role == "user" {
-								ui.Row(c.Key(rowKey)).FillWidth().Justify(ui.End).Children(func() {
+								ui.Row(c.Key(rowKey)).FillWidth().Justify(ui.End).Transition(mobileLiftFade(c, mobileReplyFade, 6)).Children(func() {
 									b := ui.Column(c.Key(rowKey+":b")).MaxWidthPercent(86).Padding(6, 10).Radius(14).Background(bubbleBg)
 									if !dark {
 										b.Border(0.5, p.line)
@@ -239,19 +256,19 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 									})
 								})
 							} else {
-								ui.Column(c.Key(rowKey)).FillWidth().Padding(1, 0).Children(func() {
+								ui.Column(c.Key(rowKey)).FillWidth().Padding(1, 0).Transition(mobileLiftFade(c, mobileReplyFade, 5)).Children(func() {
 									markdown.View(c.Key(rowKey+":md"), msg.Text, mdOpts).FillWidth().Selectable()
 								})
 							}
 						}
 						if st.busy {
-							ui.Row(c.Key("sc-busy")).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Row(c.Key("sc-busy")).Gap(6).AlignItems(ui.Center).Transition(mobileLiftFade(c, 160*time.Millisecond, 4)).Children(func() {
 								ui.Spinner(c).Size(12, 12).TextColor(p.secondary).PassThrough()
 								oneLine(c, "思考中…", captionTextSize, p.secondary)
 							})
 						}
 						if st.err != "" {
-							label(c, st.err, captionTextSize, p.warning)
+							label(c, st.err, captionTextSize, p.warning).Transition(mobileLiftFade(c, 160*time.Millisecond, 4))
 						}
 					})
 				})
@@ -272,7 +289,7 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 						btnBg = p.selected
 						btnFg = p.secondary
 					}
-					sendBtn := ui.ButtonBase(c.Key("sc-send")).Size(28, 28).Radius(14).Background(btnBg).
+					sendBtn := ui.ButtonBase(c.Key("sc-send")).Size(28, 28).Radius(14).
 						Disabled(!canSend).AlignItems(ui.Center).Justify(ui.Center).
 						Role(ui.RoleButton).Label("发送旁聊").OnClick(func() {
 						if canSend {
@@ -280,9 +297,11 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 							a.sendSideChat(sid)
 						}
 					})
+					sendBtn.Background(sendBtn.AnimateColor("sc-send-bg", btnBg, mobileNonMotion(140*time.Millisecond)))
+					fg := sendBtn.AnimateColor("sc-send-fg", btnFg, mobileNonMotion(140*time.Millisecond))
 					applyButtonPress(sendBtn)
 					sendBtn.Children(func() {
-						ui.Icon(c, sendSymbol).Size(13, 13).TextColor(btnFg).PassThrough()
+						ui.Icon(c, sendSymbol).Size(13, 13).TextColor(fg).PassThrough()
 					})
 				})
 			})
@@ -409,14 +428,13 @@ func (a *mobileApp) mobileQuoteTray(c *ui.Context, parent *mygo.Window, editor *
 				}
 			}).PaddingX(6).MinHeight(28).KeepFocus()
 		})
-		if !expanded {
+		mobileDisclosureBody(c.Key("quote-collapsed-disclosure:"+target.key), !expanded, func(c *ui.Context) {
 			latest := quotes[len(quotes)-1]
-			ui.Row(c.Key("quote-collapsed-preview")).FillWidth().Gap(8).AlignItems(ui.Center).
-				Transition(mobilePanelTransition).Children(func() {
+			ui.Row(c.Key("quote-collapsed-preview")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).Width(2.5).Height(18).Radius(2).Background(accent).Shrink(0)
 				oneLine(c, latest.Attachment.Name, 12.5, p.secondary).Grow(1).MinWidth(0).Ellipsis("…")
 			})
-		}
+		})
 		mobileDisclosureBody(c.Key("quote-multi-disclosure:"+target.key), expanded, func(c *ui.Context) {
 			ui.Column(c.Key("quote-multi-list")).FillWidth().Gap(6).Children(func() {
 				for idx, q := range quotes {

@@ -332,17 +332,19 @@ func (v *View) scheduleRuleEditor(c *n.Context, t *n.Theme, g *schedulePageState
 			})
 			if draft.task.Rule.Kind == "weekly" {
 				n.Row(c.Key("weekdays")).Gap(2).Padding(2).Radius(7).Background(t.Surface).
-					Border(1, t.Border).Children(func() {
+					Border(1, t.Border).Transition(disclosureMotion(c, 160*time.Millisecond)).Children(func() {
+					colorAnim := nonMotionAnimation(c, 140*time.Millisecond)
 					for i, name := range []string{"一", "二", "三", "四", "五", "六", "日"} {
 						day := time.Weekday((i + 1) % 7)
 						selected := slices.Contains(draft.task.Rule.Days, day)
 						button := control(c.Key(day), 4).Size(28, 28).Radius(4).
 							Role(n.RoleToggleButton).Checked(selected).Label("周" + name).Disabled(g.busy)
-						color := t.TextMuted
+						targetBg, targetBorder, targetColor := n.Transparent, n.Transparent, t.TextMuted
 						if selected {
-							button.Background(t.Background).Border(1, t.Border)
-							color = t.Text
+							targetBg, targetBorder, targetColor = t.Background, t.Border, t.Text
 						}
+						button.Background(button.AnimateColor("day-bg", targetBg, colorAnim)).Border(1, button.AnimateColor("day-border", targetBorder, colorAnim))
+						color := button.AnimateColor("day-ink", targetColor, colorAnim)
 						button.Children(func() { n.Text(c, name).FontSize(configurationValueSize).TextColor(color) })
 						if button.Clicked() {
 							if selected {

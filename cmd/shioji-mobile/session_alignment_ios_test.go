@@ -625,13 +625,13 @@ func TestMobileRunningComposerSendOptionsUsesNativeMenuAndSteerCopy(t *testing.T
 	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
 	tester.Frame()
 
-	want := []string{"加入待发", "立即介入", "停止当前"}
+	want := []string{"立即介入", "加入队列", "停止当前"}
 	got := tester.Menu()
 	if !slices.Equal(got, want) {
 		t.Fatalf("running composer send options menu = %v, want %v", got, want)
 	}
 	// Native UIKit menu must not be drawn as an in-window MyGo popover text node.
-	if tester.HasText("立即介入") || tester.HasText("加入待发") {
+	if tester.HasText("立即介入") || tester.HasText("加入队列") {
 		t.Fatalf("expected native system menu instead of in-window PopoverMenuButton, got texts=%v", tester.Texts())
 	}
 }

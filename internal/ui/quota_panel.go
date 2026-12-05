@@ -796,16 +796,26 @@ func quotaProgressBar(c *n.Context, t *n.Theme, ratio float32, fill n.Color) {
 		ratio = 1
 	}
 	track := t.SurfacePressed
-	n.Box(c).FillWidth().Height(4).Radius(2).Draw(func(p *n.Painter, r n.Rect) {
+	box := n.Box(c).FillWidth().Height(4).Radius(2).Role(n.RoleNone)
+	mounted := n.Local(box, "mounted", func() bool { return false })
+	var animRatio float32
+	if !*mounted || c.Preferences().ReduceMotion {
+		*mounted = true
+		animRatio = box.Jump("ratio", ratio)
+	} else {
+		animRatio = box.AnimateTo("ratio", ratio, n.Animation{Duration: 260 * time.Millisecond, Ease: snappyEase})
+	}
+	animFill := box.AnimateColor("fill", fill, nonMotionAnimation(c, 180*time.Millisecond))
+	box.Draw(func(p *n.Painter, r n.Rect) {
 		p.Fill(r, track, 2)
-		if ratio > 0 {
-			w := r.W * ratio
+		if animRatio > 0 {
+			w := r.W * animRatio
 			if w < 3 {
 				w = min(3, r.W)
 			}
-			p.Fill(n.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, fill, 2)
+			p.Fill(n.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, animFill, 2)
 		}
-	}).Role(n.RoleNone)
+	})
 }
 
 func quotaSeverityColor(t *n.Theme, sev app.QuotaSeverity) n.Color {

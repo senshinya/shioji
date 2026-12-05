@@ -191,16 +191,20 @@ func (a *mobileApp) savedDiffCommentView(c *ui.Context, r *reviewState, close fu
 			label(c, savedDiffEndpointName(comparison.Base)+" → "+savedDiffEndpointName(comparison.Target), captionTextSize, p.secondary).
 				Wrap().MaxLines(3).Ellipsis("…")
 			if saved.edit != nil {
-				a.savedDiffCommentEditor(c, r)
-			} else {
-				ui.Scroll(c.Key("comment-text")).MaxHeight(112).FillWidth().Children(func() {
-					label(c, saved.content.Comment, controlTextSize, p.ink).Selectable().Wrap()
+				ui.Column(c.Key("saved-comment-edit")).FillWidth().Gap(4).Transition(mobileLiftFade(c, 160*time.Millisecond, 4)).Children(func() {
+					a.savedDiffCommentEditor(c, r)
 				})
-				if saved.draft != nil {
-					action(c, "编辑评论", func() {
-						saved.edit = &mobileDiffCommentEdit{text: saved.content.Comment}
-					}).AlignSelf(ui.Start)
-				}
+			} else {
+				ui.Column(c.Key("saved-comment-read")).FillWidth().Gap(4).Transition(mobileLiftFade(c, 160*time.Millisecond, 4)).Children(func() {
+					ui.Scroll(c.Key("comment-text")).MaxHeight(112).FillWidth().Children(func() {
+						label(c, saved.content.Comment, controlTextSize, p.ink).Selectable().Wrap()
+					})
+					if saved.draft != nil {
+						action(c, "编辑评论", func() {
+							saved.edit = &mobileDiffCommentEdit{text: saved.content.Comment}
+						}).AlignSelf(ui.Start)
+					}
+				})
 			}
 			first := saved.content.Fragments[saved.active]
 			title := savedDiffRangeName(first)

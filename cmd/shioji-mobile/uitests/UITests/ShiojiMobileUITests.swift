@@ -2463,7 +2463,7 @@ final class ShiojiMobileUITests: XCTestCase {
             XCTAssertEqual(run.value as? String, "model-1")
             options.tap()
             let steer = app.descendants(matching: .any)["立即介入"].firstMatch
-            let enqueue = app.descendants(matching: .any)["加入待发"].firstMatch
+            let enqueue = app.descendants(matching: .any)["加入队列"].firstMatch
             XCTAssertTrue(steer.waitForExistence(timeout: 6), app.debugDescription)
             XCTAssertTrue(steer.isEnabled)
             XCTAssertTrue(enqueue.exists)
@@ -6201,7 +6201,7 @@ final class ShiojiMobileUITests: XCTestCase {
         }
         XCTAssertTrue(send.isHittable)
         send.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["加入待发"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["加入队列"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, "check @ref")
     }
 
@@ -6843,16 +6843,14 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertEqual(send.frame.midY, stopFrame.midY, accuracy: 1)
         XCTAssertFalse(directStop.exists, "The stop action belongs inside the send menu while composing")
         send.tap()
-        let queue = app.descendants(matching: .any)["加入待发"].firstMatch
         let steer = app.descendants(matching: .any)["立即介入"].firstMatch
+        let queue = app.descendants(matching: .any)["加入队列"].firstMatch
         let stop = app.descendants(matching: .any)["停止当前"].firstMatch
-        XCTAssertTrue(queue.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(steer.exists && stop.exists)
+        XCTAssertTrue(steer.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(queue.exists && stop.exists)
         capture("Running composer send options", app: app)
-        XCTAssertTrue(
-            (queue.frame.midY < steer.frame.midY && steer.frame.midY < stop.frame.midY) ||
-            (stop.frame.midY < steer.frame.midY && steer.frame.midY < queue.frame.midY)
-        )
+        XCTAssertLessThan(steer.frame.midY, queue.frame.midY)
+        XCTAssertLessThan(queue.frame.midY, stop.frame.midY)
     }
 
     func testMobileSendAndSteerReachTheTranscript() {
@@ -6879,7 +6877,7 @@ final class ShiojiMobileUITests: XCTestCase {
         let options = app.buttons["发送选项"]
         XCTAssertTrue(options.waitForExistence(timeout: 8), app.debugDescription)
         options.tap()
-        app.descendants(matching: .any).matching(identifier: "加入待发").firstMatch.tap()
+        app.descendants(matching: .any).matching(identifier: "加入队列").firstMatch.tap()
         let queued = app.buttons["待发消息 1"].firstMatch
         let message = "先排队再强制插入"
         let row = app.buttons["先排队再强制插入"].firstMatch
@@ -6924,7 +6922,7 @@ final class ShiojiMobileUITests: XCTestCase {
         let options = app.buttons["发送选项"]
         XCTAssertTrue(options.waitForExistence(timeout: 8), app.debugDescription)
         options.tap()
-        app.descendants(matching: .any).matching(identifier: "加入待发").firstMatch.tap()
+        app.descendants(matching: .any).matching(identifier: "加入队列").firstMatch.tap()
         let source = app.buttons["轮次结束后自动发送"].firstMatch
         XCTAssertTrue(source.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(source.waitForNonExistence(timeout: 8), app.debugDescription)

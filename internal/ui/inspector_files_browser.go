@@ -284,7 +284,7 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 						if fb.Expanded[entry.Path] {
 							targetAngle = 90
 						}
-						angle := btn.AnimateTo("tree-chev", targetAngle, motionAnimation(c, 160*time.Millisecond))
+						angle := btn.AnimateTo("tree-chev", targetAngle, motionAnimation(c, 180*time.Millisecond))
 						n.Icon(c, disclosureRight).Size(12, 12).Transform(n.Rotation(angle)).TextColor(t.TextMuted)
 						n.Icon(c, filesTreeIcon).Size(14, 14).TextColor(t.TextMuted)
 					} else {
@@ -311,15 +311,19 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 
 		// Slide-in read-only file viewer (strictly read-only; no edit mode).
 		if fb.SelectedPath != "" {
-			slideDur := motionAnimation(c, 260*time.Millisecond).Duration
+			viewerTransition := n.ElementTransition{
+				Duration: motionAnimation(c, 260*time.Millisecond).Duration,
+				Ease:     n.EaseOut,
+				Enter:    &n.Motion{X: width, Opacity: 1},
+				Exit:     &n.Motion{X: width, Opacity: 1},
+			}
+			if c.Preferences().ReduceMotion {
+				viewerTransition = fadeMotion(c, 60*time.Millisecond)
+			}
 			viewer := n.Column(c.Key("workspace-file-viewer:" + fb.SelectedPath)).
 				Absolute().Fill().Background(t.Background).Label("只读文件预览").
-				Transition(n.ElementTransition{
-					Duration: slideDur,
-					Ease:     n.EaseOut,
-					Enter:    &n.Motion{X: width, Opacity: 1},
-					Exit:     &n.Motion{X: width, Opacity: 1},
-				})
+				Transition(viewerTransition)
+			closing := false
 			viewer.Children(func() {
 				// Viewer header: Back + filename + Open-In picker + Read-only badge.
 				n.Row(c).FillWidth().Height(36).Shrink(0).Padding(0, 10, 0, 8).Gap(6).AlignItems(n.Center).Children(func() {
@@ -327,10 +331,7 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 						n.Icon(c, disclosureRight).Size(14, 14).Transform(n.Rotation(180)).TextColor(t.TextMuted)
 					})
 					if back.Clicked() {
-						fb.SelectedPath = ""
-						fb.CommentOpen = false
-						fb.SelectStartLine, fb.SelectEndLine = 0, 0
-						return
+						closing = true
 					}
 					n.Text(c, path.Base(fb.SelectedPath)).Grow(1).MinWidth(0).FontSize(12).FontWeight(500).SingleLine().TooltipWhenTruncated(fb.SelectedPath)
 					if fb.SelectStartLine > 0 {
@@ -466,6 +467,11 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 					})
 				})
 			})
+			if closing {
+				fb.SelectedPath = ""
+				fb.CommentOpen = false
+				fb.SelectStartLine, fb.SelectEndLine = 0, 0
+			}
 		}
 	})
 }

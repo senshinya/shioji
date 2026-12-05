@@ -337,8 +337,16 @@ func (s *Settings) revealSetting(c *n.Context, label string, target n.Element) {
 		s.highlightUntil = c.Now().Add(1200 * time.Millisecond)
 	}
 	if s.highlightedSetting == label && c.Now().Before(s.highlightUntil) {
-		c.After(s.highlightUntil.Sub(c.Now()))
-		target.Background(c.Theme().Selection.Alpha(.55)).Radius(6).MarginX(-6).PaddingX(6)
+		remaining := s.highlightUntil.Sub(c.Now())
+		const fadeDuration = 400 * time.Millisecond
+		alpha := float32(.55)
+		if remaining <= fadeDuration {
+			alpha = .55 * float32(remaining) / float32(fadeDuration)
+			c.AnimationFrame()
+		} else {
+			c.After(remaining - fadeDuration)
+		}
+		target.Background(c.Theme().Selection.Alpha(alpha)).Radius(6).MarginX(-6).PaddingX(6)
 	}
 }
 
