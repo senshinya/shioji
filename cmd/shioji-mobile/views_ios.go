@@ -212,7 +212,7 @@ func (a *mobileApp) conversationHeader(c *ui.Context, title, scope string, devic
 	inspectorOpen := root.padInspectorOpen || a.currentSplitReview().state != nil
 	padTopBar(c, "conversation-header", func() {
 		mobileHeaderButton(c, "切换侧栏", panelSymbol, func() { a.callUIKit("toggleSidebar", nil, nil) })
-		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Baseline).Gap(8).Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
 			oneLine(c.Key("conversation-title"), title, conversationTitle, p.ink).FontWeight(650).Grow(1).Shrink(1).
 				ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
 			if scope == "" {
@@ -225,10 +225,12 @@ func (a *mobileApp) conversationHeader(c *ui.Context, title, scope string, devic
 			} else {
 				row = ui.Row(c.Key("conversation-scope"))
 			}
-			row.MinHeight(mobileHeaderSize(c)).MinWidth(0).MaxWidthPercent(48).AlignItems(ui.Baseline).Justify(ui.End).Gap(4).Shrink(1).Children(func() {
-				_, glyph := mobileDeviceIcon(a.splitRoot().savedDevice(a.endpoint.DeviceID).Icon)
-				transcriptSymbol(c, glyph, scope, mobileStatusFont(c, captionTextSize), 11, p.secondary)
-				oneLine(c, scope, captionTextSize, p.secondary).Shrink(1)
+			row.MinWidth(0).MaxWidthPercent(48).AlignItems(ui.Center).Justify(ui.End).Shrink(1).Children(func() {
+				ui.Row(c).MinWidth(0).AlignItems(ui.Baseline).Gap(4).PassThrough().Children(func() {
+					_, glyph := mobileDeviceIcon(a.splitRoot().savedDevice(a.endpoint.DeviceID).Icon)
+					transcriptSymbol(c, glyph, scope, mobileStatusFont(c, captionTextSize), 11, p.secondary)
+					oneLine(c, scope, captionTextSize, p.secondary).Shrink(1)
+				})
 			})
 		})
 		if activity != nil {

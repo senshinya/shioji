@@ -507,9 +507,6 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 		barHeight = padBarHeight(c)
 	}
 	bar := ui.Row(c.Key("session-list-toolbar")).Height(barHeight).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center)
-	if a.wide {
-		bar.BorderWidth(0, 0, 1, 0).BorderColor(p.line)
-	}
 	bar.Children(func() {
 		floatingSurface(c, iconAction(c, title, "切换会话范围", scopeIcon, inlineIconSize, pickerSymbol, pickerIconSize, 15, 650, nil).
 			MinHeight(size).Height(size).Shrink(1), size/2).

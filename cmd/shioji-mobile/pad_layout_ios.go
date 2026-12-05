@@ -24,6 +24,7 @@ const (
 	padInspectorAgents     = "agents"
 	padInspectorBackground = "background"
 
+	padDeviceFocus     = "__focus__"
 	padDeviceTailnet   = "__tailnet__"
 	padDeviceSchedules = "__schedules__"
 	padDeviceForwards  = "__forwards__"
@@ -277,9 +278,8 @@ func (a *mobileApp) padSidebarBar(c *ui.Context) {
 }
 
 func padTopBar(c *ui.Context, key string, content func()) {
-	p := palette(c)
 	ui.Row(c.Key(key)).FillWidth().Height(padBarHeight(c)).Shrink(0).PaddingX(14).Gap(10).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(p.line).Children(content)
+		Children(content)
 }
 
 func (a *mobileApp) padDetailView(c *ui.Context) {
@@ -411,23 +411,28 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 
 			// Unified 48pt Inspector Header
 			padTopBar(c, "pad-inspector-header", func() {
+				const actionWidth float32 = 36
+				actionHeight := mobileTapSize(c)
 				if tab == padInspectorChanges && current.state != nil && current.state.path != "" {
 					r := current.state
 					iconButton(c.Key("inspector-back"), "返回文件列表", backSymbol, toolbarIconSize, func() {
 						r.path, r.diff, r.err, r.loading = "", nil, "", false
 						r.pendingRange, r.note = nil, nil
 						r.request++
-					})
+					}).Size(actionWidth, actionHeight)
 					oneLine(c, path.Base(r.path), 15, p.ink).FontWeight(650).Grow(1)
-					iconButton(c.Key("inspector-compare"), "选择比较范围", compareSymbol, 17, func() { current.owner.openDiffComparison(r) })
-					iconButton(c.Key("inspector-refresh"), "刷新改动", refreshSymbol, 17, func() { current.owner.refreshReview(r) }).Disabled(r.loading)
-					iconButton(c.Key("inspector-close"), "关闭检查器", closeSymbol, 17, closeInspector)
+					ui.Row(c.Key("pad-inspector-file-actions")).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
+						iconButton(c.Key("inspector-compare"), "选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) }).Size(actionWidth, actionHeight)
+						iconButton(c.Key("inspector-refresh"), "刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Size(actionWidth, actionHeight).Disabled(r.loading)
+						iconButton(c.Key("inspector-close"), "关闭检查器", closeSymbol, 16, closeInspector).Size(actionWidth, actionHeight)
+					})
 					return
 				}
 
 				type inspectorTab struct {
 					id    string
 					title string
+					a11y  string
 					icon  *ui.SVG
 					badge int
 				}
@@ -448,22 +453,25 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 						bgCount++
 					}
 				}
+				hasChangeActions := tab == padInspectorChanges && current.state != nil
+				showAllLabels := inspectorWidth >= 450 || (!hasChangeActions && inspectorWidth >= 380)
 				tabs := []inspectorTab{
-					{padInspectorChanges, "改动", filesSymbol, changeCount},
-					{padInspectorTasks, "计划", planSymbol, planCount},
-					{padInspectorAgents, "子 Agent", branchSymbol, agentCount},
-					{padInspectorBackground, "后台", terminalSymbol, bgCount},
+					{padInspectorChanges, "改动", "改动", filesSymbol, changeCount},
+					{padInspectorTasks, "计划", "计划", planSymbol, planCount},
+					{padInspectorAgents, "Agent", "子 Agent", branchSymbol, agentCount},
+					{padInspectorBackground, "后台", "后台", terminalSymbol, bgCount},
 				}
-				ui.Row(c.Key("pad-inspector-tabs")).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Row(c.Key("pad-inspector-tabs")).Grow(1).MinWidth(0).Clip().Gap(2).AlignItems(ui.Center).Children(func() {
 					for _, t := range tabs {
 						t := t
 						active := tab == t.id
+						showLabel := showAllLabels || active
 						ink, weight := p.secondary, 500
 						if active {
 							ink, weight = p.ink, 620
 						}
-						btn := ui.ButtonBase(c.Key("insp-tab-" + t.id)).Height(32).PaddingX(8).Radius(8).
-							AlignItems(ui.Center).Gap(5).Role(ui.RoleTab).Label(t.title).AccessSelected(active).
+						btn := ui.ButtonBase(c.Key("insp-tab-" + t.id)).Height(32).PaddingX(7).Radius(8).
+							AlignItems(ui.Center).Gap(4).Shrink(0).Role(ui.RoleTab).Label(t.a11y).AccessSelected(active).
 							OnClick(func() {
 								mygo.Haptics.Selection()
 								root.padInspectorTab = t.id
@@ -478,19 +486,23 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 						applyButtonPress(btn)
 						btn.Children(func() {
 							ui.Icon(c, t.icon).Size(14, 14).TextColor(ink).Shrink(0).PassThrough()
-							oneLine(c, t.title, 12.5, ink).FontWeight(weight).PassThrough()
+							if showLabel {
+								oneLine(c, t.title, 12.5, ink).FontWeight(weight).PassThrough()
+							}
 							if t.badge > 0 {
 								oneLine(c, fmt.Sprint(t.badge), 11, p.secondary).PassThrough()
 							}
 						})
 					}
 				})
-				if tab == padInspectorChanges && current.state != nil {
-					r := current.state
-					iconButton(c.Key("inspector-compare"), "选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) })
-					iconButton(c.Key("inspector-refresh"), "刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Disabled(r.loading)
-				}
-				iconButton(c.Key("inspector-close"), "关闭检查器", closeSymbol, 16, closeInspector)
+				ui.Row(c.Key("pad-inspector-actions")).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
+					if hasChangeActions {
+						r := current.state
+						iconButton(c.Key("inspector-compare"), "选择比较范围", compareSymbol, 16, func() { current.owner.openDiffComparison(r) }).Size(actionWidth, actionHeight)
+						iconButton(c.Key("inspector-refresh"), "刷新改动", refreshSymbol, 16, func() { current.owner.refreshReview(r) }).Size(actionWidth, actionHeight).Disabled(r.loading)
+					}
+					iconButton(c.Key("inspector-close"), "关闭检查器", closeSymbol, 16, closeInspector).Size(actionWidth, actionHeight)
+				})
 			})
 
 			// Tab body
@@ -572,7 +584,14 @@ func (a *mobileApp) padDevicesView(c *ui.Context) {
 	devices := root.savedDevices.Devices
 	if len(devices) == 0 && root.focusDevice().deviceName() != "" {
 		focus := root.focusDevice()
-		devices = append([]savedMobileDevice{{Endpoint: focus.endpoint, Name: focus.deviceName()}}, devices...)
+		ep := focus.endpoint
+		if ep.DeviceID == "" {
+			ep.DeviceID = focus.model.Snapshot.DeviceID
+		}
+		if ep.DeviceID == "" {
+			ep.DeviceID = padDeviceFocus
+		}
+		devices = append([]savedMobileDevice{{Endpoint: ep, Name: focus.deviceName()}}, devices...)
 	}
 	if root.padSelectedDeviceID == "" {
 		if len(devices) > 0 {
@@ -623,8 +642,10 @@ func (a *mobileApp) padDevicesView(c *ui.Context) {
 							OnClick(func() {
 								root.padSelectedDeviceID = ep.DeviceID
 								root.setupError = ""
-								if _, err := root.acquireDevice(ep.DeviceID, acquirePage); err != nil {
-									root.setupError = err.Error()
+								if ep.DeviceID != padDeviceFocus && root.poolDevice(ep.DeviceID) == nil {
+									if _, err := root.acquireDevice(ep.DeviceID, acquirePage); err != nil {
+										root.setupError = err.Error()
+									}
 								}
 								root.refresh()
 							})
@@ -719,10 +740,21 @@ func (a *mobileApp) padDevicesView(c *ui.Context) {
 						})
 					})
 				default:
-					dev := root.poolDevice(root.padSelectedDeviceID)
+					var dev *mobileApp
+					focus := root.focusDevice()
+					if root.padSelectedDeviceID == padDeviceFocus ||
+						(focus != nil && root.padSelectedDeviceID != "" &&
+							(root.padSelectedDeviceID == focus.endpoint.DeviceID ||
+								root.padSelectedDeviceID == focus.model.Snapshot.DeviceID)) {
+						dev = focus
+					}
+					if dev == nil {
+						dev = root.poolDevice(root.padSelectedDeviceID)
+					}
 					if dev == nil {
 						if acquired, err := root.acquireDevice(root.padSelectedDeviceID, acquirePage); err == nil {
 							dev = acquired
+							root.setupError = ""
 						} else if err != nil {
 							root.setupError = err.Error()
 						}
@@ -838,7 +870,7 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 							ink, weight = p.ink, 600
 						}
 						row := ui.ButtonBase(c.Key("pad-set-cat-"+cat.id)).FillWidth().MinHeight(38).
-							Padding(6, 10).Radius(8).AlignItems(ui.Center).Gap(9).
+							Padding(6, 10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(9).
 							Role(ui.RoleTab).Label(cat.title).AccessSelected(selected).
 							OnClick(func() {
 								root.padSettingsQuery = ""
@@ -851,7 +883,7 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 						applyButtonPress(row)
 						row.Children(func() {
 							ui.Icon(c, cat.icon).Size(16, 16).TextColor(ink).Shrink(0).PassThrough()
-							oneLine(c, cat.title, controlTextSize, ink).FontWeight(weight).PassThrough()
+							oneLine(c, cat.title, controlTextSize, ink).FontWeight(weight).Grow(1).PassThrough()
 						})
 					}
 				})
