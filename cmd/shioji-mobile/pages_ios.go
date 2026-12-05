@@ -429,16 +429,12 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 							}
 						})
 
-						showHelper := (status.Applicable && (config.NewWorktree || gitShowIssue)) ||
-							(isErrorTrack && gitState.details != "")
+						showHelper := (status.Applicable && gitShowIssue) || (isErrorTrack && gitState.details != "")
 						mobileDisclosureBody(c.Key("git-helper:"+editor.target.device+":"+ws.ID), showHelper, func(c *ui.Context) {
 							if !showHelper {
 								return
 							}
 							ui.Column(c).FillWidth().Padding(0, 12, 9, 38).Gap(4).Children(func() {
-								if status.Applicable && config.NewWorktree {
-									label(c.Key("worktree-hint"), "在独立分支与目录中运行，不影响当前工作区。", captionTextSize, p.secondary)
-								}
 								if status.Applicable && gitShowIssue {
 									ui.Row(c.Key("git-cached-issue")).AlignItems(ui.Center).Gap(8).Children(func() {
 										label(c, gitState.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)
