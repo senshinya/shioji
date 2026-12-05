@@ -11,21 +11,37 @@ import (
 	"shioji/internal/domain"
 )
 
-func TestMobileSwitchSettlesIn160msNot500msSpring(t *testing.T) {
-	on := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			mobileSwitch(c.Key("sw"), "示例开关", &on, nil)
-		})
-	}, 120, 80)
-	tester.Advance(time.Second)
+func TestMobileSwitchSettlesWithMotionPreference(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		reduceMotion bool
+	}{
+		{name: "spring"},
+		{name: "reduce motion", reduceMotion: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			on := false
+			options := ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: test.reduceMotion}}
+			tester := ui.NewTesterWith(func(c *ui.Context) {
+				ui.Column(c).Fill().Children(func() {
+					mobileSwitch(c.Key("sw"), "示例开关", &on, nil)
+				})
+			}, 120, 80, options)
+			tester.Advance(time.Second)
 
-	on = true
-	tester.Frame()
-	// After 180ms, a 160ms EaseOut switch must be completely settled (not a 500ms spring).
-	tester.Advance(180 * time.Millisecond)
-	if tester.FramePending() {
-		t.Fatal("mobileSwitch still animating at 180ms (using 500ms spring instead of 160ms EaseOut)")
+			on = true
+			tester.Frame()
+			// The colors settle after 160ms. The 280ms thumb spring only runs with motion enabled.
+			tester.Advance(180 * time.Millisecond)
+			if wantPending := !test.reduceMotion; tester.FramePending() != wantPending {
+				t.Fatalf("animation pending at 180ms = %v, want %v", tester.FramePending(), wantPending)
+			}
+			// The spring settles when both its position and velocity reach the rest threshold.
+			tester.Advance(620 * time.Millisecond)
+			if tester.FramePending() {
+				t.Fatal("switch still animating at 800ms")
+			}
+		})
 	}
 }
 
