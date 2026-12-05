@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-05
+
+[源码](https://github.com/senshinya/shioji/tree/v0.14.2) · [与上一正式版 v0.14.1 比较](https://github.com/senshinya/shioji/compare/v0.14.1...v0.14.2)
+
+### Changed
+
+- iPhone 和 iPad 的发送与停止图标对齐了可见尺寸，切换时在同一位置连续变形。
+- 移动端会话补齐重连后的内容时，已显示的文字保持稳定，新增文字和消息平滑出现。
+
+### Fixed
+
+- 修复 macOS 富文本输入框无法输入空格的问题。
+- 恢复 iPhone 和 iPad 回复期间的原生发送选项菜单，修正「立即介入」文案。
+- 修复移动端回到前台后回复流式显示中断、工具状态重复，以及停止回复、介入和重开历史消息时的显示衔接。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发并内置同版本正式签名的 macOS 执行服务。本版沿用协议 2.68 与 schema 18。
+
 ## [0.14.1] - 2026-12-05
 
 [源码](https://github.com/senshinya/shioji/tree/v0.14.1) · [与上一正式版 v0.14.0 比较](https://github.com/senshinya/shioji/compare/v0.14.0...v0.14.1)
