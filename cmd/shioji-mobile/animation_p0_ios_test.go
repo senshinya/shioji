@@ -173,6 +173,74 @@ func TestMobileDisclosureBodyAnimatesFirstExpansion(t *testing.T) {
 	}
 }
 
+func TestMobileRequestPagesDisclosureFollowsChildAndViewportWithoutLag(t *testing.T) {
+	expanded := true
+	requestID := "req-1"
+	showCustom := false
+	scrollH := float32(120)
+	var cardBottom, footerBottom float32
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			mobileRequestPagesDisclosure(c.Key("request-pages"), expanded, requestID, func(body *ui.Context) {
+				ui.Column(body.Key(requestID)).FillWidth().Transition(ui.ElementTransition{
+					Duration: 240 * time.Millisecond, Ease: ui.EaseOut, Colors: true,
+					Enter: &ui.Motion{XPercent: 100, Opacity: 1}, Exit: &ui.Motion{XPercent: -100, Opacity: 1},
+				}).Children(func() {
+					ui.Box(body.Key("scroll")).FillWidth().Height(scrollH)
+					mobileDisclosureBody(body.Key("custom"), showCustom, func(inner *ui.Context) {
+						ui.Box(inner.Key("answer")).FillWidth().Height(80)
+					})
+					ui.Box(body.Key("footer")).FillWidth().Height(40).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+						footerBottom = r.Y + r.H
+					})
+				})
+			})
+			ui.Box(c.Key("below")).FillWidth().Height(10).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+				cardBottom = r.Y
+			})
+		})
+	}, 320, 400)
+
+	if cardBottom < 159.5 || cardBottom > 160.5 {
+		t.Fatalf("initial open height = %g, want 160", cardBottom)
+	}
+
+	// Keyboard shrinking the viewport must not leave a lagging empty void below the footer.
+	scrollH = 70
+	tester.Frame()
+	if cardBottom < 109.5 || cardBottom > 110.5 || footerBottom < 109.5 || footerBottom > 110.5 {
+		t.Fatalf("keyboard shrink lagged behind footer: cardBottom=%g footerBottom=%g, want 110", cardBottom, footerBottom)
+	}
+
+	// Expanding inner custom answer must animate via the inner disclosure alone (1:1 lockstep, no double easing).
+	showCustom = true
+	tester.Frame()
+	tester.Advance(60 * time.Millisecond)
+	if cardBottom <= 110.5 || cardBottom >= 189.5 {
+		t.Fatalf("inner custom disclosure did not animate smoothly: mid cardBottom=%g", cardBottom)
+	}
+	if diff := cardBottom - footerBottom; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("outer card lagged behind inner custom disclosure: cardBottom=%g footerBottom=%g", cardBottom, footerBottom)
+	}
+	tester.Advance(time.Second)
+	if cardBottom < 189.5 || cardBottom > 190.5 {
+		t.Fatalf("settled custom disclosure height = %g, want 190", cardBottom)
+	}
+
+	// Collapsing the whole request panel still animates smoothly to 0.
+	expanded = false
+	tester.Frame()
+	tester.Advance(60 * time.Millisecond)
+	if cardBottom <= 0.5 || cardBottom >= 189.5 {
+		t.Fatalf("request panel collapse did not animate: mid cardBottom=%g", cardBottom)
+	}
+	tester.Advance(time.Second)
+	if cardBottom > 0.5 {
+		t.Fatalf("collapsed request panel reserved height %g", cardBottom)
+	}
+}
+
 func TestMobileTranscriptPictureFadesInAcrossMultipleFrames(t *testing.T) {
 	rgba := image.NewRGBA(image.Rect(0, 0, 24, 24))
 	for y := 0; y < 24; y++ {

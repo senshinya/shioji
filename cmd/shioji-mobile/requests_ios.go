@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
@@ -22,6 +23,8 @@ type requestPanelState struct {
 	expanded, accepted bool
 	file               string
 	focusCustom        string
+	scrollCustom       string
+	scrollCustomUntil  time.Time
 	feedback           string
 	permissions        map[string]bool
 	values             map[string][]string
@@ -415,12 +418,14 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 		if c.Preferences().ReduceMotion {
 			distance = 0
 		}
-		mobileDisclosureBody(row.Key("request-pages"), state.expanded, func(body *ui.Context) {
+		mobileRequestPagesDisclosure(row.Key("request-pages"), state.expanded, request.ID, func(body *ui.Context) {
 			pages := ui.Column(body.Key("request-page-clip")).FillWidth().Clip().
 				ChildExit(ui.Motion{XPercent: -distance, Opacity: 1})
 			pages.Children(func() {
 				content := body.Key(request.ID)
-				ui.Column(content).FillWidth().Transition(ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: ui.EaseOut,
+				// Limit ElementTransition away from Position/Size so page-switch slides
+				// do not lag behind keyboard safe-area changes or inner custom-answer disclosures.
+				ui.Column(content).FillWidth().Transition(ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: ui.EaseOut, Colors: true,
 					Enter: &ui.Motion{XPercent: distance, Opacity: 1}, Exit: &ui.Motion{XPercent: -distance, Opacity: 1}}).Children(func() {
 					disabled := state.busy || state.accepted || !a.model.Connected || request.State == domain.RequestSubmitting
 					fileApproval := request.Title == "允许修改这些文件？" || request.Kind == "file-approval"
@@ -514,7 +519,7 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 										OnChange(func() { state.feedback = feedback })
 								}
 								if len(request.Questions) != 0 || len(request.Fields) != 0 {
-									ui.Column(content.Key("fields")).Gap(8).Children(func() { requestFields(content, request, state) })
+									ui.Column(content.Key("fields")).Gap(8).Children(func() { requestFields(content, request, state, a.keyboardMotion.Moving) })
 								}
 							})
 						})
@@ -685,7 +690,53 @@ func (a *mobileApp) requestFiles(c *ui.Context, parent *mygo.Window, request dom
 	mobileMessage(c, "此请求的文件变更尚未载入")
 }
 
-func requestFields(c *ui.Context, request domain.PendingRequest, state *requestPanelState) {
+func mobileRequestPagesDisclosure(c *ui.Context, expanded bool, requestID string, content func(*ui.Context)) {
+	frame := ui.Column(c).FillWidth().Clip().Shrink(0)
+	type disclosureState struct {
+		expanded      bool
+		requestID     string
+		animateHeight bool
+		frames        int
+	}
+	st := ui.Local(frame, "request-pages-state", func() disclosureState {
+		return disclosureState{expanded: expanded, requestID: requestID}
+	})
+	if st.expanded != expanded {
+		st.expanded = expanded
+		st.animateHeight = true
+		st.frames = 0
+	} else if expanded && st.requestID != requestID {
+		st.animateHeight = true
+		st.frames = 0
+	}
+	st.requestID = requestID
+	targetOpacity := float32(0)
+	if expanded {
+		targetOpacity = 1
+	}
+	opacity := frame.AnimateTo("disclosure-opacity", targetOpacity, mobileNonMotion(mobilePanelTransition.Duration))
+	var anim *ui.Animation
+	if !expanded || st.animateHeight {
+		a := ui.Animation{Duration: mobilePanelTransition.Duration, Ease: ui.EaseOut}
+		anim = &a
+	}
+	conversationui.AnimatedContentHeightWith(c, frame, expanded, expanded, anim, func() float32 {
+		inner := ui.Column(c.Key("disclosure-opacity")).FillWidth().Shrink(0)
+		if opacity < 1 {
+			inner.Opacity(opacity)
+		}
+		inner.Children(func() { content(c.Key("disclosure-content")) })
+		return 0
+	})
+	if expanded && st.animateHeight {
+		st.frames++
+		if st.frames >= 2 && frame.Settled("height") && !conversationui.ContentHeightPending(frame) {
+			st.animateHeight = false
+		}
+	}
+}
+
+func requestFields(c *ui.Context, request domain.PendingRequest, state *requestPanelState, keyboardMoving bool) {
 	p := palette(c)
 	for i, question := range request.Questions {
 		row := c.Key(question.ID)
@@ -726,52 +777,77 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 				})
 			}
 		}
-		if question.Custom && len(question.Options) != 0 {
-			onCustom := func() {
-				if question.MultiSelect {
-					state.custom[question.ID] = !state.custom[question.ID]
-					if state.custom[question.ID] {
-						state.focusCustom = question.ID
-					} else {
-						delete(state.text, question.ID)
-					}
-					return
-				}
-				state.custom[question.ID] = true
-				state.focusCustom = question.ID
-				delete(state.values, question.ID)
-			}
-			if question.MultiSelect {
-				mobileMultiChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
-			} else {
-				mobileChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
-			}
-		}
 		showCustom := state.custom[question.ID] || len(question.Options) == 0
-		mobileDisclosureBody(row.Key("custom-answer-body"), showCustom, func(body *ui.Context) {
-			ui.Column(body).FillWidth().Gap(4).Children(func() {
-				text := state.text[question.ID]
-				label(body, "答案", 12, p.secondary).Padding(5, 1, 0)
-				change := func() {
-					state.text[question.ID] = text
-					if !question.MultiSelect {
-						delete(state.values, question.ID)
+		ui.Column(row.Key("custom-group")).FillWidth().Children(func() {
+			if question.Custom && len(question.Options) != 0 {
+				onCustom := func() {
+					if question.MultiSelect {
+						state.custom[question.ID] = !state.custom[question.ID]
+						if state.custom[question.ID] {
+							state.focusCustom = question.ID
+							state.scrollCustom = question.ID
+							state.scrollCustomUntil = time.Time{}
+						} else {
+							delete(state.text, question.ID)
+							if state.scrollCustom == question.ID {
+								state.scrollCustom = ""
+							}
+						}
+						return
+					}
+					state.custom[question.ID] = true
+					state.focusCustom = question.ID
+					state.scrollCustom = question.ID
+					state.scrollCustomUntil = time.Time{}
+					delete(state.values, question.ID)
+				}
+				if question.MultiSelect {
+					mobileMultiChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
+				} else {
+					mobileChoiceRow(row.Key("custom"), "自定义答案", "", state.custom[question.ID], onCustom)
+				}
+			}
+			var customInput ui.Element
+			delta := mobileDisclosureBody(row.Key("custom-answer-body"), showCustom, func(body *ui.Context) {
+				topPad := float32(0)
+				if len(question.Options) != 0 {
+					topPad = 8
+				}
+				ui.Column(body).FillWidth().Padding(topPad, 0, 0).Gap(4).Children(func() {
+					text := state.text[question.ID]
+					label(body, "答案", 12, p.secondary).Padding(0, 1)
+					change := func() {
+						state.text[question.ID] = text
+						if !question.MultiSelect {
+							delete(state.values, question.ID)
+						}
+					}
+					if question.Secret {
+						customInput = ui.TextInputBase(body, &text).Label("自定义答案内容").Height(mobileTapSize(body)).Placeholder("输入你的答案").PaddingX(10).
+							Password().Radius(9).Background(p.canvas).OnChange(change)
+					} else {
+						customInput = mobileTextArea(body, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").
+							Padding(8, 10).Radius(9).Background(p.canvas).OnChange(change)
+					}
+					if state.focusCustom == question.ID {
+						state.focusCustom = ""
+						customInput.Focus(ui.FocusOptions{})
+					}
+				})
+			})
+			if state.scrollCustom == question.ID {
+				if !showCustom {
+					state.scrollCustom = ""
+				} else if customInput.Valid() {
+					if state.scrollCustomUntil.IsZero() {
+						state.scrollCustomUntil = c.Now().Add(mobilePanelTransition.Duration + 320*time.Millisecond)
+					}
+					customInput.ScrollIntoView(ui.ScrollIntoViewOptions{})
+					if !c.Now().Before(state.scrollCustomUntil) && delta == 0 && !keyboardMoving {
+						state.scrollCustom = ""
 					}
 				}
-				var input ui.Element
-				if question.Secret {
-					input = ui.TextInputBase(body, &text).Label("自定义答案内容").Height(mobileTapSize(body)).Placeholder("输入你的答案").PaddingX(10).
-						Password().Radius(9).Background(p.canvas).OnChange(change)
-				} else {
-					input = mobileTextArea(body, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").
-						Padding(8, 10).Radius(9).Background(p.canvas).OnChange(change)
-				}
-				if state.focusCustom == question.ID {
-					state.focusCustom = ""
-					input.Focus(ui.FocusOptions{})
-					input.ScrollIntoView(ui.ScrollIntoViewOptions{Animation: &ui.Smooth})
-				}
-			})
+			}
 		})
 	}
 	for _, field := range request.Fields {

@@ -44,8 +44,9 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 		for _, question := range item.Questions {
 			question := question
 			row := c.Key(question.ID)
-			card := ui.Column(row).FillWidth().Radius(panelRadius).Background(p.panel).Clip().Transition(mobilePanelTransition)
+			card := ui.Column(row).FillWidth().Radius(panelRadius).Background(p.panel).Clip()
 			delta := conversationui.AnimatedContentHeight(row, card, true, true, mobilePanelTransition.Duration, func() float32 {
+				var childDelta float32
 				ui.Column(row.Key("card-body")).FillWidth().Gap(panelContentGap).Padding(panelInset).Children(func() {
 				if header := strings.TrimSpace(question.Header); header != "" {
 					oneLine(row.Key("header"), header, captionTextSize, p.secondary).FontWeight(600)
@@ -73,10 +74,11 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 				customKey := "custom:" + answerKey
 
 				type asyncMultiState struct {
-					selected  []string
-					customOn  bool
-					customVal string
-					secretVal string
+					selected    []string
+					customOn    bool
+					customVal   string
+					secretVal   string
+					focusCustom bool
 				}
 				localState := ui.Local(c.Root(), "async-q:"+answerKey, func() asyncMultiState {
 					return asyncMultiState{}
@@ -125,19 +127,34 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 							})
 						}
 					}
-					if question.Custom && len(question.Options) != 0 {
-						mobileMultiChoiceRow(row.Key("custom"), "自定义答案", "", localState.customOn, func() {
-							localState.customOn = !localState.customOn
-							if !localState.customOn {
-								localState.customVal = ""
+					showCustom := localState.customOn || len(question.Options) == 0
+					ui.Column(row.Key("custom-group")).FillWidth().Children(func() {
+						if question.Custom && len(question.Options) != 0 {
+							mobileMultiChoiceRow(row.Key("custom"), "自定义答案", "", localState.customOn, func() {
+								localState.customOn = !localState.customOn
+								if localState.customOn {
+									localState.focusCustom = true
+								} else {
+									localState.customVal = ""
+								}
+							})
+						}
+						childDelta += mobileDisclosureBody(row.Key("custom-answer-body"), showCustom, func(body *ui.Context) {
+							topPad := float32(0)
+							if len(question.Options) != 0 {
+								topPad = panelContentGap
 							}
+							ui.Column(body).FillWidth().Padding(topPad, 0, 0).Children(func() {
+								custom := localState.customVal
+								input := mobileTextArea(body.Key("answer"), &custom, "自定义答案内容").Height(68).Placeholder("输入你的答案").
+									Padding(8, 10).Radius(9).Background(p.canvas).OnChange(func() { localState.customVal = custom })
+								if localState.focusCustom {
+									localState.focusCustom = false
+									input.Focus(ui.FocusOptions{})
+								}
+							})
 						})
-					}
-					if localState.customOn || len(question.Options) == 0 {
-						custom := localState.customVal
-						mobileTextArea(row.Key("answer"), &custom, "自定义答案内容").Height(68).Placeholder("输入你的答案").
-							Padding(8, 10).Radius(9).Background(p.canvas).OnChange(func() { localState.customVal = custom })
-					}
+					})
 					combined := slices.Clone(localState.selected)
 					if trimmed := strings.TrimSpace(localState.customVal); trimmed != "" && !slices.Contains(combined, trimmed) {
 						combined = append(combined, trimmed)
@@ -179,17 +196,31 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 						})
 					}
 				}
-				if question.Custom && len(question.Options) != 0 {
-					mobileChoiceRow(row.Key("custom"), "自定义答案", "", source == "custom", func() {
-						if source != "custom" {
-							update(m.Answers[customKey], "custom")
+				showCustom := source == "custom" || len(question.Options) == 0
+				ui.Column(row.Key("custom-group")).FillWidth().Children(func() {
+					if question.Custom && len(question.Options) != 0 {
+						mobileChoiceRow(row.Key("custom"), "自定义答案", "", source == "custom", func() {
+							if source != "custom" {
+								localState.focusCustom = true
+								update(m.Answers[customKey], "custom")
+							}
+						})
+					}
+					childDelta += mobileDisclosureBody(row.Key("custom-answer-body"), showCustom, func(body *ui.Context) {
+						topPad := float32(0)
+						if len(question.Options) != 0 {
+							topPad = panelContentGap
 						}
+						ui.Column(body).FillWidth().Padding(topPad, 0, 0).Children(func() {
+							input := mobileTextArea(body.Key("answer"), &answer, "自定义答案内容").Height(68).Placeholder("输入你的答案").
+								Padding(8, 10).Radius(9).Background(p.canvas).OnChange(func() { update(answer, "custom") })
+							if localState.focusCustom {
+								localState.focusCustom = false
+								input.Focus(ui.FocusOptions{})
+							}
+						})
 					})
-				}
-				if source == "custom" || len(question.Options) == 0 {
-					mobileTextArea(row.Key("answer"), &answer, "自定义答案内容").Height(68).Placeholder("输入你的答案").
-						Padding(8, 10).Radius(9).Background(p.canvas).OnChange(func() { update(answer, "custom") })
-				}
+				})
 				primaryAction(row.Key("submit"), "提交答案", func() {
 					if a.model != m || !a.visibleLinkSource(parent, session) || a.sessionStop(session).pending() || a.draftSaveFailed() {
 						return
@@ -203,7 +234,7 @@ func (a *mobileApp) asyncQuestionMessage(c *ui.Context, parent *mygo.Window, ses
 					a.deliverInput(input, "question.reply", reply, "答案未发送，填写内容已保留")
 				}).KeepFocus().Disabled(!canSend || strings.TrimSpace(answer) == "")
 				})
-				return 0
+				return childDelta
 			})
 			if delta != 0 && len(list) > 0 && list[0] != nil {
 				list[0].FollowAnimation = nil
