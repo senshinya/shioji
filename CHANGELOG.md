@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-06
+
+[源码](https://github.com/senshinya/shioji/tree/v0.16.0) · [与上一正式版 v0.15.0 比较](https://github.com/senshinya/shioji/compare/v0.15.0...v0.16.0)
+
+### Added
+
+- 新版执行服务支持主动推送会话事件、带续传的二进制附件传输，以及协商启用 Zstd 压缩。更新客户端和所属设备的执行服务后即可使用这些传输能力，旧版执行服务仍可连接。
+
+### Changed
+
+- 改善弱网下的连接恢复，并减少大附件传输对其他设备操作的影响。优化工作区文件搜索、Git 状态读取和远程终端输出。
+- 改善长会话、图片与 Mermaid 图表的渲染和缓存。iPhone 和 iPad 的图片缩略图与归档预览可逐步显示。
+
+### Fixed
+
+- 修复 iPhone 和 iPad 重连时阅读位置跳动的问题，统一连接恢复提示，并对齐定时任务筛选栏。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。本版使用协议 2.69，数据库沿用 schema 18。
+
 ## [0.15.0] - 2026-12-05
 
 [源码](https://github.com/senshinya/shioji/tree/v0.15.0) · [与上一正式版 v0.14.2 比较](https://github.com/senshinya/shioji/compare/v0.14.2...v0.15.0)
