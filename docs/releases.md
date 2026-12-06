@@ -1,12 +1,14 @@
 # Shioji 发布
 
-当前正式版为 `v0.16.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.17.0`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
 完整变更见 [CHANGELOG.md](../CHANGELOG.md)。每次发布前比较上一正式标签与待发布代码的实际差异，核对面向用户的行为、兼容性和升级要求；不能只根据 commit message 生成说明。
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
+
+v0.17.0 支持自动探测第三方模型的上下文窗口，以及在 Codex 和 Claude Code 的 Profile 内按模型手动设置。跨设备交接在对话中标出设备和工作区。iPhone 和 iPad 新增远程终端标签页及输出查找，并改善文件浏览和任务排序。上下文窗口功能需要更新客户端及所属设备的执行服务。本版使用协议 2.70，沿用 schema 18。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发。
 
 v0.16.0 为客户端与执行服务新增事件推送、二进制附件传输和可协商的 Zstd 压缩，并改善弱网恢复、搜索和长会话渲染。使用新的传输能力需要更新客户端和所属设备的执行服务。本版使用协议 2.69，沿用 schema 18。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发。
 

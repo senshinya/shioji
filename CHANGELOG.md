@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-06
+
+[源码](https://github.com/senshinya/shioji/tree/v0.17.0) · [与上一正式版 v0.16.0 比较](https://github.com/senshinya/shioji/compare/v0.16.0...v0.17.0)
+
+### Added
+
+- macOS、iPhone 和 iPad 的设备设置可自动探测第三方模型网关声明的上下文窗口，也可在 Codex 或 Claude Code 的 Profile 内为单个模型手动设置。使用此功能需要更新客户端和所属设备的执行服务。
+- iPhone 和 iPad 的远程终端支持多标签页和输出查找。工作区文件浏览支持搜索，并可将针对文件行范围的评论带入会话草稿。
+
+### Changed
+
+- 跨设备会话交接在对话中以分隔线标出来源和目标设备及工作区。
+- iPhone 和 iPad 可以拖动调整工作区、会话及待发消息的顺序。远程文件夹选择支持直接输入路径、返回上一目录和显示隐藏文件夹。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。本版使用协议 2.70，数据库沿用 schema 18。
+
 ## [0.16.0] - 2026-12-06
 
 [源码](https://github.com/senshinya/shioji/tree/v0.16.0) · [与上一正式版 v0.15.0 比较](https://github.com/senshinya/shioji/compare/v0.15.0...v0.16.0)
