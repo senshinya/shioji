@@ -108,9 +108,13 @@ func (w *appUpdate) View(c *n.Context) {
 					if b.Aside != aside {
 						continue
 					}
-					e := configurationAction(c.Key(string(b.Action)), b.Label).Label("App 更新：" + b.Label).Disabled(b.Disabled || w.answered == v.Prompt).MinWidth(64).Justify(n.Center)
+					var e n.Element
 					if b.Default {
-						e.Background(t.Accent).TextColor(t.AccentText).PaddingX(12)
+						e = controlFeedback(c, n.PrimaryButton(c.Key(string(b.Action)), b.Label).Radius(6), 6, true).
+							Height(configurationControlHeight).Padding(0, 12).FontSize(configurationValueSize).MinWidth(64).
+							Label("App 更新：" + b.Label).Disabled(b.Disabled || w.answered == v.Prompt)
+					} else {
+						e = configurationAction(c.Key(string(b.Action)), b.Label).Label("App 更新：" + b.Label).Disabled(b.Disabled || w.answered == v.Prompt).MinWidth(64).Justify(n.Center)
 					}
 					if e.Clicked() {
 						w.respond(v, b)

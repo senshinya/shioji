@@ -821,7 +821,7 @@ func (a *mobileApp) toolItemWithTitle(c *ui.Context, parent *mygo.Window, sessio
 		if len(spans) == 1 && spans[0].Font == "" {
 			title = label(c, spans[0].Text, size, spans[0].Color).Font(font.Family).FixedLineHeight(lineHeight).MinWidth(0).Shrink(1)
 		} else {
-			title = ui.RichText(c, spans...).Font(font.Family).FontSize(size).FixedLineHeight(lineHeight).TextColor(targetColor).MinWidth(0).Shrink(1)
+			title = ui.RichText(c, spans...).Font(font.Family).FontSize(font.Size).FixedLineHeight(lineHeight).TextColor(targetColor).MinWidth(0).Shrink(1)
 		}
 		if duration != "" {
 			title.SingleLine().Ellipsis("…")

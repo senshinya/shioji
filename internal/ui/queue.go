@@ -618,7 +618,7 @@ func (v *View) queueEditBar(c *n.Context, t *n.Theme) {
 		n.Icon(c, queueEditIcon).Size(12, 12).TextColor(t.TextMuted)
 		n.Text(c, "编辑待发消息").FontSize(11).FixedLineHeight(22).TextColor(t.TextMuted)
 		n.Spacer(c).Grow(1)
-		if ghost(c, "取消编辑").PaddingX(0).Height(22).Disabled(v.pendingQueueCommand(sid) != nil).Clicked() {
+		if ghost(c, "取消编辑").Padding(0, 4).Height(22).FontSize(11).Disabled(v.pendingQueueCommand(sid) != nil).Clicked() {
 			v.cancelQueuedEdit()
 		}
 	})

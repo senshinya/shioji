@@ -494,12 +494,12 @@ func (v *View) draftAttachmentStripFor(c *n.Context, t *n.Theme, key string, gap
 							theme, attachment, workspace := *t, a.Attachment, m.WorkspaceID
 							origin = attachmentPreviewOrigin{Surface: codeSurface(t), Radius: 8, BorderWidth: 1, Content: func(c *n.Context) {
 								n.Column(c).Fill().Padding(7).Children(func() { v.draftAttachmentContents(c, &theme, attachment, workspace, label) })
-								n.Column(c).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(&theme)).AlignItems(n.Center).Justify(n.Center).Children(func() { n.Icon(c, queueRemoveIcon).Size(16, 16).TextColor(theme.TextMuted) })
+								n.Column(c).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(&theme)).AlignItems(n.Center).Justify(n.Center).Children(func() { n.Icon(c, queueRemoveIcon).Size(11, 11).TextColor(theme.TextMuted) })
 							}}
 						}
 						v.openAttachment(a.Attachment, m.WorkspaceID, source, origin)
 					}
-					if iconButton(c, queueRemoveIcon, "移除附件："+a.Attachment.Name).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Clicked() {
+					if control(c, 9).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Label("移除附件："+a.Attachment.Name).Tooltip("移除附件："+a.Attachment.Name).TextColor(t.TextMuted).Children(func() { n.Icon(c, queueRemoveIcon).Size(11, 11) }).Clicked() {
 						removeID = a.Attachment.ID
 					}
 					if strings.HasPrefix(a.Attachment.MIME, "image/") {
@@ -507,7 +507,7 @@ func (v *View) draftAttachmentStripFor(c *n.Context, t *n.Theme, key string, gap
 						if v.imageMarkups != nil && v.imageMarkups[a.Attachment.ID] != nil {
 							annotateLabel = "继续编辑标注：" + a.Attachment.Name
 						}
-						if iconButton(c.Key("annotate:"+a.Attachment.ID), markupAnnotateIcon, annotateLabel).Absolute().Right(21).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Clicked() {
+						if control(c.Key("annotate:"+a.Attachment.ID), 9).Absolute().Right(21).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Label(annotateLabel).Tooltip(annotateLabel).TextColor(t.TextMuted).Children(func() { n.Icon(c, markupAnnotateIcon).Size(11, 11) }).Clicked() {
 							v.openImageMarkupEditor(key, a.Attachment)
 						}
 					}
@@ -874,7 +874,7 @@ func (v *View) attachmentDialog(c *n.Context, t *n.Theme) {
 						if iconButton(c, queueRemoveIcon, "关闭附件预览").Clicked() {
 							p.close()
 						}
-						n.Text(c, p.Attachment.Name).FontSize(13).Grow(1).SingleLine()
+						n.Text(c, p.Attachment.Name).FontSize(13).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").TooltipWhenTruncated(p.Attachment.Name)
 						if isMarkdown {
 							p.markdownTabs(c)
 						}

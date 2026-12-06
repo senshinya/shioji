@@ -411,7 +411,7 @@ func (v *View) workspaceToolRows(c *n.Context, t *n.Theme, u *workspaceToolsUI) 
 				}
 				n.Text(c, name).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
 				if entry.Scope == domain.ToolServiceUser && v.workspaceToolCanManage(u) {
-					if ghost(c, "管理").Label("在设备设置中管理 MCP").Height(28).FontSize(11).MarginX(-8).Padding(0, 8).Disabled(!v.deviceState(u.key).Connected).Clicked() {
+					if ghost(c, "管理").Label("在设备设置中管理 MCP").Height(28).FontSize(11).MarginEnd(-8).Padding(0, 8).Disabled(!v.deviceState(u.key).Connected).Clicked() {
 						v.openWorkspaceAgentManagement(u.key, u.harness, "MCP")
 					}
 				}
@@ -475,7 +475,7 @@ func (v *View) workspaceToolDetail(c *n.Context, t *n.Theme, u *workspaceToolsUI
 				}
 				n.Spacer(c).Grow(1)
 				if entry != nil && entry.Scope == domain.ToolServiceUser && v.workspaceToolCanManage(u) {
-					if configurationAction(c, "在设备设置中管理").Label("在设备设置中管理 MCP").MarginX(-8).Disabled(!v.deviceState(u.key).Connected).Clicked() {
+					if configurationAction(c, "在设备设置中管理").Label("在设备设置中管理 MCP").MarginEnd(-8).Disabled(!v.deviceState(u.key).Connected).Clicked() {
 						v.openWorkspaceAgentManagement(u.key, u.harness, "MCP")
 					}
 				}

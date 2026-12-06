@@ -32,7 +32,7 @@ func (v *View) welcomeAgentOptions(c *n.Context, t *n.Theme, f *welcomeFlow, add
 		})
 	} else {
 		n.Row(c).FillWidth().MinHeight(configurationTitleLine).Margin(0, 0, 12).Gap(8).AlignItems(n.Baseline).Children(func() {
-			if iconButton(c, deviceBackIcon, "返回 Agent 列表").Tooltip("暂存草稿并返回列表").MarginStart(-6).Disabled(e.busy).Clicked() {
+			if iconButton(c, deviceBackIcon, "返回 Agent 列表").AlignSelf(n.Center).Tooltip("暂存草稿并返回列表").MarginStart(-6).Disabled(e.busy).Clicked() {
 				v.keepWelcomeAgentDraft(e, info.ID)
 				e.openID = ""
 				v.welcomeStep(welcomeAgents, -1)

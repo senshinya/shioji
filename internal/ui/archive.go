@@ -410,7 +410,7 @@ func (v *View) archiveTable(c *n.Context, t *n.Theme, a *archiveUI, scope domain
 			if input.Changed() {
 				list.ScrollTo(0, n.Start)
 			}
-			if a.query != "" && iconButton(c, closeIcon, "清除归档搜索").Clicked() {
+			if a.query != "" && control(c, 4).Size(20, 20).Label("清除归档搜索").Tooltip("清除归档搜索").TextColor(t.TextMuted).Children(func() { n.Icon(c, closeIcon).Size(12, 12) }).Clicked() {
 				a.query = ""
 				list.ScrollTo(0, n.Start)
 				input.Focus()

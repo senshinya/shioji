@@ -408,7 +408,7 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 						copyLabel = "已复制"
 						c.After(e.draft.copiedUntil.Sub(c.Now()))
 					}
-					if configurationAction(c.Key("copy-login-command"), "").Label("复制登录命令").Width(88).Disabled(disabled).Children(func() {
+					if configurationAction(c.Key("copy-login-command"), "").Label("复制登录命令").Width(88).Justify(n.Center).Disabled(disabled).Children(func() {
 						n.Text(c, copyLabel).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
 					}).Clicked() {
 						c.WriteClipboard(v.agentLoginCommand(key, info.Installation.SignInCommand))
@@ -447,7 +447,7 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 					copyLabel = "已复制"
 					c.After(e.draft.copiedUntil.Sub(c.Now()))
 				}
-				if configurationAction(c.Key("copy-login-code"), "").Label("复制验证码").Width(76).Disabled(!active || challenge.Code == "").Children(func() {
+				if configurationAction(c.Key("copy-login-code"), "").Label("复制验证码").Width(76).Justify(n.Center).Disabled(!active || challenge.Code == "").Children(func() {
 					n.Text(c, copyLabel).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
 				}).Clicked() {
 					c.WriteClipboard(challenge.Code)
@@ -610,7 +610,7 @@ func (v *View) agentAPIConfiguration(c *n.Context, t *n.Theme, key string, e *de
 				serviceSpinner(c.Key("spinner"), caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
 			}
 			n.Text(c.Key("caption"), caption).FontSize(12).FixedLineHeight(20).Grow(1).MinWidth(0).SingleLine().TextColor(t.TextMuted).TooltipWhenTruncated(caption).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			if configurationAction(c.Key("connect-api"), "连接").Label("连接 API").MinWidth(64).Disabled(disabled || active || strings.TrimSpace(e.draft.apiEndpoint) == "").Clicked() {
+			if configurationAction(c.Key("connect-api"), "连接").Label("连接 API").MinWidth(64).Justify(n.Center).Disabled(disabled || active || strings.TrimSpace(e.draft.apiEndpoint) == "").Clicked() {
 				v.startAgentSignIn(key, e, info)
 			}
 		})

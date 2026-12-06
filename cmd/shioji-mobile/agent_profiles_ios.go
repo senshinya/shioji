@@ -48,7 +48,7 @@ func mobileProfileIcon(c *ui.Context, icon string, disabled bool, choose func(st
 			ui.Icon(c, mobileHarnessSymbol(icon)).Size(20, 20).TextColor(p.secondary).PassThrough()
 		}
 		iconAction(c, "选择图标", "选择图标", nil, 0, pickerSymbol, pickerIconSize, bodyTextSize, 400, nil).
-			Disabled(disabled).Menu(func(menu *ui.Menu) {
+			PaddingX(0).Disabled(disabled).Menu(func(menu *ui.Menu) {
 			icons := mobileProfileMenuIcons()
 			for _, choice := range assets.ProfileIconChoices {
 				if menu.Item(choice.Name).Icon(icons[choice.ID]).Checked(choice.ID == icon).Chosen() {

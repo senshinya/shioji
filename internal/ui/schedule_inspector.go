@@ -180,7 +180,7 @@ func (v *View) scheduleHistoryRow(c *n.Context, t *n.Theme, g *schedulePageState
 		}
 	}
 	if run.SessionLink == "open" || run.SessionLink == "archived" {
-		row := control(c.Key("schedule-run:"+run.ID)).FillWidth().Height(44).Radius(0).Label("打开会话 · "+stamp).
+		row := control(c.Key("schedule-run:"+run.ID), 0).FillWidth().Height(44).Radius(0).Label("打开会话 · "+stamp).
 			BorderWidth(0, 0, .5, 0).BorderColor(t.Border).Children(func() {
 			n.Row(c).FillWidth().Height(44).AlignItems(n.Center).Gap(6).Children(draw)
 		})

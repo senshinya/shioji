@@ -211,7 +211,7 @@ func (s *mobileWorkspaceTools) list(a *mobileApp, c *ui.Context, w *mygo.Window,
 	}
 	rowDivider(ui.Row(c).Gap(4).AlignItems(ui.Center), p.line).Children(func() {
 		iconAction(c.Key("scope"), scope, "MCP 查看范围", nil, 0, pickerSymbol, 12, 13, 500, nil).
-			PaddingX(0).Grow(1).MinWidth(0).Menu(func(m *ui.Menu) {
+			PaddingX(0).Grow(1).MinWidth(0).Justify(ui.Start).Menu(func(m *ui.Menu) {
 			menuChoice(m, "配置来源", s.session == "", func() { s.selectScope(s.harness, s.folder, "") })
 			for _, entry := range sessions {
 				menuChoice(m, entry.Title, entry.ID == s.session, func() { s.selectScope(s.harness, s.folder, entry.ID) })

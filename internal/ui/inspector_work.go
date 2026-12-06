@@ -357,9 +357,9 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 						Children(func() { n.Icon(c, inspectorWorkIcon(ghostKind)).Size(16, 16).TextColor(t.Text) })
 				})
 			}
-			n.Text(c, inspectorWorkName(g.selected)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(6).Grow(1)
+			n.Text(c, inspectorWorkName(g.selected)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(6).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 			if slot == "top" {
-				n.Spacer(c).Width(68)
+				n.Spacer(c).Width(68).Grow(0).Shrink(0)
 			}
 			if selected >= 0 && displayViews[selected] != g.selected {
 				*next = app.CloneInspectorGroups(groups)

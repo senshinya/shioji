@@ -516,7 +516,7 @@ func (v *View) scheduleRow(c *n.Context, t *n.Theme, g *schedulePageState, task 
 		latest = task.Latest.State
 	}
 	key := scheduleIdentity(task)
-	row := control(c.Key(key)).FillWidth().Height(44).PaddingX(8).Radius(0).
+	row := control(c.Key(key), 0).FillWidth().Height(44).PaddingX(8).Radius(0).
 		Background(n.Transparent).Label(task.Name)
 	if key == g.selected {
 		row.Background(t.SurfacePressed)

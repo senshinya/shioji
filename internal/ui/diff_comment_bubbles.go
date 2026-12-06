@@ -193,7 +193,7 @@ func (v *View) diffCommentBubble(c *n.Context, t *n.Theme, state *changesState, 
 					if d.Saving {
 						label = "保存中…"
 					}
-					if ghost(c, label).Label("提交代码评论").Height(28).PaddingX(8).Radius(5).Background(t.Text).TextColor(t.Background).Disabled(!d.Open || d.Saving || d.Retaining || strings.TrimSpace(d.Text) == "" || v.Controller == nil).Clicked() {
+					if controlFeedback(c, n.Button(c, label).Radius(5), 5, true).Label("提交代码评论").Height(28).Padding(0, 8).FontSize(12).FontWeight(500).Background(t.Text).Border(0, n.Transparent).TextColor(t.Background).Disabled(!d.Open || d.Saving || d.Retaining || strings.TrimSpace(d.Text) == "" || v.Controller == nil).Clicked() {
 						v.saveDiffComment(c, state, d)
 					}
 				})

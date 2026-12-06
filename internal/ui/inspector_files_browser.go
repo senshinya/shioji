@@ -296,7 +296,7 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 						n.Icon(c, disclosureRight).Size(12, 12).Transform(n.Rotation(angle)).TextColor(t.TextMuted)
 						n.Icon(c, filesTreeIcon).Size(14, 14).TextColor(t.TextMuted)
 					} else {
-						n.Spacer(c).Width(12)
+						n.Box(c).Width(12).Shrink(0)
 						n.Icon(c, fileItemIcon).Size(14, 14).TextColor(t.TextMuted)
 					}
 					n.Text(c, entry.Name).Grow(1).MinWidth(0).FontSize(12).FixedLineHeight(18).TextColor(t.Text).SingleLine().TooltipWhenTruncated(entry.Path)
@@ -414,8 +414,8 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 									if ghost(c.Key("file-comment-cancel"), "取消").Height(28).Label("取消评论").Clicked() {
 										fb.CommentOpen = false
 									}
-									if ghost(c.Key("file-comment-submit"), "加入消息").Label("提交代码评论").Height(28).PaddingX(8).Radius(5).
-										Background(t.Text).TextColor(t.Background).Clicked() {
+									if controlFeedback(c, n.Button(c.Key("file-comment-submit"), "加入消息").Radius(5), 5, true).Label("提交代码评论").Height(28).Padding(0, 8).FontSize(12).FontWeight(500).
+										Background(t.Text).Border(0, n.Transparent).TextColor(t.Background).Clicked() {
 										v.insertWorkspaceFileLineComment(state, fb.CommentDraft)
 									}
 								})

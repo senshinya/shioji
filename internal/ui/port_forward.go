@@ -256,7 +256,7 @@ func (v *View) quickPorts(c *n.Context, t *n.Theme) {
 					v.forwardAction("retry", item, nil)
 				}
 			}
-			if iconButton(c, closeIcon, "关闭转发："+item.Name+" · "+strconv.Itoa(item.LocalPort)).Disabled(item.State == "closing").Clicked() {
+			if iconButton(c, closeIcon, "关闭转发："+item.Name+" · "+strconv.Itoa(item.LocalPort)).AlignSelf(n.Center).Disabled(item.State == "closing").Clicked() {
 				v.forwardAction("close", item, nil)
 			}
 		})

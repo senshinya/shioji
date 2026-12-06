@@ -83,26 +83,32 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 			})
 			if s.TitleOverride && s.SourceTitle != "" {
 				const restoreTitle = "使用来源名称"
-				mobileDetailRow(c.Key("source-name"), restoreTitle, s.SourceTitle, "", nil, nil, nil).
-					Role(ui.RoleButton).Label(restoreTitle).Value(s.SourceTitle).
-					OnClick(func() { saveTitle(true) }).Disabled(!canEditTitle(s))
+				row := ui.ButtonBase(c.Key("source-name")).Role(ui.RoleButton).Label(restoreTitle).Value(s.SourceTitle).
+					Disabled(!canEditTitle(s)).OnClick(func() {
+					mygo.Haptics.Selection()
+					saveTitle(true)
+				})
+				applyRowPress(c, row)
+				mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), restoreTitle, s.SourceTitle, nil, false, nil)
 			}
 			if a.preview || a.model.WorkerMinor >= protocol.TitleRegenerateMinor {
 				const regenTitle = "重新生成标题"
-				mobileDetailRow(c.Key("regenerate-title"), regenTitle, "", "", nil, nil, nil).
-					Role(ui.RoleButton).Label(regenTitle).
-					OnClick(func() {
-						cur := a.sessionByID(sid)
-						if !a.pageCurrent(w) || !canEditTitle(cur) {
-							return
+				row := ui.ButtonBase(c.Key("regenerate-title")).Role(ui.RoleButton).Label(regenTitle).
+					Disabled(!canEditTitle(s)).OnClick(func() {
+					mygo.Haptics.Selection()
+					cur := a.sessionByID(sid)
+					if !a.pageCurrent(w) || !canEditTitle(cur) {
+						return
+					}
+					a.pageJob(w, &req, "session.regenerate-title", protocol.SessionChangeInput{SessionID: sid, TitleRevision: cur.TitleRevision}, decodePage(func(updated domain.Session) error {
+						if updated.ID == sid && updated.TitleRevision > titleRevision {
+							titleRevision = updated.TitleRevision
 						}
-						a.pageJob(w, &req, "session.regenerate-title", protocol.SessionChangeInput{SessionID: sid, TitleRevision: cur.TitleRevision}, decodePage(func(updated domain.Session) error {
-							if updated.ID == sid && updated.TitleRevision > titleRevision {
-								titleRevision = updated.TitleRevision
-							}
-							return nil
-						}))
-					}).Disabled(!canEditTitle(s))
+						return nil
+					}))
+				})
+				applyRowPress(c, row)
+				mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), regenTitle, "", nil, false, nil)
 			}
 			req.status(c)
 			ref := app.SessionLocation{SessionID: s.ID, WorkspaceID: s.WorkspaceID, DeviceID: a.model.Snapshot.DeviceID}

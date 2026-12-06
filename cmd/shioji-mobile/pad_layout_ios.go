@@ -916,10 +916,11 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 						if selected {
 							ink, weight = p.ink, 600
 						}
-						row := ui.ButtonBase(c.Key("pad-set-cat-"+cat.id)).FillWidth().MinHeight(38).
+						row := ui.ButtonBase(c.Key("pad-set-cat-"+cat.id)).FillWidth().MinHeight(mobileTapSize(c)).
 							Padding(6, 10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(9).
 							Role(ui.RoleTab).Label(cat.title).AccessSelected(selected).
 							OnClick(func() {
+								mygo.Haptics.Selection()
 								root.padSettingsQuery = ""
 								root.padSettingsSection = cat.id
 								w.Invalidate()
@@ -949,7 +950,27 @@ func (a *mobileApp) openPadSettingsSheet(section string) {
 				ui.Scroll(c.Key("pad-settings-body")).Grow(1).Basis(0).MinHeight(0).Children(func() {
 					ui.Column(c).FillWidth().Padding(12, 24, 28, 24).Children(func() {
 						if query := strings.Fields(strings.ToLower(root.padSettingsQuery)); len(query) != 0 {
-							root.settingsResults(c, query, version)
+							root.settingsResults(c, query, version, func(setting mobileSetting) {
+								root.padSettingsQuery = ""
+								target = setting.key
+								switch setting.group {
+								case settingsAppearance:
+									root.padSettingsSection = padSettingsAppearance
+								case settingsConnections:
+									root.padSettingsSection = padSettingsConnections
+								case settingsNotices:
+									root.padSettingsSection = padSettingsNotifications
+								case settingsShortcuts:
+									root.padSettingsSection = padSettingsShortcuts
+								case settingsLocalStorage:
+									root.padSettingsSection = padSettingsStorage
+								case settingsAbout:
+									root.padSettingsSection = padSettingsAbout
+								case settingsArchive:
+									root.openArchivePage(w, true)
+								}
+								w.Invalidate()
+							})
 							return
 						}
 						switch root.padSettingsSection {

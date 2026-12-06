@@ -277,11 +277,11 @@ func (v *View) remoteAttachmentsPanel(c *n.Context, t *n.Theme, key string) {
 					v.cancelRemoteAttachments(key)
 				}
 				if unapproved && !foreign {
-					if configurationAction(c, "上传并引用").Background(t.Text).TextColor(t.Background).Disabled(!v.Model.Connected || v.Model.WorkerMinor < 47 || !v.Model.RunReadiness().Capabilities.PathAttachments).Clicked() {
+					if controlFeedback(c, n.Button(c, "上传并引用").Radius(6), 6, true).Height(configurationControlHeight).Padding(0, configurationHoverInset).FontSize(configurationValueSize).FontWeight(500).Background(t.Text).Border(0, n.Transparent).TextColor(t.Background).Disabled(!v.Model.Connected || v.Model.WorkerMinor < 47 || !v.Model.RunReadiness().Capabilities.PathAttachments).Clicked() {
 						v.confirmRemoteAttachments(key, remember)
 					}
 				} else if failed && !foreign {
-					if configurationAction(c, "重试上传").Border(1, t.Border).Disabled(!v.Model.Connected).Clicked() {
+					if configurationAction(c, "重试上传").Justify(n.Center).Border(1, t.Border).Disabled(!v.Model.Connected).Clicked() {
 						for i, a := range v.Model.Attachments[key] {
 							if a.Attachment.Kind == domain.PathAttachmentResource && !a.Ready && v.ownsRemoteAttachment(a) && a.UploadApproved {
 								v.Model.Attachments[key][i].Error = ""

@@ -15,7 +15,8 @@ func deviceDivider(c *n.Context) { n.Column(c).FillWidth().Height(1).Background(
 
 func deviceTabAction(c *n.Context, label string) n.Element {
 	return control(c, configurationFieldRadius).Shrink(0).
-		Height(configurationControlHeight).Padding(0, deviceTabActionTrailingInset, 0, configurationHoverInset).AlignItems(n.Center).
+		Height(configurationControlHeight).PaddingX(configurationHoverInset).
+		MarginEnd(deviceTabActionTrailingInset - configurationHoverInset).AlignItems(n.Center).Justify(n.Center).
 		Label(label).Children(func() {
 		n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).SingleLine()
 	})
@@ -447,7 +448,8 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 			n.Text(c, label).FontSize(12).FixedLineHeight(20).SingleLine().TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
 		})
 		n.Spacer(c).Grow(1)
-		if configurationAction(c, action).MarginEnd(-8).Label(func() string {
+		showImmediate := service != nil && service.Phase == app.WorkerWaiting && service.OperationID != "" && !service.RequiresSchemaMigration()
+		primaryBtn := configurationAction(c, action).Label(func() string {
 			if flow != nil {
 				return action
 			}
@@ -465,7 +467,11 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 				return "更新执行服务"
 			}
 			return "检查执行服务更新"
-		}()).Disabled(disabled).Clicked() {
+		}()).Disabled(disabled)
+		if !showImmediate {
+			primaryBtn.MarginEnd(-8)
+		}
+		if primaryBtn.Clicked() {
 			if flow != nil {
 				v.performMigrationAction(flow)
 
@@ -477,8 +483,8 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 				v.do(app.Job{ConnectionID: key, Method: method})
 			}
 		}
-		if service != nil && service.Phase == app.WorkerWaiting && service.OperationID != "" && !service.RequiresSchemaMigration() {
-			if configurationAction(c, "立即更新…").Label("立即更新执行服务").Disabled(disabled).Clicked() {
+		if showImmediate {
+			if configurationAction(c, "立即更新…").MarginEnd(-8).Label("立即更新执行服务").Disabled(disabled).Clicked() {
 				v.beginWorkerUpdateConfirmation(key, state, false)
 			}
 		}

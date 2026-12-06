@@ -41,7 +41,7 @@ func (s *Settings) licenseView(c *n.Context, t *n.Theme) {
 	}
 	settingsHeading(c, t, "第三方许可")
 	for i, notice := range bundledNotices {
-		if control(c.Key(notice.Module)).FillWidth().MarginX(-8).Height(56).Padding(8).Label("许可：" + notice.Module).Children(func() {
+		if configurationRowControl(c.Key(notice.Module), 6).Justify(n.Start).Height(56).PaddingY(8).Label("许可：" + notice.Module).Children(func() {
 			n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
 				n.Column(c).Grow(1).MinWidth(0).Children(func() {
 					n.Text(c, notice.Module).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).SingleLine().Ellipsis("…").TooltipWhenTruncated(notice.Module)

@@ -994,7 +994,7 @@ func (v *View) feedbackStatusPager(c *n.Context, t *n.Theme, count, index int) {
 			label, text = "下一个状态", "›"
 		}
 		next := index + step
-		if ghost(c, text).Size(28, 28).Label(label).Disabled(next < 0 || next >= count).Clicked() {
+		if ghost(c, text).Size(28, 28).Padding(0).Justify(n.Center).Label(label).Tooltip(label).Disabled(next < 0 || next >= count).Clicked() {
 			v.feedbackSelection = next
 			v.feedbackPinnedID = v.feedbackStatuses[next].id
 		}

@@ -261,7 +261,7 @@ func (v *View) sessionMigrationDialog(c *n.Context, t *n.Theme) {
 			}
 
 			n.Row(c.Key("mig-foot")).FillWidth().Gap(8).Justify(n.End).Children(func() {
-				if ghost(c.Key("mig-cancel"), "取消").Height(30).PaddingX(14).Disabled(modal.Busy).Clicked() {
+				if ghost(c.Key("mig-cancel"), "取消").Height(30).Padding(0, 14).FontSize(12).Justify(n.Center).Disabled(modal.Busy).Clicked() {
 					v.migrationModal = nil
 				}
 				confirmLabel := "确认迁移"
@@ -271,7 +271,7 @@ func (v *View) sessionMigrationDialog(c *n.Context, t *n.Theme) {
 				if modal.Busy {
 					confirmLabel = "迁移中…"
 				}
-				okBtn := n.ButtonBase(c.Key("mig-confirm")).Height(30).Padding(0, 16).Radius(7).Background(t.Text).AlignItems(n.Center).Disabled(modal.Busy || modal.SelectedWorkspaceID == "").Label(confirmLabel)
+				okBtn := controlFeedback(c, n.ButtonBase(c.Key("mig-confirm")).Height(30).Padding(0, 16).Radius(7).Background(t.Text).AlignItems(n.Center).Justify(n.Center).Disabled(modal.Busy || modal.SelectedWorkspaceID == "").Label(confirmLabel), 7, true)
 				okBtn.Children(func() { n.Text(c, confirmLabel).FontSize(12).FontWeight(500).TextColor(t.Background) })
 				if okBtn.Clicked() {
 					v.executeSessionMigration(modal)

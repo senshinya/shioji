@@ -234,7 +234,7 @@ func (v *View) workspaceWorktreeTab(c *n.Context, t *n.Theme, e *workspaceEditor
 										v.setWorkspaceWorktreeTrust(e, true)
 									}
 								} else {
-									btn := n.ButtonBase(c.Key("wt-approve")).Height(26).Padding(0, 10).Radius(6).Background(t.Text).AlignItems(n.Center).Disabled(st.ActionBusy).Label("允许运行")
+									btn := controlFeedback(c, n.ButtonBase(c.Key("wt-approve")).Height(26).Padding(0, 10).Radius(6).Background(t.Text).AlignItems(n.Center).Justify(n.Center).Disabled(st.ActionBusy).Label("允许运行"), 6, true)
 									btn.Children(func() {
 										n.Text(c, "允许运行").FontSize(12).FontWeight(500).TextColor(t.Background).SingleLine()
 									})
@@ -303,14 +303,14 @@ func (v *View) workspaceWorktreeTab(c *n.Context, t *n.Theme, e *workspaceEditor
 											break
 										}
 									}
-									const itemW, segPad, segH = float32(44), float32(2), float32(26)
-									seg := n.Box(c.Key("wt-idle-seg")).Width(itemW*float32(len(dayChoices))+segPad*2).Height(segH).
-										Radius(7).Background(t.Surface).Border(1, t.Border).Clip().Shrink(0).
+									const itemW, segPad, segH, borderW = float32(44), float32(2), float32(26), float32(1)
+									seg := n.Box(c.Key("wt-idle-seg")).Width(itemW*float32(len(dayChoices))+segPad*2+borderW*2).Height(segH+borderW*2).
+										Radius(7).Background(t.Surface).Border(borderW, t.Border).Clip().Shrink(0).
 										Transition(fadeMotion(c, 150*time.Millisecond))
 									pos := seg.AnimateTo("wt-days-thumb", activeIdx, motionAnimation(c, 220*time.Millisecond))
 									seg.Children(func() {
 										n.Box(c.Key("wt-days-pill")).Absolute().Left(segPad + pos*itemW).Top(segPad).
-											Width(itemW).Height(segH - segPad*2).Radius(5).
+											Width(itemW).Height(segH - segPad*2).Radius(5).ZIndex(-1).
 											Background(raised(t)).Border(0.5, t.Border).PassThrough()
 										n.Row(c).Fill().Padding(segPad).AlignItems(n.Center).Children(func() {
 											for _, days := range dayChoices {

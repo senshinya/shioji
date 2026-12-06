@@ -876,7 +876,7 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 	target := sessionListTarget{location: ref, pinned: pinned, archived: session.Archived || item.workspace.Archived}
 	open := func() { a.openSessionListTarget(target) }
 	draw := func() ui.Element {
-		button := ui.ButtonBase(row).FillWidth().MinHeight(max(46, mobileHeaderSize(c))).Padding(6, 10).Margin(1, -10).AlignItems(ui.Center).Justify(ui.Center).Radius(10).
+		button := ui.ButtonBase(row).AlignSelf(ui.Stretch).MinHeight(max(46, mobileHeaderSize(c))).Padding(6, 10).Margin(1, -10).AlignItems(ui.Center).Justify(ui.Center).Radius(10).
 			Role(ui.RoleButton).Label(session.Title).Value(value).AccessSelected(selected).
 			Description("长按预览会话").OnClick(func() {
 			mygo.Haptics.Selection()

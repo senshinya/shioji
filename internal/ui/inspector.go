@@ -456,7 +456,7 @@ func (v *View) inspectorPane(c *n.Context, t *n.Theme, state *changesState, plan
 				if file {
 					back := control(c, 5).Size(24, 26).Label("返回更改列表").Tooltip("返回更改列表").Children(func() { n.Icon(c, disclosureRight).Size(14, 14).Transform(n.Rotation(180)).TextColor(t.TextMuted) })
 					goBack = back.Clicked()
-					n.Text(c, state.Path).SingleLine().Grow(1).FontSize(12).TooltipWhenTruncated(state.Path)
+					n.Text(c, state.Path).SingleLine().Grow(1).MinWidth(0).Ellipsis("…").FontSize(12).TooltipWhenTruncated(state.Path)
 				} else if kind == "tasks" {
 					n.Text(c, "Todo").Label("Todo 标题").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
 				} else if kind == "files" {

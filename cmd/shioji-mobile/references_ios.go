@@ -113,7 +113,7 @@ func (a *mobileApp) openReferences(parent *mygo.Window, target mobileDraftTarget
 						load()
 					}
 				})
-				ui.Row(c).MinHeight(mobileTapSize(c)).Margin(12, 0, 5).Radius(22).Background(p.inset).
+				ui.Row(c).MinHeight(mobileTapSize(c)).Margin(12, 0, 5).Padding(0, 12, 0, 0).Radius(22).Background(p.inset).
 					AlignItems(ui.Center).Children(func() {
 					iconButton(c, "搜索", searchSymbol, 16, load).Disabled(req.busy)
 					placeholder := "搜索远程文件"

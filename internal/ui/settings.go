@@ -860,7 +860,7 @@ func (s *Settings) search(c *n.Context, t *n.Theme) {
 		}
 		found = true
 		label := category.title + " · " + entry.label
-		if control(c.Key(label)).FillWidth().MarginX(-8).Height(configurationRowHeight).PaddingX(8).Label(label).Children(func() {
+		if configurationRowControl(c.Key(label), 6).Justify(n.Start).Height(configurationRowHeight).Label(label).Children(func() {
 			inlineIconText(c, category.icon, label, n.Font{Family: t.Font, Size: configurationLabelSize, Weight: 400}, 16, 8, t.Text)
 		}).Clicked() {
 			s.selectPage(entry.page)

@@ -1345,8 +1345,8 @@ func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept fu
 							read(name, 0, 1)
 						}
 					}
-					ui.TextInputBase(c.Key("path"), &input).Grow(1).MinWidth(0).MinHeight(36).
-						PaddingX(6).Font("monospace").FontSize(captionTextSize).Label("远程目录路径").
+					ui.TextInputBase(c.Key("path"), &input).Grow(1).MinWidth(0).MinHeight(mobileTapSize(c)).
+						PaddingX(6).Font("monospace").FontSize(captionTextSize * c.Preferences().TextScale).Label("远程目录路径").
 						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(goToPath)
 					if name := strings.TrimSpace(input); name != "" && name != current.Path {
 						iconButton(c.Key("go-to-path"), "前往目录", rightSymbol, inlineIconSize, goToPath).

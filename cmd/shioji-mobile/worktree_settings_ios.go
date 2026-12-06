@@ -164,27 +164,27 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 			action(c.Key("mwt-refresh"), "刷新", func() {
 				st.loaded = false
 				a.refreshMobileWorktreeStatus(w, ws, st)
-			}).PaddingX(4).MinHeight(30).Disabled(st.loading || st.actionBusy)
+			}).PaddingX(6).Disabled(st.loading || st.actionBusy)
 		})
 
 		// 1a. Initialization commands (.shioji/worktree.json)
-		ui.Row(c.Key("mwt-script-row")).FillWidth().MinHeight(44).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("mwt-script-row")).FillWidth().Wrap().MinHeight(44).Gap(8).AlignItems(ui.Center).Children(func() {
 			oneLine(c, "初始化命令", 15, p.ink).Grow(1).MinWidth(0)
 			if !st.status.Exists {
 				oneLine(c, "未配置", 13, p.secondary)
 			} else if st.status.ParseError != "" {
 				oneLine(c, "配置无效", 13, p.warning)
 			} else if st.status.Trusted {
-				oneLine(c, "已允许运行", 13, okColor)
+				oneLine(c, "已允许运行", 13, okColor).Shrink(0)
 				lbl := "查看"
 				if st.showScriptDetail {
 					lbl = "收起"
 				}
-				action(c.Key("mwt-toggle-cmd"), lbl, func() { st.showScriptDetail = !st.showScriptDetail }).PaddingX(4).MinHeight(32)
-				action(c.Key("mwt-revoke"), "撤销", func() { a.setMobileWorktreeTrust(w, ws, st, true) }).PaddingX(4).MinHeight(32).Disabled(st.actionBusy)
+				action(c.Key("mwt-toggle-cmd"), lbl, func() { st.showScriptDetail = !st.showScriptDetail }).PaddingX(6)
+				action(c.Key("mwt-revoke"), "撤销", func() { a.setMobileWorktreeTrust(w, ws, st, true) }).PaddingX(6).Disabled(st.actionBusy)
 			} else {
-				oneLine(c, "等待确认", 13, warnColor)
-				action(c.Key("mwt-allow"), "允许运行", func() { a.setMobileWorktreeTrust(w, ws, st, false) }).PaddingX(6).MinHeight(32).Disabled(st.actionBusy)
+				oneLine(c, "等待确认", 13, warnColor).Shrink(0)
+				action(c.Key("mwt-allow"), "允许运行", func() { a.setMobileWorktreeTrust(w, ws, st, false) }).PaddingX(8).Disabled(st.actionBusy)
 			}
 		})
 
@@ -219,9 +219,9 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 		ui.Column(c.Key("mwt-paths")).FillWidth().Padding(6, 0, 4, 0).Gap(6).Children(func() {
 			oneLine(c, "复制依赖目录", 15, p.ink)
 			ui.TextInputBase(c.Key("mwt-paths-in"), &st.prewarmPathsText).
-				Placeholder("node_modules, .venv（留空跳过）").Font("monospace").FontSize(13.5).
+				Placeholder("node_modules, .venv（留空跳过）").Font("monospace").FontSize(13.5 * c.Preferences().TextScale).
 				TextColor(p.ink).PlaceholderColor(p.secondary).Background(p.inset).Radius(10).
-				Padding(9, 12).FillWidth().Disabled(busy).Label("复制依赖目录")
+				MinHeight(mobileTapSize(c)).Padding(9, 12).FillWidth().Disabled(busy).Label("复制依赖目录")
 			parsed := parseMobilePrewarmPaths(st.prewarmPathsText)
 			policy.PrewarmPaths = parsed
 			policy.PrewarmEnabled = len(parsed) > 0
@@ -244,26 +244,35 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 							break
 						}
 					}
-					const itemW, segPad, segH = float32(50), float32(3), float32(34)
-					seg := ui.Box(c.Key("mwt-days-seg")).Width(itemW*float32(len(dayChoices))+segPad*2).Height(segH).
-						Radius(10).Background(p.panel).Border(1, p.line).Clip().Shrink(0)
-					pos := seg.AnimateTo("mwt-days-thumb", activeIdx, ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut})
+					reduced := c.Preferences().ReduceMotion
+					pct := 100 / float32(len(dayChoices))
+					seg := ui.Box(c.Key("mwt-days-seg")).MinWidth(186).MinHeight(mobileTapSize(c)).
+						Radius(12).Background(p.panel).Border(1, p.line).Clip().Shrink(0)
+					target := activeIdx * pct
+					var pos float32
+					if reduced {
+						seg.Jump("mwt-days-thumb", target)
+						pos = target
+					} else {
+						pos = seg.AnimateTo("mwt-days-thumb", target, ui.Animation{Duration: mobileTabDuration, Ease: ui.EaseOut})
+					}
 					seg.Children(func() {
-						ui.Box(c.Key("mwt-days-pill")).Absolute().Left(segPad + pos*itemW).Top(segPad).
-							Width(itemW).Height(segH - segPad*2).Radius(7).Background(p.selected).PassThrough()
-						ui.Row(c).Fill().Padding(segPad).Children(func() {
+						ui.Row(c).FillWidth().MinHeight(mobileTapSize(c)).Padding(3).Children(func() {
+							ui.Box(c.Key("mwt-days-pill")).Absolute().LeftPercent(pos).Top(3).Bottom(3).
+								WidthPercent(pct).Radius(9).ZIndex(-1).Background(p.selected).PassThrough()
 							for _, days := range dayChoices {
 								days := days
 								active := policy.IdleDays == days
-								fg := p.secondary
+								fg, weight := p.secondary, 400
 								if active {
-									fg = p.ink
+									fg, weight = p.ink, 600
 								}
 								mobileButton(c.Key(fmt.Sprintf("mwt-d-%d", days)), fmt.Sprintf("%d 天", days), func() {
 									policy.IdleDays = days
-								}).Width(itemW).FillHeight().Radius(7).Disabled(busy).
+								}).Grow(1).Basis(0).MinWidth(0).MinHeight(mobileTapSize(c) - 6).PaddingX(8).Radius(9).
+									Role(ui.RoleTab).AccessSelected(active).Disabled(busy).
 									AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-									oneLine(c, fmt.Sprintf("%d 天", days), 12.5, fg).FontWeight(500).PassThrough()
+									oneLine(c, fmt.Sprintf("%d 天", days), 12.5, fg).FontWeight(weight).PassThrough()
 								})
 							}
 						})

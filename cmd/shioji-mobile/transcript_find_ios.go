@@ -254,14 +254,14 @@ func (a *mobileApp) renderConversationFindBar(c *ui.Context, parent *mygo.Window
 		Transition(mobileLiftFade(c, 180*time.Millisecond, -8))
 	controls.Children(func() {
 		row := mobileOverlayCardStyle(
-			ui.Row(c.Key("find-field")).FillWidth().MinHeight(mobileTapSize(c)).Padding(0, 1, 0, 10).AlignItems(ui.Center).Gap(0),
+			ui.Row(c.Key("find-field")).FillWidth().MinHeight(mobileTapSize(c)).Padding(0, 1, 0, 10).AlignItems(ui.Center).Gap(6),
 			p,
 		)
 		row.Children(func() {
 			ui.Icon(c, searchSymbol).Size(16, 16).TextColor(p.secondary).Shrink(0).PassThrough()
 			field := ui.TextInputBase(c.Key("find-query"), &f.query).Label(fieldLabel).Placeholder("查找…").
 				Grow(1).MinWidth(0).Height(mobileTapSize(c)).PaddingX(0).FontSize(controlTextSize * c.Preferences().TextScale).
-				TextColor(p.ink).OnTextKey(func(key ui.TextKey) bool {
+				TextColor(p.ink).PlaceholderColor(p.secondary).OnTextKey(func(key ui.TextKey) bool {
 				switch key.Key {
 				case ui.KeyEnter:
 					typed := strings.TrimSpace(key.Text())

@@ -586,7 +586,7 @@ func (v *View) hookRows(c *n.Context, t *n.Theme, u *hookManagementUI, compact b
 					n.Row(c).FillWidth().Height(28).Gap(12).AlignItems(n.Baseline).Children(func() {
 						n.Text(c, h.Title()).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").TooltipWhenTruncated(h.Title())
 						if !compact {
-							hookColumnText(c, t, h.Title(), trust, 60)
+							hookColumnText(c, t, h.Title(), trust, 76)
 						}
 					})
 					n.Row(c).FillWidth().Height(configurationTextLine).Gap(8).AlignItems(n.Baseline).Children(func() {

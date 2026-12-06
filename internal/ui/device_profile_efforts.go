@@ -74,7 +74,7 @@ func (v *View) deviceProfileEfforts(c *n.Context, t *n.Theme, key string, e *dev
 			})
 		})
 		if e.effortError != "" {
-			configurationFormControlBlock(c.Key("effort-error"), configurationProfileForm, func() {
+			configurationFormControlBlock(c.Key("effort-error"), configurationDeviceForm, func() {
 				configurationFieldError(c, e.effortError)
 			})
 		}

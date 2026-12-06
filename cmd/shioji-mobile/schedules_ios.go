@@ -730,8 +730,8 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 			}
 			if task.Rule.Kind == "interval" {
 				formRow(c, "间隔", func() {
-					ui.Row(c.Key("interval-row")).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
-						formInput(c, "间隔", "", &amount)
+					ui.Row(c.Key("interval-row")).WidthPercent(58).MaxWidth(245).MinWidth(0).AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
+						formInput(c, "间隔", "", &amount).Width(0).Grow(1).MinWidth(0)
 						presets := []int{5, 10, 15, 30, 60}
 						unitLabel := "分钟"
 						if hours {
@@ -756,8 +756,8 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 				})
 			} else {
 				formRow(c, "时间", func() {
-					ui.Row(c.Key("time-row")).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
-						formInput(c, "时间", "09:00", &task.Rule.Time)
+					ui.Row(c.Key("time-row")).WidthPercent(58).MaxWidth(245).MinWidth(0).AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
+						formInput(c, "时间", "09:00", &task.Rule.Time).Width(0).Grow(1).MinWidth(0)
 						iconButton(c.Key("time-presets"), "选择预设时间", clockSymbol, 14, nil).Menu(func(m *ui.Menu) {
 							for _, preset := range []string{"00:00", "06:00", "08:00", "08:30", "09:00", "09:30", "10:00", "12:00", "14:00", "16:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"} {
 								menuChoice(m, preset, task.Rule.Time == preset, func() { task.Rule.Time = preset })
@@ -767,8 +767,8 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 				})
 				if task.Rule.Kind == "once" {
 					formRow(c, "日期", func() {
-						ui.Row(c.Key("date-row")).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(4).Children(func() {
-							formInput(c, "日期", "2026-11-30", &task.Rule.Date)
+						ui.Row(c.Key("date-row")).WidthPercent(58).MaxWidth(245).MinWidth(0).AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
+							formInput(c, "日期", "2026-11-30", &task.Rule.Date).Width(0).Grow(1).MinWidth(0)
 							iconButton(c.Key("date-presets"), "选择预设日期", pickerSymbol, 14, nil).Menu(func(m *ui.Menu) {
 								base := c.Now()
 								if loc := mobileScheduleLocation(task.Zone); loc != nil {
@@ -789,7 +789,7 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 					})
 				}
 				if task.Rule.Kind == "weekly" {
-					ui.Row(c).Wrap().Children(func() {
+					ui.Row(c).Wrap().Gap(6).PaddingY(4).Children(func() {
 						for day, name := range []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"} {
 							pressed := false
 							for _, selected := range task.Rule.Days {
@@ -806,7 +806,7 @@ func (a *mobileApp) openScheduleEditor(parent *mygo.Window, task domain.Schedule
 								} else {
 									task.Rule.Days = append(task.Rule.Days, time.Weekday(day))
 								}
-							}).AccessSelected(pressed).Background(palette(c).selected.Alpha(map[bool]float32{true: 1, false: 0}[pressed]))
+							}).Radius(8).AccessSelected(pressed).Background(palette(c).selected.Alpha(map[bool]float32{true: 1, false: 0}[pressed]))
 						}
 					})
 				}

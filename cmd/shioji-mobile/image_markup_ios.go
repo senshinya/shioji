@@ -439,7 +439,7 @@ func (a *mobileApp) mobileImageMarkupView(c *ui.Context, st *mobileImageMarkupSt
 				return
 			}
 			ui.Row(c.Key("mk-text-bar")).FillWidth().Padding(4, pageInset, 6, pageInset).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				in := ui.TextInputBase(c.Key("mk-text-in"), &st.pendingText).Placeholder("输入标注文字…").FontSize(14).
+				in := ui.TextInputBase(c.Key("mk-text-in"), &st.pendingText).Placeholder("输入标注文字…").FontSize(14 * c.Preferences().TextScale).
 					TextColor(p.ink).PlaceholderColor(p.secondary).Background(p.inset).Radius(10).
 					Padding(8, 10).Grow(1).MinWidth(0).Label("标注文字")
 				addText := func() {

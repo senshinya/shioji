@@ -1294,7 +1294,7 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 		panel.Label("运行配置菜单").Width(240).Padding(4).Radius(9).Background(raised(t)).Border(1, t.Border).Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14)).Children(func() {
 			configurationTabPanel(c.Key("run-menu-pages"), fmt.Sprint(phase), depth, configurationPanelFit, func() {
 				if phase != runMenuMain {
-					if ghost(c, "‹  返回").FillWidth().TextAlign(n.Start).Clicked() {
+					if ghost(c, "‹  返回").FillWidth().Padding(0, 8).TextAlign(n.Start).Clicked() {
 						v.runMenu = runMenuMain
 					}
 					n.Scroll(c).MaxHeight(300).FillWidth().Children(func() {
@@ -1322,7 +1322,7 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 								if label == "" {
 									label = model.ID
 								}
-								choice := ghost(c, label).FillWidth().TextAlign(n.Start).Disabled(ready.State != domain.RuntimeReady)
+								choice := ghost(c, label).FillWidth().Padding(0, 8).TextAlign(n.Start).Disabled(ready.State != domain.RuntimeReady)
 								if label != model.ID {
 									choice.Tooltip(model.ID)
 								}
@@ -1339,13 +1339,13 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 						} else {
 							for _, model := range ready.Models {
 								if model.ID == cfg.Model {
-									if model.DefaultEffort == "" && ghost(c, "默认").FillWidth().TextAlign(n.Start).Disabled(ready.State != domain.RuntimeReady).Clicked() {
+									if model.DefaultEffort == "" && ghost(c, "默认").FillWidth().Padding(0, 8).TextAlign(n.Start).Disabled(ready.State != domain.RuntimeReady).Clicked() {
 										cfg.Effort = ""
 										v.Model.SetConfig(key, cfg)
 										v.runMenu = runMenuMain
 									}
 									for _, effort := range model.Efforts {
-										if ghost(c, effort).FillWidth().TextAlign(n.Start).Disabled(ready.State != domain.RuntimeReady).Clicked() {
+										if ghost(c, effort).FillWidth().Padding(0, 8).TextAlign(n.Start).Disabled(ready.State != domain.RuntimeReady).Clicked() {
 											cfg.Effort = effort
 											v.Model.SetConfig(key, cfg)
 											v.runMenu = runMenuMain

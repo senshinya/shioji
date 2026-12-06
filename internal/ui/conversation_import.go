@@ -353,7 +353,7 @@ func (v *View) conversationImportDialog(c *n.Context, t *n.Theme) {
 			n.Row(c).FillWidth().Height(28).Margin(0, 0, 20).Gap(8).AlignItems(n.Baseline).Children(func() {
 				n.Text(c, "导入会话").FontSize(18).FontWeight(400).FixedLineHeight(28).Grow(1)
 				inlineIconText(c, monitor, v.welcomeDeviceName(u.key), n.Font{Family: t.Font, Size: 12}, 14, 8, t.TextMuted)
-				if iconButton(c, closeIcon, "关闭会话导入").MarginEnd(-8).Disabled(u.phase == conversationImporting).Clicked() {
+				if iconButton(c, closeIcon, "关闭会话导入").AlignSelf(n.Center).MarginEnd(-8).Disabled(u.phase == conversationImporting).Clicked() {
 					v.closeConversationImport(u, false)
 				}
 			})
@@ -575,7 +575,7 @@ func (v *View) conversationPreviewView(c *n.Context, t *n.Theme, u *conversation
 		}
 	}
 	n.Row(c).FillWidth().MinHeight(28).Margin(0, 0, 16).Gap(6).AlignItems(n.Baseline).Children(func() {
-		if iconButton(c, conversationBackIcon, "返回列表").MarginStart(-7).Clicked() {
+		if iconButton(c, conversationBackIcon, "返回列表").AlignSelf(n.Center).MarginStart(-7).Clicked() {
 			u.previewSource = ""
 			u.previewRequest++
 			u.preview = nil

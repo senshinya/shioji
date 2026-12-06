@@ -347,7 +347,7 @@ func (a *mobileApp) reviewDiff(c *ui.Context, r *reviewState) {
 		ui.Row(c).Gap(8).MinHeight(30).AlignItems(ui.Center).Children(func() {
 			mobileButton(c.Key("copy-path"), "复制路径 "+r.path, func() {
 				copyTextWithFeedback(c, "review-path-copied", r.path, "已复制文件路径")
-			}).Grow(1).MinWidth(0).MinHeight(30).AlignItems(ui.Center).Children(func() {
+			}).Grow(1).MinWidth(0).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Justify(ui.Start).Children(func() {
 				oneLine(c, folder, 11.5, p.secondary).Font("monospace").Shrink(1).Ellipsis("…").PassThrough()
 			})
 			for _, file := range r.files {

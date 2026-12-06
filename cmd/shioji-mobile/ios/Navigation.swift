@@ -1155,6 +1155,7 @@ private final class SessionSearchBar: UIView {
         field.autocorrectionType = .no
         field.returnKeyType = .search
         field.clearButtonMode = .whileEditing
+        field.adjustsFontForContentSizeCategory = true
         field.alpha = 0
         field.addAction(UIAction { [weak self] _ in
             guard let self, self.field.markedTextRange == nil else { return }
@@ -1190,7 +1191,8 @@ private final class SessionSearchBar: UIView {
         super.layoutSubviews()
         capsule.layer.cornerRadius = bounds.height / 2
         glyph.frame = CGRect(x: (collapsedFrame.width - 18) / 2, y: (bounds.height - 18) / 2, width: 18, height: 18)
-        closeButton.frame = CGRect(x: bounds.width - 60, y: 0, width: 44, height: bounds.height)
+        let closeSize = min(44, bounds.height)
+        closeButton.frame = CGRect(x: bounds.width - 16 - closeSize, y: (bounds.height - closeSize) / 2, width: closeSize, height: closeSize)
         if !animating {
             capsule.frame = expanded ? expandedFrame : collapsedFrame
         }

@@ -201,7 +201,7 @@ func copyTextWithFeedback(c *ui.Context, id, value, toastTitle string) {
 }
 
 func mobileCopyButton(c *ui.Context, title, value string) {
-	slot := ui.Box(c).Size(mobileTapSize(c), mobileTapSize(c)).Shrink(0)
+	slot := ui.Box(c).MinWidth(mobileTapSize(c)).MinHeight(mobileTapSize(c)).Shrink(0)
 	copied := ui.Local(slot, "copied-until", func() mobileCopyFeedback { return mobileCopyFeedback{} })
 	if copied.pending {
 		copied.pending = false
@@ -220,7 +220,7 @@ func mobileCopyButton(c *ui.Context, title, value string) {
 			})
 		}
 		if showCopied {
-			mobileButton(c, title, copy).Size(mobileTapSize(c), mobileTapSize(c)).AlignItems(ui.Center).Justify(ui.Center).
+			mobileButton(c, title, copy).MinWidth(mobileTapSize(c)).MinHeight(mobileTapSize(c)).PaddingX(6).AlignItems(ui.Center).Justify(ui.Center).
 				Value("已复制").Children(func() { oneLine(c, "已复制", captionTextSize, palette(c).secondary).PassThrough() })
 		} else {
 			iconButton(c, title, copySymbol, 16, copy)
@@ -466,7 +466,7 @@ func mobileSearchField(c *ui.Context, row ui.Element, query *string, title, hint
 	var input ui.Element
 	row.MinHeight(mobileTapSize(c)).Gap(7).PaddingX(10).Radius(cardRadius).Background(p.inset).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, searchSymbol).Size(16, 16).TextColor(p.secondary).Shrink(0).PassThrough()
-		input = ui.TextInputBase(c, query).Grow(1).MinWidth(0).Height(mobileTapSize(c)).PaddingX(0).
+		input = ui.TextInputBase(c, query).Grow(1).MinWidth(0).MinHeight(mobileTapSize(c)).PaddingX(0).
 			FontSize(controlTextSize * c.Preferences().TextScale).TextColor(p.ink).PlaceholderColor(p.secondary).
 			Label(title).Placeholder(hint)
 		if trailing != nil {
@@ -600,7 +600,7 @@ func transcriptDisclosure(button ui.Element) ui.Element {
 func action(c *ui.Context, title string, onClick func()) ui.Element {
 	p := palette(c)
 	return mobileButton(c, title, onClick).PaddingX(12).AlignItems(ui.Center).Justify(ui.Center).
-		Children(func() { oneLine(c, title, controlTextSize, p.ink) })
+		Children(func() { oneLine(c, title, controlTextSize, p.ink).PassThrough() })
 }
 
 func mobileTextArea(c *ui.Context, value *string, title string) ui.Element {
@@ -663,11 +663,11 @@ func mobileChoiceRow(c *ui.Context, title, subtitle string, selected bool, choos
 	mobileChoiceRowKind(c, title, subtitle, selected, false, choose)
 }
 
-func mobileMultiChoiceRow(c *ui.Context, title, subtitle string, selected bool, choose func()) {
-	mobileChoiceRowKind(c, title, subtitle, selected, true, choose)
+func mobileMultiChoiceRow(c *ui.Context, title, subtitle string, selected bool, choose func()) ui.Element {
+	return mobileChoiceRowKind(c, title, subtitle, selected, true, choose)
 }
 
-func mobileChoiceRowKind(c *ui.Context, title, subtitle string, selected, multi bool, choose func()) {
+func mobileChoiceRowKind(c *ui.Context, title, subtitle string, selected, multi bool, choose func()) ui.Element {
 	p := palette(c)
 	targetFill := p.canvas
 	if selected {
@@ -719,6 +719,7 @@ func mobileChoiceRowKind(c *ui.Context, title, subtitle string, selected, multi 
 			}
 		})
 	})
+	return btn
 }
 
 func mobileToggle(c *ui.Context, title string, value *bool, changed func()) ui.Element {

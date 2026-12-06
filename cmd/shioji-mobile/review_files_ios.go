@@ -548,8 +548,8 @@ func (a *mobileApp) reviewWorkspaceFilesView(c *ui.Context, r *reviewState) {
 			}
 			readerLayer.Children(func() {
 				// Compact single-row file breadcrumb bar (no gray pill boxes)
-				ui.Row(c.Key("rf-head")).FillWidth().Padding(2, pageInset, 8, pageInset-4).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-					backBtn := ui.ButtonBase(c.Key("rf-back")).Size(30, 30).Radius(15).
+				ui.Row(c.Key("rf-head")).FillWidth().Padding(2, pageInset, 8, max(0, pageInset-12)).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+					backBtn := ui.ButtonBase(c.Key("rf-back")).Size(mobileTapSize(c), mobileTapSize(c)).Radius(mobileTapSize(c) / 2).
 						AlignItems(ui.Center).Justify(ui.Center).Role(ui.RoleButton).Label("返回文件列表").OnClick(func() {
 						mygo.Haptics.Light()
 						fb.selectedPath = ""
@@ -764,14 +764,18 @@ func (a *mobileApp) reviewWorkspaceFileTreeLayer(c *ui.Context, r *reviewState, 
 				}
 				fb.search.status(c)
 				if shown == 0 && !fb.search.busy && fb.search.err == "" {
-					if !a.preview && !strings.EqualFold(fb.searched, needle) {
-						action(c, "搜索工作区文件", func() { a.searchReviewFiles(r) })
-					} else {
-						mobileMessage(c, "没有匹配的工作区文件")
-					}
+					ui.Column(c).FillWidth().PaddingX(pageInset).Children(func() {
+						if !a.preview && !strings.EqualFold(fb.searched, needle) {
+							action(c, "搜索工作区文件", func() { a.searchReviewFiles(r) }).AlignSelf(ui.Start).PaddingX(0)
+						} else {
+							mobileMessage(c, "没有匹配的工作区文件")
+						}
+					})
 				}
 				if fb.truncated && strings.EqualFold(fb.searched, needle) {
-					mobileMessage(c, "搜索结果已截断，请缩小查询范围")
+					ui.Column(c).FillWidth().PaddingX(pageInset).Children(func() {
+						mobileMessage(c, "搜索结果已截断，请缩小查询范围")
+					})
 				}
 				return
 			}
@@ -782,16 +786,20 @@ func (a *mobileApp) reviewWorkspaceFileTreeLayer(c *ui.Context, r *reviewState, 
 				rows = flattenMobileFileTree(buildMobileFileTree(fb.files), fb.expanded)
 			}
 			if req := fb.dirRequests[""]; req != nil {
-				req.status(c)
-				if req.err != "" && (!a.model.Connected || a.model.WorkerMinor >= protocol.WorkspaceFilesMinor) {
-					action(c, "重试", func() { a.loadReviewDirectory(r, "") })
-				}
+				ui.Column(c).FillWidth().PaddingX(pageInset).Children(func() {
+					req.status(c)
+					if req.err != "" && (!a.model.Connected || a.model.WorkerMinor >= protocol.WorkspaceFilesMinor) {
+						action(c, "重试", func() { a.loadReviewDirectory(r, "") }).AlignSelf(ui.Start).PaddingX(0)
+					}
+				})
 				if req.busy || req.err != "" {
 					return
 				}
 			}
 			if len(rows) == 0 {
-				mobileMessage(c, "工作区暂无文件")
+				ui.Column(c).FillWidth().PaddingX(pageInset).Children(func() {
+					mobileMessage(c, "工作区暂无文件")
+				})
 				return
 			}
 			for _, tr := range rows {

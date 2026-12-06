@@ -751,14 +751,14 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 			description = fmt.Sprintf("%d 项待处理", r.pending)
 		}
 		n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(v.navigationHeaderOpacity(c, r.key(), r.presence)).Transform(shift).Children(func() {
-			if control(c.Key("group:" + r.groupKey)).Height(24).Grow(1).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label("分组：" + r.title).Description(description).Expanded(expanded).Children(func() {
-				n.Row(c).Grow(1).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
+			if control(c.Key("group:" + r.groupKey)).Height(24).Grow(1).MinWidth(0).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label("分组：" + r.title).Description(description).Expanded(expanded).Children(func() {
+				n.Row(c).Grow(1).MinWidth(0).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
 					angle := float32(0)
 					if !expanded {
 						angle = -90
 					}
 					inlineSymbol(c, disclosureDown, r.title, n.Font{Family: t.Font, Size: 12, Weight: 500}, 11, t.TextMuted, angle).Width(sidebarIconColumnWidth).TextAlign(n.Center)
-					n.Text(c, r.title).SingleLine().Grow(1).FontSize(12).FontWeight(500).FixedLineHeight(20)
+					n.Text(c, r.title).SingleLine().Grow(1).MinWidth(0).Ellipsis("…").TooltipWhenTruncated(r.title).FontSize(12).FontWeight(500).FixedLineHeight(20)
 				})
 				if r.pending > 0 {
 					n.Text(c, fmt.Sprint(r.pending)).Font("Menlo").FontSize(11).Width(16).Shrink(0).TextAlign(n.End).
@@ -782,14 +782,14 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 		group := n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(v.navigationHeaderOpacity(c, r.key(), r.presence)).Transform(shift)
 		v.navigationDragSource(c, group, r)
 		group.Children(func() {
-			if control(c.Key("workspace:" + w.ID)).Height(24).Grow(1).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label(w.Name).Description(description).Expanded(expanded).Children(func() {
-				n.Row(c).Grow(1).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
+			if control(c.Key("workspace:" + w.ID)).Height(24).Grow(1).MinWidth(0).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label(w.Name).Description(description).Expanded(expanded).Children(func() {
+				n.Row(c).Grow(1).MinWidth(0).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
 					angle := float32(0)
 					if v.collapsedWorkspaces[w.ID] {
 						angle = -90
 					}
 					inlineSymbol(c, disclosureDown, w.Name, n.Font{Family: t.Font, Size: 12, Weight: 500}, 11, t.TextMuted, angle).Width(sidebarIconColumnWidth).TextAlign(n.Center)
-					n.Text(c, w.Name).SingleLine().Grow(1).FontSize(12).FontWeight(500).FixedLineHeight(20).TooltipWhenTruncated(w.Name)
+					n.Text(c, w.Name).SingleLine().Grow(1).MinWidth(0).Ellipsis("…").FontSize(12).FontWeight(500).FixedLineHeight(20).TooltipWhenTruncated(w.Name)
 				})
 				n.Text(c, m.DeviceName(w.DeviceID)).FontSize(11).TextColor(t.TextMuted).PaddingStart(sidebarMetadataInset)
 				if operation := v.pendingArchiveChange(w.ID, ""); operation != nil {

@@ -85,7 +85,7 @@ func (v *View) workerUpgradeConfirmation(c *n.Context, t *n.Theme, key string, s
 				if configurationAction(c, cancel).Clicked() {
 					f.open = false
 				}
-				if configurationAction(c, confirm).Label(label).Background(t.Border).Disabled(!valid || v.Controller == nil).Clicked() {
+				if configurationAction(c, confirm).Justify(n.Center).Label(label).Background(t.Border).Disabled(!valid || v.Controller == nil).Clicked() {
 					f.open = false
 					job := app.Job{ConnectionID: key, Method: method}
 					if f.migrate {

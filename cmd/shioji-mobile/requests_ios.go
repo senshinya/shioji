@@ -459,7 +459,7 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 											label(content.Key("decision-reason"), reason, captionTextSize, p.secondary).Selectable()
 										}
 										if blocked != "" {
-											ui.Row(content.Key("blocked-path")).FillWidth().Gap(6).Padding(5, 8).Radius(8).Background(p.inset).AlignItems(ui.Center).Children(func() {
+											ui.Row(content.Key("blocked-path")).FillWidth().Gap(6).Padding(5, 8).Radius(8).Background(p.canvas).AlignItems(ui.Center).Children(func() {
 												oneLine(content.Key("blocked-label"), "受限路径", mobileToolTextSize, p.warning).FontWeight(500).Shrink(0)
 												oneLine(content.Key("blocked-value"), blocked, mobileToolTextSize, p.ink).Font(a.codeFont()).Shrink(1).Selectable()
 											})
@@ -485,7 +485,7 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 													return
 												}
 												state.permissions[choice.ID] = !state.permissions[choice.ID]
-											})
+											}).Disabled(choice.Restriction)
 										}
 									})
 								}
@@ -540,14 +540,14 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 							if err != nil {
 								label(content, err.Error(), captionTextSize, p.diffRemoved).Role(ui.RoleStatus)
 							}
-							ui.Row(content.Key("form-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
+							ui.Row(content.Key("form-actions")).Wrap().Gap(panelContentGap).AlignItems(ui.Stretch).Children(func() {
 								action(content.Key("cancel"), "取消", func() { respond("cancel", "") }).Disabled(disabled).KeepFocus()
 								action(content.Key("decline"), "拒绝", func() { respond("decline", "") }).Disabled(disabled).KeepFocus()
 								primaryAction(content.Key("confirm"), "确认表单", func() { respond("accept", "") }).
 									Grow(1).MinWidth(0).Radius(8).KeepFocus().Disabled(disabled || err != nil)
 							})
 						} else if request.Kind == "external" {
-							ui.Row(content.Key("external-actions")).Gap(panelContentGap).AlignItems(ui.Center).Children(func() {
+							ui.Row(content.Key("external-actions")).Wrap().Gap(panelContentGap).AlignItems(ui.Stretch).Children(func() {
 								action(content.Key("cancel"), "取消", func() { respond("cancel", "") }).Disabled(disabled).KeepFocus()
 								action(content.Key("decline"), "拒绝", func() { respond("decline", "") }).Disabled(disabled).KeepFocus()
 								if extURL != "" {
@@ -558,13 +558,13 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 							})
 						} else if request.Kind == "permissions" {
 							hasSelected := len(selectedPermissions()) > 0
-							ui.Row(content.Key("perm-actions")).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Row(content.Key("perm-actions")).Wrap().Gap(6).AlignItems(ui.Stretch).Children(func() {
 								filledAction(content.Key("decline"), "拒绝", p.canvas, p.ink, func() { respond("decline", "") }).
-									Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled)
+									Grow(1).Basis(0).MinWidth(84).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled)
 								filledAction(content.Key("turn"), "允许本轮", p.ink, p.canvas, func() { respond("turn", "") }).
-									Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled || !hasSelected)
+									Grow(1).Basis(0).MinWidth(96).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled || !hasSelected)
 								filledAction(content.Key("session"), "允许本会话", p.canvas, p.ink, func() { respond("session", "") }).
-									Grow(1).Basis(0).MinWidth(mobileTapSize(c)).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled || !hasSelected)
+									Grow(1).Basis(0).MinWidth(108).Padding(8, 10).Radius(8).KeepFocus().Disabled(disabled || !hasSelected)
 							})
 						} else if len(request.Questions) != 0 {
 							unanswered := false
@@ -586,9 +586,9 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 							ui.Row(content.Key("suggestions")).FillWidth().Wrap().Gap(6).Children(func() {
 								for _, s := range request.Suggestions {
 									s := s
-									filledAction(content.Key("suggestion:"+s.ID), s.Label, p.inset, p.ink, func() {
+									filledAction(content.Key("suggestion:"+s.ID), s.Label, p.canvas, p.ink, func() {
 										respond("accept", s.ID)
-									}).MinHeight(36).Padding(6, 10).Radius(8).KeepFocus().Disabled(disabled)
+									}).MinHeight(mobileTapSize(c)).Padding(6, 10).Radius(8).KeepFocus().Disabled(disabled)
 								}
 							})
 						}
@@ -826,7 +826,8 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 						}
 					}
 					if question.Secret {
-						customInput = ui.TextInputBase(body, &text).Label("自定义答案内容").Height(mobileTapSize(body)).Placeholder("输入你的答案").PaddingX(10).
+						customInput = ui.TextInputBase(body, &text).Label("自定义答案内容").MinHeight(mobileTapSize(body)).Placeholder("输入你的答案").PaddingX(10).
+							FontSize(bodyTextSize * body.Preferences().TextScale).TextColor(p.ink).PlaceholderColor(p.secondary).
 							Password().Radius(9).Background(p.canvas).OnChange(change)
 					} else {
 						customInput = mobileTextArea(body, &text, "自定义答案内容").Height(68).Placeholder("输入你的答案").

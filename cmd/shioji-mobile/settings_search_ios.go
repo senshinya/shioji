@@ -48,7 +48,11 @@ var mobileSettings = []mobileSetting{
 	{settingsAbout, "licenses", "第三方许可"},
 }
 
-func (a *mobileApp) settingsResults(c *ui.Context, query []string, version string) {
+func (a *mobileApp) settingsResults(c *ui.Context, query []string, version string, onSelect ...func(mobileSetting)) {
+	var customSelect func(mobileSetting)
+	if len(onSelect) > 0 {
+		customSelect = onSelect[0]
+	}
 	found := false
 	result := func(setting mobileSetting, value string) {
 		text := strings.ToLower(setting.title + " " + setting.group + " " + value)
@@ -81,6 +85,10 @@ func (a *mobileApp) settingsResults(c *ui.Context, query []string, version strin
 			icon = filesSymbol
 		}
 		mobileRow(row, setting.title, setting.group, value, icon, func() {
+			if customSelect != nil {
+				customSelect(setting)
+				return
+			}
 			switch setting.group {
 			case settingsAppearance:
 				a.openInputSettings(a.settings, setting.key)

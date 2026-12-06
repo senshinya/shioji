@@ -623,7 +623,7 @@ func (v *View) requestActions(c *n.Context, t *n.Theme, page requestPage, expand
 			if primary {
 				button = controlFeedback(c, n.PrimaryButton(actionKey, caption).Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(disabled || extraDisabled), requestRadius, true)
 			} else {
-				button = ghost(actionKey, caption, requestRadius).Height(processingPanelActionHeight).Disabled(disabled || extraDisabled)
+				button = ghost(actionKey, caption, requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(disabled || extraDisabled)
 			}
 			if caption != label {
 				button.Description(label)
@@ -651,7 +651,7 @@ func (v *View) requestActions(c *n.Context, t *n.Theme, page requestPage, expand
 				if i == 0 {
 					button = controlFeedback(c, n.PrimaryButton(actionKey, caption).Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(disabled), requestRadius, true)
 				} else {
-					button = ghost(actionKey, caption, requestRadius).Height(processingPanelActionHeight).Disabled(disabled)
+					button = ghost(actionKey, caption, requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(disabled)
 				}
 				if button.Clicked() {
 					v.respond(r, domain.Answer{RequestID: r.ID, Revision: r.Revision, Decision: choice.ID, Feedback: feedback})
@@ -659,7 +659,7 @@ func (v *View) requestActions(c *n.Context, t *n.Theme, page requestPage, expand
 			}
 			for _, s := range r.Suggestions {
 				s := s
-				btn := ghost(c.Key("suggest:"+s.ID), s.Label, requestRadius).Height(processingPanelActionHeight).Disabled(disabled)
+				btn := ghost(c.Key("suggest:"+s.ID), s.Label, requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(disabled)
 				if btn.Clicked() {
 					v.respond(r, domain.Answer{RequestID: r.ID, Revision: r.Revision, Decision: "accept", SuggestionID: s.ID, Feedback: feedback})
 				}

@@ -243,7 +243,7 @@ func iconAction(c *ui.Context, title, accessibleName string, before *ui.SVG, bef
 			if before != nil {
 				alignedSymbol(c, before, title, font, beforeSize, p.ink)
 			}
-			oneLine(c, title, fontSize, p.ink).FontWeight(weight).Shrink(1)
+			oneLine(c, title, fontSize, p.ink).FontWeight(weight).Shrink(1).PassThrough()
 			if after != nil {
 				alignedSymbol(c, after, title, font, afterSize, p.secondary)
 			}
