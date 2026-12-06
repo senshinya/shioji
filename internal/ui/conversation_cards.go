@@ -106,7 +106,7 @@ func systemNoticeTone(level string, t *n.Theme) (n.Color, *n.SVG) {
 
 func isBoundarySystemNotice(category string) bool {
 	switch category {
-	case "compaction", "harness_switch", "model_rerouted":
+	case "compaction", "harness_switch", "model_rerouted", "session_migration":
 		return true
 	default:
 		return false
@@ -114,9 +114,9 @@ func isBoundarySystemNotice(category string) bool {
 }
 
 // systemNoticeItem renders a centered monochrome hairline divider for session
-// or context boundaries (compaction, Agent switch, model reroute), and a
-// compact left-aligned inline event row for non-boundary notices (MCP OAuth
-// results, configuration/deprecation warnings).
+// or context boundaries (compaction, Agent switch, session migration/handoff,
+// model reroute), and a compact left-aligned inline event row for non-boundary
+// notices (MCP OAuth results, configuration/deprecation warnings).
 func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 	notice := item.SystemNotice
 	if notice == nil {
@@ -173,11 +173,11 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 	root.Children(func() {
 		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
 			n.Column(c).Grow(1).MinWidth(16).Height(1).Background(t.Border)
-			n.Row(c).Gap(6).AlignItems(n.Baseline).Shrink(0).Children(func() {
+			n.Row(c).MinWidth(0).Shrink(1).Gap(6).AlignItems(n.Baseline).Children(func() {
 				transcriptSymbol(c, icon, title, font, tone)
-				n.Text(c, title).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(tone).SingleLine()
+				n.Text(c, title).MinWidth(0).Shrink(1).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(tone).SingleLine().Ellipsis("…").TooltipWhenTruncated(title)
 				if delta := formatTokenDelta(notice.BeforeTokens, notice.AfterTokens); delta != "" {
-					n.Text(c, "· "+delta).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
+					n.Text(c, "· "+delta).Shrink(0).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
 				}
 				if notice.Trigger != "" {
 					trigLabel := notice.Trigger
@@ -187,7 +187,7 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 					case "manual":
 						trigLabel = "手动"
 					}
-					n.Text(c, "("+trigLabel+")").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
+					n.Text(c, "("+trigLabel+")").Shrink(0).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
 				}
 			})
 			n.Column(c).Grow(1).MinWidth(16).Height(1).Background(t.Border)

@@ -153,6 +153,10 @@ func TestSystemNoticeBoundaryVsInlineLayout(t *testing.T) {
 			SystemNotice: &domain.SystemNotice{Category: "harness_switch", Level: "info", Title: "已切换 Agent · Codex → Claude Code", Detail: "上下文已交接"},
 		},
 		{
+			ID: "handoff-1", TurnID: "t1", Kind: "system", Presentation: "system_notice", Final: true,
+			SystemNotice: &domain.SystemNotice{Category: "session_migration", Level: "info", Title: "跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji"},
+		},
+		{
 			ID: "hook-ok", TurnID: "t1", Kind: "activity", Final: true,
 			SystemNotice: &domain.SystemNotice{Category: "hook", Level: "info", Title: "PreToolUse · 检查通过", Detail: "hook-ok-detail"},
 		},
@@ -176,6 +180,19 @@ func TestSystemNoticeBoundaryVsInlineLayout(t *testing.T) {
 	boundary, ok := tester.Find("上下文已交接")
 	if !ok {
 		t.Fatal("missing boundary notice detail")
+	}
+	switchRect, ok := tester.Find("已切换 Agent · Codex → Claude Code")
+	if !ok {
+		t.Fatal("missing harness switch boundary title")
+	}
+	handoffRect, ok := tester.Find("跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji")
+	if !ok {
+		t.Fatal("missing cross-device handoff boundary title")
+	}
+	switchCenter := switchRect.X + switchRect.W/2
+	handoffCenter := handoffRect.X + handoffRect.W/2
+	if diff := switchCenter - handoffCenter; diff < -2 || diff > 2 {
+		t.Fatalf("expected session_migration boundary to share centered divider alignment with harness_switch: switch=%.1f handoff=%.1f", switchCenter, handoffCenter)
 	}
 	for _, tc := range []struct {
 		title, detail string
@@ -254,6 +271,15 @@ func TestCaptureSystemNoticeStyles(t *testing.T) {
 					Trigger:      "auto",
 					BeforeTokens: &beforeTok,
 					AfterTokens:  &afterTok,
+				},
+			},
+			{
+				ID: "n-handoff", TurnID: "t2", Kind: "system", Presentation: "system_notice", Final: true,
+				Text: "跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji",
+				SystemNotice: &domain.SystemNotice{
+					Category: "session_migration",
+					Level:    "info",
+					Title:    "跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji",
 				},
 			},
 			{

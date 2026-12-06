@@ -711,6 +711,7 @@ type SessionExportRequest struct {
 
 type SessionHandoffBundle struct {
 	SourceDeviceID      string              `json:"sourceDeviceId"`
+	SourceDeviceName    string              `json:"sourceDeviceName,omitempty"`
 	SourceWorkspaceID   string              `json:"sourceWorkspaceId"`
 	SourceWorkspaceName string              `json:"sourceWorkspaceName,omitempty"`
 	SourceSessionID     string              `json:"sourceSessionId"`
@@ -725,6 +726,7 @@ type SessionHandoffBundle struct {
 // portable cross-device handoff bundle.
 type SessionImportRequest struct {
 	TargetWorkspaceID string               `json:"targetWorkspaceId"`
+	TargetDeviceName  string               `json:"targetDeviceName,omitempty"`
 	Bundle            SessionHandoffBundle `json:"bundle"`
 }
 

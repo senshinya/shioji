@@ -601,6 +601,32 @@ func TestMobileBoundarySystemNoticeCentersAndAnimatesOnHarnessSwitch(t *testing.
 		t.Fatalf("expected boundary notice title centered near x=160, got rect=%+v (center=%.1f)", titleRect, center)
 	}
 
+	handoffItem := domain.Item{
+		ID:    "handoff:1",
+		Order: 3,
+		Kind:  "system",
+		Text:  "跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji",
+		SystemNotice: &domain.SystemNotice{
+			Category: "session_migration",
+			Title:    "跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji",
+			Level:    "info",
+		},
+	}
+	handoffTester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.mobileSystemNoticeItem(c, handoffItem)
+		})
+	}, 460, 120)
+	handoffTester.Frame()
+	handoffRect, ok := handoffTester.Find("跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji")
+	if !ok {
+		t.Fatalf("expected session_migration boundary title, got %v", handoffTester.Texts())
+	}
+	handoffCenter := handoffRect.X + handoffRect.W/2
+	if handoffCenter < 210 || handoffCenter > 250 {
+		t.Fatalf("expected session_migration boundary title centered near x=230, got rect=%+v (center=%.1f)", handoffRect, handoffCenter)
+	}
+
 	// Verify mid-session harness switch (ThreadID change + switch notice order <= previousOrder)
 	// still triggers the reveal entrance instead of resetting or snapping.
 	var tail replyTail

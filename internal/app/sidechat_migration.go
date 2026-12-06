@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"shioji/internal/attachments"
 	"shioji/internal/domain"
@@ -77,6 +78,7 @@ func (t AttachmentTarget) ImportSessionHandoff(ctx context.Context, targetWorksp
 	}
 	err = client.Call(ctx, "session.import", protocol.SessionImportRequest{
 		TargetWorkspaceID: targetWorkspaceID,
+		TargetDeviceName:  strings.TrimSpace(t.DeviceName),
 		Bundle:            bundle,
 	}, &out)
 	return out, err
@@ -96,6 +98,11 @@ func TransferCrossDeviceSession(ctx context.Context, src, dst AttachmentTarget, 
 	bundle, err := src.ExportSessionHandoff(ctx, sessionID)
 	if err != nil {
 		return zero, bundle, err
+	}
+	if name := strings.TrimSpace(src.DeviceName); name != "" {
+		bundle.SourceDeviceName = name
+	} else if strings.TrimSpace(bundle.SourceDeviceName) == "" && src.SSH == nil && src.dial == nil {
+		bundle.SourceDeviceName = localHostDisplayName()
 	}
 	if len(bundle.Attachments) > 0 {
 		tmpDir, err := os.MkdirTemp("", "shioji-handoff-")
@@ -122,4 +129,17 @@ func TransferCrossDeviceSession(ctx context.Context, src, dst AttachmentTarget, 
 		return zero, bundle, err
 	}
 	return imported, bundle, nil
+}
+
+func localHostDisplayName() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > len(".local") && strings.EqualFold(host[len(host)-len(".local"):], ".local") {
+		host = host[:len(host)-len(".local")]
+	}
+	return strings.TrimSpace(host)
 }

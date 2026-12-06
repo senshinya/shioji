@@ -149,7 +149,7 @@ func mobileSystemNoticeTone(level string, p colors) ui.Color {
 
 func mobileIsBoundarySystemNotice(category string) bool {
 	switch category {
-	case "compaction", "harness_switch", "model_rerouted":
+	case "compaction", "harness_switch", "model_rerouted", "session_migration":
 		return true
 	default:
 		return false

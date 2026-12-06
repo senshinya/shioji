@@ -86,12 +86,12 @@ func TestExportAndImportSessionHandoffCrossDevice(t *testing.T) {
 	src := open(t)
 	dst := open(t)
 
-	wsSrc, err := src.CreateWorkspace("Mac Studio", []string{t.TempDir()})
+	wsSrc, err := src.CreateWorkspace("shioji", []string{t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	dirDst := t.TempDir()
-	wsDst, err := dst.CreateWorkspace("MacBook Pro", []string{dirDst})
+	wsDst, err := dst.CreateWorkspace("shioji", []string{dirDst})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,12 +129,13 @@ func TestExportAndImportSessionHandoffCrossDevice(t *testing.T) {
 	if bundle.SourceDeviceID != src.DeviceID() || bundle.SourceSessionID != op.SessionID || len(bundle.Items) < 2 {
 		t.Fatalf("unexpected exported bundle: %+v", bundle)
 	}
+	bundle.SourceDeviceName = "Mac Studio"
 
 	imported, err := dst.ImportSessionHandoff(wsDst.ID, bundle, domain.LaunchContext{
 		DeviceID: dst.DeviceID(),
 		CWD:      dirDst,
 		Branch:   "main",
-	}, "codex")
+	}, "codex", "MacBook Pro")
 	if err != nil {
 		t.Fatalf("ImportSessionHandoff: %v", err)
 	}
@@ -147,5 +148,31 @@ func TestExportAndImportSessionHandoffCrossDevice(t *testing.T) {
 	}
 	if len(detail.Items) < 3 {
 		t.Fatalf("expected user + assistant + handoff notice items, got %d", len(detail.Items))
+	}
+	notice := detail.Items[len(detail.Items)-1]
+	wantTitle := "跨设备会话已交接 · Mac Studio · shioji → MacBook Pro · shioji"
+	if notice.SystemNotice == nil || notice.SystemNotice.Category != "session_migration" || notice.SystemNotice.Title != wantTitle {
+		t.Fatalf("unexpected handoff notice: %+v (want title %q)", notice.SystemNotice, wantTitle)
+	}
+	if notice.Text != wantTitle {
+		t.Fatalf("expected handoff notice Text %q, got %q", wantTitle, notice.Text)
+	}
+
+	// Fallback when device names are omitted keeps workspace names cleanly.
+	bundle.SourceDeviceName = ""
+	importedFallback, err := dst.ImportSessionHandoff(wsDst.ID, bundle, domain.LaunchContext{
+		DeviceID: dst.DeviceID(),
+		CWD:      dirDst,
+	}, "codex", "")
+	if err != nil {
+		t.Fatalf("ImportSessionHandoff fallback: %v", err)
+	}
+	detailFallback, err := dst.Session(importedFallback.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallbackNotice := detailFallback.Items[len(detailFallback.Items)-1]
+	if fallbackNotice.SystemNotice == nil || fallbackNotice.SystemNotice.Title != "跨设备会话已交接 · shioji → shioji" {
+		t.Fatalf("unexpected fallback handoff notice: %+v", fallbackNotice.SystemNotice)
 	}
 }

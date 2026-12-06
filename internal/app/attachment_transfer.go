@@ -12,6 +12,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"shioji/internal/transport"
+	"strings"
 	"time"
 )
 
@@ -54,9 +55,9 @@ func (w deadlineStreamWriter) Write(p []byte) (int, error) {
 // Transfers get their own authenticated stream so image traffic never queues
 // ahead of Stop, answers, or the event subscription.
 type AttachmentTarget struct {
-	Directory, DeviceID, WorkspaceID string
-	SSH                              *transport.SSH
-	dial                             func(context.Context) (net.Conn, error)
+	Directory, DeviceID, DeviceName, WorkspaceID string
+	SSH                                          *transport.SSH
+	dial                                         func(context.Context) (net.Conn, error)
 }
 
 // RemoteAttachmentTarget binds an authenticated execution-device stream to one
@@ -77,6 +78,7 @@ func (m *Model) AttachmentTarget(directory, workspace string) (AttachmentTarget,
 		}
 		for _, c := range m.Connections {
 			if c.ID == key {
+				target.DeviceName = strings.TrimSpace(c.Name)
 				// A managed stream owns route selection, including any healthy
 				// fallback. Do not expose a second saved route for UI preflight.
 				if target.dial == nil {
@@ -88,6 +90,7 @@ func (m *Model) AttachmentTarget(directory, workspace string) (AttachmentTarget,
 		}
 		return target, errors.New("设备连接不存在")
 	}
+	target.DeviceName = strings.TrimSpace(m.LocalDeviceName)
 	return target, nil
 }
 func (t AttachmentTarget) openStream(ctx context.Context) (net.Conn, error) {

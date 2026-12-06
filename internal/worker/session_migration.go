@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -74,7 +75,14 @@ func (s *Server) exportSessionHandoff(req protocol.SessionExportRequest) (protoc
 	if s.hasLiveActiveExecution(req.SessionID) {
 		return zero, errors.New("会话正在执行中，请等待空闲后再导出迁移")
 	}
-	return s.store.ExportSessionHandoff(req.SessionID)
+	bundle, err := s.store.ExportSessionHandoff(req.SessionID)
+	if err != nil {
+		return zero, err
+	}
+	if strings.TrimSpace(bundle.SourceDeviceName) == "" {
+		bundle.SourceDeviceName = localDeviceHostName()
+	}
+	return bundle, nil
 }
 
 // importSessionHandoff creates a new session in the target workspace on this
@@ -96,7 +104,24 @@ func (s *Server) importSessionHandoff(req protocol.SessionImportRequest) (domain
 	}
 	targetCtx := s.resolveWorkspaceLaunchContext(targetWS)
 	fallbackHarness := s.defaultHarnessID()
-	return s.store.ImportSessionHandoff(targetWS.ID, req.Bundle, targetCtx, fallbackHarness)
+	targetDeviceName := strings.TrimSpace(req.TargetDeviceName)
+	if targetDeviceName == "" {
+		targetDeviceName = localDeviceHostName()
+	}
+	return s.store.ImportSessionHandoff(targetWS.ID, req.Bundle, targetCtx, fallbackHarness, targetDeviceName)
+}
+
+func localDeviceHostName() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > len(".local") && strings.EqualFold(host[len(host)-len(".local"):], ".local") {
+		host = host[:len(host)-len(".local")]
+	}
+	return strings.TrimSpace(host)
 }
 
 func (s *Server) hasLiveActiveExecution(sessionID string) bool {

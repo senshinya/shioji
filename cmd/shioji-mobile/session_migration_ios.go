@@ -124,10 +124,20 @@ func (a *mobileApp) openSessionMigration(parent *mygo.Window, sid string) {
 			return
 		}
 		a.pageJob(w, &st.req, "session.export", protocol.SessionExportRequest{SessionID: st.session.ID}, decodePage(func(bundle protocol.SessionHandoffBundle) error {
+			if savedSrc := strings.TrimSpace(a.splitRoot().savedDevice(a.endpoint.DeviceID).Name); savedSrc != "" {
+				bundle.SourceDeviceName = savedSrc
+			} else if strings.TrimSpace(bundle.SourceDeviceName) == "" && st.sourceDevice != "" && st.sourceDevice != "Mac" {
+				bundle.SourceDeviceName = st.sourceDevice
+			}
+			targetDevName := strings.TrimSpace(a.splitRoot().savedDevice(target.deviceID).Name)
 			st.req.busy = true
 			if !targetDev.controller.Do(app.Job{
-				Method:          "session.import",
-				Input:           protocol.SessionImportRequest{TargetWorkspaceID: target.workspaceID, Bundle: bundle},
+				Method: "session.import",
+				Input: protocol.SessionImportRequest{
+					TargetWorkspaceID: target.workspaceID,
+					TargetDeviceName:  targetDevName,
+					Bundle:            bundle,
+				},
 				ConnectionEpoch: targetDev.model.ConnectionEpoch,
 				Apply: func(_ *app.Model, _ json.RawMessage, err error) {
 					st.req.busy = false
@@ -195,7 +205,7 @@ func (a *mobileApp) mobileSessionMigrationView(c *ui.Context, st *mobileMigratio
 					return
 				}
 				mobileGroupHeading(c, heading)
-				ui.Column(c.Key("mig-group:"+heading)).FillWidth().Gap(8).Children(func() {
+				ui.Column(c.Key("mig-group:" + heading)).FillWidth().Gap(8).Children(func() {
 					for _, idx := range indices {
 						idx := idx
 						t := st.targets[idx]

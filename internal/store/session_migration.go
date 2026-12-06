@@ -125,7 +125,7 @@ func (s *Store) MigrateSessionWorkspace(sessionID, targetWorkspaceID string, exp
 		Presentation: "system_notice",
 		Status:       "completed",
 		Name:         "工作区已迁移",
-		Text:         fmt.Sprintf("已从「%s」迁移至「%s」（目录：%s）", sourceWS.Name, targetWS.Name, targetContext.CWD),
+		Text:         noticeTitle,
 		Final:        true,
 		Order:        maxOrder + 1,
 		SystemNotice: &domain.SystemNotice{
@@ -230,7 +230,7 @@ func (s *Store) ExportSessionHandoff(sessionID string) (protocol.SessionHandoffB
 // ImportSessionHandoff creates a new independent session in targetWorkspaceID
 // from a cross-device handoff bundle. It preserves transcript history and
 // enables PortableFork first-turn full ContextHandoff on the target device.
-func (s *Store) ImportSessionHandoff(targetWorkspaceID string, bundle protocol.SessionHandoffBundle, targetContext domain.LaunchContext, fallbackHarness string) (domain.Session, error) {
+func (s *Store) ImportSessionHandoff(targetWorkspaceID string, bundle protocol.SessionHandoffBundle, targetContext domain.LaunchContext, fallbackHarness, targetDeviceName string) (domain.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var zero domain.Session
@@ -339,18 +339,16 @@ func (s *Store) ImportSessionHandoff(targetWorkspaceID string, bundle protocol.S
 		maxOrder = item.Order
 	}
 
-	sourceLabel := bundle.SourceWorkspaceName
-	if sourceLabel == "" {
-		sourceLabel = bundle.SourceWorkspaceID
-	}
-	handoffTitle := fmt.Sprintf("跨设备会话已交接 · %s → %s", sourceLabel, targetWS.Name)
+	sourceEndpoint := formatHandoffEndpoint(bundle.SourceDeviceName, bundle.SourceWorkspaceName, bundle.SourceWorkspaceID)
+	targetEndpoint := formatHandoffEndpoint(targetDeviceName, targetWS.Name, targetWS.ID)
+	handoffTitle := fmt.Sprintf("跨设备会话已交接 · %s → %s", sourceEndpoint, targetEndpoint)
 	notice := domain.Item{
 		ID:           domain.NewID(),
 		Kind:         "system",
 		Presentation: "system_notice",
 		Status:       "completed",
 		Name:         "跨设备会话已交接",
-		Text:         fmt.Sprintf("已从工作区「%s」交接至此设备工作区「%s」，后续对话将自动携带历史上下文继续。", sourceLabel, targetWS.Name),
+		Text:         handoffTitle,
 		Final:        true,
 		Order:        maxOrder + 1,
 		SystemNotice: &domain.SystemNotice{
@@ -369,4 +367,20 @@ func (s *Store) ImportSessionHandoff(targetWorkspaceID string, bundle protocol.S
 		return zero, err
 	}
 	return session, nil
+}
+
+func formatHandoffEndpoint(deviceName, workspaceName, workspaceID string) string {
+	dev := strings.TrimSpace(deviceName)
+	ws := strings.TrimSpace(workspaceName)
+	if ws == "" {
+		ws = strings.TrimSpace(workspaceID)
+	}
+	switch {
+	case dev != "" && ws != "":
+		return dev + " · " + ws
+	case dev != "":
+		return dev
+	default:
+		return ws
+	}
 }

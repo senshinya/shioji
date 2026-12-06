@@ -223,7 +223,7 @@ type PlanProposal struct {
 }
 
 type SystemNotice struct {
-	Category     string `json:"category,omitempty"` // model_rerouted, compaction, hook, config_warning, mcp_signin
+	Category     string `json:"category,omitempty"` // model_rerouted, compaction, harness_switch, session_migration, hook, config_warning, mcp_signin
 	Level        string `json:"level,omitempty"`    // info, warning, error
 	Title        string `json:"title,omitempty"`
 	Detail       string `json:"detail,omitempty"`

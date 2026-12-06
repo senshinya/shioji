@@ -69,9 +69,14 @@ func TestWorkerSessionMigrationSameDeviceAndCrossDevice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exportSessionHandoff failed: %v", err)
 	}
+	if wantHost := localDeviceHostName(); wantHost != "" && bundle.SourceDeviceName != wantHost {
+		t.Fatalf("expected exportSourceDeviceName=%q, got %q", wantHost, bundle.SourceDeviceName)
+	}
+	bundle.SourceDeviceName = "Mac Studio"
 	s2, wsRemote := memoryWorker(t, memoryHarness{id: "alpha"})
 	imported, err := s2.importSessionHandoff(protocol.SessionImportRequest{
 		TargetWorkspaceID: wsRemote.ID,
+		TargetDeviceName:  "MacBook Pro",
 		Bundle:            bundle,
 	})
 	if err != nil {
@@ -79,5 +84,14 @@ func TestWorkerSessionMigrationSameDeviceAndCrossDevice(t *testing.T) {
 	}
 	if imported.WorkspaceID != wsRemote.ID || imported.ID == op.SessionID || !imported.PortableFork {
 		t.Fatalf("unexpected cross-device imported session: %+v", imported)
+	}
+	detail, err := s2.store.Session(imported.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := detail.Items[len(detail.Items)-1]
+	wantTitle := "跨设备会话已交接 · Mac Studio · Target WS → MacBook Pro · " + wsRemote.Name
+	if notice.SystemNotice == nil || notice.SystemNotice.Title != wantTitle {
+		t.Fatalf("expected handoff notice title %q, got %+v", wantTitle, notice.SystemNotice)
 	}
 }
