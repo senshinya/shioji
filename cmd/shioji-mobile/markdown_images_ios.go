@@ -28,6 +28,27 @@ func (a *mobileApp) releaseMarkdownImages(session string) {
 	}
 }
 
+// resetMarkdownImageFetches cancels in-flight fetches and clears failed entries
+// when the connection epoch changes, while keeping already-decoded bitmaps so
+// reconnects do not collapse and re-expand visible images.
+func (a *mobileApp) resetMarkdownImageFetches() {
+	if a.transcriptImages == nil {
+		return
+	}
+	for key, entry := range a.transcriptImages.entries {
+		if key.session == "" {
+			continue
+		}
+		if entry.image != nil {
+			continue
+		}
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+		delete(a.transcriptImages.entries, key)
+	}
+}
+
 func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.Session, sourcePath string, options *markdown.Options, owners ...*float32) {
 	options.Image = func(c *ui.Context, dest, name string) {
 		target, _, err := mobileFileLinkTarget(sourcePath, dest)
@@ -41,13 +62,28 @@ func (a *mobileApp) bindMobileMarkdownImages(parent *mygo.Window, source domain.
 			label(c, name, captionTextSize, palette(c).secondary).Selectable()
 			return
 		}
+		scope := source.Context.CWD + "\x00" + strings.Join(source.Context.AdditionalDirectories, "\x00")
+		key := mobileImageKey{workspace: source.WorkspaceID, session: source.ID, target: target, scope: scope}
+		if source.ID != "" && source.WorkspaceID != "" && a.transcriptImages != nil && a.transcriptImages.directory == a.directory {
+			if cached := a.transcriptImages.entries[key]; cached != nil && cached.image != nil {
+				cached.used = c.Now()
+				delta := mobileImageCard(c, name, "图片已加载", cached.image, false, func() {
+					if a.transcriptImages == nil || a.transcriptImages.entries[key] != cached {
+						return
+					}
+					a.openLinkedFile(parent, source, sourcePath, &mobileLinkedPreview{target: target, file: cached.file})
+				})
+				if len(owners) > 0 && owners[0] != nil {
+					*owners[0] += delta
+				}
+				return
+			}
+		}
 		dial := a.transcriptAssetDial()
 		if dial == nil || a.directory == "" || source.ID == "" || source.WorkspaceID == "" {
 			mobileImageCard(c, name, "连接设备后读取图片", nil, false, nil)
 			return
 		}
-		scope := source.Context.CWD + "\x00" + strings.Join(source.Context.AdditionalDirectories, "\x00")
-		key := mobileImageKey{workspace: source.WorkspaceID, session: source.ID, target: target, scope: scope}
 		cache := a.imageCache()
 		routed := app.RemoteAttachmentTarget(a.model.Snapshot.DeviceID, source.WorkspaceID, dial)
 		directory := filepath.Join(a.directory, "cache", "linked-files")

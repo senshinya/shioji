@@ -28,7 +28,8 @@ func (m *Model) CanRetryMessage(id string) bool {
 		return false
 	}
 	detail := target.Details[id]
-	if !detail.Session.Status.CanSubmit() || detail.Session.ContextChanged || detail.Session.Goal.Active() || len(detail.Queue.Items) != 0 {
+	if !detail.Session.Status.CanSubmit() || detail.Session.ContextChanged || detail.Session.Goal.Active() || len(detail.Queue.Items) != 0 ||
+		detail.History != nil && (detail.History.Newer || detail.History.Invalidated) {
 		return false
 	}
 	for _, request := range detail.Requests {

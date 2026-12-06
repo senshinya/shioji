@@ -15,7 +15,7 @@ const (
 
 func latestAntigravityReply(detail domain.SessionDetail, harnessKind string) (domain.Turn, domain.Item) {
 	if harnessKind != "antigravity" || detail.Session.Archived ||
-		detail.History != nil && (detail.History.Newer || detail.History.Invalidated) {
+		detail.History != nil && (detail.History.Newer || detail.History.Invalidated && !detail.HasLoadedHistory()) {
 		return domain.Turn{}, domain.Item{}
 	}
 	var latest domain.Turn

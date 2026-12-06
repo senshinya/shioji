@@ -1014,7 +1014,7 @@ func (a *mobileApp) applyUpdates(controller *app.Controller) {
 			a.model.Snapshot.PendingRequests = mobileclient.LivePendingRequests(a.model)
 			a.model.Preferences = a.preferences.Normalized()
 			if oldEpoch != a.model.ConnectionEpoch {
-				a.releaseMarkdownImages("")
+				a.resetMarkdownImageFetches()
 				a.gitSendWait = ""
 			}
 			if a.activeDraftWindow() != nil && (a.draftOwner == nil || a.draftOwner == a) && a.model.SessionID == "" && a.model.WorkspaceID != "" {

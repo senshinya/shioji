@@ -13,9 +13,17 @@ func (m *Model) UsageLimitForSession(sid string, now time.Time) domain.Turn {
 		return domain.Turn{}
 	}
 	detail := m.Details[sid]
-	status := detail.Session.Status
-	if detail.Session.Archived || (status != domain.ExecutionFailed && status != domain.ExecutionStarting) ||
-		detail.History != nil && (detail.History.Newer || detail.History.Invalidated) {
+	session := detail.Session
+	for _, s := range m.Snapshot.Sessions {
+		if s.ID == sid {
+			session = s
+			break
+		}
+	}
+	status := session.Status
+	if session.Archived || (status != domain.ExecutionFailed && status != domain.ExecutionStarting) ||
+		(detail.Session.ThreadID != "" && session.ThreadID != "" && detail.Session.ThreadID != session.ThreadID) ||
+		detail.History != nil && (detail.History.Newer || detail.History.Invalidated && !detail.HasLoadedHistory()) {
 		return domain.Turn{}
 	}
 	var latest domain.Turn

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"math"
 	"strings"
 	"testing"
@@ -937,5 +938,396 @@ func TestMobileTransientPresentationConnectedMatchesGrace(t *testing.T) {
 	tester.Frame()
 	if connected {
 		t.Fatal("expected presentationConnected=false immediately on ConnectionUnavailable")
+	}
+}
+
+func TestMobileResumeReconnectDelegatedTailDoesNotShiftTranscript(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name          string
+		tailKind      string
+		collapseTools bool
+	}{
+		{name: "folded_tool_group", tailKind: "tool", collapseTools: true},
+		{name: "expanded_tool_group", tailKind: "tool", collapseTools: false},
+		{name: "standalone_compaction", tailKind: "compaction", collapseTools: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session := domain.Session{
+				ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "Reconnect Tail",
+				HarnessID: "codex", Status: domain.ExecutionRunning,
+			}
+			var items []domain.Item
+			var turns []domain.Turn
+			for i := 1; i <= 15; i++ {
+				tid := fmt.Sprintf("t%d", i)
+				tStart := now.Add(time.Duration(i*10) * time.Second)
+				tEnd := tStart.Add(2 * time.Second)
+				dur := int64(2000)
+				st := domain.ExecutionCompleted
+				if i == 15 {
+					st = domain.ExecutionRunning
+					tEnd = time.Time{}
+				}
+				turn := domain.Turn{ID: tid, Order: int64(i), Status: st, StartedAt: &tStart}
+				if !tEnd.IsZero() {
+					turn.CompletedAt = &tEnd
+					turn.DurationMS = &dur
+				}
+				turns = append(turns, turn)
+				order := int64(i * 4)
+				items = append(items, domain.Item{
+					ID: fmt.Sprintf("u%d", i), TurnID: tid, Order: order, Kind: "user",
+					Text: fmt.Sprintf("User prompt %d with enough text to wrap nicely", i), SentAt: &tStart, Final: true,
+				})
+				if i < 15 {
+					items = append(items, domain.Item{
+						ID: fmt.Sprintf("a%d", i), TurnID: tid, Order: order + 1, Kind: "assistant",
+						Text: fmt.Sprintf("Assistant reply %d with several words of explanation.", i), Final: true,
+					})
+					continue
+				}
+				if tc.tailKind == "tool" {
+					items = append(items, domain.Item{
+						ID: "tool-15", TurnID: tid, Order: order + 1, ActivityOrder: order + 1, Kind: "tool",
+						Presentation: "command", Name: "go test ./...", Status: "running",
+					})
+				} else {
+					items = append(items, domain.Item{
+						ID: "comp-15", TurnID: tid, Order: order + 1, ActivityOrder: order + 1, Kind: "activity",
+						Presentation: "compaction", Status: "running",
+					})
+				}
+			}
+			detail := domain.SessionDetail{
+				Session: session, Sequence: 100, HistoryLoaded: true,
+				History: &domain.HistoryWindow{First: 4, Last: 62, Older: true, LiveSequence: 100},
+				Turns:   turns,
+				Items:   items,
+			}
+			a := newAlignmentTestApp(session, detail)
+			a.controller = app.NewController("")
+			a.endpoint = mobileclient.Endpoint{DeviceID: a.model.Snapshot.DeviceID, Address: "mac.local"}
+			a.model.Snapshot.Workspaces = []domain.Workspace{{ID: "w1", DeviceID: a.model.Snapshot.DeviceID, Name: "shioji"}}
+			a.model.Snapshot.Sequence = 100
+			a.model.Snapshot.Generation = "gen-1"
+			a.model.WorkspaceID = "w1"
+			a.model.Preferences.CollapseLatestTools = tc.collapseTools
+			a.model.WorkerMinor = 45
+			a.model.Readiness = domain.Readiness{
+				State: domain.RuntimeReady, HarnessID: "codex",
+				Models: []domain.Model{{ID: "gpt-5", Name: "GPT-5", Default: true}},
+				Harnesses: []domain.HarnessInfo{{
+					ID: "codex", Name: "Codex", State: domain.RuntimeReady,
+					Models:      []domain.Model{{ID: "gpt-5", Name: "GPT-5", Default: true}},
+					Permissions: []string{"default"},
+				}},
+			}
+
+			const marker = "User prompt 15 with enough text to wrap nicely"
+			tester := ui.NewTester(func(c *ui.Context) {
+				a.conversation(c, nil, false)
+			}, 390, 760)
+			tester.Advance(time.Second)
+			base, ok := tester.Find(marker)
+			if !ok {
+				t.Fatalf("expected marker visible at bottom: %v", tester.Texts())
+			}
+			list := a.history[session.ID]
+			if !list.FollowingEnd() {
+				t.Fatal("expected transcript to follow end initially")
+			}
+
+			assertSteady := func(stage string) {
+				t.Helper()
+				pos, ok := tester.Find(marker)
+				if !ok || math.Abs(float64(pos.Y-base.Y)) > 0.5 {
+					t.Fatalf("%s shifted transcript: base.Y=%.2f got.Y=%.2f ok=%t texts=%v", stage, base.Y, pos.Y, ok, tester.Texts())
+				}
+				if !list.FollowingEnd() {
+					t.Fatalf("%s lost end following", stage)
+				}
+			}
+
+			// Resume reconnect extends past grace window so presentationConnected drops while recovering.
+			m := a.model
+			prev := m.ConnectionPhase
+			m.Connected = false
+			m.ConnectionEpoch = ""
+			m.ConnectionPhase = app.ConnectionReconnecting
+			a.connectionPhaseChanged(prev)
+			a.replyActivation++
+			tester.Frame()
+			assertSteady("reconnecting_f0")
+			for step := 1; step <= 15; step++ {
+				tester.Advance(100 * time.Millisecond)
+				assertSteady(fmt.Sprintf("reconnecting_%dms", step*100))
+			}
+			if tester.HasText("暂时无法查看回复进度") || tester.HasText("正在执行命令") || tester.HasText("正在压缩上下文") {
+				t.Fatalf("unexpected status copy during recovery: %v", tester.Texts())
+			}
+
+			// Reconnect completes through syncing, snapshot invalidation, and history refresh.
+			prev = m.ConnectionPhase
+			m.Connected = true
+			m.ConnectionPhase = app.ConnectionSyncing
+			a.connectionPhaseChanged(prev)
+			tester.Frame()
+			assertSteady("syncing_f0")
+			tester.Advance(100 * time.Millisecond)
+			assertSteady("syncing_100ms")
+
+			prev = m.ConnectionPhase
+			m.Connected = true
+			m.ConnectionEpoch = "epoch-2"
+			m.ConnectionPhase = app.ConnectionIdle
+			snap := m.Snapshot
+			snap.Sequence = 105
+			m.ApplySnapshot(snap)
+			a.connectionPhaseChanged(prev)
+			read := m.BeginHistoryRead(session.ID)
+			tester.Frame()
+			assertSteady("snapshot_f0")
+			tester.Advance(100 * time.Millisecond)
+			assertSteady("snapshot_100ms")
+
+			fresh := detail
+			fresh.Sequence = 105
+			fresh.History = &domain.HistoryWindow{First: 4, Last: 62, Older: true, LiveSequence: 105}
+			if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			assertSteady("merged_f0")
+			tester.Advance(500 * time.Millisecond)
+			assertSteady("merged_500ms")
+
+			// Hard disconnect (not recovering) must still expose the explicit disconnected progress notice.
+			prev = m.ConnectionPhase
+			m.Connected = false
+			m.ConnectionEpoch = ""
+			m.ConnectionPhase = app.ConnectionUnavailable
+			a.connectionPhaseChanged(prev)
+			tester.Frame()
+			tester.Advance(500 * time.Millisecond)
+			if !tester.HasText("暂时无法查看回复进度") {
+				t.Fatalf("expected explicit disconnected progress notice on ConnectionUnavailable, got %v", tester.Texts())
+			}
+		})
+	}
+}
+
+func TestMobileResumeReconnectAllContentTypesKeepPosition(t *testing.T) {
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+	}{
+		{name: "streaming_reasoning"},
+		{name: "pending_plan_proposal"},
+		{name: "markdown_image"},
+		{name: "expanded_session_goal"},
+		{name: "usage_limit_notice"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status := domain.ExecutionCompleted
+			if tc.name == "streaming_reasoning" {
+				status = domain.ExecutionRunning
+			} else if tc.name == "usage_limit_notice" {
+				status = domain.ExecutionFailed
+			}
+			session := domain.Session{
+				ID: "s1", WorkspaceID: "w1", ThreadID: "th1", Title: "Resume All",
+				HarnessID: "codex", Status: status,
+				Context: domain.LaunchContext{CWD: "/repo"},
+			}
+			if tc.name == "expanded_session_goal" {
+				session.Goal = &domain.Goal{
+					Objective: "Complete the full mobile reconnect audit across every transcript and dock surface",
+					State:     domain.GoalActive,
+					CreatedAt: now.Unix(),
+				}
+			}
+			var items []domain.Item
+			var turns []domain.Turn
+			for i := 1; i <= 15; i++ {
+				tid := fmt.Sprintf("t%d", i)
+				tStart := now.Add(time.Duration(i*10) * time.Second)
+				tEnd := tStart.Add(2 * time.Second)
+				dur := int64(2000)
+				st := domain.ExecutionCompleted
+				if i == 15 {
+					st = status
+					if st.Active() {
+						tEnd = time.Time{}
+					}
+				}
+				turn := domain.Turn{ID: tid, Order: int64(i), Status: st, StartedAt: &tStart}
+				if !tEnd.IsZero() {
+					turn.CompletedAt = &tEnd
+					turn.DurationMS = &dur
+				}
+				if i == 15 && tc.name == "usage_limit_notice" {
+					reset := now.Add(time.Hour)
+					turn.UsageLimit = &domain.UsageLimit{ResetAt: &reset}
+				}
+				turns = append(turns, turn)
+				order := int64(i * 4)
+				items = append(items, domain.Item{
+					ID: fmt.Sprintf("u%d", i), TurnID: tid, Order: order, Kind: "user",
+					Text: fmt.Sprintf("User prompt %d with enough text to wrap nicely", i), SentAt: &tStart, Final: true,
+				})
+				if i < 15 {
+					items = append(items, domain.Item{
+						ID: fmt.Sprintf("a%d", i), TurnID: tid, Order: order + 1, Kind: "assistant",
+						Text: fmt.Sprintf("Assistant reply %d with several words of explanation.", i), Final: true,
+					})
+					continue
+				}
+				switch tc.name {
+				case "streaming_reasoning":
+					items = append(items, domain.Item{
+						ID: "reas-15", TurnID: tid, Order: order + 1, ActivityOrder: order + 1,
+						Kind: "reasoning", Presentation: "reasoning", Name: "正在分析",
+						Text: "First paragraph of live reasoning.\n\nSecond paragraph of live reasoning with extra detail.",
+					})
+				case "pending_plan_proposal":
+					items = append(items, domain.Item{
+						ID: "plan-15", TurnID: tid, Order: order + 1, Kind: "assistant", Final: true,
+						PlanProposal: &domain.PlanProposal{
+							Title:  "Implementation Plan",
+							Status: "pending",
+							Steps:  []string{"Inspect reconnect layout"},
+						},
+					})
+				case "markdown_image":
+					items = append(items, domain.Item{
+						ID: "img-15", TurnID: tid, Order: order + 1, Kind: "assistant", Final: true,
+						Text: "Captured screenshot:\n\n![chart](docs/chart.png)",
+					})
+				default:
+					items = append(items, domain.Item{
+						ID: "a15", TurnID: tid, Order: order + 1, Kind: "assistant", Final: true,
+						Text: "Assistant reply 15 with several words of explanation.",
+					})
+				}
+			}
+			detail := domain.SessionDetail{
+				Session: session, Sequence: 100, HistoryLoaded: true,
+				History: &domain.HistoryWindow{First: 4, Last: 62, Older: true, LiveSequence: 100},
+				Turns:   turns,
+				Items:   items,
+			}
+			a := newAlignmentTestApp(session, detail)
+			a.directory = t.TempDir()
+			a.controller = app.NewController("")
+			a.endpoint = mobileclient.Endpoint{DeviceID: a.model.Snapshot.DeviceID, Address: "mac.local"}
+			a.model.Snapshot.Workspaces = []domain.Workspace{{ID: "w1", DeviceID: a.model.Snapshot.DeviceID, Name: "shioji"}}
+			a.model.Snapshot.Sequence = 100
+			a.model.Snapshot.Generation = "gen-1"
+			a.model.WorkspaceID = "w1"
+			a.model.WorkerMinor = 45
+			a.model.Readiness = domain.Readiness{
+				State: domain.RuntimeReady, HarnessID: "codex",
+				Models: []domain.Model{{ID: "gpt-5", Name: "GPT-5", Default: true}},
+				Harnesses: []domain.HarnessInfo{{
+					ID: "codex", Name: "Codex", State: domain.RuntimeReady,
+					Models:      []domain.Model{{ID: "gpt-5", Name: "GPT-5", Default: true}},
+					Permissions: []string{"default"},
+				}},
+			}
+			if tc.name == "markdown_image" {
+				bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 120, 80)))
+				cache := a.imageCache()
+				key := mobileImageKey{workspace: "w1", session: "s1", target: "docs/chart.png", scope: "/repo\x00"}
+				cache.entries[key] = &mobileImageEntry{image: bmp, epoch: a.model.ConnectionEpoch}
+			}
+
+			const marker = "User prompt 15 with enough text to wrap nicely"
+			tester := ui.NewTester(func(c *ui.Context) {
+				a.conversation(c, nil, false)
+			}, 390, 760)
+			tester.Advance(time.Second)
+			if tc.name == "expanded_session_goal" {
+				if err := tester.Click("目标摘要"); err != nil {
+					t.Fatalf("expected goal summary chip: %v (%v)", err, tester.Texts())
+				}
+				tester.Advance(time.Second)
+			}
+			base, ok := tester.Find(marker)
+			if !ok {
+				t.Fatalf("expected marker visible at bottom: %v", tester.Texts())
+			}
+			list := a.history[session.ID]
+			if !list.FollowingEnd() {
+				t.Fatal("expected transcript to follow end initially")
+			}
+
+			assertSteady := func(stage string) {
+				t.Helper()
+				pos, ok := tester.Find(marker)
+				if !ok || math.Abs(float64(pos.Y-base.Y)) > 0.5 {
+					t.Fatalf("%s shifted transcript: base.Y=%.2f got.Y=%.2f ok=%t texts=%v", stage, base.Y, pos.Y, ok, tester.Texts())
+				}
+				if !list.FollowingEnd() {
+					t.Fatalf("%s lost end following", stage)
+				}
+			}
+
+			// Step 1: Disconnect & reconnect past grace window.
+			m := a.model
+			prev := m.ConnectionPhase
+			m.Connected = false
+			m.ConnectionEpoch = ""
+			m.ConnectionPhase = app.ConnectionReconnecting
+			a.resetMarkdownImageFetches()
+			a.connectionPhaseChanged(prev)
+			a.replyActivation++
+			tester.Frame()
+			assertSteady("reconnecting_f0")
+			for step := 1; step <= 15; step++ {
+				tester.Advance(100 * time.Millisecond)
+				assertSteady(fmt.Sprintf("reconnecting_%dms", step*100))
+			}
+
+			// Step 2: Syncing -> snapshot invalidation -> history merge.
+			prev = m.ConnectionPhase
+			m.Connected = true
+			m.ConnectionPhase = app.ConnectionSyncing
+			a.connectionPhaseChanged(prev)
+			tester.Frame()
+			assertSteady("syncing_f0")
+			tester.Advance(100 * time.Millisecond)
+			assertSteady("syncing_100ms")
+
+			prev = m.ConnectionPhase
+			m.Connected = true
+			m.ConnectionEpoch = "epoch-2"
+			m.ConnectionPhase = app.ConnectionIdle
+			a.resetMarkdownImageFetches()
+			snap := m.Snapshot
+			snap.Sequence = 105
+			m.ApplySnapshot(snap)
+			a.connectionPhaseChanged(prev)
+			read := m.BeginHistoryRead(session.ID)
+			tester.Frame()
+			assertSteady("snapshot_f0")
+			tester.Advance(100 * time.Millisecond)
+			assertSteady("snapshot_100ms")
+
+			fresh := detail
+			fresh.Sequence = 105
+			fresh.History = &domain.HistoryWindow{First: 4, Last: 62, Older: true, LiveSequence: 105}
+			if err := m.MergeHistoryPage(fresh, read, true, domain.HistoryQuery{SessionID: session.ID}); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			assertSteady("merged_f0")
+			tester.Advance(500 * time.Millisecond)
+			assertSteady("merged_500ms")
+		})
 	}
 }

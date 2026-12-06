@@ -514,10 +514,10 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 		actions := func(c *ui.Context) {
 			a.requestPanels(c, w, sid, current.ID, false)
 			inputState.view(a, c.Key("child-input"), w, source, current)
-			if current.Active() && current.CanStop && a.model.Connected {
+			if current.Active() && current.CanStop {
 				action(c, "停止任务", func() {
 					a.pageJob(w, &req, "session.work.stop", protocol.WorkQuery{SessionID: sid, ID: work.ID}, nil)
-				}).Disabled(req.busy)
+				}).Disabled(req.busy || !a.model.Connected)
 			}
 			req.status(c)
 		}

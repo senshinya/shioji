@@ -427,9 +427,10 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		open = ui.Local(c.Root(), "tool:"+session.ID+":"+item.ID, func() bool { return false })
 	}
 	rs := ui.Local(c.Root(), "reasoning-state:"+session.ID+":"+item.ID, func() mobileReasoningState { return mobileReasoningState{} })
+	presentConnected := a.presentationConnected(c)
 	if streaming {
 		rs.wasLive = true
-	} else if rs.wasLive && a.model.Connected {
+	} else if rs.wasLive && presentConnected {
 		rs.wasLive = false
 		rs.collapsedByUser = false
 		if !rs.expandedByUser {
@@ -437,7 +438,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		}
 	}
 	visible := hasBody && *open
-	if streaming {
+	if streaming || (hasBody && rs.wasLive && !presentConnected && a.connectionPresentation(c).recovering()) {
 		visible = !rs.collapsedByUser
 	}
 	header := c.Key("disclosure")

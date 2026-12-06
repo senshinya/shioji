@@ -192,22 +192,23 @@ type mobileObserveStamp struct {
 }
 
 type mobileDisplayRowsStamp struct {
-	projection        *mobileTranscriptProjection
-	transcriptFirst   *mobileclient.TranscriptRow
-	transcriptLen     int
-	itemsFirst        *domain.Item
-	itemsLen          int
-	groupCount        int
-	disclosureVersion uint64
-	phase             string
-	hasStarted        bool
-	startedUnixNano   int64
-	sweepPhaseUnix    int64
-	observed          bool
-	liveCompaction    string
-	immediate         bool
-	offset            int
-	reduceMotion      bool
+	projection          *mobileTranscriptProjection
+	transcriptFirst     *mobileclient.TranscriptRow
+	transcriptLen       int
+	itemsFirst          *domain.Item
+	itemsLen            int
+	groupCount          int
+	disclosureVersion   uint64
+	phase               string
+	hasStarted          bool
+	startedUnixNano     int64
+	sweepPhaseUnix      int64
+	observed            bool
+	liveCompaction      string
+	recoveringToolGroup string
+	immediate           bool
+	offset              int
+	reduceMotion        bool
 }
 
 const (
@@ -368,27 +369,28 @@ const (
 )
 
 type mobileTranscriptDisplayRow struct {
-	kind         mobileTranscriptRowKind
-	row          mobileclient.TranscriptRow
-	baseIndex    int
-	group        mobileclient.ToolGroup
-	itemIndex    int
-	groupPos     int
-	groupLen     int
-	hasTail      bool
-	lastInGrp    bool
-	reveal       float32
-	morphP       float32
-	morph        *mobileToolGroupMorph
-	outside      bool
-	keepStatus   bool
-	hasOutgoing  bool
-	outgoingFade float32
-	outgoingSlot float32
-	gapKey       string
-	trailing     mobileToolTrailingProgress
-	sweepStart   time.Time
-	titleInfo    *conversationui.ToolTitleInfo
+	kind                  mobileTranscriptRowKind
+	row                   mobileclient.TranscriptRow
+	baseIndex             int
+	group                 mobileclient.ToolGroup
+	itemIndex             int
+	groupPos              int
+	groupLen              int
+	hasTail               bool
+	lastInGrp             bool
+	reveal                float32
+	morphP                float32
+	morph                 *mobileToolGroupMorph
+	outside               bool
+	keepStatus            bool
+	recoveringPlaceholder bool
+	hasOutgoing           bool
+	outgoingFade          float32
+	outgoingSlot          float32
+	gapKey                string
+	trailing              mobileToolTrailingProgress
+	sweepStart            time.Time
+	titleInfo             *conversationui.ToolTitleInfo
 }
 
 type transcriptToolItemKey string
@@ -829,7 +831,7 @@ func (t *mobileToolTimeline) groupRevealProgress(c *ui.Context, group mobileclie
 
 func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileTranscriptProjection, transcript []mobileclient.TranscriptRow, items []domain.Item,
 	groups map[int]mobileclient.ToolGroup, list *ui.ListState, dock ui.Element, phase string, started *time.Time, sweepPhase time.Time,
-	observed bool, liveCompaction string, immediate bool, offset int, previewTail bool, steerTool *steerToolStatus, steerOutOpacity, steerOutSlot float32) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
+	observed bool, liveCompaction, recoveringToolGroup string, immediate bool, offset int, previewTail bool, steerTool *steerToolStatus, steerOutOpacity, steerOutSlot float32) ([]mobileTranscriptDisplayRow, []int, []ui.ListReveal) {
 	var startedUnix, sweepPhaseUnix int64
 	hasStarted := started != nil && !started.IsZero()
 	if hasStarted {
@@ -839,22 +841,23 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 		sweepPhaseUnix = sweepPhase.UnixNano()
 	}
 	stamp := mobileDisplayRowsStamp{
-		projection:        projection,
-		transcriptFirst:   firstTranscriptEntry(transcript),
-		transcriptLen:     len(transcript),
-		itemsFirst:        firstTranscriptEntry(items),
-		itemsLen:          len(items),
-		groupCount:        len(groups),
-		disclosureVersion: t.disclosureVersion,
-		phase:             phase,
-		hasStarted:        hasStarted,
-		startedUnixNano:   startedUnix,
-		sweepPhaseUnix:    sweepPhaseUnix,
-		observed:          observed,
-		liveCompaction:    liveCompaction,
-		immediate:         immediate,
-		offset:            offset,
-		reduceMotion:      c.Preferences().ReduceMotion,
+		projection:          projection,
+		transcriptFirst:     firstTranscriptEntry(transcript),
+		transcriptLen:       len(transcript),
+		itemsFirst:          firstTranscriptEntry(items),
+		itemsLen:            len(items),
+		groupCount:          len(groups),
+		disclosureVersion:   t.disclosureVersion,
+		phase:               phase,
+		hasStarted:          hasStarted,
+		startedUnixNano:     startedUnix,
+		sweepPhaseUnix:      sweepPhaseUnix,
+		observed:            observed,
+		liveCompaction:      liveCompaction,
+		recoveringToolGroup: recoveringToolGroup,
+		immediate:           immediate,
+		offset:              offset,
+		reduceMotion:        c.Preferences().ReduceMotion,
 	}
 	if len(t.morphs) == 0 && len(t.motions) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && steerTool == nil && t.toolStop == nil && t.handoff == nil && t.displayValid && t.displayStamp == stamp {
 		return t.cachedDisplay, t.cachedBaseToDisp, nil
@@ -1002,22 +1005,24 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 				display[itemStart+k].groupPos = k
 				display[itemStart+k].groupLen = groupLen
 			}
-			if trailing.active && !keepTrailingOutside {
+			recoveringPlaceholder := !live && !hasOutgoing && recoveringToolGroup != "" && group.Key == recoveringToolGroup
+			if (trailing.active || recoveringPlaceholder) && !keepTrailingOutside {
 				display = append(display, mobileTranscriptDisplayRow{
-					kind:         mobileRowToolStatus,
-					row:          row,
-					baseIndex:    baseIdx,
-					group:        group,
-					groupLen:     groupLen,
-					reveal:       progress,
-					morphP:       morphP,
-					morph:        morph,
-					keepStatus:   groupKeepStatus,
-					hasOutgoing:  hasOutgoing,
-					outgoingFade: outgoingFade,
-					outgoingSlot: outgoingSlot,
-					trailing:     trailing,
-					sweepStart:   sweepStart,
+					kind:                  mobileRowToolStatus,
+					row:                   row,
+					baseIndex:             baseIdx,
+					group:                 group,
+					groupLen:              groupLen,
+					reveal:                progress,
+					morphP:                morphP,
+					morph:                 morph,
+					keepStatus:            groupKeepStatus,
+					recoveringPlaceholder: recoveringPlaceholder,
+					hasOutgoing:           hasOutgoing,
+					outgoingFade:          outgoingFade,
+					outgoingSlot:          outgoingSlot,
+					trailing:              trailing,
+					sweepStart:            sweepStart,
 				})
 			}
 			bodyEnd := len(display)
@@ -1432,6 +1437,10 @@ func (a *mobileApp) toolGroupItem(c *ui.Context, parent *mygo.Window, session do
 func (a *mobileApp) toolGroupStatus(c *ui.Context, d mobileTranscriptDisplayRow) {
 	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
+	if d.recoveringPlaceholder {
+		ui.Row(c.Key("recovering-progress")).MinHeight(lineHeight).AlignItems(ui.Center)
+		return
+	}
 	trailing := d.trailing
 	if !trailing.active {
 		return

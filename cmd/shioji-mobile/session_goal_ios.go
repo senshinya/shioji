@@ -108,7 +108,7 @@ func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Ses
 		delete(a.goalOperations, key)
 		operation = nil
 	}
-	scope := c.Key(key).Key(s.ThreadID).Key(a.model.ConnectionEpoch)
+	scope := c.Key(key).Key(s.ThreadID).Key(a.model.ConversationGeneration())
 	frame := ui.Column(scope).FillWidth().Shrink(0).Clip()
 	presenceState := ui.Local(frame, "goal-presence", func() mobileGoalPresence { return mobileGoalPresence{} })
 	if a.goalEntranceSession == key {

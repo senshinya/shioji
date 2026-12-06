@@ -495,15 +495,16 @@ func (a *mobileApp) mobileProposedPlanCard(c *ui.Context, parent *mygo.Window, s
 			a.transcriptMarkdown(c.Key("narrative"), parent, session, text, captionTextSize, nil)
 		}
 		canAct := interactive && item.Final && (plan.Status == "" || plan.Status == "pending") &&
-			a.model.Connected && session.Status.CanSubmit() && !session.Archived && !session.ReadOnlyHistory()
+			session.Status.CanSubmit() && !session.Archived && !session.ReadOnlyHistory()
 		if canAct {
+			connected := a.model.Connected
 			ui.Row(c.Key("plan-actions")).FillWidth().Wrap().Gap(6).Padding(4, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(p.line).Children(func() {
 				primaryAction(c.Key("approve"), "批准执行", func() {
 					a.mobileSendPlanReply(session, "批准计划，请开始执行。")
-				}).Grow(1).MinWidth(110).Radius(8).KeepFocus()
+				}).Grow(1).MinWidth(110).Radius(8).KeepFocus().Disabled(!connected)
 				filledAction(c.Key("approve-clear"), "清空上下文并执行", p.canvas, p.ink, func() {
 					a.mobileSendPlanReply(session, "批准计划，请清空上下文后开始执行。")
-				}).Padding(8, 10).Radius(8).KeepFocus()
+				}).Padding(8, 10).Radius(8).KeepFocus().Disabled(!connected)
 				filledAction(c.Key("revise"), "提出修改", p.canvas, p.ink, func() {
 					key := "session:" + session.ID
 					a.model.Drafts[key] = "请修改计划："

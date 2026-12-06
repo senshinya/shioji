@@ -783,6 +783,31 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			timeline.foldedHandoff[handoffKey] = true
 		}
 	}
+	recoveringDelegated := false
+	recoveringToolGroupKey := ""
+	if !presentConnected && recovering && workTurn.ID != "" && !stop.pending() && submissionCaption == "" &&
+		!toolsShowProgress && !liveEmptyReasoning && !standaloneLiveCompaction && len(transcript) >= 2 {
+		last := transcript[len(transcript)-1]
+		if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
+			if _, _, wouldBeLive := a.liveTurnStatus(sid, workTurn, detail.Requests, items, true); wouldBeLive {
+				prev := transcript[len(transcript)-2]
+				if prev.Footer == "" {
+					if group, ok := groups[prev.First]; ok && items[prev.First].TurnID == workTurn.ID {
+						if latest := mobileclient.LatestTurnActivity(items, workTurn.ID); latest != nil &&
+							slices.ContainsFunc(items[prev.First:prev.End], func(item domain.Item) bool { return item.ID == latest.ID }) {
+							recoveringDelegated = true
+							if group.Open {
+								recoveringToolGroupKey = group.Key
+							}
+						}
+					} else if compID := a.currentLiveCompaction(session, detail, items, true); compID != "" &&
+						slices.ContainsFunc(items[prev.First:prev.End], func(item domain.Item) bool { return item.ID == compID }) {
+						recoveringDelegated = true
+					}
+				}
+			}
+		}
+	}
 	if (toolsShowProgress || liveEmptyReasoning || standaloneLiveCompaction) && !stop.pending() && len(transcript) > 0 {
 		last := transcript[len(transcript)-1]
 		if last.Footer == workTurn.ID && last.Receipt.BeforeInput == "" {
@@ -806,11 +831,17 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				transcript = transcript[:len(transcript)-1]
 			}
 		}
+	} else if recoveringDelegated && len(transcript) > 0 {
+		// While reconnecting, the top banner owns recovery status and
+		// disconnectedReplyProgress renders only an empty height placeholder.
+		// Keep the trailing footer stripped when live status was delegated so
+		// recovery does not append an invisible row at the bottom of the list.
+		transcript = transcript[:len(transcript)-1]
 	}
 	// The local receipt can arrive before the Worker has published the turn.
 	// Reserve its eventual footer row while the journal catches up.
 	progressRow := -1
-	if !newer && !toolsShowProgress && !liveEmptyReasoning && !standaloneLiveCompaction && !stop.pending() {
+	if !newer && !toolsShowProgress && !liveEmptyReasoning && !standaloneLiveCompaction && !recoveringDelegated && !stop.pending() {
 		if last := len(transcript) - 1; last >= 0 && transcript[last].Footer != "" &&
 			transcript[last].Footer == workTurn.ID && transcript[last].Receipt.BeforeInput == "" {
 			progressRow = last
@@ -917,7 +948,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		steerOutSlot = 1 - steer.progress(c)
 	}
 	displayRows, baseToDisplay, toolReveals := timeline.buildDisplayRows(
-		c, projection, transcript, items, groups, state, dock, workCaption, workStart, liveSweepStart, toolsShowProgress, liveCompaction, target != "", offset, preview != nil, steerTool, steerOutOpacity, steerOutSlot,
+		c, projection, transcript, items, groups, state, dock, workCaption, workStart, liveSweepStart, toolsShowProgress, liveCompaction, recoveringToolGroupKey, target != "", offset, preview != nil, steerTool, steerOutOpacity, steerOutSlot,
 	)
 	rows := len(displayRows) + offset
 	if newer {
