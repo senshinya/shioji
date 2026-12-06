@@ -466,6 +466,7 @@ type Model struct {
 	Efforts       []string `json:"efforts"`
 	DefaultEffort string   `json:"defaultEffort"`
 	Fast          bool     `json:"fast"`
+	ContextWindow int64    `json:"contextWindow,omitempty"`
 }
 
 func (m Model) WithEfforts(levels []string) Model {

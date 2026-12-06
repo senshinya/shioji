@@ -188,10 +188,10 @@ type StartOptions struct {
 	// persisted turns in the same session for cross-harness context recall.
 	HistoryReader domain.HistoryReader
 	OnMessage     func(context.Context, IncomingMessage) error
-	Scope          *managedexec.Scope
-	OnEvent        func(domain.Event) error
-	OnStart        func(int) error
-	OnLost         func() error
+	Scope         *managedexec.Scope
+	OnEvent       func(domain.Event) error
+	OnStart       func(int) error
+	OnLost        func() error
 }
 
 // LivePermissionRuntime applies an explicit session permission selection to
@@ -199,6 +199,14 @@ type StartOptions struct {
 type LivePermissionRuntime interface {
 	ChangePermission(ctx context.Context, session domain.Session, permission string, accept func() error) error
 	PermissionRequiresRestart(config domain.RunConfig) bool
+}
+
+// ConfigReloadRuntime reports whether an idle session runtime should be
+// recreated before the next turn to pick up updated runtime-level configuration
+// (such as a model context window override). Unlike PermissionRequiresRestart,
+// an active turn is never interrupted or rejected; the reload waits until idle.
+type ConfigReloadRuntime interface {
+	NeedsConfigReload(config domain.RunConfig) bool
 }
 
 type OutputResource struct {

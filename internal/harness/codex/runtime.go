@@ -41,38 +41,40 @@ type Options struct {
 	HistoryReader    domain.HistoryReader
 }
 type Runtime struct {
-	profileID        string
-	effortHome       string
-	processEnv       []string
-	loginEvents      chan json.RawMessage
-	toolLogin        *toolServiceLogin
-	account          *domain.RuntimeAccount
-	apiPreset        *apiPreset
-	desktop          *desktopBridge
-	historyServer    *localmcp.HistoryServer
-	cmd              *exec.Cmd
-	stdin            io.WriteCloser
-	writeOnce        sync.Once
-	writeSlot        chan struct{}
-	mu               sync.Mutex
-	eventMu          sync.Mutex
-	hookRefreshMu    sync.Mutex
-	hookConfig       [32]byte
-	hookConfigKnown  bool
-	pending          map[string]chan wire.Message
-	pendingActivity  map[string]nativeCallActivity
-	done             chan struct{}
-	normalizer       *Normalizer
-	onEvent          func(domain.Event) error
-	ready            domain.Readiness
-	fastServiceTiers map[string]string
-	protocol         *protocolSupport
-	err              error
-	scope            *managedexec.Scope
-	executor         *Executor
-	managedCoverage  bool
-	quotaMu          sync.Mutex
-	lastRateLimits   *codexRateLimitSnapshot
+	profileID             string
+	effortHome            string
+	processEnv            []string
+	loginEvents           chan json.RawMessage
+	toolLogin             *toolServiceLogin
+	account               *domain.RuntimeAccount
+	apiPreset             *apiPreset
+	desktop               *desktopBridge
+	historyServer         *localmcp.HistoryServer
+	cmd                   *exec.Cmd
+	stdin                 io.WriteCloser
+	writeOnce             sync.Once
+	writeSlot             chan struct{}
+	mu                    sync.Mutex
+	eventMu               sync.Mutex
+	hookRefreshMu         sync.Mutex
+	hookConfig            [32]byte
+	hookConfigKnown       bool
+	pending               map[string]chan wire.Message
+	pendingActivity       map[string]nativeCallActivity
+	done                  chan struct{}
+	normalizer            *Normalizer
+	onEvent               func(domain.Event) error
+	ready                 domain.Readiness
+	fastServiceTiers      map[string]string
+	protocol              *protocolSupport
+	err                   error
+	scope                 *managedexec.Scope
+	executor              *Executor
+	managedCoverage       bool
+	launchedContextWindow int64
+	launchedContextKnown  bool
+	quotaMu               sync.Mutex
+	lastRateLimits        *codexRateLimitSnapshot
 }
 
 // CallError distinguishes explicit rejection from an unconfirmed external send.
@@ -666,7 +668,28 @@ func (r *Runtime) catalog(ctx context.Context) (err error) {
 	return nil
 }
 func (r *Runtime) Readiness() domain.Readiness {
-	return harness.ApplyProfileEfforts(r.effortHome, r.nativeReadiness())
+	return harness.ApplyProfileContextWindows(r.effortHome, harness.ApplyProfileEfforts(r.effortHome, r.nativeReadiness()))
+}
+
+func (r *Runtime) effectiveContextWindow(modelID string) int64 {
+	return domain.EffectiveContextWindow(r.Readiness().Models, modelID)
+}
+
+func (r *Runtime) recordLaunchedContextWindow(tokens int64) {
+	r.mu.Lock()
+	r.launchedContextWindow = tokens
+	r.launchedContextKnown = true
+	r.mu.Unlock()
+}
+
+func (r *Runtime) needsConfigReload(config domain.RunConfig) bool {
+	r.mu.Lock()
+	known, launched := r.launchedContextKnown, r.launchedContextWindow
+	r.mu.Unlock()
+	if !known {
+		return false
+	}
+	return r.effectiveContextWindow(config.Model) != launched
 }
 
 func (r *Runtime) nativeReadiness() domain.Readiness {
@@ -741,7 +764,7 @@ func (r *Runtime) create(ctx context.Context, s domain.Session, goal bool) (stri
 		} `json:"sandbox"`
 	}
 	params := wire.ThreadParams{CWD: s.Context.CWD, Model: s.Config.Model, ApprovalPolicy: approval, Sandbox: sandbox, RuntimeWorkspaceRoots: append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)}
-	configuration, err := r.executionConfig(ctx, s)
+	configuration, ctxWindow, err := r.executionConfig(ctx, s)
 	if err != nil {
 		return "", err
 	}
@@ -768,6 +791,7 @@ func (r *Runtime) create(ctx context.Context, s domain.Session, goal bool) (stri
 	if err := r.bindThread(out.Thread.ID, s.ID, true, out.Thread.Name); err != nil {
 		return "", err
 	}
+	r.recordLaunchedContextWindow(ctxWindow)
 	return out.Thread.ID, nil
 }
 func (r *Runtime) Resume(ctx context.Context, s domain.Session) error {
@@ -784,7 +808,7 @@ func (r *Runtime) Resume(ctx context.Context, s domain.Session) error {
 		} `json:"thread"`
 		CWD string `json:"cwd"`
 	}
-	configuration, err := r.executionConfig(ctx, s)
+	configuration, ctxWindow, err := r.executionConfig(ctx, s)
 	if err != nil {
 		return err
 	}
@@ -794,7 +818,11 @@ func (r *Runtime) Resume(ctx context.Context, s domain.Session) error {
 	if sourceExecutionPath(out.CWD) != s.Context.CWD || out.Thread.ID != s.ThreadID {
 		return errors.New("restored thread execution context differs")
 	}
-	return r.bindThread(s.ThreadID, s.ID, false, out.Thread.Name)
+	if err := r.bindThread(s.ThreadID, s.ID, false, out.Thread.Name); err != nil {
+		return err
+	}
+	r.recordLaunchedContextWindow(ctxWindow)
+	return nil
 }
 func (r *Runtime) bindThread(thread, session string, fresh bool, name *string) error {
 	// Response metadata precedes notifications handled after this binding.

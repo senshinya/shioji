@@ -7,6 +7,7 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -153,6 +154,17 @@ func (v *View) deviceModels(c *n.Context, t *n.Theme, key string, info domain.Ha
 						name.Tooltip(model.ID)
 					} else {
 						name.TooltipWhenTruncated(model.ID)
+					}
+					if ctxLabel := domain.FormatContextWindow(model.ContextWindow); ctxLabel != "" {
+						_, manual := info.ContextWindowOverrides[model.ID]
+						tip := "上下文窗口 " + strconv.FormatInt(model.ContextWindow, 10) + " tokens（自动探测）"
+						fg := t.TextMuted
+						if manual {
+							tip = "上下文窗口 " + strconv.FormatInt(model.ContextWindow, 10) + " tokens（手工配置）"
+							fg = t.Text
+						}
+						n.Text(c.Key("ctx-badge"), ctxLabel).FontSize(11).FixedLineHeight(18).PaddingX(6).Radius(4).
+							Background(t.Text.Alpha(.06)).TextColor(fg).Shrink(0).Tooltip(tip)
 					}
 					grip := iconButton(c, modelGrip, "调整 "+modelName(model)+" 顺序").Disabled(stale).Cursor(n.CursorGrab).Drag(deviceModelDrag{device, info.ID, model.ID}).Tooltip("拖动排序，或使用上下方向键")
 					if !row.Hovered() && !row.FocusWithin() && !grip.Dragging() {

@@ -22,6 +22,8 @@ type deviceAgentEditor struct {
 	effortDrafts            map[string]*app.ProfileEffortDraft
 	effortModel             string
 	effortError             string
+	contextWindowDrafts     map[string]*app.ProfileContextWindowDraft
+	contextWindowError      string
 	profileAnchor           string
 	revealProfile           bool
 	focusProfileEntry       bool

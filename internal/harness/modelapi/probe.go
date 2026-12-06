@@ -17,12 +17,13 @@ const (
 	anthropicFastModeBeta  = "fast-mode-2026-02-01"
 )
 
-// AnthropicCapabilities carries declared effort independently of the Fast probe.
+// AnthropicCapabilities carries declared effort and context window independently of the Fast probe.
 type AnthropicCapabilities struct {
 	Probed        bool     `json:"probed"`
 	Efforts       []string `json:"efforts"`
 	DefaultEffort string   `json:"defaultEffort,omitempty"`
 	Fast          bool     `json:"fast,omitempty"`
+	ContextWindow int64    `json:"contextWindow,omitempty"`
 }
 
 func ProbeAnthropic(ctx context.Context, in domain.APIConfiguration) AnthropicCapabilities {
@@ -43,6 +44,7 @@ func ProbeAnthropic(ctx context.Context, in domain.APIConfiguration) AnthropicCa
 	return AnthropicCapabilities{
 		Probed: fastConclusive, Fast: fast,
 		Efforts: gateway.Efforts, DefaultEffort: gateway.DefaultEffort,
+		ContextWindow: gateway.ContextWindow,
 	}
 }
 

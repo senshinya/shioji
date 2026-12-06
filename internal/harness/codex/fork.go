@@ -38,7 +38,11 @@ func (r *Runtime) forkThread(ctx context.Context, source domain.Session, turn st
 	if meta.Thread.ID != source.ThreadID || sourceExecutionPath(meta.Thread.CWD) != source.Context.CWD {
 		return "", errors.New("源线程与会话的执行目录不一致")
 	}
-	params := map[string]any{"threadId": source.ThreadID, "excludeTurns": true, "deferGoalContinuation": true, "config": map[string]any{"thread_unload_delay_secs": 0}}
+	forkConfig := map[string]any{"thread_unload_delay_secs": 0}
+	if ctxWindow := r.effectiveContextWindow(source.Config.Model); ctxWindow > 0 {
+		forkConfig["model_context_window"] = ctxWindow
+	}
+	params := map[string]any{"threadId": source.ThreadID, "excludeTurns": true, "deferGoalContinuation": true, "config": forkConfig}
 	if before {
 		params["beforeTurnId"] = turn
 	} else if turn != "" {

@@ -273,6 +273,12 @@ func (a Adapter) environment(ctx context.Context) ([]string, error) {
 	return env, err
 }
 
+func (r *adapterRuntime) NeedsConfigReload(config domain.RunConfig) bool {
+	return r.Runtime.needsConfigReload(config)
+}
+
+var _ harness.ConfigReloadRuntime = (*adapterRuntime)(nil)
+
 func (r *adapterRuntime) PendingOperations() int {
 	r.Runtime.mu.Lock()
 	n := len(r.Runtime.pendingActivity)

@@ -229,7 +229,11 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 			if len(models) > 0 && selectedAPI == modelAPI && api.Endpoint == modelEndpoint && api.Credential == modelKey {
 				profileFormChoice(c, "模型列表", "选择模型", func(menu *ui.Menu) {
 					for _, model := range models {
-						menuChoice(menu, model.ID, model.ID == api.Model, func() { api.Model = model.ID; models = nil })
+						title := model.ID
+						if ctxLabel := domain.FormatContextWindow(model.ContextWindow); ctxLabel != "" {
+							title += " · " + ctxLabel
+						}
+						menuChoice(menu, title, model.ID == api.Model, func() { api.Model = model.ID; models = nil })
 					}
 				}).Disabled(busy)
 			} else {

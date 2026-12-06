@@ -775,7 +775,12 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 	}
 	settingsEpoch, accountEpoch := "", ""
 	effortModel := ""
+	if tab == "模型" && detailID != "" {
+		effortModel = detailID
+	}
 	effortDrafts := make(map[string]*app.ProfileEffortDraft)
+	contextWindowDrafts := make(map[string]*app.ProfileContextWindowDraft)
+	contextWindowError := ""
 	loadSettings := func(discard bool) {
 		epoch := a.model.ConnectionEpoch
 		settingsEpoch = epoch
@@ -901,8 +906,21 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				}
 			case "模型":
 				a.agentModels(c, w, draftKey[0], current, req.busy || authBusy, refetch)
-				if a.model.WorkerMinor >= protocol.ProfileEffortsMinor && !a.preview {
+				if a.model.WorkerMinor >= protocol.ProfileEffortsMinor {
 					mobileProfileEfforts(c, current, &effortModel, effortDrafts, blocked || authBusy, func(in protocol.ProfileEffortInput) {
+						if a.preview {
+							if agent.EffortOverrides == nil {
+								agent.EffortOverrides = map[string][]string{}
+							}
+							if in.Efforts == nil {
+								delete(agent.EffortOverrides, in.Model)
+							} else {
+								agent.EffortOverrides[in.Model] = slices.Clone(*in.Efforts)
+							}
+							delete(effortDrafts, in.Model)
+							w.Invalidate()
+							return
+						}
 						epoch := a.model.ConnectionEpoch
 						a.pageJob(w, &req, "runtime.profile.effort", in, decodePage(func(out protocol.AgentSetupResult) error {
 							if a.model.ConnectionEpoch != epoch {
@@ -912,6 +930,44 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 								return fmt.Errorf("设备未确认推理档位修改")
 							}
 							delete(effortDrafts, in.Model)
+							out.Readiness.Sessions = a.model.Readiness.Sessions
+							a.model.Readiness = out.Readiness
+							a.model.RefreshDevices()
+							return nil
+						}))
+					})
+				}
+				if a.model.WorkerMinor >= protocol.ProfileContextWindowMinor {
+					mobileProfileContextWindow(c, current, &effortModel, contextWindowDrafts, &contextWindowError, blocked || authBusy, func(in protocol.ProfileContextWindowInput) {
+						if a.preview {
+							if agent.ContextWindowOverrides == nil {
+								agent.ContextWindowOverrides = map[string]int64{}
+							}
+							if in.ContextWindow == nil {
+								delete(agent.ContextWindowOverrides, in.Model)
+							} else {
+								agent.ContextWindowOverrides[in.Model] = *in.ContextWindow
+								for idx := range agent.Models {
+									if agent.Models[idx].ID == in.Model {
+										agent.Models[idx].ContextWindow = *in.ContextWindow
+									}
+								}
+							}
+							delete(contextWindowDrafts, in.Model)
+							contextWindowError = ""
+							w.Invalidate()
+							return
+						}
+						epoch := a.model.ConnectionEpoch
+						a.pageJob(w, &req, "runtime.profile.context_window", in, decodePage(func(out protocol.AgentSetupResult) error {
+							if a.model.ConnectionEpoch != epoch {
+								return fmt.Errorf("连接已变化，请刷新模型以确认保存结果")
+							}
+							if !out.Ready || !applyAgent(domain.Readiness{Harnesses: out.Catalog}) {
+								return fmt.Errorf("设备未确认上下文窗口修改")
+							}
+							delete(contextWindowDrafts, in.Model)
+							contextWindowError = ""
 							out.Readiness.Sessions = a.model.Readiness.Sessions
 							a.model.Readiness = out.Readiness
 							a.model.RefreshDevices()

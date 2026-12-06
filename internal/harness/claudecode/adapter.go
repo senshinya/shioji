@@ -395,6 +395,9 @@ func applyCapabilities(ready domain.Readiness, config configuration, apiCaps mod
 			}
 			model = model.WithEfforts(claudeEffortLevels(apiCaps.Efforts))
 		}
+		if domain.ValidContextWindow(apiCaps.ContextWindow) {
+			model.ContextWindow = apiCaps.ContextWindow
+		}
 		ready.Models[0] = model
 	}
 	return ready
@@ -424,7 +427,7 @@ func (a Adapter) resolveCapabilities(ctx context.Context, config configuration, 
 		}()
 	}
 	wg.Wait()
-	if sdkCaps.Probed || apiCaps.Probed || apiCaps.Efforts != nil {
+	if sdkCaps.Probed || apiCaps.Probed || apiCaps.Efforts != nil || apiCaps.ContextWindow > 0 {
 		saveCapabilitiesCache(a.home, cachedCapabilities{
 			Endpoint:       config.Endpoint,
 			Model:          config.Model,

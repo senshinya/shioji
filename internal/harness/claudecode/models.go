@@ -27,7 +27,7 @@ const (
 	permissionYOLO        = "yolo"
 
 	capabilitiesCacheFile    = "capabilities.json"
-	capabilitiesCacheVersion = 3
+	capabilitiesCacheVersion = 4
 	accountProbeTTL          = 5 * time.Minute
 )
 

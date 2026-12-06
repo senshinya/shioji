@@ -71,6 +71,9 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 		}
 		replace := harnessChanged || permissionRestart
 		if !harnessChanged {
+			if reload, ok := r.(harness.ConfigReloadRuntime); ok {
+				replace = replace || reload.NeedsConfigReload(d.Session.Config)
+			}
 			if pending, ok := r.(harness.PendingRuntime); ok {
 				replace = replace || pending.PendingOperations() != 0
 			}

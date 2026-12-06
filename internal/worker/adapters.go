@@ -212,6 +212,9 @@ func (s *Server) runtimeProfiles(sessions []string, allAdapters bool) domain.Rea
 			if profile.Authorized && profile.SupportsEffortOverrides() {
 				info.EffortOverrides, _ = harness.ReadProfileEfforts(s.agentProfileHome(id))
 			}
+			if profile.Authorized && profile.SupportsContextWindowOverrides() {
+				info.ContextWindowOverrides, _ = harness.ReadProfileContextWindows(s.agentProfileHome(id))
+			}
 			if profile.Icon != "" {
 				info.Icon = profile.Icon
 			}

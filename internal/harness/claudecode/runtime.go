@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,63 +31,65 @@ import (
 var agentSDKBridge string
 
 type runtime struct {
-	opts                harness.StartOptions
-	subscription        bool
-	ready               domain.Readiness
-	config              configuration
-	sdkCaps             sdkCapabilities
-	binary, home        string
-	configDir           string
-	sharedMCPDir        string
-	externalHome        string
-	userHome            string
-	privateProfiles     string
-	version             string
-	catalogVersion      string
-	node, sdk           string
-	env                 []string
-	title               bool
-	mu                  sync.Mutex
-	writeMu             sync.Mutex
-	process             *exec.Cmd
-	input               io.WriteCloser
-	stopProxy           func()
-	done                chan struct{}
-	stopOnce            sync.Once
-	session             domain.Session
-	launchedPermission  string
-	turn                *activeTurn
-	lastResult          completedResult
-	canCompact          atomic.Bool
-	approvals           map[string]approval
-	closing             bool
-	flushErr            error
-	mcp                 map[string]mcpObservation
-	mcpRevision         string
-	goalServer          *goalServer
-	historyServer       *localmcp.HistoryServer
-	work                map[string]domain.WorkActivity
-	workRunIDs          map[string]string
-	foregroundWork      map[string]foregroundWorkInfo
-	workCalls           map[string]string
-	workPlan            map[string]bool
-	workPermission      map[string]string
-	workTools           map[string]map[string]domain.Item
-	workOutputs         map[string]*backgroundOutput
-	pollingWorkOutput   bool
-	workOutputFailed    bool
-	workReplies         map[string]chan bool
-	settledWork         map[string]settledWorkInfo
-	settledWorkOrder    []string
-	pendingWork         []pendingWorkNotification
-	lateToolTurns       []lateToolTurn
-	taskList            taskListState
-	lastQuota           *domain.QuotaSnapshot
-	overageIncludedName string
-	usageReplies        map[string]chan json.RawMessage
+	opts                  harness.StartOptions
+	subscription          bool
+	ready                 domain.Readiness
+	config                configuration
+	sdkCaps               sdkCapabilities
+	binary, home          string
+	configDir             string
+	sharedMCPDir          string
+	externalHome          string
+	userHome              string
+	privateProfiles       string
+	version               string
+	catalogVersion        string
+	node, sdk             string
+	env                   []string
+	title                 bool
+	mu                    sync.Mutex
+	writeMu               sync.Mutex
+	process               *exec.Cmd
+	input                 io.WriteCloser
+	stopProxy             func()
+	done                  chan struct{}
+	stopOnce              sync.Once
+	session               domain.Session
+	launchedPermission    string
+	launchedContextWindow int64
+	turn                  *activeTurn
+	lastResult            completedResult
+	canCompact            atomic.Bool
+	approvals             map[string]approval
+	closing               bool
+	flushErr              error
+	mcp                   map[string]mcpObservation
+	mcpRevision           string
+	goalServer            *goalServer
+	historyServer         *localmcp.HistoryServer
+	work                  map[string]domain.WorkActivity
+	workRunIDs            map[string]string
+	foregroundWork        map[string]foregroundWorkInfo
+	workCalls             map[string]string
+	workPlan              map[string]bool
+	workPermission        map[string]string
+	workTools             map[string]map[string]domain.Item
+	workOutputs           map[string]*backgroundOutput
+	pollingWorkOutput     bool
+	workOutputFailed      bool
+	workReplies           map[string]chan bool
+	settledWork           map[string]settledWorkInfo
+	settledWorkOrder      []string
+	pendingWork           []pendingWorkNotification
+	lateToolTurns         []lateToolTurn
+	taskList              taskListState
+	lastQuota             *domain.QuotaSnapshot
+	overageIncludedName   string
+	usageReplies          map[string]chan json.RawMessage
 }
 
 var _ harness.LivePermissionRuntime = (*runtime)(nil)
+var _ harness.ConfigReloadRuntime = (*runtime)(nil)
 
 type activeTurn struct {
 	turn             domain.Turn
@@ -250,7 +253,7 @@ type frame struct {
 func (r *runtime) Readiness() domain.Readiness {
 	ready := r.ready
 	ready.Capabilities.Compact = r.canCompact.Load()
-	return harness.ApplyProfileEfforts(r.home, ready)
+	return harness.ApplyProfileContextWindows(r.home, harness.ApplyProfileEfforts(r.home, ready))
 }
 func (r *runtime) Done() <-chan struct{} { return r.done }
 func (r *runtime) Stopped() bool {
@@ -312,6 +315,30 @@ func (r *runtime) Validate(c domain.RunConfig) error {
 		}
 	}
 	return nil
+}
+func (r *runtime) resolvedModelID(model string) string {
+	if !r.subscription {
+		return r.config.Model
+	}
+	if model != "" {
+		return model
+	}
+	if len(r.ready.Models) > 0 {
+		return r.ready.Models[0].ID
+	}
+	return ""
+}
+func (r *runtime) effectiveContextWindow(model string) int64 {
+	return domain.EffectiveContextWindow(r.Readiness().Models, r.resolvedModelID(model))
+}
+func (r *runtime) NeedsConfigReload(config domain.RunConfig) bool {
+	r.mu.Lock()
+	process, launched := r.process, r.launchedContextWindow
+	r.mu.Unlock()
+	if process == nil {
+		return false
+	}
+	return r.effectiveContextWindow(config.Model) != launched
 }
 func (r *runtime) PermissionRequiresRestart(config domain.RunConfig) bool {
 	r.mu.Lock()
@@ -427,6 +454,14 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		export = append(export, "CLAUDE_CONFIG_DIR="+r.home, "ANTHROPIC_BASE_URL="+endpoint, "ANTHROPIC_API_KEY="+token,
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
 	}
+	ctxWindow := r.effectiveContextWindow(s.Config.Model)
+	if ctxWindow > 0 {
+		export = slices.DeleteFunc(export, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "CLAUDE_CODE_MAX_CONTEXT_TOKENS"
+		})
+		export = append(export, "CLAUDE_CODE_MAX_CONTEXT_TOKENS="+strconv.FormatInt(ctxWindow, 10))
+	}
 	allowed := append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)
 	readable := slices.Clone(allowed)
 	additional := slices.Clone(s.Context.AdditionalDirectories)
@@ -516,7 +551,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		r.mu.Unlock()
 		return errors.New("无法启动 Claude Code")
 	}
-	r.process, r.input, r.session, r.launchedPermission, r.stopProxy = process, input, s, permission, stopProxy
+	r.process, r.input, r.session, r.launchedPermission, r.launchedContextWindow, r.stopProxy = process, input, s, permission, ctxWindow, stopProxy
 	tools = r.withHistoryMCPLocked(tools)
 	r.mu.Unlock()
 

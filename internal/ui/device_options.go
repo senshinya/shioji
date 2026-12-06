@@ -67,6 +67,7 @@ func (e *deviceAgentEditor) edit(info domain.HarnessInfo) {
 	e.path = e.paths[info.ID]
 	e.draft = newRuntimeOptionDraft(e.options[info.ID])
 	e.effortDrafts, e.effortModel, e.effortError = nil, "", ""
+	e.contextWindowDrafts, e.contextWindowError = nil, ""
 	e.draft.login = info.Profile != nil && info.Profile.Mode == domain.AgentProfileAPI || info.CanRepairRuntime()
 	e.error = ""
 }

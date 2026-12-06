@@ -28,24 +28,32 @@ func (r *Runtime) historyServerConfig() map[string]any {
 		"http_headers": map[string]string{"Authorization": r.historyServer.AuthHeader()},
 	}
 }
-func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[string]any, error) {
+func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[string]any, int64, error) {
+	ctxWindow := r.effectiveContextWindow(s.Config.Model)
 	if r.executor == nil {
+		var configuration map[string]any
 		if hs := r.historyServerConfig(); hs != nil {
-			return map[string]any{"mcp_servers": map[string]any{localmcp.HistoryServiceName: hs}}, nil
+			configuration = map[string]any{"mcp_servers": map[string]any{localmcp.HistoryServiceName: hs}}
 		}
-		return nil, nil
+		if ctxWindow > 0 {
+			if configuration == nil {
+				configuration = make(map[string]any)
+			}
+			configuration["model_context_window"] = ctxWindow
+		}
+		return configuration, ctxWindow, nil
 	}
 	if r.scope == nil || r.scope.Session != s.ID {
-		return nil, errors.New("execution environment belongs to another session")
+		return nil, 0, errors.New("execution environment belongs to another session")
 	}
 	var result struct{ Config map[string]json.RawMessage }
 	if err := r.call(ctx, "config/read", map[string]any{"cwd": s.Context.CWD, "includeLayers": false}, &result); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var servers map[string]map[string]json.RawMessage
 	if raw := result.Config["mcp_servers"]; len(raw) > 0 {
 		if err := json.Unmarshal(raw, &servers); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	coverage := true
@@ -93,7 +101,10 @@ func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[st
 	if len(overrides) > 0 {
 		configuration["mcp_servers"] = overrides
 	}
-	return configuration, nil
+	if ctxWindow > 0 {
+		configuration["model_context_window"] = ctxWindow
+	}
+	return configuration, ctxWindow, nil
 }
 func (r *Runtime) ManagedCoverage() bool { return r.executor != nil && r.managedCoverage }
 func sourceExecutionPath(value string) string {

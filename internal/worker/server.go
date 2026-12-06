@@ -695,6 +695,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.changeProfileEffort(in)
+	case "runtime.profile.context_window":
+		in, err := decode[protocol.ProfileContextWindowInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.changeProfileContextWindow(in)
 	case "runtime.profile.models":
 		in, err := decode[protocol.ProfileModelInput](body)
 		if err != nil {

@@ -42,23 +42,24 @@ type HarnessDescriptor struct {
 	ProfileOnly bool   `json:"profileOnly,omitempty"`
 }
 type HarnessInfo struct {
-	EffortOverrides   map[string][]string  `json:"effortOverrides,omitempty"`
-	Profile           *AgentProfile        `json:"profile,omitempty"`
-	SystemProfile     bool                 `json:"systemProfile,omitempty"`
-	ProfileModes      []AgentProfileMode   `json:"profileModes,omitempty"`
-	Account           *RuntimeAccount      `json:"account,omitempty"`
-	Configured        bool                 `json:"configured"`
-	Installation      *RuntimeInstallation `json:"installation,omitempty"`
-	ID                string               `json:"id"`
-	Name              string               `json:"name"`
-	Icon              string               `json:"icon,omitempty"`
-	State             ReadinessState       `json:"state"`
-	Error             string               `json:"error,omitempty"`
-	Models            []Model              `json:"models,omitempty"`
-	Permissions       []string             `json:"permissions,omitempty"`
-	PermissionChoices []OptionChoice       `json:"permissionChoices,omitempty"`
-	Plan              bool                 `json:"plan"`
-	Capabilities      HarnessCapabilities  `json:"capabilities"`
+	EffortOverrides        map[string][]string  `json:"effortOverrides,omitempty"`
+	ContextWindowOverrides map[string]int64     `json:"contextWindowOverrides,omitempty"`
+	Profile                *AgentProfile        `json:"profile,omitempty"`
+	SystemProfile          bool                 `json:"systemProfile,omitempty"`
+	ProfileModes           []AgentProfileMode   `json:"profileModes,omitempty"`
+	Account                *RuntimeAccount      `json:"account,omitempty"`
+	Configured             bool                 `json:"configured"`
+	Installation           *RuntimeInstallation `json:"installation,omitempty"`
+	ID                     string               `json:"id"`
+	Name                   string               `json:"name"`
+	Icon                   string               `json:"icon,omitempty"`
+	State                  ReadinessState       `json:"state"`
+	Error                  string               `json:"error,omitempty"`
+	Models                 []Model              `json:"models,omitempty"`
+	Permissions            []string             `json:"permissions,omitempty"`
+	PermissionChoices      []OptionChoice       `json:"permissionChoices,omitempty"`
+	Plan                   bool                 `json:"plan"`
+	Capabilities           HarnessCapabilities  `json:"capabilities"`
 }
 
 // HasSystemProfile also recognizes native configurations reported by workers
@@ -109,6 +110,10 @@ type AgentProfile struct {
 
 func (p AgentProfile) SupportsEffortOverrides() bool {
 	return IsCustomAgent(p.HarnessID) || p.HarnessID == "codex" || p.HarnessID == AgentClaude
+}
+
+func (p AgentProfile) SupportsContextWindowOverrides() bool {
+	return p.SupportsEffortOverrides()
 }
 
 type OptionChoice struct {

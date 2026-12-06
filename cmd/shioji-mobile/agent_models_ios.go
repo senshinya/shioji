@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -10,6 +11,8 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
+
+var mobileContextWindowPresets = []int64{128_000, 200_000, 1_000_000}
 
 const modelFavoritePath = "M12 3l2.8 5.67 6.26.91-4.53 4.41 1.07 6.24L12 17.29l-5.6 2.94 1.07-6.24-4.53-4.41 6.26-.91Z"
 
@@ -23,6 +26,24 @@ func mobileModelName(model domain.Model) string {
 		return model.Name
 	}
 	return model.ID
+}
+
+func mobileModelSubtitle(agent domain.HarnessInfo, model domain.Model) string {
+	ctxLabel := domain.FormatContextWindow(model.ContextWindow)
+	if ctxLabel != "" {
+		if _, manual := agent.ContextWindowOverrides[model.ID]; manual {
+			ctxLabel = "上下文 " + ctxLabel + "（手工）"
+		} else {
+			ctxLabel = "上下文 " + ctxLabel
+		}
+	}
+	if model.Default && ctxLabel != "" {
+		return "默认 · " + ctxLabel
+	}
+	if model.Default {
+		return "默认"
+	}
+	return ctxLabel
 }
 
 func mobileProfileEfforts(c *ui.Context, agent domain.HarnessInfo, selected *string, drafts map[string]*app.ProfileEffortDraft, disabled bool, save func(protocol.ProfileEffortInput)) {
@@ -48,24 +69,100 @@ func mobileProfileEfforts(c *ui.Context, agent domain.HarnessInfo, selected *str
 			}
 		}).Disabled(disabled)
 	}
-	field := profileFormInput(c.Key(model.ID), "推理档位", "用逗号分隔", &draft.Text).Disabled(disabled)
+	var field ui.Element
+	plainFormRow(c.Key("effort-row:"+model.ID), "推理档位", func() {
+		field = profileFormInput(c.Key(model.ID), "推理档位", "用逗号分隔", &draft.Text).Disabled(disabled)
+	})
 	if !disabled && field.Submitted() && !field.Composing() && draft.Changed() {
 		save(draft.Input(agent.ID, model.ID, false))
 	}
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+	ui.Row(c.Key("effort-status:" + model.ID)).AlignItems(ui.Center).Gap(6).Children(func() {
 		mode := "自动"
 		if draft.Manual() {
 			mode = "手工配置"
 		}
-		ui.Column(c).Grow(1).Children(func() { oneLine(c, mode, captionTextSize, palette(c).secondary) })
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() { oneLine(c, mode, captionTextSize, palette(c).secondary) })
 		if draft.Changed() {
-			action(c, "撤销", func() { *draft = app.ProfileEffortDraft{} }).Disabled(disabled)
+			action(c, "撤销", func() { *draft = app.ProfileEffortDraft{} }).PaddingX(8).Disabled(disabled)
 		}
 		if draft.Manual() {
-			action(c, "恢复自动", func() { save(draft.Input(agent.ID, model.ID, true)) }).Disabled(disabled)
+			action(c, "恢复自动", func() { save(draft.Input(agent.ID, model.ID, true)) }).PaddingX(8).Disabled(disabled)
 		}
-		action(c, "保存档位", func() { save(draft.Input(agent.ID, model.ID, false)) }).Disabled(disabled || draft.Manual() && !draft.Changed())
+		action(c, "保存档位", func() { save(draft.Input(agent.ID, model.ID, false)) }).PaddingX(8).Disabled(disabled || draft.Manual() && !draft.Changed())
 	})
+}
+
+func mobileProfileContextWindow(c *ui.Context, agent domain.HarnessInfo, selected *string, drafts map[string]*app.ProfileContextWindowDraft, errText *string, disabled bool, save func(protocol.ProfileContextWindowInput)) {
+	if agent.Profile == nil || !agent.Profile.Authorized || !agent.Profile.SupportsContextWindowOverrides() || len(agent.Models) == 0 {
+		return
+	}
+	i := slices.IndexFunc(agent.Models, func(model domain.Model) bool { return model.ID == *selected })
+	if i < 0 {
+		i = max(0, slices.IndexFunc(agent.Models, func(model domain.Model) bool { return model.Default }))
+	}
+	model := agent.Models[i]
+	disabled = disabled || agent.State != domain.RuntimeReady
+	draft := drafts[model.ID]
+	if draft == nil {
+		draft = &app.ProfileContextWindowDraft{}
+		drafts[model.ID] = draft
+	}
+	draft.Sync(agent, model)
+	submit := func() {
+		in, err := draft.Input(agent.ID, model.ID, false)
+		if err != nil {
+			*errText = err.Error()
+			return
+		}
+		*errText = ""
+		save(in)
+	}
+	var field ui.Element
+	plainFormRow(c.Key("ctx-row:"+model.ID), "上下文窗口", func() {
+		field = profileFormInput(c.Key("ctx:"+model.ID), "上下文窗口", "200000 / 1M", &draft.Text).Disabled(disabled)
+	})
+	if !disabled && field.Submitted() && !field.Composing() && draft.Changed() {
+		submit()
+	}
+	ui.Row(c.Key("ctx-presets:"+model.ID)).AlignItems(ui.Center).Gap(6).Margin(2, 0, 0).Children(func() {
+		parsed, parsedErr := domain.ParseContextWindow(draft.Text)
+		for _, preset := range mobileContextWindowPresets {
+			label := domain.FormatContextWindow(preset)
+			btn := action(c.Key("preset:"+label), label, func() {
+				draft.Text = strconv.FormatInt(preset, 10)
+				*errText = ""
+			}).PaddingX(10).Disabled(disabled)
+			if parsedErr == nil && parsed == preset {
+				btn.Background(palette(c).inset).Radius(cardRadius)
+			}
+		}
+	})
+	ui.Row(c.Key("ctx-status:" + model.ID)).AlignItems(ui.Center).Gap(6).Children(func() {
+		mode := "自动"
+		if draft.Manual() {
+			mode = "手工 · " + domain.FormatContextWindow(model.ContextWindow)
+		} else if label := domain.FormatContextWindow(model.ContextWindow); label != "" {
+			mode = "自动 · 网关 " + label
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() { oneLine(c, mode, captionTextSize, palette(c).secondary) })
+		if draft.Changed() {
+			action(c, "撤销", func() {
+				*draft = app.ProfileContextWindowDraft{}
+				*errText = ""
+			}).PaddingX(8).Disabled(disabled)
+		}
+		if draft.Manual() {
+			action(c, "恢复自动", func() {
+				*errText = ""
+				in, _ := draft.Input(agent.ID, model.ID, true)
+				save(in)
+			}).PaddingX(8).Disabled(disabled)
+		}
+		action(c, "保存窗口", submit).PaddingX(8).Disabled(disabled || !draft.Changed())
+	})
+	if *errText != "" {
+		mobileMessage(c, *errText)
+	}
 }
 
 func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, agent domain.HarnessInfo, busy bool, refresh func()) {
@@ -121,8 +218,8 @@ func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, 
 			}
 			ui.Column(row).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				label(row, name, bodyTextSize, ink)
-				if model.Default {
-					oneLine(row, "默认", captionTextSize, p.secondary)
+				if sub := mobileModelSubtitle(agent, model); sub != "" {
+					oneLine(row, sub, captionTextSize, p.secondary)
 				}
 			})
 			mobileSwitch(row.Key("visible"), "在模型菜单显示 "+name, &visible, func() {

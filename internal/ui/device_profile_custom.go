@@ -104,6 +104,13 @@ func (v *View) customProfileFields(c *n.Context, t *n.Theme, state *app.DeviceSt
 										if model.Name == model.ID {
 											detail = ""
 										}
+										if ctxLabel := domain.FormatContextWindow(model.ContextWindow); ctxLabel != "" {
+											if detail == "" {
+												detail = ctxLabel
+											} else {
+												detail += " · " + ctxLabel
+											}
+										}
 										compactMenuChoiceText(c, t, model.Name, detail)
 									})
 								})

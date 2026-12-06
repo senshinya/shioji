@@ -197,7 +197,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		return
 	}
 	switch board {
-	case "ssh-auth", "worker-setup", "agent-config", "agent-agy-quota", "directory-picker", "device-health", "hook-review", "port-forwards", "import-session", "device-paths":
+	case "ssh-auth", "worker-setup", "agent-config", "agent-agy-quota", "agent-context-window-claude", "agent-context-window-codex", "directory-picker", "device-health", "hook-review", "port-forwards", "import-session", "device-paths":
 		a.seedArtboardDevices()
 	case "message-search", "history-match", "session-actions", "session-archive", "session-archive-progress", "fork-session", "branch-switch", "attachment-transfer",
 		"schedule-list", "schedule-editor", "schedule-detail", "schedule-run":
@@ -723,6 +723,51 @@ func (a *mobileApp) openPreviewBoard(board string) {
 	case "worker-setup":
 		a.endpoint.HostFingerprint = "SHA256:mS6bQ1EiR4uJvWRbUZYqASfMJgzeoLaM98ib5qEqOg8"
 		a.openVerifiedWorker(a.home, a.endpoint, nil)
+	case "agent-context-window-claude":
+		a.model.WorkerMinor = protocol.Minor
+		a.openAgentSettingsAt(a.home, domain.HarnessInfo{
+			ID:         "anthropic-gw-1",
+			Name:       "Anthropic 网关 (1M)",
+			Icon:       "claude",
+			Configured: true,
+			State:      domain.RuntimeReady,
+			Profile: &domain.AgentProfile{
+				ID:         "anthropic-gw-1",
+				Name:       "Anthropic 网关 (1M)",
+				HarnessID:  domain.AgentAnthropic,
+				Mode:       domain.AgentProfileAPI,
+				Authorized: true,
+			},
+			Models: []domain.Model{
+				{ID: "gemini-4-neon", Name: "gemini-4-neon", Default: true, Efforts: []string{"low", "medium", "high"}, ContextWindow: 1_048_576},
+			},
+			Account:      &domain.RuntimeAccount{Mode: "api", State: "authenticated", Label: "Anthropic API", Identity: "https://gateway.example.internal/anthropic"},
+			Installation: &domain.RuntimeInstallation{Executable: "/Users/dev/.local/bin/claude", Configurable: true},
+		}, "模型", "gemini-4-neon", nil)
+	case "agent-context-window-codex":
+		a.model.WorkerMinor = protocol.Minor
+		a.openAgentSettingsAt(a.home, domain.HarnessInfo{
+			ID:         "codex-gw-1",
+			Name:       "Codex 自定义网关",
+			Icon:       "openai",
+			Configured: true,
+			State:      domain.RuntimeReady,
+			Profile: &domain.AgentProfile{
+				ID:         "codex-gw-1",
+				Name:       "Codex 自定义网关",
+				HarnessID:  domain.AgentResponses,
+				Mode:       domain.AgentProfileAPI,
+				Authorized: true,
+			},
+			Models: []domain.Model{
+				{ID: "gemini-4-neon", Name: "gemini-4-neon", Default: true, Efforts: []string{"low", "medium", "high"}, ContextWindow: 1_048_576},
+				{ID: "deepseek-r1", Name: "deepseek-r1", Efforts: []string{"medium", "high"}, ContextWindow: 128_000},
+				{ID: "qwen-coder", Name: "qwen-coder", ContextWindow: 0},
+			},
+			ContextWindowOverrides: map[string]int64{"deepseek-r1": 128_000},
+			Account:                &domain.RuntimeAccount{Mode: "api", State: "authenticated", Label: "OpenAI Responses", Identity: "https://gateway.example.internal/v1"},
+			Installation:           &domain.RuntimeInstallation{Executable: "/Applications/Codex.app/Contents/Resources/codex", Configurable: true},
+		}, "模型", "deepseek-r1", nil)
 	case "agent-config", "agent-config-linked":
 		a.model.WorkerMinor = protocol.Minor
 		account := &domain.RuntimeAccount{Mode: "chatgpt", Label: "尚未登录", State: "required"}

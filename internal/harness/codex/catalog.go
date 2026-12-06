@@ -61,7 +61,7 @@ func (c *catalogRuntime) Readiness() domain.Readiness {
 			ready.Error = c.err.Error()
 		}
 	}
-	return harness.ApplyProfileEfforts(c.adapter.effortHome(), ready)
+	return harness.ApplyProfileContextWindows(c.adapter.effortHome(), harness.ApplyProfileEfforts(c.adapter.effortHome(), ready))
 }
 func (c *catalogRuntime) Validate(config domain.RunConfig) error {
 	return validateCodexConfig(c.Readiness(), config)

@@ -69,7 +69,8 @@ const Major = 2
 // ephemeral read-only side-chat (/btw), idle session workspace migration, and worktree automation.
 // Minor 69 adds backward-compatible optional Zstd wire compression, server-push event streaming,
 // and binary attachment/file streaming with resume and workspace-scoped deduplication.
-const Minor = 69
+// Minor 70 adds model context window discovery and per-(Profile, Model) context window overrides.
+const Minor = 70
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -95,6 +96,7 @@ const ProfileEffortsMinor = 64
 const QuotaMinor = 65
 const TerminalStreamMinor = 66
 const SessionHarnessSwitchMinor = 67
+const ProfileContextWindowMinor = 70
 
 type QuotaQuery struct {
 	HarnessID string `json:"harnessId"`
@@ -115,6 +117,14 @@ type ProfileEffortInput struct {
 	Model    string    `json:"model"`
 	Previous *[]string `json:"previous"`
 	Efforts  *[]string `json:"efforts"`
+}
+
+// Nil selects automatic discovery or runtime default.
+type ProfileContextWindowInput struct {
+	ID            string `json:"id"`
+	Model         string `json:"model"`
+	Previous      *int64 `json:"previous"`
+	ContextWindow *int64 `json:"contextWindow"`
 }
 
 type ProfileIconInput struct {

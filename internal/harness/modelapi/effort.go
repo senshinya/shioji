@@ -113,17 +113,21 @@ func appendEffortLevel(levels []string, level string) []string {
 }
 
 // findModelEfforts keeps the configured model ID as an exact match. Some
-// gateways expose capability metadata only on the individual model resource.
+// gateways expose capability metadata only on the individual model resource,
+// while others return 404 for single-model lookup and expose metadata only on
+// the models listing endpoint.
 func findModelEfforts(ctx context.Context, id string, in domain.APIConfiguration) domain.Model {
-	fallback := Model(in)
+	partial := Model(in)
 	if in.Model != "." && in.Model != ".." {
 		detail := endpoint(id, in.Endpoint, "models") + "/" + url.PathEscape(in.Model)
 		var row struct {
 			ID string `json:"id"`
 			EffortMetadata
+			ContextWindowMetadata
 		}
 		if request(ctx, id, in.Credential, http.MethodGet, detail, nil, &row) == nil && row.ID == in.Model {
-			if model := row.Apply(fallback); model.Efforts != nil {
+			model := row.ContextWindowMetadata.Apply(row.EffortMetadata.Apply(partial))
+			if model.Efforts != nil || model.ContextWindow > 0 {
 				return model
 			}
 		}
@@ -132,11 +136,18 @@ func findModelEfforts(ctx context.Context, id string, in domain.APIConfiguration
 	if err == nil {
 		for _, model := range models {
 			if model.ID == in.Model {
-				return model
+				if partial.Efforts == nil && model.Efforts != nil {
+					partial.DefaultEffort = model.DefaultEffort
+					partial = partial.WithEfforts(model.Efforts)
+				}
+				if partial.ContextWindow == 0 && model.ContextWindow > 0 {
+					partial.ContextWindow = model.ContextWindow
+				}
+				return partial
 			}
 		}
 	}
-	return fallback
+	return partial
 }
 
 func NormalizeEfforts(levels []string) []string {
