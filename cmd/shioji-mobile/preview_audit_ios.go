@@ -210,6 +210,11 @@ func (a *mobileApp) openAuditPreviewBoard(board string) bool {
 	}
 	ws, s1 := a.seedAuditFeatureFixture()
 	switch board {
+	case "audit-terminal-tabs":
+		a.openRemoteTerminalInDir(a.home, workspacePrimaryFolder(ws))
+	case "audit-session-list":
+	case "audit-navigation-order":
+		a.sessionGroupings.Global = groupByWorkspace
 	case "audit-top-overlay-reconnect":
 		a.model.Connected = false
 		a.model.ConnectionPhase = app.ConnectionUnavailable
@@ -226,8 +231,8 @@ func (a *mobileApp) openAuditPreviewBoard(board string) bool {
 		a.openSession(s1.ID)
 	case "audit-quote-paste-mention":
 		key := "session:" + s1.ID
-		a.stageReplyQuote(s1.ID, "a1", "多段引用自动收敛为可展开的引用托盘，保留单条移除与一键清空")
-		a.stageReplyQuote(s1.ID, "a2", "超过 32 KiB 或 400 行自动转为 粘贴文本.txt 附件并随草稿上传")
+		a.stageReplyQuote(nil, s1.ID, "a1", "多段引用自动收敛为可展开的引用托盘，保留单条移除与一键清空")
+		a.stageReplyQuote(nil, s1.ID, "a2", "超过 32 KiB 或 400 行自动转为 粘贴文本.txt 附件并随草稿上传")
 		a.splitRoot().quoteTrayExpanded = map[string]bool{key: true}
 		a.model.Attachments[key] = append(a.model.Attachments[key],
 			app.DraftAttachment{

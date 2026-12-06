@@ -596,6 +596,69 @@ final class ShiojiMobileUITests: XCTestCase {
         }
     }
 
+    func testIdleArchiveCanBeUndoneFromTheList() {
+        let app = launch("--preview-board-audit-session-list")
+        let row = app.buttons["Worktree APFS 克隆与清理策略"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.press(forDuration: 0.75)
+        let archive = app.descendants(matching: .any)["归档会话"].firstMatch
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        archive.tap()
+        let undo = app.buttons["撤销归档"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts["归档会话？"].exists)
+        XCTAssertFalse(row.exists)
+        capture("Idle session archived with undo", app: app)
+        undo.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+    }
+
+    func testRemoteDirectoryHistoryHomePathAndHiddenFolders() {
+        let app = launch("--preview-board-directory-picker")
+        let folder = app.buttons["Shioji"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 8))
+        folder.tap()
+        XCTAssertTrue(app.buttons["internal"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["返回上一目录"].firstMatch.tap()
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        app.buttons["用户目录"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["work"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["显示隐藏文件夹"].firstMatch.tap()
+        XCTAssertTrue(app.buttons[".config"].firstMatch.waitForExistence(timeout: 5))
+        capture("Remote directory home and hidden folders", app: app)
+        let path = app.textFields["远程目录路径"].firstMatch
+        path.tap()
+        app.typeKey("a", modifierFlags: .command)
+        let destination = "/Users/shinya/work/Shioji"
+        app.typeText(destination)
+        XCTAssertEqual(path.value as? String, destination)
+        app.buttons["前往目录"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["internal"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testTerminalTabsKeepIndependentSearch() {
+        let app = launch("--preview-board-audit-terminal-tabs")
+        let add = app.buttons["新建终端标签页"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        app.buttons["查找终端输出"].firstMatch.tap()
+        let query = app.textFields["查找终端输出"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.tap()
+        app.typeText("ready")
+        XCTAssertTrue(app.staticTexts["2/2"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["上一个匹配"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1/2"].firstMatch.waitForExistence(timeout: 5))
+        capture("Terminal output search", app: app)
+        add.tap()
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
+        let first = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " · 1")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "ready")
+        capture("Terminal tabs and output search", app: app)
+    }
+
     func testArchiveDeleteProgressReusesTheActionRow() {
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         var app = launch("--preview-board-session-archive")
@@ -6916,8 +6979,15 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         capture("Queue long-press preview and operations", app: app)
         send.tap()
-        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts[message].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[message].firstMatch.waitForExistence(timeout: 3))
+        let sending = app.staticTexts["正在发送"].firstMatch
+        XCTAssertTrue(sending.exists)
+        XCTAssertFalse(row.exists, "The queue gives up its row before worker acceptance")
+        XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1)
+        capture("Queued input before worker acceptance", app: app)
+        XCTAssertTrue(sending.waitForNonExistence(timeout: 6))
+        XCTAssertFalse(row.exists)
+        XCTAssertEqual(app.staticTexts.matching(identifier: message).count, 1)
         capture("Queued input inserted into the active turn", app: app)
     }
 
@@ -10417,6 +10487,25 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(file.waitForExistence(timeout: 5))
     }
 
+    func testIPadWorkspaceDragKeepsTheInPlaceOrder() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires iPad") }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = launch("--preview-board-audit-navigation-order")
+        let first = app.buttons["shioji"].firstMatch
+        let second = app.buttons["shioji-design"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertLessThan(first.frame.midY, second.frame.midY)
+        let grips = app.buttons.matching(identifier: "拖动工作区排序")
+        XCTAssertGreaterThanOrEqual(grips.count, 2)
+        let grip = grips.element(boundBy: 1)
+        grip.press(forDuration: 0.12, thenDragTo: first)
+        let reordered = NSPredicate { _, _ in second.frame.midY < first.frame.midY }
+        expectation(for: reordered, evaluatedWith: app)
+        waitForExpectations(timeout: 5)
+        capture("Workspace reordered in the iPad sidebar", app: app)
+    }
+
     func testTabletSplitReview() {
         if XCUIDevice.shared.orientation != .landscapeLeft {
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -10436,8 +10525,9 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(app.buttons["返回文件列表"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(session.exists)
         capture("iPad split with diff", app: app)
-        app.buttons["关闭改动"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["关闭改动"].waitForNonExistence(timeout: 5))
+        let close = app.buttons["关闭检查器"].firstMatch
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
     }
     func testSidebarToolbarMatchesDesignRow() {
         XCUIDevice.shared.orientation = .landscapeLeft

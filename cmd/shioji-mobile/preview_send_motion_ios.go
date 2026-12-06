@@ -239,7 +239,11 @@ func (a *mobileApp) previewMotionJournal(in domain.Submission, turn string) {
 		detail.Turns = append(detail.Turns, domain.Turn{ID: turn, Status: domain.ExecutionRunning, StartedAt: &now})
 	}
 	detail.Session.Status = domain.ExecutionRunning
-	detail.Items = append(detail.Items, domain.Item{ID: "input:" + in.OperationID, TurnID: turn, Kind: "user", Status: "sent",
+	var lastOrder int64
+	for _, item := range detail.Items {
+		lastOrder = max(lastOrder, item.Order)
+	}
+	detail.Items = append(detail.Items, domain.Item{ID: "input:" + in.OperationID, TurnID: turn, Order: lastOrder + 1, Kind: "user", Status: "sent",
 		Text: in.Text, Attachments: in.Attachments, Skills: in.Skills, ReferencePositions: in.ReferencePositions, SentAt: &now})
 	m.Details[in.SessionID] = detail
 	for index, session := range m.Snapshot.Sessions {

@@ -22,6 +22,7 @@ func mobileSymbol(body string) *ui.SVG {
 var (
 	pencilSymbol        = mobileSymbol(`<path d="M21.17 7.83a2 2 0 0 0-5-5L4 15l-2 7 7-2Z"></path><path d="m15 4 5 5"></path>`)
 	swapSymbol          = mobileSymbol(`<path d="M8 3 4 7l4 4M4 7h16m-4 6 4 4-4 4m4-4H4"></path>`)
+	reorderGripSymbol   = mobileSymbol(`<path d="M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1"/>`)
 	plusSymbol          = mobileSymbol(`<path d="M12 5v14M5 12h14"/>`)
 	panelSymbol         = mobileSymbol(`<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>`)
 	moreSymbol          = mobileSymbol(`<circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle>`)

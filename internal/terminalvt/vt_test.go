@@ -6,6 +6,26 @@ import (
 	"testing"
 )
 
+func TestFindTextPreservesScrollbackAndLiveRowPositions(t *testing.T) {
+	screen := New(20, 3)
+	_, _ = screen.Write([]byte("Ready alpha\r\nline 1\r\nline 2\r\nline 3\r\nready beta"))
+	matches := screen.FindText("READY")
+	if len(matches) != 2 {
+		t.Fatalf("expected a history and a live match, got %+v", matches)
+	}
+	for i, match := range matches {
+		view := screen.Snapshot(match.ScrollOffset)
+		row := match.Row - view.ScrollbackLen + match.ScrollOffset
+		if row < 0 || row >= len(view.VisibleRows) || !strings.Contains(strings.ToLower(view.VisibleRows[row].Spans[0].Text), "ready") {
+			t.Fatalf("match %d points outside the matching row: %+v", i, match)
+		}
+	}
+	_, _ = screen.Write([]byte("\x1b[?1049h"))
+	if matches = screen.FindText("ready"); len(matches) != 0 {
+		t.Fatalf("alternate screen leaked hidden scrollback: %+v", matches)
+	}
+}
+
 func TestScreenHandlesColorsWideCharsScrollbackAndTitle(t *testing.T) {
 	s := New(20, 4)
 	var gotTitle string

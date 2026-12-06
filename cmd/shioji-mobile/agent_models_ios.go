@@ -99,66 +99,81 @@ func (a *mobileApp) agentModels(c *ui.Context, w *mygo.Window, deviceID string, 
 	for index, model := range models {
 		row := c.Key(model.ID)
 		p := palette(c)
-		rowDivider(ui.Row(row).MinHeight(max(contentRowHeight, mobileTapSize(c))).PaddingY(8).Gap(6).AlignItems(ui.Center).
-			Transition(ui.ElementTransition{Position: true, Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut}), p.line).
-			Children(func() {
-				name := mobileModelName(model)
-				favorite := slices.Contains(pref.Favorites, model.ID)
-				icon, favoriteLabel := modelFavoriteSymbol, "收藏 "+name
-				if favorite {
-					icon, favoriteLabel = modelFavoritedSymbol, "取消收藏 "+name
-				}
-				iconButton(row.Key("favorite"), favoriteLabel, icon, inlineIconSize, func() {
-					next := pref
-					next.Favorites = setMobileModelPreference(pref.Favorites, model.ID, !favorite)
-					save(next)
-				}).Margin(0, 0, 0, -14).AccessSelected(favorite).Disabled(disabled)
+		line := rowDivider(ui.Row(row).MinHeight(max(contentRowHeight, mobileTapSize(c))).PaddingY(8).Gap(6).AlignItems(ui.Center).
+			Transition(ui.ElementTransition{Position: true, Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut}), p.line)
+		line.Children(func() {
+			name := mobileModelName(model)
+			favorite := slices.Contains(pref.Favorites, model.ID)
+			icon, favoriteLabel := modelFavoriteSymbol, "收藏 "+name
+			if favorite {
+				icon, favoriteLabel = modelFavoritedSymbol, "取消收藏 "+name
+			}
+			iconButton(row.Key("favorite"), favoriteLabel, icon, inlineIconSize, func() {
+				next := pref
+				next.Favorites = setMobileModelPreference(pref.Favorites, model.ID, !favorite)
+				save(next)
+			}).Margin(0, 0, 0, -14).AccessSelected(favorite).Disabled(disabled)
 
-				visible := !slices.Contains(pref.Hidden, model.ID)
-				ink := p.ink
-				if !visible || stale {
-					ink = p.secondary
+			visible := !slices.Contains(pref.Hidden, model.ID)
+			ink := p.ink
+			if !visible || stale {
+				ink = p.secondary
+			}
+			ui.Column(row).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				label(row, name, bodyTextSize, ink)
+				if model.Default {
+					oneLine(row, "默认", captionTextSize, p.secondary)
 				}
-				ui.Column(row).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					label(row, name, bodyTextSize, ink)
-					if model.Default {
-						oneLine(row, "默认", captionTextSize, p.secondary)
+			})
+			mobileSwitch(row.Key("visible"), "在模型菜单显示 "+name, &visible, func() {
+				next := pref
+				next.Hidden = setMobileModelPreference(pref.Hidden, model.ID, !visible)
+				save(next)
+			}).Disabled(disabled)
+			if len(models) > 1 {
+				move := func(from, to string) {
+					var current []string
+					for _, entry := range models {
+						current = append(current, entry.ID)
 					}
-				})
-				mobileSwitch(row.Key("visible"), "在模型菜单显示 "+name, &visible, func() {
+					order := moveMobileRow(current, from, to)
+					if order == nil {
+						return
+					}
+					for _, id := range pref.Order {
+						if !slices.Contains(order, id) {
+							order = append(order, id)
+						}
+					}
 					next := pref
-					next.Hidden = setMobileModelPreference(pref.Hidden, model.ID, !visible)
+					next.Order = order
 					save(next)
-				}).Disabled(disabled)
-				if len(models) > 1 {
-					move := func(to int) {
-						next := pref
-						order := make([]string, 0, len(models)+len(pref.Order))
-						for _, entry := range models {
-							order = append(order, entry.ID)
-						}
-						order[index], order[to] = order[to], order[index]
-						for _, id := range pref.Order {
-							if !slices.Contains(order, id) {
-								order = append(order, id)
-							}
-						}
-						next.Order = order
-						save(next)
-					}
-					iconButton(row.Key("order"), name+" 模型操作", moreSymbol, inlineIconSize, nil).
-						Margin(0, -14, 0, 0).Disabled(disabled).Menu(func(menu *ui.Menu) {
-						if menu.Item("上移").Disabled(index == 0).Chosen() {
-							move(index - 1)
-						}
-						if menu.Item("下移").Disabled(index == len(models)-1).Chosen() {
-							move(index + 1)
+				}
+				if a.splitRoot().wide && !disabled {
+					target := mobileModelDrag{device: deviceID, agent: agent.ID, model: model.ID}
+					mobileOrderGrip(row.Key("reorder"), "拖动模型排序", target)
+					mobileOrderDrop(row, line, target, func(from mobileModelDrag) {
+						if from.device == target.device && from.agent == target.agent {
+							move(from.model, target.model)
 						}
 					})
 				}
-			})
+
+				iconButton(row.Key("order"), name+" 模型操作", moreSymbol, inlineIconSize, nil).
+					Margin(0, -14, 0, 0).Disabled(disabled).Menu(func(menu *ui.Menu) {
+					if menu.Item("上移").Disabled(index == 0).Chosen() {
+						move(model.ID, models[index-1].ID)
+					}
+					if menu.Item("下移").Disabled(index == len(models)-1).Chosen() {
+						move(model.ID, models[index+1].ID)
+					}
+				})
+			}
+		})
 	}
 }
+
+type mobileModelDrag struct{ device, agent, model string }
 
 func setMobileModelPreference(ids []string, id string, enabled bool) []string {
 	out := slices.Clone(ids)

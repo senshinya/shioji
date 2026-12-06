@@ -41,6 +41,7 @@ type mobileSendScroll struct {
 	fromNotice             bool
 	keyboardComposer       bool
 	awaitingTurn           bool
+	opensProgressSpace     bool
 	source, composerSource ui.Rect
 	composerBounds         ui.Rect
 	began                  time.Time
@@ -50,6 +51,12 @@ type mobileSendScroll struct {
 	provisionalEpoch       string
 	receiptWithoutRow      time.Time
 	previous               []*mobileSendScroll
+	previousInputs         []mobileProvisionalInput
+}
+
+type mobileProvisionalInput struct {
+	item       *domain.Item
+	generation string
 }
 
 func (s *mobileSendScroll) animation() ui.Animation {
@@ -70,6 +77,7 @@ func (s *mobileSendScroll) begin(operation, epoch string, source ui.Rect, steer,
 		archived.previous = nil
 		archived.provisional = nil
 		archived.provisionalEpoch = ""
+		archived.previousInputs = nil
 		prev = append(prev, &archived)
 		if len(prev) > 4 {
 			prev = prev[len(prev)-4:]
@@ -85,6 +93,7 @@ func (s *mobileSendScroll) begin(operation, epoch string, source ui.Rect, steer,
 		provisional:      provisional,
 		provisionalEpoch: provisionalEpoch,
 		previous:         prev,
+		previousInputs:   s.previousInputs,
 	}
 	s.setSource(source)
 }
@@ -119,6 +128,9 @@ func (s *mobileSendScroll) markAfterToolFooter(id string) {
 }
 
 func (s *mobileSendScroll) setProvisional(item *domain.Item, epoch string) {
+	if s.provisional != nil && s.provisional.ID != item.ID {
+		s.previousInputs = append(s.previousInputs, mobileProvisionalInput{s.provisional, s.provisionalEpoch})
+	}
 	s.provisional = item
 	s.provisionalEpoch = epoch
 }
@@ -145,7 +157,7 @@ func (s *mobileSendScroll) syncProvisional(model *app.Model, items []domain.Item
 	if epoch == "" {
 		epoch = s.epoch
 	}
-	if model != nil && ((epoch != "" && model.ConnectionEpoch != epoch) || model.UncertainSubmissions[op]) {
+	if model != nil && ((epoch != "" && model.ConversationGeneration() != epoch) || model.UncertainSubmissions[op]) {
 		s.provisional, s.provisionalEpoch = nil, ""
 		return nil
 	}
@@ -160,6 +172,16 @@ func (s *mobileSendScroll) syncProvisional(model *app.Model, items []domain.Item
 		return nil
 	}
 	return s.provisional
+}
+
+func (s *mobileSendScroll) syncPreviousInputs(model *app.Model, items []domain.Item, failed func(string) bool) []mobileProvisionalInput {
+	s.previousInputs = slices.DeleteFunc(s.previousInputs, func(input mobileProvisionalInput) bool {
+		op := strings.TrimPrefix(input.item.ID, "input:")
+		return input.generation != model.ConversationGeneration() || model.UncertainSubmissions[op] || failed(op) ||
+			(!model.Resolved[op] && model.Pending[op].OperationID == "") ||
+			slices.ContainsFunc(items, func(item domain.Item) bool { return item.ID == input.item.ID })
+	})
+	return s.previousInputs
 }
 
 func (s *mobileSendScroll) settled(now time.Time) bool {
@@ -207,7 +229,7 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 		s.began = c.Now()
 	}
 	_, pending := model.Pending[s.operation]
-	if c.Preferences().ReduceMotion || model.ConnectionEpoch != s.epoch || model.UncertainSubmissions[s.operation] ||
+	if c.Preferences().ReduceMotion || model.ConversationGeneration() != s.epoch || model.UncertainSubmissions[s.operation] ||
 		failed || (!s.started && !pending && !model.Resolved[s.operation] && c.Now().Sub(s.began) > mobileSendJournalWait) {
 		s.finishCurrent()
 		return
@@ -227,14 +249,14 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 		}
 		if item.Status != "sent" {
 			if s.steer {
-				if item.Status != "" && (!pending || item.Status != "dispatching") {
+				if item.Status != "" && ((!pending && !s.queued) || item.Status != "dispatching") {
 					if item.Status != "dispatching" {
 						s.finishCurrent()
 					}
 					return
 				}
 			} else {
-				if !s.started && s.provisional == nil {
+				if !s.started && s.provisional == nil && !s.queued {
 					continue
 				}
 				if item.Status != "dispatching" && item.Status != "" {
@@ -249,7 +271,12 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 		}
 		if s.advance(frame) {
 			anim := s.animation()
+			s.opensProgressSpace = s.steer && !s.afterToolFooter && !s.keyboardComposer && s.source.W > 0 && list.FollowingEnd() &&
+				i+1 < len(rows) && rows[i+1].Footer == item.TurnID && rows[i+1].Receipt.BeforeInput == ""
 			switch {
+			case s.opensProgressSpace:
+				// The growing row owns the room under the flying bubble.
+				// End following can use that measured height directly.
 			case s.steer:
 				list.ScrollToEnd(anim)
 			case s.workspace != "":
@@ -260,6 +287,12 @@ func (s *mobileSendScroll) reveal(c *ui.Context, frame ui.Element, list *ui.List
 			}
 		}
 		if s.started && s.progress < 1 {
+			if s.opensProgressSpace {
+				index := offset + di
+				list.Reveals = append(list.Reveals, ui.ListReveal{
+					First: index, End: index + 1, Progress: s.progress, LayoutOnly: true,
+				})
+			}
 			// Keep single-owner scroll control while send/steer flight is active.
 			list.FollowAnimation = nil
 		} else if s.started && s.progress >= 1 {
@@ -313,7 +346,7 @@ func (s *mobileSendScroll) advancePrevious(c *ui.Context, frame ui.Element, mode
 	}
 	reduce := c.Preferences().ReduceMotion
 	s.previous = slices.DeleteFunc(s.previous, func(prev *mobileSendScroll) bool {
-		if prev == nil || prev.operation == "" || reduce || model.ConnectionEpoch != prev.epoch ||
+		if prev == nil || prev.operation == "" || reduce || model.ConversationGeneration() != prev.epoch ||
 			model.UncertainSubmissions[prev.operation] {
 			return true
 		}

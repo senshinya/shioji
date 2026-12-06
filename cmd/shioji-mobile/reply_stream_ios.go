@@ -368,7 +368,8 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 		}
 		item := items[row.First]
 		switch item.Kind {
-		case "command":
+		case "command", "user":
+			// The send transition owns user bubbles, including receipt handoff.
 			continue
 		case "assistant":
 			entry := s.streams[item.ID]
@@ -403,7 +404,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			s.arrivals[key] = start
 		}
 		duration := mobileReplyFade
-		if item.Kind == "request" || item.Kind == "request_result" || item.Kind == "user" || item.SystemNotice != nil {
+		if item.Kind == "request" || item.Kind == "request_result" || item.SystemNotice != nil {
 			duration = mobileReceiptEntrance
 		}
 		progress := float32(c.Now().Sub(start)) / float32(duration)

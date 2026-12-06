@@ -1216,70 +1216,133 @@ func (a *mobileApp) openWorkspaceTab(parent *mygo.Window, workspace domain.Works
 func (a *mobileApp) openDirectory(parent *mygo.Window, initial string, accept func(string)) {
 	req := mobileRequest{}
 	current := domain.DirectoryPage{}
+	var back []string
+	var requested protocol.DirectoryQuery
+	var retry func()
 	var w *mygo.Window
-	read := func(path string, offset int) {
-		if a.preview {
-			if path == "" {
-				path = "/Users/shinya/work"
-			}
-			current = domain.DirectoryPage{Path: path, Parent: filepath.Dir(path)}
-			names := map[string][]string{"work": {"Shioji", "Design tools", "archive"}, "Shioji": {"internal", "scripts", "docs"}}
-			for _, name := range names[filepath.Base(path)] {
-				current.Entries = append(current.Entries, domain.DirectoryEntry{Name: name, Path: filepath.Join(path, name)})
-			}
-			w.Invalidate()
+	input := initial
+	hidden := false
+	direction := 1
+	read := func(name string, offset, move int) {
+		if req.busy {
 			return
 		}
-		a.pageJob(w, &req, "device.directories", protocol.DirectoryQuery{Path: path, Offset: offset},
-			decodePage(func(in domain.DirectoryPage) error {
-				if offset > 0 {
-					if in.Path != current.Path {
-						return fmt.Errorf("远程目录已改变")
-					}
-					in.Entries = append(current.Entries, in.Entries...)
+		requested = protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: hidden}
+		apply := func(next domain.DirectoryPage) error {
+			if offset > 0 {
+				if next.Path != current.Path {
+					return fmt.Errorf("远程目录已改变")
 				}
-				current = in
-				return nil
-			}))
+				next.Entries = append(current.Entries, next.Entries...)
+			} else if current.Path != "" && current.Path != next.Path {
+				switch {
+				case move < 0:
+					back = back[:len(back)-1]
+				default:
+					back = append(back, current.Path)
+				}
+			}
+			direction = 1
+			if move < 0 || name == current.Parent {
+				direction = -1
+			}
+			current, input = next, next.Path
+			return nil
+		}
+		retry = func() { a.pageJob(w, &req, "device.directories", requested, decodePage(apply)) }
+		if !a.preview {
+			retry()
+			return
+		}
+		if name == "" {
+			name = "/Users/shinya/work"
+		}
+		next := domain.DirectoryPage{Path: name, Parent: filepath.Dir(name), Home: "/Users/shinya"}
+		names := map[string][]string{"shinya": {"work"}, "work": {"Shioji", "Design tools", "archive"}, "Shioji": {"internal", "scripts", "docs"}}
+		entries := names[filepath.Base(name)]
+		if hidden {
+			entries = append(slices.Clone(entries), ".config")
+		}
+		for _, child := range entries {
+			next.Entries = append(next.Entries, domain.DirectoryEntry{Name: child, Path: filepath.Join(name, child)})
+		}
+		_ = apply(next)
+		w.Invalidate()
 	}
 	w = a.page("选择远程目录", func(c *ui.Context) {
-		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
+		p := palette(c)
+		ui.Column(c).Fill().Background(p.canvas).Children(func() {
 			mobilePageContent(c, 0).Children(func() {
 				mobilePageContext(c, a.deviceName())
-				if current.Path != "" {
-					label(c, current.Path, captionTextSize, palette(c).secondary).Font("monospace").Selectable().Padding(0, 0, 8)
+				ui.Row(c.Key("directory-controls")).FillWidth().AlignItems(ui.Center).Gap(2).Children(func() {
+					iconButton(c.Key("previous"), "返回上一目录", backSymbol, inlineIconSize, func() {
+						read(back[len(back)-1], 0, -1)
+					}).Disabled(req.busy || len(back) == 0)
+					iconButton(c.Key("parent"), "上一级目录", parentFolderSymbol, inlineIconSize, func() {
+						read(current.Parent, 0, 1)
+					}).Disabled(req.busy || current.Parent == "" || current.Parent == current.Path)
+					iconButton(c.Key("home"), "用户目录", folderSymbol, inlineIconSize, func() {
+						read(current.Home, 0, 1)
+					}).Disabled(req.busy || current.Home == "" || current.Home == current.Path)
+					goToPath := func() {
+						if name := strings.TrimSpace(input); name != "" && name != current.Path {
+							read(name, 0, 1)
+						}
+					}
+					ui.TextInputBase(c.Key("path"), &input).Grow(1).MinWidth(0).MinHeight(36).
+						PaddingX(6).Font("monospace").FontSize(captionTextSize).Label("远程目录路径").
+						Capitalize(ui.CapitalizeNone).Autocorrect(false).ReturnKey(ui.ReturnGo).OnSubmit(goToPath)
+					if name := strings.TrimSpace(input); name != "" && name != current.Path {
+						iconButton(c.Key("go-to-path"), "前往目录", rightSymbol, inlineIconSize, goToPath).
+							Disabled(req.busy)
+					}
+				})
+				toggle := hidden
+				formRow(c.Key("hidden"), "显示隐藏文件夹", func() {
+					mobileSwitch(c, "显示隐藏文件夹", &toggle, func() {
+						hidden = toggle
+						read(current.Path, 0, 0)
+					}).Disabled(req.busy || current.Path == "")
+				})
+				req.status(c)
+				if req.err != "" && retry != nil {
+					action(c.Key("retry"), "重试", retry)
 				}
 			})
-			ui.Scroll(c.Key("folder:" + current.Path)).Grow(1).Basis(0).MinHeight(0).Children(func() {
-				mobileContent(c, contentMaxWidth).Padding(0, pageInset, pageInset).Children(func() {
-					if current.Parent != "" && current.Parent != current.Path {
-						mobileRow(c, "上一级", "", "", parentFolderSymbol, func() { read(current.Parent, 0) })
-					}
-					for _, entry := range current.Entries {
-						mobileRow(c.Key(entry.Path), entry.Name, "", "", folderSymbol, func() { read(entry.Path, 0) })
-					}
-					if current.Path != "" && len(current.Entries) == 0 && !req.busy {
-						mobileMessage(c, "此目录为空，仍可选择。")
-					}
-					if current.More {
-						action(c, "加载更多", func() { read(current.Path, current.Next) }).Disabled(req.busy)
-					}
-					req.status(c)
-					if req.err != "" {
-						action(c, "重试", func() { read(current.Path, 0) })
-					}
+			ui.Box(c.Key("directory-stack")).FillWidth().Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
+				list := ui.Scroll(c.Key("folder:" + current.Path)).Fill()
+				if !c.Preferences().ReduceMotion {
+					list.Transition(ui.ElementTransition{Duration: mobileTabDuration, Ease: ui.EaseOut,
+						Enter: &ui.Motion{XPercent: float32(direction) * 100, Opacity: 1},
+						Exit:  &ui.Motion{XPercent: float32(-direction) * 100, Opacity: 1}})
+				}
+				list.Children(func() {
+					mobileContent(c, contentMaxWidth).Padding(0, pageInset, pageInset).Children(func() {
+						for _, entry := range current.Entries {
+							mobileRow(c.Key(entry.Path), entry.Name, "", "", folderSymbol, func() { read(entry.Path, 0, 1) }).Disabled(req.busy)
+						}
+						if current.Path != "" && len(current.Entries) == 0 && !req.busy && req.err == "" {
+							mobileMessage(c, "此目录为空，仍可选择。")
+						}
+						if current.More {
+							action(c, "加载更多", func() { read(current.Path, current.Next, 0) }).Disabled(req.busy)
+						}
+					})
 				})
 			})
 			mobilePageFooter(c, func() {
-				primaryAction(c, "选择此目录", func() {
-					accept(current.Path)
-					parent.Invalidate()
-					w.Pop()
-				}).Disabled(current.Path == "" || req.busy)
+				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+					secondaryAction(c, "取消", w.Pop)
+					primaryAction(c, "选择此目录", func() {
+						accept(current.Path)
+						parent.Invalidate()
+						w.Pop()
+					}).Disabled(current.Path == "" || req.busy || req.err != "")
+				})
 			})
 		})
 	})
-	read(initial, 0)
+	read(initial, 0, 0)
 	a.pushNative(parent, w)
 }
 

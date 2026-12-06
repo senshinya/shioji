@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 // Only the transcript presentation stops on tap. The Worker still decides
@@ -18,9 +20,22 @@ type mobileSessionStop struct {
 	revision           int64
 	items              map[string]domain.Item
 	err                string
+	problem            string
 }
 
 func (s *mobileSessionStop) pending() bool { return s != nil && s.err == "" }
+
+func (s *mobileSessionStop) failed(err error) {
+	s.err = err.Error()
+	s.problem = "停止结果待确认"
+	var remote *protocol.RemoteError
+	if errors.As(err, &remote) {
+		s.problem = "无法停止回复"
+		if remote.Code == "notSent" {
+			s.problem = "停止请求未发送"
+		}
+	}
+}
 
 func (a *mobileApp) sessionStop(session domain.Session) *mobileSessionStop {
 	key := a.model.WorkKey(session.ID, "")
@@ -136,11 +151,11 @@ func (a *mobileApp) stopSession(id string) {
 			ended := latest.Session.Revision > stop.revision && latest.Session.Status.CanSubmit() ||
 				turn != "" && slices.ContainsFunc(latest.Turns, func(t domain.Turn) bool { return t.ID == turn && t.Status.CanSubmit() })
 			if !ended {
-				stop.err = err.Error()
+				stop.failed(err)
 			}
 		},
 	}) {
-		stop.err = "未能发送停止请求，请重试"
+		stop.failed(&protocol.RemoteError{Code: "notSent", Message: "设备请求繁忙"})
 	}
 	a.refresh()
 }

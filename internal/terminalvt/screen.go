@@ -993,6 +993,42 @@ func (s *Screen) PlainText() string {
 	return strings.Join(lines, "\n")
 }
 
+type SearchMatch struct {
+	ScrollOffset int
+	Row          int
+}
+
+// FindText returns matching rows in reading order and a viewport position for each.
+func (s *Screen) FindText(query string) []SearchMatch {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matches []SearchMatch
+	if !s.altActive {
+		for i, row := range s.scrollback {
+			line := rowPlainText(row)
+			if strings.Contains(strings.ToLower(line), query) {
+				offset := min(len(s.scrollback), len(s.scrollback)-i+s.rows/2)
+				matches = append(matches, SearchMatch{ScrollOffset: offset, Row: i})
+			}
+		}
+	}
+	scrollLen := len(s.scrollback)
+	if s.altActive {
+		scrollLen = 0
+	}
+	for i, row := range s.grid {
+		line := rowPlainText(row)
+		if strings.Contains(strings.ToLower(line), query) {
+			matches = append(matches, SearchMatch{Row: scrollLen + i})
+		}
+	}
+	return matches
+}
+
 func rowPlainText(row []Cell) string {
 	var b strings.Builder
 	for _, c := range row {

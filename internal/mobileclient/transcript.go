@@ -147,6 +147,7 @@ type TranscriptRow struct {
 // footer while it is live, interrupted by another input, or completed.
 type ReplyReceipt struct {
 	BeforeInput, AfterInput string
+	ReplyItem, ToolItem     string
 	CompletedAt             *time.Time
 	DurationMS              *int64
 	Reply                   []string
@@ -154,17 +155,18 @@ type ReplyReceipt struct {
 }
 
 type replyTurnTail struct {
-	last    int
-	start   *time.Time
-	input   bool
-	after   string
-	replied bool
-	reply   []string
-	output  []string
+	replyItem, toolItem string
+	last                int
+	start               *time.Time
+	input               bool
+	after               string
+	replied             bool
+	reply               []string
+	output              []string
 }
 
 func (t replyTurnTail) receipt() ReplyReceipt {
-	return ReplyReceipt{AfterInput: t.after, Reply: t.reply, ToolOutput: t.output}
+	return ReplyReceipt{AfterInput: t.after, ReplyItem: t.replyItem, ToolItem: t.toolItem, Reply: t.reply, ToolOutput: t.output}
 }
 
 func acceptedReplyInput(item domain.Item) bool {
@@ -211,6 +213,7 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 				}
 				beforeInput[tail.last] = TranscriptRow{Footer: turn.ID, Receipt: receipt}
 				tail.after, tail.reply, tail.output = item.ID, nil, nil
+				tail.replyItem, tail.toolItem = "", ""
 				tail.replied = false
 			}
 			if tail.input || tail.start == nil || item.SentAt != nil && item.SentAt.After(*tail.start) {
@@ -221,15 +224,24 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 			tail.replied = true
 			if item.Phase != "commentary" && strings.TrimSpace(item.Text) != "" {
 				tail.reply = append(tail.reply, item.Text)
+				if tail.replyItem == "" {
+					tail.replyItem = item.ID
+				}
 			}
 		case item.Kind == "tool":
 			tail.replied = true
 			if output := strings.TrimRight(item.Text, "\r\n"); output != "" {
 				tail.output = append(tail.output, output)
+				if tail.toolItem == "" {
+					tail.toolItem = item.ID
+				}
 			} else {
 				for _, part := range item.Parts {
 					if part.Text != "" {
 						tail.output = append(tail.output, part.Text)
+						if tail.toolItem == "" {
+							tail.toolItem = item.ID
+						}
 					}
 				}
 			}

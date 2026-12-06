@@ -259,7 +259,7 @@ func (a *mobileApp) stageLocalAttachment(parent *mygo.Window, target mobileDraft
 }
 
 func (a *mobileApp) stageLocalAttachments(parent *mygo.Window, target mobileDraftTarget, editor *mobileDraftEditor,
-	prepare func(*attachments.Repository) ([]domain.Attachment, error)) bool {
+	prepare func(*attachments.Repository) ([]domain.Attachment, error), onStaged ...func()) bool {
 	m, owner := a.model, a.controller
 	currentDraft := func() bool {
 		return a.model == m && a.controller == owner && a.visibleAttachmentDraft(parent, target)
@@ -331,10 +331,49 @@ func (a *mobileApp) stageLocalAttachments(parent *mygo.Window, target mobileDraf
 			for _, item := range staged {
 				a.uploadDraftAttachment(target, item)
 			}
+			for _, done := range onStaged {
+				done()
+			}
 			a.refresh()
 		})
 	}()
 	return true
+}
+
+func (a *mobileApp) stageDraftExcerpt(parent *mygo.Window, sid, name, sourcePath, body string, onStaged ...func()) bool {
+	target := a.draftTarget()
+	if target.session != sid {
+		target = a.parallelDraftTarget()
+	}
+	if target.session != sid {
+		return false
+	}
+	if a.preview {
+		item, err := attachments.DescribeInlineReference(domain.QuotedExcerptResource, name, []byte(body))
+		if err != nil {
+			return false
+		}
+		item.SourcePath = sourcePath
+		a.model.Attachments[target.key] = append(a.model.Attachments[target.key], app.DraftAttachment{
+			Attachment: item, DeviceID: target.device, WorkspaceID: target.workspace, Ready: true,
+		})
+		for _, done := range onStaged {
+			done()
+		}
+		a.refresh()
+		return true
+	}
+	editor := a.conversationEditor
+	if editor == nil || editor.target != target {
+		editor = a.parallelEditor
+	}
+	if editor != nil && editor.target != target {
+		editor = nil
+	}
+	return a.stageLocalAttachments(parent, target, editor, func(staging *attachments.Repository) ([]domain.Attachment, error) {
+		item, err := staging.SaveInlineReference(domain.QuotedExcerptResource, name, sourcePath, []byte(body))
+		return []domain.Attachment{item}, err
+	}, onStaged...)
 }
 
 func (a *mobileApp) openAttachment(parent *mygo.Window, session domain.Session, item domain.Attachment) {

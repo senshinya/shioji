@@ -360,7 +360,7 @@ func (a *mobileApp) padDetailView(c *ui.Context) {
 			if reveal < 0.999 {
 				panel.Opacity(reveal)
 			}
-			panel.Disabled(!inspectorVisible).Children(func() {
+			panel.IgnoreInput(!inspectorVisible).AccessHidden(!inspectorVisible).Children(func() {
 				root.padInspectorPane(c, left, current, availWidth, inspectorWidth)
 			})
 		} else {
@@ -530,7 +530,7 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 				case padInspectorChanges:
 					r := current.state
 					reviewOwner := current.owner
-					if r == nil {
+					if r == nil && root.padInspectorOpen {
 						ensured := root.ensurePadInspectorReview()
 						r, reviewOwner = ensured.state, ensured.owner
 					}

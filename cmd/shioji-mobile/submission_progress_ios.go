@@ -2,12 +2,14 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/mobileclient"
 )
 
 type transcriptProgressKey struct{}
@@ -15,24 +17,24 @@ type transcriptProgressKey struct{}
 type mobileSubmissionProgress struct {
 	operation, epoch string
 	caption          string
-	settled          time.Time
 }
 
 func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mobileDraftEditor, detail domain.SessionDetail, items []domain.Item) {
 	m := a.model
 	send := &draft.sendScroll
-	if s.epoch != m.ConnectionEpoch {
-		*s = mobileSubmissionProgress{epoch: m.ConnectionEpoch}
+	generation := m.ConversationGeneration()
+	if s.epoch != generation {
+		*s = mobileSubmissionProgress{epoch: generation}
 	}
-	if !send.queued && send.epoch == m.ConnectionEpoch && send.operation != "" && send.operation != s.operation &&
+	if !send.queued && send.epoch == generation && send.operation != "" && send.operation != s.operation &&
 		!(send.started && send.progress >= 1) {
-		*s = mobileSubmissionProgress{operation: send.operation, epoch: m.ConnectionEpoch}
+		*s = mobileSubmissionProgress{operation: send.operation, epoch: generation}
 	} else if s.operation == "" && send.provisional != nil {
 		// Under ReduceMotion or when flight finishes immediately, keep tracking the
 		// pending provisional operation so its row and status stay visible until ack.
-		if op := send.provisionalOperation(); op != "" && (send.provisionalEpoch == "" || send.provisionalEpoch == m.ConnectionEpoch) {
-			if _, pending := m.Pending[op]; pending && !m.UncertainSubmissions[op] {
-				*s = mobileSubmissionProgress{operation: op, epoch: m.ConnectionEpoch}
+		if op := send.provisionalOperation(); op != "" && (send.provisionalEpoch == "" || send.provisionalEpoch == generation) {
+			if _, pending := m.Pending[op]; (pending || m.Resolved[op]) && !m.UncertainSubmissions[op] {
+				*s = mobileSubmissionProgress{operation: op, epoch: generation}
 			}
 		}
 	}
@@ -75,7 +77,6 @@ func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mo
 	}
 	if _, pending := m.Pending[id]; pending && !itemSent {
 		s.caption = mobileWaitingCaption(m)
-		s.settled = time.Time{}
 		return
 	}
 	// Confirmation can precede its journal row. A rejected send already has
@@ -90,23 +91,60 @@ func (s *mobileSubmissionProgress) update(c *ui.Context, a *mobileApp, draft *mo
 		s.operation = ""
 		return
 	}
-	if s.settled.IsZero() {
-		s.settled = c.Now()
-	}
-	// The receipt confirms execution, while the matching turn can arrive
-	// later through the journal. Keep its slot until that turn is present.
-	const journalWait = 15 * time.Second
-	if remaining := journalWait - c.Now().Sub(s.settled); remaining > 0 {
-		s.caption = "进行中"
-		c.After(remaining)
-	} else {
-		s.operation = ""
+	s.caption = "进行中"
+	if !m.Connected {
+		s.caption = mobileWaitingCaption(m)
 	}
 }
 
 func mobileWaitingCaption(m *app.Model) string {
 	if !m.Connected {
 		return "等待重新连接"
+	}
+	return "正在发送"
+}
+
+// Recover a preparation row from worker state when the composer has been
+// remounted or this device did not send the message.
+func (a *mobileApp) acceptedInputProgress(session domain.Session, detail domain.SessionDetail, items []domain.Item, rows []mobileclient.TranscriptRow) string {
+	if !session.Status.Active() || len(rows) == 0 || detail.Session.ContextAction != nil && detail.Session.ContextAction.State.Active() {
+		return ""
+	}
+	row := rows[len(rows)-1]
+	if row.Footer != "" || slices.ContainsFunc(detail.Requests, func(req domain.PendingRequest) bool {
+		return req.WorkID == "" && req.State.AwaitingResolution()
+	}) {
+		return ""
+	}
+	item := items[row.First]
+	if item.Kind != "user" || item.Status == "failed" {
+		return ""
+	}
+	op, isInput := strings.CutPrefix(item.ID, "input:")
+	m := a.model
+	state := m.SubmissionReceiptState(op)
+	if isInput {
+		for _, opState := range m.Snapshot.Operations {
+			if opState.ID == op && (opState.SessionID == "" || opState.SessionID == session.ID) {
+				state = opState.State
+				break
+			}
+		}
+		if m.UncertainSubmissions[op] || state == domain.OperationIndeterminate || state == domain.OperationRejected || state == domain.OperationAbandoned {
+			return ""
+		}
+	}
+	if !m.Connected {
+		return mobileWaitingCaption(m)
+	}
+	if session.Status == domain.ExecutionRunning || state == domain.OperationConfirmed {
+		return "进行中"
+	}
+	if len(detail.Turns) == 0 {
+		return "正在准备会话"
+	}
+	if item.Status == "sent" {
+		return "正在准备"
 	}
 	return "正在发送"
 }

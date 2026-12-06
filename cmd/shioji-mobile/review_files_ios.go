@@ -1,10 +1,9 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,23 +12,24 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
 
 type mobileReviewFileBrowser struct {
 	query        string
+	directories  map[string]protocol.WorkspaceFilesResult
+	dirRequests  map[string]*mobileRequest
+	search       mobileRequest
+	searched     string
+	truncated    bool
 	loaded       bool
-	loading      bool
-	err          string
 	files        []domain.WorkspaceFile
 	expanded     map[string]bool
 	selectedPath string
 	selectedRoot string
 	fileLines    []string
 	reader       *editor.State
-	fileLoading  bool
 	fileErr      string
 	rangeStart   int // 1-based inclusive; 0 means none
 	rangeEnd     int // 1-based inclusive
@@ -45,6 +45,7 @@ type mobileFileTreeNode struct {
 	file      domain.WorkspaceFile
 	children  []*mobileFileTreeNode
 	fileCount int
+	gitStatus string
 }
 
 type mobileFileTreeRow struct {
@@ -215,13 +216,13 @@ func (a *mobileApp) buildReviewFileReader(fb *mobileReviewFileBrowser, filePath,
 	buf := editor.NewBuffer(content)
 	buf.SetLanguage(editor.LanguageFor(filePath))
 	fb.reader = &editor.State{
-		Buffer:         buf,
-		ReadOnly:       true,
-		SoftWrap:       true,
-		NoActiveLine:   true,
+		Buffer:          buf,
+		ReadOnly:        true,
+		SoftWrap:        true,
+		NoActiveLine:    true,
 		NoScrollPastEnd: true,
-		NoIndentGuides: true,
-		Label:          "只读文件内容：" + path.Base(filePath),
+		NoIndentGuides:  true,
+		Label:           "只读文件内容：" + path.Base(filePath),
 		OnGutterClick: func(line int) {
 			lineNo := line + 1
 			if fb.rangeStart == 0 || fb.rangeEnd != fb.rangeStart {
@@ -237,9 +238,6 @@ func (a *mobileApp) buildReviewFileReader(fb *mobileReviewFileBrowser, filePath,
 
 func (a *mobileApp) loadReviewWorkspaceFiles(r *reviewState) {
 	fb := a.ensureReviewFileBrowser(r)
-	if fb.loading {
-		return
-	}
 	if a.preview {
 		fb.loaded = true
 		fb.files = []domain.WorkspaceFile{
@@ -264,26 +262,68 @@ func (a *mobileApp) loadReviewWorkspaceFiles(r *reviewState) {
 		}
 		return
 	}
-	fb.loading = true
-	fb.err = ""
+	a.loadReviewDirectory(r, "")
+}
+
+func (a *mobileApp) loadReviewDirectory(r *reviewState, directory string) {
+	fb := a.ensureReviewFileBrowser(r)
+	if fb.dirRequests == nil {
+		fb.dirRequests = make(map[string]*mobileRequest)
+		fb.directories = make(map[string]protocol.WorkspaceFilesResult)
+	}
+	req := fb.dirRequests[directory]
+	if req == nil {
+		req = &mobileRequest{}
+		fb.dirRequests[directory] = req
+	}
+	if a.model.Connected && a.model.WorkerMinor < protocol.WorkspaceFilesMinor {
+		req.err = "所属设备暂不支持浏览文件树"
+		return
+	}
+	q := protocol.WorkspaceFilesQuery{WorkspaceID: r.session.WorkspaceID, SessionID: r.session.ID, Path: directory}
+	a.pageJob(r.parent, req, "workspace.files.list", q, decodePage(func(res protocol.WorkspaceFilesResult) error {
+		if res.Path != directory || res.Root == "" {
+			return fmt.Errorf("设备返回的目录与请求不一致")
+		}
+		fb.directories[directory] = res
+		return nil
+	}))
+}
+
+func (a *mobileApp) searchReviewFiles(r *reviewState) {
+	fb := r.fileBrowser
+	query := strings.TrimSpace(fb.query)
+	if a.preview || query == "" || fb.search.busy {
+		return
+	}
 	git := protocol.GitQuery{WorkspaceID: r.session.WorkspaceID, SessionID: r.session.ID}
-	a.pageJob(r.parent, &fb.req, "file.search", protocol.FileSearchQuery{GitQuery: git, Query: fb.query}, decodePage(func(res domain.FileSearchResult) error {
-		fb.loading = false
-		fb.loaded = true
-		fb.files = res.Files
-		if len(fb.expanded) == 0 {
-			for _, n := range buildMobileFileTree(res.Files) {
-				if n.isDir {
-					fb.expanded[n.fullPath] = true
-				}
-			}
+	a.pageJob(r.parent, &fb.search, "file.search", protocol.FileSearchQuery{GitQuery: git, Query: query}, decodePage(func(res domain.FileSearchResult) error {
+		fb.searched, fb.files, fb.truncated = query, res.Files, res.Truncated
+		if root := fb.directories[""].Root; root != "" {
+			fb.files = slices.DeleteFunc(fb.files, func(file domain.WorkspaceFile) bool { return file.Root != root })
 		}
 		return nil
 	}))
 }
 
+func (fb *mobileReviewFileBrowser) directoryRows(directory string, depth int, rows []mobileFileTreeRow) []mobileFileTreeRow {
+	page := fb.directories[directory]
+	for _, entry := range page.Entries {
+		node := &mobileFileTreeNode{name: entry.Name, fullPath: entry.Path, isDir: entry.IsDir,
+			file: domain.WorkspaceFile{Root: page.Root, Path: entry.Path}, gitStatus: entry.GitStatus}
+		rows = append(rows, mobileFileTreeRow{node: node, depth: depth})
+		if entry.IsDir && fb.expanded[entry.Path] {
+			rows = fb.directoryRows(entry.Path, depth+1, rows)
+		}
+	}
+	return rows
+}
+
 func (a *mobileApp) openReviewWorkspaceFile(r *reviewState, file domain.WorkspaceFile) {
 	fb := a.ensureReviewFileBrowser(r)
+	if fb.req.busy {
+		return
+	}
 	fb.selectedRoot = file.Root
 	fb.selectedPath = file.Path
 	fb.fileErr = ""
@@ -330,13 +370,15 @@ func (a *mobileApp) openReviewWorkspaceFile(r *reviewState, file domain.Workspac
 		fb.rangeStart, fb.rangeEnd = 16, 22
 		return
 	}
-	fb.fileLoading = true
-	a.pageJob(r.parent, &fb.req, "workspace.files.read", protocol.WorkspaceFileReadQuery{
+	q := protocol.WorkspaceFileReadQuery{
 		WorkspaceID: r.session.WorkspaceID,
 		SessionID:   r.session.ID,
 		Path:        file.Path,
-	}, decodePage(func(res protocol.WorkspaceFileContent) error {
-		fb.fileLoading = false
+	}
+	a.pageJob(r.parent, &fb.req, "workspace.files.read", q, decodePage(func(res protocol.WorkspaceFileContent) error {
+		if fb.selectedPath != file.Path || res.Path != file.Path {
+			return nil
+		}
 		if res.Binary {
 			fb.fileErr = "二进制文件不支持行内预览"
 			fb.fileLines = nil
@@ -368,44 +410,24 @@ func (a *mobileApp) attachReviewLineComment(r *reviewState) {
 	if lo == hi {
 		loc = fmt.Sprintf("%s:%d", path.Base(fb.selectedPath), lo)
 	}
+	if hi < lo || lo > len(fb.fileLines) {
+		return
+	}
 	excerpt := strings.Join(fb.fileLines[lo-1:hi], "\n")
-	body := loc + "\n" + excerpt
+	file := path.Join(fb.selectedRoot, fb.selectedPath)
+	var body strings.Builder
+	fmt.Fprintf(&body, "文件位置：%s (%d-%d)\n", file, lo, hi)
 	if note := strings.TrimSpace(fb.commentDraft); note != "" {
-		body = loc + " — " + note + "\n" + excerpt
+		fmt.Fprintf(&body, "评论：%s\n", note)
 	}
-	raw := []byte(body)
-	sum := sha256.Sum256(raw)
-	key := a.model.DraftKey()
-	if r.session.ID != "" {
-		key = "session:" + r.session.ID
-	}
-	if a.model.Attachments == nil {
-		a.model.Attachments = map[string][]app.DraftAttachment{}
-	}
-	att := domain.Attachment{
-		ID:         "file-quote-" + hex.EncodeToString(sum[:6]),
-		Kind:       domain.QuotedExcerptResource,
-		SourcePath: "item:file:" + fb.selectedPath,
-		Name: loc + func() string {
-			if note := strings.TrimSpace(fb.commentDraft); note != "" {
-				return " · " + note
-			}
-			return ""
-		}(),
-		MIME:   "text/plain",
-		Size:   int64(len(raw)),
-		SHA256: hex.EncodeToString(sum[:]),
-	}
-	a.model.Attachments[key] = append(a.model.Attachments[key], app.DraftAttachment{
-		Attachment:  att,
-		DeviceID:    a.model.Snapshot.DeviceID,
-		WorkspaceID: r.session.WorkspaceID,
-		Ready:       true,
+	fmt.Fprintf(&body, "```\n%s\n```", excerpt)
+	selected, draft := fb.selectedPath, fb.commentDraft
+	a.stageDraftExcerpt(r.parent, r.session.ID, loc, "item:file:"+file, body.String(), func() {
+		if fb.selectedPath == selected && fb.commentDraft == draft {
+			fb.commentAdded = fmt.Sprintf("已将 %s 加入当前草稿", loc)
+			fb.commentDraft = ""
+		}
 	})
-	fb.commentAdded = fmt.Sprintf("已将 %s 加入当前草稿", loc)
-	fb.commentDraft = ""
-	a.save()
-	a.refresh()
 }
 
 type mobileCodeCommentConfig struct {
@@ -433,7 +455,7 @@ func (a *mobileApp) mobileCodeCommentCard(c *ui.Context, cfg mobileCodeCommentCo
 		Transition(mobilePanelTransition).Children(func() {
 		floatingSurface(c.Key(cfg.key+"-card"), ui.Column(c.Key(cfg.key+"-col")).FillWidth().Shrink(0), 20).
 			Padding(8, 8, 8, 14).Gap(4).Children(func() {
-			ui.Row(c.Key(cfg.key+"-head")).FillWidth().Height(22).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row(c.Key(cfg.key + "-head")).FillWidth().Height(22).AlignItems(ui.Center).Gap(6).Children(func() {
 				oneLine(c, cfg.badge, 11.5, p.ink).Font("monospace").FontWeight(600).Shrink(0)
 				if cfg.subtitle != "" {
 					oneLine(c, cfg.subtitle, 11.5, p.secondary).Grow(1).MinWidth(0).Ellipsis("…")
@@ -453,10 +475,10 @@ func (a *mobileApp) mobileCodeCommentCard(c *ui.Context, cfg mobileCodeCommentCo
 					ui.Icon(c, closeSymbol).Size(11.5, 11.5).TextColor(p.secondary).PassThrough()
 				})
 			})
-			ui.Row(c.Key(cfg.key+"-row")).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
+			ui.Row(c.Key(cfg.key + "-row")).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
 				ui.TextAreaBase(c.Key(cfg.key+"-in"), cfg.draft).Multiline(true).
 					Placeholder(cfg.placeholder).
-					FontSize(13.5 * c.Preferences().TextScale).
+					FontSize(13.5*c.Preferences().TextScale).
 					TextColor(p.ink).PlaceholderColor(p.secondary).
 					Height(40).Grow(1).MinWidth(0).Padding(2, 0).Disabled(cfg.busy).Label(cfg.fieldLabel)
 				btnBg := p.ink
@@ -496,7 +518,7 @@ func (a *mobileApp) mobileCodeCommentCard(c *ui.Context, cfg mobileCodeCommentCo
 // comment composer inside the Review sheet/inspector.
 func (a *mobileApp) reviewWorkspaceFilesView(c *ui.Context, r *reviewState) {
 	fb := a.ensureReviewFileBrowser(r)
-	if !fb.loaded && !fb.loading {
+	if a.preview && !fb.loaded || !a.preview && fb.dirRequests[""] == nil {
 		a.loadReviewWorkspaceFiles(r)
 	}
 	p := palette(c)
@@ -514,7 +536,7 @@ func (a *mobileApp) reviewWorkspaceFilesView(c *ui.Context, r *reviewState) {
 			if dir == "." {
 				dir = ""
 			}
-			readerLayer := ui.Column(c.Key("review-file-reader:"+fb.selectedPath)).Absolute().Fill().Background(p.canvas)
+			readerLayer := ui.Column(c.Key("review-file-reader:" + fb.selectedPath)).Absolute().Fill().Background(p.canvas)
 			if c.Preferences().ReduceMotion {
 				readerLayer.Transition(mobileFeedbackFade(100 * time.Millisecond))
 			} else {
@@ -551,13 +573,20 @@ func (a *mobileApp) reviewWorkspaceFilesView(c *ui.Context, r *reviewState) {
 
 				// Native syntax-highlighted read-only code viewer (pure canvas background, SoftWrap)
 				switch {
-				case fb.fileLoading:
+				case fb.req.busy:
 					ui.Column(c).Grow(1).Basis(0).Padding(16, pageInset).Children(func() {
 						oneLine(c, "正在读取文件内容…", 13, p.secondary)
 					})
-				case fb.fileErr != "":
+				case fb.fileErr != "" || fb.req.err != "":
 					ui.Column(c).Grow(1).Basis(0).Padding(16, pageInset).Children(func() {
-						label(c, fb.fileErr, 13, p.warning)
+						message := fb.fileErr
+						if message == "" {
+							message = fb.req.err
+						}
+						label(c, message, 13, p.warning)
+						action(c, "重试", func() {
+							a.openReviewWorkspaceFile(r, domain.WorkspaceFile{Root: fb.selectedRoot, Path: fb.selectedPath})
+						}).AlignSelf(ui.Start)
 					})
 				case fb.reader != nil:
 					th := editor.DefaultTheme(c.Theme())
@@ -690,8 +719,7 @@ func (a *mobileApp) reviewWorkspaceFileTreeLayer(c *ui.Context, r *reviewState, 
 				searchRow.Border(1, p.secondary)
 			}
 			if in.Submitted() {
-				fb.loaded = false
-				a.loadReviewWorkspaceFiles(r)
+				a.searchReviewFiles(r)
 			}
 		})
 		ui.Row(c).FillWidth().Height(1).Background(p.line).Shrink(0)
@@ -734,16 +762,35 @@ func (a *mobileApp) reviewWorkspaceFileTreeLayer(c *ui.Context, r *reviewState, 
 						ui.Row(c).FillWidth().Height(0.5).Background(p.line)
 					})
 				}
-				if shown == 0 && !fb.loading {
-					mobileMessage(c, "没有匹配的工作区文件")
+				fb.search.status(c)
+				if shown == 0 && !fb.search.busy && fb.search.err == "" {
+					if !a.preview && !strings.EqualFold(fb.searched, needle) {
+						action(c, "搜索工作区文件", func() { a.searchReviewFiles(r) })
+					} else {
+						mobileMessage(c, "没有匹配的工作区文件")
+					}
+				}
+				if fb.truncated && strings.EqualFold(fb.searched, needle) {
+					mobileMessage(c, "搜索结果已截断，请缩小查询范围")
 				}
 				return
 			}
 
 			// Collapsible tree view with vertical indent guides
-			tree := buildMobileFileTree(fb.files)
-			rows := flattenMobileFileTree(tree, fb.expanded)
-			if len(rows) == 0 && !fb.loading {
+			rows := fb.directoryRows("", 0, nil)
+			if a.preview {
+				rows = flattenMobileFileTree(buildMobileFileTree(fb.files), fb.expanded)
+			}
+			if req := fb.dirRequests[""]; req != nil {
+				req.status(c)
+				if req.err != "" && (!a.model.Connected || a.model.WorkerMinor >= protocol.WorkspaceFilesMinor) {
+					action(c, "重试", func() { a.loadReviewDirectory(r, "") })
+				}
+				if req.busy || req.err != "" {
+					return
+				}
+			}
+			if len(rows) == 0 {
 				mobileMessage(c, "工作区暂无文件")
 				return
 			}
@@ -757,6 +804,11 @@ func (a *mobileApp) reviewWorkspaceFileTreeLayer(c *ui.Context, r *reviewState, 
 					if node.isDir {
 						mygo.Haptics.Selection()
 						fb.expanded[node.fullPath] = !fb.expanded[node.fullPath]
+						if !a.preview && fb.expanded[node.fullPath] {
+							if _, loaded := fb.directories[node.fullPath]; !loaded {
+								a.loadReviewDirectory(r, node.fullPath)
+							}
+						}
 						a.refresh()
 						return
 					}
@@ -786,17 +838,31 @@ func (a *mobileApp) reviewWorkspaceFileTreeLayer(c *ui.Context, r *reviewState, 
 							})
 							ui.Icon(c, folderSymbol).Size(15, 15).TextColor(p.secondary).Shrink(0).PassThrough()
 							oneLine(c, node.name, 14, p.ink).FontWeight(500).Grow(1).MinWidth(0).Ellipsis("…").PassThrough()
-							oneLine(c, fmt.Sprintf("%d", node.fileCount), 11.5, p.secondary).Font("monospace").Shrink(0).PassThrough()
+							if a.preview {
+								oneLine(c, fmt.Sprintf("%d", node.fileCount), 11.5, p.secondary).Font("monospace").Shrink(0).PassThrough()
+							}
 						} else {
 							ui.Box(c).Width(14).Height(14).Shrink(0).PassThrough()
 							ui.Icon(c, fileCodeSymbol).Size(15, 15).TextColor(p.secondary).Shrink(0).PassThrough()
 							oneLine(c, node.name, 14, p.ink).Grow(1).MinWidth(0).Ellipsis("…").PassThrough()
-							if code, col := gitBadge(changedKinds[node.fullPath]); code != "" {
+							code, col := gitBadge(changedKinds[node.fullPath])
+							if node.gitStatus != "" {
+								code = node.gitStatus
+							}
+							if code != "" {
 								oneLine(c, code, 11.5, col).Font("monospace").FontWeight(600).Shrink(0).PassThrough()
 							}
 						}
 					})
 				})
+				if req := fb.dirRequests[node.fullPath]; isOpen && req != nil && (req.busy || req.err != "") {
+					ui.Column(c.Key("rf-dir-status:" + node.fullPath)).PaddingX(pageInset + float32(depth+1)*18).Children(func() {
+						req.status(c)
+						if req.err != "" {
+							action(c, "重试", func() { a.loadReviewDirectory(r, node.fullPath) }).AlignSelf(ui.Start)
+						}
+					})
+				}
 			}
 		})
 	})

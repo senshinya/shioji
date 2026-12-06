@@ -33,9 +33,45 @@ type mobileQueueMotion struct {
 	display             domain.QueueState
 	sources             map[string]mobileQueueSource
 	consumed            string
+	consumedRevision    int64
 	following           bool
 	composerHeightUntil time.Time
 	editID              string
+	manual              *mobileQueuedSend
+}
+
+type mobileQueuedSend struct {
+	item       domain.Item
+	generation string
+}
+
+func (m *mobileQueueMotion) beginManual(item domain.QueueItem, revision int64, turn, generation string, send *mobileSendScroll) *mobileQueuedSend {
+	op := item.Input.OperationID
+	if op == "" {
+		return nil
+	}
+	message := queueItemMessage(item.Input)
+	now := time.Now()
+	message.ID, message.TurnID, message.Status, message.Final, message.SentAt = "input:"+op, turn, "dispatching", true, &now
+	source := m.sources[op]
+	delete(m.sources, op)
+	m.consumed, m.consumedRevision = op, revision
+	send.begin(op, generation, source.bounds, turn != "", true)
+	m.manual = &mobileQueuedSend{item: message, generation: generation}
+	return m.manual
+}
+
+func (m *mobileQueueMotion) manualInput(generation string, items []domain.Item) *domain.Item {
+	if m.manual == nil {
+		return nil
+	}
+	if m.manual.generation != generation || slices.ContainsFunc(items, func(item domain.Item) bool {
+		return item.ID == m.manual.item.ID && item.Kind == "user"
+	}) {
+		m.manual = nil
+		return nil
+	}
+	return &m.manual.item
 }
 
 const queueSourceLifetime = 15 * time.Second
@@ -104,12 +140,20 @@ func (m *mobileQueueMotion) arrivalForItem(item domain.QueueItem) *mobileQueueAr
 }
 
 func (m *mobileQueueMotion) projectQueue(sid string, q domain.QueueState) domain.QueueState {
-	if sid == "" || len(m.arrivals) == 0 {
+	if sid == "" {
 		return q
 	}
 	cloned := false
+	if m.consumed != "" && slices.ContainsFunc(q.Items, func(item domain.QueueItem) bool {
+		return item.Input.OperationID == m.consumed
+	}) {
+		q.Items = slices.DeleteFunc(slices.Clone(q.Items), func(item domain.QueueItem) bool {
+			return item.Input.OperationID == m.consumed
+		})
+		cloned = true
+	}
 	for _, a := range m.arrivals {
-		if a == nil || !a.provisional || a.operation == "" {
+		if a == nil || !a.provisional || a.operation == "" || a.operation == m.consumed {
 			continue
 		}
 		if slices.ContainsFunc(q.Items, a.matches) {
@@ -190,7 +234,7 @@ func (a *mobileQueueArrival) progress(c *ui.Context) float32 {
 }
 
 func (m *mobileQueueMotion) remember(item domain.QueueItem, bounds ui.Rect) {
-	if item.Input.OperationID == "" || bounds.W <= 0 {
+	if item.Input.OperationID == "" || item.Input.OperationID == m.consumed || bounds.W <= 0 {
 		return
 	}
 	if m.sources == nil {
@@ -206,11 +250,25 @@ func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, item
 		m.epoch, m.sources, m.consumed, m.arrivals = epoch, nil, "", nil
 	}
 	m.following = animate
-	if m.consumed != "" && !slices.ContainsFunc(queue.Items, func(item domain.QueueItem) bool {
-		return item.Input.OperationID == m.consumed
-	}) {
-		m.consumed = ""
+	if m.consumed != "" {
+		index := slices.IndexFunc(queue.Items, func(item domain.QueueItem) bool {
+			return item.Input.OperationID == m.consumed
+		})
+		if index < 0 {
+			m.consumed = ""
+		} else if state := queue.Items[index].State; queue.Revision > m.consumedRevision &&
+			(state == domain.QueueItemFailed || state == domain.QueueItemUnknown) {
+			if sentID := "input:" + m.consumed; m.manual != nil && m.manual.item.ID == sentID {
+				m.manual = nil
+				c.AnimationFrame()
+			}
+			if send.operation == m.consumed {
+				send.finishCurrent()
+			}
+			m.consumed = ""
+		}
 	}
+
 	for operation, source := range m.sources {
 		if slices.ContainsFunc(queue.Items, func(item domain.QueueItem) bool { return item.Input.OperationID == operation }) {
 			continue
@@ -240,18 +298,19 @@ func (m *mobileQueueMotion) observe(c *ui.Context, queue domain.QueueState, item
 			send.begin(operation, epoch, source.bounds, steer, true)
 			if steer && len(queue.Items) == 1 && queue.Items[0].Input.OperationID == operation {
 				// A sent item can reach the transcript before its queue update.
-				m.consumed = operation
+				m.consumed, m.consumedRevision = operation, queue.Revision
 			}
 		}
 	}
 }
 
-func (m *mobileQueueMotion) steerDeparture(c *ui.Context, send *mobileSendScroll, active bool) (remaining float32, lifting, ok bool) {
+func (m *mobileQueueMotion) departure(c *ui.Context, send *mobileSendScroll, active bool) (remaining float32, lifting, ok bool) {
 	if len(m.display.Items) != 1 || c.Preferences().ReduceMotion {
 		return 0, false, false
 	}
 	operation := m.display.Items[0].Input.OperationID
-	if motion := send.motionFor("input:" + operation); motion != nil && motion.steer && motion.queued && (motion.started || m.following) {
+	if motion := send.motionFor("input:" + operation); motion != nil && motion.queued &&
+		motion.source.W > 0 && (motion.started || m.following) {
 		return 1 - motion.progress, motion.started, true
 	}
 	if source := m.sources[operation]; m.following && active && source.turn != "" && !source.left.IsZero() {

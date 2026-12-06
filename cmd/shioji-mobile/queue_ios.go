@@ -16,6 +16,12 @@ import (
 	"shioji/internal/protocol"
 )
 
+type mobileQueueDrag struct {
+	key      app.WorkKey
+	revision int64
+	id       string
+}
+
 func (a *mobileApp) queueRequest(c *ui.Context, sid string) *mobileRequest {
 	return ui.Local(c.Root(), a.model.WorkKey(sid, "queue-action"), func() mobileRequest { return mobileRequest{} })
 }
@@ -30,9 +36,6 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	q := motion.projectQueue(sid, workerQueue)
 	panel := ui.Column(c.Key("queue:"+sid)).Background(p.panel).Radius(16).Border(1, p.line).Clip().Shrink(0)
 	present := q.SessionID == sid && len(q.Items) > 0
-	if present && len(q.Items) == 1 && motion.consumed != "" && q.Items[0].Input.OperationID == motion.consumed {
-		present = false
-	}
 	if present {
 		motion.display = q
 	} else if motion.display.SessionID != sid {
@@ -65,7 +68,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	var remaining float32
 	var lifting, departing bool
 	if !present {
-		remaining, lifting, departing = motion.steerDeparture(c, &editor.sendScroll, session.Status.Active())
+		remaining, lifting, departing = motion.departure(c, &editor.sendScroll, session.Status.Active())
 	}
 	if departing {
 		height = panel.Jump("queue-height", full*remaining)
@@ -199,6 +202,13 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 								})
 							})
 							if present && !local && available && !entry.State.Reserved() {
+								if a.splitRoot().wide && !reserved && len(workerQueue.Items) > 1 {
+									target := mobileQueueDrag{key: a.model.WorkKey(sid, "queue-order"), revision: workerQueue.Revision, id: entry.ID}
+									mobileOrderGrip(row.Key("reorder"), "拖动待发消息排序", target)
+									mobileOrderDrop(row, item, target, func(from mobileQueueDrag) {
+										a.moveQueuedMessage(parent, session, req, from, target)
+									})
+								}
 								editBtn := iconButton(row.Key("quick-edit"), "编辑待发消息", pencilSymbol, 14, func() {
 									a.beginQueueEdit(parent, session, editor, req, entry.ID)
 								}).KeepFocus()
@@ -217,6 +227,28 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	if req.err != "" {
 		label(c.Key("queue-error"), req.err, captionTextSize, p.warning).Role(ui.RoleStatus).Transition(mobileLiftFade(c, 160*time.Millisecond, 4))
 	}
+}
+
+func (a *mobileApp) moveQueuedMessage(parent *mygo.Window, session domain.Session, req *mobileRequest, from, to mobileQueueDrag) {
+	q := a.model.Details[session.ID].Queue
+	available, reserved, _, _ := a.queueAvailability(a.sessionByID(session.ID), req, q)
+	if !available || reserved || from.key != to.key || to.key != a.model.WorkKey(session.ID, "queue-order") ||
+		from.revision != to.revision || to.revision != q.Revision {
+		return
+	}
+	ids := make([]string, 0, len(q.Items))
+	for _, item := range q.Items {
+		ids = append(ids, item.ID)
+	}
+	moved := moveMobileRow(ids, from.id, to.id)
+	if moved == nil {
+		return
+	}
+	in := protocol.QueueInput{SessionID: session.ID, Revision: q.Revision, ID: from.id}
+	if next := slices.Index(moved, from.id) + 1; next < len(moved) {
+		in.BeforeID = moved[next]
+	}
+	a.mutateQueue(parent, session, req, "queue.reorder", in)
 }
 
 func queueItemMessage(input domain.Submission) domain.Item {
@@ -286,23 +318,19 @@ func (a *mobileApp) queueContextTarget(parent *mygo.Window, source domain.Sessio
 	in := protocol.QueueInput{SessionID: source.ID, Revision: q.Revision, ID: entry.ID}
 	if canSend {
 		add("send", "立即发送", "arrow.up.circle", false, func() {
-			opID := entry.Input.OperationID
-			previousTurn := ""
-			hadPosition := false
-			if position, ok := editor.queueMotion.sources[opID]; ok {
-				hadPosition, previousTurn = true, position.turn
-				position.turn = turn
-				editor.queueMotion.sources[opID] = position
-			}
+			motion := &editor.queueMotion
+			presentation := motion.beginManual(entry, q.Revision, turn, m.ConversationGeneration(), &editor.sendScroll)
 			send := in
 			send.TurnID = turn
 			a.mutateQueue(parent, source, req, "queue.send", send, func() {
-				if !hadPosition {
-					return
-				}
-				if position, ok := editor.queueMotion.sources[opID]; ok && position.turn == turn {
-					position.turn = previousTurn
-					editor.queueMotion.sources[opID] = position
+				if motion.manual == presentation && presentation != nil {
+					motion.manual = nil
+					if motion.consumed == entry.Input.OperationID {
+						motion.consumed = ""
+					}
+					if editor.sendScroll.operation == entry.Input.OperationID {
+						editor.sendScroll.finishCurrent()
+					}
 				}
 			})
 		})
@@ -417,8 +445,17 @@ func (a *mobileApp) mutateQueue(parent *mygo.Window, session domain.Session, req
 	if !a.visibleLinkSource(parent, session) {
 		return
 	}
-	if a.previewConversationMotion != "" && method == "queue.send" {
-		a.previewDispatchMotion(in.SessionID, in.ID, in.TurnID)
+	if a.previewConversationMotion == "motion-queue" && method == "queue.send" {
+		req.busy = true
+		time.AfterFunc(3*time.Second, func() {
+			mygo.RunOnMain(func() {
+				req.busy = false
+				if a.pageCurrent(parent) {
+					a.previewDispatchMotion(in.SessionID, in.ID, in.TurnID)
+				}
+			})
+		})
+		a.refresh()
 		return
 	}
 	rollback := func() {

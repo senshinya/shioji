@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -86,6 +87,64 @@ func makeFilledAuditDetail(sid string, turnCount int, active bool) domain.Sessio
 		History:  &domain.HistoryWindow{First: 1, Last: order - 1},
 		Turns:    turns,
 		Items:    items,
+	}
+}
+
+func TestMobileWideFirstSubmissionCanHandOffAfterSelectingSession(t *testing.T) {
+	model := app.NewModel()
+	model.WorkspaceID, model.SessionID = "work", "session"
+	model.ConnectionEpoch = "connection"
+	input := domain.Submission{OperationID: "first", WorkspaceID: "work"}
+	model.Pending[input.OperationID] = input
+	a := &mobileApp{mobileShared: newMobileShared(), model: model,
+		newSessionSend: &mobileFirstSubmission{input: input, session: "session",
+			mobileSendScroll: mobileSendScroll{operation: "first", workspace: "work", epoch: "connection"}},
+	}
+	a.wide, a.detail = true, &mygo.Window{}
+	a.padRoute = padRouteSessions
+	if !a.firstSubmissionVisible(a.detail) {
+		t.Fatal("selecting the accepted session hid its first submission before handoff")
+	}
+	model.SessionID = "elsewhere"
+	if a.firstSubmissionVisible(a.detail) {
+		t.Fatal("the local bubble must not follow a different session")
+	}
+}
+
+func TestMobilePendingBubbleSurvivesReconnectToSameJournal(t *testing.T) {
+	m := app.NewModel()
+	m.Snapshot.DeviceID, m.Snapshot.Generation = "device", "journal"
+	m.ConnectionEpoch = "before"
+	m.Pending["send"] = domain.Submission{OperationID: "send", SessionID: "session"}
+	item := &domain.Item{ID: "input:send", Kind: "user", Text: "保留发送气泡"}
+	var scroll mobileSendScroll
+	scroll.setProvisional(item, m.ConversationGeneration())
+	m.ConnectionEpoch = "after"
+	if scroll.syncProvisional(m, nil, nil) != item {
+		t.Fatal("same-journal reconnect removed the local bubble")
+	}
+	m.Snapshot.Generation = "new journal"
+	if scroll.syncProvisional(m, nil, nil) != nil {
+		t.Fatal("a different journal retained an unrelated local bubble")
+	}
+}
+
+func TestMobileNextSubmissionPreservesEarlierBubbleUntilItsJournalRow(t *testing.T) {
+	model := app.NewModel()
+	model.Snapshot.DeviceID, model.Snapshot.Generation = "device", "journal"
+	model.Resolved["previous"] = true
+	previous := &domain.Item{ID: "input:previous", Kind: "user"}
+	now := &domain.Item{ID: "input:current", Kind: "user"}
+	var scroll mobileSendScroll
+	scroll.setProvisional(previous, model.ConversationGeneration())
+	scroll.begin("current", model.ConversationGeneration(), ui.Rect{}, false, false)
+	scroll.setProvisional(now, model.ConversationGeneration())
+	noFailure := func(string) bool { return false }
+	if rows := scroll.syncPreviousInputs(model, nil, noFailure); len(rows) != 1 || rows[0].item != previous {
+		t.Fatalf("the earlier bubble disappeared between sends: %+v", rows)
+	}
+	if rows := scroll.syncPreviousInputs(model, []domain.Item{*previous}, noFailure); len(rows) != 0 {
+		t.Fatalf("the authoritative row did not replace its local bubble: %+v", rows)
 	}
 }
 
@@ -622,6 +681,79 @@ func TestAuditMobileQueueMultiArrivalMotion(t *testing.T) {
 	}
 }
 
+func TestMobileManualQueueSendLiftsTheRowBeforeReceiptWithoutReplaying(t *testing.T) {
+	const sid, text = "manual-queue", "现在发送这条待发消息"
+	detail := makeFilledAuditDetail(sid, 2, true)
+	entry := domain.QueueItem{ID: "queue-entry", Input: domain.Submission{OperationID: "queue-input", Text: text}}
+	detail.Queue = domain.QueueState{SessionID: sid, Revision: 1, Items: []domain.QueueItem{entry}}
+	a, draft := newAuditMobileApp(sid, detail)
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.conversationBody(c, nil, a.session(), a.model.Details[sid], nil, draft, false, firstSubmissionView{})
+		})
+	}, 390, 720)
+	tester.Advance(200 * time.Millisecond)
+	if source := draft.queueMotion.sources[entry.Input.OperationID]; source.bounds.W <= 0 {
+		t.Fatalf("visible queue row did not record its origin: %+v", source)
+	}
+
+	turn := detail.Turns[len(detail.Turns)-1].ID
+	draft.queueMotion.beginManual(entry, detail.Queue.Revision, turn, a.model.ConversationGeneration(), &draft.sendScroll)
+	tester.Frame()
+	for range 10 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	itemID := "input:" + entry.Input.OperationID
+	if !draft.sendScroll.flying(itemID) || draft.sendScroll.bubbleDuration == 0 {
+		t.Fatal("the queued message must lift from its measured source before the worker replies")
+	}
+	if a.history[sid].EndOverlayRelease <= 0 {
+		t.Fatal("the sole queue row must release the dock height during the same flight")
+	}
+	if _, exists := draft.queueMotion.sources[entry.Input.OperationID]; exists {
+		t.Fatal("the pending worker queue must not recreate an already lifted source")
+	}
+	if len(a.model.Details[sid].Queue.Items) != 1 {
+		t.Fatal("the first frame must leave the authoritative queue intact")
+	}
+
+	tester.Advance(3 * time.Second)
+	local := *draft.queueMotion.manualInput(a.model.ConversationGeneration(), detail.Items)
+	local.Status = "sent"
+	local.Order = detail.Items[len(detail.Items)-1].Order + 1
+	detail.Items = append(detail.Items, local)
+	detail.History.Last = local.Order
+	a.model.Details[sid] = detail
+	tester.Frame()
+	if draft.sendScroll.flying(itemID) || draft.sendScroll.operation != "" || draft.queueMotion.manual != nil {
+		t.Fatal("the authoritative item replayed a settled flight")
+	}
+	if !tester.HasText(text) {
+		t.Fatal("the authoritative item should take over the visible message")
+	}
+}
+
+func TestMobileQueueSendShowsTheWorkerRestoredRowAfterFailure(t *testing.T) {
+	entry := domain.QueueItem{ID: "queued", Input: domain.Submission{OperationID: "send"}}
+	queue := domain.QueueState{SessionID: "session", Revision: 2, Items: []domain.QueueItem{entry}}
+	var motion mobileQueueMotion
+	var send mobileSendScroll
+	tester := ui.NewTester(func(c *ui.Context) {
+		motion.observe(c, queue, nil, "journal", &send, true)
+	}, 390, 720)
+	motion.beginManual(entry, queue.Revision, "", "journal", &send)
+	tester.Frame()
+	if shown := motion.projectQueue(queue.SessionID, queue); len(shown.Items) != 0 {
+		t.Fatal("the queue must release the locally dispatched row")
+	}
+	queue.Items[0].State = domain.QueueItemFailed
+	queue.Revision++
+	tester.Frame()
+	if shown := motion.projectQueue(queue.SessionID, queue); len(shown.Items) != 1 || motion.manual != nil || send.operation != "" {
+		t.Fatalf("the worker's failed queue row must become visible again: %+v", shown.Items)
+	}
+}
+
 // T7: Queued items that auto-dispatch while the reader is at the bottom scroll to
 // the end smoothly, matching macOS send_motion.go (!s.queued || list.AtEnd()).
 func TestAuditMobileAutoQueuedDispatchScrollsAtBottom(t *testing.T) {
@@ -971,12 +1103,21 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 
 	const opID = "op-weak-send-1"
 	const sentText = "弱网下发送的消息不能在动画结束后消失"
+	var replayedEntrance bool
 
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
 			s := a.session()
 			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, editor, ui.Element{}, firstSubmissionView{})
 			a.drawComposer(c, nil, s, editor, false, false)
+			list := a.history[sid]
+			for _, reveal := range list.Reveals {
+				for index := reveal.First; index < reveal.End; index++ {
+					if list.Key(index) == "input:"+opID {
+						replayedEntrance = true
+					}
+				}
+			}
 		})
 	}, 390, 720)
 	tester.Advance(200 * time.Millisecond)
@@ -1029,6 +1170,10 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 	}
 
 	// Now worker delivers the authoritative item and active turn.
+	before, visible := tester.Find(sentText)
+	if !visible {
+		t.Fatal("expected the provisional message to be visible before the handoff")
+	}
 	d := a.model.Details[sid]
 	sentAt := time.Now()
 	d.Session.Status = domain.ExecutionRunning
@@ -1048,8 +1193,12 @@ func TestAuditMobileWeakNetworkSendKeepsProvisionalMessageUntilReceipt(t *testin
 	a.model.Snapshot.Sessions[0] = d.Session
 
 	tester.Frame()
-	if !tester.HasText(sentText) {
-		t.Fatalf("authoritative message should stay visible on handoff")
+	if replayedEntrance {
+		t.Fatal("the already visible message replayed its row entrance on journal handoff")
+	}
+	after, visible := tester.Find(sentText)
+	if !visible || math.Abs(float64(after.X-before.X)) > 1 || math.Abs(float64(after.Y-before.Y)) > 1 {
+		t.Fatalf("authoritative message moved during handoff: before=%+v after=%+v", before, after)
 	}
 	if editor.sendScroll.provisional != nil {
 		t.Fatalf("provisional item should clear once authoritative item is present")

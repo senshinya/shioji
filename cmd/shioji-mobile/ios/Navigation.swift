@@ -590,6 +590,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             }
         }
         let editGroup = UIMenu(options: .displayInline, children: [
+            makeAction("查找终端输出", action: "find", symbol: "magnifyingglass"),
             makeAction("粘贴", action: "paste", symbol: "doc.on.clipboard"),
             makeAction("复制全部输出", action: "copyAll", symbol: "doc.on.doc"),
             makeAction("清屏", action: "clear", symbol: "trash"),
@@ -604,8 +605,9 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             makeAction("向下翻页", action: "pageDown", symbol: "arrow.down.to.line"),
         ])
         let sessionGroup = UIMenu(options: .displayInline, children: [
+            makeAction("新建终端标签页", action: "new", symbol: "plus"),
             makeAction("重新连接", action: "reconnect", symbol: "arrow.clockwise"),
-            makeAction("关闭终端", action: "close", symbol: "xmark.circle", destructive: true),
+            makeAction("关闭当前标签页", action: "close", symbol: "xmark.circle", destructive: true),
         ])
         let menu = UIMenu(children: [editGroup, zoomGroup, scrollGroup, sessionGroup])
         var image = iconBase64

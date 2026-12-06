@@ -520,7 +520,12 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				localSteerInput = "input:" + op
 			}
 		}
-		if pending := draft.sendScroll.syncProvisional(a.model, items, submission); pending != nil {
+		failed := func(operation string) bool {
+			return slices.ContainsFunc(a.operationFeedbackRecords(draft.target.workspace, sid), func(feedback app.Feedback) bool {
+				return feedback.ID == operation && feedback.Kind == app.FeedbackSubmissionFailed
+			})
+		}
+		appendInput := func(pending *domain.Item) {
 			// The worker's item uses the same key and takes over this row.
 			if pending.SentAt == nil || pending.SentAt.IsZero() {
 				now := c.Now()
@@ -534,6 +539,22 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			}
 			transcript = slices.Insert(slices.Clip(transcript), at, mobileclient.TranscriptRow{First: first, End: first + 1})
 		}
+		for _, old := range draft.sendScroll.syncPreviousInputs(a.model, items, failed) {
+			appendInput(old.item)
+		}
+		if pending := draft.sendScroll.syncProvisional(a.model, items, submission); pending != nil {
+			appendInput(pending)
+		}
+		if pending := draft.queueMotion.manualInput(a.model.ConversationGeneration(), items); pending != nil {
+			appendInput(pending)
+			submissionCaption = mobileWaitingCaption(a.model)
+			if pending.TurnID != "" {
+				localSteerInput = pending.ID
+			}
+		}
+	}
+	if submissionCaption == "" && !newer && preview == nil && historyVisual == nil {
+		submissionCaption = a.acceptedInputProgress(session, detail, items, transcript)
 	}
 	if len(transcript) == 0 && !older && !newer && submissionCaption == "" {
 		frame.Children(func() {
@@ -633,7 +654,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	for _, group := range groups {
 		groupOpen[group.Key] = group.Open
 	}
-	localSteer := submission != nil && submission.operation != "" && draft.sendScroll.steer && !draft.sendScroll.queued
+	localSteer := localSteerInput != "" || submission != nil && submission.operation != "" && draft.sendScroll.steer && !draft.sendScroll.queued
 	if workLive && workTurn.ID != "" && (submissionCaption == "" || localSteer) {
 		for first, group := range groups {
 			if group.Live && items[first].TurnID == workTurn.ID {
@@ -820,6 +841,9 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	if submissionCaption != "" || historyVisual.showRunning(c.Now(), a.reduceConversationMotion) {
 		if timeline.prepSweepStart.IsZero() {
 			timeline.prepSweepStart = c.Now()
+			if localSteer && prevActiveTurn == workTurn.ID && !timeline.liveSweepStart.IsZero() {
+				timeline.prepSweepStart = timeline.liveSweepStart
+			}
 		}
 	} else if !workLive {
 		timeline.prepSweepStart = time.Time{}
@@ -954,7 +978,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					initialExpired = c.Now().Sub(initial.began) > mobileSendJournalWait
 				}
 			}
-			if initial.epoch != a.model.ConnectionEpoch || initialExpired {
+			if initial.epoch != a.model.ConversationGeneration() || initialExpired {
 				a.newSessionSend = nil
 			} else if session.WorkspaceID == initial.workspace && slices.ContainsFunc(items, func(item domain.Item) bool {
 				return item.ID == "input:"+initial.operation
@@ -968,7 +992,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				}
 			}
 		}
-		draft.queueMotion.observe(c, detail.Queue, items, a.model.ConnectionEpoch, sendMotion, canAnimate)
+		draft.queueMotion.observe(c, detail.Queue, items, a.model.ConversationGeneration(), sendMotion, canAnimate)
 		sendFailed := sendMotion.operation != "" && slices.ContainsFunc(a.operationFeedbackRecords(draft.target.workspace, draft.target.session), func(feedback app.Feedback) bool {
 			return feedback.ID == sendMotion.operation && feedback.Kind == app.FeedbackSubmissionFailed
 		})
@@ -1078,19 +1102,8 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 			(reconnecting || detail.History != nil && detail.History.Invalidated || reading != nil && reading.Pending),
 	}, projection, steer.itemHeld, turns)
 	rowArrival := tail.revealEvents(c, state, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
-		if group, ok := groups[row.First]; ok && (timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil) {
-			return true
-		}
-		item := items[row.First]
-		if item.Kind == "user" {
-			if sendMotion != nil && sendMotion.motionFor(item.ID) != nil {
-				return true
-			}
-			if historyVisual != nil && (item.ID == historyVisual.preview.ID || item.ID == "input:"+historyVisual.input.OperationID) {
-				return true
-			}
-		}
-		return false
+		group, ok := groups[row.First]
+		return ok && (timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil)
 	})
 	foldedHandoffRemaining := float32(0)
 	if foldedHandoffFooter >= 0 && handoffKey != nil {
@@ -1448,8 +1461,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					})
 				}
 			}
-			if arrivalP, arriving := rowArrival[state.Key(index)]; arriving && !c.Preferences().ReduceMotion &&
-				(item.Kind == "request" || item.Kind == "user") {
+			if arrivalP, arriving := rowArrival[state.Key(index)]; arriving && !c.Preferences().ReduceMotion && item.Kind == "request" {
 				content.Opacity(.25 + .75*arrivalP).Transform(ui.Translation(0, 4*(1-arrivalP)))
 			}
 			if previewTail {
@@ -1826,7 +1838,22 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 			a.operationReceipt(c.Key(submission.OperationID), parent, submission)
 		}
 		if stop != nil && stop.err != "" {
-			label(c, stop.err, captionTextSize, p.warning).Role(ui.RoleStatus)
+			mobileInlinePanel(c.Key("stop-feedback")).Padding(2, panelInset).Children(func() {
+				ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
+					message := stop.problem
+					if message == "" {
+						message = stop.err
+					}
+					label(c, message, captionTextSize, p.warning).Role(ui.RoleStatus).Grow(1)
+					if stop.problem == "停止结果待确认" {
+						if !m.Connected {
+							action(c, "重新连接", a.retryConnection).KeepFocus()
+						}
+					} else {
+						action(c, "重试停止", func() { a.stopSession(sid) }).Disabled(!m.Connected).KeepFocus()
+					}
+				})
+			})
 		} else if stopping && stop.turn == "" {
 			mobileProgressRow(c, "正在停止…", nil, true, nil)
 		}

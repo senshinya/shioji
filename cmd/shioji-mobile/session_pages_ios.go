@@ -215,8 +215,26 @@ func sessionArchiveAlertContent(source domain.Session, workspaceName string) (ti
 	return "归档会话？", header + "\n\n归档会话会结束其运行环境。历史、草稿和文件仍可保留。", "归档会话"
 }
 
+func (a *mobileApp) canArchiveImmediately(source domain.Session) bool {
+	if source.Status.BlocksCheckout() || source.ExecutionGuard != "" {
+		return false
+	}
+	if slices.ContainsFunc(a.model.Snapshot.PendingRequests, func(req domain.PendingRequest) bool {
+		return req.SessionID == source.ID && pendingRequest(req)
+	}) {
+		return false
+	}
+	return !slices.ContainsFunc(a.model.Details[source.ID].Queue.Items, func(item domain.QueueItem) bool {
+		return item.State.Reserved()
+	})
+}
+
 func (a *mobileApp) confirmSessionArchive(w *mygo.Window, req *mobileRequest, source domain.Session) {
 	if req.busy || a.archiveConfirmation != nil || !a.pageCurrent(w) || !a.canChangeSessionArchive(source) {
+		return
+	}
+	if !source.Archived && a.canArchiveImmediately(source) {
+		a.changeSessionArchive(w, req, source, true)
 		return
 	}
 	m := a.model
@@ -267,22 +285,15 @@ func (a *mobileApp) changeSessionArchive(w *mygo.Window, req *mobileRequest, sou
 		return
 	}
 	if a.preview {
-		for i := range a.model.Snapshot.Sessions {
-			session := &a.model.Snapshot.Sessions[i]
-			if session.ID != current.ID {
-				continue
-			}
-			session.Archived = archived
-			session.ArchivedAt = nil
-			session.Revision++
-			if archived {
-				now := time.Now().UTC()
-				session.ArchivedAt = &now
-			}
-			break
+		current.Archived = archived
+		current.ArchivedAt = nil
+		current.Revision++
+		if archived {
+			now := time.Now().UTC()
+			current.ArchivedAt = &now
 		}
 		req.err = ""
-		a.refresh()
+		a.applySessionArchiveResult(current)
 		return
 	}
 	input := protocol.SessionChangeInput{SessionID: current.ID, Revision: current.Revision, Archived: archived}

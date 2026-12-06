@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -102,6 +103,97 @@ func navigationRank[T comparable](ranks map[T]int, item T) int {
 		return rank
 	}
 	return len(ranks)
+}
+
+func moveMobileRow[T comparable](rows []T, from, to T) []T {
+	first, last := slices.Index(rows, from), slices.Index(rows, to)
+	if first < 0 || last < 0 || first == last {
+		return nil
+	}
+	moved := slices.Clone(rows)
+	moved = slices.Delete(moved, first, first+1)
+	return slices.Insert(moved, last, from)
+}
+
+func mobileOrderDrop[T comparable](c *ui.Context, row ui.Element, target T, move func(T)) {
+	if source, over := ui.DragOver[T](row); over && source != target {
+		row.Background(palette(c).selected)
+	}
+	if source, dropped := ui.Drop[T](row); dropped && source != target {
+		move(source)
+	}
+}
+
+func mobileOrderGrip[T comparable](c *ui.Context, title string, source T) ui.Element {
+	grip := iconButton(c, title, reorderGripSymbol, 14, nil).KeepFocus().Drag(source).Cursor(ui.CursorGrab)
+	if grip.Dragging() {
+		grip.Opacity(.4)
+	}
+	return grip
+}
+
+func (a *mobileApp) moveWorkspace(from, to mobileclient.WorkspaceLocation) {
+	workspaces := a.scopedWorkspaces(a.orderedWorkspaces(a.browseCatalogs()))
+	before := make([]mobileclient.WorkspaceLocation, 0, len(workspaces))
+	for _, workspace := range workspaces {
+		before = append(before, workspace.location)
+	}
+	if after := moveMobileRow(before, from, to); after != nil {
+		order, err := a.currentNavigationOrder().ReorderWorkspaces(before, after)
+		if err == nil {
+			err = a.saveNavigationOrder(order)
+		}
+		if err != nil {
+			a.sessionListNotice = "无法保存工作区顺序：" + err.Error()
+		}
+		a.refresh()
+	}
+}
+
+type mobileWorkspaceSessionDrag struct{ ref app.SessionLocation }
+
+func (a *mobileApp) moveWorkspaceSession(from, to app.SessionLocation) {
+	scope := mobileclient.WorkspaceLocation{DeviceID: to.DeviceID, WorkspaceID: to.WorkspaceID}
+	if from.DeviceID != scope.DeviceID || from.WorkspaceID != scope.WorkspaceID {
+		return
+	}
+	order := a.currentNavigationOrder()
+	catalog := a.sessionCatalog(scope.DeviceID).Snapshot
+	active := make(map[string]bool)
+	for _, session := range catalog.Sessions {
+		ref := app.SessionLocation{DeviceID: scope.DeviceID, WorkspaceID: session.WorkspaceID, SessionID: session.ID}
+		if session.WorkspaceID == scope.WorkspaceID && !session.Archived && !a.isSessionPinned(ref) {
+			active[session.ID] = true
+		}
+	}
+	before := slices.DeleteFunc(slices.Clone(order.SessionIDs(scope)), func(id string) bool { return !active[id] })
+	if after := moveMobileRow(before, from.SessionID, to.SessionID); after != nil {
+		next, err := order.ReorderSessions(scope, before, after)
+		if err == nil {
+			err = a.saveNavigationOrder(next)
+		}
+		if err != nil {
+			a.sessionListNotice = "无法保存会话顺序：" + err.Error()
+		}
+		a.refresh()
+	}
+}
+
+func (a *mobileApp) movePin(from, to app.SessionLocation) {
+	var before []app.SessionLocation
+	for _, entry := range a.pinnedRows() {
+		before = append(before, entry.pin)
+	}
+	if after := moveMobileRow(before, from, to); after != nil {
+		pins, err := mobileclient.ReorderVisible(a.sessionPins, before, after)
+		if err == nil {
+			err = a.saveSessionPins(pins)
+		}
+		if err != nil {
+			a.sessionListNotice = "无法保存置顶会话顺序：" + err.Error()
+		}
+		a.refresh()
+	}
 }
 
 func (a *mobileApp) arrangeWorkspaces() {

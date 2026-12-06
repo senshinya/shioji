@@ -19,8 +19,6 @@ import (
 	"shioji/internal/protocol"
 )
 
-const mobileMaxDraftQuotes = 6
-
 type mobileSideChatState struct {
 	open          bool
 	collapsed     bool
@@ -276,7 +274,7 @@ func (a *mobileApp) mobileSideChatPanel(c *ui.Context, sid string) {
 				// Slim 38pt integrated input footer (transparent input, no nested gray fill)
 				ui.Row(c.Key("sc-input-row")).FillWidth().Height(38).Padding(0, 6, 0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
 					in := ui.TextInputBase(c.Key("sc-input"), &st.draft).Placeholder("输入旁聊问题…").
-						FontSize(13.5 * c.Preferences().TextScale).
+						FontSize(13.5*c.Preferences().TextScale).
 						TextColor(p.ink).PlaceholderColor(p.secondary).
 						Height(28).Padding(0, 0).Grow(1).MinWidth(0).Disabled(st.busy).Label("旁聊问题")
 					if in.Submitted() {
@@ -313,61 +311,67 @@ func isMobileSelectionQuote(a domain.Attachment) bool {
 	return mobileclient.IsSelectionQuote(a)
 }
 
-func (a *mobileApp) stageReplyQuote(sid, itemID, excerpt string) {
-	excerpt = strings.TrimSpace(excerpt)
-	if excerpt == "" {
+func (a *mobileApp) stageReplyQuote(parent *mygo.Window, sid, itemID, excerpt string) {
+	if strings.TrimSpace(excerpt) == "" || itemID == "" {
 		return
 	}
-	if len([]rune(excerpt)) > 160 {
-		excerpt = string([]rune(excerpt)[:160]) + "…"
+	name := []rune(strings.Join(strings.Fields(excerpt), " "))
+	if len(name) > 28 {
+		name = append(name[:28], '…')
 	}
-	key := a.model.DraftKey()
-	if sid != "" {
-		key = "session:" + sid
+	label := strings.TrimSpace(strings.NewReplacer("/", " ", "\\", " ").Replace(string(name)))
+	if label == "" {
+		label = "回复引用"
 	}
-	if key == "" {
+	a.stageDraftExcerpt(parent, sid, label, "item:"+itemID, excerpt)
+}
+
+func (a *mobileApp) locateDraftQuote(parent *mygo.Window, sessionID, sourcePath string) {
+	source := a.sessionByID(sessionID)
+	if !a.visibleLinkSource(parent, source) {
 		return
 	}
-	existing := a.model.Attachments[key]
-	quoteCount := 0
-	for _, entry := range existing {
-		if isMobileSelectionQuote(entry.Attachment) {
-			quoteCount++
-			if entry.Attachment.Name == excerpt {
-				return
-			}
+	if file, ok := strings.CutPrefix(sourcePath, "item:file:"); ok {
+		a.openLinkedFile(parent, source, "", &mobileLinkedPreview{target: file})
+		return
+	}
+	item, ok := strings.CutPrefix(sourcePath, "item:")
+	if !ok || item == "" {
+		return
+	}
+	cached := slices.ContainsFunc(a.model.Details[sessionID].Items, func(row domain.Item) bool { return row.ID == item })
+	if !cached && !a.model.Connected {
+		return
+	}
+	jump := transcriptJump{session: sessionID, thread: source.ThreadID, item: item, center: true, ready: cached}
+	a.openConversationFrom(parent, sessionID, jump)
+}
+
+func (a *mobileApp) draftQuoteLabel(c *ui.Context, parent *mygo.Window, editor *mobileDraftEditor, entry app.DraftAttachment) {
+	status := ""
+	if legacyMobileQuote(entry.Attachment) {
+		status = "需重新引用"
+	} else if !entry.Ready {
+		status = "等待上传"
+		if a.draftAttachmentUploads[draftUploadKey(editor.target, entry.Attachment.ID)] != nil {
+			status = "上传中"
+		} else if entry.Error != "" {
+			status = "上传失败"
 		}
 	}
-	if quoteCount >= mobileMaxDraftQuotes {
-		return
-	}
-	raw := []byte(excerpt)
-	sum := sha256.Sum256(raw)
-	id := "quote-" + hex.EncodeToString(sum[:6])
-	wsID := a.model.WorkspaceID
-	if s := a.sessionByID(sid); s.WorkspaceID != "" {
-		wsID = s.WorkspaceID
-	}
-	att := domain.Attachment{
-		ID:         id,
-		Kind:       domain.QuotedExcerptResource,
-		SourcePath: "item:" + itemID,
-		Name:       excerpt,
-		MIME:       "text/plain",
-		Size:       int64(len(raw)),
-		SHA256:     hex.EncodeToString(sum[:]),
-	}
-	if a.model.Attachments == nil {
-		a.model.Attachments = map[string][]app.DraftAttachment{}
-	}
-	a.model.Attachments[key] = append(a.model.Attachments[key], app.DraftAttachment{
-		Attachment:  att,
-		DeviceID:    a.model.Snapshot.DeviceID,
-		WorkspaceID: wsID,
-		Ready:       true,
+	button := ui.ButtonBase(c).Grow(1).MinWidth(0).MinHeight(28).KeepFocus().
+		Label("定位引用原文").OnClick(func() {
+		a.locateDraftQuote(parent, editor.target.session, entry.Attachment.SourcePath)
 	})
-	a.save()
-	a.refresh()
+	button.Children(func() {
+		oneLine(c, entry.Attachment.Name, 12.5, palette(c).ink).Grow(1).MinWidth(0).Ellipsis("…")
+		if status != "" {
+			oneLine(c, status, captionTextSize, palette(c).secondary)
+		}
+	})
+	if canRetryDraftAttachment(entry, editor.target) && a.model.Connected && a.draftAttachmentUploads[draftUploadKey(editor.target, entry.Attachment.ID)] == nil {
+		action(c.Key("retry"), "重试", func() { a.uploadDraftAttachment(editor.target, entry.Attachment) }).KeepFocus()
+	}
 }
 
 // mobileQuoteTray renders staged reply/selection quotes right above the
@@ -401,7 +405,7 @@ func (a *mobileApp) mobileQuoteTray(c *ui.Context, parent *mygo.Window, editor *
 				ui.Column(c).Width(2.5).Height(26).Radius(2).Background(accent).Shrink(0)
 				ui.Column(c.Key("quote-single-text")).Grow(1).MinWidth(0).Gap(1).Children(func() {
 					oneLine(c, "引用回复片段", 11, p.secondary)
-					oneLine(c, q.Attachment.Name, 13, p.ink).Ellipsis("…")
+					a.draftQuoteLabel(c.Key("quote-single-link"), parent, editor, q)
 				})
 				iconButton(c.Key("quote-single-remove"), "移除引用", closeSymbol, 12, func() {
 					a.removeDraftAttachment(parent, editor, q)
@@ -442,7 +446,7 @@ func (a *mobileApp) mobileQuoteTray(c *ui.Context, parent *mygo.Window, editor *
 					ui.Row(c.Key(rowKey)).FillWidth().Gap(8).Padding(5, 8).Radius(8).Background(p.inset).
 						AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
 						ui.Column(c).Width(2.5).Height(18).Radius(2).Background(accent).Shrink(0)
-						oneLine(c, q.Attachment.Name, 12.5, p.ink).Grow(1).MinWidth(0).Ellipsis("…")
+						a.draftQuoteLabel(c.Key(rowKey+":link"), parent, editor, q)
 						iconButton(c.Key(rowKey+":rm"), "移除引用", closeSymbol, 11, func() {
 							a.removeDraftAttachment(parent, editor, q)
 						}).MinWidth(28).MinHeight(28).KeepFocus()

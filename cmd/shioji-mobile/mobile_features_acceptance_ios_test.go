@@ -238,8 +238,8 @@ func saveMobileTestPNG(t *testing.T, dir, name string, dark bool, render func(c 
 func TestMobileAllNewFeaturesLogic(t *testing.T) {
 	a := makeMobileFeatureFixtureApp()
 	// #1 Quote staging & deduplication
-	a.stageReplyQuote("s-mobile-main", "a1", "多段引用自动收敛为可展开的引用托盘")
-	a.stageReplyQuote("s-mobile-main", "a2", "超过 32 KiB 自动转为粘贴文本.txt")
+	a.stageReplyQuote(nil, "s-mobile-main", "a1", "多段引用自动收敛为可展开的引用托盘")
+	a.stageReplyQuote(nil, "s-mobile-main", "a2", "超过 32 KiB 自动转为粘贴文本.txt")
 	key := a.model.DraftKey()
 	if got := len(a.model.Attachments[key]); got != 2 {
 		t.Fatalf("expected 2 staged quotes, got %d", got)
@@ -280,8 +280,8 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 		saveMobileTestPNG(t, dir, "10-ios-quote-paste-mention", dark, func(c *ui.Context) {
 			a := makeMobileFeatureFixtureApp()
 			key := a.model.DraftKey()
-			a.stageReplyQuote("s-mobile-main", "a1", "多段引用自动收敛为可展开的引用托盘，保留单条移除与一键清空")
-			a.stageReplyQuote("s-mobile-main", "a2", "超过 32 KiB 或 400 行自动转为 粘贴文本.txt 附件并随草稿上传")
+			a.stageReplyQuote(nil, "s-mobile-main", "a1", "多段引用自动收敛为可展开的引用托盘，保留单条移除与一键清空")
+			a.stageReplyQuote(nil, "s-mobile-main", "a2", "超过 32 KiB 或 400 行自动转为 粘贴文本.txt 附件并随草稿上传")
 			a.quoteTrayExpanded = map[string]bool{key: true}
 			a.model.Attachments[key] = append(a.model.Attachments[key],
 				app.DraftAttachment{
@@ -348,9 +348,9 @@ func TestMobileAllNewFeatureScreenshots(t *testing.T) {
 		saveMobileTestPNG(t, dir, "13-ios-session-migration", dark, func(c *ui.Context) {
 			a := makeMobileFeatureFixtureApp()
 			st := &mobileMigrationState{
-				session:      a.model.Snapshot.Sessions[0],
-				sourceWS:     a.model.Snapshot.Workspaces[0],
-				sourceDevice: "MacBook Pro",
+				session:       a.model.Snapshot.Sessions[0],
+				sourceWS:      a.model.Snapshot.Workspaces[0],
+				sourceDevice:  "MacBook Pro",
 				selectedIndex: 0,
 				targets: []mobileMigrationTarget{
 					{deviceID: "dev-mac", deviceName: "MacBook Pro", workspaceID: "ws-design", workspaceName: "shioji-design", sameDevice: true, connected: true},

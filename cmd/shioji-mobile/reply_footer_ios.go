@@ -58,8 +58,10 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 
 		copyText := strings.Join(receipt.Reply, "\n\n")
 		copyTitle := "复制回复"
+		quoteItem := receipt.ReplyItem
 		if toolText := strings.Join(receipt.ToolOutput, "\n\n"); copyText == "" && toolText != "" {
 			copyTitle, copyText = "复制工具输出", toolText
+			quoteItem = receipt.ToolItem
 		}
 		if copyText == "" {
 			copyTitle = "没有可复制的回复"
@@ -87,9 +89,9 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 			footerActionButton(c.Key("more"), target, target,
 				footerAction{title: "更多回执操作", icon: moreSymbol, disabled: parent == nil}).
 				KeepFocus().Menu(func(menu *ui.Menu) {
-				if menu.Item("引用此回复").Disabled(copyText == "" || !historyActions).Chosen() &&
+				if menu.Item("引用此回复").Disabled(copyText == "" || quoteItem == "" || !historyActions).Chosen() &&
 					a.visibleLinkSource(parent, session) {
-					a.stageReplyQuote(sid, turn.ID, copyText)
+					a.stageReplyQuote(parent, sid, quoteItem, copyText)
 				}
 				if menu.Item("本轮详情").Chosen() {
 					message := replyReceiptDetails(turn, status, elapsed, intermediate)

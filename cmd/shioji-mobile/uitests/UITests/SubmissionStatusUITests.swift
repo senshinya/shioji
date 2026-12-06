@@ -10,6 +10,13 @@ final class SubmissionStatusUITests: XCTestCase {
         return app
     }
 
+    private func captureSubmissionState(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testSteerUpdatesTheExistingProgressLine() {
         let app = launch("motion-steer-delayed")
         let running = app.staticTexts["进行中"]
@@ -22,12 +29,16 @@ final class SubmissionStatusUITests: XCTestCase {
         XCTAssertTrue(sending.waitForExistence(timeout: 3))
         XCTAssertFalse(running.exists, "The existing progress line should display the sending caption")
         XCTAssertEqual(sending.frame.minX, progress.minX, accuracy: 1)
-        XCTAssertEqual(sending.frame.midY, progress.midY, accuracy: 2)
+        let input = app.staticTexts["插入当前执行轮的消息"]
+        XCTAssertTrue(input.exists)
+        XCTAssertLessThan(input.frame.maxY, sending.frame.minY)
+        let sendingPosition = sending.frame
 
         XCTAssertTrue(running.waitForExistence(timeout: 10))
         XCTAssertFalse(sending.exists)
         XCTAssertLessThan(running.frame.maxY, app.textFields["消息"].firstMatch.frame.minY)
         XCTAssertEqual(running.frame.minX, progress.minX, accuracy: 1)
+        XCTAssertEqual(running.frame.midY, sendingPosition.midY, accuracy: 2)
     }
 
     func testFirstSubmissionKeepsOneLineThroughPreparationAndRunning() {
@@ -47,6 +58,7 @@ final class SubmissionStatusUITests: XCTestCase {
         XCTAssertTrue(sending.waitForExistence(timeout: 3))
         XCTAssertTrue(message.exists)
         XCTAssertLessThan(message.frame.maxY, sending.frame.minY)
+        captureSubmissionState("Submitting first message")
         let readingColumn = sending.frame.minX - message.frame.minX
         let readingGap = sending.frame.minY - message.frame.maxY
         XCTAssertTrue(preparing.waitForExistence(timeout: 9))
@@ -62,8 +74,10 @@ final class SubmissionStatusUITests: XCTestCase {
             XCTAssertEqual(preparing.frame.minX - message.frame.minX, readingColumn, accuracy: 2)
             XCTAssertEqual(preparing.frame.minY - message.frame.maxY, readingGap, accuracy: 8)
         }
+        captureSubmissionState("Preparing accepted session")
         XCTAssertTrue(running.waitForExistence(timeout: 10))
         XCTAssertFalse(preparing.exists)
+        captureSubmissionState("First turn running")
         XCTAssertEqual(app.staticTexts.matching(identifier: "进行中").count, 1)
         if !tablet {
             XCTAssertEqual(running.frame.minX - message.frame.minX, readingColumn, accuracy: 2)

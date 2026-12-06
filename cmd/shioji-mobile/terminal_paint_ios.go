@@ -146,6 +146,7 @@ func (tr *mobileTerminalRenderer) paint(
 	termBG ui.Color,
 	activeCursor bool,
 	scrollOffset int,
+	highlightedRow int,
 ) (int, int) {
 	scale := p.Scale()
 	tr.ensureMetrics(family, fontSize, scale)
@@ -179,6 +180,9 @@ func (tr *mobileTerminalRenderer) paint(
 		ry := oy + float32(y)*ch
 		if ry >= r.Y+r.H {
 			break
+		}
+		if y == highlightedRow {
+			p.Fill(ui.Rect{X: ox, Y: ry, W: float32(cols) * cw, H: ch}, cursorColor.Alpha(.14), 2)
 		}
 		cells := row.Cells
 		rowCols := min(len(cells), cols)

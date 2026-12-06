@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,7 @@ type mobileTerminalSession struct {
 	device   string
 	workdir  string
 	route    string
+	id       int
 
 	screen *terminalvt.Screen
 	input  mobileclient.TerminalInputState
@@ -60,16 +62,23 @@ type mobileTerminalSession struct {
 	rows         int
 
 	// UI state accessed only on the main thread.
-	renderer        mobileTerminalRenderer
-	imeBuffer       string
-	imeFocused      bool
-	focusRequested  bool
-	refocusPending  bool
-	blurRequested   bool
-	scrollOffset    int
-	showTitleDetail bool
-	lastNavHeader   terminalNavHeader
-	pendingToast    string
+	renderer         mobileTerminalRenderer
+	imeBuffer        string
+	imeFocused       bool
+	focusRequested   bool
+	refocusPending   bool
+	blurRequested    bool
+	scrollOffset     int
+	showTitleDetail  bool
+	lastNavHeader    terminalNavHeader
+	pendingToast     string
+	findOpen         bool
+	findFocus        bool
+	findQuery        string
+	findMatchedQuery string
+	findIndex        int
+	findVersion      uint64
+	findMatches      []terminalvt.SearchMatch
 
 	// Touch scrollback / tap state on the terminal canvas.
 	touchActive    bool
@@ -163,21 +172,78 @@ func (a *mobileApp) openRemoteTerminalInDir(parent *mygo.Window, workdir string)
 	workdir = strings.TrimSpace(workdir)
 	endpoint := a.activeEndpoint()
 	root := a.splitRoot()
-	if root.terminalPage != nil && a.pageCurrent(root.terminalPage) {
-		if root.terminalSession != nil &&
-			root.terminalSession.endpoint.DeviceID == endpoint.DeviceID &&
-			root.terminalSession.workdir == workdir {
+	if w := root.terminalPage; w != nil && a.pageCurrent(w) {
+		for _, tab := range root.terminalTabs {
+			if tab.endpoint == endpoint && tab.workdir == workdir {
+				root.selectTerminal(tab, false)
+				return
+			}
+		}
+		root.selectTerminal(a.addTerminal(endpoint, a.deviceName(), workdir), true)
+		return
+	}
+	s := a.addTerminal(endpoint, a.deviceName(), workdir)
+	initialHeader := s.navHeader(mobileTerminalConnecting, "", "")
+	s.lastNavHeader = initialHeader
+	w := a.page(initialHeader.title, func(c *ui.Context) {
+		if tab := root.terminalSession; tab != nil {
+			tab.draw(c.Key(fmt.Sprintf("terminal-tab:%d", tab.id)))
+		}
+	})
+	s.window = w
+	root.terminalPage = w
+	root.terminalSession = s
+
+	w.OnClosed(func() {
+		if root.terminalPage != w {
 			return
 		}
-		prevPage := root.terminalPage
-		prevSession := root.terminalSession
+		for _, tab := range root.terminalTabs {
+			tab.shutdown()
+		}
 		root.terminalPage = nil
 		root.terminalSession = nil
-		if prevSession != nil {
-			prevSession.shutdown()
+		root.terminalTabs = nil
+	})
+
+	// Start connecting immediately in parallel with the navigation push.
+	s.connect()
+
+	a.callUIKit("configureTerminalPage", map[string]any{
+		"window":     w.NativeHandle(),
+		"background": [2]int{0xf5f5f5, 0x151515},
+		"title":      initialHeader.title,
+		"subtitle":   initialHeader.subtitle,
+		"status":     initialHeader.status,
+		"moreIcon":   base64.StdEncoding.EncodeToString(toolbarImage(moreSymbol)),
+	}, func(err error) {
+		if err != nil || !a.pageCurrent(parent) || !a.pageCurrent(w) {
+			w.Close()
+			return
 		}
-		prevPage.Close()
-	}
+		parent.Push(w)
+		// Focus the native IME input once the push transition settles.
+		delay := 360 * time.Millisecond
+		if a.preferences.ReduceMotion {
+			delay = 80 * time.Millisecond
+		}
+		time.AfterFunc(delay, func() {
+			mygo.RunOnMain(func() {
+				if !a.pageCurrent(w) || root.terminalSession != s || s.findOpen || s.blurRequested {
+					return
+				}
+				if s.input.Mode == mobileclient.TerminalInputSystem && !s.imeFocused {
+					s.focusRequested = true
+					w.Invalidate()
+				}
+			})
+		})
+	})
+}
+
+func (a *mobileApp) addTerminal(endpoint mobileclient.Endpoint, device, workdir string) *mobileTerminalSession {
+	root := a.splitRoot()
+	root.terminalTabSequence++
 	routeLabel := "直连"
 	if endpoint.TailnetPeerID != "" {
 		routeLabel = "Tailnet"
@@ -185,8 +251,11 @@ func (a *mobileApp) openRemoteTerminalInDir(parent *mygo.Window, workdir string)
 
 	s := &mobileTerminalSession{
 		app:         a,
+		id:          root.terminalTabSequence,
+		window:      root.terminalPage,
+		findIndex:   -1,
 		endpoint:    endpoint,
-		device:      a.deviceName(),
+		device:      device,
 		workdir:     workdir,
 		route:       routeLabel,
 		screen:      terminalvt.New(80, 24),
@@ -204,72 +273,36 @@ func (a *mobileApp) openRemoteTerminalInDir(parent *mygo.Window, workdir string)
 		s.invalidate()
 	}
 
-	initialHeader := s.navHeader(mobileTerminalConnecting, "", "")
-	s.lastNavHeader = initialHeader
-	w := a.page(initialHeader.title, func(c *ui.Context) {
-		s.draw(c)
-	})
-	s.window = w
-	root.terminalPage = w
-	root.terminalSession = s
+	root.terminalTabs = append(root.terminalTabs, s)
+	return s
+}
 
-	w.OnClosed(func() {
-		s.shutdown()
-		if root.terminalPage == w {
-			root.terminalPage = nil
-		}
-		if root.terminalSession == s {
-			root.terminalSession = nil
-		}
-	})
-
-	// Start connecting immediately in parallel with the navigation push.
-	s.connect()
-
-	a.callUIKit("configureTerminalPage", map[string]any{
-		"window":     w.NativeHandle(),
-		"background": [2]int{0xf5f5f5, 0x151515},
-		"title":      initialHeader.title,
-		"subtitle":   initialHeader.subtitle,
-		"status":     initialHeader.status,
-		"moreIcon":   base64.StdEncoding.EncodeToString(toolbarImage(moreSymbol)),
-	}, func(err error) {
-		if err != nil || !a.pageCurrent(parent) || !a.pageCurrent(w) {
-			s.shutdown()
-			if root.terminalPage == w {
-				root.terminalPage = nil
-			}
-			if root.terminalSession == s {
-				root.terminalSession = nil
-			}
-			w.Close()
-			return
-		}
-		parent.Push(w)
-		// Focus the native IME input once the push transition settles.
-		delay := 360 * time.Millisecond
-		if a.preferences.ReduceMotion {
-			delay = 80 * time.Millisecond
-		}
-		time.AfterFunc(delay, func() {
-			mygo.RunOnMain(func() {
-				if !a.pageCurrent(w) || s.closed || s.blurRequested {
-					return
-				}
-				if s.input.Mode == mobileclient.TerminalInputSystem && !s.imeFocused {
-					s.focusRequested = true
-					w.Invalidate()
-				}
-			})
-		})
-	})
+func (a *mobileApp) selectTerminal(tab *mobileTerminalSession, start bool) {
+	if a.terminalSession == tab {
+		return
+	}
+	a.terminalSession = tab
+	tab.lastNavHeader = terminalNavHeader{}
+	tab.focusRequested = tab.input.Mode == mobileclient.TerminalInputSystem && !tab.findOpen
+	if start {
+		tab.connect()
+	}
+	tab.invalidate()
 }
 
 func (s *mobileTerminalSession) dismiss() {
-	s.shutdown()
-	if s.window != nil {
-		s.window.Pop()
+	root := s.app.splitRoot()
+	i := slices.Index(root.terminalTabs, s)
+	if i < 0 {
+		return
 	}
+	s.shutdown()
+	root.terminalTabs = slices.Delete(root.terminalTabs, i, i+1)
+	if len(root.terminalTabs) == 0 {
+		s.window.Pop()
+		return
+	}
+	root.selectTerminal(root.terminalTabs[min(i, len(root.terminalTabs)-1)], false)
 }
 
 func (s *mobileTerminalSession) navHeader(phase mobileTerminalPhase, transportTag, oscTitle string) terminalNavHeader {
@@ -336,6 +369,10 @@ func (s *mobileTerminalSession) toggleTitleDetail() {
 
 func (s *mobileTerminalSession) handleMenuAction(action string) {
 	switch action {
+	case "find":
+		s.openFind()
+	case "new":
+		s.app.splitRoot().selectTerminal(s.app.addTerminal(s.endpoint, s.device, s.workdir), true)
 	case "paste":
 		s.pasteFromClipboard(s.screen.Snapshot(0))
 	case "copyAll":
@@ -385,7 +422,7 @@ func (s *mobileTerminalSession) invalidate() {
 	}
 	s.lastPaintNano.Store(s.monotonicNano())
 	mygo.RunOnMain(func() {
-		if s.app.pageCurrent(w) {
+		if s.app.pageCurrent(w) && s.app.splitRoot().terminalSession == s {
 			w.Invalidate()
 		}
 	})
@@ -433,6 +470,16 @@ func (s *mobileTerminalSession) shutdown() {
 }
 
 func (s *mobileTerminalSession) connect() {
+	if s.app.preview {
+		s.mu.Lock()
+		s.phase = mobileTerminalConnected
+		s.transportTag = "预览"
+		s.mu.Unlock()
+		s.screen.ClearScrollbackAndScreen()
+		_, _ = fmt.Fprintf(s.screen, "shioji preview — tab %d\r\nready: workspace files\r\nready: terminal search\r\n", s.id)
+		s.invalidate()
+		return
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -696,13 +743,22 @@ func (s *mobileTerminalSession) draw(c *ui.Context) {
 	root.Children(func() {
 		// Main vertical layout: edge-to-edge VT canvas + bottom dock.
 		ui.Column(c.Key("mobile-terminal-layout")).Fill().Children(func() {
+			s.drawTabs(c, tp)
+			highlight := -1
+			if s.findOpen {
+				s.drawFind(c, tp, snap.Version)
+				snap = s.screen.Snapshot(s.scrollOffset)
+				if s.findIndex >= 0 && s.findIndex < len(s.findMatches) {
+					highlight = s.findMatches[s.findIndex].Row - snap.ScrollbackLen + s.scrollOffset
+				}
+			}
 			// Direct Painter cell-grid terminal viewport with touch scrollback & tap-to-focus.
 			viewport := ui.Box(c.Key("mobile-terminal-viewport")).FillWidth().Grow(1).Basis(0).MinHeight(0).
 				Clip().KeepFocus()
 			viewport.Draw(func(painter *ui.Painter, r ui.Rect) {
 				cols, rows := s.renderer.paint(
 					painter, r, snap, s.app.terminalFont(), fontSize, canvasTop,
-					dark, tp.canvas, activeCursor, s.scrollOffset,
+					dark, tp.canvas, activeCursor, s.scrollOffset, highlight,
 				)
 				if cols > 0 && rows > 0 {
 					s.syncGridSize(cols, rows)
@@ -777,10 +833,101 @@ func (s *mobileTerminalSession) draw(c *ui.Context) {
 			}
 
 			// Bottom input surface: System IME + shortcut dock OR 6-row Keys keyboard.
-			if s.input.Mode == mobileclient.TerminalInputKeys {
-				s.drawKeysDock(c, tp, snap, bottomSafe, keyboardOpen)
-			} else {
-				s.drawSystemIMEDock(c, tp, snap, bottomSafe, keyboardOpen)
+			if !s.findOpen {
+				if s.input.Mode == mobileclient.TerminalInputKeys {
+					s.drawKeysDock(c, tp, snap, bottomSafe, keyboardOpen)
+				} else {
+					s.drawSystemIMEDock(c, tp, snap, bottomSafe, keyboardOpen)
+				}
+			}
+		})
+	})
+}
+
+func (s *mobileTerminalSession) drawTabs(c *ui.Context, tp terminalDockPalette) {
+	root := s.app.splitRoot()
+	ui.Row(c.Key("terminal-tabs")).FillWidth().Shrink(0).Background(tp.barBG).Padding(2, 8).
+		BorderWidth(0, 0, 1, 0).BorderColor(tp.line).AlignItems(ui.Center).Children(func() {
+		ui.ScrollHorizontal(c.Key("terminal-tabs-scroll")).Grow(1).MinWidth(0).Scrollbars(false).Children(func() {
+			ui.Row(c.Key("terminal-tabs-items")).Gap(3).Children(func() {
+				for _, tab := range root.terminalTabs {
+					title := tab.navHeader(mobileTerminalConnected, "", "").title
+					if len(root.terminalTabs) > 1 {
+						title = fmt.Sprintf("%s · %d", title, tab.id)
+					}
+					selected := tab == s
+					button := mobileButton(c.Key(fmt.Sprintf("tab-%d", tab.id)), title, func() {
+						root.selectTerminal(tab, false)
+					}).KeepFocus().MinWidth(0).MinHeight(36).PaddingX(9).Radius(6).
+						Role(ui.RoleTab).AccessSelected(selected)
+					if selected {
+						button.Background(tp.segActive)
+					}
+					button.Children(func() { oneLine(c, title, 12, tp.ink).MaxWidth(154).Ellipsis("…").PassThrough() })
+				}
+			})
+		})
+		s.dockIconButton(c.Key("terminal-new-tab"), "新建终端标签页", plusSymbol, false, func() { s.handleMenuAction("new") }, tp)
+		s.dockIconButton(c.Key("terminal-find-open"), "查找终端输出", searchSymbol, s.findOpen, s.openFind, tp)
+	})
+}
+
+func (s *mobileTerminalSession) openFind() {
+	s.findOpen, s.findFocus = true, true
+	s.focusRequested, s.refocusPending = false, false
+	s.invalidate()
+}
+
+func (s *mobileTerminalSession) closeFind() {
+	s.findOpen, s.findFocus = false, false
+	s.focusRequested = s.input.Mode == mobileclient.TerminalInputSystem
+	s.invalidate()
+}
+
+func (s *mobileTerminalSession) drawFind(c *ui.Context, tp terminalDockPalette, version uint64) {
+	ui.Column(c.Key("terminal-find")).FillWidth().Shrink(0).Background(tp.barBG).
+		BorderWidth(0, 0, 1, 0).BorderColor(tp.line).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(3, 8).Gap(2).Children(func() {
+			field := ui.TextInputBase(c.Key("terminal-find-input"), &s.findQuery).Grow(1).MinWidth(0).
+				MinHeight(36).PaddingX(8).FontSize(13).Label("查找终端输出").Placeholder("查找终端输出").
+				TextColor(tp.ink).PlaceholderColor(tp.muted).Autocorrect(false).Capitalize(ui.CapitalizeNone).
+				OnTextKey(func(k ui.TextKey) bool {
+					if !k.Composing() && k.Key == ui.KeyEscape {
+						s.closeFind()
+						return true
+					}
+					return false
+				})
+			if s.findFocus {
+				field.Focus(ui.FocusOptions{PreventScroll: true})
+				s.findFocus = false
+			}
+			matches := s.screen.FindText(s.findQuery)
+			step := func(delta int) {
+				if count := len(matches); count > 0 {
+					s.findIndex = (max(0, s.findIndex) + delta + count) % count
+					s.scrollOffset = matches[s.findIndex].ScrollOffset
+				}
+			}
+			if s.findMatchedQuery != s.findQuery && !field.Composing() {
+				s.findMatchedQuery = s.findQuery
+				s.findIndex = len(matches) - 1
+				step(0)
+			}
+			if field.Submitted() && !field.Composing() {
+				step(1)
+			}
+			if len(matches) > 0 {
+				s.findIndex = min(max(s.findIndex, 0), len(matches)-1)
+				oneLine(c, fmt.Sprintf("%d/%d", s.findIndex+1, len(matches)), 11.5, tp.muted).Shrink(0)
+				s.dockIconButton(c.Key("previous"), "上一个匹配", upSymbol, false, func() { step(-1) }, tp)
+				s.dockIconButton(c.Key("next"), "下一个匹配", downSymbol, false, func() { step(1) }, tp)
+			}
+			s.dockIconButton(c.Key("close"), "关闭终端查找", closeSymbol, false, s.closeFind, tp)
+			if s.findMatchedQuery != "" {
+				if len(matches) == 0 {
+					oneLine(c, "未找到匹配", 11.5, tp.muted).Shrink(0)
+				}
 			}
 		})
 	})
@@ -962,6 +1109,10 @@ func (s *mobileTerminalSession) drawSystemIMEDock(c *ui.Context, tp terminalDock
 			OnTextKey(func(k ui.TextKey) bool {
 				if k.Composing() {
 					return false
+				}
+				if k.Key == ui.KeyF && k.Mods == ui.Cmd {
+					s.openFind()
+					return true
 				}
 				if b := s.encodeTextKey(k, snap.AppCursor); len(b) > 0 {
 					s.sendBytes(b)

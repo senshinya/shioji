@@ -29,7 +29,12 @@ type firstSubmissionView struct {
 func (a *mobileApp) firstSubmissionVisible(parent *mygo.Window) bool {
 	first, m := a.newSessionSend, a.model
 	draft := a.activeDraftWindow()
-	if first == nil || parent == nil || parent != draft || first.epoch != m.ConnectionEpoch ||
+	if first != nil && draft == nil && a.wide && a.padRoute == padRouteSessions &&
+		a.focusDevice() == a && first.session != "" && m.SessionID == first.session {
+		// The inline draft and the newly selected session share this pane.
+		draft = a.detail
+	}
+	if first == nil || parent == nil || parent != draft || first.epoch != m.ConversationGeneration() ||
 		first.workspace != m.WorkspaceID || m.UncertainSubmissions[first.operation] {
 		return false
 	}
@@ -39,7 +44,7 @@ func (a *mobileApp) firstSubmissionVisible(parent *mygo.Window) bool {
 
 func (a *mobileApp) noteFirstSubmissionReceipt(op domain.Operation) {
 	first := a.newSessionSend
-	if first == nil || first.epoch != a.model.ConnectionEpoch || op.ID != first.operation || op.SessionID == "" {
+	if first == nil || first.epoch != a.model.ConversationGeneration() || op.ID != first.operation || op.SessionID == "" {
 		return
 	}
 	switch op.State {

@@ -522,7 +522,7 @@ func TestMobileSessionReentryFoldsHistoricalToolGroups(t *testing.T) {
 	}
 }
 
-func TestMobileExternalRequestAndUserRowsAnimateEntrance(t *testing.T) {
+func TestMobileExternalRequestsAnimateAndUserMessagesAppearInPlace(t *testing.T) {
 	session := domain.Session{ID: "s1", ThreadID: "th1", Status: domain.ExecutionRunning}
 	detail := domain.SessionDetail{
 		Session:       session,
@@ -561,8 +561,11 @@ func TestMobileExternalRequestAndUserRowsAnimateEntrance(t *testing.T) {
 	tester.Frame()
 
 	state := a.history[session.ID]
-	if state == nil || len(state.Reveals) < 3 {
-		t.Fatalf("expected ListReveal animations for request, request_result, and external user rows; got %+v", state)
+	if state == nil || len(state.Reveals) != 2 {
+		t.Fatal("only the request and its result should animate into the transcript")
+	}
+	if !tester.HasText("Sent from Mac") {
+		t.Fatal("the other device's message should be shown at once")
 	}
 	if !tester.FramePending() {
 		t.Fatal("expected external arrival animation frame to be scheduled")

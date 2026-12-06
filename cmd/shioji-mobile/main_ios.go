@@ -93,6 +93,8 @@ type mobileShared struct {
 	draftPage                 *mygo.Window
 	terminalPage              *mygo.Window
 	terminalSession           *mobileTerminalSession
+	terminalTabs              []*mobileTerminalSession
+	terminalTabSequence       int
 	draftOwner                *mobileApp
 	draftReturnSession        string
 	draftReturnOwner          *mobileApp
@@ -1160,7 +1162,7 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 			arrival = editor.queueMotion.enqueueSubmission(in, editor.inputBounds)
 		case "turn.steer", "session.submit":
 			send := &editor.sendScroll
-			send.begin(in.OperationID, m.ConnectionEpoch, editor.inputBounds, method == "turn.steer", false)
+			send.begin(in.OperationID, m.ConversationGeneration(), editor.inputBounds, method == "turn.steer", false)
 			if source.W > 0 {
 				send.source = source
 				send.fromNotice = true
@@ -1179,7 +1181,7 @@ func (a *mobileApp) presentAndDeliverSubmission(editor *mobileDraftEditor, in do
 				send.setProvisional(&domain.Item{
 					ID: "input:" + in.OperationID, TurnID: turn, Kind: "user", Status: "dispatching", Final: true,
 					Text: in.Text, Attachments: in.Attachments, Skills: in.Skills, ReferencePositions: in.ReferencePositions,
-				}, m.ConnectionEpoch)
+				}, m.ConversationGeneration())
 			}
 		}
 	}
