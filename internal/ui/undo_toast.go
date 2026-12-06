@@ -33,6 +33,7 @@ type undoToastState struct {
 	remaining    time.Duration
 	lastTick     time.Time
 	busy         bool
+	paused       bool
 }
 
 func (v *View) showUndoArchive(connectionID, workspaceID, sessionID, title string, revision int64, ref app.SessionLocation) {
@@ -215,6 +216,10 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 		if u == nil {
 			return
 		}
+		if !u.paused && !u.busy && !u.lastTick.IsZero() {
+			u.remaining -= now.Sub(u.lastTick)
+		}
+		u.lastTick = now
 		if u.remaining <= 0 {
 			v.undoToast = nil
 			return
@@ -222,8 +227,8 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 		width, _ := c.Size()
 		boxW := min(float32(410), max(float32(320), width-32))
 		paneLeft := float32(0)
-		if width >= 760 {
-			paneLeft = 248
+		if !(v.devices && v.skillReturn == nil) {
+			paneLeft = navigationSidebarWidth(width)
 		}
 		paneW := max(boxW, width-paneLeft)
 		left := max(float32(16), paneLeft+(paneW-boxW)/2)
@@ -244,20 +249,9 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 		} else {
 			toast.Bottom(toast.AnimateTo("toast-bottom", bottomY, motionAnimation(c, 160*time.Millisecond)))
 		}
-		if toast.OverlayShortcut(0, n.KeyEscape) {
-			v.undoToast = nil
-			return
-		}
-		paused := toast.Hovered() || toast.FocusWithin() || u.busy
-		if !paused && !u.lastTick.IsZero() {
-			u.remaining -= now.Sub(u.lastTick)
-		}
-		u.lastTick = now
-		if u.remaining <= 0 {
-			v.undoToast = nil
-			return
-		}
-		if !paused {
+		dismissed := toast.OverlayShortcut(0, n.KeyEscape)
+		u.paused = toast.Hovered() || toast.FocusWithin()
+		if !u.paused && !u.busy && !dismissed {
 			c.After(min(16*time.Millisecond, max(time.Millisecond, u.remaining)))
 		}
 		msg := fmt.Sprintf("已归档「%s」", u.title)
@@ -299,5 +293,9 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 				n.Box(c).Width(boxW * progress).Height(2).Background(fillBg)
 			})
 		})
+		if dismissed {
+			v.undoToast = nil
+			c.AnimationFrame()
+		}
 	})
 }

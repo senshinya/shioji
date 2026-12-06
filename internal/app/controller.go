@@ -2030,11 +2030,16 @@ func (c *Controller) Run(ctx context.Context) {
 			if client.Generation != "" && client.Minor >= protocol.RecoveryMinor {
 				// A verified connection is shown while its catalog is
 				// loading. The catalog still gates session mutations.
+				// Preserve the prior Readiness snapshot for the same device so
+				// reconnect handshakes do not flash RuntimeUnavailable.
 				minor := client.Minor
+				deviceID := client.DeviceID
 				c.post(func(m *Model) {
 					m.Connected = true
 					m.WorkerMinor = minor
-					m.Readiness = domain.Readiness{}
+					if m.KnownDeviceID != "" && deviceID != "" && m.KnownDeviceID != deviceID {
+						m.Readiness = domain.Readiness{}
+					}
 				})
 			}
 			startCatalog()
@@ -2214,7 +2219,9 @@ func (c *Controller) Run(ctx context.Context) {
 			connectionPhase = ConnectionIdle
 			c.post(func(m *Model) {
 				m.WorkerMinor = minor
-				m.DeviceHealth = nil
+				if minor < 38 || (m.DeviceHealth != nil && m.DeviceHealth.DeviceID != "" && m.DeviceHealth.DeviceID != snapshot.DeviceID) {
+					m.DeviceHealth = nil
+				}
 				m.Connected = true
 				m.ConnectionEpoch = epoch
 				m.ConnectionPhase, m.ConnectionError = ConnectionIdle, ""

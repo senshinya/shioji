@@ -121,7 +121,7 @@ func (a *mobileApp) configureUIKit() {
 	})
 	uikit.On("keyboardMotion", func(raw []byte) {
 		if json.Unmarshal(raw, &a.keyboardMotion) == nil {
-			for _, w := range []*mygo.Window{a.chat, a.detail, a.terminalPage} {
+			for _, w := range []*mygo.Window{a.chat, a.detail, a.draftPage, a.terminalPage} {
 				if w != nil {
 					w.Invalidate()
 				}

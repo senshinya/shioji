@@ -221,16 +221,14 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 					}
 				}).AlignSelf(ui.Start)
 			}
-			draw := func(c *ui.Context) {
+			drawFiles := func(c *ui.Context) {
 				switch {
-				case r.path != "" && r.diff != nil:
-					a.reviewDiff(c, r)
-				case r.loading && !hasContent:
+				case r.loading && !r.filesLoaded:
 					oneLine(c, "正在读取…", 13, p.secondary).Padding(12)
-				case r.path == "" && r.filesLoaded && len(r.files) == 0:
+				case r.filesLoaded && len(r.files) == 0:
 					oneLine(c, "暂无改动", 13, p.secondary).Padding(16)
-				case r.path == "" && r.filesLoaded:
-					scroll := ui.Scroll(c).Grow(1).Basis(0).Padding(pageTopInset, pageInset, 40)
+				case r.filesLoaded:
+					scroll := ui.Scroll(c.Key("review-files-scroll")).Grow(1).Basis(0).Padding(pageTopInset, pageInset, 40)
 					mobilePullToRefresh(c, scroll, "review-files", r.loading, func() { a.refreshReview(r) })
 					scroll.Children(func() {
 						ui.Row(c).Gap(10).MinHeight(32).AlignItems(ui.Center).Children(func() {
@@ -272,45 +270,47 @@ func (a *mobileApp) reviewContent(c *ui.Context, r *reviewState, close func()) {
 					})
 				}
 			}
-			if close == nil {
-				draw(c)
-				return
+			drawDiff := func(c *ui.Context) {
+				switch {
+				case r.diff != nil:
+					a.reviewDiff(c, r)
+				case r.loading:
+					oneLine(c, "正在读取…", 13, p.secondary).Padding(12)
+				}
 			}
-			slot := ui.Column(c.Key("review-content")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip()
-			slot.Children(func() {
-				page := c.Key(r.path)
-				panel := ui.Column(page).FillWidth().Grow(1).MinHeight(0).Basis(0).Background(p.canvas)
-				if c.Preferences().ReduceMotion {
-					panel.Transition(mobileFeedbackFade(100 * time.Millisecond))
-				} else {
-					if r.path != "" {
+			stage := ui.Box(c.Key("review-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip()
+			stage.Children(func() {
+				// Keep the Changes list mounted underneath so scroll state is preserved
+				// and the file diff cleanly slides over/away on both iPhone and iPad.
+				listLayer := ui.Column(c.Key("review-files-layer")).Absolute().Fill().Background(p.canvas)
+				ui.Inert(listLayer, r.path != "")
+				listLayer.Children(func() { drawFiles(c.Key("review-files-body")) })
+				if r.path != "" {
+					page := c.Key("review-file:" + r.path)
+					panel := ui.Column(page).Absolute().Fill().Background(p.canvas)
+					if c.Preferences().ReduceMotion {
+						panel.Transition(mobileFeedbackFade(100 * time.Millisecond))
+					} else {
 						pose := ui.Motion{XPercent: 100, Opacity: 1}
 						panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
-					} else {
-						pose := ui.Motion{XPercent: -25, Opacity: 1}
-						panel.Transition(ui.ElementTransition{Colors: true, Duration: 260 * time.Millisecond, Ease: ui.EaseOut, Enter: &pose, Exit: &pose})
 					}
+					panel.Children(func() { drawDiff(page) })
 				}
-				panel.Children(func() { draw(page) })
 			})
 		}
-		if r.path == "" {
-			ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
-				pane := ui.Column(c.Key("review-pane-changes")).Absolute().Fill().Background(p.canvas)
-				if c.Preferences().ReduceMotion {
-					pane.Transition(mobileFeedbackFade(100 * time.Millisecond))
-				} else {
-					pose := ui.Motion{XPercent: -100, Opacity: 1}
-					pane.Transition(ui.ElementTransition{
-						Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
-						Enter: &pose, Exit: &pose,
-					})
-				}
-				pane.Children(func() { changesBody(c) })
-			})
-		} else {
-			changesBody(c)
-		}
+		ui.Box(c.Key("review-mode-stage")).FillWidth().Grow(1).MinHeight(0).Basis(0).Clip().Children(func() {
+			pane := ui.Column(c.Key("review-pane-changes")).Absolute().Fill().Background(p.canvas)
+			if c.Preferences().ReduceMotion {
+				pane.Transition(mobileFeedbackFade(100 * time.Millisecond))
+			} else {
+				pose := ui.Motion{XPercent: -100, Opacity: 1}
+				pane.Transition(ui.ElementTransition{
+					Duration: mobileTabDuration, Ease: ui.EaseOut, Colors: true,
+					Enter: &pose, Exit: &pose,
+				})
+			}
+			pane.Children(func() { changesBody(c) })
+		})
 	})
 }
 

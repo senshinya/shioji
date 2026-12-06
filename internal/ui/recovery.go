@@ -73,18 +73,24 @@ func (v *View) recovery(c *n.Context, t *n.Theme, d domain.SessionDetail) {
 		}
 	}
 	card := n.Column(c.Key("session-recovery:" + key)).FillWidth().MaxWidth(768).Clip().Label("执行恢复")
-	height := n.Local(card, "natural-height", func() float32 { return 26 })
-	retained := n.Local(card, "session", func() domain.Session { return d.Session })
-	mode := n.Local(card, "mode", func() domain.RecoveryPhase { return domain.RecoveryChecking })
+	initialMode := domain.RecoveryChecking
+	initialHeight := float32(26)
 	if active {
-		*retained = d.Session
-		*mode = domain.RecoveryChecking
 		if expanded {
-			*mode = domain.RecoveryAttention
+			initialMode = domain.RecoveryAttention
+			initialHeight = 88
 		}
 		if canContinue {
-			*mode = domain.RecoveryReady
+			initialMode = domain.RecoveryReady
+			initialHeight = 44
 		}
+	}
+	height := n.Local(card, "natural-height", func() float32 { return initialHeight })
+	retained := n.Local(card, "session", func() domain.Session { return d.Session })
+	mode := n.Local(card, "mode", func() domain.RecoveryPhase { return initialMode })
+	if active {
+		*retained = d.Session
+		*mode = initialMode
 	}
 	target := float32(0)
 	if active {

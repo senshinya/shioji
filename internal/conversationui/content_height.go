@@ -70,9 +70,15 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 	previous := n.Local(frame, "reported-height", func() float32 { return -1 })
 	flowing := n.Local(frame, "natural-flow", func() bool { return false })
 	lastWidth := n.Local(frame, "natural-width", func() float32 { return -1 })
+	buildSeq := n.Local(frame, "build-seq", func() uint64 { return 0 })
+	paintedSeq := n.Local(frame, "painted-seq", func() uint64 { return 0 })
+	wasFlowing := *flowing
+	wasCulled := *buildSeq > 0 && *paintedSeq < *buildSeq
+	*buildSeq++
+	seq := *buildSeq
 	// If the previous frame laid out in natural flow, sync the live height
 	// before starting any height transition (such as collapsing to zero).
-	if *flowing {
+	if wasFlowing {
 		if lb := frame.LayoutBounds(); lb.H > 0 {
 			*natural = lb.H
 			*lastWidth = lb.W
@@ -95,6 +101,7 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 			content.DrawOver(func(_ *n.Painter, r n.Rect) {
 				*natural = r.H
 				*lastWidth = r.W
+				*paintedSeq = seq
 			})
 			content.Children(func() { childDelta = build() })
 			if lb := content.LayoutBounds(); lb.H > 0 {
@@ -146,6 +153,7 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 		}
 		invalidate := c.Services().Invalidate
 		content.DrawOver(func(_ *n.Painter, r n.Rect) {
+			*paintedSeq = seq
 			if !visible {
 				return
 			}
@@ -163,14 +171,14 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 		})
 		delta := float32(0)
 		content.Children(func() { delta = build() })
-		// If width changed while content was culled outside the viewport, DrawOver
-		// did not run. Recover from LayoutBounds so tall visible rows never stay
-		// stuck at a stale pre-resize height.
+		// If width changed or content grew while culled outside the viewport,
+		// DrawOver did not run. Recover from LayoutBounds so offscreen/resized
+		// rows never stay frozen at a stale height.
 		if visible && (*natural > 0 || *childOffset > 0) {
 			if lb := content.LayoutBounds(); lb.W > 0 {
 				base := max(0, lb.H-*childOffset)
 				widthChanged := *lastWidth > 0 && math.Abs(float64(lb.W-*lastWidth)) > .5
-				if widthChanged && math.Abs(float64(*natural-base)) > .5 {
+				if (widthChanged || wasCulled) && math.Abs(float64(*natural-base)) > .5 {
 					*lastWidth = lb.W
 					*natural = base
 					baseShown = frame.Jump("height", base)
@@ -196,6 +204,11 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 			if height := content.LayoutBounds().H; height > 0 {
 				*natural = height
 				*probing = false
+				if animation != nil {
+					baseShown = frame.AnimateTo("height", height, *animation)
+					shown = max(0, baseShown+*childOffset)
+					frame.Height(shown)
+				}
 				c.AnimationFrame()
 			} else if !*probing {
 				*probing = true

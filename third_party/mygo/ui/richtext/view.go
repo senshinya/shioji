@@ -226,9 +226,10 @@ type view struct {
 	// barStyle is how the scroll bar looks, the theme's as of the last
 	// paint.
 	barStyle   ui.ScrollbarStyle
-	focused    bool
-	blinkStart time.Time
-	services   ui.Services
+	focused       bool
+	blinkStart    time.Time
+	services      ui.Services
+	maxLinesWidth float32
 	// changed is set by an edit of the user, which the next build reports.
 	changed bool
 	// numbers caches the numbers of the items of numbered lists, for the
@@ -378,6 +379,7 @@ func build(c *ui.Context, doc *Document, options []EditorOptions, styled bool) u
 		if width <= 0 {
 			width, _ = c.Size()
 		}
+		v.maxLinesWidth = width
 		v.layout(max(1, width-2*v.padX), float32(v.opts.MaxLines)*max(v.opts.LineHeight, v.base.Size))
 		limit := float32(v.opts.MaxLines) * max(v.opts.LineHeight, v.base.Size)
 		h := float32(0)

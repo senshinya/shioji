@@ -335,6 +335,9 @@ type transition struct {
 	// shown's subpixel remainder that apply moved onto e.transform, removed
 	// from turn if e exits mid-transition so r.gone is not offset twice.
 	pin Point
+	// scrollBase records p.scrollBase when ghost was created so exiting ghosts
+	// inside a VirtualList keep tracking list scroll while fading out.
+	scrollBase float64
 	// index is where the element was among its siblings in the frame it
 	// went from, which orders the copies going under one parent.
 	index int
@@ -1021,6 +1024,7 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 			// node itself is another element's, or the window's, and the
 			// copy is what goes.
 			r.ghost = ghostOf(e)
+			r.scrollBase = p.scrollBase
 			r.elem = nil
 			r.ghost.leaving = 1
 			if e.flags&flagAbsolute != 0 {
@@ -1081,12 +1085,13 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 			g.w, g.h = max(s.w, 0), max(s.h, 0)
 			g.flags |= flagClip
 		}
-		gx, gy := s.x, s.y
+		scrollDelta := float32(p.scrollBase - r.scrollBase)
+		gx, gy := s.x, s.y-scrollDelta
 		var rx, ry float32
 		if s.x != r.gone.x || s.y != r.gone.y || r.pin != (Point{}) {
 			_, _, scale := rt.size()
 			gx, rx = snapTo(s.x, r.gone.x-r.pin.X, scale)
-			gy, ry = snapTo(s.y, r.gone.y-r.pin.Y, scale)
+			gy, ry = snapTo(s.y-scrollDelta, r.gone.y-scrollDelta-r.pin.Y, scale)
 		}
 		g.x, g.y = gx, gy
 		g.opacity, g.opacitySet = r.opacity*max(s.alpha, 0), true

@@ -447,13 +447,17 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 		// Fit the expanded list before the short loading row appears. Using
 		// the animated height would flip the popup when results arrive.
 		bounds := anchor.Bounds()
-		above, below := max(float32(0), bounds.Y-12), max(float32(0), windowH-bounds.Y-bounds.H-12)
-		if above < min(expandedHeight, max(32, windowH-80)) && below > above {
-			panel.AttachTo(anchor, n.AnchorBottomStart, n.AnchorTopStart).Margin(8, 0, 0, 0)
-			height = min(height, max(32, below))
+		if bounds.H > 0 {
+			above, below := max(float32(0), bounds.Y-12), max(float32(0), windowH-bounds.Y-bounds.H-12)
+			if above < min(expandedHeight, max(32, windowH-80)) && below > above {
+				panel.AttachTo(anchor, n.AnchorBottomStart, n.AnchorTopStart).Margin(8, 0, 0, 0)
+				height = min(height, max(32, below))
+			} else {
+				panel.AttachTo(anchor, n.AnchorTopStart, n.AnchorBottomStart).Margin(0, 0, 8, 0)
+				height = min(height, max(32, above))
+			}
 		} else {
 			panel.AttachTo(anchor, n.AnchorTopStart, n.AnchorBottomStart).Margin(0, 0, 8, 0)
-			height = min(height, max(32, above))
 		}
 		compactMenuSurface(panel, t).Width(min(380, windowW-40)).
 			Height(panel.AnimateTo("height", height, motionAnimation(c, 180*time.Millisecond))).Clip().Label(state.title()).Children(func() {

@@ -1828,8 +1828,8 @@ func flowOrigin(e *node) (x, y float32) {
 			x -= float32(f.followShift())
 		}
 		if p.scrolls() {
-			x -= float32(p.scrollLeft())
-			y -= float32(p.st.scrollY - p.scrollBase)
+			x -= float32(p.scrollLeft()) + p.st.contentOverX()
+			y -= float32(p.st.scrollY-p.scrollBase) + p.st.contentOver()
 		}
 	}
 	return x + e.x, y + e.y

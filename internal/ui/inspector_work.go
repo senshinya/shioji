@@ -199,12 +199,13 @@ func (v *View) workInspector(c *n.Context, t *n.Theme, drawer bool, width, limit
 			_, y, inside := panel.PointerPosition()
 			valid := over && dragged.session == id
 			zone := inside && y > height*.6
+			newSplitHeight := min(max(height/2, 120), splitLimit)
 			if valid && zone {
-				n.Column(c.Key("inspector-split-preview")).Absolute().Left(6).Right(6).Bottom(6).Height(max(0, height/2-12)).Radius(6).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("下方分屏预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
+				n.Column(c.Key("inspector-split-preview")).Absolute().Left(6).Right(6).Bottom(6).Height(max(0, newSplitHeight-12)).Radius(6).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("下方分屏预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
 			}
 			if released && zone && dropped.session == id {
 				next = app.SplitInspectorView(groups, dropped.kind)
-				v.Model.InspectorSplitHeight = height / 2
+				v.Model.InspectorSplitHeight = newSplitHeight
 			}
 		}
 		n.Column(c).Width(1).Absolute().Left(0).Top(0).Bottom(0).Background(t.Border).PassThrough()
@@ -306,7 +307,7 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 							if len(g.views) > 1 && menu.Item("拆分到下方").Chosen() {
 								*next = app.SplitInspectorView(groups, kind)
 								_, height := c.Size()
-								v.Model.InspectorSplitHeight = height / 2
+								v.Model.InspectorSplitHeight = min(max(height/2, 120), max(120, height-240))
 								v.inspectorFocus = inspectorTabDrag{v.Model.SessionID, kind}
 							}
 						case 2:

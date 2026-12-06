@@ -88,7 +88,7 @@ func (v *View) sessionGoal(c *n.Context, t *n.Theme) bool {
 	m := v.Model
 	session := v.contextSession()
 	key := m.WorkKey(session.ID, "")
-	frame := n.Column(c.Key("goal-presence:" + key.DeviceID + ":" + key.SessionID + ":" + session.ThreadID + ":" + m.ConversationGeneration() + ":" + m.ConnectionEpoch)).FillWidth().Clip()
+	frame := n.Column(c.Key("goal-presence:" + key.DeviceID + ":" + key.SessionID + ":" + session.ThreadID + ":" + m.ConversationGeneration())).FillWidth().Clip()
 	state := n.Local(frame, "goal-row", func() goalRowMotion { return goalRowMotion{} })
 	active := session.Goal != nil && strings.TrimSpace(session.Goal.Objective) != ""
 	target := float32(0)

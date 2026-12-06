@@ -25,6 +25,10 @@ type Reveal struct {
 	// Smooth absorbs uneven input batches using their observed character rate.
 	// It keeps a short live buffer and drains the remaining tail on completion.
 	Smooth bool
+	// InitialShown seeds the revealed byte offset when a streaming view mounts
+	// mid-stream (for example after virtual-list recycling), preventing the
+	// already-revealed prefix from replaying from byte 0.
+	InitialShown int
 }
 
 // RevealUnit is what Reveal shows at a time.
@@ -81,6 +85,13 @@ func (rs *revealState) step(c *ui.Context, src string, streaming bool, r *Reveal
 		r = &DefaultReveal
 	}
 	now := c.Now()
+	if rs.last.IsZero() && rs.shown == 0 && r.InitialShown > 0 && streaming {
+		seed := min(r.InitialShown, len(src))
+		rs.shown = seed
+		rs.src = src[:seed]
+		rs.last = now
+		rs.revealing = true
+	}
 	// Text a stream left to reveal still comes in once it is done; other
 	// text a finished view is given shows at once, as does an edit.
 	edited := !strings.HasPrefix(src, rs.src)

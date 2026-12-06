@@ -12,6 +12,12 @@ import (
 // composition, the caret and the scroll bar.
 func (v *view) paint(p *ui.Painter, r ui.Rect) {
 	v.rect = r
+	if v.opts.MaxLines > 0 && v.maxLinesWidth > 0 {
+		if diff := r.W - v.maxLinesWidth; diff < -0.5 || diff > 0.5 {
+			v.maxLinesWidth = r.W
+			v.services.Invalidate()
+		}
+	}
 	w, h := max(r.W-2*v.padX, 1), max(r.H-2*v.padY, 1)
 	// What of the text the clip shows, with a screen more above and below
 	// it, laid out ahead of a scroll.

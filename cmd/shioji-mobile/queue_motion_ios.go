@@ -233,7 +233,7 @@ func (a *mobileQueueArrival) progress(c *ui.Context) float32 {
 	return mobileComposerMotionEase(p)
 }
 
-func (m *mobileQueueMotion) remember(item domain.QueueItem, bounds ui.Rect) {
+func (m *mobileQueueMotion) remember(item domain.QueueItem, turn string, bounds ui.Rect) {
 	if item.Input.OperationID == "" || item.Input.OperationID == m.consumed || bounds.W <= 0 {
 		return
 	}
@@ -241,7 +241,7 @@ func (m *mobileQueueMotion) remember(item domain.QueueItem, bounds ui.Rect) {
 		m.sources = make(map[string]mobileQueueSource)
 	}
 	source := m.sources[item.Input.OperationID]
-	source.bounds, source.left = bounds, time.Time{}
+	source.bounds, source.turn, source.left = bounds, turn, time.Time{}
 	m.sources[item.Input.OperationID] = source
 }
 
@@ -316,8 +316,10 @@ func (m *mobileQueueMotion) departure(c *ui.Context, send *mobileSendScroll, act
 	if source := m.sources[operation]; m.following && active && source.turn != "" && !source.left.IsZero() {
 		// The queue update can also arrive first. Keep the panel in place
 		// while the confirmed input is still on its way to the transcript.
-		c.After(queueSourceLifetime - c.Now().Sub(source.left))
-		return 1, false, true
+		if rem := queueSourceLifetime - c.Now().Sub(source.left); rem > 0 {
+			c.After(rem)
+			return 1, false, true
+		}
 	}
 	return 0, false, false
 }

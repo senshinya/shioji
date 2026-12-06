@@ -295,9 +295,15 @@ func (s *replyTail) draw(c *ui.Context, item domain.Item, options *markdown.Opti
 		}
 		// Rows first displayed after their update and rows remounted after
 		// scrolling start at the received text, even without a model update.
+		// Keep stream.live active for unfinished streams so subsequent deltas
+		// still animate smoothly after a single dropped/missed frame.
 		firstDelta := entry.drawnAt.IsZero() && entry.stream.appendedAt == c.Now()
 		if !firstDelta && entry.drawnAt != c.Now() && entry.drawnAt != s.previousFrame {
-			entry.stream.live, entry.revealing = false, false
+			entry.stream.initialShown = len(item.Text)
+			entry.revealing = false
+			if item.Final {
+				entry.stream.live = false
+			}
 		}
 		entry.drawnAt = c.Now()
 		stream = entry.stream
@@ -358,6 +364,46 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 	if !fresh && len(s.arrivals) == 0 {
 		return nil
 	}
+	// If a reconnect or catch-up delivers a burst of >2 new rows in one frame,
+	// let them settle in place without stacking simultaneous ListReveal accordions.
+	burstFresh := false
+	if fresh {
+		freshCandidates := 0
+		for index, row := range rows {
+			if row.Footer != "" || (len(skip) > 0 && skip[0] != nil && skip[0](row)) {
+				continue
+			}
+			item := items[row.First]
+			switch item.Kind {
+			case "command", "user":
+				continue
+			case "assistant":
+				entry := s.streams[item.ID]
+				catchupFinal := entry != nil && !entry.catchupAt.IsZero()
+				if !catchupFinal && len(item.Questions) == 0 && (item.Text != "" || len(item.Parts) == 0) {
+					continue
+				}
+			}
+			displayIdx := index
+			if index < len(baseToDisplay) {
+				displayIdx = baseToDisplay[index]
+			}
+			key := state.Key(displayIdx + offset)
+			if _, entering := s.arrivals[key]; entering {
+				continue
+			}
+			if item.Order > s.previousOrder || (item.ID != "" && s.freshItems[item.ID]) {
+				freshCandidates++
+				if freshCandidates > 2 {
+					burstFresh = true
+					break
+				}
+			}
+		}
+		if burstFresh {
+			clear(s.freshItems)
+		}
+	}
 	var rowProgress map[any]float32
 	for index, row := range rows {
 		if row.Footer != "" {
@@ -386,6 +432,9 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 		key := state.Key(listIdx)
 		start, entering := s.arrivals[key]
 		if !entering {
+			if burstFresh {
+				continue
+			}
 			itemFresh := item.Order > s.previousOrder || (item.ID != "" && s.freshItems[item.ID])
 			if !fresh || !itemFresh {
 				continue
@@ -458,9 +507,10 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 // Markdown owns pacing, selection and the reveal buffer. Prepare the latest
 // reply before layout so its completion row works in either build order.
 type replyStream struct {
-	live       bool
-	previous   string
-	appendedAt time.Time
+	live         bool
+	previous     string
+	appendedAt   time.Time
+	initialShown int
 }
 
 func (s *replyStream) prepare(now time.Time, item domain.Item, live, mounted, fresh bool) bool {
@@ -468,10 +518,16 @@ func (s *replyStream) prepare(now time.Time, item domain.Item, live, mounted, fr
 	switch {
 	case !live:
 		s.live = false
+		s.initialShown = 0
 	case !mounted:
 		s.live = fresh
+		s.initialShown = 0
 	case changed:
-		s.live = strings.HasPrefix(item.Text, s.previous)
+		prefix := strings.HasPrefix(item.Text, s.previous)
+		s.live = prefix
+		if !prefix {
+			s.initialShown = 0
+		}
 	}
 	s.previous = item.Text
 	if s.live && changed {
@@ -488,7 +544,7 @@ func (s replyStream) draw(c *ui.Context, item domain.Item, options *markdown.Opt
 	if !s.live {
 		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	} else {
-		options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true}
+		options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: mobileReplyFade, Smooth: true, InitialShown: s.initialShown}
 	}
 	if s.live && (!item.Final || s.appendedAt == c.Now()) {
 		markdown.Stream(c, item.Text, options)

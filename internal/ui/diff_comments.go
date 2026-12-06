@@ -422,7 +422,14 @@ func (v *View) diffCommentPopover(c *n.Context, t *n.Theme, ref app.DraftAttachm
 	resource := v.loadCommentResource(ref)
 	n.Overlay(c.Key("comment-preview:"+ref.Attachment.ID), func() {
 		width, height := c.Size()
-		panel := n.Column(c).Absolute().Left(max(12, min(rect.X, width-312))).Top(max(12, rect.Y-220)).Width(300).MaxHeight(min(300, height-24)).Padding(10).Gap(4).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 4, 16, 0, n.RGBA(0, 0, 0, .10)).PassThrough().Transition(fadeMotion(c, 140*time.Millisecond)).Label("代码评论预览")
+		panel := n.Column(c).Absolute().Left(max(12, min(rect.X, width-312))).Width(300).Padding(10).Gap(4).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 4, 16, 0, n.RGBA(0, 0, 0, .10)).PassThrough().Transition(fadeMotion(c, 140*time.Millisecond)).Label("代码评论预览")
+		above := max(float32(0), rect.Y-20)
+		below := max(float32(0), height-rect.Y-rect.H-20)
+		if above >= 140 || above >= below {
+			panel.Bottom(max(12, height-rect.Y+8)).MaxHeight(min(300, max(60, above)))
+		} else {
+			panel.Top(max(12, rect.Y+rect.H+8)).MaxHeight(min(300, max(60, below)))
+		}
 		panel.Children(func() {
 			inlineIconText(c, diffCommentIcon, ref.Attachment.Name, n.Font{Family: t.Font, Size: 11}, 13, 6, t.TextMuted)
 			if resource.Loading {

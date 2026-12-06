@@ -491,17 +491,65 @@ func (m *Model) ApplySnapshot(snapshot domain.Snapshot, requestedAt ...time.Time
 	}
 	m.reconcileCompletedReplies(snapshot, sampledAt)
 	m.pruneArchiveSnapshot(snapshot)
-	if m.Snapshot.Generation != "" && m.Snapshot.Generation != snapshot.Generation {
-		for id := range m.Details {
+	generationChanged := m.Snapshot.Generation != "" && m.Snapshot.Generation != snapshot.Generation
+	if generationChanged {
+		present := make(map[string]bool, len(snapshot.Sessions))
+		for _, s := range snapshot.Sessions {
+			present[s.ID] = true
+		}
+		for id, detail := range m.Details {
 			delete(m.HistoryReads, id)
 			delete(m.HistoryOutlines, id)
 			delete(m.HistoryAnchors, id)
 			delete(m.HistoryOpenings, id)
+			// Discard removed sessions and form-only shells immediately; keep
+			// loaded transcripts visible as invalidated until fetchDetail replaces
+			// them atomically so worker restarts do not flash blank conversations.
+			if !present[id] || (!detail.HasLoadedHistory() && len(detail.Items) == 0) {
+				delete(m.Details, id)
+				continue
+			}
+			detail.Requests = nil
+			detail.Sequence = 0
+			detail.HistoryLoaded = true
+			if detail.History != nil {
+				h := *detail.History
+				h.Invalidated = true
+				h.LiveSequence = 0
+				detail.History = &h
+			} else if m.WorkerMinor >= 37 {
+				detail.History = &domain.HistoryWindow{Invalidated: true}
+			}
+			m.Details[id] = detail
 		}
-		m.Details = map[string]domain.SessionDetail{}
+	}
+	pendingBySession := make(map[string]map[string]bool)
+	for _, req := range snapshot.PendingRequests {
+		if pendingBySession[req.SessionID] == nil {
+			pendingBySession[req.SessionID] = map[string]bool{}
+		}
+		pendingBySession[req.SessionID][req.ID] = true
 	}
 	for id, detail := range m.Details {
-		detail.Requests = nil
+		if generationChanged {
+			detail.Requests = nil
+		} else if len(detail.Requests) > 0 {
+			// Preserve already-answered/resolved receipts from this generation
+			// so snapshot refreshes do not erase RequestAnswered items before
+			// fetchDetail catches up.
+			pendingIDs := pendingBySession[id]
+			kept := detail.Requests[:0]
+			for _, req := range detail.Requests {
+				if req.State != "pending" && !pendingIDs[req.ID] {
+					kept = append(kept, req)
+				}
+			}
+			if len(kept) == 0 {
+				detail.Requests = nil
+			} else {
+				detail.Requests = kept
+			}
+		}
 		if detail.HasLoadedHistory() && snapshot.Sequence > detailLiveSequence(detail) {
 			detail.HistoryLoaded = true
 			if detail.History != nil {

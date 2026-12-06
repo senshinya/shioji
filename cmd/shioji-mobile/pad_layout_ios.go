@@ -340,16 +340,26 @@ func (a *mobileApp) padDetailView(c *ui.Context) {
 			target = inspectorWidth
 		}
 		panel := ui.Column(c.Key("pad-inspector-shell")).Clip().Shrink(0).HeightPercent(100)
+		closingReview := ui.Local(panel, "closing-review", func() splitReview { return splitReview{} })
+		wasDragging := ui.Local(panel, "was-dragging", func() bool { return false })
+		if inspectorVisible && current.state != nil {
+			*closingReview = current
+		}
+		displayCurrent := current
+		if !inspectorVisible && displayCurrent.state == nil && closingReview.state != nil {
+			displayCurrent = *closingReview
+		}
 		reduced := c.Preferences().ReduceMotion
 		var animatedWidth float32
-		if reduced || (inspectorVisible && root.padInspectorDragging) {
-			// Follow live drag immediately without spring lag, and snap under ReduceMotion.
+		if reduced || (inspectorVisible && (root.padInspectorDragging || *wasDragging)) {
+			// Follow live drag immediately without spring lag or release rebound, and snap under ReduceMotion.
 			animatedWidth = target
 			panel.Jump("pad-inspector-width", target)
 		} else {
 			inspectorSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 360 * time.Millisecond}}
 			animatedWidth = panel.AnimateTo("pad-inspector-width", target, inspectorSpring)
 		}
+		*wasDragging = root.padInspectorDragging
 		panel.Width(animatedWidth)
 		if animatedWidth > 0 {
 			reveal := float32(1)
@@ -361,10 +371,14 @@ func (a *mobileApp) padDetailView(c *ui.Context) {
 				panel.Opacity(reveal)
 			}
 			panel.IgnoreInput(!inspectorVisible).AccessHidden(!inspectorVisible).Children(func() {
-				root.padInspectorPane(c, left, current, availWidth, inspectorWidth)
+				root.padInspectorPane(c, left, displayCurrent, availWidth, inspectorWidth)
 			})
 		} else {
 			root.padInspectorDragging = false
+			*wasDragging = false
+			if !inspectorVisible {
+				*closingReview = splitReview{}
+			}
 		}
 	})
 }
@@ -375,6 +389,10 @@ func (a *mobileApp) padInlineHomeView(c *ui.Context) {
 	owner := root.draftOwner
 	if owner == nil || owner.closed {
 		owner = root.focusDevice()
+	}
+	if owner.firstSubmissionVisible(root.detail) {
+		owner.conversation(c, root.detail, true)
+		return
 	}
 	ui.Column(c.Key("pad-inline-home")).Fill().Background(p.canvas).Children(func() {
 		padTopBar(c, "pad-home-header", func() {
@@ -470,7 +488,7 @@ func (a *mobileApp) padInspectorPane(c *ui.Context, left *mobileApp, current spl
 					}
 				}
 				hasChangeActions := tab == padInspectorChanges && current.state != nil
-				showAllLabels := inspectorWidth >= 450 || (!hasChangeActions && inspectorWidth >= 380)
+				showAllLabels := inspectorWidth >= 440
 				tabs := []inspectorTab{
 					{padInspectorChanges, "改动", "改动", filesSymbol, changeCount},
 					{padInspectorTasks, "计划", "计划", planSymbol, planCount},

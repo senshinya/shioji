@@ -277,6 +277,7 @@ type viewState struct {
 	blockBorn     map[blockFadeKey]time.Time
 	blockFadeDur  time.Duration
 	blockNow      time.Time
+	blockSeeded   int
 	blockLive     bool
 	blockFading   bool
 	// nested are the views with ShareSelection built within this one's
@@ -359,19 +360,23 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 	if ext == 0 {
 		ext = parser.Default
 	}
+	freshSeed := st.reveal.last.IsZero() && o.Reveal != nil && o.Reveal.InitialShown > 0 && streaming
 	shown, revealing := st.reveal.step(c, src, streaming, o.Reveal)
+	if freshSeed && shown > st.blockSeeded {
+		st.blockSeeded = shown
+	}
 	documentChanged := false
 	static := !streaming && !revealing && shown == len(src)
 	if static {
-		if st.doc == nil || st.ext != ext || st.doc.Source() != src {
+		if st.doc != nil && !st.sharedDoc && st.ext == ext && strings.HasPrefix(src, st.doc.Source()) {
+			st.doc.SetStreaming(false)
+			st.doc.Set(src)
+		} else if st.doc == nil || st.ext != ext || st.doc.Source() != src {
 			st.doc = cachedDocument(src, ext)
 			st.ext = ext
 			st.sharedDoc = true
 			st.forget()
 			documentChanged = true
-		} else if !st.sharedDoc {
-			st.doc.SetStreaming(false)
-			st.doc.Set(src)
 		}
 	} else {
 		if st.doc == nil || st.ext != ext || st.sharedDoc {
@@ -656,7 +661,7 @@ func (st *viewState) blockEntrance(b *parser.Block) float32 {
 	key := blockFadeKey{start: b.Start, kind: b.Kind}
 	born, ok := st.blockBorn[key]
 	if !ok {
-		if !st.blockLive {
+		if !st.blockLive || b.Start < st.blockSeeded {
 			return 1
 		}
 		if st.blockBorn == nil {

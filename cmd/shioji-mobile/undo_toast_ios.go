@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -60,13 +61,22 @@ func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
 				Revision:  session.Revision,
 				Archived:  false,
 			}
-			a.pageJob(a.home, req, "session.archive", input, decodePage(func(restored domain.Session) error {
+			a.runPageJobResult(nil, a.home, req, "session.archive", input, nil, func(data json.RawMessage, err error) error {
+				if err != nil {
+					toast.busy = false
+					return err
+				}
+				var restored domain.Session
+				if err := json.Unmarshal(data, &restored); err != nil {
+					toast.busy = false
+					return err
+				}
 				a.applySessionArchiveResult(restored)
 				if root.undoToast == toast {
 					root.undoToast = nil
 				}
 				return nil
-			}))
+			})
 		},
 	}
 	root.undoToast = toast

@@ -66,7 +66,8 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             Host.shared.root.view.backgroundColor = canvasColor
             keyboardTiming.attach(to: Host.shared.root.view)
             Host.shared.root.keyboardAnimationChanged = { [weak self] from, to, bottom, duration, curve in
-                self?.keyboardTiming.animate(from: from, to: to, bottom: bottom, duration: duration, curve: curve)
+                guard let self else { return }
+                self.keyboardTiming.animate(from: from, to: to, bottom: bottom, duration: duration, curve: curve, reduceMotion: self.effectiveReduceMotion)
             }
             tabs?.view.backgroundColor = canvasColor
             tabs?.tabBar.tintColor = .label
@@ -504,15 +505,51 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     }
 
     private func setConversationTitle(_ title: String, subtitle: String, inlineScope: Bool, reduceMotion: Bool = false, on page: UIViewController) {
+        let noMotion = reduceMotion || effectiveReduceMotion
         if let view = page.navigationItem.titleView as? ConversationTitleStack,
-           let label = view.arrangedSubviews.first as? UILabel,
-           (view.arrangedSubviews.dropFirst().first as? ConversationScopeStack)?.arrangedSubviews.last.flatMap({ $0 as? UILabel })?.text ?? "" == subtitle {
+           (view.axis == .horizontal) == inlineScope,
+           let label = view.arrangedSubviews.first as? UILabel {
             if label.text != title {
-                if reduceMotion || effectiveReduceMotion {
+                if noMotion {
                     label.text = title
                 } else {
                     UIView.transition(with: label, duration: 0.16, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]) {
                         label.text = title
+                    }
+                }
+            }
+            let existingScope = view.arrangedSubviews.dropFirst().first as? ConversationScopeStack
+            let currentSubtitle = existingScope?.arrangedSubviews.last.flatMap({ $0 as? UILabel })?.text ?? ""
+            if currentSubtitle != subtitle {
+                if subtitle.isEmpty {
+                    if let existingScope {
+                        existingScope.removeFromSuperview()
+                    }
+                } else if let existingScope, let caption = existingScope.arrangedSubviews.last as? UILabel {
+                    if noMotion {
+                        caption.text = subtitle
+                    } else {
+                        UIView.transition(with: caption, duration: 0.16, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]) {
+                            caption.text = subtitle
+                        }
+                    }
+                } else {
+                    let caption = UILabel()
+                    caption.text = subtitle
+                    caption.font = scaledFont(scopeSize, style: .caption2)
+                    caption.textColor = secondaryInk
+                    caption.adjustsFontForContentSizeCategory = true
+                    caption.lineBreakMode = inlineScope ? .byTruncatingMiddle : .byTruncatingTail
+                    caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                    let display = UIImageView(image: UIImage(systemName: "display", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11)))
+                    display.tintColor = caption.textColor
+                    display.isAccessibilityElement = false
+                    let scope = ConversationScopeStack(arrangedSubviews: [display, caption])
+                    scope.spacing = 4
+                    scope.alignment = .center
+                    view.addArrangedSubview(scope)
+                    if inlineScope {
+                        scope.widthAnchor.constraint(lessThanOrEqualTo: view.layoutMarginsGuide.widthAnchor, multiplier: 0.56).isActive = true
                     }
                 }
             }
@@ -985,7 +1022,7 @@ private final class KeyboardTiming: NSObject {
         ])
     }
 
-    func animate(from: CGFloat, to: CGFloat, bottom: CGFloat, duration: TimeInterval, curve: Int) {
+    func animate(from: CGFloat, to: CGFloat, bottom: CGFloat, duration: TimeInterval, curve: Int, reduceMotion: Bool) {
         let interrupted = displayLink != nil && morphing
         let current = displayLink == nil ? from : last ?? from
         displayLink?.invalidate()
@@ -997,11 +1034,12 @@ private final class KeyboardTiming: NSObject {
         target = to
         peak = max(from, to, current)
         morphing = interrupted || min(from, to) <= bottom + 80
-        self.duration = duration
+        let effectiveDuration: Double = (duration > 0 || reduceMotion) ? duration : 0.16
+        self.duration = effectiveDuration
         started = CACurrentMediaTime()
         guideIsMoving = false
         last = nil
-        guard duration > 0, abs(to - current) > 0.25 else {
+        guard effectiveDuration > 0, abs(to - current) > 0.25 else {
             Host.shared.root.keyboardPresentationTop = nil
             emitMotion(moving: false)
             return
@@ -1009,7 +1047,7 @@ private final class KeyboardTiming: NSObject {
         emitMotion(moving: true)
         report(coverage: current)
         let options = UIView.AnimationOptions(rawValue: UInt(max(0, curve)) << 16)
-        UIView.animate(withDuration: duration, delay: 0, options: [options, .allowUserInteraction]) {
+        UIView.animate(withDuration: effectiveDuration, delay: 0, options: [options, .allowUserInteraction]) {
             self.timingProbe.center.y = to
         }
         let link = CADisplayLink(target: self, selector: #selector(sample))

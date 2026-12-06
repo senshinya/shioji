@@ -452,7 +452,7 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 		morphAnim.Ease = n.EaseInOut
 	}
 	liveProgress := target
-	if c.Preferences().ReduceMotion || streaming {
+	if c.Preferences().ReduceMotion || (streaming && target > 0) {
 		button.Jump("reasoning-live", target)
 	} else {
 		liveProgress = button.AnimateTo("reasoning-live", target, morphAnim)
@@ -605,11 +605,11 @@ func (v *View) activityBodyDisclosure(c *n.Context, t *n.Theme, item domain.Item
 				animation = &conversationFollowAnimation
 			}
 			var childDelta float32
-			conversationui.AnimatedContentHeightWith(c, frame, open, baseline, animation, func() float32 {
+			heightDelta := conversationui.AnimatedContentHeightWith(c, frame, open, baseline, animation, func() float32 {
 				childDelta = build()
 				return childDelta
 			})
-			if childDelta != 0 && list != nil {
+			if (heightDelta != 0 || childDelta != 0 || conversationui.ContentHeightPending(frame)) && list != nil {
 				list.FollowAnimation = nil
 			}
 		} else {
@@ -851,12 +851,15 @@ func (v *View) reasoningMarkdown(c *n.Context, streamKey string, item domain.Ite
 		state.options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 		state.streaming = false
 	case live:
+		initialShown := 0
 		if !state.mounted && (!fresh || inherited) {
-			state.options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-		} else {
-			state.options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
-			streamThisFrame = true
+			initialShown = len(entry.presented)
+			if initialShown <= 0 {
+				initialShown = len(text)
+			}
 		}
+		state.options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
+		streamThisFrame = true
 		state.streaming = true
 	default:
 		if state.streaming {

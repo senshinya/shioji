@@ -428,8 +428,13 @@ func (v *View) inspectorPane(c *n.Context, t *n.Theme, state *changesState, plan
 			topInset, bottomInset, right = mainWindowTopInset, mainToolbarBottomInset, 80
 		}
 		if draggable {
-			inset += float32(len(tabs)*30) + 6
-			defer v.inspectorTabs(c, t, tabs, kind, (headerHeight+topInset-bottomInset)/2, drop)
+			mergeSlot := n.Local(pane, "merge-slot", func() bool { return false })
+			extra := 0
+			if *mergeSlot {
+				extra = 1
+			}
+			inset += float32((len(tabs)+extra)*30) + 6
+			defer v.inspectorTabs(c, t, tabs, kind, (headerHeight+topInset-bottomInset)/2, drop, mergeSlot)
 		}
 		goBack := false
 		header := func(file bool) {

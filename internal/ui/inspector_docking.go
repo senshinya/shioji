@@ -68,7 +68,7 @@ func (v *View) restoreInspectorTabFocus(button n.Element, kind string) {
 	}
 }
 
-func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind string, centerY float32, drop **app.InspectorLayout) {
+func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind string, centerY float32, drop **app.InspectorLayout, mergeSlot *bool) {
 	selected := 0
 	tabs := n.TabsBase(c.Key("inspector-tabs"), &selected, len(kinds))
 	top := centerY - inspectorTabSize/2
@@ -195,6 +195,10 @@ func (v *View) inspectorTabs(c *n.Context, t *n.Theme, kinds []string, kind stri
 	}
 	if len(displayKinds) > 1 && displayKinds[selected] != kind {
 		v.Model.InspectorLayout.Selected = displayKinds[selected]
+		c.AnimationFrame()
+	}
+	if mergeSlot != nil && *mergeSlot != mergePreview {
+		*mergeSlot = mergePreview
 		c.AnimationFrame()
 	}
 	if mergePreview {

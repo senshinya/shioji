@@ -66,6 +66,7 @@ type pooledSSHClient struct {
 	closed        bool
 	idleTimer     *time.Timer
 	stopKeepalive chan struct{}
+	wakeKeepalive chan struct{}
 }
 
 type sshDialFlight struct {
@@ -95,12 +96,29 @@ type SSHPool struct {
 
 // SetBackgrounded pauses proactive SSH keepalive probes while the mobile app
 // is suspended in the background so OS suspension does not trigger spurious
-// keepalive misses or wake the radio.
+// keepalive misses or wake the radio. Returning to the foreground immediately
+// triggers a fast liveness probe on every active pooled client so half-open
+// sockets killed during short background intervals retire promptly.
 func (p *SSHPool) SetBackgrounded(bg bool) {
 	if p == nil {
 		return
 	}
-	p.backgrounded.Store(bg)
+	wasBg := p.backgrounded.Swap(bg)
+	if wasBg && !bg {
+		p.mu.Lock()
+		for _, entries := range p.clients {
+			for _, entry := range entries {
+				if entry.closed || entry.wakeKeepalive == nil {
+					continue
+				}
+				select {
+				case entry.wakeKeepalive <- struct{}{}:
+				default:
+				}
+			}
+		}
+		p.mu.Unlock()
+	}
 }
 
 func NewSSHPool() *SSHPool {
@@ -174,13 +192,24 @@ func (p *SSHPool) runKeepalive(entry *pooledSSHClient) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		resumeProbe := false
 		select {
 		case <-entry.stopKeepalive:
 			return
+		case <-entry.wakeKeepalive:
+			resumeProbe = true
 		case <-ticker.C:
 		}
 		if p.backgrounded.Load() {
 			continue
+		}
+		probeTimeout := timeout
+		probeMaxMiss := maxMiss
+		if resumeProbe {
+			if probeTimeout > 2*time.Second {
+				probeTimeout = 2 * time.Second
+			}
+			probeMaxMiss = 1
 		}
 		done := make(chan error, 1)
 		go func() {
@@ -189,7 +218,7 @@ func (p *SSHPool) runKeepalive(entry *pooledSSHClient) {
 		}()
 		misses := 0
 		for {
-			timer := time.NewTimer(timeout)
+			timer := time.NewTimer(probeTimeout)
 			select {
 			case <-entry.stopKeepalive:
 				timer.Stop()
@@ -206,7 +235,7 @@ func (p *SSHPool) runKeepalive(entry *pooledSSHClient) {
 					goto nextTick
 				}
 				misses++
-				if misses >= maxMiss {
+				if misses >= probeMaxMiss {
 					p.retire(entry)
 					return
 				}
@@ -322,6 +351,7 @@ func (p *SSHPool) acquire(ctx context.Context, e Endpoint, signer ssh.Signer, ro
 						key:           key,
 						client:        client,
 						stopKeepalive: make(chan struct{}),
+						wakeKeepalive: make(chan struct{}, 1),
 					}
 					p.clients[key] = append(p.clients[key], entry)
 					go func(target *pooledSSHClient) {

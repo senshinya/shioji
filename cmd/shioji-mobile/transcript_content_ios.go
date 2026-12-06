@@ -429,7 +429,7 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	rs := ui.Local(c.Root(), "reasoning-state:"+session.ID+":"+item.ID, func() mobileReasoningState { return mobileReasoningState{} })
 	if streaming {
 		rs.wasLive = true
-	} else if rs.wasLive {
+	} else if rs.wasLive && a.model.Connected {
 		rs.wasLive = false
 		rs.collapsedByUser = false
 		if !rs.expandedByUser {
@@ -1171,22 +1171,31 @@ func (a *mobileApp) transcriptPatch(c *ui.Context, file domain.FileChange) {
 		if patch.expanded {
 			limit = maxExpandedHeight
 		}
-		displayHeight := min(limit, patch.height)
+		targetHeight := min(limit, patch.height)
+		patchContainer := ui.Column(c.Key("patch-diff-box")).FillWidth().Clip()
+		var displayHeight float32
+		if c.Preferences().ReduceMotion || !patch.measured {
+			displayHeight = patchContainer.Jump("patch-height", targetHeight)
+		} else {
+			displayHeight = patchContainer.AnimateTo("patch-height", targetHeight, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+		}
 		invalidate := c.Services().Invalidate
-		editor.DiffView(c, diff).FillWidth().Height(displayHeight).Label("文件补丁：" + file.Path).
-			DrawOver(func(_ *ui.Painter, _ ui.Rect) {
-				if patch.measured {
-					return
-				}
-				if measured := diff.ContentHeight(); measured > 0 {
-					patch.measured = true
-					next := max(24, measured)
-					if math.Abs(float64(next-patch.height)) > 2 {
-						patch.height = next
-						invalidate()
+		patchContainer.Height(displayHeight).Children(func() {
+			editor.DiffView(c, diff).FillWidth().Height(displayHeight).Label("文件补丁：" + file.Path).
+				DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+					if patch.measured {
+						return
 					}
-				}
-			})
+					if measured := diff.ContentHeight(); measured > 0 {
+						patch.measured = true
+						next := max(24, measured)
+						if math.Abs(float64(next-patch.height)) > 2 {
+							patch.height = next
+							invalidate()
+						}
+					}
+				})
+		})
 		if patch.height > maxCollapsedHeight+4 {
 			toggle := "展开完整补丁"
 			if patch.expanded {

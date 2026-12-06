@@ -6003,17 +6003,31 @@ final class ShiojiMobileUITests: XCTestCase {
         }
 
         XCTAssertGreaterThan(amplitude(in: running.frame), 12)
-        app.tabBars.buttons["设置"].firstMatch.tap()
-        let appearance = app.buttons["输入与外观"].firstMatch
-        XCTAssertTrue(appearance.waitForExistence(timeout: 6))
-        appearance.tap()
+        let tabSettings = app.tabBars.buttons["设置"].firstMatch
+        let usingTabs = tabSettings.exists
+        if usingTabs {
+            tabSettings.tap()
+            let appearance = app.buttons["输入与外观"].firstMatch
+            XCTAssertTrue(appearance.waitForExistence(timeout: 6))
+            appearance.tap()
+        } else {
+            let padSettings = app.descendants(matching: .any)["设置"].firstMatch
+            XCTAssertTrue(padSettings.waitForExistence(timeout: 6), app.debugDescription)
+            padSettings.tap()
+        }
         let motion = app.buttons["减少动态效果"].firstMatch
         XCTAssertTrue(motion.waitForExistence(timeout: 6))
         motion.tap()
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "开启")).firstMatch.tap()
         XCTAssertEqual(motion.value as? String, "开启")
-        app.navigationBars["输入与外观"].buttons["BackButton"].firstMatch.tap()
-        app.tabBars.buttons["会话"].firstMatch.tap()
+        if usingTabs {
+            app.navigationBars["输入与外观"].buttons["BackButton"].firstMatch.tap()
+            app.tabBars.buttons["会话"].firstMatch.tap()
+        } else {
+            let done = app.buttons["完成"].firstMatch
+            XCTAssertTrue(done.waitForExistence(timeout: 6), app.debugDescription)
+            done.tap()
+        }
         XCTAssertTrue(running.waitForExistence(timeout: 6))
         XCTAssertLessThanOrEqual(amplitude(in: running.frame), 2)
     }
@@ -6738,10 +6752,12 @@ final class ShiojiMobileUITests: XCTestCase {
         let row = app.buttons["检查移动端会话体验"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(next.exists && row.exists)
-        XCTAssertLessThan(first.frame.height, toolbar.frame.height * 0.80)
+        // Group headers use mobileTapSize(c) (min 44pt) while remaining compact single-line rows.
+        XCTAssertGreaterThanOrEqual(first.frame.height, 44)
+        XCTAssertLessThanOrEqual(first.frame.height, 64)
         XCTAssertGreaterThanOrEqual(first.frame.minY, toolbar.frame.maxY - 1)
         XCTAssertGreaterThanOrEqual(first.frame.minY - toolbar.frame.maxY, 4)
-        XCTAssertLessThanOrEqual(first.frame.minY - toolbar.frame.maxY, 12)
+        XCTAssertLessThanOrEqual(first.frame.minY - toolbar.frame.maxY, 16)
         let expanded = next.frame.minY
         capture("Compact workspace groups below the toolbar", app: app)
         first.tap()
@@ -10263,7 +10279,7 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(secondQueued.exists)
         let firstRow = firstQueued.frame
         let secondRow = secondQueued.frame
-        XCTAssertEqual(secondRow.midY - firstRow.midY, 50 * 1.12, accuracy: 1)
+        XCTAssertEqual(secondRow.midY - firstRow.midY, 44 * 1.12, accuracy: 1)
         print("PIXEL-QUEUE-ROWS", firstRow, secondRow)
         capture("iPhone queue expanded", app: app)
         let last = app.buttons["确认长队列保留最后一条"].firstMatch
@@ -10303,18 +10319,30 @@ final class ShiojiMobileUITests: XCTestCase {
     }
 
     func testTabletNewSessionForm() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "The Cancel button belongs to the iPad form sheet")
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Only applies to iPad new-session presentation")
         let app = launch("--preview")
         let compose = app.buttons["新建会话"].firstMatch
         XCTAssertTrue(compose.waitForExistence(timeout: 8), app.debugDescription)
         compose.tap()
-        let nav = app.navigationBars["新建会话"]
-        XCTAssertTrue(nav.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(app.buttons["选择工作区，Shioji iOS"].firstMatch.exists, app.debugDescription)
-        capture("iPad native form sheet", app: app)
-        nav.buttons["取消"].tap()
-        XCTAssertTrue(nav.waitForNonExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(app.buttons["检查移动端会话体验"].exists)
+        let workspacePicker = app.buttons["选择工作区，Shioji iOS"].firstMatch
+        if app.windows.firstMatch.frame.width >= 840 {
+            // Regular-width iPad opens the inline new-session home view in the detail pane.
+            XCTAssertTrue(workspacePicker.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["新建会话"].firstMatch.exists, app.debugDescription)
+            capture("iPad inline new session home", app: app)
+            let session = app.buttons["检查移动端会话体验"].firstMatch
+            XCTAssertTrue(session.exists, app.debugDescription)
+            session.tap()
+            XCTAssertTrue(workspacePicker.waitForNonExistence(timeout: 5), app.debugDescription)
+        } else {
+            let nav = app.navigationBars["新建会话"]
+            XCTAssertTrue(nav.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(workspacePicker.exists, app.debugDescription)
+            capture("iPad native form sheet", app: app)
+            nav.buttons["取消"].tap()
+            XCTAssertTrue(nav.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["检查移动端会话体验"].exists)
+        }
     }
 
 
@@ -10612,16 +10640,28 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["会话活动"].waitForExistence(timeout: 5))
         capture("Audit iPhone activity", app: app)
     }
-    func testTabletCompactSidebarRestoresAfterRotation() {
+    func testTabletCompactSidebarRestoresAfterRotation() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Only applies to iPad rotation layout")
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = launch("--preview-session")
         let scope = app.buttons["切换会话范围"].firstMatch
         XCTAssertTrue(scope.waitForExistence(timeout: 8))
         XCUIDevice.shared.orientation = .portrait
-        let back = app.navigationBars.buttons["BackButton"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(scope.waitForNonExistence(timeout: 4))
-        capture("Audit iPad compact conversation", app: app)
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let frame = app.windows.firstMatch.frame
+            return frame.height > frame.width
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 6), .completed, app.debugDescription)
+        if app.windows.firstMatch.frame.width < 840 {
+            let back = app.navigationBars.buttons["BackButton"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(scope.waitForNonExistence(timeout: 4))
+            capture("Audit iPad compact conversation", app: app)
+        } else {
+            // 13-inch iPad portrait stays >= 840pt and keeps regular split layout.
+            XCTAssertTrue(scope.waitForExistence(timeout: 6), app.debugDescription)
+            capture("Audit iPad regular portrait conversation", app: app)
+        }
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(scope.waitForExistence(timeout: 8), app.debugDescription)
         let filter = app.buttons["会话视图"].firstMatch

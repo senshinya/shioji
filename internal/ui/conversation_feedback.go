@@ -52,6 +52,7 @@ type conversationFeedback struct {
 	open         bool
 	replaying    string
 	focusRecent  bool
+	toastPaused  bool
 }
 
 func (v *View) feedbackState() *conversationFeedback {
@@ -678,7 +679,7 @@ func (v *View) conversationStatusPanel(c *n.Context, t *n.Theme) {
 		}
 	}
 	v.feedbackSelection = min(max(0, v.feedbackSelection), max(0, len(statuses)-1))
-	frame := n.Column(c.Key("conversation-status")).FillWidth().MaxWidth(768).Clip()
+	frame := n.Column(c.Key("conversation-status:" + scope.connection + ":" + scope.workspace + ":" + scope.session)).FillWidth().MaxWidth(768).Clip()
 	var selected conversationStatus
 	if len(statuses) > 0 {
 		selected = statuses[v.feedbackSelection]
@@ -880,9 +881,7 @@ func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversatio
 		if feedbackKey(message.Feedback) != state.replaying {
 			state.replaying = ""
 		}
-		width, _ := c.Size()
-		toast := n.Column(c.Key("toast:"+feedbackKey(message.Feedback))).Absolute().Right(16).Top(56).Width(min(336, width-32)).Padding(8, 12).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 18, 0, n.RGBA(0, 0, 0, .08)).Gap(8).Label("弹出消息").Transition(fadeMotion(c, 180*time.Millisecond))
-		paused := state.open || toast.Hovered() || toast.FocusWithin()
+		paused := state.open || state.toastPaused
 		for i := range state.messages {
 			entry := &state.messages[i]
 			if !entry.waiting && (entry.Kind == app.FeedbackSuccess || entry.Kind == app.FeedbackInformation) && !entry.dismissed {
@@ -893,14 +892,26 @@ func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversatio
 					entry.dismissed = true
 				}
 				entry.tick = now
-				if i == active && !paused {
-					c.After(max(time.Millisecond, entry.remaining))
-				}
 			}
 		}
 		if message.dismissed || state.open {
-			toast.Hidden(true)
+			state.toastPaused = false
 			return
+		}
+		width, _ := c.Size()
+		top := float32(56)
+		if v.findState().mode == findLocal {
+			top = 104
+		}
+		toast := n.Column(c.Key("toast:"+feedbackKey(message.Feedback))).Absolute().Right(16).Width(min(336, width-32)).Padding(8, 12).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 18, 0, n.RGBA(0, 0, 0, .08)).Gap(8).Label("弹出消息").Transition(fadeMotion(c, 180*time.Millisecond))
+		if c.Preferences().ReduceMotion {
+			toast.Top(toast.Jump("toast-top", top))
+		} else {
+			toast.Top(toast.AnimateTo("toast-top", top, motionAnimation(c, 160*time.Millisecond)))
+		}
+		state.toastPaused = toast.Hovered() || toast.FocusWithin()
+		if !state.toastPaused && !message.waiting && (message.Kind == app.FeedbackSuccess || message.Kind == app.FeedbackInformation) {
+			c.After(max(time.Millisecond, message.remaining))
 		}
 		toast.Children(func() {
 			n.Row(c).FillWidth().Gap(8).AlignItems(n.Start).Children(func() {

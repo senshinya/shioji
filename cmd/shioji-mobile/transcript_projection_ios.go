@@ -21,6 +21,16 @@ type mobileTranscriptStamp struct {
 	disclosures             uint64
 	latest, observe, fold   bool
 	connected, loaded       bool
+	sessionStatus           domain.ExecutionState
+	sessionArchived         bool
+	contextActionState      domain.ExecutionState
+	contextActionTurn       string
+	compactionPhase         mobileCompactionPhase
+	compactionOp            string
+	compactionAfter         int64
+	compactionSettled       string
+	stopPending             bool
+	stopTurn                string
 }
 
 type mobileTranscriptProjection struct {
@@ -45,6 +55,27 @@ func firstTranscriptEntry[T any](entries []T) *T {
 
 func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.SessionDetail, compaction *mobileCompaction,
 	timeline *mobileToolTimeline, latest, observe, cache, connected bool) *mobileTranscriptProjection {
+	var compPhase mobileCompactionPhase
+	var compOp, compSettled string
+	var compAfter int64
+	if compaction != nil {
+		compPhase = compaction.phase
+		compOp = compaction.input.OperationID
+		compAfter = compaction.afterOrder
+		compSettled = compaction.settledID
+	}
+	var ctxState domain.ExecutionState
+	var ctxTurn string
+	if session.ContextAction != nil {
+		ctxState = session.ContextAction.State
+		ctxTurn = session.ContextAction.TurnID
+	}
+	var stopPending bool
+	var stopTurn string
+	if stop := a.sessionStop(session); stop != nil {
+		stopPending = stop.pending()
+		stopTurn = stop.turn
+	}
 	stamp := mobileTranscriptStamp{
 		sequence: a.model.Sequence, snapshot: detail.Sequence, history: detail.History,
 		items: firstTranscriptEntry(detail.Items), turns: firstTranscriptEntry(detail.Turns),
@@ -52,6 +83,10 @@ func (a *mobileApp) transcriptProjection(session domain.Session, detail domain.S
 		itemCount: len(detail.Items), turnCount: len(detail.Turns), requestCount: len(detail.Requests), workCount: len(detail.Works),
 		disclosures: timeline.disclosureVersion, latest: latest, observe: observe, fold: a.model.Preferences.CollapseLatestTools,
 		connected: connected, loaded: detail.HasLoadedHistory(),
+		sessionStatus: session.Status, sessionArchived: session.Archived,
+		contextActionState: ctxState, contextActionTurn: ctxTurn,
+		compactionPhase: compPhase, compactionOp: compOp, compactionAfter: compAfter, compactionSettled: compSettled,
+		stopPending: stopPending, stopTurn: stopTurn,
 	}
 	if cached := timeline.projection; cache && cached != nil && cached.stamp == stamp {
 		return cached

@@ -154,7 +154,7 @@ func dialProcess(cmd *exec.Cmd) (*processConn, error) {
 }
 func (c *processConn) classifyErr(err error) error {
 	if c.classifySSH && !os.IsTimeout(err) {
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(350 * time.Millisecond)
 		select {
 		case <-c.done:
 			timer.Stop()

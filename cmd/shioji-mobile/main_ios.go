@@ -295,7 +295,11 @@ func (a *mobileApp) handleForegroundResume(now time.Time) {
 func (a *mobileApp) handleDidBecomeActive() {
 	mobileAppBackgrounded.Store(false)
 	a.splitRoot().sshPool.SetBackgrounded(false)
-	if a.model == nil || !a.model.Connected || a.model.ConnectionEpoch == "" {
+	active := a.focusDevice()
+	if active == nil {
+		active = a
+	}
+	if active.model == nil || !active.model.Connected || active.model.ConnectionEpoch == "" {
 		a.replyActivation++
 	}
 	if a.backgroundResyncAt.IsZero() || time.Since(a.backgroundResyncAt) >= 2*time.Second {

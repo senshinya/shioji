@@ -296,6 +296,11 @@ func (v *View) syncHistoryExit(c *n.Context) {
 		return
 	}
 	if motion.phase >= historyDispatched {
+		_, uncertain := v.persistenceModel().HistoryActions[motion.in.SessionID]
+		if !uncertain && !v.Model.Connected && !v.historyBusy[motion.in.SessionID] && motion.phase < historyConfirmed {
+			v.historyExit = nil
+			return
+		}
 		if !motion.in.Restart && motion.targetThread != "" {
 			current := v.persistenceModel().Details[motion.targetSession].Session.ThreadID
 			if current != "" && current != motion.targetThread {
@@ -340,7 +345,7 @@ func (v *View) syncHistoryExit(c *n.Context) {
 				}
 			}
 		}
-		if finished && (motion.targetAnchored() || v.Model.SessionID != motion.in.SessionID && v.Model.SessionID != motion.targetSession) {
+		if finished && (motion.targetAnchored() || !motion.in.Restart && c.Now().Sub(motion.started) >= 5*time.Second || v.Model.SessionID != motion.in.SessionID && v.Model.SessionID != motion.targetSession) {
 			v.historyExit = nil
 		}
 		return

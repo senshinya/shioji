@@ -90,8 +90,14 @@ func (a *mobileApp) bindDraftEditor(c *ui.Context, target mobileDraftTarget) *mo
 		bindingKey += ":queue"
 	}
 	slot := ui.Local(c.Root(), bindingKey, func() *mobileDraftEditor { return nil })
-	if *slot == nil || (*slot).target != target || (*slot).model != a.model {
+	if *slot == nil || (*slot).model != a.model ||
+		(*slot).target.device != target.device || (*slot).target.key != target.key ||
+		(*slot).target.queueEdit != target.queueEdit || (*slot).target.history != target.history {
 		*slot = &mobileDraftEditor{model: a.model, target: target}
+	} else if (*slot).target != target {
+		(*slot).target = target
+		(*slot).search = nil
+		(*slot).choices = nil
 	}
 	b := *slot
 	b.chipColors = palette(c)
@@ -519,6 +525,7 @@ func (b *mobileDraftEditor) referenceKey(a *mobileApp, parent *mygo.Window, key 
 }
 
 type mobileReferenceExit struct {
+	marker             rune
 	commands           []string
 	choices            []mobileReferenceChoice
 	searching, visible bool
@@ -529,6 +536,7 @@ type mobileReferenceExit struct {
 func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *mygo.Window) {
 	present := b.query.Marker != 0 && b.query != b.dismissed
 	p, chip := palette(c), b.chipMaker(c)
+	marker := b.query.Marker
 	commands := b.slashCommands(b.query)
 	choices := b.choices
 	rowHeight := mobileTapSize(c)
@@ -548,14 +556,14 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 	}
 	state.visible = present
 	if present {
-		state.commands, state.choices, state.searching, state.err = commands, choices, searching, err
+		state.marker, state.commands, state.choices, state.searching, state.err = marker, commands, choices, searching, err
 	} else {
 		if c.Preferences().ReduceMotion || !c.Now().Before(state.until) {
 			panel.Jump("ref-op", 0)
 			panel.Height(0).Hidden(true)
 			return
 		}
-		commands, choices, searching, err = state.commands, state.choices, state.searching, state.err
+		marker, commands, choices, searching, err = state.marker, state.commands, state.choices, state.searching, state.err
 		c.After(state.until.Sub(c.Now()))
 	}
 	targetOp := float32(0)
@@ -572,7 +580,7 @@ func (b *mobileDraftEditor) referencePanel(a *mobileApp, c *ui.Context, parent *
 	conversationui.AnimatedContentHeight(key, panel, present, false, mobileReplyFade, func() float32 {
 		ui.Row(c.Key("ref-header")).FillWidth().Padding(2, 4, 2, 12).AlignItems(ui.Center).Gap(6).Children(func() {
 			heading := "引用文件与会话"
-			if b.query.Marker == '/' {
+			if marker == '/' {
 				heading = "命令与 Skill"
 			}
 			oneLine(c, heading, captionTextSize, p.secondary)

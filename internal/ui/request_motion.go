@@ -133,7 +133,7 @@ func (v *View) pendingBody(c *n.Context, t *n.Theme, current requestPage, index 
 		state.phase = pageMeasuringSwitch
 		state.started = time.Time{}
 	}
-	state.current = current
+	state.current, state.index = current, index
 	animation := motionAnimation(c, 240*time.Millisecond)
 	progress := float32(1)
 	if state.hasPrevious() {
@@ -360,12 +360,16 @@ func (v *View) pending(c *n.Context, t *n.Theme, detail domain.SessionDetail) {
 	// The dock owns an 8px gap. Include it in this same progress so there is
 	// no last-frame jump when the closed card leaves the layout. Keep the first
 	// active frame unhidden at height 0 so pendingBody measures before opening.
-	hidden := !active && presence == 0
+	var reduceOpacity float32
+	if reduceMotion {
+		reduceOpacity = card.AnimateTo("presence-op", target, nonMotionAnimation(c, 100*time.Millisecond))
+	}
+	hidden := !active && presence == 0 && (!reduceMotion || reduceOpacity <= .001)
 	card.Margin(0, 0, -8*(1-presence), 0).Hidden(hidden)
-	if presence == 0 {
+	if reduceMotion {
+		card.Opacity(reduceOpacity)
+	} else if presence == 0 {
 		card.Opacity(0)
-	} else if reduceMotion {
-		card.Opacity(card.AnimateTo("presence-op", target, nonMotionAnimation(c, 100*time.Millisecond)))
 	}
 	if len(state.pages) == 0 || hidden {
 		state.pages = nil

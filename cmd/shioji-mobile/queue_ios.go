@@ -119,7 +119,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 		ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	panel.Children(func() {
 		ui.Column(c.Key("queue-stack")).Opacity(ink).Absolute().Left(0).Right(0).Top(0).Children(func() {
-			available, reserved, _, _ := a.queueAvailability(session, req, q)
+			available, reserved, _, activeTurn := a.queueAvailability(session, req, q)
 			ui.Row(c.Key("queue-header")).Height(headerHeight).Shrink(0).PaddingX(12).AlignItems(ui.Center).Gap(8).Children(func() {
 				heading := fmt.Sprintf("待发队列 · %d 条", len(shown.Items))
 				if shown.Paused {
@@ -180,7 +180,7 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 								}
 								preview.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
 									if present && !local {
-										motion.remember(entry, bounds)
+										motion.remember(entry, activeTurn, bounds)
 									}
 								}).Children(func() {
 									queueMessagePreview(row, entry.Input)

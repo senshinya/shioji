@@ -16,14 +16,15 @@ import (
 // Native Markdown owns the reveal clock and buffered tail; this only separates
 // live additions from opening/recovering history and remounting virtual rows.
 type replyStream struct {
-	text        string
-	phase       replyPhase
-	changedAt   time.Time
-	revealAfter time.Time
-	recoveredAt time.Time
-	revealing   bool
-	stopping    bool
-	seen        uint64
+	text         string
+	phase        replyPhase
+	changedAt    time.Time
+	revealAfter  time.Time
+	recoveredAt  time.Time
+	revealing    bool
+	stopping     bool
+	seen         uint64
+	presentedLen int
 }
 
 // A replacement can arrive before the row's first mount. Retain that fact
@@ -169,7 +170,7 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 		if stream == nil {
 			recovered := catchupAfter > 0 && item.Order > catchupAfter && item.Kind == "assistant" && item.Final && item.Text != ""
 			live := !reset && !recovered
-			if item.Kind == "request_result" && item.Order > 0 && item.Order <= previousOrder {
+			if item.Kind == "request_result" && ((item.Order > 0 && item.Order <= previousOrder) || (catchupAfter > 0 && item.Order > catchupAfter)) {
 				live = false
 			}
 			stream = &replyStream{text: item.Text, phase: replyPhaseFor(live, live), changedAt: v.frameTime, revealing: live && !v.reduceMotion && item.Text != ""}
@@ -267,14 +268,24 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	}
 	initialized := n.Local(root, replyMountKey{}, func() bool { return false })
 	streaming := false
+	initialShown := 0
 	if stream != nil {
 		// The final payload can append text too. Feed that frame through Stream
 		// before View takes over and lets Markdown drain the buffered tail.
 		streaming = stream.live() && (!item.Final || stream.changedAt.Equal(v.frameTime) || stream.fresh() && !stream.revealAfter.IsZero())
-		if !*initialized && !stream.fresh() {
-			streaming = false
+		if !*initialized && !stream.fresh() && streaming {
+			// Remounting an already-live virtualized row keeps markdown.Stream
+			// from Frame 1 with its already-shown prefix seeded, avoiding a
+			// View->Stream swap and block alpha flash on Frame 2.
+			initialShown = stream.presentedLen
+			if initialShown <= 0 {
+				initialShown = len(item.Text)
+			}
 		}
 		stream.mount()
+		if len(item.Text) > stream.presentedLen {
+			stream.presentedLen = len(item.Text)
+		}
 	}
 	*initialized = true
 	v.md.OnRevealState = nil
@@ -287,7 +298,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			}
 		}
 	}
-	v.md.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
+	v.md.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
 	if v.reduceMotion || stream == nil || !stream.live() {
 		v.md.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}

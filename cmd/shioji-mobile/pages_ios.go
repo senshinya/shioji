@@ -285,10 +285,13 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 				// Equal-height in-place Git track: checking, branch ready, cached recheck,
 				// and failure share the exact 40pt slot aligned to the workspace icon column.
 				// Only toggling between Git-visible states and non-Git animates height.
+				type gitHelperSnapshot struct {
+					applicable bool
+					showIssue  bool
+					problem    string
+					details    string
+				}
 				mobileDisclosureBody(c.Key("git-branch-options:"+editor.target.device+":"+ws.ID), showGitSlot, func(c *ui.Context) {
-					if !showGitSlot {
-						return
-					}
 					config := m.GitDrafts[ws.ID]
 					checkingText := "正在读取分支…"
 					if a.gitSendWait == gitKey || gitBlocks {
@@ -430,22 +433,33 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 						})
 
 						showHelper := (status.Applicable && gitShowIssue) || (isErrorTrack && gitState.details != "")
-						mobileDisclosureBody(c.Key("git-helper:"+editor.target.device+":"+ws.ID), showHelper, func(c *ui.Context) {
-							if !showHelper {
+						helperKey := c.Key("git-helper:" + editor.target.device + ":" + ws.ID)
+						helperSnap := ui.Local(c.Root(), "git-helper-snap:"+editor.target.device+":"+ws.ID, func() gitHelperSnapshot { return gitHelperSnapshot{} })
+						if showHelper {
+							*helperSnap = gitHelperSnapshot{
+								applicable: status.Applicable,
+								showIssue:  gitShowIssue,
+								problem:    gitState.problem,
+								details:    gitState.details,
+							}
+						}
+						mobileDisclosureBody(helperKey, showHelper, func(c *ui.Context) {
+							snap := *helperSnap
+							if !snap.showIssue && snap.details == "" {
 								return
 							}
 							ui.Column(c).FillWidth().Padding(0, 12, 9, 38).Gap(4).Children(func() {
-								if status.Applicable && gitShowIssue {
+								if snap.applicable && snap.showIssue {
 									ui.Row(c.Key("git-cached-issue")).AlignItems(ui.Center).Gap(8).Children(func() {
-										label(c, gitState.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)
+										label(c, snap.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)
 										action(c.Key("retry-git-inline"), "重新读取分支", func() {
 											a.requestGit(ws.ID, true)
 											a.refresh()
 										}).Disabled(!m.Connected)
 									})
 								}
-								if gitShowIssue && gitState.details != "" {
-									label(c.Key("git-details"), gitState.details, captionTextSize, p.secondary)
+								if snap.showIssue && snap.details != "" {
+									label(c.Key("git-details"), snap.details, captionTextSize, p.secondary)
 								}
 							})
 						})

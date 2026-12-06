@@ -124,9 +124,16 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 				state.KeepRow(rowIndex, frame.LayoutBounds().Y)
 			}
 		}
+		cancel := func() {
+			v.collectBindings()
+			m.CancelHistoryEdit()
+			if state := v.lists[m.SessionID]; state != nil {
+				state.KeepRow(rowIndex, frame.LayoutBounds().Y)
+			}
+		}
 		row.Children(func() {
 			if editing {
-				v.historyEditor(c, t, item)
+				v.historyEditor(c, t, item, cancel)
 				return
 			}
 			_, _, goal := goalTagRange(item.Text)
@@ -266,7 +273,7 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 	})
 }
 
-func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item, cancel func()) {
 	m, sid := v.Model, v.Model.SessionID
 	key := m.HistoryDraftKey()
 	binding := v.composerDocument(c, key)
@@ -303,7 +310,7 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item) {
 				return true
 			}
 			if keyCode == n.KeyEscape {
-				m.CancelHistoryEdit()
+				cancel()
 				return true
 			}
 			if keyCode == n.KeyEnter && mods == n.Cmd {
@@ -336,8 +343,7 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item) {
 				cancelText = "关闭编辑"
 			}
 			if ghost(c, cancelText).Height(28).FontSize(12).Label("取消历史编辑").Disabled(exiting || v.historyBusy[sid]).Clicked() {
-				v.collectBindings()
-				m.CancelHistoryEdit()
+				cancel()
 			}
 			label := "保存并重新开始"
 			disabled := !v.historyReady(m.Details[sid].Session) || !m.HasDraftContent(key) || v.preparingAttachments(key)

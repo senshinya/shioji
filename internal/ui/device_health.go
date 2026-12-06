@@ -101,7 +101,11 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 	m := v.Model
 	key := m.ConnectionID()
 	name := m.CurrentDeviceName()
+	presentationConnected := v.currentPresentationConnected(c)
 	phase := v.currentConnectionPhase()
+	if presentationConnected && !m.Connected {
+		phase = app.ConnectionIdle
+	}
 	status := connectionPhaseLabel(phase)
 	if v.agentCheckPending() {
 		status = "正在检查 Agent"
@@ -119,7 +123,7 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 	device.Children(func() {
 		n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
 			color := t.TextMuted
-			if m.Connected && phase == app.ConnectionIdle {
+			if presentationConnected && phase == app.ConnectionIdle {
 				color = t.Success
 			} else if phase == app.ConnectionWorkerUnavailable {
 				color = t.Warning

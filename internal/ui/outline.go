@@ -15,6 +15,7 @@ type conversationOutline struct {
 	KeyboardIndex   int
 	PreviewEntry    string
 	PreviewHeight   float32
+	PreviewHeights  map[string]float32
 	List            n.ListState
 	Session         string
 	Hover, Current  int
@@ -250,6 +251,7 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 		anchor := outline.Anchor
 		if outline.PreviewEntry != entry.ID {
 			outline.PreviewEntry = entry.ID
+			outline.PreviewHeight = outline.PreviewHeights[entry.ID]
 		}
 		w, _ := c.Size()
 		readingTop := bounds.Y + 48 + 8
@@ -261,6 +263,10 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 		if outline.PreviewHeight == 0 {
 			if h := panel.LayoutBounds().H; h > 0 {
 				outline.PreviewHeight = h
+				if outline.PreviewHeights == nil {
+					outline.PreviewHeights = map[string]float32{}
+				}
+				outline.PreviewHeights[entry.ID] = h
 				targetY = max(readingTop, min(anchor.Y+anchor.H/2-h/2, readingBottom-h))
 				panel.Top(panel.Jump("preview-y", targetY))
 			} else {
@@ -273,8 +279,15 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 			panel.Top(panel.AnimateTo("preview-y", targetY, n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut}))
 		}
 		invalidate := c.Services().Invalidate
+		entryID := entry.ID
 		panel.DrawOver(func(_ *n.Painter, r n.Rect) {
-			if math.Abs(float64(r.H-outline.PreviewHeight)) > .1 {
+			if r.H > 0 {
+				if outline.PreviewHeights == nil {
+					outline.PreviewHeights = map[string]float32{}
+				}
+				outline.PreviewHeights[entryID] = r.H
+			}
+			if outline.PreviewEntry == entryID && math.Abs(float64(r.H-outline.PreviewHeight)) > .1 {
 				outline.PreviewHeight = r.H
 				invalidate()
 			}

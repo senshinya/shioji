@@ -683,13 +683,18 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 
 func pruneSessionGroupFolding(c *ui.Context, groups []mobileSessionGroup) {
 	folding := ui.Local(c.Root(), "session-group-folding", func() map[string]bool { return map[string]bool{} })
-	if len(*folding) == 0 {
-		return
-	}
 	active := make(map[string]bool, len(groups))
 	for _, group := range groups {
 		if len(group.rows) > 0 && group.key != "" {
 			active[group.key] = true
+			// Pre-register any group whose toggle happened before this render pass so
+			// sibling groups rendered earlier in the list also switch to sessionListFoldTransition
+			// on frame 1 instead of running a competing Position spring.
+			expanded := ui.Local(c.Root(), "session-group-expanded:"+group.key, func() bool { return true })
+			wasExpanded := ui.Local(c.Root(), "session-group-prev-expanded:"+group.key, func() bool { return *expanded })
+			if *wasExpanded != *expanded {
+				(*folding)[group.key] = true
+			}
 		}
 	}
 	for key := range *folding {

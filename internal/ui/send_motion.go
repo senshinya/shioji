@@ -337,6 +337,7 @@ func (v *View) syncHomeSend() {
 		// A second send can start after the command receipt but before the
 		// first input reaches the transcript. Keep that input until it hydrates.
 		return v.devices || v.workspaceEditor != nil || h.session != m.SessionID || h.in.WorkspaceID != m.WorkspaceID ||
+			(m.Resolved[h.in.OperationID] && h.state != domain.OperationConfirmed) ||
 			h.hydrated && (previous.motion == nil || previous.motion.phase == sentAnimating && v.frameTime.Sub(previous.motion.started) >= previous.motion.animation().Duration+60*time.Millisecond)
 	})
 	h := v.homeSend
@@ -373,8 +374,10 @@ func (v *View) homeSendDetail(detail domain.SessionDetail) domain.SessionDetail 
 	if h := v.homeSend; h != nil && v.Model.SessionID == "" && h.session != "" {
 		detail = v.Model.Details[h.session]
 	}
-	for _, previous := range v.previousSends {
-		detail.Items = previous.presentation.projectInput(detail.Items)
+	if detail.HasLoadedHistory() || detail.Session.ID == "" {
+		for _, previous := range v.previousSends {
+			detail.Items = previous.presentation.projectInput(detail.Items)
+		}
 	}
 	if v.homeSend != nil {
 		detail.Items = v.homeSend.projectInput(detail.Items)

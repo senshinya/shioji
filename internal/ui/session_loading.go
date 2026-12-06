@@ -54,8 +54,8 @@ func (v *View) syncSessionLoading(c *n.Context) {
 				v.sessionLoad = nil
 			}
 		case s.epoch != m.ConnectionEpoch:
-			if s.finished && d.HasLoadedHistory() {
-				// An already visible reader may have jumped to an older page.
+			if s.finished && (d.HasLoadedHistory() || len(d.Items) > 0) {
+				// An already visible reader keeps its transcript across brief reconnects.
 				s.epoch = m.ConnectionEpoch
 			} else {
 				v.sessionLoad = nil

@@ -2451,9 +2451,7 @@ func (s *ListState) glideToEnd(e *node, n, lo, hi int, H, C float64, shift func(
 		if s.Key != nil && p.key != nil {
 			prev, ok = s.find(p.key, p.row, n)
 		}
-		if !ok {
-			*ch = channel{at: now}
-		} else {
+		if ok {
 			d := below(prev) - p.below - float64(s.FollowInset+s.endOverlayHeight-p.inset)
 			if d < 0.5 && d > -0.5 {
 				d = 0

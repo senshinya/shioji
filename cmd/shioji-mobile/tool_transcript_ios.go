@@ -1458,16 +1458,15 @@ func (a *mobileApp) toolGroupStatus(c *ui.Context, d mobileTranscriptDisplayRow)
 			mobileToolPhase(target, trailing.phase, trailing.started, mobileToolTextSize, sweep)
 		})
 	}
+	shell := ui.Column(c.Key("progress-slot")).FillWidth()
 	if d.hasOutgoing {
-		shell := ui.Column(c.Key("progress-slot")).FillWidth().Clip().Height(lineHeight * d.outgoingSlot)
-		shell.Children(func() {
-			if statusOpacity > 0 {
-				paint(row)
-			}
-		})
-		return
+		shell.Clip().Height(lineHeight * d.outgoingSlot)
 	}
-	paint(row)
+	shell.Children(func() {
+		if !d.hasOutgoing || statusOpacity > 0 {
+			paint(row)
+		}
+	})
 }
 
 func (a *mobileApp) mobileToolReasoning(c *ui.Context, parent *mygo.Window, session domain.Session, item domain.Item, font ui.Font, mark *markdown.RangeDecoration, fresh bool, morphP ...float32) ui.Element {

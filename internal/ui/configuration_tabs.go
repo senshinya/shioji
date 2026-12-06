@@ -54,6 +54,9 @@ func configurationTabs(c *n.Context, selected string, items []configurationTabIt
 	if style == configurationUnderline {
 		for _, item := range items {
 			w, _ := n.ShapeText(item.Label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}, 0).Size()
+			if item.Icon != nil {
+				w += 16 + 8
+			}
 			if item.ID == selected {
 				width = w
 				break

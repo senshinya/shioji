@@ -1823,65 +1823,104 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 			if !keyboard || editor.focused || m.HistoryEdits[sid].ItemID == "" {
 				a.queue(c, parent, session, editor, queue, !isTablet() && keyboard && referencePanelOpen)
 			}
-			if compact.message != "" {
-				ui.Column(c.Key("compaction-notice")).Transition(mobilePanelTransition).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						label(c, compact.message, 12, p.warning).Grow(1).MinWidth(0)
-						if compact.phase == mobileCompactionUnknown {
-							action(c, "核对压缩结果", func() { a.queryCompaction(session, compact) }).KeepFocus().Disabled(!m.Connected).PaddingX(2)
-						}
-					})
-				})
+			compNoticeFrame := ui.Column(c.Key("compaction-notice-presence:" + sid)).FillWidth().Clip().Shrink(0)
+			type compNoticeSnap struct {
+				message string
+				unknown bool
 			}
+			retainedComp := ui.Local(compNoticeFrame, "state", func() compNoticeSnap { return compNoticeSnap{} })
+			if compact.message != "" {
+				*retainedComp = compNoticeSnap{message: compact.message, unknown: compact.phase == mobileCompactionUnknown}
+			}
+			mobilePanelPresence(c, compNoticeFrame, compact.message != "", mobileReplyFade, func(c *ui.Context) {
+				snap := *retainedComp
+				if snap.message == "" {
+					return
+				}
+				ui.Row(c.Key("compaction-notice")).AlignItems(ui.Center).Gap(6).Children(func() {
+					label(c, snap.message, 12, p.warning).Grow(1).MinWidth(0)
+					if snap.unknown {
+						action(c, "核对压缩结果", func() { a.queryCompaction(session, compact) }).KeepFocus().Disabled(!m.Connected).PaddingX(2)
+					}
+				})
+			})
 		}
 		for _, submission := range uncertain {
 			a.operationReceipt(c.Key(submission.OperationID), parent, submission)
 		}
-		if stop != nil && stop.err != "" {
-			mobileInlinePanel(c.Key("stop-feedback")).Padding(2, panelInset).Children(func() {
-				ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
-					message := stop.problem
-					if message == "" {
-						message = stop.err
-					}
-					label(c, message, captionTextSize, p.warning).Role(ui.RoleStatus).Grow(1)
-					if stop.problem == "停止结果待确认" {
-						if !m.Connected {
-							action(c, "重新连接", a.retryConnection).KeepFocus()
-						}
-					} else {
-						action(c, "重试停止", func() { a.stopSession(sid) }).Disabled(!m.Connected).KeepFocus()
-					}
-				})
-			})
-		} else if stopping && stop.turn == "" {
-			mobileProgressRow(c, "正在停止…", nil, true, nil)
+		stopErrVisible := stop != nil && stop.err != ""
+		stopProgVisible := !stopErrVisible && stopping && stop.turn == ""
+		stopFrame := ui.Column(c.Key("stop-feedback-presence:" + sid)).FillWidth().Clip().Shrink(0)
+		type stopSnap struct {
+			errMsg  string
+			problem string
+			prog    bool
 		}
+		retainedStop := ui.Local(stopFrame, "state", func() stopSnap { return stopSnap{} })
+		if stopErrVisible {
+			msg := stop.problem
+			if msg == "" {
+				msg = stop.err
+			}
+			*retainedStop = stopSnap{errMsg: msg, problem: stop.problem}
+		} else if stopProgVisible {
+			*retainedStop = stopSnap{prog: true}
+		}
+		mobilePanelPresence(c, stopFrame, stopErrVisible || stopProgVisible, mobileReplyFade, func(c *ui.Context) {
+			snap := *retainedStop
+			if snap.errMsg != "" {
+				mobileInlinePanel(c.Key("stop-feedback")).Padding(2, panelInset).Children(func() {
+					ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
+						label(c, snap.errMsg, captionTextSize, p.warning).Role(ui.RoleStatus).Grow(1)
+						if snap.problem == "停止结果待确认" {
+							if !m.Connected {
+								action(c, "重新连接", a.retryConnection).KeepFocus()
+							}
+						} else {
+							action(c, "重试停止", func() { a.stopSession(sid) }).Disabled(!m.Connected).KeepFocus()
+						}
+					})
+				})
+			} else if snap.prog {
+				mobileProgressRow(c, "正在停止…", nil, true, nil)
+			}
+		})
 		if len(uncertain) == 0 {
 			a.composerOperationError(c.Key("operation-error"), parent, editor, !right || a.isParallelPane())
 		}
-		if editor.preparingAttachment {
+		prepFrame := ui.Column(c.Key("preparing-attachment-presence:" + key)).FillWidth().Clip().Shrink(0)
+		mobilePanelPresence(c, prepFrame, editor.preparingAttachment, mobileReplyFade, func(c *ui.Context) {
 			mobileProgressRow(c.Key("preparing-attachment"), "正在处理附件…", nil, true, nil)
-		}
+		})
+		attachErrFrame := ui.Column(c.Key("attachment-error-presence:" + key)).FillWidth().Clip().Shrink(0)
+		retainedAttachErr := ui.Local(attachErrFrame, "err", func() string { return "" })
 		if editor.attachmentError != "" {
+			*retainedAttachErr = editor.attachmentError
+		}
+		mobilePanelPresence(c, attachErrFrame, editor.attachmentError != "", mobileReplyFade, func(c *ui.Context) {
+			msg := *retainedAttachErr
+			if msg == "" {
+				return
+			}
 			mobileInlinePanel(c.Key("attachment-error-bar")).Padding(2, panelInset).Shrink(0).Children(func() {
 				ui.Row(c).MinHeight(mobileTapSize(c)).AlignItems(ui.Center).Gap(6).Children(func() {
-					label(c.Key("attachment-error"), editor.attachmentError, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
+					label(c.Key("attachment-error"), msg, captionTextSize, p.warning).Grow(1).MinWidth(0).Role(ui.RoleStatus)
 					iconButton(c.Key("dismiss-attachment-error"), "关闭附件提示", closeSymbol, 13, func() {
 						editor.attachmentError = ""
 						a.refresh()
 					}).KeepFocus()
 				})
 			})
-		}
-		if queueEdit.ID != "" {
+		})
+		queueEditFrame := ui.Column(c.Key("queue-edit-banner-presence:" + sid)).FillWidth().Clip().Shrink(0)
+		mobilePanelPresence(c, queueEditFrame, queueEdit.ID != "", mobileReplyFade, func(c *ui.Context) {
 			mobileInlinePanel(c.Key("queue-edit-banner")).Padding(6, panelInset).Shrink(0).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Icon(c, pencilSymbol).Size(13, 13).TextColor(p.secondary).PassThrough()
 					oneLine(c, "正在编辑待发消息", captionTextSize, p.secondary).Grow(1).MinWidth(0)
 				})
 			})
-		}
+		})
 		if saveFailed {
 			a.draftSaveRecovery(c.Key("draft-save"), parent, editor)
 		}
@@ -2058,19 +2097,19 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 				switch {
 				case queueEdit.ID != "":
 					action(c, "取消", func() { m.CancelQueueEdit(sid); a.save() }).KeepFocus().Disabled(queue.busy)
-					sendButton(c, "保存待发消息", checkSymbol, home, !canSaveQueue(), saveQueue).KeepFocus()
+					sendButton(c.Key("running-action"), "保存待发消息", checkSymbol, home, !canSaveQueue(), saveQueue).KeepFocus()
 				case !active && mobileCompactCommand(m.Drafts[key]):
 					title := "执行压缩命令"
 					if right {
 						title = "执行右侧压缩命令"
 					}
-					sendButton(c, title, sendSymbol, home, !canSubmit(), func() { submit(false) })
+					sendButton(c.Key("running-action"), title, sendSymbol, home, !canSubmit(), func() { submit(false) })
 				case (sending || !home && !active && !stopping && editor.sendScroll.awaitingTurn || firstPending && !firstUncertain) && connected:
 					title := "正在发送"
 					if right {
 						title = "正在发送右侧消息"
 					}
-					sendButton(c, title, nil, home, true, nil)
+					sendButton(c.Key("running-action"), title, nil, home, true, nil)
 				case active && !stopping && (saveFailed || session.ContextChanged || runtimeBlocked && !canSteer() ||
 					!m.HasDraftContent(key) || session.Status == domain.ExecutionStarting && m.HasPendingInputForSession(sid)):
 					title := "停止"
@@ -2112,7 +2151,7 @@ func (a *mobileApp) drawComposer(c *ui.Context, parent *mygo.Window, session dom
 						}
 					}
 					awaitingCompaction := compact.phase == mobileCompactionSending && !active
-					sendButton(c, title, sendSymbol, home, !canSubmit() || awaitingCompaction, func() { submit(false) })
+					sendButton(c.Key("running-action"), title, sendSymbol, home, !canSubmit() || awaitingCompaction, func() { submit(false) })
 				}
 			})
 		})

@@ -331,7 +331,7 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 		v.queueDrag = nil
 	}
 	if recoverable && !present {
-		if ghost(c.Key("resume-queue-edit"), "恢复待发编辑").Disabled(m.HasPendingInput() || m.HistoryEdits[sid].ItemID != "").Clicked() {
+		if ghost(c.Key("resume-queue-edit-standalone"), "恢复待发编辑").Disabled(m.HasPendingInput() || m.HistoryEdits[sid].ItemID != "").Clicked() {
 			v.editQueued(m.QueueEdits[sid].ID)
 		}
 	}
@@ -418,7 +418,7 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 				}
 			})
 			if recoverable {
-				if ghost(c.Key("resume-queue-edit"), "恢复待发编辑").FontSize(11).Disabled(m.HasPendingInput() || m.HistoryEdits[sid].ItemID != "").Clicked() {
+				if ghost(c.Key("resume-queue-edit-header"), "恢复待发编辑").FontSize(11).Disabled(m.HasPendingInput() || m.HistoryEdits[sid].ItemID != "").Clicked() {
 					v.editQueued(m.QueueEdits[sid].ID)
 				}
 			}
@@ -439,11 +439,16 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 		_, windowHeight := c.Size()
 		full := min(rowHeight, min(float32(96), windowHeight*.22)) + 4
 		body := n.Column(c.Key("queue-body")).FillWidth().Gap(0).Shrink(0).Clip().Opacity(contentOpacity)
+		lastExtent := n.Local(body, "last-extent", func() float32 { return full })
 		extent := full
-		if arriving {
+		if !present {
+			extent = body.Jump("queue-content-height", *lastExtent)
+		} else if arriving {
 			body.Jump("queue-content-height", full)
+			*lastExtent = full
 		} else {
 			extent = body.AnimateTo("queue-content-height", full, motionAnimation(c, 160*time.Millisecond))
+			*lastExtent = extent
 		}
 		expansion := float32(0)
 		if m.QueueExpanded[sid] {

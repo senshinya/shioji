@@ -248,7 +248,7 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 		a.requestReveal = mobileRequestReveal{}
 	}
 	request := requests[index]
-	if request.ID != pager.selected && reveal {
+	if request.ID != pager.selected && pager.selected != "" {
 		pager.direction = 1
 		if index < pager.index {
 			pager.direction = -1
@@ -594,7 +594,10 @@ func (a *mobileApp) renderRequestPanel(c *ui.Context, parent *mygo.Window, sid, 
 						}
 						for first := 0; request.Kind != "form" && request.Kind != "permissions" && request.Kind != "external" && first < len(request.Choices); {
 							columns := 4
-							width := c.Root().LayoutBounds().W
+							width := panel.LayoutBounds().W
+							if width <= 0 {
+								width = c.Root().LayoutBounds().W
+							}
 							if width > 0 && width < 460 || c.Preferences().TextScale > 1.2 {
 								columns = 2
 							}
@@ -838,6 +841,7 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 			if state.scrollCustom == question.ID {
 				if !showCustom {
 					state.scrollCustom = ""
+					state.scrollCustomUntil = time.Time{}
 				} else if customInput.Valid() {
 					if state.scrollCustomUntil.IsZero() {
 						state.scrollCustomUntil = c.Now().Add(mobilePanelTransition.Duration + 320*time.Millisecond)
@@ -845,6 +849,7 @@ func requestFields(c *ui.Context, request domain.PendingRequest, state *requestP
 					customInput.ScrollIntoView(ui.ScrollIntoViewOptions{})
 					if !c.Now().Before(state.scrollCustomUntil) && delta == 0 && !keyboardMoving {
 						state.scrollCustom = ""
+						state.scrollCustomUntil = time.Time{}
 					}
 				}
 			}

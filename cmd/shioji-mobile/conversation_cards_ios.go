@@ -762,12 +762,22 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 	snap := *retained
 	row.Children(func() {
 		if snap.contextLabel != "" && ctxAlpha > 0 {
-			ctxGroup := ui.Row(c.Key("context-group")).AlignItems(ui.Center).Gap(8).Shrink(1).MinWidth(0).PassThrough()
+			ctxGroup := ui.Row(c.Key("context-group")).AlignItems(ui.Center).Shrink(1).MinWidth(0).PassThrough()
 			if ctxAlpha < 1 {
 				ctxGroup.Opacity(ctxAlpha)
 			}
 			ctxGroup.Children(func() {
+				barTarget := float32(0)
 				if snap.contextRatio > 0 {
+					barTarget = 1
+				}
+				barScale := barTarget
+				if firstMount || contextEntering || reduced {
+					ctxGroup.Jump("context-bar-presence", barTarget)
+				} else {
+					barScale = ctxGroup.AnimateTo("context-bar-presence", barTarget, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+				}
+				if barScale > 0.01 {
 					ratio := snap.contextRatio
 					if firstMount || contextEntering || reduced {
 						ctxGroup.Jump("context-ratio", ratio)
@@ -780,8 +790,9 @@ func (a *mobileApp) mobileContextUsageStrip(c *ui.Context, session domain.Sessio
 					} else if snap.contextRatio >= 0.72 {
 						barColor = p.warning
 					}
-					ui.Column(c.Key("bar-track")).Width(32).Height(3).Radius(2).Background(p.line).Shrink(0).PassThrough().Children(func() {
-						ui.Column(c.Key("bar-fill")).Width(max(2, 32*ratio)).Height(3).Radius(2).Background(barColor).PassThrough()
+					trackW := 32 * barScale
+					ui.Column(c.Key("bar-track")).Width(trackW).Height(3).Margin(0, 8*barScale, 0, 0).Radius(2).Background(p.line).Opacity(barScale).Clip().Shrink(0).PassThrough().Children(func() {
+						ui.Column(c.Key("bar-fill")).Width(max(2, trackW*ratio)).Height(3).Radius(2).Background(barColor).PassThrough()
 					})
 				}
 				oneLine(c.Key("context-label"), snap.contextLabel, mobileToolTextSize, p.secondary).FontFeatures("tnum").Shrink(1).PassThrough()

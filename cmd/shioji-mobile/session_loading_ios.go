@@ -136,12 +136,23 @@ func (a *mobileApp) openingConversation(c *ui.Context, split bool) bool {
 		}
 		mobileSessionLoading(c.Key(sid), caption, problem, opening == nil && a.model.Connected, retry)
 		if problem == "" {
+			const delay = 200 * time.Millisecond
+			started := ui.Local(container, "composer-skeleton-started:"+sid, c.Now)
+			elapsed := c.Now().Sub(*started)
+			if elapsed < delay {
+				c.After(delay - elapsed)
+			}
 			mobileContent(c, conversationComposerWidth).Padding(4, conversationComposerInset, 0).
 				Children(func() {
-					mobileComposerFrame(c, false).FillWidth().Height(mobileTapSize(c)).
-						Role(ui.RoleNone).DrawOver(func(painter *ui.Painter, box ui.Rect) {
-						painter.Fill(ui.Rect{X: box.X + 16, Y: box.Y + box.H/2 - 3, W: min(104, box.W/3), H: 6}, p.line, 3)
-					})
+					frame := mobileComposerFrame(c, false).FillWidth().Height(mobileTapSize(c)).Role(ui.RoleNone)
+					if elapsed < delay {
+						frame.Opacity(0)
+					} else {
+						frame.Transition(mobileFeedbackFade(120 * time.Millisecond)).
+							DrawOver(func(painter *ui.Painter, box ui.Rect) {
+								painter.Fill(ui.Rect{X: box.X + 16, Y: box.Y + box.H/2 - 3, W: min(104, box.W/3), H: 6}, p.line, 3)
+							})
+					}
 				})
 		}
 	})

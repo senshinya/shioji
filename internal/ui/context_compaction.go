@@ -559,16 +559,14 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 			})
 		})
 	}
-	if item.Status == "failed" || item.Status == "interrupted" {
-		n.Row(c.Key("compaction-status")).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-			renderHeading(c)
+	n.Row(c.Key("compaction-status")).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+		renderHeading(c)
+		if item.Status == "failed" || item.Status == "interrupted" {
 			if control(c.Key("retry-compact")).Height(26).PaddingX(4).Disabled(v.compactReason() != "").Label("重试压缩").Children(func() {
 				n.Text(c, "重试").FontSize(transcriptCaptionSize).TextColor(t.TextMuted)
 			}).Clicked() {
 				v.beginContextCompaction(false)
 			}
-		})
-		return
-	}
-	renderHeading(c)
+		}
+	})
 }

@@ -920,6 +920,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 			}
 		}
 		attachmentHeight := float32(0)
+		quoteHeight := float32(0)
 		if !home {
 			v.loadingComposerFrame(heightFrame)
 		}
@@ -935,7 +936,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 				v.branchStrip(c, t, home)
 				v.contextCommandNotice(c, t)
 				if !waiting {
-					v.draftQuoteTray(c, t, key)
+					quoteHeight = v.draftQuoteTray(c, t, key)
 					attachmentHeight = v.draftAttachmentStrip(c, t)
 				}
 				n.Column(c.Key("composer-input-space")).Height(shownInputHeight).Shrink(0)
@@ -1092,7 +1093,9 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					label := "发送"
 					editing := m.ActiveQueueEdit(m.SessionID).ID != ""
 					queuing := len(m.Queue().Items) > 0 || active && (!stopped || !empty)
-					disabled := v.currentConnectionPhase() != app.ConnectionIdle || !m.Connected || m.RunReadiness().State != "ready" || m.ModelUnavailable() || m.ReadOnlyConversationReason() != "" || empty || m.HasPendingInput() || v.persistenceModel().PermissionChangePending(m.SessionID) || v.homeSendPending() || m.ArchivedContext() != "" || v.preparingAttachments(m.DraftKey())
+					presentationConnected := v.currentPresentationConnected(c)
+					disconnected := !presentationConnected || (m.Connected && v.currentConnectionPhase() != app.ConnectionIdle)
+					disabled := disconnected || m.RunReadiness().State != "ready" || m.ModelUnavailable() || m.ReadOnlyConversationReason() != "" || empty || m.HasPendingInput() || v.persistenceModel().PermissionChangePending(m.SessionID) || v.homeSendPending() || m.ArchivedContext() != "" || v.preparingAttachments(m.DraftKey())
 					if queuing {
 						label = "加入队列"
 						disabled = disabled || m.WorkerMinor < 2
@@ -1114,7 +1117,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 						iconSize = 18
 						iconKey = "primary-stop-icon"
 						label = "停止当前轮"
-						disabled = !m.Connected || !m.RunReadiness().Capabilities.Interrupt
+						disabled = !presentationConnected || !m.RunReadiness().Capabilities.Interrupt
 					}
 					fill := t.Accent
 					if disabled {
@@ -1165,8 +1168,8 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					}
 				}
 				if v.composerHeightKey == stackKey {
-					chrome := r.H + 2 - shownInputHeight - attachmentHeight
-					v.composerNaturalHeight = chrome + v.composerInputHeight + attachmentHeight
+					chrome := r.H + 2 - shownInputHeight - attachmentHeight - quoteHeight
+					v.composerNaturalHeight = chrome + v.composerInputHeight + attachmentHeight + quoteHeight
 					if math.Abs(float64(v.composerChromeHeight-chrome)) > .5 {
 						v.composerChromeHeight = chrome
 						changed = true
@@ -1186,7 +1189,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 			}
 		})
 		if v.composerNaturalHeight > 0 && resize {
-			heightFrame.Height(shownChromeHeight + shownInputHeight + attachmentHeight)
+			heightFrame.Height(shownChromeHeight + shownInputHeight + attachmentHeight + quoteHeight)
 		}
 	})
 	if !home {
@@ -1787,7 +1790,12 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		// only the pane background and native thumb, never overflowing text.
 		p.Fill(n.Rect{X: r.X, Y: r.Y, W: max(0, r.W-conversationScrollbarGutter), H: r.H}, t.Background, 0)
 	}).Children(func() { v.toolbar(c, t, switchPane) })
-	v.conversationFindBar(c, t, state.Bounds(c).W)
+	paneWidth := state.Bounds(c).W
+	if paneWidth <= 0 {
+		w, _ := c.Size()
+		paneWidth = max(0, w-navigationSidebarWidth(w))
+	}
+	v.conversationFindBar(c, t, paneWidth)
 	state.EndOverlayRelease = 0
 	dock := n.Column(c.Key("conversation-dock")).Absolute().Left(0).Right(0).Bottom(8).PaddingX(18).AlignItems(n.Center).Gap(8).Label("会话底部面板")
 	var goalDock bool
@@ -1993,6 +2001,14 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		}
 	}
 	wasDelegated := n.Local(frame, "was-delegated", func() bool { return false })
+	outgoingActivity := n.Local(frame, "outgoing-activity", func() runningActivity { return runningActivity{} })
+	if !delegated && !waiting {
+		if preparing != "" {
+			*outgoingActivity = runningActivity{label: preparing}
+		} else if state == "running" {
+			*outgoingActivity = activity
+		}
+	}
 	if replacement != "" {
 		*wasDelegated = true
 		// The replacement summary already reveals its actual height. Give up
@@ -2010,6 +2026,15 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 			base *= h.fraction(c.Now())
 		}
 		frame.Height(frame.Jump("height", base*remaining))
+		if remaining > 0 && outgoingActivity.label != "" {
+			frame.Children(func() {
+				n.Column(c.Key("outgoing-content")).Absolute().Top(0).Left(0).Right(0).Opacity(remaining).Children(func() {
+					replyFooterRow(c, "running").Children(func() {
+						v.progressStatus(c, t, *outgoingActivity, v.runningProgress)
+					})
+				})
+			})
+		}
 		return
 	}
 	duration := 180 * time.Millisecond

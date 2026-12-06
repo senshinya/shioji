@@ -246,7 +246,7 @@ func (v *View) workRequestLink(c *n.Context, t *n.Theme, w domain.WorkActivity) 
 		return
 	}
 	label := v.workLabel(w)
-	button := n.ButtonBase(c).Height(20).Shrink(0).Label("处理子 Agent 请求：" + w.Title).Transition(resultBlockMotion(c))
+	button := n.ButtonBase(c.Key("work-request:" + r.ID)).Height(20).Shrink(0).Label("处理子 Agent 请求：" + w.Title).Transition(resultBlockMotion(c))
 	color := textHoverColor(c, button, t.TextMuted)
 	button.Children(func() {
 		n.Text(c, label).FontSize(transcriptCaptionSize).FontWeight(400).FixedLineHeight(20).TextColor(color).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
