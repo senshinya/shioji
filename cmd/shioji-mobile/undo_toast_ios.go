@@ -96,14 +96,13 @@ func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
 
 // sessionListUndoToast renders the floating monochrome Undo Toast at the bottom
 // of the session list (above the safe area / compose button) for 6 seconds.
-func (a *mobileApp) sessionListUndoToast(c *ui.Context) {
+func (a *mobileApp) sessionListUndoToast(c *ui.Context, menu *contextMenuFrame) {
 	root := a.splitRoot()
 	toast := root.undoToast
 	if toast == nil {
 		return
 	}
 	now := c.Now()
-	var frac float32 = 1
 	hasExpiry := !toast.expiresAt.IsZero()
 	if hasExpiry {
 		rem := toast.expiresAt.Sub(now)
@@ -111,15 +110,7 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context) {
 			root.undoToast = nil
 			return
 		}
-		frac = float32(rem) / float32(mobileUndoToastDuration)
-		if frac > 1 {
-			frac = 1
-		}
-		if c.Preferences().ReduceMotion {
-			c.After(rem)
-		} else {
-			c.After(min(33*time.Millisecond, max(time.Millisecond, rem)))
-		}
+		c.After(rem)
 	}
 	p := palette(c)
 	insetRight := float32(16)
@@ -135,6 +126,9 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context) {
 	ui.Row(c.Key("session-list-undo-toast")).Absolute().Left(16).Right(insetRight).Bottom(16).
 		ZIndex(4).Transition(mobileLiftFade(c, 200*time.Millisecond, 10)).Children(func() {
 		card := floatingSurface(c, ui.Column(c.Key("undo-toast-card")).FillWidth().Clip().Gap(0), 14)
+		if menu != nil {
+			menu.exclude(card)
+		}
 		card.Children(func() {
 			ui.Row(c.Key("undo-toast-body")).FillWidth().MinHeight(42).
 				Padding(6, 10, 6, 14).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -155,8 +149,21 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context) {
 				}).MinWidth(30).MinHeight(30)
 			})
 			if hasExpiry {
-				ui.Box(c.Key("undo-toast-track")).FillWidth().Height(2).Background(trackBg).Clip().Children(func() {
-					ui.Box(c.Key("undo-toast-fill")).WidthPercent(frac * 100).Height(2).Background(fillBg)
+				expiresAt := toast.expiresAt
+				reduceMotion := c.Preferences().ReduceMotion
+				ui.Box(c.Key("undo-toast-track")).FillWidth().Height(2).Background(trackBg).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
+					rem := expiresAt.Sub(p.Now())
+					if rem <= 0 {
+						return
+					}
+					frac := float32(rem) / float32(mobileUndoToastDuration)
+					if frac > 1 {
+						frac = 1
+					}
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, fillBg, 0)
+					if !reduceMotion {
+						p.After(min(33*time.Millisecond, max(time.Millisecond, rem)))
+					}
 				})
 			}
 		})

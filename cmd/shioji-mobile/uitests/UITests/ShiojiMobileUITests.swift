@@ -597,6 +597,7 @@ final class ShiojiMobileUITests: XCTestCase {
     }
 
     func testIdleArchiveCanBeUndoneFromTheList() {
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
         let app = launch("--preview-board-audit-session-list")
         let row = app.buttons["Worktree APFS 克隆与清理策略"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))
@@ -609,6 +610,18 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertFalse(app.alerts["归档会话？"].exists)
         XCTAssertFalse(row.exists)
         capture("Idle session archived with undo", app: app)
+
+        // Long-pressing another session that shifted up must still open its context menu
+        // while the archive undo toast is visible.
+        let nextRow = app.buttons["只读文件树与行评论交互"].firstMatch
+        XCTAssertTrue(nextRow.waitForExistence(timeout: 5))
+        nextRow.press(forDuration: 0.75)
+        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        let outsideMenu = tablet ? CGVector(dx: 0.87, dy: 0.36) : CGVector(dx: 0.04, dy: 0.12)
+        app.coordinate(withNormalizedOffset: outsideMenu).tap()
+        XCTAssertTrue(archive.waitForNonExistence(timeout: 5))
+
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
         undo.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
     }

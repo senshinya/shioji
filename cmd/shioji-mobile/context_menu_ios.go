@@ -102,6 +102,8 @@ func intersectMenuRect(r, clip ui.Rect) ui.Rect {
 	return ui.Rect{X: left, Y: top, W: max(0, right-left), H: max(0, bottom-top)}
 }
 
+const contextMenuUpdateInterval = 80 * time.Millisecond
+
 type mobileContextMenu struct {
 	sequence        int
 	lastRows        []contextMenuRow
@@ -109,8 +111,18 @@ type mobileContextMenu struct {
 	pendingRows     []contextMenuRow
 	pendingExcluded [][4]float32
 	debounceTimer   *time.Timer
+	pendingToken    uint64
 	targets         map[string]contextMenuTarget
 	preview         *archiveConversationPreview
+}
+
+func (m *mobileContextMenu) cancelPending() {
+	m.pendingToken++
+	if m.debounceTimer != nil {
+		m.debounceTimer.Stop()
+		m.debounceTimer = nil
+	}
+	m.pendingRows, m.pendingExcluded = nil, nil
 }
 
 func contextMenuMessageEqual(a, b *contextMenuMessage) bool {
@@ -155,10 +167,23 @@ func contextMenuRowsDiff(a, b []contextMenuRow) (exactEqual, structureSame bool)
 	return exact, true
 }
 
+func (m *mobileContextMenu) flushPending(a *mobileApp, w *mygo.Window, token uint64) {
+	if m.pendingToken != token || m.pendingRows == nil {
+		return
+	}
+	rows, excl := m.pendingRows, m.pendingExcluded
+	m.pendingRows, m.pendingExcluded = nil, nil
+	m.debounceTimer = nil
+	m.sendToUIKit(a, w, rows, excl)
+}
+
 func (m *mobileContextMenu) sendToUIKit(a *mobileApp, w *mygo.Window, rows []contextMenuRow, excluded [][4]float32) {
 	m.lastRows = rows
 	m.lastExcluded = excluded
 	m.sequence++
+	if a == nil || w == nil {
+		return
+	}
 	a.callUIKit("rowContextMenus", map[string]any{
 		"window":   w.NativeHandle(),
 		"sequence": m.sequence,
@@ -189,39 +214,27 @@ func (m *mobileContextMenu) publish(a *mobileApp, w *mygo.Window, f contextMenuF
 	exactRows, structureSame := contextMenuRowsDiff(m.lastRows, visible)
 	exactExcluded := slices.Equal(m.lastExcluded, excluded)
 	if exactRows && exactExcluded {
-		if m.debounceTimer != nil {
-			m.debounceTimer.Stop()
-			m.debounceTimer = nil
-		}
-		m.pendingRows, m.pendingExcluded = nil, nil
+		m.cancelPending()
 		return
 	}
-	// If only rects moved (active scroll) and we already published a frame,
-	// debounce UIKit bridge pushes to ~80ms so scrolling stays 120Hz silky while
-	// still keeping exact settled rects for long-press and VoiceOver.
+	// If only rects moved (active scroll or row transition) and we already
+	// published a frame, throttle UIKit bridge pushes to ~80ms so scrolling and
+	// animations stay 120Hz silky while still delivering settled rects promptly
+	// even if unrelated timers or animations keep rebuilding the window.
 	if m.sequence > 0 && structureSame && len(visible) > 0 && len(excluded) == len(m.lastExcluded) {
 		m.pendingRows = visible
 		m.pendingExcluded = excluded
 		if m.debounceTimer != nil {
-			m.debounceTimer.Stop()
+			return
 		}
-		m.debounceTimer = time.AfterFunc(80*time.Millisecond, func() {
-			mygo.RunOnMain(func() {
-				if m.pendingRows == nil {
-					return
-				}
-				rows, excl := m.pendingRows, m.pendingExcluded
-				m.pendingRows, m.pendingExcluded = nil, nil
-				m.sendToUIKit(a, w, rows, excl)
-			})
+		m.pendingToken++
+		token := m.pendingToken
+		m.debounceTimer = time.AfterFunc(contextMenuUpdateInterval, func() {
+			mygo.RunOnMain(func() { m.flushPending(a, w, token) })
 		})
 		return
 	}
-	if m.debounceTimer != nil {
-		m.debounceTimer.Stop()
-		m.debounceTimer = nil
-	}
-	m.pendingRows, m.pendingExcluded = nil, nil
+	m.cancelPending()
 	m.sendToUIKit(a, w, visible, excluded)
 }
 
@@ -280,11 +293,7 @@ func (m *mobileContextMenu) listen(a *mobileApp, w *mygo.Window) {
 	})
 	w.OnClosed(func() {
 		off()
-		if m.debounceTimer != nil {
-			m.debounceTimer.Stop()
-			m.debounceTimer = nil
-		}
-		m.pendingRows, m.pendingExcluded = nil, nil
+		m.cancelPending()
 		m.preview.close()
 		m.preview = nil
 	})

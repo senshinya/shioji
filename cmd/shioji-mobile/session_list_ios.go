@@ -173,6 +173,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 	} else if !a.prominentCompose {
 		bottom = max(bottom, mobileTapSize(c)+20)
 	}
+	var scrollViewport ui.Rect
 	ui.Column(c.Key("session-list-body")).Grow(1).Basis(0).MinHeight(0).Children(func() {
 		scroll := ui.Scroll(c.Key("session-list-scroll")).Fill().Padding(top, 16, bottom)
 		mobilePullToRefresh(c, scroll, "sessions", false, func() {
@@ -223,9 +224,7 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 			})
 			motion.filter, motion.grouping, motion.groups = a.filter, scope.grouping, nextGroups
 		}).DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
-			if !a.searching && a.home != nil {
-				a.sessionListMenu.publish(a, a.home, menu, viewport)
-			}
+			scrollViewport = viewport
 		})
 		if count == 0 {
 			noDevice := !a.hasSavedDevices() && !a.preview
@@ -265,7 +264,11 @@ func (a *mobileApp) sessionList(c *ui.Context) {
 				})
 			})
 		}
-		a.sessionListUndoToast(c)
+		a.sessionListUndoToast(c, &menu)
+	}).DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+		if !a.searching && a.home != nil {
+			a.sessionListMenu.publish(a, a.home, menu, scrollViewport)
+		}
 	})
 }
 

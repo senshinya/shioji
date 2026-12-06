@@ -502,3 +502,112 @@ func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 		t.Fatalf("device-scoped inline search hits = %+v", filteredHits)
 	}
 }
+
+func TestContextMenuPublishDoesNotStarveOnRepeatedFrames(t *testing.T) {
+	var m mobileContextMenu
+	defer m.cancelPending()
+	viewport := ui.Rect{X: 0, Y: 0, W: 390, H: 800}
+
+	makeFrame := func(rows ...contextMenuRow) contextMenuFrame {
+		return contextMenuFrame{rows: rows, zoom: 1}
+	}
+
+	// Initial publish with two sessions.
+	m.publish(nil, nil, makeFrame(
+		contextMenuRow{Key: "s1", Rect: [4]float32{0, 100, 390, 50}, Preview: true},
+		contextMenuRow{Key: "s2", Rect: [4]float32{0, 150, 390, 50}, Preview: true},
+	), viewport)
+	if m.sequence != 1 || len(m.lastRows) != 2 {
+		t.Fatalf("initial publish: seq=%d rows=%d, want seq=1 rows=2", m.sequence, len(m.lastRows))
+	}
+
+	// Frame 1 after archiving s1: structural change publishes immediately with pre-collapse rect.
+	m.publish(nil, nil, makeFrame(
+		contextMenuRow{Key: "s2", Rect: [4]float32{0, 150, 390, 50}, Preview: true},
+	), viewport)
+	if m.sequence != 2 || len(m.lastRows) != 1 || m.lastRows[0].Rect[1] != 150 {
+		t.Fatalf("post-archive frame 1: seq=%d lastRows=%+v", m.sequence, m.lastRows)
+	}
+
+	// Row s2 slides up to y=100; first rect-only update arms one throttle timer.
+	m.publish(nil, nil, makeFrame(
+		contextMenuRow{Key: "s2", Rect: [4]float32{0, 125, 390, 50}, Preview: true},
+	), viewport)
+	if m.debounceTimer == nil {
+		t.Fatal("expected pending throttle timer after rect shift")
+	}
+	firstTimer, firstToken := m.debounceTimer, m.pendingToken
+
+	// Subsequent frames (e.g. 33ms periodic rebuilds while undo toast is visible) must update
+	// pendingRows in place without resetting or starving the existing timer.
+	for i := 0; i < 6; i++ {
+		m.publish(nil, nil, makeFrame(
+			contextMenuRow{Key: "s2", Rect: [4]float32{0, 100, 390, 50}, Preview: true},
+		), viewport)
+		if m.debounceTimer != firstTimer || m.pendingToken != firstToken {
+			t.Fatalf("frame %d reset throttle timer (starvation regression): timerSame=%v token=%d want=%d",
+				i, m.debounceTimer == firstTimer, m.pendingToken, firstToken)
+		}
+	}
+	if len(m.pendingRows) != 1 || m.pendingRows[0].Rect[1] != 100 {
+		t.Fatalf("pendingRows did not capture latest settled rect: %+v", m.pendingRows)
+	}
+
+	// Flushing the armed token commits the settled rect and clears the timer.
+	m.flushPending(nil, nil, firstToken)
+	if m.sequence != 3 || len(m.lastRows) != 1 || m.lastRows[0].Rect[1] != 100 || m.debounceTimer != nil {
+		t.Fatalf("after flush: seq=%d lastRows=%+v timer=%v", m.sequence, m.lastRows, m.debounceTimer)
+	}
+
+	// Stale token after cancelPending must be ignored.
+	m.publish(nil, nil, makeFrame(
+		contextMenuRow{Key: "s2", Rect: [4]float32{0, 80, 390, 50}, Preview: true},
+	), viewport)
+	staleToken := m.pendingToken
+	m.cancelPending()
+	m.flushPending(nil, nil, staleToken)
+	if m.sequence != 3 || m.lastRows[0].Rect[1] != 100 {
+		t.Fatalf("stale flush mutated state after cancelPending: seq=%d lastRows=%+v", m.sequence, m.lastRows)
+	}
+}
+
+func TestArchiveUndoToastRepaintsWithoutRebuildingSessionList(t *testing.T) {
+	root, dev := newSessionListTestApp(t, 3)
+	builds := 0
+	tester := ui.NewTester(func(c *ui.Context) {
+		builds++
+		root.homeView(c)
+	}, 390, 600)
+	tester.Advance(time.Second)
+
+	archived := dev.model.Snapshot.Sessions[0]
+	archived.Archived = true
+	archived.Revision++
+	dev.applySessionArchiveResult(archived)
+	if root.undoToast == nil {
+		t.Fatal("expected archive undo toast to be shown")
+	}
+	// Align expiry with tester's virtual clock after initial Advance.
+	root.undoToast.expiresAt = tester.Now().Add(mobileUndoToastDuration)
+
+	tester.Frame()
+	// Let row exit (240ms) and toast enter (200ms) transitions finish.
+	tester.Advance(400 * time.Millisecond)
+	if _, ok := tester.Find("撤销归档"); !ok {
+		t.Fatal("expected undo toast button while visible")
+	}
+
+	// While the countdown bar animates for the next second, the session list view must
+	// not undergo 30fps full rebuilds (which previously starved context menu updates).
+	buildsAfterSettle := builds
+	tester.Advance(time.Second)
+	if delta := builds - buildsAfterSettle; delta > 2 {
+		t.Fatalf("archive undo toast caused %d full session-list rebuilds in 1s (want <= 2)", delta)
+	}
+
+	// Toast still expires cleanly after mobileUndoToastDuration.
+	tester.Advance(mobileUndoToastDuration)
+	if root.undoToast != nil {
+		t.Fatal("expected archive undo toast to expire after duration")
+	}
+}
