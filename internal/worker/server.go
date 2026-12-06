@@ -141,6 +141,12 @@ type Server struct {
 	quotaEntries           map[string]*quotaEntry
 	quotaVersion           int64
 	quotaWake              chan struct{}
+	gitHeadCacheMu         sync.Mutex
+	gitHeadCache           map[string]gitHeadCacheEntry
+	workspaceGitMu         sync.Mutex
+	workspaceGitCache      map[string]workspaceGitCacheEntry
+	fileSearchCacheMu      sync.Mutex
+	fileSearchCache        map[string]fileSearchCacheEntry
 	conns                  map[net.Conn]bool
 	wg                     sync.WaitGroup
 	once                   sync.Once
@@ -404,7 +410,10 @@ func (s *Server) serveConnection(conn net.Conn) {
 	if authorizeLocal(conn) != nil {
 		return
 	}
-	codec, epoch, err := protocol.WelcomeWorker(conn, s.store.DeviceID(), s.store.Generation(), s.currentBuild(false))
+	codec, epoch, err := protocol.WelcomeWorkerWithOptions(conn, s.store.DeviceID(), s.store.Generation(), s.currentBuild(false), protocol.WelcomeOptions{
+		EventStreamVersion:      protocol.EventStreamVersion,
+		AttachmentStreamVersion: protocol.AttachmentStreamVersion,
+	})
 	if err != nil {
 		return
 	}
@@ -426,6 +435,22 @@ func (s *Server) serveConnection(conn net.Conn) {
 		}
 		if f.Method == protocol.TerminalStreamMethod {
 			s.serveTerminal(conn, codec, f)
+			return
+		}
+		if f.Method == protocol.EventStreamMethod {
+			s.serveEventStream(conn, codec, f)
+			return
+		}
+		if f.Method == protocol.AttachmentPutStreamMethod {
+			s.serveAttachmentPutStream(conn, codec, f)
+			return
+		}
+		if f.Method == protocol.AttachmentGetStreamMethod {
+			s.serveAttachmentGetStream(conn, codec, f)
+			return
+		}
+		if f.Method == protocol.FileReadStreamMethod {
+			s.serveFileReadStream(conn, codec, f)
 			return
 		}
 		if f.Method == "snapshot" && !requestedRecovery {
@@ -1046,34 +1071,8 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		if method == "events.watch" {
 			wait = time.Duration(max(1, min(q.WaitMS, 15_000))) * time.Millisecond
 		}
-		waitCtx := s.ctx
-		var cancelWait context.CancelFunc
-		var stopQuotaWatch func()
-		if method == "events.watch" && wait > 0 {
-			if wake, already := s.quotaWatchChannel(q.AfterQuota); already {
-				wait = 0
-			} else if wake != nil {
-				waitCtx, cancelWait = context.WithCancel(s.ctx)
-				done := make(chan struct{})
-				go func() {
-					select {
-					case <-wake:
-						cancelWait()
-					case <-done:
-					}
-				}()
-				stopQuotaWatch = func() {
-					close(done)
-					cancelWait()
-				}
-			}
-		}
-		waitErr := s.store.WaitEvents(waitCtx, q.After, q.Generation, wait)
-		if stopQuotaWatch != nil {
-			stopQuotaWatch()
-		}
-		if waitErr != nil && !(errors.Is(waitErr, context.Canceled) && s.ctx.Err() == nil) {
-			return nil, waitErr
+		if err := s.waitForEventsOrQuota(s.ctx, q.After, q.AfterQuota, q.Generation, wait); err != nil {
+			return nil, err
 		}
 		if method == "events.watch" && wait > 0 {
 			// Coalesce token bursts for one native display frame. This wait uses
@@ -1086,26 +1085,7 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			case <-timer.C:
 			}
 		}
-		head, err := s.store.JournalSequence()
-		if err != nil {
-			return nil, err
-		}
-		events, err := s.store.Events(q.After, 100)
-		if err != nil {
-			return nil, err
-		}
-		quotaVersion, quotaUpdates := s.quotaUpdatesAfter(q.AfterQuota)
-		page := EventPage{Generation: q.Generation, Sequence: head, QuotaVersion: quotaVersion, QuotaUpdates: quotaUpdates}
-		size := 0
-		for _, e := range events {
-			b, _ := json.Marshal(e)
-			if e.Sequence > head || size+len(b) > 768<<10 {
-				break
-			}
-			size += len(b)
-			page.Events = append(page.Events, e)
-		}
-		return page, nil
+		return s.buildEventPage(q.After, q.AfterQuota, q.Generation, q.Coalesce)
 	case "workspace.create":
 		in, err := decode[WorkspaceInput](body)
 		if err != nil {

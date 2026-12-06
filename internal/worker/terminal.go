@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"net"
@@ -10,7 +11,11 @@ import (
 	"shioji/internal/protocol"
 )
 
-const maxActiveWorkerTerminals = 16
+const (
+	maxActiveWorkerTerminals = 16
+	ptyCoalesceMaxBuffer     = 256 << 10 // 256 KiB backpressure cap before throttling PTY reads
+	ptyCoalesceChunkLimit    = 64 << 10  // up to 64 KiB per coalesced outbound terminal frame
+)
 
 func (s *Server) serveTerminal(conn net.Conn, codec *protocol.Codec, f protocol.Frame) {
 	var req protocol.TerminalOpenRequest
@@ -56,12 +61,14 @@ func (s *Server) serveTerminal(conn net.Conn, codec *protocol.Codec, f protocol.
 	}
 	defer s.activeTerminals.Add(-1)
 	conn.SetDeadline(time.Time{})
+	streamConn := codec.UnwrapConn(conn)
+	streamReader := bufio.NewReaderSize(streamConn, 32<<10)
 
 	var writeMu sync.Mutex
 	writeFrame := func(kind byte, payload []byte) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		return protocol.WriteTerminalFrame(conn, kind, payload)
+		return protocol.WriteTerminalFrame(streamConn, kind, payload)
 	}
 
 	done := make(chan struct{})
@@ -99,9 +106,10 @@ func (s *Server) serveTerminal(conn net.Conn, codec *protocol.Codec, f protocol.
 	go func() {
 		defer close(clientDone)
 		for {
-			kind, payload, rerr := protocol.ReadTerminalFrame(conn)
+			kind, payload, rerr := protocol.ReadTerminalFrame(streamReader)
 			if rerr != nil {
 				stopPTY()
+				_ = conn.Close()
 				return
 			}
 			switch kind {
@@ -116,26 +124,82 @@ func (s *Server) serveTerminal(conn net.Conn, codec *protocol.Codec, f protocol.
 					_ = pty.Resize(cols, rows, wpx, hpx)
 				}
 			case protocol.TerminalFrameClose:
+				_ = conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
 				stopPTY()
 				return
 			}
 		}
 	}()
 
-	// PTY -> Client loop (stdout/stderr stream).
+	// Zero-latency-when-idle, RTT-adaptive burst-coalescing PTY -> Client queue
+	// with bounded 256 KiB backpressure so slow networks naturally throttle PTY output.
+	var outMu sync.Mutex
+	outCond := sync.NewCond(&outMu)
+	var outBuf []byte
+	var outClosed bool
+	var outFailed bool
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		chunk := make([]byte, 0, ptyCoalesceChunkLimit)
+		for {
+			outMu.Lock()
+			for len(outBuf) == 0 && !outClosed {
+				outCond.Wait()
+			}
+			if len(outBuf) == 0 && outClosed {
+				outMu.Unlock()
+				return
+			}
+			take := len(outBuf)
+			if take > ptyCoalesceChunkLimit {
+				take = ptyCoalesceChunkLimit
+			}
+			chunk = append(chunk[:0], outBuf[:take]...)
+			remaining := copy(outBuf, outBuf[take:])
+			outBuf = outBuf[:remaining]
+			outCond.Signal()
+			outMu.Unlock()
+
+			if werr := writeFrame(protocol.TerminalFrameData, chunk); werr != nil {
+				outMu.Lock()
+				outFailed = true
+				outClosed = true
+				outCond.Broadcast()
+				outMu.Unlock()
+				stopPTY()
+				return
+			}
+		}
+	}()
+
 	buf := make([]byte, 32*1024)
 	for {
 		n, rerr := pty.Read(buf)
 		if n > 0 {
-			if werr := writeFrame(protocol.TerminalFrameData, buf[:n]); werr != nil {
-				stopPTY()
+			outMu.Lock()
+			for len(outBuf) >= ptyCoalesceMaxBuffer && !outFailed {
+				outCond.Wait()
+			}
+			if outFailed {
+				outMu.Unlock()
 				break
 			}
+			outBuf = append(outBuf, buf[:n]...)
+			outCond.Signal()
+			outMu.Unlock()
 		}
 		if rerr != nil {
 			break
 		}
 	}
+
+	outMu.Lock()
+	outClosed = true
+	outCond.Broadcast()
+	outMu.Unlock()
+	<-writerDone
 
 	stopPTY()
 	exitCode := <-exitCh

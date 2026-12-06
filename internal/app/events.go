@@ -49,6 +49,24 @@ func (c *Controller) observeEvents(ctx context.Context, device, generation strin
 			return
 		}
 		var afterQuota int64
+		if client.EventStreamVersion >= protocol.EventStreamVersion {
+			openCtx, openDone := context.WithTimeout(ctx, max(15*time.Second, c.adaptiveHandshakeTimeout()))
+			stream, sErr := client.OpenEventStream(openCtx, protocol.EventsQuery{After: after, AfterQuota: afterQuota, Generation: generation, WaitMS: 15_000, Coalesce: true})
+			openDone()
+			if sErr != nil {
+				send(eventResult{err: sErr})
+				return
+			}
+			for ctx.Err() == nil {
+				readCtx, readDone := context.WithTimeout(ctx, c.adaptiveEventReadTimeout())
+				page, nextErr := stream.Next(readCtx)
+				readDone()
+				if !send(eventResult{page: page, err: nextErr}) || nextErr != nil {
+					return
+				}
+			}
+			return
+		}
 		for ctx.Err() == nil {
 			var page protocol.EventPage
 			callCtx, done := context.WithTimeout(ctx, 20*time.Second)

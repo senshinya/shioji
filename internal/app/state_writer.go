@@ -1,6 +1,10 @@
 package app
 
-import "sync"
+import (
+	"bytes"
+	"sync"
+	"time"
+)
 
 type stateWrite struct {
 	version uint64
@@ -13,6 +17,7 @@ type StateWriter struct {
 	path       string
 	mu         sync.Mutex
 	ioMu       sync.Mutex
+	debounce   time.Duration
 	latest     stateWrite
 	written    uint64
 	lastData   []byte
@@ -29,9 +34,33 @@ func NewStateWriter(path string) *StateWriter {
 	go w.run()
 	return w
 }
+
+// SetDebounce coalesces rapid Queue calls into a single disk write + fsync
+// after the specified quiet window. Flush, FlushLatest, and Close always write
+// immediately without waiting for the debounce timer.
+func (w *StateWriter) SetDebounce(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	w.mu.Lock()
+	w.debounce = d
+	w.mu.Unlock()
+}
+
+func (w *StateWriter) Debounce() time.Duration {
+	w.mu.Lock()
+	d := w.debounce
+	w.mu.Unlock()
+	return d
+}
+
 func (w *StateWriter) SetInvalidate(fn func()) { w.mu.Lock(); w.invalidate = fn; w.mu.Unlock() }
 func (w *StateWriter) Queue(data []byte) {
 	w.mu.Lock()
+	if w.latest.version > 0 && w.latest.version == w.written && bytes.Equal(data, w.latest.data) {
+		w.mu.Unlock()
+		return
+	}
 	w.latest = stateWrite{version: w.latest.version + 1, data: append([]byte(nil), data...)}
 	w.mu.Unlock()
 	select {
@@ -46,6 +75,34 @@ func (w *StateWriter) run() {
 		case <-w.stop:
 			return
 		case <-w.wake:
+			if d := w.Debounce(); d > 0 {
+				maxWait := max(d, 2*time.Second)
+				timer := time.NewTimer(d)
+				maxTimer := time.NewTimer(maxWait)
+				for {
+					select {
+					case <-w.stop:
+						timer.Stop()
+						maxTimer.Stop()
+						return
+					case <-w.wake:
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
+						timer.Reset(d)
+					case <-timer.C:
+						maxTimer.Stop()
+						goto flush
+					case <-maxTimer.C:
+						timer.Stop()
+						goto flush
+					}
+				}
+			}
+		flush:
 			w.FlushLatest()
 		}
 	}
@@ -80,4 +137,4 @@ func (w *StateWriter) Result() ([]byte, error) {
 	defer w.mu.Unlock()
 	return w.lastData, w.lastErr
 }
-func (w *StateWriter) Close() { w.once.Do(func() { w.FlushLatest(); close(w.stop); <-w.done }) }
+func (w *StateWriter) Close() { w.once.Do(func() { close(w.stop); <-w.done; _ = w.FlushLatest() }) }

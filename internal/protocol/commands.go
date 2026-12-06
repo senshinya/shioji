@@ -54,9 +54,12 @@ type EventsQuery struct {
 	AfterQuota int64  `json:"afterQuota,omitempty"`
 	Generation string `json:"generation"`
 	WaitMS     int    `json:"waitMs,omitempty"`
+	Coalesce   bool   `json:"coalesce,omitempty"`
 }
 type EventPage struct {
 	Sequence     int64                  `json:"sequence,omitempty"`
+	FromSequence int64                  `json:"fromSequence,omitempty"`
+	Coalesced    bool                   `json:"coalesced,omitempty"`
 	QuotaVersion int64                  `json:"quotaVersion,omitempty"`
 	Generation   string                 `json:"generation"`
 	Events       []domain.Event         `json:"events"`

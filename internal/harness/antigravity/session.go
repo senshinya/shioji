@@ -554,6 +554,12 @@ func (r *runtime) Done() <-chan struct{} {
 }
 
 func (r *runtime) Close(ctx context.Context) error {
+	r.mu.Lock()
+	if r.active != nil && r.active.streamTimer != nil {
+		r.active.streamTimer.Stop()
+		r.active.streamTimer = nil
+	}
+	r.mu.Unlock()
 	if r.process == nil {
 		r.close.Do(func() { close(r.done) })
 		return r.historyServer.Close()

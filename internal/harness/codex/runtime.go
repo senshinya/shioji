@@ -249,7 +249,7 @@ func (r *Runtime) read(stdout io.Reader) {
 			r.fail(errors.New("malformed app-server frame"))
 			break
 		}
-		delta := m.Method == "item/agentMessage/delta" || m.Method == "item/commandExecution/outputDelta"
+		delta := isCoalesceableCodexDelta(m.Method)
 		if !delta {
 			r.eventMu.Lock()
 			err = flush()
@@ -280,20 +280,20 @@ func (r *Runtime) read(stdout io.Reader) {
 			continue
 		}
 		r.eventMu.Lock()
-		events, reply, err := r.normalizer.Feed(frame)
+		events, reply, err := r.normalizer.FeedMessage(m)
 		if err == nil && reply != nil {
 			err = r.write(reply)
 		}
-		if err == nil && delta && len(events) == 1 && events[0].Type == "item.upsert" && events[0].Item != nil && !events[0].Item.Final {
+		if err == nil && delta && len(events) == 1 && isCoalesceableDomainEvent(events[0]) {
 			next := events[0]
-			if stream != nil && (stream.SessionID != next.SessionID || stream.Item.ID != next.Item.ID) {
+			if stream != nil && !sameCoalescedTarget(*stream, next) {
 				err = flush()
 			}
 			if err == nil {
 				stream = &next
 				if flushTimer == nil {
 					var timer *time.Timer
-					timer = time.AfterFunc(time.Second/60, func() {
+					timer = time.AfterFunc(33*time.Millisecond, func() {
 						r.eventMu.Lock()
 						defer r.eventMu.Unlock()
 						if flushTimer == timer {
@@ -347,6 +347,40 @@ func (r *Runtime) deliverResponse(m wire.Message) {
 		default:
 		}
 	}
+}
+
+func isCoalesceableCodexDelta(method string) bool {
+	switch method {
+	case "item/agentMessage/delta",
+		"item/commandExecution/outputDelta",
+		"item/plan/delta",
+		"item/reasoning/summaryTextDelta",
+		"item/reasoning/textDelta",
+		"item/mcpToolCall/progress":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCoalesceableDomainEvent(e domain.Event) bool {
+	if e.Type == "item.upsert" && e.Item != nil && !e.Item.Final {
+		return true
+	}
+	return e.Type == "plan.text" && e.Plan != nil
+}
+
+func sameCoalescedTarget(a, b domain.Event) bool {
+	if a.SessionID != b.SessionID || a.Type != b.Type {
+		return false
+	}
+	if a.Item != nil && b.Item != nil {
+		return a.Item.ID == b.Item.ID
+	}
+	if a.Plan != nil && b.Plan != nil {
+		return a.Plan.TurnID == b.Plan.TurnID
+	}
+	return false
 }
 
 func (r *Runtime) emit(events []domain.Event) error {

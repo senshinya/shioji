@@ -57,8 +57,10 @@ func backfillForkActivityTimes(tx *sql.Tx) error {
 
 // The session catalog includes dates from existing history, without reading
 // message bodies or changing their journal positions.
-func (s *Store) snapshotSessionInputTimes() (map[string]time.Time, error) {
-	rows, err := s.db.Query("SELECT s.id, " + latestSessionInputDate + " FROM sessions AS s")
+func snapshotSessionInputTimesFrom(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) (map[string]time.Time, error) {
+	rows, err := q.Query("SELECT s.id, " + latestSessionInputDate + " FROM sessions AS s")
 	if err != nil {
 		return nil, err
 	}

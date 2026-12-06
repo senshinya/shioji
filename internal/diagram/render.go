@@ -2,6 +2,7 @@
 package diagram
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +22,13 @@ const MaxSource = 16 << 10
 const maxSVG = 8 << 20
 const Timeout = 4 * time.Second
 const HelperArgument = "--render-diagram"
+const HelperDaemonArgument = "--render-diagram-daemon"
+
+const (
+	helperPoolMaxIdle    = 2
+	helperPoolIdleTTL    = 30 * time.Second
+	helperPoolMaxRenders = 64
+)
 
 //go:embed assets/pele.js
 var peleSource string
@@ -36,6 +45,82 @@ type response struct {
 
 // IsHelper must be checked before the app opens user state or starts services.
 func IsHelper(args []string) bool { return len(args) > 0 && args[0] == HelperArgument }
+
+// IsDaemonHelper reports whether args launch the persistent isolated diagram helper.
+func IsDaemonHelper(args []string) bool { return len(args) > 0 && args[0] == HelperDaemonArgument }
+
+// ServeDaemon handles bounded newline-delimited JSON requests on stdin/stdout
+// while keeping the warm JavaScriptCore engine alive across renders.
+func ServeDaemon(in io.Reader, out io.Writer, usvg string) error {
+	reader := bufio.NewReaderSize(in, 64<<10)
+	enc := json.NewEncoder(out)
+	for count := 0; count < helperPoolMaxRenders; count++ {
+		line, exceeded, err := readBoundedLine(reader, MaxSource*8)
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			return nil
+		}
+		if exceeded {
+			if encErr := enc.Encode(response{Error: "图表请求过大"}); encErr != nil {
+				return encErr
+			}
+			return nil
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			continue
+		}
+		var req Request
+		if unmarshalErr := json.Unmarshal(line, &req); unmarshalErr != nil {
+			if encErr := enc.Encode(response{Error: "图表请求无效"}); encErr != nil {
+				return encErr
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+		svg, renderErr := render(ctx, req, usvg)
+		cancel()
+		reply := response{SVG: string(svg)}
+		if renderErr != nil {
+			reply.Error = renderErr.Error()
+		}
+		if encErr := enc.Encode(reply); encErr != nil {
+			return encErr
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+	}
+	return nil
+}
+
+func readBoundedLine(r *bufio.Reader, limit int) ([]byte, bool, error) {
+	var buf bytes.Buffer
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if len(chunk) > 0 {
+			if buf.Len()+len(chunk) > limit {
+				return nil, true, nil
+			}
+			buf.Write(chunk)
+		}
+		if err == nil {
+			return buf.Bytes(), false, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return buf.Bytes(), false, err
+	}
+}
 
 // Serve handles one bounded request. The calling process owns its deadline.
 func Serve(in io.Reader, out io.Writer, usvg string) error {
@@ -64,7 +149,7 @@ func render(ctx context.Context, req Request, usvg string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	svg, err := renderSource(req)
+	svg, err := renderSourceContext(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +208,13 @@ func (b *fontDiagnostics) Write(data []byte) (int, error) {
 }
 
 func renderSource(req Request) ([]byte, error) {
-	return evaluateSource(req, evaluatePele)
+	return renderSourceContext(context.Background(), req)
+}
+
+func renderSourceContext(ctx context.Context, req Request) ([]byte, error) {
+	return evaluateSource(req, func(req Request) (string, error) {
+		return evaluatePeleContext(ctx, req)
+	})
 }
 
 func evaluateSource(req Request, evaluate func(Request) (string, error)) ([]byte, error) {
@@ -156,6 +247,170 @@ func DefaultClient() Client {
 	return Client{Executable: exe, USVG: usvg}
 }
 
+type helperPoolKey struct {
+	executable, usvg string
+}
+
+type persistentHelper struct {
+	key       helperPoolKey
+	cmd       *exec.Cmd
+	cancel    context.CancelFunc
+	stdin     io.WriteCloser
+	stdout    *bufio.Reader
+	renders   int
+	idleTimer *time.Timer
+	closeOnce sync.Once
+	done      chan struct{}
+}
+
+func spawnPersistentHelper(key helperPoolKey) (*persistentHelper, error) {
+	procCtx, procCancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(procCtx, key.executable, HelperDaemonArgument, key.usvg)
+	isolateProcess(cmd)
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "MYGO_AUTOMATION=") {
+			cmd.Env = append(cmd.Env, value)
+		}
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		procCancel()
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		procCancel()
+		return nil, err
+	}
+	var diagnostics limitedBuffer
+	diagnostics.limit = 4096
+	cmd.Stderr = &diagnostics
+	if err := cmd.Start(); err != nil {
+		stdin.Close()
+		procCancel()
+		return nil, err
+	}
+	h := &persistentHelper{
+		key:    key,
+		cmd:    cmd,
+		cancel: procCancel,
+		stdin:  stdin,
+		stdout: bufio.NewReaderSize(stdout, 64<<10),
+		done:   make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(h.done)
+	}()
+	return h, nil
+}
+
+func (h *persistentHelper) kill() {
+	h.closeOnce.Do(func() {
+		_ = h.stdin.Close()
+		h.cancel()
+	})
+}
+
+func (h *persistentHelper) closeGraceful() {
+	h.closeOnce.Do(func() {
+		_ = h.stdin.Close()
+		select {
+		case <-h.done:
+		case <-time.After(150 * time.Millisecond):
+			h.cancel()
+			<-h.done
+		}
+		h.cancel()
+	})
+}
+
+func (h *persistentHelper) alive() bool {
+	select {
+	case <-h.done:
+		return false
+	default:
+		return true
+	}
+}
+
+var helperPool struct {
+	mu   sync.Mutex
+	idle map[helperPoolKey][]*persistentHelper
+}
+
+func takePersistentHelper(key helperPoolKey) *persistentHelper {
+	helperPool.mu.Lock()
+	defer helperPool.mu.Unlock()
+	list := helperPool.idle[key]
+	for len(list) > 0 {
+		h := list[len(list)-1]
+		list = list[:len(list)-1]
+		if h.idleTimer != nil {
+			h.idleTimer.Stop()
+			h.idleTimer = nil
+		}
+		if h.alive() {
+			if len(list) == 0 {
+				delete(helperPool.idle, key)
+			} else {
+				helperPool.idle[key] = list
+			}
+			return h
+		}
+		go h.kill()
+	}
+	delete(helperPool.idle, key)
+	return nil
+}
+
+func putPersistentHelper(h *persistentHelper) {
+	if !h.alive() || h.renders >= helperPoolMaxRenders {
+		go h.closeGraceful()
+		return
+	}
+	helperPool.mu.Lock()
+	if helperPool.idle == nil {
+		helperPool.idle = make(map[helperPoolKey][]*persistentHelper)
+	}
+	if len(helperPool.idle[h.key]) >= helperPoolMaxIdle {
+		helperPool.mu.Unlock()
+		go h.closeGraceful()
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(helperPoolIdleTTL, func() {
+		helperPool.mu.Lock()
+		if h.idleTimer != timer {
+			helperPool.mu.Unlock()
+			return
+		}
+		h.idleTimer = nil
+		list := helperPool.idle[h.key]
+		found := false
+		for i, candidate := range list {
+			if candidate == h {
+				list = append(list[:i], list[i+1:]...)
+				found = true
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(helperPool.idle, h.key)
+		} else {
+			helperPool.idle[h.key] = list
+		}
+		helperPool.mu.Unlock()
+		if found {
+			h.closeGraceful()
+		}
+	})
+	h.idleTimer = timer
+	helperPool.idle[h.key] = append(helperPool.idle[h.key], h)
+	helperPool.mu.Unlock()
+}
+
 func (c Client) Render(ctx context.Context, req Request) ([]byte, error) {
 	if len(req.Source) > MaxSource {
 		return nil, errors.New("图表超出渲染范围")
@@ -169,40 +424,73 @@ func (c Client) Render(ctx context.Context, req Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, c.Executable, HelperArgument, c.USVG)
-	isolateProcess(cmd)
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "MYGO_AUTOMATION=") {
-			cmd.Env = append(cmd.Env, value)
+	data = append(data, '\n')
+	key := helperPoolKey{executable: c.Executable, usvg: c.USVG}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		reused := false
+		h := takePersistentHelper(key)
+		if h != nil {
+			reused = true
+		} else {
+			h, err = spawnPersistentHelper(key)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, errors.New("图表渲染进程未能完成")
+			}
 		}
-	}
-	cmd.Stdin = bytes.NewReader(data)
-	var output limitedBuffer
-	output.limit = maxSVG + 4096
-	cmd.Stdout = &output
-	var diagnostics limitedBuffer
-	diagnostics.limit = 4096
-	cmd.Stderr = &diagnostics
-	if err = cmd.Run(); err != nil {
+
+		stop := context.AfterFunc(ctx, h.kill)
+		_, writeErr := h.stdin.Write(data)
+		var line []byte
+		var exceeded bool
+		var readErr error
+		if writeErr == nil {
+			line, exceeded, readErr = readBoundedLine(h.stdout, maxSVG+4096)
+		}
+		stop()
+
 		if ctx.Err() != nil {
+			h.kill()
+			<-h.done
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("图表渲染进程未能完成")
+		if exceeded {
+			h.kill()
+			<-h.done
+			return nil, errors.New("图表超出渲染范围")
+		}
+		if writeErr != nil || (readErr != nil && !errors.Is(readErr, io.EOF)) || (len(line) == 0 && errors.Is(readErr, io.EOF)) {
+			h.kill()
+			<-h.done
+			if reused && attempt == 0 {
+				continue
+			}
+			return nil, errors.New("图表渲染进程未能完成")
+		}
+
+		var result response
+		unmarshalErr := json.Unmarshal(bytes.TrimSpace(line), &result)
+		h.renders++
+		if errors.Is(readErr, io.EOF) || unmarshalErr != nil {
+			go h.closeGraceful()
+		} else {
+			putPersistentHelper(h)
+		}
+		if unmarshalErr != nil {
+			return nil, errors.New("图表渲染结果无效")
+		}
+		if result.Error != "" {
+			return nil, errors.New(result.Error)
+		}
+		if err = checkVector([]byte(result.SVG)); err != nil {
+			return nil, err
+		}
+		return []byte(result.SVG), nil
 	}
-	if output.exceeded {
-		return nil, errors.New("图表超出渲染范围")
-	}
-	var result response
-	if err = json.Unmarshal(output.Bytes(), &result); err != nil {
-		return nil, errors.New("图表渲染结果无效")
-	}
-	if result.Error != "" {
-		return nil, errors.New(result.Error)
-	}
-	if err = checkVector([]byte(result.SVG)); err != nil {
-		return nil, err
-	}
-	return []byte(result.SVG), nil
+	return nil, errors.New("图表渲染进程未能完成")
 }
 
 type limitedBuffer struct {

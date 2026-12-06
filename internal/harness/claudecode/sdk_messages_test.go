@@ -25,6 +25,13 @@ func sdkTestTurn(id string) *activeTurn {
 
 func feedSDK(t *testing.T, r *runtime, messages ...string) {
 	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	feedSDKLocked(t, r, messages...)
+}
+
+func feedSDKLocked(t *testing.T, r *runtime, messages ...string) {
+	t.Helper()
 	for _, message := range messages {
 		var in frame
 		if err := json.Unmarshal([]byte(message), &in); err != nil {

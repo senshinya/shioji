@@ -73,7 +73,7 @@ func TestClaudeBackgroundCommandFollowsNativeOutput(t *testing.T) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		write("starting\n进行中\nfinished")
-		feedSDK(t, &r, `{"type":"system","subtype":"task_notification","task_id":"job123","run_id":"run-1","status":"completed","summary":"Done"}`)
+		feedSDKLocked(t, &r, `{"type":"system","subtype":"task_notification","task_id":"job123","run_id":"run-1","status":"completed","summary":"Done"}`)
 	}()
 	expectOutput("starting\n进行中\nfinished", true)
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"strings"
 	"testing"
@@ -219,5 +220,209 @@ func TestCodecWriteCoalescesHeaderAndBodyIntoSingleWrite(t *testing.T) {
 	}
 	if got.Type != want.Type || got.ID != want.ID || got.Method != want.Method || string(got.Body) != string(want.Body) {
 		t.Fatalf("round-trip mismatch: got %+v want %+v", got, want)
+	}
+}
+
+func TestZstdCompressionNegotiationAndBackwardCompatibility(t *testing.T) {
+	// Case 1: New client + new worker negotiate Zstd and shrink large JSON frames.
+	t.Run("negotiated", func(t *testing.T) {
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+
+		bigPayload := strings.Repeat(`{"kind":"assistant","text":"streaming response chunk with repeated tokens"},`, 200)
+		bigBody := json.RawMessage(`[` + strings.TrimSuffix(bigPayload, ",") + `]`)
+
+		done := make(chan error, 1)
+		go func() {
+			codec, epoch, err := protocol.WelcomeWorkerWithOptions(b, "dev-zstd", "gen-1", domain.WorkerBuild{}, protocol.WelcomeOptions{
+				EventStreamVersion:      protocol.EventStreamVersion,
+				AttachmentStreamVersion: protocol.AttachmentStreamVersion,
+			})
+			if err != nil {
+				done <- err
+				return
+			}
+			if !codec.ZstdEnabled() {
+				done <- errors.New("expected server codec to enable zstd")
+				return
+			}
+			var f protocol.Frame
+			if err := codec.Read(&f); err != nil {
+				done <- err
+				return
+			}
+			done <- codec.Write(protocol.Frame{
+				Type:     "result",
+				ID:       f.ID,
+				DeviceID: "dev-zstd",
+				Epoch:    epoch,
+				Body:     bigBody,
+			})
+		}()
+
+		client, err := protocol.Connect(context.Background(), a, "dev-zstd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		if client.Compress != protocol.CompressZstd {
+			t.Fatalf("client.Compress = %q, want %q", client.Compress, protocol.CompressZstd)
+		}
+		if client.EventStreamVersion != protocol.EventStreamVersion || client.AttachmentStreamVersion != protocol.AttachmentStreamVersion {
+			t.Fatalf("unexpected stream versions: event=%d attachment=%d", client.EventStreamVersion, client.AttachmentStreamVersion)
+		}
+		var out json.RawMessage
+		if err := client.Call(context.Background(), "snapshot", map[string]string{"k": "v"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if string(out) != string(bigBody) {
+			t.Fatalf("decoded payload length = %d, want %d", len(out), len(bigBody))
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// Case 2: Old client (no Compress in hello) connecting to new worker stays uncompressed.
+	t.Run("old-client-new-worker", func(t *testing.T) {
+		a, b := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+
+		done := make(chan error, 1)
+		go func() {
+			codec, epoch, err := protocol.Welcome(b, "dev-compat")
+			if err != nil {
+				done <- err
+				return
+			}
+			if codec.ZstdEnabled() {
+				done <- errors.New("server enabled zstd for legacy client")
+				return
+			}
+			var f protocol.Frame
+			if err := codec.Read(&f); err != nil {
+				done <- err
+				return
+			}
+			done <- codec.Write(protocol.Frame{
+				Type:     "result",
+				ID:       f.ID,
+				DeviceID: "dev-compat",
+				Epoch:    epoch,
+				Body:     json.RawMessage(`{"legacy":true}`),
+			})
+		}()
+
+		legacyCodec := protocol.NewCodec(a, a)
+		if err := legacyCodec.Write(protocol.Frame{Type: "hello", Major: protocol.Major, Nonce: "n1", DeviceID: "dev-compat"}); err != nil {
+			t.Fatal(err)
+		}
+		var welcome protocol.Frame
+		if err := legacyCodec.Read(&welcome); err != nil {
+			t.Fatal(err)
+		}
+		if welcome.Compress != "" {
+			t.Fatalf("server advertised Compress=%q to legacy client", welcome.Compress)
+		}
+		if err := legacyCodec.Write(protocol.Frame{Type: "command", ID: "1", Method: "snapshot", DeviceID: "dev-compat", Epoch: welcome.Epoch}); err != nil {
+			t.Fatal(err)
+		}
+		var res protocol.Frame
+		if err := legacyCodec.Read(&res); err != nil || string(res.Body) != `{"legacy":true}` {
+			t.Fatalf("legacy call result: %+v err=%v", res, err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// Case 3: Unnegotiated codec rejects compressed frames with MSB flag set.
+	t.Run("rejects-unexpected-compressed-flag", func(t *testing.T) {
+		var wire bytes.Buffer
+		enc := protocol.NewCodec(&bytes.Buffer{}, &wire)
+		enc.EnableZstd()
+		payload := json.RawMessage(`"` + strings.Repeat("compressible-text-", 60) + `"`)
+		if err := enc.Write(protocol.Frame{Type: "result", Body: payload}); err != nil {
+			t.Fatal(err)
+		}
+		if wire.Len() >= len(payload) {
+			t.Fatalf("expected compressed wire frame (%d) < payload (%d)", wire.Len(), len(payload))
+		}
+		var f protocol.Frame
+		if err := protocol.NewCodec(bytes.NewReader(wire.Bytes()), &bytes.Buffer{}).Read(&f); err == nil {
+			t.Fatal("unnegotiated codec accepted compressed frame")
+		}
+	})
+}
+
+func TestWriteTerminalFrameUsesSingleWrite(t *testing.T) {
+	rec := &singleWriteRecorder{}
+	payload := []byte("hello remote pty")
+	if err := protocol.WriteTerminalFrame(rec, protocol.TerminalFrameData, payload); err != nil {
+		t.Fatal(err)
+	}
+	if rec.writes != 1 {
+		t.Fatalf("WriteTerminalFrame performed %d writes, want 1", rec.writes)
+	}
+	kind, got, err := protocol.ReadTerminalFrame(&rec.buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != protocol.TerminalFrameData || string(got) != string(payload) {
+		t.Fatalf("got kind=%d payload=%q, want %d %q", kind, string(got), protocol.TerminalFrameData, string(payload))
+	}
+}
+
+type closeWriteTrackingConn struct {
+	net.Conn
+	closedWrite bool
+}
+
+func (c *closeWriteTrackingConn) CloseWrite() error {
+	c.closedWrite = true
+	return nil
+}
+
+func TestCodecUnwrapConnPreservesCloseWriteAndBufferedPrefix(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+
+	// Write a JSON frame followed immediately by raw trailing bytes in one write.
+	var wire bytes.Buffer
+	if err := protocol.NewCodec(&bytes.Buffer{}, &wire).Write(protocol.Frame{Type: "result", ID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	wire.WriteString("raw-tail")
+
+	go func() {
+		_, _ = b.Write(wire.Bytes())
+	}()
+
+	tracked := &closeWriteTrackingConn{Conn: a}
+	codec := protocol.NewCodec(tracked, tracked)
+	var f protocol.Frame
+	if err := codec.Read(&f); err != nil {
+		t.Fatal(err)
+	}
+	unwrapped := codec.UnwrapConn(tracked)
+	buf := make([]byte, len("raw-tail"))
+	if _, err := unwrapped.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "raw-tail" {
+		t.Fatalf("got %q, want raw-tail", string(buf))
+	}
+	cw, ok := unwrapped.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatal("UnwrapConn dropped CloseWrite capability")
+	}
+	if err := cw.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if !tracked.closedWrite {
+		t.Fatal("CloseWrite was not forwarded to underlying conn")
 	}
 }

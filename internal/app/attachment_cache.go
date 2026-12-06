@@ -14,35 +14,108 @@ import (
 	"time"
 )
 
+type attachmentFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 // Only this dedicated repository is disposable. Legacy mixed attachment files
 // stay in originals; their provenance cannot safely be reconstructed.
 type AttachmentCache struct {
-	mu         sync.Mutex
+	// cleanMu serializes destructive Storage(clean=true) against concurrent
+	// downloads/decodes (which hold RLock), allowing independent attachments
+	// to download and decode in parallel without global mutex contention.
+	cleanMu    sync.RWMutex
+	inflightMu sync.Mutex
+	inflight   map[string]*attachmentFlight
 	repository *attachments.Repository
 }
 
 func NewAttachmentCache(directory string) *AttachmentCache {
-	return &AttachmentCache{repository: attachments.New(directory)}
+	return &AttachmentCache{
+		repository: attachments.New(directory),
+		inflight:   map[string]*attachmentFlight{},
+	}
 }
 
 // Read keeps the file pinned through decoding or Save As. Cleanup cannot race
-// a download, an image decode, a text read or an export.
+// a download, an image decode, a text read or an export, while distinct
+// attachments download and decode concurrently and duplicate requests for the
+// same attachment coalesce into a single transfer.
 func (c *AttachmentCache) Read(ctx context.Context, target AttachmentTarget, originals *attachments.Repository, a domain.Attachment, consume func(string) error) error {
 	if path, err := originals.Path(attachments.StagingWorkspace, a); err == nil {
 		return consume(path)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	path, err := target.Download(ctx, c.repository, a)
-	if err != nil {
-		return err
+	c.cleanMu.RLock()
+	defer c.cleanMu.RUnlock()
+
+	if path, err := c.repository.Path(attachments.StagingWorkspace, a); err == nil {
+		return consume(path)
 	}
-	return consume(path)
+
+	key := target.DeviceID + "\x00" + target.WorkspaceID + "\x00" + a.ID + "\x00" + a.SHA256
+	for {
+		if path, err := c.repository.Path(attachments.StagingWorkspace, a); err == nil {
+			return consume(path)
+		}
+		c.inflightMu.Lock()
+		flight, existing := c.inflight[key]
+		if !existing {
+			flight = &attachmentFlight{done: make(chan struct{})}
+			c.inflight[key] = flight
+		}
+		c.inflightMu.Unlock()
+
+		var path string
+		var err error
+		if !existing {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						flight.err = errors.New("附件下载异常中断")
+						c.inflightMu.Lock()
+						delete(c.inflight, key)
+						c.inflightMu.Unlock()
+						close(flight.done)
+						panic(r)
+					}
+					flight.path, flight.err = path, err
+					c.inflightMu.Lock()
+					delete(c.inflight, key)
+					c.inflightMu.Unlock()
+					close(flight.done)
+				}()
+				path, err = target.Download(ctx, c.repository, a)
+			}()
+		} else {
+			select {
+			case <-flight.done:
+				path, err = flight.path, flight.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			// If the coalesced leader failed due to its own cancellation/deadline while
+			// this caller is still active, re-enter singleflight so followers elect one leader.
+			if err != nil && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				continue
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return consume(path)
+	}
 }
 
 func (c *AttachmentCache) Storage(clean bool) (domain.StorageReport, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if clean {
+		c.cleanMu.Lock()
+		defer c.cleanMu.Unlock()
+	} else {
+		c.cleanMu.RLock()
+		defer c.cleanMu.RUnlock()
+	}
 	return c.repository.Storage(time.Now(), clean, true)
 }
 

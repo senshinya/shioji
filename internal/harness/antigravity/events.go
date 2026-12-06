@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"shioji/internal/domain"
-	"shioji/internal/harness/localmcp"
 	"shioji/internal/harness"
+	"shioji/internal/harness/localmcp"
 )
 
 type sessionUpdate struct {
@@ -143,13 +143,47 @@ func (r *runtime) stream(t *logicalTurn, source string, content contentBlock) er
 		if presentation == "reasoning" {
 			t.stream.Name = "思考摘要"
 		}
+		t.streamBuf.Reset()
 	}
 	item := t.stream
 	switch content.Type {
 	case "text":
-		text := item.Text + content.Text
-		item.Text = clip(text, 128<<10)
-		item.Truncated = item.Truncated || len(item.Text) != len(text)
+		if !item.Truncated {
+			if t.streamBuf.Len()+len(content.Text) > 128<<10 {
+				combined := clip(t.streamBuf.String()+content.Text, 128<<10)
+				t.streamBuf.Reset()
+				t.streamBuf.WriteString(combined)
+				item.Text = combined
+				item.Truncated = true
+			} else {
+				t.streamBuf.WriteString(content.Text)
+			}
+		}
+		if start {
+			item.Text = t.streamBuf.String()
+			snapshot := *item
+			snapshot.Attachments = slices.Clone(item.Attachments)
+			return r.emitDirect(domain.Event{Type: "item.upsert", Item: &snapshot, ActivityStart: true})
+		}
+		t.streamDirty = true
+		if t.streamTimer == nil {
+			var timer *time.Timer
+			timer = time.AfterFunc(antigravityDeltaCoalesceWindow, func() {
+				r.mu.Lock()
+				if r.active != t || t.streamTimer != timer || r.Stopped() || (r.process != nil && r.process.closing.Load()) {
+					r.mu.Unlock()
+					return
+				}
+				err := r.flushStreamLocked(t)
+				proc := r.process
+				r.mu.Unlock()
+				if err != nil && proc != nil {
+					_ = proc.in.Close()
+				}
+			})
+			t.streamTimer = timer
+		}
+		return nil
 	case "image":
 		if len(item.Attachments) >= domain.MaxMessageAttachments {
 			return nil
@@ -160,9 +194,17 @@ func (r *runtime) stream(t *logicalTurn, source string, content contentBlock) er
 		}
 		item.Attachments = append(item.Attachments, attachment)
 	}
+	if t.streamTimer != nil {
+		t.streamTimer.Stop()
+		t.streamTimer = nil
+	}
+	t.streamDirty = false
+	if t.streamBuf.Len() > 0 {
+		item.Text = t.streamBuf.String()
+	}
 	snapshot := *item
 	snapshot.Attachments = slices.Clone(item.Attachments)
-	return r.emit(domain.Event{Type: "item.upsert", Item: &snapshot, ActivityStart: start})
+	return r.emitDirect(domain.Event{Type: "item.upsert", Item: &snapshot, ActivityStart: start})
 }
 
 func (r *runtime) importImage(id string, index int, content contentBlock) (domain.Attachment, error) {
@@ -177,7 +219,7 @@ type toolUpdate struct {
 	ToolCallID, Name, Title, Kind, Status string
 	RawInput                              json.RawMessage
 	RawOutput                             json.RawMessage
-	DurationMS                            *int64 `json:"durationMs"`
+	DurationMS                            *int64                     `json:"durationMs"`
 	Meta                                  map[string]json.RawMessage `json:"_meta"`
 	Content                               []struct {
 		Type, Path string

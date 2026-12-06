@@ -133,7 +133,15 @@ func TestUnresponsiveTelemetryDoesNotBlockDeviceCommands(t *testing.T) {
 		}()
 		return a, nil
 	}
-	go controller.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		controller.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):

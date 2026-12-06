@@ -97,30 +97,39 @@ func queryGit(ctx context.Context, cwd string) (domain.GitStatus, error) {
 }
 
 func readGitStatus(ctx context.Context, cwd string, detailed bool) (domain.GitStatus, error) {
+	status, _, err := readGitStatusWithDir(ctx, cwd, detailed)
+	return status, err
+}
+
+func readGitStatusWithDir(ctx context.Context, cwd string, detailed bool) (domain.GitStatus, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var out domain.GitStatus
-	top, err := gitRun(ctx, cwd, "rev-parse", "--show-toplevel")
+	revOut, err := gitRun(ctx, cwd, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir")
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 128 && strings.Contains(err.Error(), "not a git repository") {
-			return out, nil
+			return out, "", nil
 		}
-		return out, err
+		return out, "", err
+	}
+	revLines := strings.Split(strings.TrimRight(revOut, "\r\n"), "\n")
+	if len(revLines) < 3 {
+		return out, "", errors.New("Git rev-parse returned incomplete repository paths")
 	}
 	out.Applicable = true
-	out.Checkout, err = filepath.EvalSymlinks(strings.TrimSpace(top))
+	out.Checkout, err = filepath.EvalSymlinks(strings.TrimSpace(revLines[0]))
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	out.Repository = out.Checkout
-	common, err := gitRun(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	out.CommonDir, err = filepath.EvalSymlinks(strings.TrimSpace(revLines[1]))
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
-	out.CommonDir, err = filepath.EvalSymlinks(strings.TrimSpace(common))
+	gitDir, err := filepath.EvalSymlinks(strings.TrimSpace(revLines[2]))
 	if err != nil {
-		return out, err
+		gitDir = strings.TrimSpace(revLines[2])
 	}
 	// Porcelain v2 supplies branch, HEAD and dirty state in the same native
 	// read. Ahead/behind counts and rename detection are not needed for admission.
@@ -133,7 +142,7 @@ func readGitStatus(ctx context.Context, cwd string, detailed bool) (domain.GitSt
 	}
 	status, err := gitRun(ctx, cwd, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames", "-z", untracked)
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	branchRead, headRead := false, false
 	for _, record := range strings.Split(status, "\x00") {
@@ -153,23 +162,23 @@ func readGitStatus(ctx context.Context, cwd string, detailed bool) (domain.GitSt
 		}
 	}
 	if !branchRead || !headRead {
-		return out, errors.New("Git status omitted checkout identity")
+		return out, "", errors.New("Git status omitted checkout identity")
 	}
 	if out.Branch == "(detached)" {
 		// This is also a legal literal branch name. Disambiguate it without
 		// paying for a separate branch query on the ordinary path.
 		branch, e := gitRun(ctx, cwd, "branch", "--show-current")
 		if e != nil {
-			return out, e
+			return out, "", e
 		}
 		out.Branch = strings.TrimSpace(branch)
 	}
 	if !detailed {
-		return out, nil
+		return out, gitDir, nil
 	}
 	names, err := gitRun(ctx, cwd, "for-each-ref", "--count=2000", "--format=%(refname:lstrip=2)", "refs/heads/")
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	for _, name := range strings.Split(strings.TrimSpace(names), "\n") {
 		if name != "" {
@@ -188,7 +197,7 @@ func readGitStatus(ctx context.Context, cwd string, detailed bool) (domain.GitSt
 	} else if len(out.Branches) > 0 {
 		out.DefaultBranch = out.Branches[0]
 	}
-	return out, nil
+	return out, gitDir, nil
 }
 func (s *Server) gitDirectory(q protocol.GitQuery) (string, error) {
 	snap, err := s.store.Snapshot()
@@ -445,6 +454,7 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 		if _, err = s.gitRunOutsideDispatch(s.ctx, status.Checkout, "switch", "--no-guess", in.Branch); err != nil {
 			return status, err
 		}
+		s.invalidateGitDirCaches()
 		status, err = s.queryGitOutsideDispatch(s.ctx, status.Checkout)
 		if err != nil {
 			return status, err
@@ -629,6 +639,7 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 		if err = s.store.SaveOwnedWorktree(store.OwnedWorktree{Path: status.Checkout, CommonDir: status.CommonDir, Branch: status.Branch, Head: status.Head, CreationOperation: in.OperationID, CreationBase: branch}); err != nil {
 			return launch, err
 		}
+		s.invalidateGitDirCaches()
 		// Run APFS CoW dependency pre-warming and explicitly user-trusted
 		// `.shioji/worktree.json` onCreate scripts outside dispatchMu.
 		if ws, wsErr := s.store.Workspace(in.WorkspaceID); wsErr == nil {
@@ -669,6 +680,7 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 		if _, err = s.gitRunOutsideDispatch(s.ctx, status.Checkout, "switch", "--no-guess", branch); err != nil {
 			return launch, err
 		}
+		s.invalidateGitDirCaches()
 		status, err = s.queryGitOutsideDispatch(s.ctx, launch.CWD)
 		if err != nil {
 			return launch, err
@@ -819,9 +831,249 @@ func (s *Server) fileVersions(q protocol.FileQuery) (domain.FileVersions, error)
 	return out, nil
 }
 
+type fileStatSig struct {
+	exists    bool
+	size      int64
+	mtimeNano int64
+	ino       uint64
+}
+
+type gitHeadCacheEntry struct {
+	status         domain.GitStatus
+	gitDir         string
+	cwdPath        string
+	cwdStat        fileStatSig
+	cwdDotGitPath  string
+	cwdDotGitStat  fileStatSig
+	dotGitPath     string
+	dotGitStat     fileStatSig
+	headPath       string
+	headBytes      []byte
+	looseRefPath   string
+	looseRefExists bool
+	looseRefBytes  []byte
+	packedRefsPath string
+	packedRefsStat fileStatSig
+}
+
+func statFileSig(path string, lstat bool) (fileStatSig, error) {
+	var info os.FileInfo
+	var err error
+	if lstat {
+		info, err = os.Lstat(path)
+	} else {
+		info, err = os.Stat(path)
+	}
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fileStatSig{exists: false}, nil
+		}
+		return fileStatSig{}, err
+	}
+	sig := fileStatSig{
+		exists:    true,
+		size:      info.Size(),
+		mtimeNano: info.ModTime().UnixNano(),
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
+		sig.ino = st.Ino
+	}
+	return sig, nil
+}
+
+func readSmallRefFile(path string) ([]byte, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 257))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) > 256 {
+		return nil, true, errors.New("ref file too large")
+	}
+	return data, true, nil
+}
+
+func captureGitHeadCache(cwd string, status domain.GitStatus, gitDir string) (gitHeadCacheEntry, bool) {
+	if !status.Applicable || status.Checkout == "" || status.CommonDir == "" || gitDir == "" {
+		return gitHeadCacheEntry{}, false
+	}
+	// Do not cache reftable repositories where refs live outside loose files/packed-refs.
+	if _, err := os.Stat(filepath.Join(gitDir, "reftable")); err == nil {
+		return gitHeadCacheEntry{}, false
+	}
+	dotGitPath := filepath.Join(status.Checkout, ".git")
+	dotGitStat, err := statFileSig(dotGitPath, true)
+	if err != nil || !dotGitStat.exists {
+		return gitHeadCacheEntry{}, false
+	}
+	headPath := filepath.Join(gitDir, "HEAD")
+	headBytes, headExists, err := readSmallRefFile(headPath)
+	if err != nil || !headExists {
+		return gitHeadCacheEntry{}, false
+	}
+	cachedStatus := status
+	cachedStatus.Dirty = false
+	entry := gitHeadCacheEntry{
+		status:         cachedStatus,
+		gitDir:         gitDir,
+		dotGitPath:     dotGitPath,
+		dotGitStat:     dotGitStat,
+		headPath:       headPath,
+		headBytes:      headBytes,
+		packedRefsPath: filepath.Join(status.CommonDir, "packed-refs"),
+	}
+	if cwd != "" && cwd != status.Checkout {
+		cwdStat, cerr := statFileSig(cwd, true)
+		if cerr != nil || !cwdStat.exists {
+			return gitHeadCacheEntry{}, false
+		}
+		cwdDotGitPath := filepath.Join(cwd, ".git")
+		cwdDotGitStat, dgErr := statFileSig(cwdDotGitPath, true)
+		if dgErr != nil {
+			return gitHeadCacheEntry{}, false
+		}
+		entry.cwdPath = cwd
+		entry.cwdStat = cwdStat
+		entry.cwdDotGitPath = cwdDotGitPath
+		entry.cwdDotGitStat = cwdDotGitStat
+	}
+	line := strings.TrimRight(string(headBytes), "\r\n")
+	if strings.HasPrefix(line, "ref: ") {
+		refName := strings.TrimSpace(strings.TrimPrefix(line, "ref: "))
+		if !strings.HasPrefix(refName, "refs/heads/") || strings.Contains(refName, "..") || filepath.IsAbs(refName) {
+			return gitHeadCacheEntry{}, false
+		}
+		entry.looseRefPath = filepath.Join(status.CommonDir, filepath.FromSlash(refName))
+		refBytes, refExists, refErr := readSmallRefFile(entry.looseRefPath)
+		if refErr != nil {
+			return gitHeadCacheEntry{}, false
+		}
+		if refExists && strings.HasPrefix(strings.TrimSpace(string(refBytes)), "ref: ") {
+			return gitHeadCacheEntry{}, false
+		}
+		entry.looseRefExists = refExists
+		entry.looseRefBytes = refBytes
+	} else if len(line) != 40 && len(line) != 64 {
+		return gitHeadCacheEntry{}, false
+	}
+	packedStat, err := statFileSig(entry.packedRefsPath, false)
+	if err != nil {
+		return gitHeadCacheEntry{}, false
+	}
+	entry.packedRefsStat = packedStat
+	return entry, true
+}
+
+func (e gitHeadCacheEntry) validOnDisk() bool {
+	if e.cwdPath != "" {
+		cwdStat, err := statFileSig(e.cwdPath, true)
+		if err != nil || cwdStat != e.cwdStat {
+			return false
+		}
+		cwdDotGitStat, err := statFileSig(e.cwdDotGitPath, true)
+		if err != nil || cwdDotGitStat != e.cwdDotGitStat {
+			return false
+		}
+	}
+	dotGitStat, err := statFileSig(e.dotGitPath, true)
+	if err != nil || dotGitStat != e.dotGitStat {
+		return false
+	}
+	headBytes, headExists, err := readSmallRefFile(e.headPath)
+	if err != nil || !headExists || !bytes.Equal(headBytes, e.headBytes) {
+		return false
+	}
+	if e.looseRefPath != "" {
+		refBytes, refExists, err := readSmallRefFile(e.looseRefPath)
+		if err != nil || refExists != e.looseRefExists || !bytes.Equal(refBytes, e.looseRefBytes) {
+			return false
+		}
+	}
+	packedStat, err := statFileSig(e.packedRefsPath, false)
+	if err != nil || packedStat != e.packedRefsStat {
+		return false
+	}
+	return true
+}
+
+func (s *Server) invalidateGitDirCaches() {
+	s.gitHeadCacheMu.Lock()
+	clear(s.gitHeadCache)
+	s.gitHeadCacheMu.Unlock()
+
+	s.workspaceGitMu.Lock()
+	clear(s.workspaceGitCache)
+	s.workspaceGitMu.Unlock()
+
+	s.fileSearchCacheMu.Lock()
+	clear(s.fileSearchCache)
+	s.fileSearchCacheMu.Unlock()
+}
+
+func (s *Server) cachedGitHead(cwd string) (domain.GitStatus, bool) {
+	s.gitHeadCacheMu.Lock()
+	entry, ok := s.gitHeadCache[cwd]
+	s.gitHeadCacheMu.Unlock()
+	if !ok {
+		return domain.GitStatus{}, false
+	}
+	if entry.validOnDisk() {
+		return entry.status, true
+	}
+	s.gitHeadCacheMu.Lock()
+	delete(s.gitHeadCache, cwd)
+	s.gitHeadCacheMu.Unlock()
+	return domain.GitStatus{}, false
+}
+
+func (s *Server) storeGitHeadCache(cwd string, status domain.GitStatus, gitDir string) {
+	entry, ok := captureGitHeadCache(cwd, status, gitDir)
+	if !ok {
+		return
+	}
+	s.gitHeadCacheMu.Lock()
+	if s.gitHeadCache == nil {
+		s.gitHeadCache = make(map[string]gitHeadCacheEntry, 8)
+	} else if len(s.gitHeadCache) >= 64 {
+		clear(s.gitHeadCache)
+	}
+	s.gitHeadCache[cwd] = entry
+	s.gitHeadCacheMu.Unlock()
+}
+
+func needsGitContextDetection(status domain.GitStatus, observedDir string, sessions []domain.Session) bool {
+	for _, session := range sessions {
+		if session.ContextChanged {
+			continue
+		}
+		if session.GitBranch == "" && session.GitHead == "" {
+			if session.Context.CWD != observedDir || firstImportedExecution(session) {
+				continue
+			}
+			return true
+		}
+		if session.Context.Repository != "" {
+			if session.Context.Repository != status.Checkout {
+				continue
+			}
+		} else if session.Context.CWD != observedDir {
+			continue
+		}
+		if session.GitBranch != status.Branch || (session.GitBranch == "" && session.GitHead != status.Head) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) checkGitContexts() error {
-	s.dispatchMu.Lock()
-	defer s.dispatchMu.Unlock()
 	snapshot, err := s.store.Snapshot()
 	if err != nil {
 		return err
@@ -839,14 +1091,27 @@ func (s *Server) checkGitContexts() error {
 			continue
 		}
 		seen[key] = true
-		status, e := s.readGitOutsideDispatch(s.ctx, session.Context.CWD, false)
-		if e != nil {
+		cwd := session.Context.CWD
+		status, ok := s.cachedGitHead(cwd)
+		if !ok {
+			var gitDir string
+			var e error
+			status, gitDir, e = readGitStatusWithDir(s.ctx, cwd, false)
+			if e != nil {
+				continue
+			}
+			if status.Applicable && gitDir != "" {
+				s.storeGitHeadCache(cwd, status, gitDir)
+			}
+		}
+		if !status.Applicable || !needsGitContextDetection(status, cwd, snapshot.Sessions) {
 			continue
 		}
-		if status.Applicable {
-			if err = s.detectGitContext(status, session.Context.CWD, snapshot.Sessions); err != nil {
-				return err
-			}
+		s.dispatchMu.Lock()
+		err = s.detectGitContext(status, cwd, snapshot.Sessions)
+		s.dispatchMu.Unlock()
+		if err != nil {
+			return err
 		}
 	}
 	return nil

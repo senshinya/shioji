@@ -54,6 +54,7 @@ type imageMarkupEditorState struct {
 	Drawing        *markup.Annotation
 	PendingTextPos *markup.Point
 	PendingText    string
+	Loading        bool
 	Saving         bool
 	Error          string
 	CanvasRect     n.Rect
@@ -83,6 +84,7 @@ func (v *View) openImageMarkupEditor(draftKey string, a domain.Attachment) {
 			doc = sc.Doc.Clone()
 		}
 	}
+	var readPath string
 	if len(baseBytes) == 0 {
 		if v.StatePath == "" {
 			return
@@ -92,35 +94,82 @@ func (v *View) openImageMarkupEditor(draftKey string, a domain.Attachment) {
 			v.Model.Error = "无法读取本地待发图片进行标注"
 			return
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			v.Model.Error = "读取图片失败：" + err.Error()
-			return
-		}
-		baseBytes = raw
+		readPath = path
 		baseName = a.Name
 		doc = markup.NewDocument(a.ID)
 	}
-	src, _, err := image.Decode(bytes.NewReader(baseBytes))
-	if err != nil {
-		v.Model.Error = "解析图片失败：" + err.Error()
-		return
-	}
-	b := src.Bounds()
-	nrgba := markup.RenderToImage(src, markup.NewDocument(a.ID))
-	v.imageMarkupModal = &imageMarkupEditorState{
+	ed := &imageMarkupEditorState{
 		DraftKey:     draftKey,
 		AttachmentID: a.ID,
 		BaseBytes:    baseBytes,
 		BaseName:     baseName,
-		BaseImage:    n.NewBitmap(nrgba),
-		ImgWidth:     b.Dx(),
-		ImgHeight:    b.Dy(),
 		Doc:          doc,
 		ActiveTool:   markup.ToolArrow,
 		ActiveColor:  markup.Palette[0],
 		StrokeWidth:  0.008,
 	}
+	decodeImage := func(raw []byte) (n.ImageSource, int, int, error) {
+		src, _, err := image.Decode(bytes.NewReader(raw))
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("解析图片失败：%w", err)
+		}
+		b := src.Bounds()
+		nrgba := markup.RenderToImage(src, markup.NewDocument(a.ID))
+		return n.NewBitmap(nrgba), b.Dx(), b.Dy(), nil
+	}
+	if v.Controller != nil {
+		ed.Loading = true
+		v.imageMarkupModal = ed
+		v.Controller.AttachmentTask(func() app.Update {
+			raw := baseBytes
+			var err error
+			if len(raw) == 0 {
+				raw, err = os.ReadFile(readPath)
+				if err != nil {
+					err = fmt.Errorf("读取图片失败：%w", err)
+				}
+			}
+			var bmp n.ImageSource
+			var w, h int
+			if err == nil {
+				bmp, w, h, err = decodeImage(raw)
+			}
+			return func(*app.Model) {
+				if v.imageMarkupModal != ed {
+					return
+				}
+				ed.Loading = false
+				if err != nil {
+					v.imageMarkupModal = nil
+					v.Model.Error = err.Error()
+					return
+				}
+				ed.BaseBytes = raw
+				ed.BaseImage = bmp
+				ed.ImgWidth = w
+				ed.ImgHeight = h
+			}
+		})
+		return
+	}
+	if len(baseBytes) == 0 {
+		raw, err := os.ReadFile(readPath)
+		if err != nil {
+			v.Model.Error = "读取图片失败：" + err.Error()
+			return
+		}
+		baseBytes = raw
+	}
+	bmp, w, h, err := decodeImage(baseBytes)
+	if err != nil {
+		v.Model.Error = err.Error()
+		return
+	}
+	ed.BaseBytes = baseBytes
+	ed.BaseImage = bmp
+	ed.ImgWidth = w
+	ed.ImgHeight = h
+	v.imageMarkupModal = ed
 }
 
 func (v *View) commitImageMarkup(ed *imageMarkupEditorState) {
@@ -150,6 +199,9 @@ func (v *View) commitImageMarkup(ed *imageMarkupEditorState) {
 
 	applyResult := func(newAtt domain.Attachment, err error) {
 		ed.Saving = false
+		if v.imageMarkupModal != ed {
+			return
+		}
 		if err != nil {
 			ed.Error = err.Error()
 			return
@@ -283,10 +335,10 @@ func (v *View) imageMarkupDialog(c *n.Context, t *n.Theme) {
 
 				n.Spacer(c).Grow(1)
 
-				if iconButton(c.Key("markup-undo"), markupUndoIcon, "撤销上一步").Disabled(len(ed.Doc.Annotations) == 0).Clicked() {
+				if iconButton(c.Key("markup-undo"), markupUndoIcon, "撤销上一步").Disabled(ed.Loading || ed.Saving || len(ed.Doc.Annotations) == 0).Clicked() {
 					ed.Doc.Annotations = ed.Doc.Annotations[:len(ed.Doc.Annotations)-1]
 				}
-				if ghost(c.Key("markup-clear"), "清空").Height(26).FontSize(12).Disabled(len(ed.Doc.Annotations) == 0).Clicked() {
+				if ghost(c.Key("markup-clear"), "清空").Height(26).FontSize(12).Disabled(ed.Loading || ed.Saving || len(ed.Doc.Annotations) == 0).Clicked() {
 					ed.Doc.Annotations = nil
 				}
 			})
@@ -336,6 +388,9 @@ func (v *View) imageMarkupDialog(c *n.Context, t *n.Theme) {
 				}
 			})
 			canvas.HandleInput(func(ev n.InputEvent) bool {
+				if ed.Loading || ed.Saving || ed.BaseImage == nil {
+					return false
+				}
 				switch ev.Kind {
 				case n.InputPointerDown:
 					pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.X, ev.Y)
@@ -416,10 +471,12 @@ func (v *View) imageMarkupDialog(c *n.Context, t *n.Theme) {
 					v.imageMarkupModal = nil
 				}
 				applyLabel := "完成标注"
-				if ed.Saving {
+				if ed.Loading {
+					applyLabel = "正在载入…"
+				} else if ed.Saving {
 					applyLabel = "正在生成…"
 				}
-				if control(c.Key("markup-apply"), 6).Height(28).PaddingX(14).Background(t.SurfacePressed).Disabled(ed.Saving).Label("完成标注").Children(func() {
+				if control(c.Key("markup-apply"), 6).Height(28).PaddingX(14).Background(t.SurfacePressed).Disabled(ed.Loading || ed.Saving).Label("完成标注").Children(func() {
 					n.Text(c, applyLabel).FontSize(12).FontWeight(500).TextColor(t.Text)
 				}).Clicked() {
 					v.commitImageMarkup(ed)

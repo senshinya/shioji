@@ -32,6 +32,9 @@ type workspaceFilesState struct {
 	ViewerContent *protocol.WorkspaceFileContent
 	ViewerLoading bool
 	ViewerError   string
+	ViewerList    n.ListState
+	cachedSource  string
+	cachedLines   []string
 
 	// Read-only line selection for inserting inline comments into the composer.
 	SelectStartLine int
@@ -118,6 +121,9 @@ func (v *View) openWorkspaceFileReadOnly(state *changesState, relPath string) {
 	fb.ViewerLoading = true
 	fb.ViewerError = ""
 	fb.ViewerContent = nil
+	fb.ViewerList = n.ListState{}
+	fb.cachedSource = ""
+	fb.cachedLines = nil
 	fb.SelectStartLine, fb.SelectEndLine = 0, 0
 	fb.CommentOpen = false
 	fb.CommentDraft = ""
@@ -151,6 +157,8 @@ func (v *View) openWorkspaceFileReadOnly(state *changesState, relPath string) {
 				return
 			}
 			fb.ViewerContent = &content
+			fb.cachedSource = ""
+			fb.cachedLines = nil
 			fb.ViewerError = ""
 		},
 	})
@@ -435,40 +443,42 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 				if fb.ViewerContent.Truncated {
 					n.Text(c, "文件超过 512 KiB，当前仅显示前部只读内容。").Padding(6, 12).FontSize(11).TextColor(t.TextMuted)
 				}
-				lines := strings.Split(fb.ViewerContent.Content, "\n")
+				if fb.cachedSource != fb.ViewerContent.Content || len(fb.cachedLines) == 0 {
+					fb.cachedSource = fb.ViewerContent.Content
+					fb.cachedLines = strings.Split(fb.ViewerContent.Content, "\n")
+				}
+				lines := fb.cachedLines
 				selStart, selEnd := fb.SelectStartLine, fb.SelectEndLine
 				if selEnd < selStart {
 					selStart, selEnd = selEnd, selStart
 				}
-				n.Scroll(c.Key("workspace-file-scroll")).Fill().Children(func() {
-					n.Column(c).FillWidth().Padding(6, 0).Children(func() {
-						for idx, line := range lines {
-							lineNo := idx + 1
-							selected := selStart > 0 && lineNo >= selStart && lineNo <= selEnd
-							row := n.Row(c.Key(fmt.Sprintf("fl:%d", lineNo))).FillWidth().Padding(0, 10, 0, 8).Gap(8).AlignItems(n.Start)
-							if selected {
-								row.Background(t.SurfacePressed)
+				n.List(c.Key("workspace-file-scroll"), &fb.ViewerList, len(lines), func(idx int) {
+					line := lines[idx]
+					lineNo := idx + 1
+					selected := selStart > 0 && lineNo >= selStart && lineNo <= selEnd
+					row := n.Row(c.Key(fmt.Sprintf("fl:%d", lineNo))).FillWidth().Padding(0, 10, 0, 8).Gap(8).AlignItems(n.Start)
+					if selected {
+						row.Background(t.SurfacePressed)
+					}
+					row.Children(func() {
+						gutter := n.ButtonBase(c.Key(fmt.Sprintf("fg:%d", lineNo))).Width(34).Shrink(0).Justify(n.End).Label(fmt.Sprintf("选择第 %d 行", lineNo)).Children(func() {
+							n.Text(c, fmt.Sprintf("%d", lineNo)).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+						})
+						if gutter.Clicked() {
+							if fb.SelectStartLine > 0 && fb.SelectStartLine == fb.SelectEndLine && lineNo != fb.SelectStartLine {
+								fb.SelectEndLine = lineNo
+							} else {
+								fb.SelectStartLine = lineNo
+								fb.SelectEndLine = lineNo
 							}
-							row.Children(func() {
-								gutter := n.ButtonBase(c.Key(fmt.Sprintf("fg:%d", lineNo))).Width(34).Shrink(0).Justify(n.End).Label(fmt.Sprintf("选择第 %d 行", lineNo)).Children(func() {
-									n.Text(c, fmt.Sprintf("%d", lineNo)).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
-								})
-								if gutter.Clicked() {
-									if fb.SelectStartLine > 0 && fb.SelectStartLine == fb.SelectEndLine && lineNo != fb.SelectStartLine {
-										fb.SelectEndLine = lineNo
-									} else {
-										fb.SelectStartLine = lineNo
-										fb.SelectEndLine = lineNo
-									}
-								}
-								n.Text(c, line).Grow(1).MinWidth(0).Font(v.Model.Preferences.CodeFont).FontSize(12).FixedLineHeight(18).TextColor(t.Text).Selectable()
-							})
 						}
+						n.Text(c, line).Grow(1).MinWidth(0).Font(v.Model.Preferences.CodeFont).FontSize(12).FixedLineHeight(18).TextColor(t.Text).Selectable()
 					})
-				})
+				}).Fill().Padding(6, 0)
 			})
 			if closing {
 				fb.SelectedPath = ""
+				fb.ViewerList = n.ListState{}
 				fb.CommentOpen = false
 				fb.SelectStartLine, fb.SelectEndLine = 0, 0
 			}

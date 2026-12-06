@@ -45,6 +45,7 @@ type Normalizer struct {
 	retries           map[string]domain.Item
 	totals            map[string]wire.Counters
 	usage             map[string]turnUsage
+	completedTurns    []string
 }
 
 // Missing usage and a reported zero are different observations. Baseline
@@ -76,6 +77,31 @@ func (n *Normalizer) Bind(thread, session string, fresh bool) {
 		n.totals[thread] = wire.Counters{Input: &z, Output: &z, Cached: &z}
 	}
 }
+func (n *Normalizer) rememberCompletedTurn(turnID string) {
+	if turnID == "" {
+		return
+	}
+	const keepCompletedTurns = 4
+	n.completedTurns = append(n.completedTurns, turnID)
+	for len(n.completedTurns) > keepCompletedTurns {
+		old := n.completedTurns[0]
+		n.completedTurns = n.completedTurns[1:]
+		if _, active := n.activeTurnThreads[old]; active {
+			continue
+		}
+		prefix := old + "/"
+		for key, item := range n.items {
+			if strings.HasPrefix(key, prefix) && item.Final {
+				delete(n.items, key)
+			}
+		}
+		delete(n.turns, old)
+		delete(n.usage, old)
+		delete(n.retries, old)
+		delete(n.hookStopReasons, old)
+	}
+}
+
 func sourceKey(thread string, id json.RawMessage) string { return thread + ":" + string(id) }
 func itemKey(turn, item string) string                   { return turn + "/" + item }
 func bounded(s string) string {
@@ -102,12 +128,16 @@ func difference(end, start *int64) *int64 {
 	return &v
 }
 func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	var m wire.Message
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, nil, err
 	}
+	return n.FeedMessage(m)
+}
+
+func (n *Normalizer) FeedMessage(m wire.Message) ([]domain.Event, []byte, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	var p wire.Params
 	if err := json.Unmarshal(m.Params, &p); err != nil {
 		return nil, nil, err
@@ -401,6 +431,7 @@ func (n *Normalizer) Feed(data []byte) ([]domain.Event, []byte, error) {
 			delete(n.activeTurnThreads, t.ID)
 			delete(n.items, "codex:rerouted:"+t.ID)
 			n.clearAgentStreamsWithPrefix(t.ID + "/")
+			n.rememberCompletedTurn(t.ID)
 			if retry, ok := n.retries[t.ID]; ok {
 				delete(n.retries, t.ID)
 				if retry.Final {

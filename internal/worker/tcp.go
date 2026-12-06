@@ -34,5 +34,5 @@ func (s *Server) serveTCP(conn net.Conn, codec *protocol.Codec, f protocol.Frame
 		return
 	}
 	conn.SetDeadline(time.Time{})
-	portforward.Relay(s.ctx, conn, remote)
+	portforward.Relay(s.ctx, codec.UnwrapConn(conn), remote)
 }

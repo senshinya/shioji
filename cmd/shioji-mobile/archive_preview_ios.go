@@ -273,8 +273,9 @@ func (a *mobileApp) startArchiveConversationPreview(owner *mygo.Window, location
 			}
 		}
 		if remote {
+			pool := a.splitRoot().sshPool
 			go func() {
-				read, cancel := context.WithTimeout(ctx, sessionCatalogTimeout)
+				read, cancel := context.WithTimeout(mobileclient.WithSSHPool(ctx, pool), sessionCatalogTimeout)
 				defer cancel()
 				page, err := mobileclient.ReadDeviceSessionHistory(read, device, signer, route, location, query)
 				mygo.RunOnMain(func() { apply(page, err) })

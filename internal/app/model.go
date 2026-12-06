@@ -555,10 +555,14 @@ func conversationGeneration(snapshot domain.Snapshot, epoch string) string {
 func (m *Model) ApplyEvent(e domain.Event) error { return m.applyEvent(e, true) }
 
 func (m *Model) applyEvent(e domain.Event, live bool) error {
+	return m.applyEventMode(e, live, false)
+}
+
+func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 	if e.Sequence <= m.Sequence {
 		return nil
 	}
-	if e.Sequence != m.Sequence+1 {
+	if !coalesced && e.Sequence != m.Sequence+1 {
 		return errors.New("event gap: snapshot required")
 	}
 	if m.sourceConnection != "" {
@@ -736,8 +740,8 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 		}
 		if e.Item != nil && historyAcceptsItem(detail, *e.Item) {
 			found := false
-			for i, item := range detail.Items {
-				if item.ID == e.Item.ID {
+			for i := len(detail.Items) - 1; i >= 0; i-- {
+				if detail.Items[i].ID == e.Item.ID {
 					detail.Items[i] = *e.Item
 					found = true
 					break
@@ -745,12 +749,13 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 			}
 			if !found {
 				position := len(detail.Items)
-				if e.Item.Order > 0 {
-					for i, item := range detail.Items {
-						if item.Order > e.Item.Order {
-							position = i
+				if e.Item.Order > 0 && position > 0 && detail.Items[position-1].Order > e.Item.Order {
+					for i := position - 1; i >= 0; i-- {
+						if detail.Items[i].Order <= e.Item.Order {
+							position = i + 1
 							break
 						}
+						position = i
 					}
 				}
 				detail.Items = slices.Insert(detail.Items, position, *e.Item)
@@ -758,8 +763,8 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 		}
 		if e.Request != nil {
 			found := false
-			for i, r := range detail.Requests {
-				if r.ID == e.Request.ID {
+			for i := len(detail.Requests) - 1; i >= 0; i-- {
+				if detail.Requests[i].ID == e.Request.ID {
 					detail.Requests[i] = *e.Request
 					found = true
 					break
@@ -771,8 +776,8 @@ func (m *Model) applyEvent(e domain.Event, live bool) error {
 		}
 		if e.Turn != nil {
 			found := false
-			for i, t := range detail.Turns {
-				if t.ID == e.Turn.ID {
+			for i := len(detail.Turns) - 1; i >= 0; i-- {
+				if detail.Turns[i].ID == e.Turn.ID {
 					detail.Turns[i] = *e.Turn
 					found = true
 					break

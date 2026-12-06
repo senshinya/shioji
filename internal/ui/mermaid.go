@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"sync"
@@ -14,6 +15,76 @@ import (
 
 // At most two isolated render jobs, including their converters, across panes.
 var mermaidSlots = make(chan struct{}, 2)
+
+const (
+	globalMermaidMaxEntries = 48
+	globalMermaidMaxBytes   = 16 << 20
+)
+
+type globalMermaidKey struct {
+	source string
+	dark   bool
+}
+
+type globalMermaidItem struct {
+	key   globalMermaidKey
+	image *n.SVG
+	bytes int
+}
+
+var globalMermaidLRU struct {
+	mu    sync.Mutex
+	ll    *list.List
+	items map[globalMermaidKey]*list.Element
+	bytes int
+}
+
+func lookupGlobalMermaid(source string, dark bool) (*n.SVG, int, bool) {
+	globalMermaidLRU.mu.Lock()
+	defer globalMermaidLRU.mu.Unlock()
+	if globalMermaidLRU.items == nil {
+		return nil, 0, false
+	}
+	el, ok := globalMermaidLRU.items[globalMermaidKey{source: source, dark: dark}]
+	if !ok {
+		return nil, 0, false
+	}
+	globalMermaidLRU.ll.MoveToFront(el)
+	item := el.Value.(*globalMermaidItem)
+	return item.image, item.bytes, true
+}
+
+func storeGlobalMermaid(source string, dark bool, image *n.SVG, size int) {
+	if image == nil || size <= 0 || size > globalMermaidMaxBytes {
+		return
+	}
+	globalMermaidLRU.mu.Lock()
+	defer globalMermaidLRU.mu.Unlock()
+	if globalMermaidLRU.ll == nil {
+		globalMermaidLRU.ll = list.New()
+		globalMermaidLRU.items = make(map[globalMermaidKey]*list.Element, globalMermaidMaxEntries)
+	}
+	key := globalMermaidKey{source: source, dark: dark}
+	if el, ok := globalMermaidLRU.items[key]; ok {
+		item := el.Value.(*globalMermaidItem)
+		globalMermaidLRU.bytes += size - item.bytes
+		item.image, item.bytes = image, size
+		globalMermaidLRU.ll.MoveToFront(el)
+	} else {
+		item := &globalMermaidItem{key: key, image: image, bytes: size}
+		globalMermaidLRU.items[key] = globalMermaidLRU.ll.PushFront(item)
+		globalMermaidLRU.bytes += size
+	}
+	for globalMermaidLRU.ll.Len() > globalMermaidMaxEntries || globalMermaidLRU.bytes > globalMermaidMaxBytes {
+		back := globalMermaidLRU.ll.Back()
+		if back == nil {
+			break
+		}
+		ev := globalMermaidLRU.ll.Remove(back).(*globalMermaidItem)
+		delete(globalMermaidLRU.items, ev.key)
+		globalMermaidLRU.bytes -= ev.bytes
+	}
+}
 
 type mermaidEntry struct {
 	image         *n.SVG
@@ -65,6 +136,13 @@ func (m *mermaidCache) request(c *n.Context, source string, dark bool) (*n.SVG, 
 	}
 	entry := m.entries[source]
 	if entry == nil {
+		if image, size, ok := lookupGlobalMermaid(source, dark); ok {
+			if len(m.entries) < 32 && m.bytes+size <= 16<<20 {
+				m.entries[source] = &mermaidEntry{image: image, done: true}
+				m.bytes += size
+			}
+			return image, "", true
+		}
 		if len(m.entries) >= 32 {
 			return nil, "图表数量超出本次预览范围", true
 		}
@@ -91,6 +169,9 @@ func (m *mermaidCache) request(c *n.Context, source string, dark bool) (*n.SVG, 
 		var image *n.SVG
 		if err == nil {
 			image, err = n.ParseSVG(data)
+		}
+		if err == nil && image != nil {
+			storeGlobalMermaid(source, dark, image, len(data))
 		}
 		m.mu.Lock()
 		if ctx.Err() != nil {

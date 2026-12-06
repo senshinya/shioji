@@ -31,7 +31,11 @@ func SearchDevice(ctx context.Context, device SavedDevice, preferred Endpoint, s
 	})
 }
 
+const happyEyeballsStagger = 300 * time.Millisecond
+
 // readVerifiedDevice retries only read paths with the saved worker identity.
+// When multiple routes are configured, it uses staggered Happy-Eyeballs dialing
+// (300ms stagger) so a blackholed LAN/direct route does not stall fallback to Tailnet.
 func readVerifiedDevice[T any](ctx context.Context, device SavedDevice, preferred Endpoint, signer ssh.Signer, route RouteDial,
 	read func(context.Context, *protocol.Client, Endpoint) (T, error),
 ) (T, error) {
@@ -40,43 +44,155 @@ func readVerifiedDevice[T any](ctx context.Context, device SavedDevice, preferre
 	if deviceID == "" {
 		return zero, errors.New("执行设备尚未验证")
 	}
-	routes := slices.Clone(device.Endpoints())
-	if index := slices.Index(routes, preferred); index > 0 {
-		routes[0], routes[index] = routes[index], routes[0]
+	allRoutes := slices.Clone(device.Endpoints())
+	if index := slices.Index(allRoutes, preferred); index > 0 {
+		allRoutes[0], allRoutes[index] = allRoutes[index], allRoutes[0]
+	}
+	routes := make([]Endpoint, 0, len(allRoutes))
+	for _, endpoint := range allRoutes {
+		if endpoint.DeviceID == deviceID {
+			routes = append(routes, endpoint)
+		}
+	}
+	if len(routes) == 0 {
+		return zero, errors.New("没有已验证的连接路径")
 	}
 	pool := sshPoolFromContext(ctx)
-	var lastErr error
-	for _, endpoint := range routes {
-		if endpoint.DeviceID != deviceID {
-			continue
-		}
-		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		client, err := protocol.Dial(dialCtx, func(ctx context.Context) (net.Conn, error) {
+	dialOne := func(dctx context.Context, endpoint Endpoint) (*protocol.Client, error) {
+		dialCtx, cancel := context.WithTimeout(dctx, 10*time.Second)
+		defer cancel()
+		return protocol.Dial(dialCtx, func(cctx context.Context) (net.Conn, error) {
 			if pool != nil {
-				return pool.DialRoute(ctx, endpoint, signer, route)
+				return pool.DialRoute(cctx, endpoint, signer, route)
 			}
-			return endpoint.DialRoute(ctx, signer, route)
+			return endpoint.DialRoute(cctx, signer, route)
 		}, deviceID)
-		cancel()
+	}
+	isNetworkReadErr := func(err error) bool {
+		var networkErr net.Error
+		return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, io.ErrClosedPipe) || errors.As(err, &networkErr)
+	}
+	if len(routes) == 1 {
+		client, err := dialOne(ctx, routes[0])
+		if err != nil {
+			return zero, err
+		}
+		result, queryErr := read(ctx, client, routes[0])
+		client.Close()
+		return result, queryErr
+	}
+
+	type routeAttempt struct {
+		idx      int
+		endpoint Endpoint
+		client   *protocol.Client
+		err      error
+	}
+	raceCtx, cancelRace := context.WithCancel(ctx)
+	defer cancelRace()
+	results := make(chan routeAttempt, len(routes))
+	launched := 0
+	launch := func(idx int) {
+		ep := routes[idx]
+		launched++
+		go func() {
+			client, err := dialOne(raceCtx, ep)
+			if err == nil && raceCtx.Err() != nil {
+				client.Close()
+				client = nil
+				err = raceCtx.Err()
+			}
+			results <- routeAttempt{idx: idx, endpoint: ep, client: client, err: err}
+		}()
+	}
+
+	launch(0)
+	stagger := time.NewTimer(happyEyeballsStagger)
+	defer stagger.Stop()
+	completed := 0
+	var lastErr error
+	recordErr := func(err error) {
 		if err == nil {
-			result, queryErr := read(ctx, client, endpoint)
-			client.Close()
-			if queryErr == nil {
-				return result, nil
-			}
-			// An RPC rejection or identity mismatch must surface as-is.
-			var networkErr net.Error
-			if !errors.Is(queryErr, io.EOF) && !errors.Is(queryErr, io.ErrUnexpectedEOF) &&
-				!errors.Is(queryErr, io.ErrClosedPipe) && !errors.As(queryErr, &networkErr) {
-				return zero, queryErr
-			}
-			err = queryErr
+			return
 		}
 		if !errors.Is(lastErr, tailnet.ErrTailnetStarting) || errors.Is(err, tailnet.ErrTailnetStarting) {
 			lastErr = err
 		}
-		if ctx.Err() != nil {
+	}
+	closeRemaining := func(pending int) {
+		cancelRace()
+		if pending <= 0 {
+			return
+		}
+		go func() {
+			for i := 0; i < pending; i++ {
+				att := <-results
+				if att.client != nil {
+					att.client.Close()
+				}
+			}
+		}()
+	}
+
+	for completed < len(routes) {
+		var staggerCh <-chan time.Time
+		if launched < len(routes) {
+			staggerCh = stagger.C
+		}
+		select {
+		case <-ctx.Done():
+			closeRemaining(launched - completed)
 			return zero, ctx.Err()
+		case <-staggerCh:
+			if launched < len(routes) {
+				launch(launched)
+				if launched < len(routes) {
+					stagger.Reset(happyEyeballsStagger)
+				}
+			}
+		case att := <-results:
+			completed++
+			if att.err != nil {
+				recordErr(att.err)
+				if launched < len(routes) {
+					// Previous route failed early; immediately kick off the next one.
+					if !stagger.Stop() {
+						select {
+						case <-stagger.C:
+						default:
+						}
+					}
+					launch(launched)
+					if launched < len(routes) {
+						stagger.Reset(happyEyeballsStagger)
+					}
+				}
+				continue
+			}
+			result, queryErr := read(ctx, att.client, att.endpoint)
+			att.client.Close()
+			if queryErr == nil {
+				closeRemaining(launched - completed)
+				return result, nil
+			}
+			if !isNetworkReadErr(queryErr) {
+				closeRemaining(launched - completed)
+				return zero, queryErr
+			}
+			recordErr(queryErr)
+			if launched < len(routes) {
+				if !stagger.Stop() {
+					select {
+					case <-stagger.C:
+					default:
+					}
+				}
+				launch(launched)
+				if launched < len(routes) {
+					stagger.Reset(happyEyeballsStagger)
+				}
+			}
 		}
 	}
 	if lastErr == nil {

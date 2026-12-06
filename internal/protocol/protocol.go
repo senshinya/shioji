@@ -2,6 +2,8 @@
 package protocol
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -65,7 +67,9 @@ const Major = 2
 // Minor 67 adds mid-session cross-Agent switching with bounded context handoff and history tools.
 // Minor 68 adds AI title regeneration, read-only workspace file browsing, same-device session references,
 // ephemeral read-only side-chat (/btw), idle session workspace migration, and worktree automation.
-const Minor = 68
+// Minor 69 adds backward-compatible optional Zstd wire compression, server-push event streaming,
+// and binary attachment/file streaming with resume and workspace-scoped deduplication.
+const Minor = 69
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -145,42 +149,103 @@ type BackgroundStopInput struct {
 const MaxFrame = 1 << 20
 
 type Frame struct {
-	TCPStreamVersion      int                 `json:"tcpStreamVersion,omitempty"`
-	TerminalStreamVersion int                 `json:"terminalStreamVersion,omitempty"`
-	Worker                *domain.WorkerBuild `json:"worker,omitempty"`
-	Type                  string              `json:"type"`
-	Major                 int                 `json:"major,omitempty"`
-	Minor                 int                 `json:"minor,omitempty"`
-	Nonce                 string              `json:"nonce,omitempty"`
-	DeviceID              string              `json:"deviceId,omitempty"`
-	Generation            string              `json:"generation,omitempty"`
-	Epoch                 string              `json:"epoch,omitempty"`
-	ID                    string              `json:"id,omitempty"`
-	Method                string              `json:"method,omitempty"`
-	Body                  json.RawMessage     `json:"body,omitempty"`
-	ErrorCode             string              `json:"errorCode,omitempty"`
-	Error                 string              `json:"error,omitempty"`
+	TCPStreamVersion        int                 `json:"tcpStreamVersion,omitempty"`
+	TerminalStreamVersion   int                 `json:"terminalStreamVersion,omitempty"`
+	EventStreamVersion      int                 `json:"eventStreamVersion,omitempty"`
+	AttachmentStreamVersion int                 `json:"attachmentStreamVersion,omitempty"`
+	Compress                string              `json:"compress,omitempty"`
+	Worker                  *domain.WorkerBuild `json:"worker,omitempty"`
+	Type                    string              `json:"type"`
+	Major                   int                 `json:"major,omitempty"`
+	Minor                   int                 `json:"minor,omitempty"`
+	Nonce                   string              `json:"nonce,omitempty"`
+	DeviceID                string              `json:"deviceId,omitempty"`
+	Generation              string              `json:"generation,omitempty"`
+	Epoch                   string              `json:"epoch,omitempty"`
+	ID                      string              `json:"id,omitempty"`
+	Method                  string              `json:"method,omitempty"`
+	Body                    json.RawMessage     `json:"body,omitempty"`
+	ErrorCode               string              `json:"errorCode,omitempty"`
+	Error                   string              `json:"error,omitempty"`
 }
 type Codec struct {
-	r io.Reader
-	w io.Writer
+	br   *bufio.Reader
+	w    io.Writer
+	zstd bool
 }
 
-func NewCodec(r io.Reader, w io.Writer) *Codec { return &Codec{r: r, w: w} }
+func NewCodec(r io.Reader, w io.Writer) *Codec {
+	return &Codec{br: bufio.NewReaderSize(r, 32<<10), w: w}
+}
+
+// EnableZstd activates optional per-frame Zstd wire compression after handshake negotiation.
+func (c *Codec) EnableZstd() { c.zstd = true }
+
+// ZstdEnabled reports whether Zstd wire compression is active on this codec.
+func (c *Codec) ZstdEnabled() bool { return c.zstd }
+
+type prefixConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (p *prefixConn) Read(b []byte) (int, error) { return p.r.Read(b) }
+
+type prefixHalfCloseConn struct {
+	*prefixConn
+	closeWrite func() error
+}
+
+func (p *prefixHalfCloseConn) CloseWrite() error { return p.closeWrite() }
+
+// UnwrapConn returns conn with any unread bytes buffered inside Codec preserved
+// at the front. Used when upgrading a connection to a raw binary stream.
+func (c *Codec) UnwrapConn(conn net.Conn) net.Conn {
+	if c == nil || c.br == nil {
+		return conn
+	}
+	n := c.br.Buffered()
+	if n == 0 {
+		return conn
+	}
+	rem := make([]byte, n)
+	_, _ = io.ReadFull(c.br, rem)
+	pc := &prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(rem), conn)}
+	if hc, ok := conn.(interface{ CloseWrite() error }); ok {
+		return &prefixHalfCloseConn{prefixConn: pc, closeWrite: hc.CloseWrite}
+	}
+	return pc
+}
+
 func (c *Codec) Read(f *Frame) error {
 	var head [4]byte
-	if _, err := io.ReadFull(c.r, head[:]); err != nil {
+	if _, err := io.ReadFull(c.br, head[:]); err != nil {
 		return err
 	}
-	n := binary.BigEndian.Uint32(head[:])
+	raw := binary.BigEndian.Uint32(head[:])
+	compressed := (raw & frameFlagZstd) != 0
+	n := raw &^ frameFlagZstd
+	if compressed && !c.zstd {
+		return fmt.Errorf("invalid frame length %d", raw)
+	}
 	if n == 0 || n > MaxFrame {
 		return fmt.Errorf("invalid frame length %d", n)
 	}
-	b := make([]byte, n)
-	if _, err := io.ReadFull(c.r, b); err != nil {
+	bp := getFrameBuf(int(n))
+	defer putFrameBuf(bp)
+	b := (*bp)[:n]
+	if _, err := io.ReadFull(c.br, b); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(b, f); err != nil {
+	payload := b
+	if compressed {
+		var err error
+		payload, err = decompressZstdPayload(b, zstdMaxUnpacked)
+		if err != nil {
+			return err
+		}
+	}
+	if err := json.Unmarshal(payload, f); err != nil {
 		return err
 	}
 	if f.Type == "" {
@@ -193,12 +258,27 @@ func (c *Codec) Write(f Frame) error {
 	if err != nil {
 		return err
 	}
-	if len(b) > MaxFrame {
+	payload := b
+	var headerFlag uint32
+	if c.zstd {
+		if len(b) > zstdMaxUnpacked {
+			return errors.New("frame exceeds 4 MiB")
+		}
+		compBuf := getFrameBuf(len(b))
+		defer putFrameBuf(compBuf)
+		if compressed, ok := compressZstdPayload(b, *compBuf); ok {
+			payload = compressed
+			headerFlag = frameFlagZstd
+		}
+	}
+	if len(payload) > MaxFrame {
 		return errors.New("frame exceeds 1 MiB")
 	}
-	frame := make([]byte, 4+len(b))
-	binary.BigEndian.PutUint32(frame[:4], uint32(len(b)))
-	copy(frame[4:], b)
+	frameBuf := getFrameBuf(4 + len(payload))
+	defer putFrameBuf(frameBuf)
+	frame := (*frameBuf)[:4+len(payload)]
+	binary.BigEndian.PutUint32(frame[:4], headerFlag|uint32(len(payload)))
+	copy(frame[4:], payload)
 	return writeAll(c.w, frame)
 }
 func writeAll(w io.Writer, b []byte) error {
@@ -216,15 +296,18 @@ func writeAll(w io.Writer, b []byte) error {
 }
 
 type Client struct {
-	TCPStreamVersion      int
-	TerminalStreamVersion int
-	Worker                *domain.WorkerBuild
-	mu                    sync.Mutex
-	conn                  net.Conn
-	codec                 *Codec
-	DeviceID, Epoch       string
-	Generation            string
-	Minor                 int
+	TCPStreamVersion        int
+	TerminalStreamVersion   int
+	EventStreamVersion      int
+	AttachmentStreamVersion int
+	Compress                string
+	Worker                  *domain.WorkerBuild
+	mu                      sync.Mutex
+	conn                    net.Conn
+	codec                   *Codec
+	DeviceID, Epoch         string
+	Generation              string
+	Minor                   int
 }
 
 // LegacyWorkerError identifies an authenticated endpoint which predates the
@@ -275,7 +358,7 @@ func Connect(ctx context.Context, conn net.Conn, target string) (*Client, error)
 	reset := deadline(ctx, conn)
 	defer reset()
 	nonce := domain.NewID()
-	if err := client.codec.Write(Frame{Type: "hello", Major: Major, Nonce: nonce, DeviceID: target}); err != nil {
+	if err := client.codec.Write(Frame{Type: "hello", Major: Major, Nonce: nonce, DeviceID: target, Compress: CompressZstd}); err != nil {
 		return nil, err
 	}
 	var f Frame
@@ -294,7 +377,13 @@ func Connect(ctx context.Context, conn net.Conn, target string) (*Client, error)
 	client.Minor = f.Minor
 	client.TCPStreamVersion = f.TCPStreamVersion
 	client.TerminalStreamVersion = f.TerminalStreamVersion
+	client.EventStreamVersion = f.EventStreamVersion
+	client.AttachmentStreamVersion = f.AttachmentStreamVersion
+	client.Compress = f.Compress
 	client.Worker = f.Worker
+	if f.Compress == CompressZstd {
+		client.codec.EnableZstd()
+	}
 	return client, nil
 }
 func (c *Client) Close() error { return c.conn.Close() }
@@ -340,17 +429,31 @@ func (c *Client) Call(ctx context.Context, method string, in, out any) error {
 }
 
 // Welcome verifies a fresh connection. Authorization of the underlying transport precedes this.
+// WelcomeOptions declares optional stream handlers implemented by the server.
+// Only servers that dispatch those methods should advertise them so clients
+// cleanly fall back to legacy RPCs against older workers or minimal peers.
+type WelcomeOptions struct {
+	EventStreamVersion      int
+	AttachmentStreamVersion int
+}
+
 func Welcome(conn net.Conn, deviceID string, build ...domain.WorkerBuild) (*Codec, string, error) {
-	return welcome(conn, deviceID, "", build)
+	return welcome(conn, deviceID, "", build, WelcomeOptions{})
 }
 
 // WelcomeWorker carries the worker's journal generation independently of the
 // command connection epoch. Older peers can continue to verify it by snapshot.
 func WelcomeWorker(conn net.Conn, deviceID, generation string, build domain.WorkerBuild) (*Codec, string, error) {
-	return welcome(conn, deviceID, generation, []domain.WorkerBuild{build})
+	return welcome(conn, deviceID, generation, []domain.WorkerBuild{build}, WelcomeOptions{})
 }
 
-func welcome(conn net.Conn, deviceID, generation string, build []domain.WorkerBuild) (*Codec, string, error) {
+// WelcomeWorkerWithOptions performs the worker handshake while advertising
+// optional streaming capabilities implemented by the server.
+func WelcomeWorkerWithOptions(conn net.Conn, deviceID, generation string, build domain.WorkerBuild, opts WelcomeOptions) (*Codec, string, error) {
+	return welcome(conn, deviceID, generation, []domain.WorkerBuild{build}, opts)
+}
+
+func welcome(conn net.Conn, deviceID, generation string, build []domain.WorkerBuild, opts WelcomeOptions) (*Codec, string, error) {
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	defer conn.SetDeadline(time.Time{})
 	c := NewCodec(conn, conn)
@@ -362,11 +465,29 @@ func welcome(conn net.Conn, deviceID, generation string, build []domain.WorkerBu
 		return nil, "", errors.New("handshake rejected")
 	}
 	epoch := domain.NewID()
-	welcome := Frame{TCPStreamVersion: TCPStreamVersion, TerminalStreamVersion: TerminalStreamVersion, Type: "welcome", Major: Major, Minor: Minor, Nonce: hello.Nonce, DeviceID: deviceID, Epoch: epoch, Generation: generation}
+	welcome := Frame{
+		TCPStreamVersion:        TCPStreamVersion,
+		TerminalStreamVersion:   TerminalStreamVersion,
+		EventStreamVersion:      opts.EventStreamVersion,
+		AttachmentStreamVersion: opts.AttachmentStreamVersion,
+		Type:                    "welcome",
+		Major:                   Major,
+		Minor:                   Minor,
+		Nonce:                   hello.Nonce,
+		DeviceID:                deviceID,
+		Epoch:                   epoch,
+		Generation:              generation,
+	}
+	if hello.Compress == CompressZstd {
+		welcome.Compress = CompressZstd
+	}
 	if len(build) > 0 {
 		welcome.Worker = &build[0]
 	}
 	err := c.Write(welcome)
+	if err == nil && welcome.Compress == CompressZstd {
+		c.EnableZstd()
+	}
 	return c, epoch, err
 }
 

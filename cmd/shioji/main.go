@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -35,6 +36,12 @@ func run() error {
 			return fmt.Errorf("invalid diagram helper arguments")
 		}
 		return diagram.Serve(os.Stdin, os.Stdout, os.Args[2])
+	}
+	if diagram.IsDaemonHelper(os.Args[1:]) {
+		if len(os.Args) != 3 {
+			return fmt.Errorf("invalid diagram helper arguments")
+		}
+		return diagram.ServeDaemon(os.Stdin, os.Stdout, os.Args[2])
 	}
 	if background.IsHelper(os.Args[1:]) {
 		return background.RunHelper(os.Args[2:])
@@ -80,6 +87,9 @@ func run() error {
 	mygo.Theme.SetSource(mygo.ThemeSource(model.Preferences.Appearance))
 	mygo.App.WhenReady(func() {
 		view := presentation.New(model, controller, *state)
+		if view.Saver != nil {
+			view.Saver.SetDebounce(350 * time.Millisecond)
+		}
 		settings := presentation.NewSettings(view)
 		settings.AppUpdates = &presentation.AppUpdateControls{Enabled: mygo.Updater.Enabled, Check: updater.CheckForUpdates, AutomaticChecks: updater.AutomaticChecks, SetAutomaticChecks: updater.SetAutomaticChecks}
 		offUpdates := updater.OnChange(settings.Invalidate)

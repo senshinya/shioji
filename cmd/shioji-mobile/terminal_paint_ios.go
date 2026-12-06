@@ -26,7 +26,8 @@ type mobileTerminalRenderer struct {
 	cellH    float32
 	baseline float32
 
-	shaped map[terminalGlyphCacheKey][]ui.Glyph
+	shaped     map[terminalGlyphCacheKey][]ui.Glyph
+	shapedPrev map[terminalGlyphCacheKey][]ui.Glyph
 
 	// Scratch buffers reused across frames on the main thread.
 	runRunes  []rune
@@ -72,6 +73,7 @@ func (tr *mobileTerminalRenderer) ensureMetrics(family string, fontSize, scale f
 	}
 	tr.cellW = max(1/scale, float32(math.Round(float64(maxAdv*scale)))/scale)
 	tr.shaped = make(map[terminalGlyphCacheKey][]ui.Glyph, 128)
+	tr.shapedPrev = nil
 }
 
 func (tr *mobileTerminalRenderer) shapeCached(text string, variant uint8, glyphScale float32) []ui.Glyph {
@@ -86,8 +88,17 @@ func (tr *mobileTerminalRenderer) shapeCached(text string, variant uint8, glyphS
 	if g, ok := tr.shaped[key]; ok {
 		return g
 	}
+	if g, ok := tr.shapedPrev[key]; ok {
+		if len(tr.shaped) >= 1024 {
+			tr.shapedPrev = tr.shaped
+			tr.shaped = make(map[terminalGlyphCacheKey][]ui.Glyph, 128)
+		}
+		tr.shaped[key] = g
+		return g
+	}
 	if len(tr.shaped) >= 1024 {
-		clear(tr.shaped)
+		tr.shapedPrev = tr.shaped
+		tr.shaped = make(map[terminalGlyphCacheKey][]ui.Glyph, 128)
 	}
 	f := tr.fonts[variant&3]
 	f.Size *= glyphScale

@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -75,25 +76,79 @@ final class ComposerPhotoPicker: NSObject, PHPickerViewControllerDelegate, UIAda
 
     private static func load(_ provider: NSItemProvider, name: String) async -> Result<Photo, PluginFailure> {
         let png = provider.hasItemConformingToTypeIdentifier(UTType.png.identifier)
+        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            let streamed: Result<Photo, PluginFailure>? = await withCheckedContinuation { continuation in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+                    guard let url, let cgImage = Self.thumbnailCGImage(from: url) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    guard let encoded = Self.encode(UIImage(cgImage: cgImage), preferPNG: png) else {
+                        continuation.resume(returning: .failure(PluginFailure("PhotoFailed", "无法读取\(name)，或图片超过 8 MiB")))
+                        return
+                    }
+                    continuation.resume(returning: Self.persistEncoded(encoded, name: name))
+                }
+            }
+            if let streamed {
+                return streamed
+            }
+        }
+        return await Self.loadViaUIImage(provider, name: name, preferPNG: png)
+    }
+
+    private static func loadViaUIImage(_ provider: NSItemProvider, name: String, preferPNG: Bool) async -> Result<Photo, PluginFailure> {
         return await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: UIImage.self) { object, _ in
                 guard let image = object as? UIImage else {
                     continuation.resume(returning: .failure(PluginFailure("PhotoFailed", "无法读取\(name)")))
                     return
                 }
-                guard let encoded = Self.encode(image, preferPNG: png) else {
+                guard let encoded = Self.encode(image, preferPNG: preferPNG) else {
                     continuation.resume(returning: .failure(PluginFailure("PhotoFailed", "无法读取\(name)，或图片超过 8 MiB")))
                     return
                 }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent("shioji-photo-" + UUID().uuidString)
-                do {
-                    try encoded.data.write(to: file, options: [.atomic, .completeFileProtection])
-                    continuation.resume(returning: .success(Photo(file: file, name: name + encoded.suffix)))
-                } catch {
-                    continuation.resume(returning: .failure(PluginFailure("PhotoFailed", "无法暂存\(name)")))
-                }
+                continuation.resume(returning: Self.persistEncoded(encoded, name: name))
             }
         }
+    }
+
+    private static func persistEncoded(_ encoded: (data: Data, suffix: String), name: String) -> Result<Photo, PluginFailure> {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("shioji-photo-" + UUID().uuidString)
+        do {
+            try encoded.data.write(to: file, options: [.atomic, .completeFileProtection])
+            return .success(Photo(file: file, name: name + encoded.suffix))
+        } catch {
+            return .failure(PluginFailure("PhotoFailed", "无法暂存\(name)"))
+        }
+    }
+
+    private static func thumbnailCGImage(from url: URL) -> CGImage? {
+        let maxPixels: Double = 16_000_000
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        var maxDimension = 4000
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+           let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+           width > 0, height > 0 {
+            let pixels = width * height
+            if pixels > maxPixels {
+                let scale = sqrt(maxPixels / pixels)
+                maxDimension = max(1, Int(floor(max(width, height) * scale)))
+            } else {
+                maxDimension = max(1, Int(ceil(max(width, height))))
+            }
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 
     static func encode(_ image: UIImage, preferPNG: Bool) -> (data: Data, suffix: String)? {

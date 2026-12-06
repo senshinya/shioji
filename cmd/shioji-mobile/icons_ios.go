@@ -220,7 +220,9 @@ func mobileBreathingInk(p *ui.Painter, ink ui.Color, pulse bool) ui.Color {
 	const period = 1400 * time.Millisecond
 	phase := float64(p.Now().UnixNano()%int64(period)) / float64(period)
 	alpha := .4 + .6*float32((1-math.Cos(2*math.Pi*phase))/2)
-	p.AnimationFrameRate(30)
+	if !mobileAppBackgrounded.Load() {
+		p.AnimationFrameRate(30)
+	}
 	return ink.Alpha(alpha)
 }
 

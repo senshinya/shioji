@@ -128,25 +128,81 @@ func (t AttachmentTarget) FetchFile(ctx context.Context, directory, session, pat
 	defer f.Close()
 	h := sha256.New()
 	q.Path, q.Version = meta.Path, meta.Version
-	for q.Offset < meta.Size {
-		if err = ctx.Err(); err != nil {
+	if client.AttachmentStreamVersion >= protocol.AttachmentStreamVersion {
+		var resp protocol.FileReadStreamResponse
+		if err = call(protocol.FileReadStreamMethod, q, &resp); err != nil {
 			return result, err
 		}
-		var chunk domain.FileResourceChunk
-		if err = call("file.read", q, &chunk); err != nil {
-			return result, err
-		}
-		n := int64(len(chunk.Data))
-		if chunk.Resource != meta || n == 0 || n > attachments.ChunkSize || chunk.Offset != q.Offset+n || chunk.Offset > meta.Size || chunk.Complete != (chunk.Offset == meta.Size) {
+		if resp.Resource != meta || resp.Offset != 0 {
 			return result, errors.New("文件分块回执不一致，请重新下载")
 		}
-		if _, err = f.Write(chunk.Data); err != nil {
+		streamConn := client.StreamConn()
+		stopCancel := context.AfterFunc(ctx, func() { _ = streamConn.SetDeadline(time.Now()) })
+		defer stopCancel()
+		streamReader := deadlineStreamReader{conn: streamConn, ctx: ctx}
+
+		buf := make([]byte, 128<<10)
+		var received int64
+		for received < meta.Size {
+			if err = ctx.Err(); err != nil {
+				return result, err
+			}
+			toRead := int64(len(buf))
+			if rem := meta.Size - received; rem < toRead {
+				toRead = rem
+			}
+			n, rerr := streamReader.Read(buf[:toRead])
+			if n > 0 {
+				if _, err = f.Write(buf[:n]); err != nil {
+					return result, err
+				}
+				h.Write(buf[:n])
+				received += int64(n)
+				if progress != nil {
+					progress(meta, received)
+				}
+			}
+			if rerr != nil {
+				if errors.Is(rerr, io.EOF) && received == meta.Size {
+					break
+				}
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
+				return result, rerr
+			}
+		}
+		var trailer [1]byte
+		if _, err = io.ReadFull(streamReader, trailer[:]); err != nil {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
 			return result, err
 		}
-		h.Write(chunk.Data)
-		q.Offset = chunk.Offset
-		if progress != nil {
-			progress(meta, q.Offset)
+		if trailer[0] != protocol.FileStreamTrailerOK {
+			return result, errors.New("文件在读取期间改变，请重新打开")
+		}
+	} else {
+		for q.Offset < meta.Size {
+			if err = ctx.Err(); err != nil {
+				return result, err
+			}
+			var chunk domain.FileResourceChunk
+			if err = call("file.read", q, &chunk); err != nil {
+				return result, err
+			}
+			n := int64(len(chunk.Data))
+			if chunk.Resource != meta || n == 0 || n > attachments.ChunkSize || chunk.Offset != q.Offset+n || chunk.Offset > meta.Size || chunk.Complete != (chunk.Offset == meta.Size) {
+				return result, errors.New("文件分块回执不一致，请重新下载")
+			}
+			if _, err = f.Write(chunk.Data); err != nil {
+				return result, err
+			}
+			h.Write(chunk.Data)
+			q.Offset = chunk.Offset
+			if progress != nil {
+				progress(meta, q.Offset)
+			}
 		}
 	}
 	if err = ctx.Err(); err != nil {

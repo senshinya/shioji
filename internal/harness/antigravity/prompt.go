@@ -40,6 +40,9 @@ type logicalTurn struct {
 	outcome     domain.ExecutionState
 	message     string
 	stream      *domain.Item
+	streamBuf   strings.Builder
+	streamDirty bool
+	streamTimer *time.Timer
 	tools       map[string]domain.Item
 	planCalls   map[string]bool
 	interrupted bool
@@ -418,15 +421,55 @@ func (r *runtime) finishIfSettled(t *logicalTurn) error {
 	return r.emit(domain.Event{Type: "turn", Turn: &terminal, GoalProgress: t.goal})
 }
 
+const antigravityDeltaCoalesceWindow = 33 * time.Millisecond
+
+func (r *runtime) flushStreamLocked(t *logicalTurn) error {
+	if t == nil {
+		return nil
+	}
+	if t.streamTimer != nil {
+		t.streamTimer.Stop()
+		t.streamTimer = nil
+	}
+	if !t.streamDirty || t.stream == nil {
+		t.streamDirty = false
+		return nil
+	}
+	item := t.stream
+	raw := t.streamBuf.String()
+	item.Text = clip(raw, 128<<10)
+	item.Truncated = item.Truncated || len(item.Text) != len(raw)
+	snapshot := *item
+	snapshot.Attachments = slices.Clone(item.Attachments)
+	err := r.emitDirect(domain.Event{Type: "item.upsert", Item: &snapshot})
+	if err == nil {
+		t.streamDirty = false
+	}
+	return err
+}
+
 func (r *runtime) finishStream(t *logicalTurn) error {
+	if t.streamTimer != nil {
+		t.streamTimer.Stop()
+		t.streamTimer = nil
+	}
+	t.streamDirty = false
 	item := t.stream
 	t.stream = nil
 	if item == nil {
+		t.streamBuf.Reset()
 		return nil
 	}
+	if t.streamBuf.Len() > 0 {
+		raw := t.streamBuf.String()
+		item.Text = clip(raw, 128<<10)
+		item.Truncated = item.Truncated || len(item.Text) != len(raw)
+	}
+	t.streamBuf.Reset()
 	item.Final, item.Status = true, "completed"
 	snapshot := *item
-	return r.emit(domain.Event{Type: "item.upsert", Item: &snapshot})
+	snapshot.Attachments = slices.Clone(item.Attachments)
+	return r.emitDirect(domain.Event{Type: "item.upsert", Item: &snapshot})
 }
 
 func (r *runtime) Interrupt(ctx context.Context, s domain.Session, turn string) error {
@@ -468,7 +511,7 @@ func (r *runtime) PendingOperations() int {
 	return pending
 }
 
-func (r *runtime) emit(event domain.Event) error {
+func (r *runtime) emitDirect(event domain.Event) error {
 	if r.options.OnEvent == nil {
 		return nil
 	}
@@ -478,6 +521,13 @@ func (r *runtime) emit(event domain.Event) error {
 		event.Turn = &snapshot
 	}
 	return r.options.OnEvent(event)
+}
+
+func (r *runtime) emit(event domain.Event) error {
+	if err := r.flushStreamLocked(r.active); err != nil {
+		return err
+	}
+	return r.emitDirect(event)
 }
 
 func clip(value string, limit int) string {

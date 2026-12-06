@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -89,6 +90,17 @@ type SSHPool struct {
 	keepaliveInterval    time.Duration
 	keepaliveTimeout     time.Duration
 	keepaliveMaxMiss     int
+	backgrounded         atomic.Bool
+}
+
+// SetBackgrounded pauses proactive SSH keepalive probes while the mobile app
+// is suspended in the background so OS suspension does not trigger spurious
+// keepalive misses or wake the radio.
+func (p *SSHPool) SetBackgrounded(bg bool) {
+	if p == nil {
+		return
+	}
+	p.backgrounded.Store(bg)
 }
 
 func NewSSHPool() *SSHPool {
@@ -167,6 +179,9 @@ func (p *SSHPool) runKeepalive(entry *pooledSSHClient) {
 			return
 		case <-ticker.C:
 		}
+		if p.backgrounded.Load() {
+			continue
+		}
 		done := make(chan error, 1)
 		go func() {
 			_, _, err := entry.client.SendRequest("keepalive@openssh.com", true, nil)
@@ -187,6 +202,9 @@ func (p *SSHPool) runKeepalive(entry *pooledSSHClient) {
 				}
 				goto nextTick
 			case <-timer.C:
+				if p.backgrounded.Load() {
+					goto nextTick
+				}
 				misses++
 				if misses >= maxMiss {
 					p.retire(entry)

@@ -390,8 +390,48 @@ func (n *Node) Snapshot() Snapshot {
 }
 
 type peerMeasurement struct {
-	address string
-	sample  *Measurement
+	address       string
+	sample        *Measurement
+	failures      int
+	nextAttemptAt time.Time
+	wasOnline     bool
+}
+
+func peerBackoff(failures int) time.Duration {
+	if failures <= 0 {
+		return pingRefreshInterval
+	}
+	shift := min(failures-1, 5)
+	d := pingRefreshInterval << shift
+	if d > 5*time.Minute {
+		return 5 * time.Minute
+	}
+	return d
+}
+
+func measurementEqual(a, b *Measurement) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func snapshotEqual(a, b Snapshot) bool {
+	if a.State != b.State || a.Network != b.Network || a.Hostname != b.Hostname || a.Address != b.Address ||
+		a.AuthURL != b.AuthURL || a.Error != b.Error || a.OperationID != b.OperationID ||
+		a.Authorizing != b.Authorizing || a.HostMigrationRequired != b.HostMigrationRequired ||
+		a.Incoming != b.Incoming || a.InboundEnabled != b.InboundEnabled ||
+		len(a.Peers) != len(b.Peers) {
+		return false
+	}
+	for i := range a.Peers {
+		pa, pb := a.Peers[i], b.Peers[i]
+		if pa.ID != pb.ID || pa.Name != pb.Name || pa.DNSName != pb.DNSName || pa.Address != pb.Address ||
+			pa.OS != pb.OS || pa.Online != pb.Online || !measurementEqual(pa.Measurement, pb.Measurement) {
+			return false
+		}
+	}
+	return true
 }
 
 func snapshotFromStatus(st *ipnstate.Status, measurements map[string]peerMeasurement) Snapshot {
@@ -496,6 +536,8 @@ func (n *Node) publish(s Snapshot, changed func(Snapshot)) {
 	}
 	s.Incoming = n.inbound != nil
 	s.InboundEnabled = n.forwarding
+	s.Peers = append([]Peer(nil), s.Peers...)
+	same := n.status.State != "" && snapshotEqual(n.status, s)
 	n.status = s
 	for key, b := range n.bridges {
 		if !n.canDialPeerLocked(key.peer, key.address) {
@@ -505,7 +547,9 @@ func (n *Node) publish(s Snapshot, changed func(Snapshot)) {
 	retiring := n.detachOutboundLocked()
 	n.mu.Unlock()
 	closeOutboundStreams(retiring)
-	changed(s)
+	if !same {
+		changed(s)
+	}
 }
 func (n *Node) Run(ctx context.Context, changed func(Snapshot)) {
 	owner, err := lockIdentity(n.directory)
@@ -560,7 +604,38 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 	}
 	pingResults := make(chan pingObservation, 16)
 	pingInFlight := map[string]bool{}
+	var derpMu sync.Mutex
+	derpRegions := map[int]string{}
+	var derpFetchedAt time.Time
+	lookupDERPRegion := func(call context.Context, client *local.Client, regionID int) string {
+		if regionID == 0 {
+			return ""
+		}
+		derpMu.Lock()
+		if name, ok := derpRegions[regionID]; ok && time.Since(derpFetchedAt) < 5*time.Minute {
+			derpMu.Unlock()
+			return name
+		}
+		derpMu.Unlock()
+		dm, err := client.CurrentDERPMap(call)
+		if err != nil || dm == nil {
+			return ""
+		}
+		fresh := make(map[int]string, len(dm.Regions))
+		for id, r := range dm.Regions {
+			if r != nil {
+				fresh[int(id)] = r.RegionName
+			}
+		}
+		derpMu.Lock()
+		derpRegions = fresh
+		derpFetchedAt = time.Now()
+		name := derpRegions[regionID]
+		derpMu.Unlock()
+		return name
+	}
 	var clientGen uint64
+	var lastPollAt time.Time
 	setClient := func(next *local.Client) {
 		if next == lc {
 			return
@@ -568,12 +643,23 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		stopWatch()
 		clientGen++
 		clear(pingInFlight)
+		derpMu.Lock()
+		clear(derpRegions)
+		derpFetchedAt = time.Time{}
+		derpMu.Unlock()
 		pollFailures.reset()
 		lc = next
 		if lc != nil {
 			wctx, cancel := context.WithCancel(ctx)
 			watchCancel = cancel
 			go watchIPNBus(wctx, lc, watchEvents)
+		}
+	}
+	resetPeerBackoffs := func() {
+		for id, m := range measurements {
+			m.failures = 0
+			m.nextAttemptAt = time.Time{}
+			measurements[id] = m
 		}
 	}
 	schedulePings := func(minAge time.Duration) {
@@ -588,15 +674,34 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 		gen := clientGen
 		now := time.Now()
 		for _, p := range last.Peers {
-			if active >= maxConcurrentPings {
-				break
-			}
-			if !p.Online || pingInFlight[p.ID] {
-				continue
-			}
 			m := measurements[p.ID]
-			if m.address == p.Address && m.sample != nil && now.Sub(m.sample.ObservedAt) < minAge {
+			if !p.Online {
+				if m.wasOnline {
+					m.wasOnline = false
+					measurements[p.ID] = m
+				}
 				continue
+			}
+			// Peer transitioned offline -> online: clear failure backoff immediately.
+			if !m.wasOnline {
+				m.wasOnline = true
+				m.failures = 0
+				m.nextAttemptAt = time.Time{}
+				measurements[p.ID] = m
+			}
+			if active >= maxConcurrentPings {
+				continue
+			}
+			if pingInFlight[p.ID] {
+				continue
+			}
+			if m.address == p.Address {
+				if !m.nextAttemptAt.IsZero() && now.Before(m.nextAttemptAt) {
+					continue
+				}
+				if m.sample != nil && now.Sub(m.sample.ObservedAt) < minAge {
+					continue
+				}
 			}
 			ip, e := netip.ParseAddr(p.Address)
 			if e != nil {
@@ -612,11 +717,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				if res, e := client.Ping(call, ip, tailcfg.PingDisco); e == nil {
 					if observed := measurementFromPing(res, time.Now()); observed != nil {
 						if observed.Path == "derp" {
-							if dm, e := client.CurrentDERPMap(call); e == nil {
-								if r := dm.Regions[res.DERPRegionID]; r != nil {
-									observed.RegionName = r.RegionName
-								}
-							}
+							observed.RegionName = lookupDERPRegion(call, client, int(res.DERPRegionID))
 						}
 						sample = observed
 					}
@@ -696,6 +797,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			s.AuthURL = ""
 		}
 		last = s
+		lastPollAt = time.Now()
 		n.publish(s, changed)
 	}
 	restartServer := func() {
@@ -753,18 +855,42 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				continue
 			}
 			delete(pingInFlight, obs.peerID)
-			if obs.sample != nil {
-				measurements[obs.peerID] = peerMeasurement{address: obs.address, sample: obs.sample}
-				updated := false
-				for i := range last.Peers {
-					if last.Peers[i].ID == obs.peerID && last.Peers[i].Address == obs.address {
-						last.Peers[i].Measurement = obs.sample
-						updated = true
-						break
-					}
+			now := time.Now()
+			prev := measurements[obs.peerID]
+			peerIdx := -1
+			peerOnline := false
+			for i := range last.Peers {
+				if last.Peers[i].ID == obs.peerID && last.Peers[i].Address == obs.address {
+					peerIdx = i
+					peerOnline = last.Peers[i].Online
+					break
 				}
-				if updated {
+			}
+			if obs.sample != nil {
+				measurements[obs.peerID] = peerMeasurement{
+					address:       obs.address,
+					sample:        obs.sample,
+					failures:      0,
+					nextAttemptAt: now.Add(pingRefreshInterval),
+					wasOnline:     peerOnline,
+				}
+				if peerIdx >= 0 {
+					peers := append([]Peer(nil), last.Peers...)
+					peers[peerIdx].Measurement = obs.sample
+					last.Peers = peers
 					n.publish(last, changed)
+				}
+			} else {
+				failures := prev.failures + 1
+				if prev.address != obs.address {
+					failures = 1
+				}
+				measurements[obs.peerID] = peerMeasurement{
+					address:       obs.address,
+					sample:        prev.sample,
+					failures:      failures,
+					nextAttemptAt: now.Add(peerBackoff(failures)),
+					wasOnline:     peerOnline,
 				}
 			}
 			schedulePings(pingRefreshInterval)
@@ -782,11 +908,13 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			wakeFresh := false
 			switch a.Kind {
 			case "refresh":
+				resetPeerBackoffs()
 				// Refresh the existing owner below, without starting or reenrolling it.
 				if lc == nil {
 					n.publish(last, changed)
 				}
 			case "wake":
+				resetPeerBackoffs()
 				// Re-check interfaces and DERP/direct paths after mobile background suspension.
 				// If wireguard-go's receive loop exited after OS socket reclamation, in-place
 				// Rebind cannot revive it; rebuild the embedded server instead.
@@ -935,6 +1063,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				n.publish(last, changed)
 			case "incoming-on", "incoming-off":
 				if n.outboundOnly {
+					cancel()
 					continue
 				}
 				enabled := a.Kind == "incoming-on"
@@ -989,7 +1118,9 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 					setClient(started)
 				}
 			}
-			poll()
+			if lc != nil && (last.State != "Running" || login || lastPollAt.IsZero() || time.Since(lastPollAt) >= 30*time.Second) {
+				poll()
+			}
 			schedulePings(pingRefreshInterval)
 		}
 	}

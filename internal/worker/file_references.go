@@ -53,6 +53,107 @@ func (s *Server) referenceScope(q protocol.GitQuery) ([]string, domain.Session, 
 	return roots, session, nil
 }
 
+const (
+	fileSearchCacheTTL      = 3 * time.Second
+	fileSearchCacheMaxRoots = 32
+	fileSearchResultLimit   = 40
+)
+
+type fileSearchCacheEntry struct {
+	paths     []string
+	truncated bool
+	expiresAt time.Time
+}
+
+func (s *Server) listSearchablePaths(ctx context.Context, dir string) ([]string, bool, error) {
+	now := time.Now()
+	s.fileSearchCacheMu.Lock()
+	if entry, ok := s.fileSearchCache[dir]; ok && now.Before(entry.expiresAt) {
+		s.fileSearchCacheMu.Unlock()
+		return entry.paths, entry.truncated, nil
+	}
+	s.fileSearchCacheMu.Unlock()
+
+	var paths []string
+	var truncated bool
+	// Git supplies tracked and non-ignored untracked files. Never include ignored
+	// secrets/build trees merely because a client typed part of their name.
+	git, gitErr := gitRun(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	if gitErr == nil && strings.TrimSpace(git) == "true" {
+		raw, e := gitRun(ctx, dir, "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", ".")
+		if e != nil {
+			return nil, false, e
+		}
+		for _, p := range strings.Split(raw, "\x00") {
+			if p == "" {
+				continue
+			}
+			p = filepath.ToSlash(p)
+			if p == "." || len(p) > 4096 || !utf8.ValidString(p) {
+				continue
+			}
+			paths = append(paths, p)
+		}
+	} else {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, false, err
+		}
+		visited := 0
+		err = fs.WalkDir(root.FS(), ".", func(p string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			visited++
+			if visited > 20000 || ctx.Err() != nil {
+				truncated = true
+				return fs.SkipAll
+			}
+			if entry.IsDir() {
+				if p != "." && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "build" || entry.Name() == "dist") {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasPrefix(entry.Name(), ".") {
+				p = filepath.ToSlash(p)
+				if p != "." && len(p) <= 4096 && utf8.ValidString(p) {
+					paths = append(paths, p)
+				}
+			}
+			return nil
+		})
+		root.Close()
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if ctx.Err() != nil {
+		return paths, true, nil
+	}
+
+	s.fileSearchCacheMu.Lock()
+	if s.fileSearchCache == nil {
+		s.fileSearchCache = make(map[string]fileSearchCacheEntry, 8)
+	} else if len(s.fileSearchCache) >= fileSearchCacheMaxRoots {
+		for k, v := range s.fileSearchCache {
+			if !now.Before(v.expiresAt) {
+				delete(s.fileSearchCache, k)
+			}
+		}
+		if len(s.fileSearchCache) >= fileSearchCacheMaxRoots {
+			clear(s.fileSearchCache)
+		}
+	}
+	s.fileSearchCache[dir] = fileSearchCacheEntry{
+		paths:     paths,
+		truncated: truncated,
+		expiresAt: time.Now().Add(fileSearchCacheTTL),
+	}
+	s.fileSearchCacheMu.Unlock()
+	return paths, truncated, nil
+}
+
 func (s *Server) searchFiles(q protocol.FileSearchQuery) (domain.FileSearchResult, error) {
 	var out domain.FileSearchResult
 	if len(q.Query) > 512 || !utf8.ValidString(q.Query) {
@@ -66,73 +167,26 @@ func (s *Server) searchFiles(q protocol.FileSearchQuery) (domain.FileSearchResul
 	defer cancel()
 	query := strings.ToLower(strings.TrimSpace(q.Query))
 	seen := map[string]bool{}
+	var candidates []domain.WorkspaceFile
 	for _, dir := range roots {
-		root, err := os.OpenRoot(dir)
+		paths, truncated, err := s.listSearchablePaths(ctx, dir)
 		if err != nil {
 			return out, err
 		}
-		add := func(path string) {
-			if ctx.Err() != nil {
-				out.Truncated = true
-				return
+		if truncated {
+			out.Truncated = true
+		}
+		for _, p := range paths {
+			if query != "" && !strings.Contains(strings.ToLower(p), query) {
+				continue
 			}
-			path = filepath.ToSlash(path)
-			if path == "." || !strings.Contains(strings.ToLower(path), query) || len(path) > 4096 || !utf8.ValidString(path) {
-				return
-			}
-			info, err := root.Lstat(path)
-			if err != nil || !info.Mode().IsRegular() {
-				return
-			}
-			full := filepath.Join(dir, path)
+			full := filepath.Join(dir, p)
 			if seen[full] {
-				return
+				continue
 			}
 			seen[full] = true
-			out.Files = append(out.Files, domain.WorkspaceFile{Root: dir, Path: path})
+			candidates = append(candidates, domain.WorkspaceFile{Root: dir, Path: p})
 		}
-		// Git supplies tracked and non-ignored untracked files. Never include ignored
-		// secrets/build trees merely because a client typed part of their name.
-		git, gitErr := gitRun(ctx, dir, "rev-parse", "--is-inside-work-tree")
-		if gitErr == nil && strings.TrimSpace(git) == "true" {
-			paths, e := gitRun(ctx, dir, "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", ".")
-			if e != nil {
-				root.Close()
-				return out, e
-			}
-			for _, path := range strings.Split(paths, "\x00") {
-				if path != "" {
-					add(path)
-				}
-			}
-		} else {
-			visited := 0
-			err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				visited++
-				if visited > 20000 || ctx.Err() != nil {
-					out.Truncated = true
-					return fs.SkipAll
-				}
-				if entry.IsDir() {
-					if path != "." && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "build" || entry.Name() == "dist") {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if !strings.HasPrefix(entry.Name(), ".") {
-					add(path)
-				}
-				return nil
-			})
-			if err != nil {
-				root.Close()
-				return out, err
-			}
-		}
-		root.Close()
 		if ctx.Err() != nil {
 			out.Truncated = true
 			break
@@ -148,8 +202,8 @@ func (s *Server) searchFiles(q protocol.FileSearchQuery) (domain.FileSearchResul
 		}
 		return 2
 	}
-	sort.Slice(out.Files, func(i, j int) bool {
-		a, b := out.Files[i], out.Files[j]
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
 		if rank(a.Path) != rank(b.Path) {
 			return rank(a.Path) < rank(b.Path)
 		}
@@ -158,9 +212,36 @@ func (s *Server) searchFiles(q protocol.FileSearchQuery) (domain.FileSearchResul
 		}
 		return a.Root < b.Root
 	})
-	if len(out.Files) > 40 {
-		out.Files = out.Files[:40]
-		out.Truncated = true
+	openRoots := make(map[string]*os.Root, len(roots))
+	defer func() {
+		for _, r := range openRoots {
+			r.Close()
+		}
+	}()
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			out.Truncated = true
+			break
+		}
+		root := openRoots[cand.Root]
+		if root == nil {
+			var openErr error
+			root, openErr = os.OpenRoot(cand.Root)
+			if openErr != nil {
+				return out, openErr
+			}
+			openRoots[cand.Root] = root
+		}
+		info, statErr := root.Lstat(cand.Path)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if len(out.Files) < fileSearchResultLimit {
+			out.Files = append(out.Files, cand)
+		} else {
+			out.Truncated = true
+			break
+		}
 	}
 	return out, nil
 }

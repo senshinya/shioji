@@ -258,7 +258,12 @@ func main() {
 
 const mobileBackgroundResyncThreshold = 10 * time.Second
 
+var mobileAppBackgrounded atomic.Bool
+
 func (a *mobileApp) handleForegroundResume(now time.Time) {
+	mobileAppBackgrounded.Store(false)
+	a.splitRoot().sshPool.SetBackgrounded(false)
+	defer a.refresh()
 	if a.backgroundedAt.IsZero() {
 		return
 	}
@@ -286,6 +291,8 @@ func (a *mobileApp) handleForegroundResume(now time.Time) {
 }
 
 func (a *mobileApp) handleDidBecomeActive() {
+	mobileAppBackgrounded.Store(false)
+	a.splitRoot().sshPool.SetBackgrounded(false)
 	if a.model == nil || !a.model.Connected || a.model.ConnectionEpoch == "" {
 		a.replyActivation++
 	}
@@ -301,7 +308,10 @@ func (a *mobileApp) start() {
 	a.startTailnet()
 	mygo.Network.OnChanged(a.handleNetworkPathChanged)
 	mygo.Power.OnSuspend(func() {
+		mobileAppBackgrounded.Store(true)
+		a.splitRoot().sshPool.SetBackgrounded(true)
 		a.backgroundedAt = time.Now().Round(0)
+		a.flushAllDraftsOnSuspend()
 	})
 	mygo.Power.OnResume(func() {
 		a.handleForegroundResume(time.Now().Round(0))
@@ -835,6 +845,7 @@ func (a *mobileApp) loadDeviceFiles() {
 
 func (a *mobileApp) newDraftWriter() *app.StateWriter {
 	writer := app.NewStateWriter(filepath.Join(a.directory, "state.json"))
+	writer.SetDebounce(350 * time.Millisecond)
 	var failed atomic.Bool
 	writer.SetInvalidate(func() {
 		_, err := writer.Result()
@@ -890,6 +901,21 @@ func (a *mobileApp) flushDrafts() error {
 		return nil
 	}
 	return a.stateWriter.FlushLatest()
+}
+
+func (a *mobileApp) flushAllDraftsOnSuspend() {
+	root := a.splitRoot()
+	if root.prefsWriter != nil {
+		_ = root.prefsWriter.FlushLatest()
+	}
+	if root.stateWriter != nil {
+		_ = root.flushDrafts()
+	}
+	for _, dev := range root.poolDevices {
+		if dev != nil && dev.stateWriter != nil {
+			_ = dev.flushDrafts()
+		}
+	}
 }
 
 func (a *mobileApp) identity() (ssh.Signer, error) {

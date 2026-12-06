@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"slices"
 	"sort"
@@ -69,6 +70,7 @@ type Controller struct {
 	connectSeq                   uint64
 	invalidate                   func()
 	historyPool                  historyPeerPool
+	lanePool                     lanePeerPool
 }
 
 var (
@@ -432,6 +434,8 @@ func (c *Controller) Run(ctx context.Context) {
 	defer func() {
 		cancel()
 		c.networkWG.Wait()
+		c.historyPool.closeAll()
+		c.lanePool.shutdown()
 		if c.forwards != nil {
 			c.forwards.Close()
 		}
@@ -531,7 +535,20 @@ func (c *Controller) Run(ctx context.Context) {
 		unconfirmed[lookup.ID] = domain.Operation{}
 		receiptGenerations[lookup.ID] = lookup.SealGeneration
 	}
+	var clientCancel context.CancelFunc
+	type dialOutcome struct {
+		client *protocol.Client
+		cancel context.CancelFunc
+		err    error
+	}
+	var dialResults <-chan dialOutcome
+	var dialCancel context.CancelFunc
+	var dialFailures int
+	var nextDialAt time.Time
 	defer func() {
+		if dialCancel != nil {
+			dialCancel()
+		}
 		if stopHealth != nil {
 			stopHealth()
 		}
@@ -540,6 +557,9 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		if client != nil {
 			client.Close()
+		}
+		if clientCancel != nil {
+			clientCancel()
 		}
 	}()
 	readinessQuery := func() protocol.ReadinessQuery {
@@ -995,7 +1015,6 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 	}
 	defer cancelHistory(nil)
-	defer c.historyPool.closeAll()
 	disconnected := func() {
 		if c.paths != nil {
 			// Resetting a client is not a failed path observation. Actual dial,
@@ -1004,7 +1023,11 @@ func (c *Controller) Run(ctx context.Context) {
 				return
 			}
 		}
+		c.mu.Lock()
+		logicalEpoch, c.epoch = "", ""
+		c.mu.Unlock()
 		c.historyPool.closeAll()
+		c.lanePool.closeAll()
 		catalogReady, catalogResults, catalogControls = false, nil, false
 		readinessResults = nil
 		replayThrough = 0
@@ -1025,14 +1048,15 @@ func (c *Controller) Run(ctx context.Context) {
 			client.Close()
 		}
 		client = nil
+		if clientCancel != nil {
+			clientCancel()
+			clientCancel = nil
+		}
 		lastRuntimeHostCheck = time.Time{}
 		runtimeHostHealth = transport.RuntimeHostHealth{}
 		for id, phase := range history {
 			history[id] = phase.invalidated()
 		}
-		c.mu.Lock()
-		logicalEpoch, c.epoch = "", ""
-		c.mu.Unlock()
 		cancelReadEpoch()
 		readEpochCtx, cancelReadEpoch = context.WithCancel(ctx)
 		connectionPhase = ConnectionReconnecting
@@ -1165,9 +1189,23 @@ func (c *Controller) Run(ctx context.Context) {
 			return true
 		}
 		events := page.Events
-		for i, event := range events {
-			if event.Sequence != sequence+int64(i)+1 {
+		coalesced := page.Coalesced
+		if coalesced {
+			if page.FromSequence != sequence {
 				return false
+			}
+			prev := sequence
+			for _, event := range events {
+				if event.Sequence <= prev {
+					return false
+				}
+				prev = event.Sequence
+			}
+		} else {
+			for i, event := range events {
+				if event.Sequence != sequence+int64(i)+1 {
+					return false
+				}
 			}
 		}
 		sequence = events[len(events)-1].Sequence
@@ -1192,7 +1230,7 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		c.post(func(m *Model) {
 			for _, e := range events {
-				if err := m.applyEvent(e, e.Sequence > historicalThrough); err != nil {
+				if err := m.applyEventMode(e, e.Sequence > historicalThrough, coalesced); err != nil {
 					m.scopeFailure(err)
 					return
 				}
@@ -1238,9 +1276,12 @@ func (c *Controller) Run(ctx context.Context) {
 		eventsReconnecting = false
 		eventsDisconnectedAt = time.Time{}
 		old := client
+		oldCancel := clientCancel
 		client = next
+		clientCancel = nil
 		observeWorkerBuild()
 		c.paths.activate(id, time.Now())
+		c.lanePool.closeAll()
 		c.publishPaths()
 		epoch, minor := logicalEpoch, client.Minor
 		connectionPhase = ConnectionIdle
@@ -1252,6 +1293,9 @@ func (c *Controller) Run(ctx context.Context) {
 			m.Readiness = ready
 		})
 		old.Close()
+		if oldCancel != nil {
+			oldCancel()
+		}
 		if client.Minor >= 1 {
 			eventResults, stopEvents = c.observeEvents(ctx, snapshot.DeviceID, generation, sequence)
 			if stopHealth != nil {
@@ -1330,14 +1374,19 @@ func (c *Controller) Run(ctx context.Context) {
 				return true
 			}
 		}
-		call, cancel := context.WithTimeout(ctx, 3*time.Second)
+		handshakeTimeout := c.adaptiveHandshakeTimeout()
+		call, cancel := context.WithTimeout(ctx, handshakeTimeout)
 		defer cancel()
 		dial := c.activeWorkerDial()
-		next, err := connectWorkerGeneration(call, func(context.Context) (net.Conn, error) { return dial(ctx) }, client.DeviceID, generation)
+		next, err := connectWorkerGenerationWithTimeout(call, func(context.Context) (net.Conn, error) { return dial(ctx) }, client.DeviceID, generation, handshakeTimeout)
 		if err != nil {
 			return false
 		}
 		client.Close()
+		if clientCancel != nil {
+			clientCancel()
+			clientCancel = nil
+		}
 		client = next
 		return true
 	}
@@ -1370,6 +1419,12 @@ func (c *Controller) Run(ctx context.Context) {
 		nextReceiptCheck = time.Now().Add(receiptInterval)
 		receiptInterval = min(15*time.Second, 2*receiptInterval)
 		dial, device, gen, epoch := c.activeWorkerDial(), client.DeviceID, generation, logicalEpoch
+		route := ""
+		if c.paths != nil {
+			route = c.paths.active()
+		}
+		handshakeTimeout := c.adaptiveHandshakeTimeout()
+		poolKey := lanePoolKey{device: device, generation: gen, epoch: epoch, route: route}
 		result := make(chan receiptCheck, 1)
 		receiptChecks = result
 		c.networkWG.Add(1)
@@ -1377,14 +1432,39 @@ func (c *Controller) Run(ctx context.Context) {
 			defer c.networkWG.Done()
 			observed := receiptCheck{epoch: epoch, ids: ids}
 			defer func() { result <- observed }()
-			call, cancel := context.WithTimeout(ctx, 4*time.Second)
+			call, cancel := context.WithTimeout(ctx, max(4*time.Second, handshakeTimeout))
 			defer cancel()
-			peer, err := connectWorkerGeneration(call, dial, device, gen)
-			if err != nil {
-				return
+			pooled, poolGen := c.lanePool.take(poolKey, time.Now())
+			reused := pooled != nil
+			var err error
+			if pooled == nil {
+				pooled, err = dialPooledLanePeer(ctx, call, dial, device, gen, poolKey, handshakeTimeout)
+				if err != nil {
+					return
+				}
 			}
-			defer peer.Close()
-			observed.receipts, _ = reconcileOperations(call, peer, queries)
+			receipts, recErr := reconcileOperations(call, pooled.client, queries)
+			if recErr != nil && reused && call.Err() == nil {
+				var remote *protocol.RemoteError
+				if !errors.As(recErr, &remote) {
+					pooled.close()
+					pooled, err = dialPooledLanePeer(ctx, call, dial, device, gen, poolKey, handshakeTimeout)
+					if err != nil {
+						return
+					}
+					receipts, recErr = reconcileOperations(call, pooled.client, queries)
+				}
+			}
+			observed.receipts = receipts
+			c.mu.Lock()
+			stillAdmitted := c.epoch == epoch
+			c.mu.Unlock()
+			var remote *protocol.RemoteError
+			if stillAdmitted && call.Err() == nil && ctx.Err() == nil && (recErr == nil || errors.As(recErr, &remote)) {
+				c.lanePool.put(pooled, poolGen, time.Now())
+			} else {
+				pooled.close()
+			}
 		}()
 	}
 	var startCommand func(Job, bool)
@@ -1456,8 +1536,11 @@ func (c *Controller) Run(ctx context.Context) {
 		if c.paths != nil {
 			route = c.paths.active()
 		}
+		handshakeTimeout := c.adaptiveHandshakeTimeout()
+		poolKey := lanePoolKey{device: device, generation: gen, epoch: epoch, route: route}
+		readOnly := readOnlyPathQuery(job.Method)
 		parentCtx := ctx
-		if readOnlyPathQuery(job.Method) {
+		if readOnly {
 			parentCtx = readEpochCtx
 		}
 		c.networkWG.Add(1)
@@ -1469,20 +1552,46 @@ func (c *Controller) Run(ctx context.Context) {
 				stop := context.AfterFunc(job.Context, cancel)
 				defer stop()
 			}
-			peer, err := connectWorkerGeneration(call, dial, device, gen)
+			pooled, poolGen := c.lanePool.take(poolKey, time.Now())
+			reused := pooled != nil
+			if pooled != nil && !readOnly {
+				if pooled.client.Minor < 34 {
+					// Legacy workers lack device.ping; never send mutations over an
+					// unverified idle pooled socket.
+					pooled.close()
+					pooled = nil
+					reused = false
+				} else if time.Since(pooled.lastUsed) > laneMutationPingAfter {
+					pingCtx, pingCancel := context.WithTimeout(call, 2*time.Second)
+					var reply struct {
+						DeviceID string `json:"deviceId"`
+					}
+					pingErr := pooled.client.Call(pingCtx, "device.ping", nil, &reply)
+					pingCancel()
+					if pingErr != nil || reply.DeviceID != device {
+						pooled.close()
+						pooled = nil
+						reused = false
+					}
+				}
+			}
+			var err error
+			if pooled == nil {
+				pooled, err = dialPooledLanePeer(ctx, call, dial, device, gen, poolKey, handshakeTimeout)
+			}
 			var out json.RawMessage
 			if err != nil {
 				err = &protocol.RemoteError{Code: "notSent", Message: "未建立命令连接，操作未发送：" + err.Error()}
 			} else {
-				defer peer.Close()
-				c.mu.Lock()
-				stillAdmitted := c.epoch == epoch
-				c.mu.Unlock()
-				if !stillAdmitted {
-					err = &protocol.RemoteError{Code: "notSent", Message: "连接已改变，操作未发送；请重新提交"}
-				} else {
+				runOnPeer := func(p *lanePooledPeer) (json.RawMessage, error) {
+					c.mu.Lock()
+					stillAdmitted := c.epoch == epoch
+					c.mu.Unlock()
+					if !stillAdmitted {
+						return nil, &protocol.RemoteError{Code: "notSent", Message: "连接已改变，操作未发送；请重新提交"}
+					}
 					wireJob := job
-					wireJob.epoch = peer.Epoch
+					wireJob.epoch = p.client.Epoch
 					wireJob.Prepare = func() error {
 						if job.Prepare != nil {
 							if err := job.Prepare(); err != nil {
@@ -1497,7 +1606,31 @@ func (c *Controller) Run(ctx context.Context) {
 						}
 						return call.Err()
 					}
-					out, err = executeJob(call, peer, wireJob)
+					return executeJob(call, p.client, wireJob)
+				}
+				out, err = runOnPeer(pooled)
+				if err != nil && reused && readOnly && call.Err() == nil {
+					var remote *protocol.RemoteError
+					if !errors.As(err, &remote) {
+						pooled.close()
+						pooled, err = dialPooledLanePeer(ctx, call, dial, device, gen, poolKey, handshakeTimeout)
+						if err != nil {
+							err = &protocol.RemoteError{Code: "notSent", Message: "未建立命令连接，操作未发送：" + err.Error()}
+						} else {
+							out, err = runOnPeer(pooled)
+						}
+					}
+				}
+				if pooled != nil {
+					c.mu.Lock()
+					stillAdmitted := c.epoch == epoch
+					c.mu.Unlock()
+					var remote *protocol.RemoteError
+					if stillAdmitted && call.Err() == nil && ctx.Err() == nil && (err == nil || errors.As(err, &remote)) {
+						c.lanePool.put(pooled, poolGen, time.Now())
+					} else {
+						pooled.close()
+					}
 				}
 			}
 			select {
@@ -1544,6 +1677,8 @@ func (c *Controller) Run(ctx context.Context) {
 		if restart, err := tryWorkerUpdate(true, request.schema, request.policy); restart || err != nil {
 			disconnected()
 			lastAttempt = time.Time{}
+			nextDialAt = time.Time{}
+			dialFailures = 0
 		}
 	}
 	startCommand = func(job Job, retried bool) {
@@ -1571,29 +1706,68 @@ func (c *Controller) Run(ctx context.Context) {
 		device := current.DeviceID
 		gen, cursor := generation, sequence
 		canResume := catalogKnown && !requireSnapshot && current.Generation == gen && current.Minor >= 1
+		readinessTimeout := c.adaptiveHandshakeTimeout()
 		c.networkWG.Add(1)
 		go func() {
 			defer c.networkWG.Done()
 			out := catalogResult{client: current, requestedAt: time.Now()}
 			call, cancel := context.WithTimeout(ctx, 30*time.Second)
 			if canResume {
-				var page protocol.EventPage
-				err := current.Call(call, "events", protocol.EventsQuery{After: cursor, Generation: gen}, &page)
-				last := cursor
-				continuous := page.Generation == gen
-				for i, event := range page.Events {
-					continuous = continuous && event.Sequence == cursor+int64(i)+1
-					last = event.Sequence
-				}
-				caughtUp := page.Sequence <= last
-				if err == nil && continuous && caughtUp {
-					out.resume = &page
-					out.snapshot = domain.Snapshot{DeviceID: device, Generation: gen}
-				} else {
-					var remote *protocol.RemoteError
-					if err != nil && !errors.As(err, &remote) {
-						out.err = err
+				const maxResumePages = 4
+				wantCoalesce := current.EventStreamVersion >= protocol.EventStreamVersion
+				pageCursor := cursor
+				var combined protocol.EventPage
+				combined.Generation = gen
+				combined.FromSequence = cursor
+				anyCoalesced := false
+				for attempt := 0; attempt < maxResumePages; attempt++ {
+					var page protocol.EventPage
+					err := current.Call(call, "events", protocol.EventsQuery{After: pageCursor, Generation: gen, Coalesce: wantCoalesce}, &page)
+					if err != nil {
+						var remote *protocol.RemoteError
+						if !errors.As(err, &remote) {
+							out.err = err
+						}
+						break
 					}
+					last := pageCursor
+					continuous := page.Generation == gen
+					if page.Coalesced {
+						continuous = continuous && page.FromSequence == pageCursor
+						for _, event := range page.Events {
+							continuous = continuous && event.Sequence > last
+							last = event.Sequence
+						}
+					} else {
+						for i, event := range page.Events {
+							continuous = continuous && event.Sequence == pageCursor+int64(i)+1
+							last = event.Sequence
+						}
+					}
+					if !continuous {
+						break
+					}
+					if page.Coalesced {
+						anyCoalesced = true
+					}
+					combined.Events = append(combined.Events, page.Events...)
+					combined.Sequence = page.Sequence
+					if page.QuotaVersion > combined.QuotaVersion {
+						combined.QuotaVersion = page.QuotaVersion
+					}
+					if len(page.QuotaUpdates) > 0 {
+						combined.QuotaUpdates = append(combined.QuotaUpdates, page.QuotaUpdates...)
+					}
+					if page.Sequence <= last {
+						combined.Coalesced = anyCoalesced
+						out.resume = &combined
+						out.snapshot = domain.Snapshot{DeviceID: device, Generation: gen}
+						break
+					}
+					if len(page.Events) == 0 || page.Sequence-last > maxLiveEventLag {
+						break
+					}
+					pageCursor = last
 				}
 			}
 			if out.err == nil && out.resume == nil {
@@ -1606,7 +1780,7 @@ func (c *Controller) Run(ctx context.Context) {
 				out.err = &protocol.RemoteError{Code: "snapshotIdentity", Message: "设备目录与执行服务运行代次不一致"}
 			}
 			if out.err == nil {
-				call, cancel = context.WithTimeout(ctx, 3*time.Second)
+				call, cancel = context.WithTimeout(ctx, readinessTimeout)
 				if err := current.Call(call, "readiness", query, &out.ready); err != nil {
 					out.ready = domain.Readiness{Error: err.Error()}
 				}
@@ -1649,13 +1823,92 @@ func (c *Controller) Run(ctx context.Context) {
 		pathHandoffs = nil
 		requireSnapshot = true
 		catalogReady = false
+		if dialCancel != nil {
+			dialCancel()
+			dialCancel = nil
+			dialResults = nil
+		}
 		if client != nil || catalogResults != nil {
 			disconnected()
 		}
 		lastAttempt = time.Time{}
+		nextDialAt = time.Time{}
+		dialFailures = 0
 		if c.paths != nil {
 			c.paths.wakeRoutes()
 		}
+	}
+	startDial := func() {
+		if client != nil || dialResults != nil {
+			return
+		}
+		lastAttempt = time.Now()
+		attemptTimeout := max(15*time.Second, c.adaptiveHandshakeTimeout())
+		dialAttemptCtx, attemptCancel := context.WithTimeout(ctx, attemptTimeout)
+		connCtx, connCancel := context.WithCancel(ctx)
+		stopAttempt := context.AfterFunc(dialAttemptCtx, connCancel)
+		resCh := make(chan dialOutcome, 1)
+		var dialMu sync.Mutex
+		dialAbandoned := false
+		cancelDial := func() {
+			dialMu.Lock()
+			dialAbandoned = true
+			dialMu.Unlock()
+			attemptCancel()
+			connCancel()
+			select {
+			case out := <-resCh:
+				if out.client != nil {
+					_ = out.client.Close()
+				}
+				if out.cancel != nil {
+					out.cancel()
+				}
+			default:
+			}
+		}
+		dialCancel = cancelDial
+		dialResults = resCh
+		expected := c.ExpectedDeviceID
+		c.networkWG.Add(1)
+		go func() {
+			defer c.networkWG.Done()
+			defer attemptCancel()
+			peer, err := protocol.Dial(dialAttemptCtx, func(context.Context) (net.Conn, error) { return c.dial(connCtx) }, expected)
+			timedOut := !stopAttempt()
+			if err != nil {
+				connCancel()
+				dialMu.Lock()
+				if !dialAbandoned {
+					resCh <- dialOutcome{err: err}
+				}
+				dialMu.Unlock()
+				return
+			}
+			if timedOut {
+				_ = peer.Close()
+				connCancel()
+				dErr := dialAttemptCtx.Err()
+				if dErr == nil {
+					dErr = context.DeadlineExceeded
+				}
+				dialMu.Lock()
+				if !dialAbandoned {
+					resCh <- dialOutcome{err: dErr}
+				}
+				dialMu.Unlock()
+				return
+			}
+			dialMu.Lock()
+			if dialAbandoned {
+				dialMu.Unlock()
+				_ = peer.Close()
+				connCancel()
+				return
+			}
+			resCh <- dialOutcome{client: peer, cancel: connCancel}
+			dialMu.Unlock()
+		}()
 	}
 	checkBackground("status", nil)
 	commandJobs := c.commandJobs(ctx)
@@ -1687,12 +1940,104 @@ func (c *Controller) Run(ctx context.Context) {
 		case <-c.wakeSignals:
 			if client == nil {
 				lastAttempt = time.Time{}
+				nextDialAt = time.Time{}
+				dialFailures = 0
 				if c.paths != nil {
 					c.paths.wakeRoutes()
 				}
+				startDial()
 			} else if !catalogReady && catalogResults == nil {
 				lastAttempt = time.Time{}
 			}
+			continue
+		case outcome := <-dialResults:
+			dialResults = nil
+			dialCancel = nil
+			if outcome.err != nil {
+				if errors.Is(outcome.err, errDevicePathsWaiting) || errors.Is(outcome.err, tailnet.ErrTailnetStarting) {
+					nextDialAt = time.Now().Add(500 * time.Millisecond)
+					if c.paths != nil {
+						states := c.paths.states(time.Now())
+						if pathsWorkerUnavailable(states) {
+							prev := connectionPhase
+							publishConnectionPhase(ConnectionWorkerUnavailable)
+							if prev != ConnectionWorkerUnavailable {
+								checkBackground("status", nil)
+							}
+						} else if len(states) > 0 && !slices.ContainsFunc(states, func(s DevicePathStatus) bool { return s.Phase != PathUnavailable }) {
+							publishConnectionPhase(ConnectionUnavailable)
+						}
+					} else if connectionPhase == ConnectionUnavailable {
+						publishConnectionPhase(ConnectionReconnecting)
+					}
+					continue
+				}
+				var network *net.OpError
+				if c.Dial == nil && errors.As(outcome.err, &network) && network.Op == "dial" {
+					nextDialAt = time.Now().Add(time.Second)
+					if c.WorkerAutoUpdate && c.WorkerBinary != "" && workerStart == nil && !time.Now().Before(nextWorkerStart) &&
+						(errors.Is(network, syscall.ENOENT) || errors.Is(network, syscall.ECONNREFUSED)) {
+						started := make(chan error, 1)
+						workerStart = started
+						if connectionPhase != ConnectionOpening {
+							publishConnectionPhase(ConnectionReconnecting)
+						}
+						c.networkWG.Go(func() { started <- EnsureWorker(ctx, c.Directory, c.WorkerBinary) })
+					}
+					if workerStart == nil {
+						publishConnectionPhase(ConnectionWorkerUnavailable)
+					}
+					continue
+				}
+				dialFailures++
+				shift := min(dialFailures-1, 4)
+				backoff := min(15*time.Second, time.Second<<shift)
+				if backoff > time.Second {
+					jitter := time.Duration(rand.Int64N(int64(backoff / 5)))
+					backoff += jitter
+				}
+				nextDialAt = time.Now().Add(backoff)
+				if transport.IsWorkerUnavailable(outcome.err) {
+					prev := connectionPhase
+					publishConnectionPhase(ConnectionWorkerUnavailable)
+					if prev != ConnectionWorkerUnavailable {
+						checkBackground("status", nil)
+					}
+				} else {
+					publishConnectionPhase(ConnectionUnavailable)
+				}
+				var legacy *protocol.LegacyWorkerError
+				if errors.As(outcome.err, &legacy) {
+					publishService(&WorkerService{Phase: WorkerLegacy, Message: outcome.err.Error(), Legacy: &domain.LegacyWorkerInfo{DeviceID: legacy.DeviceID, Major: legacy.Major, Minor: legacy.Minor}})
+				}
+				message := outcome.err.Error()
+				c.post(func(m *Model) {
+					m.Connected = false
+					m.ConnectionEpoch = ""
+					m.ConnectionError = message
+				})
+				continue
+			}
+			client = outcome.client
+			clientCancel = outcome.cancel
+			dialFailures = 0
+			nextDialAt = time.Time{}
+			nextWorkerStart = time.Time{}
+			c.mu.Lock()
+			c.connectSeq++
+			c.mu.Unlock()
+			publishConnectionPhase(ConnectionSyncing)
+			if client.Generation != "" && client.Minor >= protocol.RecoveryMinor {
+				// A verified connection is shown while its catalog is
+				// loading. The catalog still gates session mutations.
+				minor := client.Minor
+				c.post(func(m *Model) {
+					m.Connected = true
+					m.WorkerMinor = minor
+					m.Readiness = domain.Readiness{}
+				})
+			}
+			startCatalog()
 			continue
 		case phase := <-uploadProgress:
 			state := *service
@@ -1718,6 +2063,8 @@ func (c *Controller) Run(ctx context.Context) {
 			if client == nil && c.paths != nil {
 				if c.paths.preferred(time.Now()) != "" {
 					lastAttempt = time.Time{}
+					nextDialAt = time.Time{}
+					dialFailures = 0
 				} else if pathsWorkerUnavailable(c.paths.states(time.Now())) {
 					prev := connectionPhase
 					publishConnectionPhase(ConnectionWorkerUnavailable)
@@ -1776,6 +2123,8 @@ func (c *Controller) Run(ctx context.Context) {
 					c.paths.wakeRoutes()
 				}
 				lastAttempt = time.Time{}
+				nextDialAt = time.Time{}
+				dialFailures = 0
 			}
 			if result.job != nil {
 				finishWorkerJob(*result.job, result.err)
@@ -1821,8 +2170,9 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 				// Verify liveness on a fresh stream. A catalog error must
 				// not demote an otherwise healthy worker.
-				call, cancel := context.WithTimeout(ctx, 3*time.Second)
-				next, err := connectWorkerGeneration(call, c.activeWorkerDial(), client.DeviceID, client.Generation)
+				livenessTimeout := c.adaptiveHandshakeTimeout()
+				call, cancel := context.WithTimeout(ctx, livenessTimeout)
+				next, err := connectWorkerGenerationWithTimeout(call, c.activeWorkerDial(), client.DeviceID, client.Generation, livenessTimeout)
 				if next != nil {
 					next.Close()
 				}
@@ -1833,7 +2183,12 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 				client.Close()
 				client = nil
+				if clientCancel != nil {
+					clientCancel()
+					clientCancel = nil
+				}
 				lastAttempt = time.Now()
+				nextDialAt = time.Now().Add(time.Second)
 				continue
 			}
 			snapshot := result.snapshot
@@ -2037,6 +2392,8 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 			lastDetachedService = time.Now()
 			lastAttempt = time.Time{}
+			nextDialAt = time.Time{}
+			dialFailures = 0
 		case staged := <-workerStageResults:
 			stagingWorker = false
 			var current *domain.WorkerBuild
@@ -2100,6 +2457,8 @@ func (c *Controller) Run(ctx context.Context) {
 				lastDetachedService = time.Time{}
 				observeDetachedService()
 				lastAttempt = time.Time{}
+				nextDialAt = time.Time{}
+				dialFailures = 0
 			}
 			finishWorkerJob(job, err)
 		case job := <-jobs:
@@ -2194,6 +2553,8 @@ func (c *Controller) Run(ctx context.Context) {
 						checkBackground("status", nil)
 					}
 					lastAttempt = time.Time{}
+					nextDialAt = time.Time{}
+					dialFailures = 0
 					continue
 				}
 				if client == nil || job.epoch != client.Epoch {
@@ -2384,6 +2745,8 @@ func (c *Controller) Run(ctx context.Context) {
 				if restart || err != nil {
 					disconnected()
 					lastAttempt = time.Time{}
+					nextDialAt = time.Time{}
+					dialFailures = 0
 				}
 				continue
 			}
@@ -2396,6 +2759,8 @@ func (c *Controller) Run(ctx context.Context) {
 				}
 				disconnected()
 				lastAttempt = time.Time{}
+				nextDialAt = time.Time{}
+				dialFailures = 0
 				if c.paths != nil {
 					c.paths.wakeRoutes()
 				}
@@ -2484,84 +2849,11 @@ func (c *Controller) Run(ctx context.Context) {
 					state.Message = "更新后未能重新连接，可重试启动；原数据和更新前备份已保留"
 					publishService(&state)
 				}
-				if time.Since(lastAttempt) < time.Second {
+				if dialResults != nil || time.Now().Before(nextDialAt) {
 					continue
 				}
-				lastAttempt = time.Now()
-				var err error
-				client, err = protocol.Dial(ctx, c.dial, c.ExpectedDeviceID)
-				if err != nil {
-					client = nil
-					if errors.Is(err, errDevicePathsWaiting) || errors.Is(err, tailnet.ErrTailnetStarting) {
-						if c.paths != nil {
-							states := c.paths.states(time.Now())
-							if pathsWorkerUnavailable(states) {
-								prev := connectionPhase
-								publishConnectionPhase(ConnectionWorkerUnavailable)
-								if prev != ConnectionWorkerUnavailable {
-									checkBackground("status", nil)
-								}
-							} else if len(states) > 0 && !slices.ContainsFunc(states, func(s DevicePathStatus) bool { return s.Phase != PathUnavailable }) {
-								publishConnectionPhase(ConnectionUnavailable)
-							}
-						} else if connectionPhase == ConnectionUnavailable {
-							publishConnectionPhase(ConnectionReconnecting)
-						}
-						continue
-					}
-					var network *net.OpError
-					if c.Dial == nil && errors.As(err, &network) && network.Op == "dial" {
-						if c.WorkerAutoUpdate && c.WorkerBinary != "" && workerStart == nil && !time.Now().Before(nextWorkerStart) &&
-							(errors.Is(network, syscall.ENOENT) || errors.Is(network, syscall.ECONNREFUSED)) {
-							started := make(chan error, 1)
-							workerStart = started
-							if connectionPhase != ConnectionOpening {
-								publishConnectionPhase(ConnectionReconnecting)
-							}
-							c.networkWG.Go(func() { started <- EnsureWorker(ctx, c.Directory, c.WorkerBinary) })
-						}
-						if workerStart == nil {
-							publishConnectionPhase(ConnectionWorkerUnavailable)
-						}
-						continue
-					}
-					if transport.IsWorkerUnavailable(err) {
-						prev := connectionPhase
-						publishConnectionPhase(ConnectionWorkerUnavailable)
-						if prev != ConnectionWorkerUnavailable {
-							checkBackground("status", nil)
-						}
-					} else {
-						publishConnectionPhase(ConnectionUnavailable)
-					}
-					var legacy *protocol.LegacyWorkerError
-					if errors.As(err, &legacy) {
-						publishService(&WorkerService{Phase: WorkerLegacy, Message: err.Error(), Legacy: &domain.LegacyWorkerInfo{DeviceID: legacy.DeviceID, Major: legacy.Major, Minor: legacy.Minor}})
-					}
-					message := err.Error()
-					c.post(func(m *Model) {
-						m.Connected = false
-						m.ConnectionEpoch = ""
-						m.ConnectionError = message
-					})
-					continue
-				}
-				nextWorkerStart = time.Time{}
-				c.mu.Lock()
-				c.connectSeq++
-				c.mu.Unlock()
-				publishConnectionPhase(ConnectionSyncing)
-				if client.Generation != "" && client.Minor >= protocol.RecoveryMinor {
-					// A verified connection is shown while its catalog is
-					// loading. The catalog still gates session mutations.
-					minor := client.Minor
-					c.post(func(m *Model) {
-						m.Connected = true
-						m.WorkerMinor = minor
-						m.Readiness = domain.Readiness{}
-					})
-				}
-				startCatalog()
+				startDial()
+				continue
 			}
 			if !catalogReady {
 				if catalogKnown && client.Generation == generation {
@@ -2642,6 +2934,8 @@ func (c *Controller) Run(ctx context.Context) {
 				if restart || err != nil {
 					disconnected()
 					lastAttempt = time.Time{}
+					nextDialAt = time.Time{}
+					dialFailures = 0
 					continue
 				}
 			}

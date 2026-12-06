@@ -177,7 +177,7 @@ func mobileSessionLoading(c *ui.Context, caption, problem string, reading bool, 
 				ui.Box(c.Key("loading-curve")).Size(132, 132).Role(ui.RoleNone).
 					Transition(mobileFeedbackFade(120 * time.Millisecond)).Draw(func(painter *ui.Painter, r ui.Rect) {
 					conversationui.PaintSessionLoadingCurve(painter, r, p.ink, painter.Now().Sub(*started)-delay, reduced)
-					if !reduced {
+					if !reduced && !mobileAppBackgrounded.Load() {
 						painter.AnimationFrameRate(60)
 					}
 				})

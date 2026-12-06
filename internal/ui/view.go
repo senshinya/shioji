@@ -203,6 +203,7 @@ type View struct {
 	Saver                                                                                                           *app.StateWriter
 	lastQueued                                                                                                      []byte
 	lastState                                                                                                       []byte
+	lastQueueEncode                                                                                                 time.Time
 	Model                                                                                                           *app.Model
 	Controller                                                                                                      *app.Controller
 	StatePath                                                                                                       string
@@ -311,11 +312,23 @@ func (v *View) Flush() error {
 }
 
 func (v *View) queueState() {
+	v.lastQueueEncode = time.Now()
 	data, err := v.Model.EncodeState()
 	if err == nil && !bytes.Equal(data, v.lastQueued) {
 		v.Saver.Queue(data)
 		v.lastQueued = data
 	}
+}
+
+func (v *View) queueStateFrame(c *n.Context) {
+	if v.Saver != nil && v.Saver.Debounce() > 0 && !v.lastQueueEncode.IsZero() {
+		const minInterval = 200 * time.Millisecond
+		if elapsed := time.Since(v.lastQueueEncode); elapsed < minInterval {
+			c.After(minInterval - elapsed)
+			return
+		}
+	}
+	v.queueState()
 }
 
 func (v *View) watchStateWriter() {
@@ -447,7 +460,7 @@ func (v *View) View(c *n.Context) {
 		if err == nil {
 			v.draftSaveError = ""
 		}
-		defer v.queueState()
+		defer v.queueStateFrame(c)
 	}
 	if !m.FirstRun {
 		v.syncConversationFeedback(c)

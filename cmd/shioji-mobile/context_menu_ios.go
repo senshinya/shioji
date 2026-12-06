@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -102,10 +103,68 @@ func intersectMenuRect(r, clip ui.Rect) ui.Rect {
 }
 
 type mobileContextMenu struct {
-	sequence int
-	payload  string
-	targets  map[string]contextMenuTarget
-	preview  *archiveConversationPreview
+	sequence        int
+	lastRows        []contextMenuRow
+	lastExcluded    [][4]float32
+	pendingRows     []contextMenuRow
+	pendingExcluded [][4]float32
+	debounceTimer   *time.Timer
+	targets         map[string]contextMenuTarget
+	preview         *archiveConversationPreview
+}
+
+func contextMenuMessageEqual(a, b *contextMenuMessage) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Text == b.Text && slices.Equal(a.Attachments, b.Attachments)
+}
+
+func contextMenuCommandsEqual(a, b []contextMenuCommand) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Title != b[i].Title || a[i].Symbol != b[i].Symbol ||
+			a[i].Destructive != b[i].Destructive || a[i].Disabled != b[i].Disabled {
+			return false
+		}
+	}
+	return true
+}
+
+// contextMenuRowsEqual checks exact equality including rects; structureSame is
+// true when keys, commands, preview and message metadata match and only rects
+// moved (e.g., during active scrolling).
+func contextMenuRowsDiff(a, b []contextMenuRow) (exactEqual, structureSame bool) {
+	if len(a) != len(b) {
+		return false, false
+	}
+	exact := true
+	for i := range a {
+		ra, rb := a[i], b[i]
+		if ra.Key != rb.Key || ra.Node != rb.Node || ra.Preview != rb.Preview ||
+			!contextMenuMessageEqual(ra.Message, rb.Message) ||
+			!contextMenuCommandsEqual(ra.Commands, rb.Commands) {
+			return false, false
+		}
+		if ra.Rect != rb.Rect {
+			exact = false
+		}
+	}
+	return exact, true
+}
+
+func (m *mobileContextMenu) sendToUIKit(a *mobileApp, w *mygo.Window, rows []contextMenuRow, excluded [][4]float32) {
+	m.lastRows = rows
+	m.lastExcluded = excluded
+	m.sequence++
+	a.callUIKit("rowContextMenus", map[string]any{
+		"window":   w.NativeHandle(),
+		"sequence": m.sequence,
+		"rows":     rows,
+		"excluded": excluded,
+	}, nil)
 }
 
 func (m *mobileContextMenu) publish(a *mobileApp, w *mygo.Window, f contextMenuFrame, viewport ui.Rect) {
@@ -127,24 +186,43 @@ func (m *mobileContextMenu) publish(a *mobileApp, w *mygo.Window, f contextMenuF
 			excluded = append(excluded, [4]float32{scaled.X, scaled.Y, scaled.W, scaled.H})
 		}
 	}
-	payload := struct {
-		Rows     []contextMenuRow `json:"rows"`
-		Excluded [][4]float32     `json:"excluded,omitempty"`
-	}{Rows: visible, Excluded: excluded}
-	data, _ := json.Marshal(payload)
-	if string(data) == m.payload {
+	exactRows, structureSame := contextMenuRowsDiff(m.lastRows, visible)
+	exactExcluded := slices.Equal(m.lastExcluded, excluded)
+	if exactRows && exactExcluded {
+		if m.debounceTimer != nil {
+			m.debounceTimer.Stop()
+			m.debounceTimer = nil
+		}
+		m.pendingRows, m.pendingExcluded = nil, nil
 		return
 	}
-	m.payload = string(data)
-	m.sequence++
-	rowsData, _ := json.Marshal(visible)
-	excludedData, _ := json.Marshal(excluded)
-	a.callUIKit("rowContextMenus", map[string]any{
-		"window":   w.NativeHandle(),
-		"sequence": m.sequence,
-		"rows":     json.RawMessage(rowsData),
-		"excluded": json.RawMessage(excludedData),
-	}, nil)
+	// If only rects moved (active scroll) and we already published a frame,
+	// debounce UIKit bridge pushes to ~80ms so scrolling stays 120Hz silky while
+	// still keeping exact settled rects for long-press and VoiceOver.
+	if m.sequence > 0 && structureSame && len(visible) > 0 && len(excluded) == len(m.lastExcluded) {
+		m.pendingRows = visible
+		m.pendingExcluded = excluded
+		if m.debounceTimer != nil {
+			m.debounceTimer.Stop()
+		}
+		m.debounceTimer = time.AfterFunc(80*time.Millisecond, func() {
+			mygo.RunOnMain(func() {
+				if m.pendingRows == nil {
+					return
+				}
+				rows, excl := m.pendingRows, m.pendingExcluded
+				m.pendingRows, m.pendingExcluded = nil, nil
+				m.sendToUIKit(a, w, rows, excl)
+			})
+		})
+		return
+	}
+	if m.debounceTimer != nil {
+		m.debounceTimer.Stop()
+		m.debounceTimer = nil
+	}
+	m.pendingRows, m.pendingExcluded = nil, nil
+	m.sendToUIKit(a, w, visible, excluded)
 }
 
 func queueContextMenuFrame(c *ui.Context) *contextMenuFrame {
@@ -202,6 +280,11 @@ func (m *mobileContextMenu) listen(a *mobileApp, w *mygo.Window) {
 	})
 	w.OnClosed(func() {
 		off()
+		if m.debounceTimer != nil {
+			m.debounceTimer.Stop()
+			m.debounceTimer = nil
+		}
+		m.pendingRows, m.pendingExcluded = nil, nil
 		m.preview.close()
 		m.preview = nil
 	})

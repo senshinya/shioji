@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +14,42 @@ import (
 	"shioji/internal/transport"
 	"time"
 )
+
+const clientStreamInactivityTimeout = 45 * time.Second
+
+func clientStreamDeadline(ctx context.Context) time.Time {
+	dl := time.Now().Add(clientStreamInactivityTimeout)
+	if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
+		return ctxDL
+	}
+	return dl
+}
+
+type deadlineStreamReader struct {
+	conn net.Conn
+	ctx  context.Context
+}
+
+func (r deadlineStreamReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	_ = r.conn.SetReadDeadline(clientStreamDeadline(r.ctx))
+	return r.conn.Read(p)
+}
+
+type deadlineStreamWriter struct {
+	conn net.Conn
+	ctx  context.Context
+}
+
+func (w deadlineStreamWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	_ = w.conn.SetWriteDeadline(clientStreamDeadline(w.ctx))
+	return w.conn.Write(p)
+}
 
 // Transfers get their own authenticated stream so image traffic never queues
 // ahead of Stop, answers, or the event subscription.
@@ -102,6 +140,9 @@ func (t AttachmentTarget) UploadProgress(ctx context.Context, staging *attachmen
 	if a.Kind == domain.PathAttachmentResource && client.Minor < 47 {
 		return errors.New("请先升级执行服务以上传路径引用文件")
 	}
+	if client.AttachmentStreamVersion >= protocol.AttachmentStreamVersion {
+		return t.uploadStream(ctx, client, file, a, progress)
+	}
 	for offset := int64(0); offset < a.Size; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -124,6 +165,107 @@ func (t AttachmentTarget) UploadProgress(ctx context.Context, staging *attachmen
 	}
 	return nil
 }
+
+func (t AttachmentTarget) uploadStream(ctx context.Context, client *protocol.Client, file *os.File, a domain.Attachment, progress func(int64)) error {
+	var resp protocol.AttachmentPutStreamResponse
+	if err := client.Call(ctx, protocol.AttachmentPutStreamMethod, protocol.AttachmentPutStreamRequest{
+		WorkspaceID: t.WorkspaceID,
+		Attachment:  a,
+	}, &resp); err != nil {
+		return err
+	}
+	if resp.Attachment != a || resp.ResumeOffset < 0 || resp.ResumeOffset > a.Size {
+		return errors.New("附件上传回执不一致")
+	}
+	if resp.Complete {
+		if progress != nil {
+			progress(a.Size)
+		}
+		return nil
+	}
+	if resp.ResumeOffset > 0 && progress != nil {
+		progress(resp.ResumeOffset)
+	}
+	streamConn := client.StreamConn()
+	stopCancel := context.AfterFunc(ctx, func() { _ = streamConn.SetDeadline(time.Now()) })
+	defer stopCancel()
+	streamReader := deadlineStreamReader{conn: streamConn, ctx: ctx}
+	streamWriter := deadlineStreamWriter{conn: streamConn, ctx: ctx}
+
+	type readResult struct {
+		receipt attachments.Receipt
+		err     error
+	}
+	readDone := make(chan readResult, 1)
+	go func() {
+		for {
+			tag, ackOffset, payload, err := protocol.ReadUploadMessage(streamReader)
+			if err != nil {
+				readDone <- readResult{err: err}
+				return
+			}
+			switch tag {
+			case protocol.UploadMsgAck:
+				if ackOffset > 0 && ackOffset <= a.Size && progress != nil {
+					progress(ackOffset)
+				}
+			case protocol.UploadMsgError:
+				readDone <- readResult{err: errors.New(string(payload))}
+				return
+			case protocol.UploadMsgComplete:
+				var out attachments.Receipt
+				if uErr := json.Unmarshal(payload, &out); uErr != nil {
+					readDone <- readResult{err: uErr}
+					return
+				}
+				readDone <- readResult{receipt: out}
+				return
+			}
+		}
+	}()
+
+	remaining := a.Size - resp.ResumeOffset
+	section := io.NewSectionReader(file, resp.ResumeOffset, remaining)
+	buf := make([]byte, 128<<10)
+	written, writeErr := io.CopyBuffer(streamWriter, section, buf)
+	if writeErr != nil || written != remaining {
+		// Unblock the reader goroutine immediately if local read/write aborted short
+		// so we never wait on the peer for bytes we will never send.
+		_ = streamConn.SetDeadline(time.Now())
+		_ = streamConn.Close()
+	}
+
+	res := <-readDone
+	if writeErr == nil && written != remaining {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("本地附件文件大小已变化")
+	}
+	if res.err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if writeErr != nil {
+			return writeErr
+		}
+		return res.err
+	}
+	if writeErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return writeErr
+	}
+	if res.receipt.Attachment != a || !res.receipt.Complete || res.receipt.Offset != a.Size {
+		return errors.New("附件上传回执不一致")
+	}
+	if progress != nil {
+		progress(a.Size)
+	}
+	return nil
+}
+
 func (t AttachmentTarget) Download(ctx context.Context, staging *attachments.Repository, a domain.Attachment) (string, error) {
 	return t.DownloadProgress(ctx, staging, a, nil)
 }
@@ -137,6 +279,9 @@ func (t AttachmentTarget) DownloadProgress(ctx context.Context, staging *attachm
 		return "", err
 	}
 	defer client.Close()
+	if client.AttachmentStreamVersion >= protocol.AttachmentStreamVersion {
+		return t.downloadStream(ctx, client, staging, a, progress)
+	}
 	for offset := int64(0); offset < a.Size; {
 		var out attachments.Receipt
 		if err = client.Call(ctx, "attachment.get", protocol.AttachmentGet{WorkspaceID: t.WorkspaceID, ID: a.ID, Offset: offset}, &out); err != nil {
@@ -152,6 +297,55 @@ func (t AttachmentTarget) DownloadProgress(ctx context.Context, staging *attachm
 		if progress != nil {
 			progress(offset)
 		}
+	}
+	return staging.Path(attachments.StagingWorkspace, a)
+}
+
+func (t AttachmentTarget) downloadStream(ctx context.Context, client *protocol.Client, staging *attachments.Repository, a domain.Attachment, progress func(int64)) (string, error) {
+	complete, resumeOffset, err := staging.PrepareStreamUpload(attachments.StagingWorkspace, a)
+	if err != nil {
+		return "", err
+	}
+	if complete {
+		if progress != nil {
+			progress(a.Size)
+		}
+		return staging.Path(attachments.StagingWorkspace, a)
+	}
+	var resp protocol.AttachmentGetStreamResponse
+	if err := client.Call(ctx, protocol.AttachmentGetStreamMethod, protocol.AttachmentGetStreamRequest{
+		WorkspaceID: t.WorkspaceID,
+		ID:          a.ID,
+		Offset:      resumeOffset,
+	}, &resp); err != nil {
+		return "", err
+	}
+	if resp.Attachment != a || resp.Offset != resumeOffset {
+		return "", errors.New("附件下载回执不一致")
+	}
+	if resumeOffset > 0 && progress != nil {
+		progress(resumeOffset)
+	}
+	streamConn := client.StreamConn()
+	stopCancel := context.AfterFunc(ctx, func() { _ = streamConn.SetDeadline(time.Now()) })
+	defer stopCancel()
+
+	var onProgress func(int64) error
+	if progress != nil {
+		onProgress = func(n int64) error {
+			progress(n)
+			return nil
+		}
+	}
+	receipt, err := staging.PutStream(attachments.StagingWorkspace, a, resumeOffset, io.LimitReader(deadlineStreamReader{conn: streamConn, ctx: ctx}, a.Size-resumeOffset), 64<<10, onProgress)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", err
+	}
+	if !receipt.Complete || receipt.Offset != a.Size {
+		return "", errors.New("附件下载回执不一致")
 	}
 	return staging.Path(attachments.StagingWorkspace, a)
 }

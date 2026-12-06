@@ -225,7 +225,7 @@ func (s *networkService) handle(ctx context.Context, r serviceRequest) serviceRe
 		if r.Kind == "snapshot" && r.After >= s.revision {
 			changed := s.changed
 			s.mu.Unlock()
-			timer := time.NewTimer(2 * time.Second)
+			timer := time.NewTimer(4 * time.Second)
 			select {
 			case <-ctx.Done():
 			case <-changed:

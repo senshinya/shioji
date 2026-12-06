@@ -26,12 +26,14 @@ type mobileImageKey struct {
 }
 
 type mobileImageEntry struct {
-	image  *ui.Bitmap
-	file   app.LinkedFile
-	err    string
-	epoch  string
-	cancel context.CancelFunc
-	used   time.Time
+	image       *ui.Bitmap
+	file        app.LinkedFile
+	err         string
+	epoch       string
+	cancel      context.CancelFunc
+	used        time.Time
+	failures    int
+	nextRetryAt time.Time
 }
 
 type mobileImageCache struct {
@@ -99,6 +101,8 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 	if cache.frame != now {
 		cache.previous, cache.frame = cache.frame, now
 	}
+	wallNow := time.Now()
+	prevFailures := 0
 	entry := cache.entries[key]
 	if entry != nil {
 		entry.used = now
@@ -109,34 +113,50 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 			return entry, "正在读取图片"
 		}
 		if entry.epoch == a.model.ConnectionEpoch {
-			if entry.err != "" {
-				return entry, entry.err
+			prevFailures = entry.failures
+			if entry.failures >= 3 || (!entry.nextRetryAt.IsZero() && wallNow.Before(entry.nextRetryAt)) {
+				if entry.err != "" {
+					return entry, entry.err
+				}
+				return entry, "图片加载失败，点按重试"
 			}
-			return entry, "图片加载失败，点按重试"
 		}
 	}
 	if cache.inFlight >= 2 {
 		return nil, "正在读取图片"
 	}
 	if entry == nil && len(cache.entries) >= 24 {
-		var oldestKey mobileImageKey
-		oldest := cache.previous
-		revisit := false
+		// Evict failed entries first so transient image fetch failures never
+		// displace successfully decoded bitmaps from the cache.
+		var evictFailedKey mobileImageKey
+		var evictFailedAt time.Time
 		for k, candidate := range cache.entries {
-			revisit = revisit || candidate.used.Before(now)
-			if candidate.cancel == nil && candidate.used.Before(oldest) {
-				oldestKey, oldest = k, candidate.used
+			if candidate.cancel == nil && candidate.image == nil && (evictFailedKey.workspace == "" || candidate.used.Before(evictFailedAt)) {
+				evictFailedKey, evictFailedAt = k, candidate.used
 			}
 		}
-		// Keep this and the previous frame's entries so an image near the
-		// start of a long reply is not repeatedly evicted by later images.
-		if oldestKey.workspace == "" {
-			if revisit {
-				c.After(50 * time.Millisecond)
+		if evictFailedKey.workspace != "" {
+			delete(cache.entries, evictFailedKey)
+		} else {
+			var oldestKey mobileImageKey
+			oldest := cache.previous
+			revisit := false
+			for k, candidate := range cache.entries {
+				revisit = revisit || candidate.used.Before(now)
+				if candidate.cancel == nil && candidate.used.Before(oldest) {
+					oldestKey, oldest = k, candidate.used
+				}
 			}
-			return nil, "图片暂不可用"
+			// Keep this and the previous frame's entries so an image near the
+			// start of a long reply is not repeatedly evicted by later images.
+			if oldestKey.workspace == "" {
+				if revisit {
+					c.After(50 * time.Millisecond)
+				}
+				return nil, "图片暂不可用"
+			}
+			delete(cache.entries, oldestKey)
 		}
-		delete(cache.entries, oldestKey)
 	}
 	parent := context.Background()
 	if a.previewResources != nil {
@@ -155,6 +175,13 @@ func (a *mobileApp) requestImage(c *ui.Context, cache *mobileImageCache, key mob
 				entry.cancel, entry.image, entry.file = nil, image, file
 				if err != nil {
 					entry.err = "图片加载失败，点按重试"
+					entry.failures = prevFailures + 1
+					backoff := min(60*time.Second, 10*time.Second<<min(entry.failures-1, 3))
+					entry.nextRetryAt = time.Now().Add(backoff)
+				} else {
+					entry.err = ""
+					entry.failures = 0
+					entry.nextRetryAt = time.Time{}
 				}
 			}
 			if !a.closed && a.transcriptImages == cache && a.directory == cache.directory {

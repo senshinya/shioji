@@ -60,6 +60,7 @@ type runtime struct {
 	canCompact          atomic.Bool
 	approvals           map[string]approval
 	closing             bool
+	flushErr            error
 	mcp                 map[string]mcpObservation
 	mcpRevision         string
 	goalServer          *goalServer
@@ -100,6 +101,9 @@ type activeTurn struct {
 	messageID        string
 	assistantNext    map[string]int
 	items            map[string]domain.Item
+	itemBuilders     map[string]*strings.Builder
+	pendingDeltaID   string
+	deltaTimer       *time.Timer
 	tools            map[string]string
 	detachedTools    map[string]bool
 	backgroundPaths  map[string]backgroundOutputReceipt
@@ -852,6 +856,10 @@ func (r *runtime) Close(ctx context.Context) error {
 		return nil
 	}
 	r.closing = true
+	if r.turn != nil && r.turn.deltaTimer != nil {
+		r.turn.deltaTimer.Stop()
+		r.turn.deltaTimer = nil
+	}
 	process, input := r.process, r.input
 	var historyServer *localmcp.HistoryServer
 	if process == nil {
@@ -912,12 +920,49 @@ func (r *runtime) withHistoryMCPLocked(tools map[string]json.RawMessage) map[str
 	return out
 }
 
-func (r *runtime) emit(e domain.Event) error {
+const claudeDeltaCoalesceWindow = 33 * time.Millisecond
+
+func (r *runtime) emitDirect(e domain.Event) error {
 	e.SessionID = r.session.ID
 	if r.opts.OnEvent != nil {
 		return r.opts.OnEvent(e)
 	}
 	return nil
+}
+
+func (r *runtime) flushPendingDeltaLocked(t *activeTurn) error {
+	if t == nil {
+		return nil
+	}
+	if t.deltaTimer != nil {
+		t.deltaTimer.Stop()
+		t.deltaTimer = nil
+	}
+	id := t.pendingDeltaID
+	if id == "" {
+		return nil
+	}
+	t.pendingDeltaID = ""
+	item, ok := t.items[id]
+	if !ok {
+		return nil
+	}
+	if b := t.itemBuilders[id]; b != nil {
+		item.Text = b.String()
+	}
+	item = limitReplyText(r.redactItem(item))
+	t.items[id] = item
+	if item.Truncated {
+		delete(t.itemBuilders, id)
+	}
+	return r.emitDirect(domain.Event{Type: "item.upsert", Item: &item})
+}
+
+func (r *runtime) emit(e domain.Event) error {
+	if err := r.flushPendingDeltaLocked(r.turn); err != nil {
+		return err
+	}
+	return r.emitDirect(e)
 }
 
 func (r *runtime) receive(output io.Reader, ready chan<- error) {
@@ -936,7 +981,11 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 			continue
 		}
 		r.mu.Lock()
-		eventErr = r.processFrame(in)
+		if r.flushErr != nil {
+			eventErr = r.flushErr
+		} else {
+			eventErr = r.processFrame(in)
+		}
 		if eventErr != nil {
 			// Fence new inputs while the pipe drains. Runtime loss still
 			// reconciles any input whose execution could not be persisted.
@@ -964,6 +1013,18 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 	}
 
 	r.mu.Lock()
+	if eventErr == nil && r.flushErr != nil {
+		eventErr = r.flushErr
+	}
+	if r.turn != nil && !r.closing && eventErr == nil {
+		if err := r.flushPendingDeltaLocked(r.turn); err != nil {
+			eventErr = err
+		}
+	}
+	if r.turn != nil && r.turn.deltaTimer != nil {
+		r.turn.deltaTimer.Stop()
+		r.turn.deltaTimer = nil
+	}
 	if r.goalServer != nil {
 		_ = r.goalServer.server.Close()
 	}
@@ -992,7 +1053,7 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 	r.mu.Unlock()
 	if unexpected {
 		if bound && r.opts.OnEvent != nil {
-			_ = r.emit(domain.Event{Type: "runtime.lost"})
+			_ = r.emitDirect(domain.Event{Type: "runtime.lost"})
 		} else if r.opts.OnLost != nil {
 			_ = r.opts.OnLost()
 		}
@@ -1284,8 +1345,42 @@ func (r *runtime) processFrame(in frame) error {
 			if delta := in.Event.Delta.Type; delta != "text_delta" && delta != "thinking_delta" {
 				return nil
 			}
-			item.Text += in.Event.Delta.Text + in.Event.Delta.Thinking
-			return r.item(t, item, false)
+			if t.pendingDeltaID != "" && t.pendingDeltaID != id {
+				if err := r.flushPendingDeltaLocked(t); err != nil {
+					return err
+				}
+			}
+			if t.itemBuilders == nil {
+				t.itemBuilders = make(map[string]*strings.Builder)
+			}
+			b := t.itemBuilders[id]
+			if b == nil {
+				b = &strings.Builder{}
+				b.WriteString(item.Text)
+				t.itemBuilders[id] = b
+			}
+			b.WriteString(in.Event.Delta.Text)
+			b.WriteString(in.Event.Delta.Thinking)
+			t.pendingDeltaID = id
+			if t.deltaTimer == nil {
+				var timer *time.Timer
+				timer = time.AfterFunc(claudeDeltaCoalesceWindow, func() {
+					r.mu.Lock()
+					defer r.mu.Unlock()
+					if r.turn != t || t.deltaTimer != timer || r.closing {
+						return
+					}
+					if err := r.flushPendingDeltaLocked(t); err != nil {
+						r.flushErr = err
+						r.closing = true
+						if input := r.input; input != nil {
+							go func() { _ = input.Close() }()
+						}
+					}
+				})
+				t.deltaTimer = timer
+			}
+			return nil
 		}
 	case "assistant":
 		r.confirm(t, nil)
@@ -1316,6 +1411,9 @@ func (r *runtime) processFrame(in frame) error {
 		}
 		t.assistantNext[message] = index
 	case "result":
+		if err := r.flushPendingDeltaLocked(t); err != nil {
+			return err
+		}
 		r.confirm(t, nil)
 		t.interrupted = t.interrupted || in.TerminalReason == "aborted_tools" || in.TerminalReason == "aborted_streaming"
 		if len(t.pendingSteer) > 0 && !t.interrupted {
@@ -1524,9 +1622,13 @@ func (r *runtime) block(t *activeTurn, message string, index int, c content, fin
 	return r.item(t, item, !exists)
 }
 func (r *runtime) item(t *activeTurn, item domain.Item, start bool) error {
+	if err := r.flushPendingDeltaLocked(t); err != nil {
+		return err
+	}
+	delete(t.itemBuilders, item.ID)
 	item = limitReplyText(r.redactItem(item))
 	t.items[item.ID] = item
-	return r.emit(domain.Event{Type: "item.upsert", Item: &item, ActivityStart: start})
+	return r.emitDirect(domain.Event{Type: "item.upsert", Item: &item, ActivityStart: start})
 }
 
 // Each upsert is its own journal record. Leave room for JSON escaping and

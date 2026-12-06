@@ -1,9 +1,11 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -16,6 +18,76 @@ import (
 )
 
 var mobileDiagramSlots = make(chan struct{}, 2)
+
+const (
+	globalMobileDiagramMaxEntries = 48
+	globalMobileDiagramMaxBytes   = 16 << 20
+)
+
+type globalMobileDiagramKey struct {
+	source string
+	dark   bool
+}
+
+type globalMobileDiagramItem struct {
+	key   globalMobileDiagramKey
+	image *ui.SVG
+	bytes int
+}
+
+var globalMobileDiagramLRU struct {
+	mu    sync.Mutex
+	ll    *list.List
+	items map[globalMobileDiagramKey]*list.Element
+	bytes int
+}
+
+func lookupGlobalMobileDiagram(source string, dark bool) (*ui.SVG, int, bool) {
+	globalMobileDiagramLRU.mu.Lock()
+	defer globalMobileDiagramLRU.mu.Unlock()
+	if globalMobileDiagramLRU.items == nil {
+		return nil, 0, false
+	}
+	el, ok := globalMobileDiagramLRU.items[globalMobileDiagramKey{source: source, dark: dark}]
+	if !ok {
+		return nil, 0, false
+	}
+	globalMobileDiagramLRU.ll.MoveToFront(el)
+	item := el.Value.(*globalMobileDiagramItem)
+	return item.image, item.bytes, true
+}
+
+func storeGlobalMobileDiagram(source string, dark bool, image *ui.SVG, size int) {
+	if image == nil || size <= 0 || size > globalMobileDiagramMaxBytes {
+		return
+	}
+	globalMobileDiagramLRU.mu.Lock()
+	defer globalMobileDiagramLRU.mu.Unlock()
+	if globalMobileDiagramLRU.ll == nil {
+		globalMobileDiagramLRU.ll = list.New()
+		globalMobileDiagramLRU.items = make(map[globalMobileDiagramKey]*list.Element, globalMobileDiagramMaxEntries)
+	}
+	key := globalMobileDiagramKey{source: source, dark: dark}
+	if el, ok := globalMobileDiagramLRU.items[key]; ok {
+		item := el.Value.(*globalMobileDiagramItem)
+		globalMobileDiagramLRU.bytes += size - item.bytes
+		item.image, item.bytes = image, size
+		globalMobileDiagramLRU.ll.MoveToFront(el)
+	} else {
+		item := &globalMobileDiagramItem{key: key, image: image, bytes: size}
+		globalMobileDiagramLRU.items[key] = globalMobileDiagramLRU.ll.PushFront(item)
+		globalMobileDiagramLRU.bytes += size
+	}
+	for globalMobileDiagramLRU.ll.Len() > globalMobileDiagramMaxEntries || globalMobileDiagramLRU.bytes > globalMobileDiagramMaxBytes {
+		back := globalMobileDiagramLRU.ll.Back()
+		if back == nil {
+			break
+		}
+		ev := globalMobileDiagramLRU.ll.Remove(back).(*globalMobileDiagramItem)
+		delete(globalMobileDiagramLRU.items, ev.key)
+		globalMobileDiagramLRU.bytes -= ev.bytes
+	}
+}
 
 type mobileDiagramScope struct {
 	device                         uint64
@@ -63,6 +135,13 @@ func (m *mobileDiagramCache) request(c *ui.Context, source string) mobileDiagram
 	if len(source) > diagram.MaxSource || strings.TrimSpace(source) == "" {
 		return mobileDiagramResult{err: "图表内容为空或超出渲染范围"}
 	}
+	if image, size, ok := lookupGlobalMobileDiagram(source, m.scope.dark); ok {
+		if len(m.entries) < 32 && m.bytes+size <= 16<<20 {
+			m.entries[source] = &mobileDiagramResult{image: image}
+			m.bytes += size
+		}
+		return mobileDiagramResult{image: image}
+	}
 	if len(m.entries) >= 32 {
 		return mobileDiagramResult{err: "图表数量超出本次预览范围"}
 	}
@@ -75,7 +154,8 @@ func (m *mobileDiagramCache) request(c *ui.Context, source string) mobileDiagram
 	entry := &mobileDiagramResult{}
 	m.entries[source] = entry
 	ctx, services := m.ctx, c.Services()
-	request := diagram.Request{Source: source, Dark: m.scope.dark}
+	dark := m.scope.dark
+	request := diagram.Request{Source: source, Dark: dark}
 	go func() {
 		defer func() { <-mobileDiagramSlots }()
 		data, err := diagram.RenderEmbedded(ctx, request)
@@ -85,6 +165,9 @@ func (m *mobileDiagramCache) request(c *ui.Context, source string) mobileDiagram
 			if err == nil && len(image.Unsupported()) != 0 {
 				err = fmt.Errorf("当前图表包含不支持的 SVG 样式：%s", strings.Join(image.Unsupported(), "、"))
 			}
+		}
+		if err == nil && image != nil {
+			storeGlobalMobileDiagram(source, dark, image, len(data))
 		}
 		mygo.RunOnMain(func() {
 			if ctx.Err() != nil {

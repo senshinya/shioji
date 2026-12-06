@@ -291,6 +291,21 @@ func (p *devicePaths) active() string {
 	defer p.mu.Unlock()
 	return p.activeID
 }
+
+func (p *devicePaths) activeMedianRTT(now time.Time) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if rtt, _, n := pathMedian(p.health[p.activeID], now); n > 0 {
+		return rtt
+	}
+	var best time.Duration
+	for _, r := range p.config.Routes {
+		if rtt, _, n := pathMedian(p.health[r.ID], now); n > 0 && (best == 0 || rtt < best) {
+			best = rtt
+		}
+	}
+	return best
+}
 func (p *devicePaths) ssh(id string) (transport.SSH, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -569,6 +584,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 	defer closeClient()
 	var startingSince time.Time
 	woke := false
+	consecutiveFailures := 0
 	for ctx.Err() == nil {
 		var err error
 		var probeElapsed time.Duration
@@ -635,9 +651,11 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 		wait := 5 * time.Second
 		if err == nil {
 			startingSince = time.Time{}
+			consecutiveFailures = 0
 		} else if ctx.Err() == nil {
 			switch {
 			case errors.Is(err, tailnet.ErrTailnetStarting):
+				consecutiveFailures = 0
 				if startingSince.IsZero() {
 					startingSince = time.Now()
 				}
@@ -649,11 +667,18 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 				}
 			case errors.Is(err, tailnet.ErrTailnetPaused):
 				startingSince = time.Time{}
+				consecutiveFailures = 0
 				p.record(r.ID, 0, time.Now(), err)
 				wait = 30 * time.Second
 			default:
 				startingSince = time.Time{}
+				consecutiveFailures++
 				p.record(r.ID, probeElapsed, time.Now(), err)
+				// Back off offline route probes (5s -> 10s -> 20s -> 30s); WakeRoutes breaks immediately.
+				if consecutiveFailures > 1 {
+					shift := min(consecutiveFailures-1, 3)
+					wait = min(30*time.Second, (5*time.Second)<<shift)
+				}
 			}
 		}
 		timer := time.NewTimer(wait)
@@ -663,6 +688,7 @@ func (p *devicePaths) probe(ctx context.Context, r DeviceRoute) {
 			return
 		case <-wake:
 			woke = true
+			consecutiveFailures = 0
 			if !timer.Stop() {
 				select {
 				case <-timer.C:

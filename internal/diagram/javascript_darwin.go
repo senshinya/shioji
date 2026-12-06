@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -153,36 +154,82 @@ func diagramTextWidth(text string, size, style float64) float64 {
 	return float64(width)
 }
 
-func evaluatePele(req Request) (string, error) {
-	return evaluatePeleContext(context.Background(), req)
+const (
+	jscWorkerMaxIdle    = 2
+	jscWorkerIdleTTL    = 30 * time.Second
+	jscWorkerMaxRenders = 64
+)
+
+type jscJob struct {
+	ctx   context.Context
+	req   Request
+	reply chan jscReply
 }
 
-func evaluatePeleContext(goCtx context.Context, req Request) (string, error) {
-	if goCtx != nil {
-		if err := goCtx.Err(); err != nil {
-			return "", err
+type jscReply struct {
+	svg      string
+	err      error
+	reusable bool
+}
+
+type jscWorker struct {
+	jobs chan jscJob
+}
+
+var jscPool struct {
+	mu   sync.Mutex
+	idle []*jscWorker
+}
+
+func takeJSCWorker() *jscWorker {
+	jscPool.mu.Lock()
+	if n := len(jscPool.idle); n > 0 {
+		w := jscPool.idle[n-1]
+		jscPool.idle = jscPool.idle[:n-1]
+		jscPool.mu.Unlock()
+		return w
+	}
+	jscPool.mu.Unlock()
+	w := &jscWorker{jobs: make(chan jscJob, 1)}
+	go w.run()
+	return w
+}
+
+func putJSCWorker(w *jscWorker) {
+	jscPool.mu.Lock()
+	if len(jscPool.idle) < jscWorkerMaxIdle {
+		jscPool.idle = append(jscPool.idle, w)
+		jscPool.mu.Unlock()
+		return
+	}
+	jscPool.mu.Unlock()
+	close(w.jobs)
+}
+
+func removeIdleJSCWorker(w *jscWorker) bool {
+	jscPool.mu.Lock()
+	defer jscPool.mu.Unlock()
+	for i, candidate := range jscPool.idle {
+		if candidate == w {
+			jscPool.idle = append(jscPool.idle[:i], jscPool.idle[i+1:]...)
+			return true
 		}
 	}
+	return false
+}
+
+func (w *jscWorker) run() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	jsc.once.Do(loadJSC)
-	if jsc.err != nil {
-		return "", errors.New("JavaScriptCore 不可用")
-	}
-	ctx := jsc.create(0)
-	if ctx == 0 {
-		return "", errors.New("无法创建图表渲染环境")
-	}
-	defer jsc.release(ctx)
-	if goCtx != nil && goCtx.Done() != nil {
-		registerJSCRun(ctx, goCtx)
-		defer unregisterJSCRun(ctx)
-	}
-	name := jsc.stringCreate("nativeMeasure")
-	fn := jsc.makeFunction(ctx, name, jsc.measure)
-	jsc.setProperty(ctx, jsc.global(ctx), name, fn, 0, nil)
-	jsc.stringRelease(name)
-	eval := func(source string) (string, error) {
+
+	var jsCtx uintptr
+	defer func() {
+		if jsCtx != 0 {
+			jsc.release(jsCtx)
+		}
+	}()
+
+	evalOn := func(goCtx context.Context, ctx uintptr, source string) (string, error) {
 		if goCtx != nil {
 			if err := goCtx.Err(); err != nil {
 				return "", err
@@ -214,16 +261,142 @@ func evaluatePeleContext(goCtx context.Context, req Request) (string, error) {
 		}
 		return jsText(ctx, value)
 	}
-	if _, err := eval(peleSource); err != nil {
-		return "", err
+
+	ensureContext := func(goCtx context.Context) error {
+		if jsCtx != 0 {
+			return nil
+		}
+		ctx := jsc.create(0)
+		if ctx == 0 {
+			return errors.New("无法创建图表渲染环境")
+		}
+		name := jsc.stringCreate("nativeMeasure")
+		fn := jsc.makeFunction(ctx, name, jsc.measure)
+		jsc.setProperty(ctx, jsc.global(ctx), name, fn, 0, nil)
+		jsc.stringRelease(name)
+		if goCtx != nil && goCtx.Done() != nil {
+			registerJSCRun(ctx, goCtx)
+			defer unregisterJSCRun(ctx)
+		}
+		if _, err := evalOn(goCtx, ctx, peleSource); err != nil {
+			jsc.release(ctx)
+			return err
+		}
+		jsCtx = ctx
+		return nil
 	}
-	request, err := json.Marshal(req)
-	if err != nil {
-		return "", err
+
+	renders := 0
+	timer := time.NewTimer(jscWorkerIdleTTL)
+	defer timer.Stop()
+
+	for {
+		var job jscJob
+		var ok bool
+		select {
+		case job, ok = <-w.jobs:
+			if !ok {
+				return
+			}
+		case <-timer.C:
+			if removeIdleJSCWorker(w) {
+				return
+			}
+			// Popped from idle concurrently; receive its pending job.
+			job, ok = <-w.jobs
+			if !ok {
+				return
+			}
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+
+		if job.ctx != nil && job.ctx.Err() != nil {
+			reusable := jsCtx != 0 && renders < jscWorkerMaxRenders
+			job.reply <- jscReply{err: job.ctx.Err(), reusable: reusable}
+			if !reusable {
+				return
+			}
+			timer.Reset(jscWorkerIdleTTL)
+			continue
+		}
+		if err := ensureContext(job.ctx); err != nil {
+			job.reply <- jscReply{err: err, reusable: false}
+			return
+		}
+		request, err := json.Marshal(job.req)
+		if err != nil {
+			reusable := renders < jscWorkerMaxRenders
+			job.reply <- jscReply{err: err, reusable: reusable}
+			if !reusable {
+				return
+			}
+			timer.Reset(jscWorkerIdleTTL)
+			continue
+		}
+		quoted, err := json.Marshal(string(request))
+		if err != nil {
+			reusable := renders < jscWorkerMaxRenders
+			job.reply <- jscReply{err: err, reusable: reusable}
+			if !reusable {
+				return
+			}
+			timer.Reset(jscWorkerIdleTTL)
+			continue
+		}
+		svg, evalErr, panicked := evalOnSafe(evalOn, job.ctx, jsCtx, "shiojiDiagram("+string(quoted)+")")
+		renders++
+		// Discard context on any error/panic or once render budget is reached so
+		// state and JS heap stay clean and bounded.
+		if panicked || evalErr != nil || renders >= jscWorkerMaxRenders {
+			job.reply <- jscReply{svg: svg, err: evalErr, reusable: false}
+			return
+		}
+		job.reply <- jscReply{svg: svg, reusable: true}
+		timer.Reset(jscWorkerIdleTTL)
 	}
-	quoted, err := json.Marshal(string(request))
-	if err != nil {
-		return "", err
+}
+
+func evalOnSafe(evalFn func(context.Context, uintptr, string) (string, error), goCtx context.Context, jsCtx uintptr, script string) (svg string, err error, panicked bool) {
+	if goCtx != nil && goCtx.Done() != nil {
+		registerJSCRun(jsCtx, goCtx)
+		defer unregisterJSCRun(jsCtx)
 	}
-	return eval("shiojiDiagram(" + string(quoted) + ")")
+	defer func() {
+		if r := recover(); r != nil {
+			panicked = true
+			svg = ""
+			err = fmt.Errorf("JavaScriptCore 执行异常: %v", r)
+		}
+	}()
+	svg, err = evalFn(goCtx, jsCtx, script)
+	return svg, err, false
+}
+
+func evaluatePele(req Request) (string, error) {
+	return evaluatePeleContext(context.Background(), req)
+}
+
+func evaluatePeleContext(goCtx context.Context, req Request) (string, error) {
+	if goCtx != nil {
+		if err := goCtx.Err(); err != nil {
+			return "", err
+		}
+	}
+	jsc.once.Do(loadJSC)
+	if jsc.err != nil {
+		return "", errors.New("JavaScriptCore 不可用")
+	}
+	w := takeJSCWorker()
+	replyCh := make(chan jscReply, 1)
+	w.jobs <- jscJob{ctx: goCtx, req: req, reply: replyCh}
+	res := <-replyCh
+	if res.reusable {
+		putJSCWorker(w)
+	}
+	return res.svg, res.err
 }

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -79,21 +80,27 @@ func clampTerminalDim(v, lo, hi int) int {
 }
 
 // WriteTerminalFrame writes a single binary terminal frame:
-// [1 byte type][4 byte big-endian length][payload].
+// [1 byte type][4 byte big-endian length][payload] coalesced into one write
+// so header and payload never split across TCP/SSH packets.
 func WriteTerminalFrame(w io.Writer, kind byte, payload []byte) error {
 	if len(payload) > MaxTerminalFrameBytes {
 		return fmt.Errorf("terminal frame exceeds %d bytes", MaxTerminalFrameBytes)
 	}
-	var head [5]byte
-	head[0] = kind
-	binary.BigEndian.PutUint32(head[1:], uint32(len(payload)))
-	if err := writeAll(w, head[:]); err != nil {
-		return err
+	total := 5 + len(payload)
+	if total <= 4096 {
+		var stack [4096]byte
+		stack[0] = kind
+		binary.BigEndian.PutUint32(stack[1:5], uint32(len(payload)))
+		copy(stack[5:], payload)
+		return writeAll(w, stack[:total])
 	}
-	if len(payload) == 0 {
-		return nil
-	}
-	return writeAll(w, payload)
+	bp := getFrameBuf(total)
+	defer putFrameBuf(bp)
+	frame := (*bp)[:total]
+	frame[0] = kind
+	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))
+	copy(frame[5:], payload)
+	return writeAll(w, frame)
 }
 
 // ReadTerminalFrame reads one binary terminal frame from r.
@@ -168,6 +175,7 @@ func clampUint16(v int) uint16 {
 // MyGo's Ghostty terminal plugin (terminal.Options.Conn) as well as iOS clients.
 type TerminalStream struct {
 	conn net.Conn
+	br   *bufio.Reader
 
 	readMu  sync.Mutex
 	pending []byte
@@ -182,7 +190,7 @@ type TerminalStream struct {
 
 // NewTerminalStream wraps an already upgraded binary PTY connection.
 func NewTerminalStream(conn net.Conn) *TerminalStream {
-	return &TerminalStream{conn: conn}
+	return &TerminalStream{conn: conn, br: bufio.NewReaderSize(conn, 32<<10)}
 }
 
 // OpenTerminal upgrades a fresh authenticated device connection into a
@@ -216,8 +224,7 @@ func OpenTerminal(ctx context.Context, dial func(context.Context) (net.Conn, err
 		return nil, err
 	}
 	failed = false
-	_ = conn.SetDeadline(time.Time{})
-	return NewTerminalStream(conn), nil
+	return NewTerminalStream(client.StreamConn()), nil
 }
 
 // Read returns raw PTY output bytes from incoming TerminalFrameData frames.
@@ -230,7 +237,7 @@ func (s *TerminalStream) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	for {
-		kind, payload, err := ReadTerminalFrame(s.conn)
+		kind, payload, err := ReadTerminalFrame(s.br)
 		if err != nil {
 			return 0, err
 		}

@@ -27,8 +27,10 @@ const StagingWorkspace = "00000000-0000-4000-8000-000000000000"
 var ErrUnsupportedType = errors.New("支持 PNG、JPEG、GIF 图片，以及不超过 128 KiB 的 UTF-8 文本文件")
 
 type Repository struct {
-	Directory string
-	mu        sync.Mutex
+	Directory   string
+	mu          sync.Mutex
+	shaIndex    map[string]map[string]string
+	activeParts map[string]struct{}
 }
 
 func New(dir string) *Repository { return &Repository{Directory: dir} }
@@ -85,6 +87,9 @@ func (r *Repository) Put(workspace string, a domain.Attachment, offset int64, da
 	if err != nil {
 		return out, err
 	}
+	if _, busy := r.activeParts[base]; busy {
+		return out, errors.New("attachment stream already in progress")
+	}
 	if err = (domain.Submission{Attachments: []domain.Attachment{a}}).ValidateContent(); err != nil {
 		return out, err
 	}
@@ -112,7 +117,7 @@ func (r *Repository) Put(workspace string, a domain.Attachment, offset int64, da
 		return out, err
 	}
 	file := base + ".part"
-	if _, err = os.Stat(base); err == nil {
+	if st, err := os.Lstat(base); err == nil && st.Mode().IsRegular() {
 		file = base
 		out.Complete = true
 	}
@@ -166,6 +171,7 @@ func (r *Repository) Put(workspace string, a domain.Attachment, offset int64, da
 		if err = os.Rename(file, base); err != nil {
 			return out, err
 		}
+		r.indexSHA(workspace, a)
 		out.Complete = true
 	}
 	return out, nil

@@ -282,18 +282,21 @@ func (m *Model) ApplyDeviceUpdate(key string, update Update) {
 	p.Notifications = nil
 	p.Feedbacks = nil
 	p.sourceConnection = key
-	p.Pending = map[string]domain.Submission{}
-	p.PendingDevices = map[string]string{}
-	ownedPending := map[string]bool{}
-	for id, in := range m.Pending {
-		owner := m.PendingDevices[id]
-		if owner == "" {
-			owner = "local"
-		}
-		if owner == key {
-			p.Pending[id] = in
-			p.PendingDevices[id] = key
-			ownedPending[id] = true
+	p.Pending = make(map[string]domain.Submission, len(m.Pending))
+	p.PendingDevices = make(map[string]string, len(m.Pending))
+	var ownedPending map[string]bool
+	if len(m.Pending) > 0 {
+		ownedPending = make(map[string]bool, len(m.Pending))
+		for id, in := range m.Pending {
+			owner := m.PendingDevices[id]
+			if owner == "" {
+				owner = "local"
+			}
+			if owner == key {
+				p.Pending[id] = in
+				p.PendingDevices[id] = key
+				ownedPending[id] = true
+			}
 		}
 	}
 	p.Snapshot, p.Sequence = state.Snapshot, state.Sequence
@@ -310,8 +313,9 @@ func (m *Model) ApplyDeviceUpdate(key string, update Update) {
 	p.ConnectionTiming = state.Timing
 	p.DeviceHealth = state.Health
 	p.DevicePaths = state.Paths
-	p.Details = map[string]domain.SessionDetail{}
-	owned := map[string]bool{}
+	nSess := len(state.Snapshot.Sessions)
+	p.Details = make(map[string]domain.SessionDetail, min(nSess, len(m.Details)))
+	owned := make(map[string]bool, nSess)
 	for _, s := range state.Snapshot.Sessions {
 		owned[s.ID] = true
 		if d, ok := m.Details[s.ID]; ok {
@@ -416,14 +420,40 @@ func (m *Model) RefreshDevices() {
 		return
 	}
 	current := m.ConnectionID()
-	keys := []string{"local"}
+	keys := make([]string, 0, len(m.DeviceStates)+1)
+	keys = append(keys, "local")
 	for key := range m.DeviceStates {
 		if key != "local" {
 			keys = append(keys, key)
 		}
 	}
 	sort.Strings(keys[1:])
+	var nWorkspaces, nSessions, nPending, nOps, nInputs int
+	for _, key := range keys {
+		if state := m.DeviceStates[key]; state != nil {
+			nWorkspaces += len(state.Snapshot.Workspaces)
+			nSessions += len(state.Snapshot.Sessions)
+			nPending += len(state.Snapshot.PendingRequests)
+			nOps += len(state.Snapshot.Operations)
+			nInputs += len(state.Snapshot.SessionInputTimes)
+		}
+	}
 	all := domain.Snapshot{}
+	if nWorkspaces > 0 {
+		all.Workspaces = make([]domain.Workspace, 0, nWorkspaces)
+	}
+	if nSessions > 0 {
+		all.Sessions = make([]domain.Session, 0, nSessions)
+	}
+	if nPending > 0 {
+		all.PendingRequests = make([]domain.PendingRequest, 0, nPending)
+	}
+	if nOps > 0 {
+		all.Operations = make([]domain.Operation, 0, nOps)
+	}
+	if nInputs > 0 {
+		all.SessionInputTimes = make(map[string]time.Time, nInputs)
+	}
 	for _, key := range keys {
 		state := m.DeviceStates[key]
 		if state == nil {
@@ -435,9 +465,6 @@ func (m *Model) RefreshDevices() {
 		all.PendingRequests = append(all.PendingRequests, s.PendingRequests...)
 		all.Operations = append(all.Operations, s.Operations...)
 		if len(s.SessionInputTimes) > 0 {
-			if all.SessionInputTimes == nil {
-				all.SessionInputTimes = make(map[string]time.Time, len(s.SessionInputTimes))
-			}
 			maps.Copy(all.SessionInputTimes, s.SessionInputTimes)
 		}
 		if key == current {

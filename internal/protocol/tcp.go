@@ -43,5 +43,5 @@ func OpenTCP(ctx context.Context, dial func(context.Context) (net.Conn, error), 
 		return nil, err
 	}
 	failed = false
-	return conn, nil
+	return client.StreamConn(), nil
 }

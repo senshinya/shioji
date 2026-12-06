@@ -313,6 +313,60 @@ func TestTranscriptProjectionCacheInvalidationAndScrollNoCollapsedChurn(t *testi
 	}
 }
 
+func TestTryTailStreamingUpdateGuardsMetadataAndInvalidatesOutline(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.WorkspaceID = "w"
+	m.SessionID = "s"
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", Name: "shioji"}}
+	detail := makeLargeToolGroupDetail("s", 4, 32)
+	lastIdx := len(detail.Items) - 1
+	detail.Items[lastIdx].Final = false
+	detail.Items[lastIdx].Text = "Initial streaming text"
+	m.Snapshot.Sessions = []domain.Session{detail.Session}
+	m.Details["s"] = detail
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1200, 800)
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	proj := v.transcriptCache
+	if proj == nil {
+		t.Fatal("expected transcriptCache to be populated")
+	}
+	entriesBefore := proj.outlineEntriesFor(domain.HistoryOutline{}, false)
+	if len(entriesBefore) == 0 || entriesBefore[len(entriesBefore)-1].Reply != "Initial streaming text" {
+		t.Fatalf("unexpected initial outline entries: %+v", entriesBefore)
+	}
+
+	// Streaming text delta hits the O(1) tail fast path AND refreshes cached outline.
+	d := m.Details["s"]
+	d.Items = append([]domain.Item(nil), d.Items...)
+	d.Items[lastIdx].Text = "Initial streaming text + more tokens"
+	m.Details["s"] = d
+	m.Sequence++
+	ui.Frame()
+	if v.transcriptCache != proj {
+		t.Fatal("expected streaming text delta to take O(1) tail fast path")
+	}
+	entriesAfter := v.transcriptCache.outlineEntriesFor(domain.HistoryOutline{}, false)
+	if entriesAfter[len(entriesAfter)-1].Reply != "Initial streaming text + more tokens" {
+		t.Fatalf("expected outline reply to refresh after tail fast-path update, got %q", entriesAfter[len(entriesAfter)-1].Reply)
+	}
+
+	// Changing a non-text metadata field (e.g., Phase) must invalidate the projection.
+	d2 := m.Details["s"]
+	d2.Items = append([]domain.Item(nil), d2.Items...)
+	d2.Items[lastIdx].Phase = "commentary"
+	m.Details["s"] = d2
+	m.Sequence++
+	ui.Frame()
+	if v.transcriptCache == proj {
+		t.Fatal("expected Phase metadata change to invalidate transcriptCache")
+	}
+}
+
 func BenchmarkTranscriptRowsExpanded500_8KB(b *testing.B) {
 	m := app.NewModel()
 	m.Connected = true

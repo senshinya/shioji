@@ -26,7 +26,9 @@ type mobileTextSweepEffect struct {
 func (mobileTextSweepEffect) EffectMargin() ui.Point { return ui.Point{} }
 
 func (s mobileTextSweepEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap, inset ui.Point) {
-	p.AnimationFrameRate(60)
+	if !mobileAppBackgrounded.Load() {
+		p.AnimationFrameRate(60)
+	}
 	if box.W <= 0 || box.H <= 0 {
 		return
 	}
@@ -95,7 +97,9 @@ func (s *mobileToolSweep) band(p *ui.Painter) (center, width float32) {
 	if !s.row.Valid() {
 		return 0, 0
 	}
-	p.AnimationFrameRate(60)
+	if !mobileAppBackgrounded.Load() {
+		p.AnimationFrameRate(60)
+	}
 	row := s.row.LayoutBounds()
 	if row.W <= 0 {
 		return 0, 0

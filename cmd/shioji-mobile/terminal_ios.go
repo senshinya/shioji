@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -76,6 +77,11 @@ type mobileTerminalSession struct {
 	touchDownY     float32
 	touchLastY     float32
 	touchDragAccum float32
+
+	// Coalesced paint throttling for high-throughput PTY streams.
+	paintOrigin   time.Time
+	paintPending  atomic.Bool
+	lastPaintNano atomic.Int64
 }
 
 type terminalDockPalette struct {
@@ -178,16 +184,17 @@ func (a *mobileApp) openRemoteTerminalInDir(parent *mygo.Window, workdir string)
 	}
 
 	s := &mobileTerminalSession{
-		app:      a,
-		endpoint: endpoint,
-		device:   a.deviceName(),
-		workdir:  workdir,
-		route:    routeLabel,
-		screen:   terminalvt.New(80, 24),
-		input:    mobileclient.NewTerminalInputState(),
-		phase:    mobileTerminalConnecting,
-		cols:     80,
-		rows:     24,
+		app:         a,
+		endpoint:    endpoint,
+		device:      a.deviceName(),
+		workdir:     workdir,
+		route:       routeLabel,
+		screen:      terminalvt.New(80, 24),
+		input:       mobileclient.NewTerminalInputState(),
+		phase:       mobileTerminalConnecting,
+		cols:        80,
+		rows:        24,
+		paintOrigin: time.Now(),
 	}
 	s.screen.OnReply = func(reply []byte) { s.sendBytes(reply) }
 	s.screen.OnTitle = func(title string) {
@@ -367,15 +374,45 @@ func (s *mobileTerminalSession) handleMenuAction(action string) {
 	}
 }
 
+func (s *mobileTerminalSession) monotonicNano() int64 {
+	return time.Since(s.paintOrigin).Nanoseconds()
+}
+
 func (s *mobileTerminalSession) invalidate() {
 	w := s.window
 	if w == nil {
 		return
 	}
+	s.lastPaintNano.Store(s.monotonicNano())
 	mygo.RunOnMain(func() {
 		if s.app.pageCurrent(w) {
 			w.Invalidate()
 		}
+	})
+}
+
+const mobileTerminalPaintInterval = 16 * time.Millisecond
+
+func (s *mobileTerminalSession) schedulePaint() {
+	if !s.paintPending.CompareAndSwap(false, true) {
+		return
+	}
+	elapsed := time.Duration(s.monotonicNano() - s.lastPaintNano.Load())
+	if elapsed < 0 || elapsed >= mobileTerminalPaintInterval {
+		s.paintPending.Store(false)
+		s.invalidate()
+		return
+	}
+	wait := mobileTerminalPaintInterval - elapsed
+	time.AfterFunc(wait, func() {
+		s.paintPending.Store(false)
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return
+		}
+		s.invalidate()
 	})
 }
 
@@ -471,12 +508,12 @@ func (s *mobileTerminalSession) connect() {
 		}
 		s.invalidate()
 
-		buf := make([]byte, 4096)
+		buf := make([]byte, 32*1024)
 		for {
 			n, readErr := stream.Read(buf)
 			if n > 0 {
 				_, _ = s.screen.Write(buf[:n])
-				s.invalidate()
+				s.schedulePaint()
 			}
 			if readErr != nil {
 				if ctx.Err() != nil {

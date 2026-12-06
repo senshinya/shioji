@@ -12,7 +12,10 @@ import (
 const browserCompleteDirectivePrefix = "::browser-complete{"
 
 type agentMessageStream struct {
-	raw string
+	raw          strings.Builder
+	clipped      bool
+	hasColon     bool
+	lastWasClean bool
 }
 
 func messagePhase(source wire.Item) string {
@@ -34,7 +37,14 @@ func (n *Normalizer) startAgentStream(key, initial string) {
 	if n.agentStreams == nil {
 		n.agentStreams = map[string]*agentMessageStream{}
 	}
-	n.agentStreams[key] = &agentMessageStream{raw: bounded(initial)}
+	b := bounded(initial)
+	s := &agentMessageStream{
+		clipped:      len(b) != len(initial),
+		hasColon:     strings.ContainsRune(b, ':'),
+		lastWasClean: !strings.ContainsRune(b, ':'),
+	}
+	s.raw.WriteString(b)
+	n.agentStreams[key] = s
 }
 
 func (n *Normalizer) clearAgentStreamsWithPrefix(prefix string) {
@@ -51,8 +61,43 @@ func (n *Normalizer) appendAgentDelta(key string, item *domain.Item, delta strin
 		item.Text = bounded(item.Text + delta)
 		return true
 	}
-	stream.raw = bounded(stream.raw + delta)
-	next := sanitizeAgentMessage(stream.raw, false)
+	if delta == "" {
+		return false
+	}
+	if stream.clipped {
+		return false
+	}
+	if stream.raw.Len()+len(delta) > 128<<10 {
+		combined := bounded(stream.raw.String() + delta)
+		stream.raw.Reset()
+		stream.raw.WriteString(combined)
+		stream.clipped = true
+		stream.hasColon = strings.ContainsRune(combined, ':')
+	} else {
+		stream.raw.WriteString(delta)
+		if !stream.hasColon && strings.ContainsRune(delta, ':') {
+			stream.hasColon = true
+		}
+	}
+	if !stream.hasColon {
+		item.Text = stream.raw.String()
+		return true
+	}
+	// If the stream previously had no directive modifications and the incoming
+	// delta introduces neither a directive colon nor a newline that could change
+	// line boundaries, we only need a full scan when the trailing line starts
+	// with a potential directive prefix.
+	raw := stream.raw.String()
+	if stream.lastWasClean && !strings.ContainsAny(delta, ":\r\n") {
+		lastNL := strings.LastIndexByte(raw, '\n')
+		tail := raw[lastNL+1:]
+		if !isBrowserCompletePrefix(tail) {
+			item.Text = raw
+			return true
+		}
+	}
+	next := sanitizeAgentMessage(raw, false)
+	stream.lastWasClean = next == raw
 	if next == item.Text {
 		return false
 	}

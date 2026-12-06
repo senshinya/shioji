@@ -25,6 +25,12 @@ import (
 
 type Store struct {
 	completionStopping   atomic.Bool
+	compactedBefore      atomic.Int64
+	journalWrites        atomic.Int64
+	ftsReady             atomic.Bool
+	bgStopOnce           sync.Once
+	bgStop               chan struct{}
+	bgWG                 sync.WaitGroup
 	mu                   sync.Mutex
 	db                   *sql.DB
 	readDB               *sql.DB
@@ -53,7 +59,7 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	fail := func(err error) (*Store, error) { db.Close(); return nil, err }
-	for _, p := range []string{"foreign_keys=ON", "journal_mode=WAL", "synchronous=FULL", "fullfsync=ON", "busy_timeout=3000"} {
+	for _, p := range []string{"foreign_keys=ON", "journal_mode=WAL", "synchronous=FULL", "fullfsync=ON", "temp_store=MEMORY", "cache_size=-32000", "busy_timeout=3000"} {
 		if _, err = db.Exec("PRAGMA " + p); err != nil {
 			return fail(err)
 		}
@@ -82,6 +88,7 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS requests (session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session_id,id));
  CREATE TABLE IF NOT EXISTS turns (session_id TEXT NOT NULL REFERENCES sessions(id), id TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session_id,id));
  CREATE TABLE IF NOT EXISTS journal (sequence INTEGER PRIMARY KEY AUTOINCREMENT, body BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS journal_meta (id INTEGER PRIMARY KEY CHECK(id=1), compacted_before INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS journal_session ON journal(json_extract(body,'$.sessionId'));
  CREATE INDEX IF NOT EXISTS journal_session_object ON journal(json_extract(body,'$.session.id'));
  CREATE INDEX IF NOT EXISTS journal_operation_session ON journal(json_extract(body,'$.operation.sessionId'));
@@ -163,6 +170,10 @@ func Open(path string) (*Store, error) {
 		tx.Rollback()
 		return fail(err)
 	}
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO journal_meta(id, compacted_before) VALUES(1, 0)`); err != nil {
+		tx.Rollback()
+		return fail(err)
+	}
 	if err = backfillForkActivityTimes(tx); err != nil {
 		tx.Rollback()
 		return fail(err)
@@ -170,21 +181,36 @@ func Open(path string) (*Store, error) {
 	if err = tx.Commit(); err != nil {
 		return fail(err)
 	}
-	readURI := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(ON)"}
+	ftsReady, needFTSBackfill := ensureItemsFTS(db)
+	readURI := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(3000)&_pragma=query_only(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)"}
 	readDB, err := sql.Open("sqlite", readURI.String())
 	if err != nil {
 		return fail(err)
 	}
 	readDB.SetMaxOpenConns(4)
 	readDB.SetMaxIdleConns(2)
-	s := &Store{db: db, readDB: readDB, path: path, changed: make(chan struct{})}
+	s := &Store{db: db, readDB: readDB, path: path, bgStop: make(chan struct{}), changed: make(chan struct{})}
+	s.ftsReady.Store(ftsReady)
 	if err = db.QueryRow("SELECT device_id,generation FROM metadata WHERE id=1").Scan(&s.deviceID, &s.generation); err != nil {
 		readDB.Close()
 		return fail(err)
 	}
+	var compacted int64
+	if err = db.QueryRow("SELECT compacted_before FROM journal_meta WHERE id=1").Scan(&compacted); err == nil {
+		s.compactedBefore.Store(compacted)
+	}
+	if needFTSBackfill {
+		s.startFTSBackfill()
+	}
 	return s, nil
 }
 func (s *Store) Close() error {
+	s.bgStopOnce.Do(func() {
+		if s.bgStop != nil {
+			close(s.bgStop)
+		}
+	})
+	s.bgWG.Wait()
 	var readErr error
 	if s.readDB != nil {
 		readErr = s.readDB.Close()
@@ -195,7 +221,24 @@ func (s *Store) DeviceID() string { return s.deviceID }
 
 func (s *Store) Generation() string { return s.generation }
 
+const (
+	journalCompactTrigger  = 16000
+	journalCompactKeep     = 8000
+	journalCompactStride   = 512
+	journalCompactMaxBatch = 2000
+)
+
+func (s *Store) readConn() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
 func (s *Store) Item(sessionID, itemID string) (domain.Item, error) {
+	if s.readDB != nil {
+		return load[domain.Item](s.readDB.QueryRow("SELECT body FROM items WHERE session_id=? AND id=?", sessionID, itemID))
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return load[domain.Item](s.db.QueryRow("SELECT body FROM items WHERE session_id=? AND id=?", sessionID, itemID))
@@ -209,6 +252,73 @@ func (s *Store) commit(tx *sql.Tx) error {
 	}
 	close(s.changed)
 	s.changed = make(chan struct{})
+	if s.journalWrites.Add(1)%journalCompactStride == 0 {
+		_ = s.compactJournalLocked(journalCompactTrigger, journalCompactKeep, journalCompactMaxBatch)
+	}
+	return nil
+}
+
+// CompactJournal removes old journal rows beyond keep while preserving at least
+// one row so MAX(sequence) never regresses and recording the compacted floor so
+// stale cursors cleanly fall back to a full snapshot.
+func (s *Store) CompactJournal(keep int) (int64, error) {
+	if keep < 1 {
+		keep = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.compactedBefore.Load()
+	if err := s.compactJournalLocked(keep, keep, 0); err != nil {
+		return 0, err
+	}
+	return s.compactedBefore.Load() - prev, nil
+}
+
+func (s *Store) compactJournalLocked(trigger, keep, maxDelete int) error {
+	if keep < 1 {
+		keep = 1
+	}
+	if trigger < keep {
+		trigger = keep
+	}
+	var count int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM journal").Scan(&count); err != nil || count <= trigger {
+		return err
+	}
+	offset := keep
+	if maxDelete > 0 && count-keep > maxDelete {
+		offset = count - maxDelete
+	}
+	var cutoff sql.NullInt64
+	if err := s.db.QueryRow("SELECT sequence FROM journal ORDER BY sequence DESC LIMIT 1 OFFSET ?", offset).Scan(&cutoff); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if !cutoff.Valid || cutoff.Int64 <= 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("DELETE FROM journal WHERE sequence<=?", cutoff.Int64); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE journal_meta SET compacted_before=MAX(compacted_before,?) WHERE id=1", cutoff.Int64); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	for {
+		cur := s.compactedBefore.Load()
+		if cutoff.Int64 <= cur || s.compactedBefore.CompareAndSwap(cur, cutoff.Int64) {
+			break
+		}
+	}
 	return nil
 }
 
@@ -220,14 +330,14 @@ func (s *Store) WaitEvents(ctx context.Context, after int64, generation string, 
 	for {
 		s.mu.Lock()
 		changed := s.changed
-		var sequence int64
-		err := s.db.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM journal").Scan(&sequence)
-		valid := generation == s.generation && after >= 0 && after <= sequence
 		s.mu.Unlock()
+		var sequence int64
+		err := s.readConn().QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM journal").Scan(&sequence)
 		if err != nil {
 			return err
 		}
-		if !valid {
+		compacted := s.compactedBefore.Load()
+		if generation != s.generation || after < 0 || after > sequence || (compacted > 0 && after < compacted) {
 			return errors.New("snapshot required: generation or cursor changed")
 		}
 		if sequence > after {
@@ -1082,31 +1192,45 @@ func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
 	return e, s.commit(tx)
 }
 func (s *Store) Snapshot() (domain.Snapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := domain.Snapshot{DeviceID: s.deviceID, Generation: s.generation, ObservedAt: time.Now().UTC()}
+	var q interface {
+		Query(string, ...any) (*sql.Rows, error)
+		QueryRow(string, ...any) *sql.Row
+	}
+	if s.readDB != nil {
+		tx, err := s.readDB.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return out, err
+		}
+		defer tx.Rollback()
+		q = tx
+	} else {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		q = s.db
+	}
 	var err error
-	policy, err := s.archivePolicyLocked()
+	policy, err := load[domain.ArchivePolicy](q.QueryRow("SELECT body FROM archive_policy WHERE id=1"))
 	if err != nil {
 		return out, err
 	}
 	out.ArchivePolicy = &policy
-	if err = s.db.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM journal").Scan(&out.Sequence); err != nil {
+	if err = q.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM journal").Scan(&out.Sequence); err != nil {
 		return out, err
 	}
-	if out.Workspaces, err = rowsOf[domain.Workspace](s.db, "SELECT body FROM workspaces ORDER BY rowid"); err != nil {
+	if out.Workspaces, err = rowsOf[domain.Workspace](q, "SELECT body FROM workspaces ORDER BY rowid"); err != nil {
 		return out, err
 	}
-	if out.Sessions, err = rowsOf[domain.Session](s.db, "SELECT body FROM sessions ORDER BY rowid"); err != nil {
+	if out.Sessions, err = rowsOf[domain.Session](q, "SELECT body FROM sessions ORDER BY rowid"); err != nil {
 		return out, err
 	}
-	if out.SessionInputTimes, err = s.snapshotSessionInputTimes(); err != nil {
+	if out.SessionInputTimes, err = snapshotSessionInputTimesFrom(q); err != nil {
 		return out, err
 	}
-	if out.PendingRequests, err = rowsOf[domain.PendingRequest](s.db, "SELECT body FROM requests WHERE json_extract(body,'$.state') IN ('pending','submitting')"); err != nil {
+	if out.PendingRequests, err = rowsOf[domain.PendingRequest](q, "SELECT body FROM requests WHERE json_extract(body,'$.state') IN ('pending','submitting')"); err != nil {
 		return out, err
 	}
-	rows, err := s.db.Query("SELECT id,session_id,state,error,kind FROM operations ORDER BY rowid DESC LIMIT 100")
+	rows, err := q.Query("SELECT id,session_id,state,error,kind FROM operations ORDER BY rowid DESC LIMIT 100")
 	if err != nil {
 		return out, err
 	}
@@ -1367,6 +1491,11 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 	return out, err
 }
 func (s *Store) JournalSequence() (int64, error) {
+	if s.readDB != nil {
+		var sequence int64
+		err := s.readDB.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM journal").Scan(&sequence)
+		return sequence, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var sequence int64
@@ -1375,12 +1504,30 @@ func (s *Store) JournalSequence() (int64, error) {
 }
 
 func (s *Store) Events(after int64, limit int) ([]domain.Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if limit < 1 || limit > 100 {
+	if limit < 1 || limit > 250 {
 		limit = 100
 	}
-	rows, err := s.db.Query("SELECT sequence,body FROM journal WHERE sequence>? ORDER BY sequence LIMIT ?", after, limit)
+	if compacted := s.compactedBefore.Load(); compacted > 0 && after < compacted {
+		return nil, errors.New("snapshot required: journal compacted")
+	}
+	var rows *sql.Rows
+	var err error
+	if s.readDB != nil {
+		tx, txErr := s.readDB.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if txErr != nil {
+			return nil, txErr
+		}
+		defer tx.Rollback()
+		var compacted int64
+		if scanErr := tx.QueryRow("SELECT compacted_before FROM journal_meta WHERE id=1").Scan(&compacted); scanErr == nil && compacted > 0 && after < compacted {
+			return nil, errors.New("snapshot required: journal compacted")
+		}
+		rows, err = tx.Query("SELECT sequence,body FROM journal WHERE sequence>? ORDER BY sequence LIMIT ?", after, limit)
+	} else {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rows, err = s.db.Query("SELECT sequence,body FROM journal WHERE sequence>? ORDER BY sequence LIMIT ?", after, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
