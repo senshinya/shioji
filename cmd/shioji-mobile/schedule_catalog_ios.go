@@ -265,8 +265,9 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 						}
 					}
 				}
-				ui.Row(c.Key("schedule-filters")).Margin(8, 0, 0).Gap(8).Wrap().Children(func() {
-					scheduleFilter(c.Key("workspaces"), "工作区筛选", workspaceLabel, func(m *ui.Menu) {
+				ui.Row(c.Key("schedule-filters")).Margin(8, 0, 0).Gap(8).AlignItems(ui.Center).Children(func() {
+					mobileHeaderPicker(c.Key("workspaces"), workspaceLabel, "工作区筛选", nil).
+						MaxWidthPercent(42).Value(workspaceLabel).Menu(func(m *ui.Menu) {
 						menuChoice(m, "全部工作区", scope == (mobileclient.WorkspaceLocation{}), func() {
 							if canBrowse() {
 								scope = mobileclient.WorkspaceLocation{}
@@ -285,7 +286,9 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 							}
 						}
 					})
-					scheduleFilter(c.Key("states"), "状态筛选", scheduleFilterName(status), func(m *ui.Menu) {
+					statusLabel := scheduleFilterName(status)
+					mobileHeaderPicker(c.Key("states"), statusLabel, "状态筛选", nil).
+						MaxWidthPercent(57).Value(statusLabel).Menu(func(m *ui.Menu) {
 						for _, state := range []mobileclient.ScheduleStatus{"", mobileclient.ScheduleEnabled, mobileclient.SchedulePaused, mobileclient.ScheduleOffline} {
 							menuChoice(m, scheduleFilterName(state), state == status, func() {
 								if canBrowse() {
@@ -296,7 +299,7 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 					})
 					if len(rows) != 0 {
 						ui.Spacer(c).MinWidth(0)
-						oneLine(c, fmt.Sprintf("%d 个任务", len(rows)), captionTextSize, palette(c).secondary).AlignSelf(ui.Center)
+						oneLine(c, fmt.Sprintf("%d 个任务", len(rows)), captionTextSize, palette(c).secondary)
 					}
 				})
 				if opening != nil {
@@ -414,11 +417,6 @@ func (a *mobileApp) openSchedules(parent *mygo.Window, deviceID string) {
 	})
 	read()
 	a.pushNative(parent, w)
-}
-
-func scheduleFilter(c *ui.Context, title, value string, menu func(*ui.Menu)) {
-	iconAction(c, value, title, nil, 0, pickerSymbol, pickerIconSize, controlTextSize, 400, nil).
-		Radius(pillRadius).Background(palette(c).inset).MaxWidthPercent(57).Value(value).Menu(menu)
 }
 
 func scheduleFilterName(status mobileclient.ScheduleStatus) string {

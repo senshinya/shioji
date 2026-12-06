@@ -508,8 +508,7 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 	}
 	bar := ui.Row(c.Key("session-list-toolbar")).Height(barHeight).Shrink(0).ZIndex(1).PaddingX(16).Gap(8).AlignItems(ui.Center)
 	bar.Children(func() {
-		floatingSurface(c, iconAction(c, title, "切换会话范围", scopeIcon, inlineIconSize, pickerSymbol, pickerIconSize, 15, 650, nil).
-			MinHeight(size).Height(size).Shrink(1), size/2).
+		mobileHeaderPicker(c, title, "切换会话范围", scopeIcon).
 			Menu(func(m *ui.Menu) {
 				menuChoice(m, "全局视图", global, func() { a.selectListScope(mobileclient.WorkspaceLocation{}) })
 				for _, device := range devices {

@@ -70,6 +70,13 @@ func mobileHeaderButton(c *ui.Context, title string, symbol *ui.SVG, activate fu
 	return floatingSurface(c, button, size/2)
 }
 
+func mobileHeaderPicker(c *ui.Context, title, accessibleName string, symbol *ui.SVG) ui.Element {
+	size := mobileHeaderSize(c)
+	button := iconAction(c, title, accessibleName, symbol, inlineIconSize, pickerSymbol, pickerIconSize, 15, 650, nil).
+		MinHeight(size).Height(size).Shrink(1)
+	return floatingSurface(c, button, size/2)
+}
+
 func mobileComposerSurface(c *ui.Context, key string, home, expanded bool, send *mobileSendScroll, keyboardProgress *float32, editingQueue ...bool) (ui.Element, mobileclient.ComposerMetrics) {
 	surface := mobileComposerFrame(c.Key("composer-surface"), home)
 	target := float32(0)

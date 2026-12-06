@@ -4792,6 +4792,12 @@ final class ShiojiMobileUITests: XCTestCase {
             capture("Device automation entry", app: app)
         }
         schedules.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let openList = app.buttons["打开定时任务列表"].firstMatch
+            if openList.waitForExistence(timeout: 2) {
+                openList.tap()
+            }
+        }
         XCTAssertTrue(app.navigationBars["定时任务"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
@@ -4801,8 +4807,13 @@ final class ShiojiMobileUITests: XCTestCase {
             XCUIDevice.shared.orientation = .landscapeLeft
         }
         let app = launch("--preview-board-inbox")
+        let sessionFilter = app.buttons["切换会话范围"].firstMatch
+        XCTAssertTrue(sessionFilter.waitForExistence(timeout: 5))
+        let sessionFilterHeight = sessionFilter.frame.height
+        capture("Session device filter", app: app)
         openScheduleCatalog(app, captureEntry: true)
         let nextColumn = app.staticTexts["下一次"]
+        let workspaceFilter = app.buttons["工作区筛选"].firstMatch
         let statusFilter = app.buttons["状态筛选"].firstMatch
         XCTAssertTrue(nextColumn.exists)
         XCTAssertTrue(app.staticTexts["最近一次"].exists)
@@ -4810,8 +4821,17 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(task.waitForExistence(timeout: 5))
         XCTAssertTrue((task.value as? String)?.contains("已完成") == true)
         capture("All schedules from device automation", app: app)
+        XCTAssertEqual(workspaceFilter.frame.height, sessionFilterHeight, accuracy: 1)
+        XCTAssertEqual(statusFilter.frame.height, sessionFilterHeight, accuracy: 1)
+        XCTAssertEqual(workspaceFilter.frame.midY, statusFilter.frame.midY, accuracy: 1)
         XCTAssertGreaterThanOrEqual(nextColumn.frame.minY - statusFilter.frame.maxY, 16)
         XCTAssertGreaterThanOrEqual(task.frame.height, 61)
+        workspaceFilter.tap()
+        app.descendants(matching: .any)["Shioji · Mac mini"].firstMatch.tap()
+        XCTAssertEqual(workspaceFilter.value as? String, "Shioji · Mac mini")
+        XCTAssertEqual(workspaceFilter.frame.midY, statusFilter.frame.midY, accuracy: 1)
+        XCTAssertTrue(task.exists)
+        capture("Schedule filters with a selected workspace", app: app)
         statusFilter.tap()
         app.descendants(matching: .any)["已暂停"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["此筛选下没有定时任务"].waitForExistence(timeout: 5))
