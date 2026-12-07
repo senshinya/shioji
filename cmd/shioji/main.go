@@ -49,6 +49,9 @@ func run() error {
 	if runtimehost.IsHelper(os.Args[1:]) {
 		return runtimehost.Run(os.Args[1:])
 	}
+	if isOrchCLI(os.Args[1:]) {
+		return runOrchCLI(os.Args[2:])
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err

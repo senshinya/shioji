@@ -1,0 +1,279 @@
+package worker_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"shioji/internal/domain"
+	"shioji/internal/protocol"
+)
+
+func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
+	_, client, _ := startServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Default policy and peer pairing save
+	pol, err := client.OrchestrationPolicy(ctx)
+	if err != nil || pol.MaxDepth != 2 || pol.MaxFanout != 6 || pol.CircuitBreakerLimit != 3 {
+		t.Fatalf("unexpected default policy: %+v err=%v", pol, err)
+	}
+	pol.CoalesceQuietMS = 200
+	pol.CoalesceMaxMS = 600
+	pol.Peers = []domain.OrchestrationPeerGrant{{
+		DeviceID:          "mac-mini",
+		Name:              "Mac mini",
+		Address:           "mac-mini.ts.net",
+		Transport:         "tailnet",
+		AllowedWorkspaces: []string{"shioji-web"},
+		Enabled:           true,
+	}}
+	savedPol, err := client.SaveOrchestrationPolicy(ctx, pol)
+	if err != nil || savedPol.Revision != 1 || len(savedPol.Peers) != 1 {
+		t.Fatalf("save policy failed: %+v err=%v", savedPol, err)
+	}
+
+	// 2. orch_devices lists local + paired Mac mini
+	devs, err := client.OrchestrationDevices(ctx, "")
+	if err != nil || len(devs) != 2 || !devs[0].Local || devs[1].DeviceID != "mac-mini" {
+		t.Fatalf("unexpected devices: %+v err=%v", devs, err)
+	}
+
+	// 3. orch_runtimes lists local ready harness
+	rts, err := client.OrchestrationRuntimes(ctx, "", "")
+	if err != nil || len(rts) == 0 {
+		t.Fatalf("expected local runtimes, got %+v err=%v", rts, err)
+	}
+
+	// 4. Create workspace + parent session
+	repo := t.TempDir()
+	var ws domain.Workspace
+	if err := client.Call(ctx, "workspace.create", protocol.WorkspaceInput{Name: "shioji-server", Folders: []string{repo}}, &ws); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	var op domain.Operation
+	if err := client.Call(ctx, "session.submit", protocol.SubmissionInput{
+		Submission: domain.Submission{
+			OperationID: "op-orch-parent",
+			WorkspaceID: ws.ID,
+			HarnessID:   "codex",
+			Text:        "coordinate work",
+			Config:      domain.RunConfig{Model: rts[0].DefaultModel, Permission: "default"},
+		},
+	}, &op); err != nil {
+		t.Fatalf("submit parent: %v", err)
+	}
+	parentID := op.SessionID
+
+	// 5. Permission escalation rejected (default -> yolo)
+	if _, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
+		ClientOperationID: "op-bad-perm",
+		ParentSessionID:   parentID,
+		Title:             "Unsafe",
+		HarnessID:         "codex",
+		Permission:        "yolo",
+		Prompt:            "nope",
+	}); err == nil || !strings.Contains(err.Error(), "permission_escalation_denied") {
+		t.Fatalf("expected permission_escalation_denied, got %v", err)
+	}
+
+	// 6. Single-hop remote delegation succeeds + idempotent retry returns same child
+	remIn := domain.OrchestrationDelegateInput{
+		ClientOperationID: "op-rem-1",
+		ParentSessionID:   parentID,
+		DeviceID:          "mac-mini",
+		WorkspaceID:       "shioji-web",
+		Title:             "前端 E2E 快照",
+		HarnessID:         "antigravity",
+		Isolation:         domain.IsolationWorktree,
+		Permission:        "default",
+		Prompt:            "update snapshots",
+	}
+	res1, err := client.OrchestrationDelegate(ctx, remIn)
+	if err != nil || !res1.Child.Remote || res1.Child.DeviceID != "mac-mini" {
+		t.Fatalf("remote delegate failed: %+v err=%v", res1, err)
+	}
+	res2, err := client.OrchestrationDelegate(ctx, remIn)
+	if err != nil || !res2.Idempotent || res2.Child.SessionID != res1.Child.SessionID {
+		t.Fatalf("expected idempotent receipt, got %+v err=%v", res2, err)
+	}
+
+	// 7. Cross-device worktree merge rejected cleanly
+	if _, err := client.OrchestrationWorktreeMerge(ctx, domain.OrchestrationWorktreeActionInput{
+		ParentSessionID: parentID,
+		ChildSessionID:  res1.Child.SessionID,
+	}); err == nil {
+		t.Fatal("expected cross-device worktree merge rejection")
+	}
+
+	// 8. Local shared read-only child delegation + inspect + report -> 200ms coalesced batch report
+	locRes, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
+		ClientOperationID: "op-loc-1",
+		ParentSessionID:   parentID,
+		Title:             "路由白名单排查",
+		HarnessID:         "codex",
+		Isolation:         domain.IsolationShared,
+		Permission:        "read-only",
+		Prompt:            "audit routes",
+	})
+	if err != nil || locRes.Child.Remote || locRes.Child.Depth != 1 {
+		t.Fatalf("local delegate failed: %+v err=%v", locRes, err)
+	}
+
+	insp, err := client.OrchestrationInspect(ctx, domain.OrchestrationInspectQuery{
+		ParentSessionID: parentID,
+	})
+	if err != nil || len(insp.Children) != 2 {
+		t.Fatalf("expected 2 delegated children, got %+v err=%v", insp, err)
+	}
+
+	if err := client.OrchestrationReport(ctx, domain.OrchestrationReportInput{
+		SessionID: locRes.Child.SessionID,
+		Kind:      "completed",
+		Summary:   "发现 2 条白名单路径",
+	}); err != nil {
+		t.Fatalf("report failed: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	foundReport := false
+	for time.Now().Before(deadline) {
+		var detail domain.SessionDetail
+		err := client.Call(ctx, "session", protocol.SessionQuery{ID: parentID, After: 0, Limit: 50}, &detail)
+		if err == nil {
+			for _, it := range detail.Items {
+				if it.Kind == "delegation_batch_report" && it.DelegationReport != nil && len(it.DelegationReport.Events) == 1 {
+					foundReport = true
+					break
+				}
+			}
+		}
+		if foundReport {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !foundReport {
+		t.Fatal("expected coalesced delegation_batch_report item on parent session")
+	}
+
+	// 9. Human Detach promotes local child to independent top-level session
+	detached, err := client.OrchestrationDetach(ctx, domain.OrchestrationDetachInput{
+		SessionID: locRes.Child.SessionID,
+	})
+	if err != nil || detached.Lineage.IsDelegated() || detached.Lineage.DetachedFrom != parentID {
+		t.Fatalf("detach failed: %+v err=%v", detached, err)
+	}
+
+	// 10. Built-in team skills + repo-local custom team skill discovery & auto-enable
+	customDir := filepath.Join(repo, ".shioji", "team-skills", "my-release")
+	if err := os.MkdirAll(customDir, 0700); err != nil {
+		t.Fatalf("mkdir custom team skill: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "SKILL.md"), []byte("---\nname: my-release\ndescription: 自定义发版团队\n---\n\n1. 先跑单测再出发布说明。\n"), 0600); err != nil {
+		t.Fatalf("write custom team skill: %v", err)
+	}
+	var cat domain.SkillCatalog
+	if err := client.Call(ctx, "skills.list", protocol.SkillQuery{GitQuery: protocol.GitQuery{WorkspaceID: ws.ID}, HarnessID: "codex"}, &cat); err != nil {
+		t.Fatalf("skills.list failed: %v", err)
+	}
+	wantNames := map[string]bool{"feature-team": false, "committee": false, "advisor": false, "my-release": false}
+	for _, sk := range cat.Skills {
+		if _, ok := wantNames[sk.Name]; ok {
+			wantNames[sk.Name] = true
+		}
+	}
+	for name, seen := range wantNames {
+		if !seen {
+			t.Fatalf("expected team skill %q in skills.list, got %+v", name, cat.Skills)
+		}
+	}
+	var teamOp domain.Operation
+	if err := client.Call(ctx, "session.submit", protocol.SubmissionInput{
+		Submission: domain.Submission{
+			OperationID: "op-team-skill-turn",
+			WorkspaceID: ws.ID,
+			HarnessID:   "codex",
+			Text:        "准备 v0.18 发版",
+			Skills:      []domain.SkillReference{{ID: "shioji:team:my-release", Name: "my-release"}},
+			Config:      domain.RunConfig{Model: rts[0].DefaultModel, Permission: "default"},
+		},
+	}, &teamOp); err != nil {
+		t.Fatalf("submit with team skill failed: %v", err)
+	}
+	var teamDetail domain.SessionDetail
+	if err := client.Call(ctx, "session", protocol.SessionQuery{ID: teamOp.SessionID, After: 0, Limit: 20}, &teamDetail); err != nil {
+		t.Fatalf("load team session failed: %v", err)
+	}
+	if !teamDetail.Session.OrchestrationEnabled {
+		t.Fatal("expected team skill submission to auto-enable OrchestrationEnabled on session")
+	}
+
+	// 11. In-app team skill Save, Read, ResetDefault, and Delete RPCs
+	savedCustom, err := client.SaveTeamSkill(ctx, domain.TeamSkillSaveInput{
+		Name:        "in-app-squad",
+		Scope:       domain.SkillProject,
+		WorkspaceID: ws.ID,
+		Content:     "---\nname: in-app-squad\ndescription: 应用内创建的专属团队\n---\n\n1. 先规划后实现。\n",
+	})
+	if err != nil || !savedCustom.Team || !savedCustom.Editable || savedCustom.BuiltIn {
+		t.Fatalf("save custom team skill failed: %+v err=%v", savedCustom, err)
+	}
+	var doc domain.SkillDocument
+	if err := client.Call(ctx, "runtime.skills.read", protocol.SkillManagementInput{
+		WorkspaceID: ws.ID,
+		HarnessID:   "codex",
+		ID:          savedCustom.ID,
+	}, &doc); err != nil || !strings.Contains(doc.Text, "先规划后实现") {
+		t.Fatalf("read saved team skill failed: %+v err=%v", doc, err)
+	}
+	if err := client.DeleteTeamSkill(ctx, domain.TeamSkillDeleteInput{
+		Name:        "in-app-squad",
+		Scope:       domain.SkillProject,
+		WorkspaceID: ws.ID,
+	}); err != nil {
+		t.Fatalf("delete custom team skill failed: %v", err)
+	}
+	// Built-in team skill cannot be deleted, but can be reset to default
+	if err := client.DeleteTeamSkill(ctx, domain.TeamSkillDeleteInput{Name: "committee", Scope: domain.SkillUser}); err == nil {
+		t.Fatal("expected built-in committee skill delete to be rejected")
+	}
+	resetBuiltIn, err := client.SaveTeamSkill(ctx, domain.TeamSkillSaveInput{
+		Name:         "committee",
+		Scope:        domain.SkillUser,
+		ResetDefault: true,
+	})
+	if err != nil || !resetBuiltIn.BuiltIn || !resetBuiltIn.Team {
+		t.Fatalf("reset built-in team skill failed: %+v err=%v", resetBuiltIn, err)
+	}
+
+	// 12. Batch clear finished un-detached child sessions
+	locDone, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
+		ClientOperationID: "op-loc-clear",
+		ParentSessionID:   parentID,
+		Title:             "待清理子任务",
+		HarnessID:         "codex",
+		Isolation:         domain.IsolationShared,
+		Permission:        "read-only",
+		Prompt:            "quick check",
+	})
+	if err != nil {
+		t.Fatalf("delegate clearable child: %v", err)
+	}
+	if err := client.OrchestrationReport(ctx, domain.OrchestrationReportInput{
+		SessionID: locDone.Child.SessionID,
+		Kind:      "completed",
+		Summary:   "done",
+	}); err != nil {
+		t.Fatalf("report clearable child: %v", err)
+	}
+	clearRes, err := client.OrchestrationClearFinished(ctx, parentID)
+	if err != nil || len(clearRes.Cleared) != 1 || clearRes.Cleared[0] != locDone.Child.SessionID {
+		t.Fatalf("expected 1 cleared finished child, got %+v err=%v", clearRes, err)
+	}
+	_ = protocol.OrchestrationMinor
+}

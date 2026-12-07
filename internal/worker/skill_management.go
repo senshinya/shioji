@@ -27,8 +27,10 @@ func (s *Server) manageSkills(method string, in protocol.SkillManagementInput) (
 		return nil, harness.Unsupported("skill-management")
 	}
 	launch := domain.LaunchContext{}
+	var roots []string
 	if in.WorkspaceID != "" {
-		roots, e := s.referenceRoots(protocol.GitQuery{WorkspaceID: in.WorkspaceID})
+		var e error
+		roots, e = s.referenceRoots(protocol.GitQuery{WorkspaceID: in.WorkspaceID})
 		if e != nil {
 			return nil, e
 		}
@@ -36,12 +38,30 @@ func (s *Server) manageSkills(method string, in protocol.SkillManagementInput) (
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	defer cancel()
+	if method == "runtime.skills.read" && len(in.ID) > len(teamSkillIDPrefix) && in.ID[:len(teamSkillIDPrefix)] == teamSkillIDPrefix {
+		name := in.ID[len(teamSkillIDPrefix):]
+		text := s.readTeamSkillMarkdown(name, roots)
+		if text == "" {
+			return nil, errors.New("团队 Skill 已不在当前目录中，请刷新")
+		}
+		return domain.SkillDocument{ID: in.ID, Text: text}, nil
+	}
 	if method == "runtime.skills.list" {
-		return manager.SkillInventory(ctx, launch)
+		inv, err := manager.SkillInventory(ctx, launch)
+		if err != nil {
+			return inv, err
+		}
+		inv.Entries = append(s.managedTeamSkills(roots), inv.Entries...)
+		inv.Revision = s.combineSkillRevision(inv.Revision)
+		return inv, nil
 	}
 	catalog, err := manager.SkillInventory(ctx, launch)
 	if err != nil {
 		return nil, err
+	}
+	expectedRevision := s.combineSkillRevision(catalog.Revision)
+	if method == "runtime.skills.change" && len(in.ID) > len(teamSkillIDPrefix) && in.ID[:len(teamSkillIDPrefix)] == teamSkillIDPrefix {
+		return s.changeTeamSkillEnabled(in, roots, expectedRevision)
 	}
 	for _, entry := range catalog.Entries {
 		if entry.ID != in.ID {
@@ -53,10 +73,13 @@ func (s *Server) manageSkills(method string, in protocol.SkillManagementInput) (
 		if !entry.CanEnable || (in.WorkspaceID != "" && entry.Scope != domain.SkillProject) || (in.WorkspaceID == "" && entry.Scope == domain.SkillProject) {
 			return nil, errors.New("此 Skill 在当前入口只读，请在所属设备设置中管理")
 		}
-		if in.Revision == "" || in.Revision != catalog.Revision {
+		baseRev, hasCombined := splitCombinedSkillRevision(in.Revision)
+		if in.Revision == "" || (hasCombined && in.Revision != expectedRevision) || (!hasCombined && in.Revision != catalog.Revision) {
 			return nil, errors.New("配置已变化，请刷新后重试")
 		}
-		return manager.ChangeSkill(ctx, launch, in.SkillChange)
+		change := in.SkillChange
+		change.Revision = baseRev
+		return manager.ChangeSkill(ctx, launch, change)
 	}
 	return nil, errors.New("Skill 已不在当前目录中，请刷新")
 }

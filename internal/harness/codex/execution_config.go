@@ -28,12 +28,28 @@ func (r *Runtime) historyServerConfig() map[string]any {
 		"http_headers": map[string]string{"Authorization": r.historyServer.AuthHeader()},
 	}
 }
+func (r *Runtime) orchServerConfig() map[string]any {
+	if r.orchServer == nil {
+		return nil
+	}
+	return map[string]any{
+		"url":          r.orchServer.URL,
+		"http_headers": map[string]string{"Authorization": r.orchServer.AuthHeader()},
+	}
+}
 func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[string]any, int64, error) {
 	ctxWindow := r.effectiveContextWindow(s.Config.Model)
 	if r.executor == nil {
 		var configuration map[string]any
+		servers := map[string]any{}
 		if hs := r.historyServerConfig(); hs != nil {
-			configuration = map[string]any{"mcp_servers": map[string]any{localmcp.HistoryServiceName: hs}}
+			servers[localmcp.HistoryServiceName] = hs
+		}
+		if osrv := r.orchServerConfig(); osrv != nil {
+			servers[localmcp.OrchestrationServiceName] = osrv
+		}
+		if len(servers) > 0 {
+			configuration = map[string]any{"mcp_servers": servers}
 		}
 		if ctxWindow > 0 {
 			if configuration == nil {
@@ -97,6 +113,9 @@ func (r *Runtime) executionConfig(ctx context.Context, s domain.Session) (map[st
 	configuration := map[string]any{"thread_unload_delay_secs": 0}
 	if hs := r.historyServerConfig(); hs != nil {
 		overrides[localmcp.HistoryServiceName] = hs
+	}
+	if osrv := r.orchServerConfig(); osrv != nil {
+		overrides[localmcp.OrchestrationServiceName] = osrv
 	}
 	if len(overrides) > 0 {
 		configuration["mcp_servers"] = overrides

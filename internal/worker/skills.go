@@ -26,7 +26,22 @@ func (s *Server) listSkills(in protocol.SkillQuery) (domain.SkillCatalog, error)
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	return provider.Skills(ctx, domain.LaunchContext{CWD: roots[0], AdditionalDirectories: roots[1:]})
+	cat, err := provider.Skills(ctx, domain.LaunchContext{CWD: roots[0], AdditionalDirectories: roots[1:]})
+	if err != nil {
+		return cat, err
+	}
+	// Append Shioji's built-in Markdown team orchestration playbooks unless the
+	// user already defined a same-named Skill in their workspace or user scope.
+	seen := map[string]bool{}
+	for _, sk := range cat.Skills {
+		seen[sk.Name] = true
+	}
+	for _, builtIn := range s.teamSkillSummaries(roots) {
+		if !seen[builtIn.Name] {
+			cat.Skills = append(cat.Skills, builtIn)
+		}
+	}
+	return cat, nil
 }
 func (s *Server) validateSkills(in domain.Submission) error {
 	if len(in.Skills) == 0 {

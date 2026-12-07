@@ -671,6 +671,22 @@ func (a *mobileApp) openActivity(parent *mygo.Window, sid string) {
 			}
 			summary := func(kind string) string {
 				var active, attention, failed, done int
+				if kind == "agent" {
+					for _, ch := range a.model.DelegatedChildren(sid) {
+						if ch.Detached {
+							continue
+						}
+						if ch.State == domain.DelegatedStateApproval || ch.PendingRequestCount > 0 {
+							attention++
+						} else if ch.Active() {
+							active++
+						} else if ch.State == domain.DelegatedStateFailed || ch.State == domain.DelegatedStateCircuitBroken {
+							failed++
+						} else {
+							done++
+						}
+					}
+				}
 				for _, work := range a.model.Details[sid].Works {
 					if work.Kind == kind {
 						if pending[work.ID] {

@@ -310,8 +310,12 @@ func (s *Server) openSessionRuntime(ctx context.Context, id string, startup *ses
 	if bindings, bErr := s.store.SessionHarnessBindings(id); (bErr == nil && len(bindings) > 0) || latest.Session.PortableFork {
 		historyReader = s.store.HistoryReader(id, 0)
 	}
+	var orchCtrl domain.OrchestrationController
+	if latest.Session.OrchestrationEnabled || latest.Session.Lineage.IsDelegated() {
+		orchCtrl = s.orchestrationController()
+	}
 	go func() {
-		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, HistoryReader: historyReader, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
+		r, err := adapter.Start(startCtx, harness.StartOptions{Scope: scope, InitialConfig: initial, SessionDirectory: dir, HistoryReader: historyReader, Orchestration: orchCtrl, CallerSessionID: id, ImportResource: func(image harness.OutputResource) (domain.Attachment, error) {
 			return s.importOutputResource(d.Session.HarnessID, id, image)
 		}, OnMessage: func(ctx context.Context, input harness.IncomingMessage) error {
 			if !accepting.Load() {

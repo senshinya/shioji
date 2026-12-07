@@ -51,6 +51,7 @@ type AnswerInput = protocol.AnswerInput
 type Server struct {
 	inputReceiptMu         sync.Mutex
 	inputReceipts          map[string]int
+	orchCoalescer          *orchestrationCoalescer
 	runtimeStarts          map[string]*runtimeStart
 	drainMu                sync.Mutex
 	drainOperation         string
@@ -240,7 +241,8 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		return nil, err
 	}
 	workerCtx, cancel := context.WithCancel(context.Background())
-	s := &Server{attachments: attachments.New(filepath.Join(config.Directory, "attachments")), config: config, owner: owner, listener: listener, store: db, ctx: workerCtx, cancel: cancel, queueWake: make(chan struct{}, 1), recoveryWake: make(chan struct{}, 1), recoveryChecked: map[string]recoveryAttempt{}, bound: map[string]bool{}, conns: map[net.Conn]bool{}}
+	s := &Server{attachments: attachments.New(filepath.Join(config.Directory, "attachments")), orchCoalescer: newOrchestrationCoalescer(), config: config, owner: owner, listener: listener, store: db, ctx: workerCtx, cancel: cancel, queueWake: make(chan struct{}, 1), recoveryWake: make(chan struct{}, 1), recoveryChecked: map[string]recoveryAttempt{}, bound: map[string]bool{}, conns: map[net.Conn]bool{}}
+	s.ensureBuiltInTeamSkills()
 	s.restartRecovery = make(map[string]bool, len(recoverable))
 	for _, id := range recoverable {
 		s.restartRecovery[id] = true
@@ -720,6 +722,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.createAgentProfile(in)
+	case "runtime.profile.metadata":
+		in, err := decode[protocol.ProfileMetadataInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.saveProfileMetadata(in)
 	case "runtime.agent.selection":
 		in, err := decode[protocol.RuntimeAgentSelection](body)
 		if err != nil {
@@ -1279,6 +1287,102 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return nil, s.interruptTurn(in.SessionID, in.TurnID, in.OperationID)
+	case "orchestration.policy.get":
+		return s.store.OrchestrationPolicy()
+	case "orchestration.policy.save":
+		in, err := decode[protocol.OrchestrationPolicyInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.SaveOrchestrationPolicy(in.Policy)
+	case "orchestration.devices":
+		devices, err := s.orchestrationDevices()
+		if err != nil {
+			return nil, err
+		}
+		return protocol.OrchestrationDevicesResult{Devices: devices}, nil
+	case "orchestration.runtimes":
+		in, err := decode[protocol.OrchestrationRuntimesQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		runtimes, err := s.orchestrationRuntimes(in.DeviceID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.OrchestrationRuntimesResult{Runtimes: runtimes}, nil
+	case "orchestration.delegate":
+		in, err := decode[domain.OrchestrationDelegateInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.orchestrationDelegate(s.ctx, in)
+	case "orchestration.send":
+		in, err := decode[domain.OrchestrationSendInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.orchestrationSend(s.ctx, in)
+	case "orchestration.inspect":
+		in, err := decode[domain.OrchestrationInspectQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.orchestrationInspect(in)
+	case "orchestration.stop":
+		in, err := decode[domain.OrchestrationStopInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.orchestrationStop(s.ctx, in)
+	case "orchestration.report":
+		in, err := decode[domain.OrchestrationReportInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.orchestrationReport(in)
+	case "orchestration.detach":
+		in, err := decode[domain.OrchestrationDetachInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.DetachDelegatedSession(in.SessionID, in.Revision)
+	case "orchestration.reset_breaker":
+		in, err := decode[domain.OrchestrationResetBreakerInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.ResetDelegatedChildBreaker(in.ParentSessionID, in.ChildSessionID, in.Abandon)
+	case "orchestration.worktree.merge":
+		in, err := decode[domain.OrchestrationWorktreeActionInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.orchestrationWorktreeMerge(in)
+	case "orchestration.worktree.discard":
+		in, err := decode[domain.OrchestrationWorktreeActionInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.orchestrationWorktreeDiscard(in)
+	case "orchestration.team_skills.save":
+		in, err := decode[domain.TeamSkillSaveInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.saveTeamSkill(in)
+	case "orchestration.team_skills.delete":
+		in, err := decode[domain.TeamSkillDeleteInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.deleteTeamSkill(in)
+	case "orchestration.clear_finished":
+		in, err := decode[domain.OrchestrationClearFinishedInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.orchestrationClearFinished(in)
 
 	default:
 		return nil, errors.New("unsupported worker command")
@@ -1538,6 +1642,9 @@ func (s *Server) prepareSubmissionLocked(in domain.Submission, queueRevision int
 		return op, err
 	}
 	delete(s.restartRecovery, op.SessionID)
+	if hasTeamSkillReference(in.Skills) {
+		_, _ = s.store.SetSessionOrchestrationEnabled(op.SessionID, true)
+	}
 	if in.SessionID == "" {
 		select {
 		case s.titleWake <- struct{}{}:
@@ -1692,7 +1799,15 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 					handed = err == nil
 					return err
 				}
-				input := harness.TurnInput{Text: in.Text, Attachments: inputs, Skills: in.Skills, QuestionReply: in.QuestionReply}
+				turnText, turnSkills := s.expandTeamSkills(in.Text, in.Skills, append([]string{session.Context.CWD}, session.Context.AdditionalDirectories...))
+				// When starting a brand-new solo session with a configured Agent Profile
+				// that carries a SystemPrompt, apply it on the first turn automatically.
+				if in.SessionID == "" && (session.Lineage == nil || !session.Lineage.IsDelegated()) {
+					if prof, ok := s.agentProfile(session.HarnessID); ok && strings.TrimSpace(prof.SystemPrompt) != "" {
+						turnText = strings.TrimSpace(prof.SystemPrompt) + "\n\n" + turnText
+					}
+				}
+				input := harness.TurnInput{Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.QuestionReply}
 				if hasSwitch {
 					var handoff domain.ContextHandoff
 					handoff, err = s.store.ContextHandoff(session.ID, op.ID, fallbackFull, true)
@@ -1872,6 +1987,10 @@ func (s *Server) onEvent(e domain.Event) error {
 	if err == nil && (e.Turn != nil || e.Type == "request.resolve" || e.Type == "goal") {
 		s.wakeRecovery()
 		s.wakeQueue()
+	}
+	if err == nil && e.Turn != nil && e.Turn.Presentation != "compaction" &&
+		(e.Turn.Status == domain.ExecutionCompleted || e.Turn.Status == domain.ExecutionFailed || e.Turn.Status == domain.ExecutionInterrupted) {
+		go s.notifyDelegatedChildSettled(e.SessionID, e.Turn.Status, e.Turn.Error)
 	}
 	return err
 }

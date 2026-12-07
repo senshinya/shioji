@@ -195,6 +195,11 @@ func (a *mobileApp) openWorkList(parent *mygo.Window, sid, kind, title string) {
 func (a *mobileApp) workRows(c *ui.Context, parent *mygo.Window, sid, kind string) {
 	detail := a.model.Details[sid]
 	found := false
+	if kind == "" || kind == "agent" {
+		if a.delegatedChildRows(c, parent, sid) {
+			found = true
+		}
+	}
 	for _, work := range domain.SessionWorks(detail) {
 		if kind != "" && work.Kind != kind {
 			continue

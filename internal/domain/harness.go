@@ -98,14 +98,16 @@ const (
 // ID is also its catalog and session routing key. The original installation
 // keeps using its existing harness ID and native configuration.
 type AgentProfile struct {
-	ID         string           `json:"id"`
-	HarnessID  string           `json:"harnessId"`
-	Name       string           `json:"name"`
-	Mode       AgentProfileMode `json:"mode"`
-	Executable string           `json:"executable,omitempty"`
-	Disabled   bool             `json:"disabled,omitempty"`
-	Authorized bool             `json:"authorized,omitempty"`
-	Icon       string           `json:"icon,omitempty"`
+	ID           string           `json:"id"`
+	HarnessID    string           `json:"harnessId"`
+	Name         string           `json:"name"`
+	Mode         AgentProfileMode `json:"mode"`
+	Executable   string           `json:"executable,omitempty"`
+	Disabled     bool             `json:"disabled,omitempty"`
+	Authorized   bool             `json:"authorized,omitempty"`
+	Icon         string           `json:"icon,omitempty"`
+	SystemPrompt string           `json:"systemPrompt,omitempty"`
+	UsageNotes   string           `json:"usageNotes,omitempty"`
 }
 
 func (p AgentProfile) SupportsEffortOverrides() bool {

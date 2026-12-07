@@ -215,6 +215,14 @@ func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item,
 		v.proposedPlanCard(c, t, item)
 		return
 	}
+	if item.DelegationGroup != nil {
+		v.delegationGroupCard(c, t, item)
+		return
+	}
+	if item.DelegationReport != nil {
+		v.delegationBatchReportCard(c, t, item)
+		return
+	}
 	if item.Kind == "activity" && item.Presentation == "agents" {
 		label := strings.TrimSpace(item.Name + " " + strings.TrimPrefix(item.Text, "代理"))
 		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}

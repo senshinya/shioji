@@ -136,7 +136,17 @@ func (a *mobileApp) openReferences(parent *mygo.Window, target mobileDraftTarget
 						if query != "" && !strings.Contains(strings.ToLower(skill.Name), strings.ToLower(query)) {
 							continue
 						}
-						mobileRow(c.Key(skill.ID), skill.Name, skill.Description, "", terminalSymbol, func() {
+						sym := terminalSymbol
+						desc := skill.Description
+						if skill.Team {
+							sym = branchSymbol
+							if desc != "" {
+								desc = "团队 · " + desc
+							} else {
+								desc = "团队编排剧本"
+							}
+						}
+						mobileRow(c.Key(skill.ID), skill.Name, desc, "", sym, func() {
 							if err := insert(mobileclient.DraftReference{Skill: app.DraftSkill{
 								Reference: skill.SkillReference, WorkspaceID: target.workspace, DeviceID: target.device, HarnessID: target.harness,
 							}}); err != nil {

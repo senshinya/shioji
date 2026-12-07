@@ -8,6 +8,7 @@ type SkillReference struct {
 type Skill struct {
 	SkillReference
 	Description string `json:"description"`
+	Team        bool   `json:"team,omitempty"`
 }
 type SkillCatalog struct {
 	Skills   []Skill  `json:"skills"`

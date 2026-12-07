@@ -38,7 +38,9 @@ type Options struct {
 	OnEvent          func(domain.Event) error
 	Scope            *managedexec.Scope
 	Executor         *Executor
-	HistoryReader    domain.HistoryReader
+	HistoryReader   domain.HistoryReader
+	Orchestration   domain.OrchestrationController
+	CallerSessionID string
 }
 type Runtime struct {
 	profileID             string
@@ -50,6 +52,7 @@ type Runtime struct {
 	apiPreset             *apiPreset
 	desktop               *desktopBridge
 	historyServer         *localmcp.HistoryServer
+	orchServer            *localmcp.OrchestrationServer
 	cmd                   *exec.Cmd
 	stdin                 io.WriteCloser
 	writeOnce             sync.Once
@@ -116,6 +119,16 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 			defer func() {
 				if r.cmd == nil && r.historyServer != nil {
 					_ = r.historyServer.Close()
+				}
+			}()
+		}
+	}
+	if opts.Orchestration != nil && opts.CallerSessionID != "" {
+		if srv, srvErr := localmcp.StartOrchestrationServer(opts.CallerSessionID, opts.Orchestration); srvErr == nil {
+			r.orchServer = srv
+			defer func() {
+				if r.cmd == nil && r.orchServer != nil {
+					_ = r.orchServer.Close()
 				}
 			}()
 		}
@@ -981,6 +994,9 @@ func (r *Runtime) close(ctx context.Context) error {
 	}
 	if r.historyServer != nil {
 		_ = r.historyServer.Close()
+	}
+	if r.orchServer != nil {
+		_ = r.orchServer.Close()
 	}
 	r.stdin.Close()
 	if r.scope != nil && !r.scope.ForceAllowed() {

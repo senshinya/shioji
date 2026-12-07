@@ -70,7 +70,9 @@ const Major = 2
 // Minor 69 adds backward-compatible optional Zstd wire compression, server-push event streaming,
 // and binary attachment/file streaming with resume and workspace-scoped deduplication.
 // Minor 70 adds model context window discovery and per-(Profile, Model) context window overrides.
-const Minor = 70
+// Minor 71 adds multi-agent orchestration (session lineage, delegation watches, built-in team Skills,
+// Agent Profile system prompt & usage notes, peer orchestration policy, and same-repo worktree merge/discard).
+const Minor = 71
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -97,6 +99,7 @@ const QuotaMinor = 65
 const TerminalStreamMinor = 66
 const SessionHarnessSwitchMinor = 67
 const ProfileContextWindowMinor = 70
+const OrchestrationMinor = 71
 
 type QuotaQuery struct {
 	HarnessID string `json:"harnessId"`

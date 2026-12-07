@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	n "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -35,6 +36,11 @@ type skillManagementUI struct {
 	listScroll, detailScroll                                    n.ScrollState
 	copiedUntil                                                 time.Time
 	markdown                                                    markdown.Options
+	editingTeam, editCreating, editSaving bool
+	editName, editBody, editError         string
+	editScope                             domain.SkillScope
+	editEditor                            *editor.State
+	editEditorSeed                        string
 }
 type skillManagementReturn struct {
 	tab       string
@@ -353,13 +359,23 @@ func (v *View) managedSkillRows(c *n.Context, t *n.Theme, u *skillManagementUI) 
 			open := control(c.Key("open"), 5).Grow(1).MinWidth(0).Height(44).Padding(0, configurationHoverInset).Justify(n.Start).Label("查看 Skill：" + entry.Name)
 			open.Children(func() {
 				n.Column(c).FillWidth().MinWidth(0).Children(func() {
-					inlineIconText(c, skillIcon, entry.Name, n.Font{Family: t.Font, Size: 13}, 16, 8, t.Text).FillWidth().Ellipsis("…")
+					rowIcon := skillIcon
+					if entry.Team {
+						rowIcon = agentActivityIcon
+					}
+					n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+						inlineIconText(c, rowIcon, entry.Name, n.Font{Family: t.Font, Size: 13}, 16, 8, t.Text).Shrink(1).MinWidth(0).Ellipsis("…")
+						if entry.Team {
+							n.Text(c, "团队").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).PaddingX(5).Radius(4).Background(t.Text.Alpha(.06)).Shrink(0)
+						}
+					})
 					n.Text(c, entry.Description).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").PaddingStart(24).TooltipWhenTruncated(entry.Description)
 				})
 			})
 			if open.Clicked() {
 				u.detailScroll = n.ScrollState{}
 				u.document = domain.SkillDocument{}
+				u.editingTeam, u.editCreating, u.editError = false, false, ""
 				v.readManagedSkill(u, entry.ID)
 			}
 			if entry.CanEnable && !inherited {
@@ -396,12 +412,39 @@ func (v *View) managedSkillDetail(c *n.Context, t *n.Theme, u *skillManagementUI
 		n.Row(c).FillWidth().Height(configurationControlHeight).Margin(0, 0, configurationSubpageHeaderGap, 0).Gap(8).AlignItems(n.Center).Children(func() {
 			if configurationBackAction(c.Key("back"), "Skills", "返回 Skills 列表").Clicked() {
 				u.detailID = ""
+				u.editingTeam, u.editCreating, u.editError = false, false, ""
 				u.documentRequest++
 				u.detailLoading = false
 			}
 			n.Spacer(c).Grow(1)
 			if entry != nil {
+				if entry.Team {
+					n.Text(c, "团队").FontSize(11).FixedLineHeight(18).TextColor(t.Text).PaddingX(5).Radius(4).Background(t.Text.Alpha(.08))
+				}
 				n.Text(c, skillScopeName(entry.Scope)).FontSize(12).TextColor(t.TextMuted)
+				if entry.Team && entry.Editable && u.document.ID == u.detailID && v.Controller != nil && !u.editingTeam {
+					if ghost(c.Key("edit-team"), "编辑").Height(26).FontSize(12).Disabled(!v.deviceState(u.key).Connected || u.editSaving).Clicked() {
+						u.editingTeam = true
+						u.editCreating = false
+						u.editName = entry.Name
+						u.editBody = u.document.Text
+						u.editEditor, u.editEditorSeed = nil, ""
+						u.editScope = entry.Scope
+						u.editError = ""
+					}
+					if ghost(c.Key("copy-team"), "复制为新团队").Height(26).FontSize(12).Disabled(!v.deviceState(u.key).Connected || u.editSaving).Clicked() {
+						u.editingTeam = true
+						u.editCreating = true
+						u.editName = "my-" + entry.Name
+						u.editBody = strings.Replace(u.document.Text, "name: "+entry.Name, "name: my-"+entry.Name, 1)
+						u.editEditor, u.editEditorSeed = nil, ""
+						u.editScope = entry.Scope
+						if u.workspace != "" {
+							u.editScope = domain.SkillProject
+						}
+						u.editError = ""
+					}
+				}
 			}
 			if iconButton(c, refreshIcon, "刷新 Skills").Disabled(!v.deviceState(u.key).Connected || u.phase == skillLoading || u.pending != "").Clicked() {
 				v.querySkillInventory(u)
@@ -419,13 +462,17 @@ func (v *View) managedSkillDetail(c *n.Context, t *n.Theme, u *skillManagementUI
 		v.skillManagementFeedback(c, t, u, true)
 		n.Scroll(c.Key("document:" + u.slot)).FillWidth().FillHeight().Grow(1).TrackScroll(&u.detailScroll).Label("Skill 说明").Children(func() {
 			if entry != nil {
+				titleIcon := skillIcon
+				if entry.Team {
+					titleIcon = agentActivityIcon
+				}
 				n.Row(c).FillWidth().MinHeight(28).Gap(12).AlignItems(n.Baseline).Children(func() {
-					inlineIconText(c, skillIcon, entry.Name, n.Font{Family: t.Font, Size: 16, Weight: 500}, 16, 8, t.Text).Grow(1).MinWidth(0)
-					if u.workspace != "" && entry.Scope != domain.SkillProject {
+					inlineIconText(c, titleIcon, entry.Name, n.Font{Family: t.Font, Size: 16, Weight: 500}, 16, 8, t.Text).Grow(1).MinWidth(0)
+					if u.workspace != "" && entry.Scope != domain.SkillProject && !u.editingTeam {
 						if ghost(c, "在设备设置中管理").Height(28).FontSize(12).Clicked() {
 							v.openSkillDeviceManagement(u, entry.ID)
 						}
-					} else if entry.CanEnable {
+					} else if entry.CanEnable && !u.editingTeam {
 						v.managedSkillSwitch(c, t, u, *entry)
 					}
 				})
@@ -433,8 +480,12 @@ func (v *View) managedSkillDetail(c *n.Context, t *n.Theme, u *skillManagementUI
 				n.Text(c, entry.Path).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Margin(8, 0, 0, 0).Selectable()
 			}
 			if u.document.ID == u.detailID {
-				u.markdown.Theme = &markdown.Theme{LinkWeight: 500, LinkUnderline: true}
-				markdown.View(c.Key("body:"+u.document.ID), u.document.Text, &u.markdown).FillWidth().FontSize(13).Margin(24, 0, 0, 0).Transition(disclosureMotion(c, 180*time.Millisecond))
+				if u.editingTeam && entry != nil && entry.Team && entry.Editable {
+					v.teamSkillEditor(c, t, u, *entry)
+				} else {
+					u.markdown.Theme = &markdown.Theme{LinkWeight: 500, LinkUnderline: true}
+					markdown.View(c.Key("body:"+u.document.ID), u.document.Text, &u.markdown).FillWidth().FontSize(13).Margin(24, 0, 0, 0).Transition(disclosureMotion(c, 180*time.Millisecond))
+				}
 			}
 		})
 	})
@@ -461,6 +512,214 @@ func (v *View) openSkillDeviceManagement(u *skillManagementUI, id string) {
 	target.detailID = id
 	target.phase = skillIdle
 	v.querySkillInventory(target)
+}
+
+// skillMarkdownLanguage returns a Markdown code language that syntax-highlights
+// leading YAML frontmatter metadata (--- / key: value / ---) in plain text.
+func skillMarkdownLanguage() *editor.Language {
+	base := editor.LanguageFor("SKILL.md")
+	lang := &editor.Language{Name: "SkillMarkdown"}
+	if base != nil {
+		cp := *base
+		cp.Name = "SkillMarkdown"
+		lang = &cp
+	}
+	var baseTok editor.Tokenizer
+	if base != nil {
+		baseTok = base.Tokenizer
+	}
+	const (
+		fmStart uint64 = 0
+		fmIn    uint64 = 1
+		fmBody  uint64 = 2 << 32
+	)
+	lang.Tokenizer = editor.TokenizerFunc(func(line string, state uint64, tokens []editor.Token) ([]editor.Token, uint64) {
+		if state == fmStart {
+			if strings.TrimSpace(line) == "---" {
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenMeta}), fmIn
+			}
+			state = fmBody
+		}
+		if state == fmIn {
+			trimmed := strings.TrimSpace(line)
+			switch {
+			case trimmed == "---":
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenMeta}), fmBody
+			case strings.HasPrefix(trimmed, "#"):
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenComment}), fmIn
+			default:
+				if colon := strings.IndexByte(line, ':'); colon > 0 {
+					tokens = append(tokens,
+						editor.Token{End: colon, Kind: editor.TokenProperty},
+						editor.Token{End: colon + 1, Kind: editor.TokenPunctuation},
+					)
+					if colon+1 < len(line) {
+						tokens = append(tokens, editor.Token{End: len(line), Kind: editor.TokenString})
+					}
+					return tokens, fmIn
+				}
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenText}), fmIn
+			}
+		}
+		if baseTok != nil {
+			toks, next := baseTok.Tokenize(line, state&0xffffffff, tokens)
+			return toks, fmBody | (next & 0xffffffff)
+		}
+		return append(tokens, editor.Token{End: len(line), Kind: editor.TokenText}), fmBody
+	})
+	return lang
+}
+
+func skillFrontmatterEndLine(text string) int {
+	lines := strings.Split(text, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return -1
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			return i
+		}
+	}
+	return -1
+}
+
+func (v *View) teamSkillEditor(c *n.Context, t *n.Theme, u *skillManagementUI, entry domain.ManagedSkill) {
+	if u.editEditor == nil || u.editEditorSeed != u.editBody {
+		buf := editor.NewBuffer(u.editBody)
+		buf.SetLanguage(skillMarkdownLanguage())
+		u.editEditor = &editor.State{
+			Buffer:          buf,
+			SoftWrap:        true,
+			LineNumbers:     editor.LineNumbersOn,
+			GutterDigits:    2,
+			NoScrollPastEnd: true,
+			NoIndentGuides:  true,
+			NoFolding:       true,
+			Label:           "SKILL.md 剧本源码",
+		}
+		u.editEditorSeed = u.editBody
+	}
+	u.editEditor.Font = n.Font{Family: v.Model.Preferences.CodeFont, Size: 12}
+	u.editEditor.LineHeight = 1.6
+	u.editEditor.Theme = editor.DefaultTheme(t)
+	u.editEditor.Theme.Background = t.Background
+	u.editEditor.Theme.Selection = editorSelection(t)
+	if endLine := skillFrontmatterEndLine(u.editEditor.Buffer.String()); endLine >= 0 {
+		u.editEditor.LineBackgrounds = []editor.LineBackground{{First: 0, Last: endLine, Color: codeSurface(t)}}
+	} else {
+		u.editEditor.LineBackgrounds = nil
+	}
+
+	n.Column(c.Key("team-skill-editor")).FillWidth().Margin(16, 0, 16, 0).Gap(10).Transition(disclosureMotion(c, 180*time.Millisecond)).Children(func() {
+		if u.editCreating {
+			n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
+				n.Text(c, "团队名称").FontSize(12).TextColor(t.TextMuted).Width(68)
+				n.TextInput(c.Key("team-name"), &u.editName).Placeholder("例如 my-release-team").Grow(1).MinWidth(0).Height(30)
+			})
+			if u.workspace != "" {
+				n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
+					n.Text(c, "保存位置").FontSize(12).TextColor(t.TextMuted).Width(68)
+					if ghost(c.Key("scope-project"), "项目仓库 (.shioji/team-skills)").Height(26).FontSize(12).Background(whenColor(u.editScope == domain.SkillProject, t.Selection, n.Color{})).Clicked() {
+						u.editScope = domain.SkillProject
+					}
+					if ghost(c.Key("scope-user"), "个人全局").Height(26).FontSize(12).Background(whenColor(u.editScope == domain.SkillUser, t.Selection, n.Color{})).Clicked() {
+						u.editScope = domain.SkillUser
+					}
+				})
+			}
+		}
+		n.Column(c.Key("team-md-box")).FillWidth().Height(330).Radius(8).Border(1, t.Border).Background(t.Background).Clip().Children(func() {
+			editor.View(c.Key("team-md"), u.editEditor).FillWidth().Grow(1).MinHeight(0)
+		})
+		errFrame := n.Column(c.Key("team-edit-error")).FillWidth().Clip()
+		animatedContentHeight(c, errFrame, u.editError != "", 180*time.Millisecond, func() float32 {
+			configurationFieldError(c, u.editError)
+			return 0
+		})
+		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
+			saveBtn := control(c.Key("save-team-skill"), 6).Height(configurationControlHeight).PaddingX(12).Radius(6).
+				Background(t.Accent).Border(1, t.Accent).Label("保存剧本").
+				Disabled(u.editSaving || !v.deviceState(u.key).Connected)
+			saveBtn.Children(func() {
+				n.Text(c, "保存剧本").FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.AccentText)
+			})
+			if saveBtn.Clicked() {
+				u.editSaving = true
+				u.editError = ""
+				content := u.editEditor.Buffer.String()
+				u.editBody, u.editEditorSeed = content, content
+				in := domain.TeamSkillSaveInput{
+					Name:        u.editName,
+					Scope:       u.editScope,
+					WorkspaceID: u.workspace,
+					Content:     content,
+				}
+				v.do(v.Model.SaveTeamSkillJob(u.key, in, func(saved domain.ManagedSkill, err error) {
+					u.editSaving = false
+					if err != nil {
+						u.editError = err.Error()
+						return
+					}
+					u.editingTeam, u.editCreating, u.editError = false, false, ""
+					u.editEditor, u.editEditorSeed = nil, ""
+					u.detailID = saved.ID
+					u.document = domain.SkillDocument{ID: saved.ID, Text: content}
+					v.querySkillInventory(u)
+				}))
+			}
+			if configurationAction(c.Key("cancel-edit-team"), "取消").Border(1, t.Border).Disabled(u.editSaving).Clicked() {
+				u.editingTeam, u.editCreating, u.editError = false, false, ""
+				u.editEditor, u.editEditorSeed = nil, ""
+			}
+			if entry.BuiltIn && !u.editCreating {
+				if configurationAction(c.Key("reset-team-skill"), "恢复默认").Border(1, t.Border).Disabled(u.editSaving || !v.deviceState(u.key).Connected).Clicked() {
+					u.editSaving = true
+					u.editError = ""
+					v.do(v.Model.SaveTeamSkillJob(u.key, domain.TeamSkillSaveInput{
+						Name:         entry.Name,
+						Scope:        entry.Scope,
+						WorkspaceID:  u.workspace,
+						ResetDefault: true,
+					}, func(_ domain.ManagedSkill, err error) {
+						u.editSaving = false
+						if err != nil {
+							u.editError = err.Error()
+							return
+						}
+						u.editingTeam, u.editCreating, u.editError = false, false, ""
+						v.querySkillInventory(u)
+					}))
+				}
+			}
+			if !entry.BuiltIn && !u.editCreating {
+				if configurationAction(c.Key("delete-team-skill"), "删除剧本").Border(1, t.Border).TextColor(t.Danger).Disabled(u.editSaving || !v.deviceState(u.key).Connected).Clicked() {
+					u.editSaving = true
+					u.editError = ""
+					v.do(v.Model.DeleteTeamSkillJob(u.key, domain.TeamSkillDeleteInput{
+						Name:        entry.Name,
+						Scope:       entry.Scope,
+						WorkspaceID: u.workspace,
+					}, func(err error) {
+						u.editSaving = false
+						if err != nil {
+							u.editError = err.Error()
+							return
+						}
+						u.detailID = ""
+						u.editingTeam, u.editCreating, u.editError = false, false, ""
+						v.querySkillInventory(u)
+					}))
+				}
+			}
+		})
+	})
+}
+
+func whenColor(cond bool, a, b n.Color) n.Color {
+	if cond {
+		return a
+	}
+	return b
 }
 
 func (v *View) openWorkspaceAgentManagement(key, harness, tab string) bool {

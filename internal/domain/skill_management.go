@@ -21,6 +21,9 @@ type ManagedSkill struct {
 	Path           string     `json:"path"`
 	Enabled        bool       `json:"enabled"`
 	CanEnable      bool       `json:"canEnable"`
+	Team           bool       `json:"team,omitempty"`
+	Editable       bool       `json:"editable,omitempty"`
+	BuiltIn        bool       `json:"builtIn,omitempty"`
 	ReadOnlyReason string     `json:"readOnlyReason,omitempty"`
 }
 type SkillInventory struct {

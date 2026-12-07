@@ -306,7 +306,8 @@ func (s *Server) steerLocked(in protocol.SteerInput, revision int64) (domain.Ope
 			s.runtimeMu.RUnlock()
 			s.dispatchMu.Unlock()
 			locked = false
-			input := harness.TurnInput{Text: in.Input.Text, Attachments: inputs, Skills: in.Input.Skills, QuestionReply: in.Input.QuestionReply}
+			turnText, turnSkills := s.expandTeamSkills(in.Input.Text, in.Input.Skills, append([]string{d.Session.Context.CWD}, d.Session.Context.AdditionalDirectories...))
+			input := harness.TurnInput{Text: turnText, Attachments: inputs, Skills: turnSkills, QuestionReply: in.Input.QuestionReply}
 			claim := func() error {
 				err := s.claimInput(gate, runtime, op)
 				handed = err == nil

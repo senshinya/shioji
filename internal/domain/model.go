@@ -57,8 +57,10 @@ type LaunchContext struct {
 	Head                  string   `json:"head,omitempty"`
 }
 type Session struct {
-	Goal           *Goal               `json:"goal,omitempty"`
-	ArchivedAt     *time.Time          `json:"archivedAt,omitempty"`
+	Goal                 *Goal               `json:"goal,omitempty"`
+	Lineage              *SessionLineage     `json:"lineage,omitempty"`
+	OrchestrationEnabled bool                `json:"orchestrationEnabled,omitempty"`
+	ArchivedAt           *time.Time          `json:"archivedAt,omitempty"`
 	Completion     *ReplyCompletion    `json:"completion,omitempty"`
 	Origin         *ConversationOrigin `json:"origin,omitempty"`
 	ContextAction  *ContextAction      `json:"contextAction,omitempty"`
@@ -166,9 +168,11 @@ type Item struct {
 	AutoApprovalReview *AutoApprovalReview `json:"autoApprovalReview,omitempty"`
 	SearchResults      []SearchResultEntry `json:"searchResults,omitempty"`
 	McpApp             *McpAppSurface      `json:"mcpApp,omitempty"`
-	PlanProposal       *PlanProposal       `json:"planProposal,omitempty"`
-	SystemNotice       *SystemNotice       `json:"systemNotice,omitempty"`
-	CommandActions     []CommandAction     `json:"commandActions,omitempty"`
+	PlanProposal       *PlanProposal          `json:"planProposal,omitempty"`
+	SystemNotice       *SystemNotice          `json:"systemNotice,omitempty"`
+	DelegationGroup    *DelegationGroup       `json:"delegationGroup,omitempty"`
+	DelegationReport   *DelegationBatchReport `json:"delegationReport,omitempty"`
+	CommandActions     []CommandAction        `json:"commandActions,omitempty"`
 	Parts              []ContentPart       `json:"parts,omitempty"`
 	Files              []FileChange        `json:"files,omitempty"`
 	Agents             []AgentActivity     `json:"agents,omitempty"`
@@ -423,8 +427,10 @@ type Event struct {
 	Item             *Item            `json:"item,omitempty"`
 	Request          *PendingRequest  `json:"request,omitempty"`
 	Turn             *Turn            `json:"turn,omitempty"`
-	Quota            *QuotaSnapshot   `json:"quota,omitempty"`
-	PromptSuggestion string           `json:"promptSuggestion,omitempty"`
+	Quota               *QuotaSnapshot       `json:"quota,omitempty"`
+	DelegatedChild      *DelegatedChild      `json:"delegatedChild,omitempty"`
+	OrchestrationPolicy *OrchestrationPolicy `json:"orchestrationPolicy,omitempty"`
+	PromptSuggestion    string               `json:"promptSuggestion,omitempty"`
 }
 type Snapshot struct {
 	SessionInputTimes map[string]time.Time `json:"sessionInputTimes,omitempty"`
@@ -443,9 +449,10 @@ type SessionDetail struct {
 	// HistoryLoaded records a client-side baseline even while its window is
 	// being refreshed, or when a legacy worker returned history without a window.
 	HistoryLoaded  bool             `json:"-"`
-	WorksTruncated bool             `json:"worksTruncated,omitempty"`
-	Works          []WorkActivity   `json:"works,omitempty"`
-	Plan           *Plan            `json:"plan,omitempty"`
+	WorksTruncated    bool             `json:"worksTruncated,omitempty"`
+	Works             []WorkActivity   `json:"works,omitempty"`
+	DelegatedChildren []DelegatedChild `json:"delegatedChildren,omitempty"`
+	Plan              *Plan            `json:"plan,omitempty"`
 	Queue          QueueState       `json:"queue"`
 	Session        Session          `json:"session"`
 	Items          []Item           `json:"items"`

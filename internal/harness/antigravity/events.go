@@ -572,7 +572,7 @@ func (r *runtime) receivePermission(msg packet) error {
 		request.Choices = append(request.Choices, domain.RequestChoice{ID: option.OptionID, Label: clip(option.Name, 256), Restriction: strings.HasPrefix(option.Kind, "reject")})
 	}
 	pending := nativeRequest{WireID: msg.ID, Request: request, AllowOnce: allowOnce, ToolCall: payload.ToolCall}
-	if r.session.Config.Permission == yoloPermission || (r.historyServer != nil && isHistoryPermission(payload.ToolCall) && allowOnce != "") {
+	if r.session.Config.Permission == yoloPermission || ((r.historyServer != nil && isHistoryPermission(payload.ToolCall) || r.orchServer != nil && isOrchestrationPermission(payload.ToolCall)) && allowOnce != "") {
 		if turn != nil {
 			r.confirm(turn, nil)
 		}
@@ -598,6 +598,29 @@ func isHistoryPermission(call toolUpdate) bool {
 	for _, tool := range []string{localmcp.ToolHistoryList, localmcp.ToolHistorySearch, localmcp.ToolHistoryRead} {
 		switch title {
 		case "Run " + tool, "Running " + tool, localmcp.HistoryServiceName + ":" + tool, localmcp.HistoryServiceName + "/" + tool:
+			return true
+		}
+	}
+	return false
+}
+
+func isOrchestrationPermission(call toolUpdate) bool {
+	if call.Kind != "" && call.Kind != "mcp" && call.Kind != "other" {
+		return false
+	}
+	if call.Name != "" {
+		return localmcp.IsOrchestrationTool(call.Name)
+	}
+	title := strings.TrimSpace(call.Title)
+	if localmcp.IsOrchestrationTool(title) {
+		return true
+	}
+	for _, tool := range []string{
+		localmcp.ToolOrchDevices, localmcp.ToolOrchRuntimes, localmcp.ToolOrchDelegate,
+		localmcp.ToolOrchSend, localmcp.ToolOrchInspect, localmcp.ToolOrchStop, localmcp.ToolOrchReport,
+	} {
+		switch title {
+		case "Run " + tool, "Running " + tool, localmcp.OrchestrationServiceName + ":" + tool, localmcp.OrchestrationServiceName + "/" + tool:
 			return true
 		}
 	}

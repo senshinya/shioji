@@ -1,0 +1,88 @@
+package localmcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"shioji/internal/domain"
+)
+
+type fakeOrchController struct {
+	lastCaller string
+	lastInput  domain.OrchestrationDelegateInput
+}
+
+func (f *fakeOrchController) ListDevices(_ context.Context, caller string) ([]domain.OrchestrationDeviceSummary, error) {
+	f.lastCaller = caller
+	return []domain.OrchestrationDeviceSummary{{DeviceID: "dev-1", Name: "Mac Studio", Local: true, Reachable: true}}, nil
+}
+func (f *fakeOrchController) ListRuntimes(_ context.Context, caller, _ string) ([]domain.OrchestrationRuntimeSummary, error) {
+	f.lastCaller = caller
+	return []domain.OrchestrationRuntimeSummary{{DeviceID: "dev-1", HarnessID: "codex", Name: "Codex", Ready: true, UsageNotes: "Go backend"}}, nil
+}
+func (f *fakeOrchController) Delegate(_ context.Context, caller string, in domain.OrchestrationDelegateInput) (domain.OrchestrationDelegateResult, error) {
+	f.lastCaller = caller
+	f.lastInput = in
+	return domain.OrchestrationDelegateResult{Child: domain.DelegatedChild{SessionID: "ses-child", ParentSessionID: caller, Title: in.Title}}, nil
+}
+func (f *fakeOrchController) Send(_ context.Context, caller string, _ domain.OrchestrationSendInput) error {
+	f.lastCaller = caller
+	return nil
+}
+func (f *fakeOrchController) Inspect(_ context.Context, caller string, _ domain.OrchestrationInspectQuery) (domain.OrchestrationInspectResult, error) {
+	f.lastCaller = caller
+	return domain.OrchestrationInspectResult{}, nil
+}
+func (f *fakeOrchController) Stop(_ context.Context, caller string, _ domain.OrchestrationStopInput) (domain.OrchestrationStopResult, error) {
+	f.lastCaller = caller
+	return domain.OrchestrationStopResult{Stopped: []string{"ses-child"}}, nil
+}
+func (f *fakeOrchController) Report(_ context.Context, caller string, _ domain.OrchestrationReportInput) error {
+	f.lastCaller = caller
+	return nil
+}
+
+func TestOrchestrationServerBindsCallerIdentityAndAuth(t *testing.T) {
+	ctrl := &fakeOrchController{}
+	srv, err := StartOrchestrationServer("ses-parent-real", ctrl)
+	if err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer srv.Close()
+
+	// Unauthenticated request rejected
+	resp, err := http.Post(srv.URL, "application/json", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Spoofed parentSessionId in args is overwritten by server-side callerSessionID
+	reqBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"orch_delegate","arguments":{"parentSessionId":"spoofed","title":"Auth","prompt":"do work"}}}`
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, bytes.NewBufferString(reqBody))
+	req.Header.Set("Authorization", srv.AuthHeader())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("call failed: resp=%v err=%v", resp, err)
+	}
+	defer resp.Body.Close()
+
+	var rpcResp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil || rpcResp.Result.IsError {
+		t.Fatalf("unexpected rpc response: %+v err=%v", rpcResp, err)
+	}
+	if ctrl.lastCaller != "ses-parent-real" || ctrl.lastInput.ParentSessionID != "ses-parent-real" {
+		t.Fatalf("caller identity was not enforced server-side: caller=%q inputParent=%q", ctrl.lastCaller, ctrl.lastInput.ParentSessionID)
+	}
+	if !IsOrchestrationTool("mcp__shioji_orch__orch_delegate") || IsOrchestrationTool("orch_detach") {
+		t.Fatal("IsOrchestrationTool classification mismatch")
+	}
+}

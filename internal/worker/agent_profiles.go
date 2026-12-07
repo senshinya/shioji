@@ -209,6 +209,33 @@ func (s *Server) changeProfileIcon(in protocol.ProfileIconInput) (protocol.Agent
 	return s.agentSetupResult(), nil
 }
 
+func (s *Server) saveProfileMetadata(in protocol.ProfileMetadataInput) (domain.AgentProfile, error) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if err := s.updateAdmission(); err != nil {
+		return domain.AgentProfile{}, err
+	}
+	if len(in.SystemPrompt) > domain.MaxOrchestrationSystemPromptBytes {
+		return domain.AgentProfile{}, errors.New("System prompt 超出 16 KiB 上限")
+	}
+	if len(in.UsageNotes) > domain.MaxOrchestrationUsageNotesBytes {
+		return domain.AgentProfile{}, errors.New("适用场景说明超出 1 KiB 上限")
+	}
+	profile, ok := s.agentProfile(in.ID)
+	if !ok {
+		return domain.AgentProfile{}, errors.New("未找到指定的 Agent Profile")
+	}
+	profile.SystemPrompt = strings.TrimSpace(in.SystemPrompt)
+	profile.UsageNotes = strings.TrimSpace(in.UsageNotes)
+	if err := s.writeAgentProfile(profile); err != nil {
+		return domain.AgentProfile{}, err
+	}
+	s.runtimeMu.Lock()
+	s.agentProfiles[in.ID] = profile
+	s.runtimeMu.Unlock()
+	return profile, nil
+}
+
 // Publish a binding only after the adapter confirms the native authorization.
 func (s *Server) bindAgentProfile(id string) error {
 	s.dispatchMu.Lock()

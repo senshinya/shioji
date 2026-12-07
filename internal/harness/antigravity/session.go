@@ -137,6 +137,7 @@ type runtime struct {
 	process       *rpc
 	bridge        *goalBridge
 	historyServer *localmcp.HistoryServer
+	orchServer    *localmcp.OrchestrationServer
 	callback      *callbackBridge
 	nativeYOLO    bool
 	direct        sync.Mutex // Serialize native configuration and binding.
@@ -263,6 +264,11 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 					r.historyServer = hs
 				}
 			}
+			if options.Orchestration != nil && options.CallerSessionID != "" {
+				if osrv, oErr := localmcp.StartOrchestrationServer(options.CallerSessionID, options.Orchestration); oErr == nil {
+					r.orchServer = osrv
+				}
+			}
 		}
 		r.ready.Capabilities = r.capabilities()
 		c.ready.Store(true)
@@ -323,6 +329,14 @@ func (r *runtime) bind(ctx context.Context, s domain.Session, source string) (se
 			Name:    localmcp.HistoryServiceName,
 			URL:     r.historyServer.URL,
 			Headers: []mcpHeader{{Name: "Authorization", Value: r.historyServer.AuthHeader()}},
+		})
+	}
+	if r.orchServer != nil {
+		request.MCPServers = append(request.MCPServers, mcpHTTPServer{
+			Type:    "http",
+			Name:    localmcp.OrchestrationServiceName,
+			URL:     r.orchServer.URL,
+			Headers: []mcpHeader{{Name: "Authorization", Value: r.orchServer.AuthHeader()}},
 		})
 	}
 	if err := r.process.call(ctx, method, request, &result); err != nil {
@@ -562,9 +576,9 @@ func (r *runtime) Close(ctx context.Context) error {
 	r.mu.Unlock()
 	if r.process == nil {
 		r.close.Do(func() { close(r.done) })
-		return r.historyServer.Close()
+		return errors.Join(r.historyServer.Close(), r.orchServer.Close())
 	}
-	return errors.Join(r.callback.close(), r.closeProcess(ctx), r.bridge.close(ctx), r.historyServer.Close())
+	return errors.Join(r.callback.close(), r.closeProcess(ctx), r.bridge.close(ctx), r.historyServer.Close(), r.orchServer.Close())
 }
 
 func (r *runtime) closeProcess(ctx context.Context) error {

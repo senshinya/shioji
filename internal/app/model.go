@@ -32,6 +32,8 @@ type Model struct {
 	stateEncoding              *clientStateEncoding
 	RemotePathUploads          map[string]bool
 	ArchivePolicyChanges       map[string]ArchivePolicyChange
+	OrchestrationPolicy        *domain.OrchestrationPolicy
+	OrchestrationPolicies      map[string]domain.OrchestrationPolicy
 	Feedbacks                  []Feedback
 	UncertainSubmissions       map[string]bool
 	submissionReceipts         map[string]domain.Operation
@@ -621,6 +623,13 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 	}
 	if e.ArchivePolicy != nil && (m.Snapshot.ArchivePolicy == nil || e.ArchivePolicy.Revision >= m.Snapshot.ArchivePolicy.Revision) {
 		m.Snapshot.ArchivePolicy = e.ArchivePolicy
+	}
+	if e.OrchestrationPolicy != nil {
+		cp := *e.OrchestrationPolicy
+		m.OrchestrationPolicy = &cp
+	}
+	if e.DelegatedChild != nil {
+		m.applyDelegatedChildEvent(*e.DelegatedChild)
 	}
 	if r := m.HistoryReads[e.SessionID]; r != nil {
 		r.observe(e)

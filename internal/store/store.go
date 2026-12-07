@@ -119,6 +119,14 @@ func Open(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS schedule_runs (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE, state TEXT NOT NULL, body BLOB NOT NULL, input BLOB);
  CREATE TABLE IF NOT EXISTS session_harness_bindings (session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, harness_id TEXT NOT NULL, thread_id TEXT NOT NULL, last_synced_turn_order INTEGER NOT NULL DEFAULT 0, invalidated INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(session_id,harness_id));
  CREATE TABLE IF NOT EXISTS session_harness_switches (operation_id TEXT PRIMARY KEY REFERENCES operations(id) ON DELETE CASCADE, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, body BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS orchestration_policy (id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS delegated_children (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, child_session_id TEXT NOT NULL, child_device_id TEXT NOT NULL, body BLOB NOT NULL);
+ CREATE INDEX IF NOT EXISTS delegated_children_parent ON delegated_children(parent_session_id);
+ CREATE INDEX IF NOT EXISTS delegated_children_child ON delegated_children(child_device_id, child_session_id);
+ CREATE TABLE IF NOT EXISTS delegation_watches (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, child_session_id TEXT NOT NULL, child_device_id TEXT NOT NULL, state TEXT NOT NULL, body BLOB NOT NULL);
+ CREATE INDEX IF NOT EXISTS delegation_watches_parent ON delegation_watches(parent_session_id, state);
+ CREATE INDEX IF NOT EXISTS delegation_watches_child ON delegation_watches(child_device_id, child_session_id, state);
+ CREATE TABLE IF NOT EXISTS orchestration_operations (id TEXT PRIMARY KEY, parent_session_id TEXT NOT NULL, digest TEXT NOT NULL, body BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS schedule_run_history ON schedule_runs(schedule_id);
  CREATE UNIQUE INDEX IF NOT EXISTS schedule_one_waiting ON schedule_runs(schedule_id) WHERE state='queued';
  CREATE UNIQUE INDEX IF NOT EXISTS schedule_one_active ON schedule_runs(schedule_id) WHERE state IN ('starting','running','approval','unknown');
@@ -127,7 +135,7 @@ func Open(path string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS work_inputs_unsettled_session ON work_inputs(session_id) WHERE json_extract(body,'$.state') IN ('accepted','dispatched','indeterminate') AND COALESCE(json_extract(body,'$.executionStopped'),0)=0;
  CREATE INDEX IF NOT EXISTS history_active_source ON history_operations(json_extract(body,'$.source.id')) WHERE json_extract(body,'$.state') IN ('prepared','forked');
  CREATE INDEX IF NOT EXISTS history_active_session ON history_operations(json_extract(body,'$.session.id')) WHERE json_extract(body,'$.state') IN ('prepared','forked');
- PRAGMA user_version=18;`)
+ PRAGMA user_version=19;`)
 	if err != nil {
 		tx.Rollback()
 		return fail(err)
@@ -1292,6 +1300,9 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 			return out, err
 		}
 		out.Works, out.WorksTruncated = domain.LimitWorkRoster(out.Works)
+		if out.DelegatedChildren, err = rowsOf[domain.DelegatedChild](s.historyQueries(), "SELECT body FROM delegated_children WHERE parent_session_id=? ORDER BY rowid", id); err != nil {
+			return out, err
+		}
 	}
 	queryItems := "SELECT body FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind')!='queued' ORDER BY position LIMIT ?"
 	itemArgs := []any{id, after, limit + 1}

@@ -298,10 +298,18 @@ func (v *View) sessionWorkBody(c *n.Context, t *n.Theme, kind string, all []doma
 			v.sessionWorkDetail(c, t, kind, p, selected, width)
 			return
 		}
+		var orchestrated []domain.DelegatedChild
+		if kind == "agents" {
+			orchestrated = v.Model.DelegatedChildren(v.Model.SessionID)
+			v.orchestratedChildrenSection(c, t, orchestrated)
+		}
 		if len(works) > 0 && v.Model.Details[v.Model.SessionID].WorksTruncated {
 			n.Text(c, "仅显示最近的工作记录").FontSize(11).TextColor(t.TextMuted).Padding(4, 12)
 		}
 		if len(works) == 0 {
+			if len(orchestrated) > 0 {
+				return
+			}
 			label := "暂无子 Agent"
 			if kind == "background" {
 				label = "暂无后台任务"

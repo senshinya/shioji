@@ -70,6 +70,11 @@ func (s *Store) PrepareHistory(in domain.HistoryChange) (domain.HistoryOperation
 		} else if busy {
 			return zero, errors.New("请先停止仍在运行的子 Agent 或后台任务")
 		}
+		if delegatedBusy, e := hasActiveDelegatedChildren(s.db, source.ID); e != nil {
+			return zero, e
+		} else if delegatedBusy {
+			return zero, errors.New("请先停止或脱离仍在运行的编排子会话")
+		}
 	}
 	var first int64
 	turn := in.TurnID
@@ -225,8 +230,18 @@ func (s *Store) commitHistory(id string, portable bool) (domain.HistoryOperation
 		} else if busy {
 			return op, errors.New("请先停止仍在运行的子 Agent 或后台任务")
 		}
+		if delegatedBusy, e := hasActiveDelegatedChildren(tx, source.ID); e != nil {
+			return op, e
+		} else if delegatedBusy {
+			return op, errors.New("请先停止或脱离仍在运行的编排子会话")
+		}
 	}
 	target := op.Session
+	// Forked sessions inherit a historical snapshot only — never active child
+	// orchestration ownership or DelegationWatches.
+	if !op.Input.Restart {
+		target.Lineage = nil
+	}
 	retitle := false
 	target.ContextUsage = nil
 	target.ContextUsageAfterTurnOrder = 0

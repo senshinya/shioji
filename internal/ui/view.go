@@ -712,27 +712,61 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 				v.openArchive()
 			}
 		}
+		var currentSess domain.Session
+		if m.SessionID != "" && !v.devices {
+			for _, s := range m.Snapshot.Sessions {
+				if s.ID == m.SessionID {
+					currentSess = s
+					break
+				}
+			}
+		}
+		parentID, parentTitle, parentDot, parentRunning, isDelegated := v.delegatedParentInfo(t, currentSess)
+		if isDelegated {
+			if iconButton(c.Key("back-to-parent"), conversationBackIcon, "返回父会话："+parentTitle).Clicked() && parentID != "" {
+				v.Model.SessionID = parentID
+			}
+		}
 		if v.devices {
 			n.Text(c, "设备").FontSize(13).Grow(1)
 			add := iconButton(c, plus, "添加设备")
 			v.choiceMenu(c, t, "add-device", add, []menuChoice{{id: "ssh", name: "通过 SSH", icon: commandTerminalIcon, choose: func() { v.dismissDeviceSetup(); v.sshCheck = v.sshCheck.show() }}, {id: "tailnet", name: "通过 Tailnet", icon: tailscaleMark, disabled: true}})
 			return
 		} else if m.SessionID != "" {
-			heading := n.Row(c.Key("session-heading:" + m.SessionID)).Grow(1).MinWidth(0).Gap(6).AlignItems(n.Center).Label("会话名称")
+			heading := n.Row(c.Key("session-heading:" + m.SessionID)).Grow(1).MinWidth(0).Gap(4).AlignItems(n.Center).Label("会话名称")
 			if progress := v.sessionEntryProgress(c, m.SessionID, true); progress < 1 {
 				heading.Opacity(progress).Transform(n.Translation(0, 4*(1-progress)))
 			}
 			heading.Children(func() {
-				for _, s := range m.Snapshot.Sessions {
-					if s.ID == m.SessionID {
-						v.toolbarWorkspace(c, t)
-						n.Column(c).Size(1, 14).Background(t.Border).MarginX(8)
-						n.Text(c, s.Title).SingleLine().Grow(1).MinWidth(0).TooltipWhenTruncated(s.Title).FontSize(13).FontWeight(400).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
+				if currentSess.ID != "" {
+					v.toolbarWorkspace(c, t)
+					n.Column(c).Size(1, 14).Background(t.Border).MarginX(6)
+					if isDelegated {
+						crumbFont := n.Font{Family: t.Font, Size: 13}
+						crumb := control(c.Key("parent-crumb"), 6).Height(26).PaddingX(6).Shrink(1).MinWidth(0).Label("返回父会话：" + parentTitle)
+						crumb.Children(func() {
+							n.Row(c).Gap(6).AlignItems(n.Center).MinWidth(0).Children(func() {
+								statusDot(c, parentTitle, crumbFont, parentDot, parentRunning)
+								n.Text(c, parentTitle).SingleLine().Ellipsis("…").MaxWidth(180).FontSize(13).TextColor(t.TextMuted).TooltipWhenTruncated(parentTitle)
+							})
+						})
+						if crumb.Clicked() && parentID != "" {
+							v.Model.SessionID = parentID
+						}
+						inlineSymbol(c, chevron, currentSess.Title, crumbFont, 12, t.TextMuted, -90).Shrink(0)
 					}
+					weight := 400
+					if isDelegated {
+						weight = 500
+					}
+					n.Text(c, currentSess.Title).SingleLine().Grow(1).MinWidth(0).TooltipWhenTruncated(currentSess.Title).FontSize(13).FontWeight(weight).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
 				}
 			})
 		} else {
 			n.Spacer(c).Grow(1)
+		}
+		if isDelegated {
+			v.delegatedToolbarDetach(c, t, currentSess)
 		}
 		v.currentDeviceControl(c, t)
 		if switchPane {
@@ -1300,13 +1334,29 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 					n.Scroll(c).MaxHeight(300).FillWidth().Children(func() {
 						if phase == runMenuHarnesses {
 							for _, info := range v.Model.SwitchableHarnesses(v.Model.SessionID) {
-								choice := control(c.Key(info.ID), 6).FillWidth().Height(28).PaddingX(8).Label(info.Name).Children(func() {
-									n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-										n.Text(c, info.Name).MinWidth(0).Shrink(1).SingleLine().TooltipWhenTruncated(info.Name)
-										systemProfileBadge(c, info)
+								hasNotes := info.Profile != nil && strings.TrimSpace(info.Profile.UsageNotes) != ""
+								rowHeight := float32(28)
+								if hasNotes {
+									rowHeight = 42
+								}
+								choice := control(c.Key(info.ID), 6).FillWidth().Height(rowHeight).PaddingX(8).Label(info.Name).Children(func() {
+									n.Column(c).FillWidth().Justify(n.Center).Children(func() {
+										n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+											n.Text(c, info.Name).MinWidth(0).Shrink(1).SingleLine().TooltipWhenTruncated(info.Name)
+											if info.Profile != nil {
+												n.Text(c, "Profile").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).PaddingX(5).Radius(4).Background(t.Text.Alpha(.06)).Shrink(0)
+											} else {
+												systemProfileBadge(c, info)
+											}
+										})
+										if hasNotes {
+											n.Text(c, info.Profile.UsageNotes).FontSize(11).FixedLineHeight(15).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+										}
 									})
 								})
-								if isSystemAgentProfile(info) {
+								if hasNotes {
+									choice.Tooltip(info.Profile.UsageNotes)
+								} else if isSystemAgentProfile(info) {
 									choice.Description(systemProfileHelp)
 								}
 								if choice.Clicked() {
@@ -1571,7 +1621,9 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			if v.hasHistoryPageControl() {
 				height = 48 + 20 + 8
 			}
-			n.Column(c).Height(height).Padding(48, 18, 0, 18).AlignItems(n.Center).Children(func() { v.historyPageControl(c, t, false) })
+			n.Column(c.Key("transcript-top-spacer")).FillWidth().Height(height).Padding(48, 18, 0, 18).AlignItems(n.Center).Children(func() {
+				v.historyPageControl(c, t, false)
+			})
 			return
 		}
 		if row == historyEndRow {
@@ -1851,6 +1903,14 @@ func (v *View) itemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleIn
 	}
 	if item.PlanProposal != nil {
 		v.proposedPlanCard(c, t, item)
+		return
+	}
+	if item.DelegationGroup != nil {
+		v.delegationGroupCard(c, t, item)
+		return
+	}
+	if item.DelegationReport != nil {
+		v.delegationBatchReportCard(c, t, item)
 		return
 	}
 	if item.McpApp != nil && item.Kind != "tool" {

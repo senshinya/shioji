@@ -507,12 +507,18 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 							}
 							accessible = label + "命令"
 						} else if state.trigger == '/' {
-							icon = skillIcon
 							skill := state.skills[i-commands]
+							icon = skillIcon
+							if skill.Team {
+								icon = agentActivityIcon
+							}
 							label = skill.Name
 							detail = skill.Description
 							identity = skill.ID
 							accessible = "选择 Skill：" + skill.Name
+							if skill.Team {
+								accessible = "选择团队编排 Skill：" + skill.Name
+							}
 						} else if i < len(state.results.Files) {
 							file = state.results.Files[i]
 							label = filepath.Base(file.Path)
@@ -541,6 +547,9 @@ func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input co
 							n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
 								referenceSymbol(c, icon, label, n.Font{Family: c.Theme().Font, Size: compactMenuFontSize, Weight: 400}, compactMenuIconSize, t.TextMuted)
 								n.Text(c, label).SingleLine().Ellipsis("…").FontSize(compactMenuFontSize).FixedLineHeight(18).Grow(1).MinWidth(0)
+								if state.trigger == '/' && i >= commands && state.skills[i-commands].Team {
+									n.Text(c, "团队").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).PaddingX(5).Radius(4).Background(t.Text.Alpha(.06)).Shrink(0)
+								}
 								n.Text(c, detail).SingleLine().Ellipsis("…").FontSize(11).TextColor(t.TextMuted).MaxWidth(160)
 							})
 						})

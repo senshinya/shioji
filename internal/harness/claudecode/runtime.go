@@ -67,6 +67,7 @@ type runtime struct {
 	mcpRevision           string
 	goalServer            *goalServer
 	historyServer         *localmcp.HistoryServer
+	orchServer            *localmcp.OrchestrationServer
 	work                  map[string]domain.WorkActivity
 	workRunIDs            map[string]string
 	foregroundWork        map[string]foregroundWorkInfo
@@ -897,14 +898,20 @@ func (r *runtime) Close(ctx context.Context) error {
 	}
 	process, input := r.process, r.input
 	var historyServer *localmcp.HistoryServer
+	var orchServer *localmcp.OrchestrationServer
 	if process == nil {
 		historyServer = r.historyServer
 		r.historyServer = nil
+		orchServer = r.orchServer
+		r.orchServer = nil
 	}
 	r.mu.Unlock()
 	if process == nil {
 		if historyServer != nil {
 			_ = historyServer.Close()
+		}
+		if orchServer != nil {
+			_ = orchServer.Close()
 		}
 		r.stopOnce.Do(func() { close(r.done) })
 		return nil
@@ -929,29 +936,55 @@ func (r *runtime) Close(ctx context.Context) error {
 }
 
 func (r *runtime) withHistoryMCPLocked(tools map[string]json.RawMessage) map[string]json.RawMessage {
-	if r.title || r.opts.HistoryReader == nil {
+	if r.title {
 		return tools
 	}
-	if r.historyServer == nil {
-		srv, err := localmcp.StartHistoryServer(r.opts.HistoryReader)
-		if err != nil {
-			return tools
+	out := tools
+	copied := false
+	ensureOut := func() {
+		if !copied {
+			m := make(map[string]json.RawMessage, len(tools)+2)
+			for k, v := range tools {
+				m[k] = v
+			}
+			out = m
+			copied = true
 		}
-		r.historyServer = srv
 	}
-	raw, err := json.Marshal(map[string]any{
-		"type":    "http",
-		"url":     r.historyServer.URL,
-		"headers": map[string]string{"Authorization": r.historyServer.AuthHeader()},
-	})
-	if err != nil {
-		return tools
+	if r.opts.HistoryReader != nil {
+		if r.historyServer == nil {
+			if srv, err := localmcp.StartHistoryServer(r.opts.HistoryReader); err == nil {
+				r.historyServer = srv
+			}
+		}
+		if r.historyServer != nil {
+			if raw, err := json.Marshal(map[string]any{
+				"type":    "http",
+				"url":     r.historyServer.URL,
+				"headers": map[string]string{"Authorization": r.historyServer.AuthHeader()},
+			}); err == nil {
+				ensureOut()
+				out[localmcp.HistoryServiceName] = raw
+			}
+		}
 	}
-	out := make(map[string]json.RawMessage, len(tools)+1)
-	for k, v := range tools {
-		out[k] = v
+	if r.opts.Orchestration != nil && r.opts.CallerSessionID != "" {
+		if r.orchServer == nil {
+			if srv, err := localmcp.StartOrchestrationServer(r.opts.CallerSessionID, r.opts.Orchestration); err == nil {
+				r.orchServer = srv
+			}
+		}
+		if r.orchServer != nil {
+			if raw, err := json.Marshal(map[string]any{
+				"type":    "http",
+				"url":     r.orchServer.URL,
+				"headers": map[string]string{"Authorization": r.orchServer.AuthHeader()},
+			}); err == nil {
+				ensureOut()
+				out[localmcp.OrchestrationServiceName] = raw
+			}
+		}
 	}
-	out[localmcp.HistoryServiceName] = raw
 	return out
 }
 
@@ -1066,6 +1099,10 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 	if r.historyServer != nil {
 		_ = r.historyServer.Close()
 		r.historyServer = nil
+	}
+	if r.orchServer != nil {
+		_ = r.orchServer.Close()
+		r.orchServer = nil
 	}
 
 	unexpected, bound := !r.closing || eventErr != nil || r.workOutputFailed, r.session.ID != ""

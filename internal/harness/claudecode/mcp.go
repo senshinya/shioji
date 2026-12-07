@@ -318,8 +318,8 @@ func (r *runtime) ChangeToolService(ctx context.Context, change domain.ToolServi
 			return out, errors.New("缺少 Claude Code MCP 配置")
 		}
 		cfg := *change.Configuration
-		if cfg.Name == goalService || cfg.Name == localmcp.HistoryServiceName {
-			return out, errors.New("此 MCP 名称由 Shioji 的目标进度工具使用")
+		if cfg.Name == goalService || cfg.Name == localmcp.HistoryServiceName || cfg.Name == localmcp.OrchestrationServiceName {
+			return out, errors.New("此 MCP 名称由 Shioji 的内置工具使用")
 		}
 		if cfg.Name != id && doc.servers[cfg.Name] != nil {
 			return out, errors.New("存在同名 Claude Code MCP 服务")
@@ -454,7 +454,7 @@ func (r *runtime) executionMCP() (map[string]json.RawMessage, string, error) {
 
 	enabled := make(map[string]json.RawMessage)
 	for id, raw := range merged {
-		if id == goalService || id == localmcp.HistoryServiceName {
+		if id == goalService || id == localmcp.HistoryServiceName || id == localmcp.OrchestrationServiceName {
 			continue
 		}
 		var native nativeMCP

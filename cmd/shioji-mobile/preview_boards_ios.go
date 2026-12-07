@@ -193,7 +193,7 @@ func (a *mobileApp) seedArtboardRequest(request domain.PendingRequest, title, pr
 }
 
 func (a *mobileApp) openPreviewBoard(board string) {
-	if a.openAuditPreviewBoard(board) {
+	if a.openAuditPreviewBoard(board) || a.openOrchestrationPreviewBoard(board) {
 		return
 	}
 	switch board {

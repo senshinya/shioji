@@ -187,7 +187,11 @@ type StartOptions struct {
 	// HistoryReader gives the session runtime bounded, read-only access to
 	// persisted turns in the same session for cross-harness context recall.
 	HistoryReader domain.HistoryReader
-	OnMessage     func(context.Context, IncomingMessage) error
+	// Orchestration mounts Shioji's built-in auto-allowed orchestration host
+	// tools bound strictly to CallerSessionID when enabled for this session.
+	Orchestration   domain.OrchestrationController
+	CallerSessionID string
+	OnMessage       func(context.Context, IncomingMessage) error
 	Scope         *managedexec.Scope
 	OnEvent       func(domain.Event) error
 	OnStart       func(int) error

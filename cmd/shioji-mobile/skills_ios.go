@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"shioji/internal/domain"
@@ -30,9 +31,14 @@ type mobileManagedSkills struct {
 	scope              mobileSkillScope
 	requests           *mobileSkillRequests
 	catalog            domain.SkillInventory
-	document           domain.SkillDocument
-	detail, search     string
-	loaded             bool
+	document                      domain.SkillDocument
+	detail, search                string
+	standaloneDetail, editingTeam bool
+	editDraft, editErr            string
+	editEditor                    *editor.State
+	editEditorSeed                string
+	editBusy                      bool
+	loaded                        bool
 	listScroll         ui.ScrollState
 	detailScroll       ui.ScrollState
 }
@@ -319,11 +325,17 @@ func (s *mobileManagedSkills) list(a *mobileApp, c *ui.Context, w *mygo.Window, 
 				}
 				mobileButton(row, "查看 Skill："+entry.Name, func() {
 					s.detail, s.document, s.detailScroll = entry.ID, domain.SkillDocument{}, ui.ScrollState{}
+					s.editingTeam, s.editErr = false, ""
 					s.requests.detail = &mobileRequest{}
 					s.read(a, w, agent)
 				}).Value(state).MinHeight(max(contentRowHeight, mobileTapSize(c))).Grow(1).MinWidth(0).AlignItems(ui.Center).KeepFocus().Gap(6).Children(func() {
 					ui.Column(row).Grow(1).MinWidth(0).Gap(3).PassThrough().Children(func() {
-						oneLine(row, entry.Name, bodyTextSize, p.ink).PassThrough()
+						ui.Row(row).Gap(6).AlignItems(ui.Center).PassThrough().Children(func() {
+							oneLine(row, entry.Name, bodyTextSize, p.ink).Shrink(1).MinWidth(0).PassThrough()
+							if entry.Team {
+								ui.Text(row, "团队").FontSize(11).TextColor(p.ink).Padding(1, 5).Radius(4).Background(p.inset).Shrink(0).PassThrough()
+							}
+						})
 						oneLine(row, entry.Description, 12, p.secondary).PassThrough()
 					})
 					if !s.writable(entry) {
@@ -355,6 +367,73 @@ func (s *mobileManagedSkills) toggle(a *mobileApp, c *ui.Context, w *mygo.Window
 		Disabled(!a.model.Connected || !s.loaded || s.catalog.Revision == "" || s.requests.change.busy)
 }
 
+func mobileSkillMarkdownLanguage() *editor.Language {
+	base := editor.LanguageFor("SKILL.md")
+	lang := &editor.Language{Name: "SkillMarkdown"}
+	if base != nil {
+		cp := *base
+		cp.Name = "SkillMarkdown"
+		lang = &cp
+	}
+	var baseTok editor.Tokenizer
+	if base != nil {
+		baseTok = base.Tokenizer
+	}
+	const (
+		fmStart uint64 = 0
+		fmIn    uint64 = 1
+		fmBody  uint64 = 2 << 32
+	)
+	lang.Tokenizer = editor.TokenizerFunc(func(line string, state uint64, tokens []editor.Token) ([]editor.Token, uint64) {
+		if state == fmStart {
+			if strings.TrimSpace(line) == "---" {
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenMeta}), fmIn
+			}
+			state = fmBody
+		}
+		if state == fmIn {
+			trimmed := strings.TrimSpace(line)
+			switch {
+			case trimmed == "---":
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenMeta}), fmBody
+			case strings.HasPrefix(trimmed, "#"):
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenComment}), fmIn
+			default:
+				if colon := strings.IndexByte(line, ':'); colon > 0 {
+					tokens = append(tokens,
+						editor.Token{End: colon, Kind: editor.TokenProperty},
+						editor.Token{End: colon + 1, Kind: editor.TokenPunctuation},
+					)
+					if colon+1 < len(line) {
+						tokens = append(tokens, editor.Token{End: len(line), Kind: editor.TokenString})
+					}
+					return tokens, fmIn
+				}
+				return append(tokens, editor.Token{End: len(line), Kind: editor.TokenText}), fmIn
+			}
+		}
+		if baseTok != nil {
+			toks, next := baseTok.Tokenize(line, state&0xffffffff, tokens)
+			return toks, fmBody | (next & 0xffffffff)
+		}
+		return append(tokens, editor.Token{End: len(line), Kind: editor.TokenText}), fmBody
+	})
+	return lang
+}
+
+func mobileSkillFrontmatterEndLine(text string) int {
+	lines := strings.Split(text, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return -1
+	}
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			return i
+		}
+	}
+	return -1
+}
+
 func (s *mobileManagedSkills) showDetail(a *mobileApp, c *ui.Context, w *mygo.Window, agent domain.HarnessInfo) {
 	p := palette(c)
 	index := slices.IndexFunc(s.catalog.Entries, func(entry domain.ManagedSkill) bool { return entry.ID == s.detail })
@@ -366,21 +445,46 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, c *ui.Context, w *mygo.Wi
 	if title == "" {
 		title = "Skill"
 	}
-	rowDivider(ui.Row(c).MinHeight(mobileTapSize(c)).Gap(4).AlignItems(ui.Center), p.line).Children(func() {
-		iconButton(c.Key("back"), "返回 Skills 列表", backSymbol, 18, func() {
-			s.detail = ""
-			s.requests.detail = &mobileRequest{}
+	// When hosted inside a dedicated UIKit detail page (standaloneDetail), the
+	// navigation bar already owns the single page title and native back button
+	// (AGENTS.md:223 — never draw a second title row).
+	if !s.standaloneDetail {
+		rowDivider(ui.Row(c).MinHeight(mobileTapSize(c)).Gap(4).AlignItems(ui.Center), p.line).Children(func() {
+			iconButton(c.Key("back"), "返回 Skills 列表", backSymbol, 18, func() {
+				s.detail = ""
+				s.editingTeam, s.editErr = false, ""
+				s.editEditor, s.editEditorSeed = nil, ""
+				s.requests.detail = &mobileRequest{}
+			})
+			oneLine(c, title, 16, p.ink).FontWeight(550).Grow(1).MinWidth(0)
+			if entry.Team && entry.Editable && s.document.ID == s.detail && (a.controller != nil || a.preview) {
+				btnLabel := "编辑"
+				if s.editingTeam {
+					btnLabel = "取消"
+				}
+				action(c.Key("edit-team"), btnLabel, func() {
+					if !s.editingTeam {
+						s.editingTeam = true
+						s.editDraft = s.document.Text
+						s.editEditor, s.editEditorSeed = nil, ""
+						s.editErr = ""
+					} else {
+						s.editingTeam = false
+						s.editEditor, s.editEditorSeed = nil, ""
+						s.editErr = ""
+					}
+				}).PaddingX(3).Disabled(!a.model.Connected || s.editBusy)
+			}
+			if s.workspace != "" && entry.ID != "" && entry.Scope != domain.SkillProject && !s.editingTeam {
+				action(c.Key("manage"), "设备管理", func() {
+					a.openAgentSettingsAt(w, agent, "Skills", entry.ID, func() { s.load(a, w, agent) })
+				}).Label("管理设备 Skills").PaddingX(3).Disabled(!a.model.Connected || s.requests.change.busy)
+			} else if s.writable(entry) {
+				s.toggle(a, c.Key("toggle"), w, agent, entry)
+			}
+			s.refreshButton(a, c.Key("refresh"), w, agent)
 		})
-		oneLine(c, title, 16, p.ink).FontWeight(550).Grow(1).MinWidth(0)
-		if s.workspace != "" && entry.ID != "" && entry.Scope != domain.SkillProject {
-			action(c.Key("manage"), "设备管理", func() {
-				a.openAgentSettingsAt(w, agent, "Skills", entry.ID, func() { s.load(a, w, agent) })
-			}).Label("管理设备 Skills").PaddingX(3).Disabled(!a.model.Connected || s.requests.change.busy)
-		} else if s.writable(entry) {
-			s.toggle(a, c.Key("toggle"), w, agent, entry)
-		}
-		s.refreshButton(a, c.Key("refresh"), w, agent)
-	})
+	}
 	s.notice(a, c)
 	ui.Scroll(c.Key("document")).Grow(1).Basis(0).MinHeight(0).TrackScroll(&s.detailScroll).Label("Skill 说明").Children(func() {
 		if entry.ID != "" {
@@ -391,14 +495,106 @@ func (s *mobileManagedSkills) showDetail(a *mobileApp, c *ui.Context, w *mygo.Wi
 			}
 		}
 		if s.document.ID == s.detail && s.document.Text != "" {
-			ui.Row(c.Key("document-actions")).Justify(ui.End).Children(func() {
-				mobileCopyButton(c, "复制 Skill 说明", s.document.Text)
-			})
-			markdown.View(c.Key(s.detail), s.document.Text, &markdown.Options{WrapCode: true, ShareSelection: true,
-				Theme: &markdown.Theme{FontSize: bodyTextSize * c.Preferences().TextScale, CodeFont: a.codeFont()},
-			}).FillWidth().Selectable().Margin(0, 0, 24)
+			if s.editingTeam && entry.Team && entry.Editable && (a.controller != nil || a.preview) {
+				if s.editEditor == nil || s.editEditorSeed != s.editDraft {
+					buf := editor.NewBuffer(s.editDraft)
+					buf.SetLanguage(mobileSkillMarkdownLanguage())
+					s.editEditor = &editor.State{
+						Buffer:          buf,
+						SoftWrap:        true,
+						LineNumbers:     editor.LineNumbersOn,
+						GutterDigits:    2,
+						NoScrollPastEnd: true,
+						NoIndentGuides:  true,
+						NoFolding:       true,
+						Label:           "SKILL.md 剧本源码",
+					}
+					s.editEditorSeed = s.editDraft
+				}
+				s.editEditor.Font = ui.Font{Family: a.codeFont(), Size: captionTextSize}
+				s.editEditor.LineHeight = 1.55
+				s.editEditor.Theme = editor.DefaultTheme(c.Theme())
+				s.editEditor.Theme.Background = p.panel
+				if endLine := mobileSkillFrontmatterEndLine(s.editEditor.Buffer.String()); endLine >= 0 {
+					s.editEditor.LineBackgrounds = []editor.LineBackground{{First: 0, Last: endLine, Color: p.inset}}
+				} else {
+					s.editEditor.LineBackgrounds = nil
+				}
+				ui.Column(c.Key("team-editor-panel")).FillWidth().Transition(mobilePanelTransition).Margin(8, 0, 12, 0).Children(func() {
+					ui.Column(c.Key("team-md-box")).FillWidth().Height(320).Radius(cardRadius).Border(1, p.line).Background(p.panel).Clip().Children(func() {
+						editor.View(c.Key("team-md"), s.editEditor).FillWidth().Grow(1).MinHeight(0)
+					})
+					if s.editErr != "" {
+						ui.Column(c.Key("team-edit-err")).Transition(mobilePanelTransition).Children(func() {
+							label(c, s.editErr, captionTextSize, p.danger).Padding(6, 0)
+						})
+					}
+				})
+			} else {
+				ui.Column(c.Key("team-preview-panel")).FillWidth().Transition(mobilePanelTransition).Children(func() {
+					ui.Row(c.Key("document-actions")).Justify(ui.End).Children(func() {
+						mobileCopyButton(c, "复制 Skill 说明", s.document.Text)
+					})
+					markdown.View(c.Key(s.detail), s.document.Text, &markdown.Options{WrapCode: true, ShareSelection: true,
+						Theme: &markdown.Theme{FontSize: bodyTextSize * c.Preferences().TextScale, CodeFont: a.codeFont()},
+					}).FillWidth().Selectable().Margin(0, 0, 24)
+				})
+			}
 		}
 	})
+	if s.document.ID == s.detail && s.document.Text != "" && s.editingTeam && entry.Team && entry.Editable && (a.controller != nil || a.preview) {
+		ui.Column(c.Key("team-edit-footer")).FillWidth().Shrink(0).Padding(10, 0).Gap(8).
+			BorderWidth(1, 0, 0, 0).BorderColor(p.line).Transition(mobilePanelTransition).Children(func() {
+			primaryAction(c.Key("save-team"), "保存剧本", func() {
+				full := s.editDraft
+				if s.editEditor != nil {
+					full = s.editEditor.Buffer.String()
+					s.editDraft, s.editEditorSeed = full, full
+				}
+				if a.controller == nil {
+					s.editingTeam = false
+					s.document.Text = full
+					w.Invalidate()
+					return
+				}
+				s.editBusy, s.editErr = true, ""
+				in := domain.TeamSkillSaveInput{Name: entry.Name, Scope: entry.Scope, WorkspaceID: s.workspace, Content: full}
+				a.controller.Do(a.model.SaveTeamSkillJob(a.model.ActiveConnection, in, func(_ domain.ManagedSkill, err error) {
+					s.editBusy = false
+					if err != nil {
+						s.editErr = err.Error()
+						w.Invalidate()
+						return
+					}
+					s.editingTeam = false
+					s.editEditor, s.editEditorSeed = nil, ""
+					s.document.Text = full
+					s.load(a, w, agent)
+				}))
+			}).FillWidth().Disabled(s.editBusy || !a.model.Connected)
+			if entry.BuiltIn {
+				secondaryAction(c.Key("reset-team"), "恢复默认", func() {
+					if a.controller == nil {
+						s.editingTeam = false
+						w.Invalidate()
+						return
+					}
+					s.editBusy, s.editErr = true, ""
+					in := domain.TeamSkillSaveInput{Name: entry.Name, Scope: entry.Scope, WorkspaceID: s.workspace, ResetDefault: true}
+					a.controller.Do(a.model.SaveTeamSkillJob(a.model.ActiveConnection, in, func(_ domain.ManagedSkill, err error) {
+						s.editBusy = false
+						if err != nil {
+							s.editErr = err.Error()
+							w.Invalidate()
+							return
+						}
+						s.editingTeam = false
+						s.load(a, w, agent)
+					}))
+				}).FillWidth().Disabled(s.editBusy || !a.model.Connected)
+			}
+		})
+	}
 }
 
 func mobileSkillScopeOrder(scope domain.SkillScope) int {

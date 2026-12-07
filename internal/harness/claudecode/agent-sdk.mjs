@@ -13,6 +13,16 @@ const historyTools = new Set([
   "mcp__shioji_history__shioji_history_search",
   "mcp__shioji_history__shioji_history_read",
 ]);
+const orchService = "shioji_orch";
+const orchTools = new Set([
+  "mcp__shioji_orch__orch_devices",
+  "mcp__shioji_orch__orch_runtimes",
+  "mcp__shioji_orch__orch_delegate",
+  "mcp__shioji_orch__orch_send",
+  "mcp__shioji_orch__orch_inspect",
+  "mcp__shioji_orch__orch_stop",
+  "mcp__shioji_orch__orch_report",
+]);
 
 async function emit(message) {
   if (!process.stdout.write(JSON.stringify(message) + "\n")) {
@@ -90,7 +100,7 @@ async function run() {
           if (name === goalTool && connection.goalKey && input.key === connection.goalKey) {
             return { behavior: "allow", updatedInput: input };
           }
-          if (historyTools.has(name)) {
+          if (historyTools.has(name) || orchTools.has(name)) {
             return { behavior: "allow", updatedInput: input };
           }
           const id = randomUUID();
@@ -197,7 +207,7 @@ async function run() {
     }
     return connection.session.mcpServerStatus().then((servers) => {
       if (closed || active !== connection || connection.revision !== revision) return;
-      return emit({ type: "mcp_status", session_id: connection.thread, mcp_revision: revision, servers: servers.filter(({ name }) => name !== goalService && name !== historyService).map(({ name, status, tools }) => ({
+      return emit({ type: "mcp_status", session_id: connection.thread, mcp_revision: revision, servers: servers.filter(({ name }) => name !== goalService && name !== historyService && name !== orchService).map(({ name, status, tools }) => ({
         name, status, tools: tools?.map(({ name, description }) => ({ name, description })),
       })) });
     }).catch(() => {});
