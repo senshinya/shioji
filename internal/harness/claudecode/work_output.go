@@ -150,6 +150,9 @@ func (r *runtime) pollBackgroundOutputs() {
 	for {
 		select {
 		case <-r.done:
+			r.mu.Lock()
+			r.pollingWorkOutput = false
+			r.mu.Unlock()
 			return
 		case <-ticker.C:
 		}
@@ -167,6 +170,7 @@ func (r *runtime) pollBackgroundOutputs() {
 						r.closing = true
 						_ = r.input.Close()
 					}
+					r.pollingWorkOutput = false
 					r.mu.Unlock()
 					return
 				}

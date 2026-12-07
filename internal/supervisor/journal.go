@@ -17,12 +17,31 @@ type Operation struct {
 	Input                                                    domain.WorkerReplacement `json:"input"`
 	Phase                                                    string                   `json:"phase"`
 	Instance, DeviceID, SourceInstance, PreviousBuild, Error string
+	ReasonCode                                               string `json:"reasonCode,omitempty"`
 	SourcePID                                                int
 	SourceSchema, TargetSchema                               int `json:",omitempty"`
 	Created                                                  time.Time
 	ExpiresAt                                                time.Time                  `json:"expiresAt,omitempty"`
 	HostStartDeadline                                        time.Time                  `json:",omitempty"`
 	ExecutionRegistration                                    ExecutionRegistrationPhase `json:",omitempty"`
+}
+
+const (
+	reasonInterruptedSwitch  = "interrupted_switch"
+	reasonIncompatibleSchema = "incompatible_schema"
+)
+
+const (
+	interruptedSwitchError  = "服务控制在切换期间中断；保留原数据，请通过兼容安装器修复"
+	incompatibleSchemaError = "候选存储格式不兼容；需使用明确的数据迁移流程"
+)
+
+func (o Operation) isInterruptedSwitch() bool {
+	return o.ReasonCode == reasonInterruptedSwitch || o.Error == interruptedSwitchError
+}
+
+func (o Operation) isIncompatibleSchema() bool {
+	return o.ReasonCode == reasonIncompatibleSchema || o.Error == incompatibleSchemaError
 }
 
 type ExecutionRegistrationPhase string
@@ -42,8 +61,6 @@ func (o Operation) Terminal() bool {
 }
 
 type journal struct{ directory string }
-
-const interruptedSwitchError = "服务控制在切换期间中断；保留原数据，请通过兼容安装器修复"
 
 func safeID(id string) bool {
 	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && len(id) <= 128
@@ -162,6 +179,7 @@ func (j journal) recover() (Operation, error) {
 		o.Error = "服务控制在准备或等待时重启；旧更新不会重放"
 	default:
 		o.Phase = "blocked"
+		o.ReasonCode = reasonInterruptedSwitch
 		o.Error = interruptedSwitchError
 	}
 	return o, j.save(o)

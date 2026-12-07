@@ -22,30 +22,69 @@ func TranscriptScrollable(list *n.ListState) bool {
 	return before > .5 || after > .5
 }
 
+type contentHeightPhase int
+
+const (
+	// contentHeightAnimated: height animation channel owns clipped layout height.
+	contentHeightAnimated contentHeightPhase = iota
+	// contentHeightNaturalFlow: visible non-animated content lays out in normal flow.
+	contentHeightNaturalFlow
+	// contentHeightProbing: zero-height animated container probing one frame for content.
+	contentHeightProbing
+)
+
+type contentHeightBaseline int
+
+const (
+	baselineUnset contentHeightBaseline = iota
+	baselineFromZero
+	baselineFromNatural
+)
+
+type contentHeightState struct {
+	phase       contentHeightPhase
+	natural     float32
+	baseline    contentHeightBaseline
+	childOffset float32
+	reported    float32
+	lastWidth   float32
+	buildSeq    uint64
+	paintedSeq  uint64
+}
+
+func contentHeightLocal(frame n.Element) *contentHeightState {
+	return n.Local(frame, "content-height", func() contentHeightState {
+		return contentHeightState{
+			phase:     contentHeightAnimated,
+			reported:  -1,
+			lastWidth: -1,
+		}
+	})
+}
+
 // ContentHeightPending reports whether frame is currently mid-transition under
 // AnimatedContentHeight and has not yet caught up to its measured natural height.
 func ContentHeightPending(frame n.Element) bool {
-	flowing := n.Local(frame, "natural-flow", func() bool { return false })
-	if *flowing {
+	s := contentHeightLocal(frame)
+	if s.phase == contentHeightNaturalFlow {
 		return false
 	}
-	natural := n.Local(frame, "natural-height", func() float32 { return 0 })
-	previous := n.Local(frame, "reported-height", func() float32 { return -1 })
-	if *natural <= 0 || *previous < 0 {
+	if s.natural <= 0 || s.reported < 0 {
 		return false
 	}
-	return !frame.Settled("height") || math.Abs(float64(*natural-*previous)) > .5
+	return !frame.Settled("height") || math.Abs(float64(s.natural-s.reported)) > .5
 }
 
 // SyncAnimatedContentHeight primes AnimatedContentHeight's tracked height when
 // an external handoff directly drives frame height on the same element.
 func SyncAnimatedContentHeight(frame n.Element, height, naturalHeight float32) {
-	natural := n.Local(frame, "natural-height", func() float32 { return naturalHeight })
-	previous := n.Local(frame, "reported-height", func() float32 { return height })
-	flowing := n.Local(frame, "natural-flow", func() bool { return false })
-	*natural = naturalHeight
-	*previous = height
-	*flowing = false
+	s := contentHeightLocal(frame)
+	s.phase = contentHeightAnimated
+	s.natural = naturalHeight
+	s.reported = height
+	s.childOffset = 0
+	s.lastWidth = -1
+	s.paintedSeq = s.buildSeq
 	frame.Jump("height", height)
 }
 
@@ -63,27 +102,27 @@ func AnimatedContentHeight(c *n.Context, frame n.Element, visible, initiallyVisi
 // AnimatedContentHeightWith eases the actual layout height using animation.
 // A nil animation (or Reduce Motion) keeps visible content in natural flow.
 func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initiallyVisible bool, animation *n.Animation, build func() float32) float32 {
-	natural := n.Local(frame, "natural-height", func() float32 { return 0 })
-	baseline := n.Local(frame, "initially-visible", func() bool { return initiallyVisible })
-	probing := n.Local(frame, "probe-empty", func() bool { return false })
-	childOffset := n.Local(frame, "child-offset", func() float32 { return 0 })
-	previous := n.Local(frame, "reported-height", func() float32 { return -1 })
-	flowing := n.Local(frame, "natural-flow", func() bool { return false })
-	lastWidth := n.Local(frame, "natural-width", func() float32 { return -1 })
-	buildSeq := n.Local(frame, "build-seq", func() uint64 { return 0 })
-	paintedSeq := n.Local(frame, "painted-seq", func() uint64 { return 0 })
-	wasFlowing := *flowing
-	wasCulled := *buildSeq > 0 && *paintedSeq < *buildSeq
-	*buildSeq++
-	seq := *buildSeq
+	s := contentHeightLocal(frame)
+	if s.baseline == baselineUnset {
+		if initiallyVisible {
+			s.baseline = baselineFromNatural
+		} else {
+			s.baseline = baselineFromZero
+		}
+	}
+	fromNatural := s.baseline == baselineFromNatural
+	wasFlowing := s.phase == contentHeightNaturalFlow
+	wasCulled := s.buildSeq > 0 && s.paintedSeq < s.buildSeq
+	s.buildSeq++
+	seq := s.buildSeq
 	// If the previous frame laid out in natural flow, sync the live height
 	// before starting any height transition (such as collapsing to zero).
 	if wasFlowing {
 		if lb := frame.LayoutBounds(); lb.H > 0 {
-			*natural = lb.H
-			*lastWidth = lb.W
+			s.natural = lb.H
+			s.lastWidth = lb.W
 			frame.Jump("height", lb.H)
-			*previous = lb.H
+			s.reported = lb.H
 		}
 	}
 	// Visible non-animated content (such as settled replies, scrollable live
@@ -91,44 +130,44 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 	// normal flow so container width changes and streaming lines reflow on the
 	// same layout pass without 1-frame clipping, blank gaps, or culled-DrawOver deadlocks.
 	if visible && (animation == nil || c.Preferences().ReduceMotion) {
-		*flowing = true
-		*probing = false
-		*childOffset = 0
+		s.phase = contentHeightNaturalFlow
+		s.childOffset = 0
 		n.Inert(frame, false)
 		childDelta := float32(0)
 		frame.Children(func() {
 			content := n.Column(c.Key("natural-content")).FillWidth().Shrink(0)
 			content.DrawOver(func(_ *n.Painter, r n.Rect) {
-				*natural = r.H
-				*lastWidth = r.W
-				*paintedSeq = seq
+				s.natural = r.H
+				s.lastWidth = r.W
+				s.paintedSeq = seq
 			})
 			content.Children(func() { childDelta = build() })
 			if lb := content.LayoutBounds(); lb.H > 0 {
-				*natural = lb.H
-				*lastWidth = lb.W
+				s.natural = lb.H
+				s.lastWidth = lb.W
 				frame.Jump("height", lb.H)
 			}
 		})
-		if *natural > 0 {
-			*previous = *natural
+		if s.natural > 0 {
+			s.reported = s.natural
 		}
 		return childDelta
 	}
-	*flowing = false
+	wasProbing := s.phase == contentHeightProbing
+	s.phase = contentHeightAnimated
 	// Fold accumulated child deltas back into the channel only once the parent's
 	// own height ease is idle or collapsing, so child height animations never
 	// interrupt an in-flight parent transition.
-	if *childOffset != 0 && (!visible || frame.Settled("height")) {
-		*natural = max(0, *natural+*childOffset)
-		if *previous >= 0 {
-			frame.Jump("height", *previous)
+	if s.childOffset != 0 && (!visible || frame.Settled("height")) {
+		s.natural = max(0, s.natural+s.childOffset)
+		if s.reported >= 0 {
+			frame.Jump("height", s.reported)
 		}
-		*childOffset = 0
+		s.childOffset = 0
 	}
 	target := float32(0)
 	if visible {
-		target = *natural
+		target = s.natural
 	}
 	var baseShown float32
 	if animation == nil {
@@ -136,36 +175,36 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 	} else {
 		baseShown = frame.AnimateTo("height", target, *animation)
 	}
-	shown := max(0, baseShown+*childOffset)
-	if !visible || *natural > 0 || *childOffset > 0 || !*baseline {
+	shown := max(0, baseShown+s.childOffset)
+	if !visible || s.natural > 0 || s.childOffset > 0 || !fromNatural {
 		frame.Height(shown)
 	}
 	n.Inert(frame, !visible)
 	if !visible && shown == 0 {
-		*probing = false
+		s.phase = contentHeightAnimated
 		frame.Height(0)
 		return 0
 	}
 	frame.Children(func() {
 		content := n.Column(c.Key("natural-content")).FillWidth().Shrink(0)
-		if !visible || *natural > 0 || *childOffset > 0 || !*baseline {
+		if !visible || s.natural > 0 || s.childOffset > 0 || !fromNatural {
 			content.Absolute().Left(0).Right(0).Top(0)
 		}
 		invalidate := c.Services().Invalidate
 		content.DrawOver(func(_ *n.Painter, r n.Rect) {
-			*paintedSeq = seq
+			s.paintedSeq = seq
 			if !visible {
 				return
 			}
-			base := max(0, r.H-*childOffset)
-			widthChanged := *lastWidth > 0 && math.Abs(float64(r.W-*lastWidth)) > .5
-			*lastWidth = r.W
-			if frame.Valid() && math.Abs(float64(*natural-base)) > .5 {
-				if (*natural == 0 && *baseline) || widthChanged {
+			base := max(0, r.H-s.childOffset)
+			widthChanged := s.lastWidth > 0 && math.Abs(float64(r.W-s.lastWidth)) > .5
+			s.lastWidth = r.W
+			if frame.Valid() && math.Abs(float64(s.natural-base)) > .5 {
+				if (s.natural == 0 && fromNatural) || widthChanged {
 					frame.Jump("height", base)
 				}
-				*natural = base
-				*probing = false
+				s.natural = base
+				s.phase = contentHeightAnimated
 				invalidate()
 			}
 		})
@@ -174,17 +213,17 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 		// If width changed or content grew while culled outside the viewport,
 		// DrawOver did not run. Recover from LayoutBounds so offscreen/resized
 		// rows never stay frozen at a stale height.
-		if visible && (*natural > 0 || *childOffset > 0) {
+		if visible && (s.natural > 0 || s.childOffset > 0) {
 			if lb := content.LayoutBounds(); lb.W > 0 {
-				base := max(0, lb.H-*childOffset)
-				widthChanged := *lastWidth > 0 && math.Abs(float64(lb.W-*lastWidth)) > .5
-				if (widthChanged || wasCulled) && math.Abs(float64(*natural-base)) > .5 {
-					*lastWidth = lb.W
-					*natural = base
+				base := max(0, lb.H-s.childOffset)
+				widthChanged := s.lastWidth > 0 && math.Abs(float64(lb.W-s.lastWidth)) > .5
+				if (widthChanged || wasCulled) && math.Abs(float64(s.natural-base)) > .5 {
+					s.lastWidth = lb.W
+					s.natural = base
 					baseShown = frame.Jump("height", base)
-					shown = max(0, baseShown+*childOffset)
+					shown = max(0, baseShown+s.childOffset)
 					frame.Height(shown)
-					*probing = false
+					s.phase = contentHeightAnimated
 					c.AnimationFrame()
 				}
 			}
@@ -192,40 +231,40 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 		// A child such as a loaded image already animates its actual height.
 		// Track its delta as an offset instead of calling Jump on the parent
 		// channel, which would cancel and restart any in-flight parent ease.
-		if visible && (*natural > 0 || *childOffset > 0) && delta != 0 {
-			*childOffset += delta
-			shown = max(0, baseShown+*childOffset)
+		if visible && (s.natural > 0 || s.childOffset > 0) && delta != 0 {
+			s.childOffset += delta
+			shown = max(0, baseShown+s.childOffset)
 			frame.Height(shown)
 		}
 		// A zero-height closed clip does not paint its children, but layout still
 		// measures them. Probe at most one frame when empty so zero-height content
 		// does not spin at display refresh rate, while later content still opens.
-		if *natural == 0 && *childOffset == 0 && visible && !*baseline {
+		if s.natural == 0 && s.childOffset == 0 && visible && !fromNatural {
 			if height := content.LayoutBounds().H; height > 0 {
-				*natural = height
-				*probing = false
+				s.natural = height
+				s.phase = contentHeightAnimated
 				if animation != nil {
 					baseShown = frame.AnimateTo("height", height, *animation)
-					shown = max(0, baseShown+*childOffset)
+					shown = max(0, baseShown+s.childOffset)
 					frame.Height(shown)
 				}
 				c.AnimationFrame()
-			} else if !*probing {
-				*probing = true
+			} else if !wasProbing {
+				s.phase = contentHeightProbing
 				c.AnimationFrame()
 			} else {
-				*probing = false
+				s.phase = contentHeightAnimated
 			}
 		} else {
-			*probing = false
+			s.phase = contentHeightAnimated
 		}
 	})
 	delta := float32(0)
-	if *natural > 0 || *childOffset > 0 {
-		if *previous >= 0 {
-			delta = shown - *previous
+	if s.natural > 0 || s.childOffset > 0 {
+		if s.reported >= 0 {
+			delta = shown - s.reported
 		}
-		*previous = shown
+		s.reported = shown
 	}
 	return delta
 }

@@ -10,18 +10,39 @@ import (
 	"time"
 )
 
+type backgroundOpPhase int
+
+const (
+	// bgOpStopping: unregister is in flight; admission stays closed.
+	bgOpStopping backgroundOpPhase = iota
+	// bgOpRestored: unregister confirmed unstarted/kept-registered and undo succeeded.
+	bgOpRestored
+	// bgOpStopped: unregister completed cleanly; service remains stopped.
+	bgOpStopped
+	// bgOpAmbiguousStopped: unregister started then returned an error; admission
+	// stays closed because launchd may still be tearing down this host.
+	bgOpAmbiguousStopped
+)
+
 type backgroundOperation struct {
 	id, instance string
 	result       domain.BackgroundService
 	err          error
-	done         bool
-	stopping     bool
+	phase        backgroundOpPhase
+}
+
+func (op *backgroundOperation) blocksAdmission() bool {
+	return op != nil && op.phase != bgOpRestored
+}
+
+func (op *backgroundOperation) isDone() bool {
+	return op != nil && (op.phase == bgOpRestored || op.phase == bgOpStopped)
 }
 
 // Caller holds h.mu. A completed unregister still means stopped; only a
 // confirmed undo of this exact child's preparation permits ordinary recovery.
 func (h *host) backgroundStopping() bool {
-	return h.background != nil && h.background.stopping
+	return h.background.blocksAdmission()
 }
 
 // The independent host owns the native action. It must not be joined by the
@@ -45,10 +66,10 @@ func (h *host) backgroundControl(req Request) (domain.BackgroundService, func(),
 		return domain.BackgroundService{}, nil, errors.New("后台操作回执暂不可用，请核对系统注册状态")
 	}
 	c := h.child
-	if h.ctx.Err() != nil || h.blocked || h.updating || h.updateID != "" || !h.readyDone || c == nil || req.Instance != c.instance || h.options.DisableBackground == nil || h.backgroundStopping() || h.background != nil && !h.background.done {
+	if h.ctx.Err() != nil || h.blocked || h.updating || h.updateID != "" || !h.readyDone || c == nil || req.Instance != c.instance || h.options.DisableBackground == nil || h.backgroundStopping() || h.background != nil && !h.background.isDone() {
 		return refuse("执行服务尚未就绪或正在切换")
 	}
-	op := &backgroundOperation{id: req.ID, instance: c.instance, result: domain.BackgroundService{Format: 1, State: "disabling"}, stopping: true}
+	op := &backgroundOperation{id: req.ID, instance: c.instance, result: domain.BackgroundService{Format: 1, State: "disabling"}, phase: bgOpStopping}
 	h.background = op
 	h.signalWake()
 	return op.result, func() { h.stopBackground(c, op) }, nil
@@ -75,15 +96,18 @@ func (h *host) stopBackground(c *child, op *backgroundOperation) {
 			return // Host is exiting; an unconfirmed undo is not terminal.
 		}
 		h.mu.Lock()
-		op.stopping = false
-		op.result, op.err, op.done = result, err, true
+		op.result, op.err, op.phase = result, err, bgOpRestored
 		h.mu.Unlock()
 		h.signalWake()
 		return
 	}
 	h.mu.Lock()
 	op.result, op.err = result, err
-	op.done = err == nil
+	if err == nil {
+		op.phase = bgOpStopped
+	} else {
+		op.phase = bgOpAmbiguousStopped
+	}
 	h.mu.Unlock()
 }
 

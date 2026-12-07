@@ -154,6 +154,7 @@ func (s *Scope) BeginManualStop(operation, expectedRef string) (func() error, er
 	if previous.Maintenance {
 		return nil, ErrMaintenance
 	}
+	prevMaintenance, prevManual := previous.Maintenance, previous.Manual
 	next := previous
 	next.Maintenance = true
 	next.Manual = &manualStopState{Operation: operation}
@@ -170,7 +171,9 @@ func (s *Scope) BeginManualStop(operation, expectedRef string) (func() error, er
 		if current.Manual == nil || current.Manual.Operation != operation || current.Manual.NormalSent || current.Manual.ForceAction != "" {
 			return errors.New("已接纳的停止不能撤回")
 		}
-		return s.writeState(previous)
+		current.Maintenance = prevMaintenance
+		current.Manual = prevManual
+		return s.writeState(current)
 	}, nil
 }
 

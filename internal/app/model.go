@@ -367,6 +367,18 @@ func (m *Model) RestoredSubmissionQueries() map[string][]protocol.OperationQuery
 	return byDevice
 }
 
+// settleSubmission atomically clears every OperationID-keyed submission map
+// and marks the operation resolved so terminal branches cannot drift.
+func (m *Model) settleSubmission(opID string) {
+	delete(m.Pending, opID)
+	delete(m.independentInputs, opID)
+	delete(m.PendingDevices, opID)
+	delete(m.pendingGenerations, opID)
+	delete(m.UncertainSubmissions, opID)
+	delete(m.submissionReceipts, opID)
+	m.Resolved[opID] = true
+}
+
 func (m *Model) Accepted(in domain.Submission, op domain.Operation) {
 	if m.Resolved[op.ID] {
 		return
@@ -383,13 +395,7 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 			m.scopeFailure(errors.New("删除回执不属于原提交设备"))
 			return
 		}
-		delete(m.Pending, op.ID)
-		delete(m.independentInputs, op.ID)
-		delete(m.PendingDevices, op.ID)
-		delete(m.pendingGenerations, op.ID)
-		delete(m.UncertainSubmissions, op.ID)
-		delete(m.submissionReceipts, op.ID)
-		m.Resolved[op.ID] = true
+		m.settleSubmission(op.ID)
 		return
 	}
 	if m.sourceConnection != "" && op.SessionID != "" && !m.ownsSession(op.SessionID) {
@@ -440,12 +446,7 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 		if key == "home" && m.SessionID == "" && m.WorkspaceID == in.WorkspaceID {
 			m.SessionID = op.SessionID
 		}
-		delete(m.Pending, op.ID)
-		delete(m.independentInputs, op.ID)
-		delete(m.PendingDevices, op.ID)
-		delete(m.pendingGenerations, op.ID)
-		delete(m.submissionReceipts, op.ID)
-		m.Resolved[op.ID] = true
+		m.settleSubmission(op.ID)
 		m.Error = ""
 	} else if op.State == "rejected" || op.State == "abandoned" {
 		if op.State == domain.OperationRejected {
@@ -462,13 +463,7 @@ func (m *Model) ApplyOperation(op domain.Operation) {
 			}
 			m.ReportFeedback(Feedback{ID: op.ID, ConnectionID: m.PendingDevices[op.ID], WorkspaceID: in.WorkspaceID, SessionID: in.SessionID, Kind: FeedbackSubmissionFailed, Title: title, Details: op.Error})
 		}
-		delete(m.UncertainSubmissions, op.ID)
-		delete(m.Pending, op.ID)
-		delete(m.independentInputs, op.ID)
-		delete(m.PendingDevices, op.ID)
-		delete(m.pendingGenerations, op.ID)
-		delete(m.submissionReceipts, op.ID)
-		m.Resolved[op.ID] = true
+		m.settleSubmission(op.ID)
 		m.Error = op.Error
 	} else if op.State == "indeterminate" {
 		m.markSubmissionUncertain(in)

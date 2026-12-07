@@ -20,12 +20,21 @@ const (
 	noticeTideHeight  = float32(40)
 )
 
+type usageNoticePhase int
+
+const (
+	usageNoticeUnmounted usageNoticePhase = iota
+	usageNoticeHidden
+	usageNoticeVisible
+	usageNoticeExiting
+)
+
 type usageNoticeState struct {
-	id          string
-	limit       *domain.UsageLimit
-	start       time.Time
-	width       float32
-	initialized bool
+	phase usageNoticePhase
+	id    string
+	limit *domain.UsageLimit
+	start time.Time
+	width float32
 	// Cached text height measurement to avoid calling ShapeText twice every frame.
 	cachedCaption string
 	cachedTitle   string
@@ -73,17 +82,26 @@ func ComposerNotice(c *n.Context, turn domain.Turn, itemID string, surface, ink,
 	})
 	now := c.Now()
 	reduced := c.Preferences().ReduceMotion
-	initialMount := !state.initialized
-	state.initialized = true
-	if initialMount && id == "" {
-		frame.Jump("height", 0)
-	} else if !initialMount && id != "" && id != state.id {
-		state.start = now
-	}
-	if id != "" {
+	initialMount := state.phase == usageNoticeUnmounted
+	if initialMount {
+		if id == "" {
+			state.phase = usageNoticeHidden
+			frame.Jump("height", 0)
+		} else {
+			state.phase = usageNoticeVisible
+			state.id, state.limit = id, turn.UsageLimit
+		}
+	} else if id != "" {
+		if state.phase != usageNoticeVisible || id != state.id {
+			state.start = now
+		}
+		state.phase = usageNoticeVisible
 		state.id, state.limit = id, turn.UsageLimit
+	} else if state.phase == usageNoticeVisible {
+		state.phase = usageNoticeExiting
 	}
-	if state.id == "" {
+	if state.phase == usageNoticeHidden || state.id == "" {
+		state.phase = usageNoticeHidden
 		frame.Hidden(true)
 		return
 	}
@@ -132,6 +150,7 @@ func ComposerNotice(c *n.Context, turn domain.Turn, itemID string, surface, ink,
 	if shown <= 0.01 {
 		// The first opening frame still schedules the animated layout.
 		if target == 0 {
+			state.phase = usageNoticeHidden
 			state.id, state.limit = "", nil
 			frame.Hidden(true)
 			return

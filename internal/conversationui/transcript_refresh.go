@@ -6,7 +6,16 @@ import (
 	n "github.com/egoist/mygo/ui"
 )
 
+type deferredNoticePhase int
+
+const (
+	deferredNoticeIdle deferredNoticePhase = iota
+	deferredNoticeWaiting
+	deferredNoticeVisible
+)
+
 type deferredNoticeState struct {
+	phase deferredNoticePhase
 	since time.Time
 }
 
@@ -17,14 +26,20 @@ type deferredNoticeState struct {
 func DeferredNoticeVisible(c *n.Context, key string, active, deferring bool, delay time.Duration) bool {
 	state := n.Local(c.Root(), key, func() deferredNoticeState { return deferredNoticeState{} })
 	if !active {
+		state.phase = deferredNoticeIdle
 		state.since = time.Time{}
 		return false
 	}
 	if !deferring || delay <= 0 {
+		state.phase = deferredNoticeVisible
 		state.since = time.Time{}
 		return true
 	}
-	if state.since.IsZero() {
+	if state.phase == deferredNoticeVisible {
+		return true
+	}
+	if state.phase != deferredNoticeWaiting || state.since.IsZero() {
+		state.phase = deferredNoticeWaiting
 		state.since = c.Now()
 	}
 	elapsed := c.Now().Sub(state.since)
@@ -32,5 +47,6 @@ func DeferredNoticeVisible(c *n.Context, key string, active, deferring bool, del
 		c.After(delay - elapsed)
 		return false
 	}
+	state.phase = deferredNoticeVisible
 	return true
 }

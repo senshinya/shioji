@@ -15,7 +15,7 @@ func (s *Scope) Detach() error {
 	if err != nil {
 		return err
 	}
-	state.Active, state.Maintenance, state.Detached = false, false, true
+	state.detach()
 	if err = writeJSON(filepath.Join(s.Directory, s.Generation, "scope.json"), state); err != nil {
 		return err
 	}

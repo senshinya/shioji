@@ -426,7 +426,7 @@ func captureSchemaSource(ctx context.Context, directory, device string, in domai
 		if op.Input != in || op.DeviceID != device || op.SourcePID <= 1 || op.SourceInstance == "" || op.Instance == "" {
 			return op, errors.New("旧固定服务回执未确认实际 writer 身份")
 		}
-		if op.Phase == "failed" && op.Error == "候选存储格式不兼容；需使用明确的数据迁移流程" {
+		if op.Phase == "failed" && op.isIncompatibleSchema() {
 			return op, nil
 		}
 		if op.Phase != "preparing" {
@@ -523,7 +523,7 @@ func ReleaseInterruptedSchemaControl(ctx context.Context, directory string, inte
 		}
 		return lease.Close()
 	}
-	if !sameSchemaIntent(status.Input, current.Input) || status.DeviceID != current.DeviceID || status.Phase != "blocked" || status.Error != interruptedSwitchError {
+	if !sameSchemaIntent(status.Input, current.Input) || status.DeviceID != current.DeviceID || status.Phase != "blocked" || !status.isInterruptedSwitch() {
 		return errors.New("仍在核对数据库迁移，请稍后刷新")
 	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(directory, "supervisor.sock"))
@@ -550,7 +550,7 @@ func ReleaseInterruptedSchemaControl(ctx context.Context, directory string, inte
 		}
 		latest, e := Call(ctx, directory, Request{Action: "status"})
 		if e != nil || !sameSchemaIntent(latest.Input, current.Input) || latest.DeviceID != current.DeviceID ||
-			latest.Phase != "blocked" || latest.Error != interruptedSwitchError {
+			latest.Phase != "blocked" || !latest.isInterruptedSwitch() {
 			return errors.New("待恢复的固定服务状态已变化")
 		}
 		if e = managedexec.SignalExact(p, unix.SIGTERM); e != nil && managedexec.ProcessState(p) == "running" {

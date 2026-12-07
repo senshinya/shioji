@@ -5,7 +5,6 @@ import (
 	"errors"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
-	"shioji/internal/harness/codex/wire"
 	"slices"
 	"time"
 )
@@ -116,9 +115,11 @@ func (r *Runtime) SwitchHistory(oldThread, newThread, session string, commit fun
 	r.normalizer.mu.Lock()
 	delete(r.normalizer.sessions, oldThread)
 	delete(r.normalizer.totals, oldThread)
-	if usage, ok := r.normalizer.usage[oldThread]; ok {
-		usage.baseline = wire.Counters{}
-		r.normalizer.usage[oldThread] = usage
+	for turnID, threadID := range r.normalizer.activeTurnThreads {
+		if threadID == oldThread {
+			delete(r.normalizer.usage, turnID)
+			delete(r.normalizer.activeTurnThreads, turnID)
+		}
 	}
 	r.normalizer.mu.Unlock()
 	r.normalizer.Bind(newThread, session, false)

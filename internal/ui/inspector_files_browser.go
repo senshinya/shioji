@@ -32,6 +32,8 @@ type workspaceFilesState struct {
 	ViewerContent *protocol.WorkspaceFileContent
 	ViewerLoading bool
 	ViewerError   string
+	ViewerRequest uint64
+	DirGeneration uint64
 	ViewerList    n.ListState
 	cachedSource  string
 	cachedLines   []string
@@ -70,9 +72,13 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 			return
 		}
 	}
-	if fb.LoadingDirs[dir] {
+	if force && dir == "" {
+		fb.DirGeneration++
+		clear(fb.LoadingDirs)
+	} else if fb.LoadingDirs[dir] {
 		return
 	}
+	dirGen := fb.DirGeneration
 	fb.LoadingDirs[dir] = true
 	if dir == "" {
 		fb.Error = ""
@@ -89,6 +95,9 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 			ShowHidden:  fb.ShowHidden,
 		},
 		Apply: func(m *app.Model, body json.RawMessage, err error) {
+			if fb.DirGeneration != dirGen {
+				return
+			}
 			delete(fb.LoadingDirs, dir)
 			if err != nil {
 				if dir == "" {
@@ -117,6 +126,8 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 func (v *View) openWorkspaceFileReadOnly(state *changesState, relPath string) {
 	fb := state.filesBrowser()
 	m := v.Model
+	fb.ViewerRequest++
+	reqID := fb.ViewerRequest
 	fb.SelectedPath = relPath
 	fb.ViewerLoading = true
 	fb.ViewerError = ""
@@ -143,7 +154,7 @@ func (v *View) openWorkspaceFileReadOnly(state *changesState, relPath string) {
 			Path:        relPath,
 		},
 		Apply: func(m *app.Model, body json.RawMessage, err error) {
-			if fb.SelectedPath != relPath {
+			if fb.ViewerRequest != reqID || fb.SelectedPath != relPath {
 				return
 			}
 			fb.ViewerLoading = false

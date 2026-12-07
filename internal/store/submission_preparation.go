@@ -7,6 +7,8 @@ import (
 	"shioji/internal/domain"
 )
 
+const submissionPreparationRestartError = "准备会话期间执行服务重启，消息未发送"
+
 func receivedSubmission(q interface{ QueryRow(string, ...any) *sql.Row }, id string) (domain.Operation, error) {
 	op := domain.Operation{ID: id, Kind: ordinarySubmissionKind, State: domain.OperationPreparing}
 	var pending bool
@@ -20,7 +22,7 @@ func receivedSubmission(q interface{ QueryRow(string, ...any) *sql.Row }, id str
 		// A crash may have interrupted a shared checkout switch.
 		if warning, err := readSubmissionGit(q, id); err != nil {
 			return domain.Operation{}, err
-		} else if warning != "" && op.Error == "准备会话期间执行服务重启，消息未发送" {
+		} else if warning != "" && op.Error == submissionPreparationRestartError {
 			op.Error = warning
 		}
 	}

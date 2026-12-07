@@ -29,6 +29,7 @@ type Operation struct {
 	Input                                                    domain.WorkerReplacement `json:"input"`
 	Phase                                                    string                   `json:"phase"`
 	Instance, DeviceID, SourceInstance, PreviousBuild, Error string
+	ReasonCode                                               string `json:"reasonCode,omitempty"`
 	SourcePID                                                int
 	SourceSchema, TargetSchema                               int `json:",omitempty"`
 	Created                                                  time.Time

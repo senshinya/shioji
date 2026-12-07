@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -124,6 +125,7 @@ func (v *View) askSideChat(sessionID, question string) {
 	st.Busy = true
 
 	if v.Controller == nil {
+		v.finishSideChatEntry(sessionID, entryID, protocol.SideChatAskResult{}, errors.New("当前未连接到设备执行服务"))
 		return
 	}
 	detail := v.Model.Details[sessionID]
@@ -292,7 +294,7 @@ func (v *View) sideChatDocked(c *n.Context, t *n.Theme) {
 			}
 		}
 
-		panel := n.Column(c.Key("sidechat-panel:" + sid)).
+		panel := n.Column(c.Key("sidechat-panel:"+sid)).
 			FillWidth().
 			Radius(12).Background(raised(t)).Border(1, t.Border).
 			Shadow(0, 4, 18, 0, n.RGBA(0, 0, 0, .09)).Clip()
@@ -375,7 +377,7 @@ func (v *View) sideChatDocked(c *n.Context, t *n.Theme) {
 						}
 						for _, entry := range st.Entries {
 							e := entry
-							n.Column(c.Key("sc-e:"+e.ID)).FillWidth().Gap(7).Transition(liftFadeMotion(c, 160*time.Millisecond, 110*time.Millisecond, 6, 0)).Children(func() {
+							n.Column(c.Key("sc-e:" + e.ID)).FillWidth().Gap(7).Transition(liftFadeMotion(c, 160*time.Millisecond, 110*time.Millisecond, 6, 0)).Children(func() {
 								n.Row(c.Key("sc-q-row")).FillWidth().Justify(n.End).Children(func() {
 									n.Column(c.Key("sc-q")).MaxWidth(560).Padding(6, 10).Radius(9).Background(userBubble(t)).Children(func() {
 										n.Text(c, e.Question).FontSize(12).FixedLineHeight(17).TextColor(t.Text).Selectable()
@@ -387,7 +389,7 @@ func (v *View) sideChatDocked(c *n.Context, t *n.Theme) {
 										phase = c.Now()
 									}
 									font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-									pendingRow := n.Row(c.Key("sc-pending:"+e.ID)).Height(20).AlignItems(n.Baseline).Gap(4).Transition(fadeMotion(c, 140*time.Millisecond))
+									pendingRow := n.Row(c.Key("sc-pending:" + e.ID)).Height(20).AlignItems(n.Baseline).Gap(4).Transition(fadeMotion(c, 140*time.Millisecond))
 									shimmerToolStatus(c, pendingRow, phase, t.Text, 1)
 									pendingRow.Children(func() {
 										statusDot(c, "正在基于只读快照回答…", font, t.Success, true, phase).Width(12)

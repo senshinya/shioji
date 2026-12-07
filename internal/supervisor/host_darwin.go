@@ -528,7 +528,7 @@ func (h *host) control(req Request) (Operation, error) {
 			}
 			return active, nil
 		}
-		if h.backgroundStopping() || h.background != nil && !h.background.done || h.updating || h.updateID != "" || !h.readyDone || h.child == nil || h.device == "" {
+		if h.backgroundStopping() || h.background != nil && !h.background.isDone() || h.updating || h.updateID != "" || !h.readyDone || h.child == nil || h.device == "" {
 			return Operation{}, &protocol.RemoteError{Code: "notSent", Message: "服务尚未就绪或已有不同更新"}
 		}
 		if h.child.build.BuildID != req.Input.ExpectedBuildID || req.Input.BuildID == req.Input.ExpectedBuildID {
@@ -796,7 +796,8 @@ func (h *host) update(ctx context.Context, o Operation, old *child) {
 	path, b, err := h.options.Verify(prepare, o.Input.BuildID)
 	if err == nil && b.Schema != old.build.Schema {
 		if !o.Input.Explicit || !o.Input.SchemaMigration || o.Input.Policy != "when-idle" || !b.MigratesSchema(old.build.Schema) {
-			err = errors.New("候选存储格式不兼容；需使用明确的数据迁移流程")
+			o.ReasonCode = reasonIncompatibleSchema
+			err = errors.New(incompatibleSchemaError)
 		} else {
 			o.SourceSchema, o.TargetSchema = old.build.Schema, b.Schema
 			actual, e := schemaAt(prepare, h.options.Directory, o.DeviceID)

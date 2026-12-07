@@ -20,7 +20,7 @@ func (h *host) beginRepair(req Request) (Operation, error) {
 	refuse := func(message string) (Operation, error) {
 		return Operation{}, &protocol.RemoteError{Code: "notSent", Message: message}
 	}
-	if !h.blocked || h.updating || h.backgroundStopping() || h.background != nil && !h.background.done {
+	if !h.blocked || h.updating || h.backgroundStopping() || h.background != nil && !h.background.isDone() {
 		return refuse("当前服务不需要冷修复或仍在切换")
 	}
 	previous, err := h.journal.current()
@@ -137,29 +137,17 @@ func (h *host) repair(ctx context.Context, op Operation, writer *os.File) {
 		h.completeCommitted(candidate, op.Input.ID, h.resume(h.ctx, candidate, op.Input.ID))
 		return
 	}
-	if err != nil {
-		if candidate != nil {
-			err = errors.Join(err, h.stopExact(candidate, h.options.StopGrace))
-		}
-		op.Error = err.Error()
-		err = errors.Join(err, h.phase(&op, "blocked"))
-		_ = h.blockHealth(err)
+	if candidate != nil {
+		err = errors.Join(err, h.stopExact(candidate, h.options.StopGrace))
 	}
+	op.Error = err.Error()
+	err = errors.Join(err, h.phase(&op, "blocked"))
+	_ = h.blockHealth(err)
 	h.mu.Lock()
-	h.blocked = err != nil
+	h.blocked = true
 	h.updating = false
 	h.updateID = ""
 	h.cancelUpdate = nil
-	if err == nil {
-		h.device = op.DeviceID
-		h.readyDone = true
-		h.health = serviceHealth{Phase: "ready", DeviceID: op.DeviceID, BuildID: candidate.build.BuildID, Schema: candidate.build.Schema}
-		h.retry = crashRetry{}
-		if e := h.saveHealth(); e != nil {
-			h.blocked = true
-			h.health.Phase, h.health.Error = "blocked", e.Error()
-		}
-	}
 	h.mu.Unlock()
 	h.signalWake()
 }

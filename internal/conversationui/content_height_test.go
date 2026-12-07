@@ -297,3 +297,53 @@ func TestTranscriptScrollableDetectsOverflow(t *testing.T) {
 		t.Fatal("overflowing list scrolled to top did not report scrollable")
 	}
 }
+
+func TestSyncAnimatedContentHeightResetsAllTrackedFields(t *testing.T) {
+	syncNow := false
+	var observed contentHeightState
+	tester := n.NewTester(func(c *n.Context) {
+		n.Column(c).Fill().Children(func() {
+			frame := n.Column(c.Key("synced")).FillWidth().Shrink(0).Clip()
+			if syncNow {
+				s := contentHeightLocal(frame)
+				s.childOffset = 18
+				s.phase = contentHeightProbing
+				s.lastWidth = 320
+				SyncAnimatedContentHeight(frame, 80, 100)
+				observed = *s
+				return
+			}
+			AnimatedContentHeight(c, frame, true, false, 200*time.Millisecond, func() float32 {
+				n.Box(c).FillWidth().Height(40)
+				return 12
+			})
+		})
+	}, 320, 200)
+	tester.Frame()
+	syncNow = true
+	tester.Frame()
+	if observed.phase != contentHeightAnimated || observed.natural != 100 || observed.reported != 80 || observed.childOffset != 0 || observed.lastWidth != -1 {
+		t.Fatalf("SyncAnimatedContentHeight left stale state: %+v", observed)
+	}
+}
+
+func TestContentHeightPendingBeforeMountDoesNotClobberInitiallyVisible(t *testing.T) {
+	var observed contentHeightState
+	tester := n.NewTester(func(c *n.Context) {
+		n.Column(c).Fill().Children(func() {
+			frame := n.Column(c.Key("prechecked")).FillWidth().Shrink(0).Clip()
+			// Mirror streaming.go / reply_stream_ios.go calling ContentHeightPending
+			// before AnimatedContentHeightWith on the element's very first frame.
+			_ = ContentHeightPending(frame)
+			AnimatedContentHeight(c, frame, true, true, 200*time.Millisecond, func() float32 {
+				n.Box(c).FillWidth().Height(64)
+				return 0
+			})
+			observed = *contentHeightLocal(frame)
+		})
+	}, 320, 200)
+	tester.Frame()
+	if observed.baseline != baselineFromNatural {
+		t.Fatalf("ContentHeightPending clobbered initiallyVisible baseline: %+v", observed)
+	}
+}

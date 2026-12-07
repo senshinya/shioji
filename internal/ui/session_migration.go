@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
@@ -18,8 +19,22 @@ type sessionMigrationModalState struct {
 	SelectedWorkspaceID string
 	ArchiveSource       bool
 	Busy                bool
+	progressMu          sync.Mutex
 	Progress            string
 	Error               string
+}
+
+func (m *sessionMigrationModalState) setProgress(msg string) {
+	m.progressMu.Lock()
+	m.Progress = msg
+	m.progressMu.Unlock()
+}
+
+func (m *sessionMigrationModalState) progress() string {
+	m.progressMu.Lock()
+	msg := m.Progress
+	m.progressMu.Unlock()
+	return msg
 }
 
 func (v *View) canMigrateSession(s domain.Session) bool {
@@ -93,9 +108,9 @@ func (v *View) executeSessionMigration(modal *sessionMigrationModalState) {
 	modal.Busy = true
 	modal.Error = ""
 	if sameDevice {
-		modal.Progress = "正在原地迁移会话并同步附件…"
+		modal.setProgress("正在原地迁移会话并同步附件…")
 	} else {
-		modal.Progress = "正在跨设备导出与交接会话…"
+		modal.setProgress("正在跨设备导出与交接会话…")
 	}
 
 	sess := modal.Session
@@ -112,7 +127,7 @@ func (v *View) executeSessionMigration(modal *sessionMigrationModalState) {
 				modal.Busy = false
 				if mErr != nil {
 					modal.Error = mErr.Error()
-					modal.Progress = ""
+					modal.setProgress("")
 					return
 				}
 				v.migrationModal = nil
@@ -126,7 +141,7 @@ func (v *View) executeSessionMigration(modal *sessionMigrationModalState) {
 		}
 
 		imported, _, tErr := app.TransferCrossDeviceSession(ctx, srcTarget, dstTarget, sess.ID, func(msg string) {
-			modal.Progress = msg
+			modal.setProgress(msg)
 		})
 		return func(m *app.Model) {
 			if v.migrationModal != modal {
@@ -135,7 +150,7 @@ func (v *View) executeSessionMigration(modal *sessionMigrationModalState) {
 			modal.Busy = false
 			if tErr != nil {
 				modal.Error = tErr.Error()
-				modal.Progress = ""
+				modal.setProgress("")
 				return
 			}
 			// Only archive source session AFTER target worker confirmed import.
@@ -253,8 +268,8 @@ func (v *View) sessionMigrationDialog(c *n.Context, t *n.Theme) {
 				}
 			}
 
-			if modal.Progress != "" {
-				n.Text(c, modal.Progress).FontSize(12).TextColor(t.TextMuted)
+			if progress := modal.progress(); progress != "" {
+				n.Text(c, progress).FontSize(12).TextColor(t.TextMuted)
 			}
 			if modal.Error != "" {
 				n.Text(c, modal.Error).FontSize(12).TextColor(t.Danger)

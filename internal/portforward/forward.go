@@ -31,22 +31,61 @@ func (m Mapping) LocalAddress() string {
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(m.LocalPort))
 }
 
+type entryPhase int
+
+const (
+	entryConnecting entryPhase = iota
+	entryAvailable
+	entryUnavailable
+	entryCanceling
+	entryDraining
+)
+
+func (p entryPhase) stateName() string {
+	switch p {
+	case entryConnecting:
+		return "connecting"
+	case entryAvailable:
+		return "available"
+	case entryUnavailable:
+		return "unavailable"
+	default:
+		return "closing"
+	}
+}
+
 type Dial func(context.Context, Target) (net.Conn, error)
 type entry struct {
-	closeStarted bool
-	mapping      Mapping
-	ctx          context.Context
-	cancel       context.CancelFunc
-	dial         Dial
-	listener     net.Listener
-	connections  map[net.Conn]bool
-	ready        chan struct{}
-	err          error
-	closing      bool
-	wg           sync.WaitGroup
-	order        uint64
-	streams      int
+	phase       entryPhase
+	mapping     Mapping
+	ctx         context.Context
+	cancel      context.CancelFunc
+	dial        Dial
+	listener    net.Listener
+	connections map[net.Conn]bool
+	ready       chan struct{}
+	err         error
+	wg          sync.WaitGroup
+	order       uint64
+	streams     int
 }
+
+func (e *entry) isClosing() bool  { return e.phase >= entryCanceling }
+func (e *entry) isDraining() bool { return e.phase == entryDraining }
+
+func (e *entry) setPhase(phase entryPhase, errMsg string) {
+	if e.phase >= entryCanceling && phase < e.phase {
+		return
+	}
+	e.phase = phase
+	e.mapping.State = phase.stateName()
+	if phase == entryAvailable || phase == entryConnecting {
+		e.mapping.Error = ""
+	} else if errMsg != "" {
+		e.mapping.Error = errMsg
+	}
+}
+
 type Manager struct {
 	closedDone chan struct{}
 	notifyMu   sync.Mutex
@@ -105,7 +144,7 @@ func (m *Manager) Create(ctx context.Context, r Request, dial Dial) (Mapping, er
 	}
 	if r.AutoPort {
 		for _, e := range m.entries {
-			if !e.closing && e.mapping.DeviceID == r.DeviceID && e.mapping.Target == r.Target {
+			if !e.isClosing() && e.mapping.DeviceID == r.DeviceID && e.mapping.Target == r.Target {
 				ready := e.ready
 				m.mu.Unlock()
 				select {
@@ -115,7 +154,7 @@ func (m *Manager) Create(ctx context.Context, r Request, dial Dial) (Mapping, er
 				}
 				m.mu.Lock()
 				out, err := e.mapping, e.err
-				if e.closing {
+				if e.isClosing() {
 					err = net.ErrClosed
 				}
 				m.mu.Unlock()
@@ -133,7 +172,7 @@ func (m *Manager) Create(ctx context.Context, r Request, dial Dial) (Mapping, er
 	}
 	life, cancel := context.WithCancel(m.ctx)
 	m.order++
-	e := &entry{ctx: life, cancel: cancel, dial: dial, ready: make(chan struct{}), connections: map[net.Conn]bool{}, order: m.order, mapping: Mapping{ID: id, DeviceID: r.DeviceID, ConnectionID: r.ConnectionID, Name: r.Name, Target: r.Target, State: "connecting"}}
+	e := &entry{phase: entryConnecting, ctx: life, cancel: cancel, dial: dial, ready: make(chan struct{}), connections: map[net.Conn]bool{}, order: m.order, mapping: Mapping{ID: id, DeviceID: r.DeviceID, ConnectionID: r.ConnectionID, Name: r.Name, Target: r.Target, State: entryConnecting.stateName()}}
 	e.wg.Add(1)
 	m.entries[e.mapping.ID] = e
 	m.mu.Unlock()
@@ -161,6 +200,8 @@ func (m *Manager) Create(ctx context.Context, r Request, dial Dial) (Mapping, er
 	m.mu.Lock()
 	if life.Err() != nil {
 		err = life.Err()
+	} else if e.isClosing() && err == nil {
+		err = net.ErrClosed
 	}
 	e.err = err
 	if err != nil {
@@ -170,7 +211,7 @@ func (m *Manager) Create(ctx context.Context, r Request, dial Dial) (Mapping, er
 		}
 		delete(m.entries, e.mapping.ID)
 	} else {
-		e.mapping.State = "available"
+		e.setPhase(entryAvailable, "")
 		e.wg.Add(1)
 		go m.accept(e)
 	}
@@ -188,7 +229,7 @@ func (m *Manager) accept(e *entry) {
 			return
 		}
 		m.mu.Lock()
-		if e.closing || e.streams >= 32 {
+		if e.isClosing() || e.streams >= 32 {
 			m.mu.Unlock()
 			local.Close()
 			continue
@@ -213,17 +254,15 @@ func (m *Manager) stream(e *entry, local net.Conn) {
 	remote, err := e.dial(ctx, e.mapping.Target)
 	cancel()
 	m.mu.Lock()
-	if err == nil && e.closing {
+	if err == nil && e.isClosing() {
 		remote.Close()
 		err = net.ErrClosed
 	}
-	if !e.closing {
+	if !e.isClosing() {
 		if err != nil {
-			e.mapping.State = "unavailable"
-			e.mapping.Error = err.Error()
+			e.setPhase(entryUnavailable, err.Error())
 		} else {
-			e.mapping.State = "available"
-			e.mapping.Error = ""
+			e.setPhase(entryAvailable, "")
 			e.connections[remote] = true
 		}
 	}
@@ -242,8 +281,7 @@ func (m *Manager) stream(e *entry, local net.Conn) {
 func (m *Manager) CancelID(id string) {
 	m.mu.Lock()
 	if e := m.entries[id]; e != nil {
-		e.closing = true
-		e.mapping.State = "closing"
+		e.setPhase(entryCanceling, "")
 		e.cancel()
 	}
 	m.mu.Unlock()
@@ -256,14 +294,12 @@ func (m *Manager) CloseID(id string) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if e.closeStarted {
+	if e.isDraining() {
 		m.mu.Unlock()
 		e.wg.Wait()
 		return nil
 	}
-	e.closeStarted = true
-	e.closing = true
-	e.mapping.State = "closing"
+	e.setPhase(entryDraining, "")
 	e.cancel()
 	if e.listener != nil {
 		e.listener.Close()
@@ -309,7 +345,7 @@ func (m *Manager) Open(id, raw string, open func(string) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.entries[id]
-	if e == nil || e.closing || e.mapping.State != "available" {
+	if e == nil || e.phase != entryAvailable {
 		return errors.New("转发尚未可用")
 	}
 	address := "http://" + e.mapping.LocalAddress() + "/"
@@ -328,7 +364,7 @@ func (m *Manager) Open(id, raw string, open func(string) error) error {
 func (m *Manager) Retry(ctx context.Context, id string) error {
 	m.mu.Lock()
 	e := m.entries[id]
-	if e == nil || e.closing {
+	if e == nil || e.isClosing() {
 		m.mu.Unlock()
 		return net.ErrClosed
 	}
@@ -344,16 +380,14 @@ func (m *Manager) Retry(ctx context.Context, id string) error {
 		conn.Close()
 	}
 	m.mu.Lock()
-	if e.closing {
+	if e.isClosing() {
 		m.mu.Unlock()
 		return net.ErrClosed
 	}
 	if err != nil {
-		e.mapping.State = "unavailable"
-		e.mapping.Error = err.Error()
+		e.setPhase(entryUnavailable, err.Error())
 	} else {
-		e.mapping.State = "available"
-		e.mapping.Error = ""
+		e.setPhase(entryAvailable, "")
 	}
 	m.mu.Unlock()
 	m.notify()

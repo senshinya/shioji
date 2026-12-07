@@ -29,9 +29,19 @@ func IsTransientConnectionPhase(phase app.ConnectionPhase) bool {
 	return false
 }
 
+type hysteresisPhase int
+
+const (
+	hysteresisIdle hysteresisPhase = iota
+	hysteresisGrace
+	hysteresisUnified
+	hysteresisRefined
+)
+
 // ReconnectHysteresis prevents rapid stage-label flicker when mobile
 // connections bounce across Tailnet/SSH/Sync substages in quick succession.
 type ReconnectHysteresis struct {
+	phase      hysteresisPhase
 	startedAt  time.Time
 	shownLabel string
 	shownAt    time.Time
@@ -41,7 +51,8 @@ type ReconnectHysteresis struct {
 // the UI banner is still hidden inside the grace window so elapsed time is
 // measured from the real start of recovery.
 func (h *ReconnectHysteresis) NoteTransientStart(now time.Time, phase app.ConnectionPhase) {
-	if IsTransientConnectionPhase(phase) && h.startedAt.IsZero() {
+	if IsTransientConnectionPhase(phase) && h.phase == hysteresisIdle {
+		h.phase = hysteresisGrace
 		h.startedAt = now
 	}
 }
@@ -63,16 +74,20 @@ func (h *ReconnectHysteresis) Resolve(now time.Time, phase app.ConnectionPhase, 
 		h.startedAt = now
 	}
 	elapsed := now.Sub(h.startedAt)
+	targetPhase := hysteresisRefined
 	target := rawLabel
 	if elapsed < ReconnectRefineThreshold {
+		targetPhase = hysteresisUnified
 		target = UnifiedReconnectLabel
 	}
-	if h.shownLabel == "" {
+	if h.phase == hysteresisIdle || h.phase == hysteresisGrace {
+		h.phase = targetPhase
 		h.shownLabel = target
 		h.shownAt = now
 		return h.shownLabel
 	}
 	if h.shownLabel == target {
+		h.phase = targetPhase
 		return h.shownLabel
 	}
 	// Hold current transient label for at least ReconnectMinDwell (500ms);
@@ -81,6 +96,7 @@ func (h *ReconnectHysteresis) Resolve(now time.Time, phase app.ConnectionPhase, 
 	if now.Sub(h.shownAt) < ReconnectMinDwell {
 		return h.shownLabel
 	}
+	h.phase = targetPhase
 	h.shownLabel = target
 	h.shownAt = now
 	return h.shownLabel
@@ -90,12 +106,12 @@ func (h *ReconnectHysteresis) Resolve(now time.Time, phase app.ConnectionPhase, 
 // Resolve so a transient label held by ReconnectRefineThreshold or
 // ReconnectMinDwell transitions without waiting for another state change.
 func (h *ReconnectHysteresis) NextUpdate(now time.Time, phase app.ConnectionPhase, rawLabel string) time.Duration {
-	if rawLabel == "" || !IsTransientConnectionPhase(phase) || h.shownLabel == "" || h.shownLabel == rawLabel {
+	if rawLabel == "" || !IsTransientConnectionPhase(phase) || h.phase < hysteresisUnified || h.shownLabel == rawLabel {
 		return 0
 	}
 	var wait time.Duration
-	if !h.startedAt.IsZero() {
-		if refineWait := ReconnectRefineThreshold - now.Sub(h.startedAt); refineWait > wait && h.shownLabel == UnifiedReconnectLabel {
+	if !h.startedAt.IsZero() && h.phase == hysteresisUnified {
+		if refineWait := ReconnectRefineThreshold - now.Sub(h.startedAt); refineWait > wait {
 			wait = refineWait
 		}
 	}

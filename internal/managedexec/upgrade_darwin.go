@@ -17,8 +17,6 @@ func (s *Scope) AuthorizeRetirement(operation string) error {
 	if err != nil {
 		return err
 	}
-	state.Retirement = operation
-	state.Active = false
-	state.Maintenance = false
+	state.authorizeRetirement(operation)
 	return s.writeState(state)
 }

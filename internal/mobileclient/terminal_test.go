@@ -27,6 +27,15 @@ func TestTerminalInputStateModifiersModesAndIME(t *testing.T) {
 		t.Fatal("expected Ctrl latch to auto-release after sending key")
 	}
 
+	// Latched Shift also auto-releases after sending text so it cannot stick.
+	st.ToggleShift()
+	if got := st.EncodeText("A"); string(got) != "A" {
+		t.Fatalf("unexpected text with Shift latched: %q", string(got))
+	}
+	if st.ShiftLatched {
+		t.Fatal("expected Shift latch to auto-release after EncodeText")
+	}
+
 	// Latched Shift + key rune selects shifted symbol in Keys mode.
 	st.ToggleMode()
 	if st.Mode != TerminalInputKeys {

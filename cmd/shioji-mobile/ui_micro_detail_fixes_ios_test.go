@@ -180,7 +180,7 @@ func TestMobileWorktreeDaysSegmentShowsActiveLabelAndFullHeight(t *testing.T) {
 		Name:     "Shioji",
 		Worktree: &domain.WorktreePolicy{AutoCleanup: true, IdleDays: 30, RequireMerged: true},
 	}
-	st := &mobileWorktreeState{loaded: true, status: protocol.WorktreeStatusResult{}}
+	st := &mobileWorktreeState{load: mobileWorktreeLoadTracker{phase: worktreeLoadReady}, status: protocol.WorktreeStatusResult{}}
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Padding(16).Background(palette(c).canvas).Children(func() {
 			a.mobileWorkspaceWorktreeTab(c, nil, &ws, st, false)

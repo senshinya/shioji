@@ -1773,7 +1773,7 @@ func (s *Server) dispatchWithStartup(in domain.Submission, op domain.Operation, 
 	select {
 	case out := <-settled:
 		session, turnID, handed, err, receipt = out.session, out.turnID, out.handed, out.err, out.receipt
-	case <-gate.done:
+	case <-gate.doneChan():
 		err = errRuntimeRetired
 	}
 	s.toolConfigMu.RUnlock()

@@ -512,7 +512,7 @@ func (s *Server) cancelWorkerMaintenance(in domain.WorkerMaintenanceInput) (doma
 			events := s.runtimeEvents[result.Target.SessionID]
 			s.runtimeMu.RUnlock()
 			if events != nil {
-				events.Store(true)
+				events.reactivate()
 			}
 		}
 	}

@@ -210,13 +210,20 @@ func (p *historyPooledPeer) close() {
 }
 
 type historyPeerPool struct {
-	mu    sync.Mutex
-	peers []*historyPooledPeer
-	timer *time.Timer
+	mu     sync.Mutex
+	gen    uint64
+	closed bool
+	peers  []*historyPooledPeer
+	timer  *time.Timer
 }
 
-func (p *historyPeerPool) take(key historyPoolKey, now time.Time) *historyPooledPeer {
+func (p *historyPeerPool) take(key historyPoolKey, now time.Time) (*historyPooledPeer, uint64) {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, 0
+	}
+	gen := p.gen
 	var chosen *historyPooledPeer
 	var stale []*historyPooledPeer
 	kept := p.peers[:0]
@@ -237,15 +244,20 @@ func (p *historyPeerPool) take(key historyPoolKey, now time.Time) *historyPooled
 	for _, entry := range stale {
 		entry.close()
 	}
-	return chosen
+	return chosen, gen
 }
 
-func (p *historyPeerPool) put(entry *historyPooledPeer, now time.Time) {
+func (p *historyPeerPool) put(entry *historyPooledPeer, expectedGen uint64, now time.Time) {
 	if entry == nil {
 		return
 	}
 	entry.lastUsed = now
 	p.mu.Lock()
+	if p.closed || p.gen != expectedGen {
+		p.mu.Unlock()
+		entry.close()
+		return
+	}
 	var evicted []*historyPooledPeer
 	kept := p.peers[:0]
 	for _, existing := range p.peers {
@@ -273,7 +285,7 @@ func (p *historyPeerPool) rescheduleLocked(now time.Time) {
 		p.timer.Stop()
 		p.timer = nil
 	}
-	if len(p.peers) == 0 {
+	if p.closed || len(p.peers) == 0 {
 		return
 	}
 	oldest := p.peers[0].lastUsed
@@ -289,6 +301,10 @@ func (p *historyPeerPool) rescheduleLocked(now time.Time) {
 func (p *historyPeerPool) evictExpired() {
 	now := time.Now()
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
 	var expired []*historyPooledPeer
 	kept := p.peers[:0]
 	for _, entry := range p.peers {
@@ -308,6 +324,23 @@ func (p *historyPeerPool) evictExpired() {
 
 func (p *historyPeerPool) closeAll() {
 	p.mu.Lock()
+	p.gen++
+	all := p.peers
+	p.peers = nil
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	p.mu.Unlock()
+	for _, entry := range all {
+		entry.close()
+	}
+}
+
+func (p *historyPeerPool) shutdown() {
+	p.mu.Lock()
+	p.closed = true
+	p.gen++
 	all := p.peers
 	p.peers = nil
 	if p.timer != nil {
@@ -450,7 +483,7 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 		var err error
 		route := initialRoute
 		key := historyPoolKey{device: device, epoch: epoch, route: route}
-		pooled := c.historyPool.take(key, time.Now())
+		pooled, poolGen := c.historyPool.take(key, time.Now())
 		if pooled != nil {
 			out, err = c.executeHistoryRead(ctx, pooled.client, job, historyReusedFirstWait)
 			if isRetryable(err) {
@@ -499,7 +532,7 @@ func (c *Controller) startHistoryRead(parent context.Context, current *protocol.
 	done:
 		if pooled != nil {
 			if err == nil && ctx.Err() == nil && parent.Err() == nil {
-				c.historyPool.put(pooled, time.Now())
+				c.historyPool.put(pooled, poolGen, time.Now())
 			} else {
 				pooled.close()
 			}

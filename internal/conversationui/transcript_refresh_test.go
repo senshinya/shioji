@@ -47,4 +47,12 @@ func TestDeferredNoticeVisibleDelaysTransientAndShowsErrorsImmediately(t *testin
 	if !visible {
 		t.Fatal("error notice must display immediately without delay")
 	}
+
+	// Flipping deferring back to true while the notice is already visible must
+	// not hide it again and replay the delay window.
+	deferring = true
+	tester.Frame()
+	if !visible {
+		t.Fatal("already-visible notice must stay visible when deferring turns true")
+	}
 }

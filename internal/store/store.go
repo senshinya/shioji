@@ -1569,7 +1569,7 @@ func (s *Store) Recover() error {
 		return titleErr
 	}
 	s.mu.Lock()
-	if _, err := s.db.Exec("UPDATE received_submissions SET input=NULL,error=? WHERE input IS NOT NULL", "准备会话期间执行服务重启，消息未发送"); err != nil {
+	if _, err := s.db.Exec("UPDATE received_submissions SET input=NULL,error=? WHERE input IS NOT NULL", submissionPreparationRestartError); err != nil {
 		s.mu.Unlock()
 		return err
 	}

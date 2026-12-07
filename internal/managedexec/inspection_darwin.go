@@ -228,6 +228,7 @@ func (s *Scope) BeginExplicitStop(operation, ref string, force bool) (func() err
 	if previous.Maintenance {
 		return nil, ErrMaintenance
 	}
+	prevMaintenance, prevManual := previous.Maintenance, previous.Manual
 	next := previous
 	next.Maintenance = true
 	next.Manual = &manualStopState{Operation: operation, Explicit: true}
@@ -250,7 +251,9 @@ func (s *Scope) BeginExplicitStop(operation, ref string, force bool) (func() err
 		if current.Manual == nil || current.Manual.Operation != operation || current.Manual.Accepted {
 			return errors.New("已接纳的停止不能撤回")
 		}
-		return s.writeState(previous)
+		current.Maintenance = prevMaintenance
+		current.Manual = prevManual
+		return s.writeState(current)
 	}, nil
 }
 

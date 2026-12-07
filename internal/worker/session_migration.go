@@ -131,10 +131,19 @@ func (s *Server) hasLiveActiveExecution(sessionID string) bool {
 	if starting {
 		return true
 	}
-	s.inputReceiptMu.Lock()
-	receipts := s.inputReceipts[sessionID]
-	s.inputReceiptMu.Unlock()
-	return receipts > 0
+	if s.sessionTransitions[sessionID] != nil {
+		return true
+	}
+	s.mu.Lock()
+	reserved := false
+	for _, reservedSession := range s.dispatchReservations {
+		if reservedSession == sessionID {
+			reserved = true
+			break
+		}
+	}
+	s.mu.Unlock()
+	return reserved
 }
 
 func (s *Server) resolveWorkspaceLaunchContext(ws domain.Workspace) domain.LaunchContext {

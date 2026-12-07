@@ -244,13 +244,7 @@ func (m *Model) ApplyArchiveDeletion(d domain.ArchiveDeletion) {
 	for op, in := range m.Pending {
 		preparingInWorkspace := d.WorkspaceID != "" && in.SessionID == "" && in.WorkspaceID == d.WorkspaceID
 		if preparingInWorkspace || slices.Contains(d.SessionIDs, in.SessionID) {
-			delete(m.Pending, op)
-			delete(m.independentInputs, op)
-			delete(m.PendingDevices, op)
-			delete(m.pendingGenerations, op)
-			delete(m.UncertainSubmissions, op)
-			delete(m.submissionReceipts, op)
-			m.Resolved[op] = true
+			m.settleSubmission(op)
 		}
 	}
 	for _, id := range d.SessionIDs {

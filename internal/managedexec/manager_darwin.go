@@ -41,6 +41,16 @@ const (
 	LaunchStopped    LaunchState = "stopped"
 )
 
+type ScopePhase string
+
+const (
+	ScopePhaseActive      ScopePhase = "active"
+	ScopePhaseMaintenance ScopePhase = "maintenance"
+	ScopePhaseDetached    ScopePhase = "detached"
+	ScopePhaseRetiring    ScopePhase = "retiring"
+	ScopePhaseFenced      ScopePhase = "fenced"
+)
+
 type scopeState struct {
 	Detached      bool             `json:",omitempty"`
 	Retirement    string           `json:",omitempty"`
@@ -52,6 +62,55 @@ type scopeState struct {
 	Parents       map[string]Identity
 	Launches      map[string]bool
 }
+
+// phase derives the explicit lifecycle phase from the persisted scope fields
+// without changing the on-disk JSON schema.
+func (s scopeState) phase() ScopePhase {
+	switch {
+	case s.Detached:
+		return ScopePhaseDetached
+	case s.Maintenance:
+		return ScopePhaseMaintenance
+	case s.Active:
+		return ScopePhaseActive
+	case s.Retirement != "":
+		return ScopePhaseRetiring
+	default:
+		return ScopePhaseFenced
+	}
+}
+
+func (s scopeState) admitting() bool {
+	return s.phase() == ScopePhaseActive
+}
+
+func (s *scopeState) fence() {
+	s.Active = false
+	s.Maintenance = false
+}
+
+func (s *scopeState) detach() {
+	s.Active = false
+	s.Maintenance = false
+	s.Detached = true
+}
+
+func (s *scopeState) authorizeRetirement(operation string) {
+	s.Retirement = operation
+	s.Active = false
+	s.Maintenance = false
+}
+
+func (s *Scope) Phase() (ScopePhase, error) {
+	s.manager.mu.Lock()
+	defer s.manager.mu.Unlock()
+	state, err := s.load()
+	if err != nil {
+		return "", err
+	}
+	return state.phase(), nil
+}
+
 type Manager struct {
 	Directory, Executable string
 	mu                    sync.Mutex
@@ -193,7 +252,7 @@ func (s *Scope) Bind(kind string, pid int) error {
 	if err != nil {
 		return err
 	}
-	if !state.Active || state.Maintenance {
+	if !state.admitting() {
 		return errors.New("managed generation is fenced")
 	}
 	p, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
@@ -214,7 +273,7 @@ func (s *Scope) Prepare(kind, ref string) (Ticket, error) {
 		return Ticket{}, err
 	}
 	parent, ok := state.Parents[kind]
-	if !state.Active || state.Maintenance || !ok {
+	if !state.admitting() || !ok {
 		return Ticket{}, errors.New("managed launch owner is unavailable")
 	}
 	t := Ticket{ID: nonce(), Kind: kind, Ref: ref, Parent: parent, State: LaunchPrepared}
@@ -231,7 +290,7 @@ func (s *Scope) Register(packet Registration) error {
 	if err != nil {
 		return err
 	}
-	if !state.Active || state.Maintenance {
+	if !state.admitting() {
 		return errors.New("managed generation is fenced")
 	}
 	if !safeID(packet.ID) {
@@ -479,8 +538,7 @@ func (s *Scope) Fence() error {
 	if err != nil {
 		return err
 	}
-	state.Active = false
-	state.Maintenance = false
+	state.fence()
 	return s.writeState(state)
 }
 func (s *Scope) tickets() ([]Ticket, error) {
@@ -700,7 +758,7 @@ func (s *Scope) Admitting() bool {
 	s.manager.mu.Lock()
 	defer s.manager.mu.Unlock()
 	state, err := s.load()
-	return err == nil && state.Active && !state.Maintenance
+	return err == nil && state.admitting()
 }
 func (s *Scope) Cover(operation string) error {
 	s.manager.mu.Lock()

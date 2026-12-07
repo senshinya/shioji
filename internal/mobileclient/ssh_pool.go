@@ -84,8 +84,9 @@ type sshDialFlight struct {
 type SSHPool struct {
 	mu                   sync.Mutex
 	clients              map[sshPoolKey][]*pooledSSHClient
-	inflight             map[sshPoolKey]*sshDialFlight
-	closed               bool
+	inflight             map[sshPoolKey][]*sshDialFlight
+	allGen               uint64
+	tailnetGen           uint64
 	idleTTL              time.Duration
 	reusedSessionTimeout time.Duration
 	keepaliveInterval    time.Duration
@@ -124,7 +125,7 @@ func (p *SSHPool) SetBackgrounded(bg bool) {
 func NewSSHPool() *SSHPool {
 	return &SSHPool{
 		clients:              make(map[sshPoolKey][]*pooledSSHClient),
-		inflight:             make(map[sshPoolKey]*sshDialFlight),
+		inflight:             make(map[sshPoolKey][]*sshDialFlight),
 		idleTTL:              defaultSSHPoolIdleTTL,
 		reusedSessionTimeout: defaultReusedSessionTimeout,
 		keepaliveInterval:    defaultSSHKeepaliveInterval,
@@ -258,10 +259,6 @@ func (p *SSHPool) acquire(ctx context.Context, e Endpoint, signer ssh.Signer, ro
 			return nil, false, err
 		}
 		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			return nil, false, net.ErrClosed
-		}
 		// Prefer the least-loaded live pooled client with free channel slots.
 		var chosen *pooledSSHClient
 		for _, entry := range p.clients[key] {
@@ -284,7 +281,14 @@ func (p *SSHPool) acquire(ctx context.Context, e Endpoint, signer ssh.Signer, ro
 
 		// Coalesce concurrent dials for the same key when an in-flight dial
 		// still has capacity for another channel waiter.
-		if flight := p.inflight[key]; flight != nil && flight.waiters < maxSSHChannelsPerClient {
+		var flight *sshDialFlight
+		for _, cand := range p.inflight[key] {
+			if cand.waiters < maxSSHChannelsPerClient {
+				flight = cand
+				break
+			}
+		}
+		if flight != nil {
 			flight.waiters++
 			p.mu.Unlock()
 			select {
@@ -318,16 +322,14 @@ func (p *SSHPool) acquire(ctx context.Context, e Endpoint, signer ssh.Signer, ro
 		}
 
 		dialCtx, dialCancel := context.WithTimeout(context.Background(), 12*time.Second)
-		flight := &sshDialFlight{
+		flight = &sshDialFlight{
 			done:    make(chan struct{}),
 			cancel:  dialCancel,
 			waiters: 1,
 		}
-		registered := false
-		if p.inflight[key] == nil {
-			p.inflight[key] = flight
-			registered = true
-		}
+		startAllGen := p.allGen
+		startTailnetGen := p.tailnetGen
+		p.inflight[key] = append(p.inflight[key], flight)
 		p.mu.Unlock()
 
 		go func() {
@@ -339,11 +341,10 @@ func (p *SSHPool) acquire(ctx context.Context, e Endpoint, signer ssh.Signer, ro
 			}
 			var entry *pooledSSHClient
 			p.mu.Lock()
-			if registered && p.inflight[key] == flight {
-				delete(p.inflight, key)
-			}
+			p.removeFlightLocked(key, flight)
+			staleGen := p.allGen != startAllGen || (key.tailnetPeerID != "" && p.tailnetGen != startTailnetGen)
 			if authErr == nil {
-				if p.closed {
+				if staleGen {
 					_ = client.Close()
 					authErr = net.ErrClosed
 				} else {
@@ -442,17 +443,38 @@ func (p *SSHPool) retire(entry *pooledSSHClient) {
 	_ = entry.client.Close()
 }
 
-func (p *SSHPool) removeLocked(entry *pooledSSHClient) {
-	if !entry.closed {
-		entry.closed = true
-		if entry.stopKeepalive != nil {
-			close(entry.stopKeepalive)
+func (p *SSHPool) removeFlightLocked(key sshPoolKey, flight *sshDialFlight) {
+	list := p.inflight[key]
+	for i, cand := range list {
+		if cand == flight {
+			list = append(list[:i], list[i+1:]...)
+			break
 		}
+	}
+	if len(list) == 0 {
+		delete(p.inflight, key)
+	} else {
+		p.inflight[key] = list
+	}
+}
+
+func (p *SSHPool) closeEntryLocked(entry *pooledSSHClient) bool {
+	if entry.closed {
+		return false
+	}
+	entry.closed = true
+	if entry.stopKeepalive != nil {
+		close(entry.stopKeepalive)
 	}
 	if entry.idleTimer != nil {
 		entry.idleTimer.Stop()
 		entry.idleTimer = nil
 	}
+	return true
+}
+
+func (p *SSHPool) removeLocked(entry *pooledSSHClient) {
+	p.closeEntryLocked(entry)
 	list := p.clients[entry.key]
 	for i, candidate := range list {
 		if candidate == entry {
@@ -476,30 +498,25 @@ func (p *SSHPool) CloseTailnet() {
 	var toClose []*pooledSSHClient
 	var cancels []context.CancelFunc
 	p.mu.Lock()
+	p.tailnetGen++
 	for key, list := range p.clients {
 		if key.tailnetPeerID == "" {
 			continue
 		}
 		for _, entry := range list {
-			if !entry.closed {
-				entry.closed = true
-				if entry.stopKeepalive != nil {
-					close(entry.stopKeepalive)
-				}
-				if entry.idleTimer != nil {
-					entry.idleTimer.Stop()
-					entry.idleTimer = nil
-				}
+			if p.closeEntryLocked(entry) {
 				toClose = append(toClose, entry)
 			}
 		}
 		delete(p.clients, key)
 	}
-	for key, flight := range p.inflight {
+	for key, flights := range p.inflight {
 		if key.tailnetPeerID == "" {
 			continue
 		}
-		cancels = append(cancels, flight.cancel)
+		for _, flight := range flights {
+			cancels = append(cancels, flight.cancel)
+		}
 		delete(p.inflight, key)
 	}
 	p.mu.Unlock()
@@ -519,24 +536,19 @@ func (p *SSHPool) CloseAll() {
 	var toClose []*pooledSSHClient
 	var cancels []context.CancelFunc
 	p.mu.Lock()
+	p.allGen++
 	for _, list := range p.clients {
 		for _, entry := range list {
-			if !entry.closed {
-				entry.closed = true
-				if entry.stopKeepalive != nil {
-					close(entry.stopKeepalive)
-				}
-				if entry.idleTimer != nil {
-					entry.idleTimer.Stop()
-					entry.idleTimer = nil
-				}
+			if p.closeEntryLocked(entry) {
 				toClose = append(toClose, entry)
 			}
 		}
 	}
 	clear(p.clients)
-	for _, flight := range p.inflight {
-		cancels = append(cancels, flight.cancel)
+	for _, flights := range p.inflight {
+		for _, flight := range flights {
+			cancels = append(cancels, flight.cancel)
+		}
 	}
 	clear(p.inflight)
 	p.mu.Unlock()

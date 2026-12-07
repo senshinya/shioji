@@ -50,22 +50,35 @@ type executorBootstrap struct {
 // Codex's private MCP launcher namespace only identifies a candidate. Actual
 // initialization and both directions of JSON-RPC must prove it is idle; the
 // spelling of a source process ID alone never authorizes retirement.
+type stdioServicePhase int
+
+const (
+	stdioPhaseInit stdioServicePhase = iota
+	stdioPhaseInitialized
+	stdioPhaseReady
+	stdioPhaseInvalid
+)
+
 type stdioService struct {
-	input, output               []byte
-	client, server              map[string]string
-	initialized, ready, invalid bool
-	seenOutput                  bool
-	lastOutput                  uint64
-	writes                      map[string][32]byte
-	writeOrder                  []string
+	phase          stdioServicePhase
+	input, output  []byte
+	client, server map[string]string
+	seenOutput     bool
+	lastOutput     uint64
+	writes         map[string][32]byte
+	writeOrder     []string
 }
+
+func (s *stdioService) isInvalid() bool { return s.phase == stdioPhaseInvalid }
+
+func (s *stdioService) invalidate() { s.phase = stdioPhaseInvalid }
 
 func (s *stdioService) write(id string, chunk []byte) {
 	if id != "" {
 		digest := sha256.Sum256(chunk)
 		if previous, seen := s.writes[id]; seen {
 			if previous != digest {
-				s.invalid = true
+				s.invalidate()
 			}
 			return
 		}
@@ -89,11 +102,11 @@ func (s *stdioService) observe(chunk []byte, input bool) {
 	}
 	*buffer = append(*buffer, chunk...)
 	if len(*buffer) > 16<<20 {
-		s.invalid = true
+		s.invalidate()
 		*buffer = nil
 		return
 	}
-	for !s.invalid {
+	for !s.isInvalid() {
 		line, rest, ok := bytes.Cut(*buffer, []byte{'\n'})
 		if !ok {
 			break
@@ -107,21 +120,21 @@ func (s *stdioService) observe(chunk []byte, input bool) {
 			Error   json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal(line, &msg) != nil || msg.Version != "2.0" {
-			s.invalid = true
+			s.invalidate()
 			break
 		}
 		id := string(msg.ID)
 		if id == "" || id == "null" {
 			if msg.Method == "" {
-				s.invalid = true
-			} else if input && msg.Method == "notifications/initialized" && s.initialized {
-				s.ready = true
+				s.invalidate()
+			} else if input && msg.Method == "notifications/initialized" && s.phase == stdioPhaseInitialized {
+				s.phase = stdioPhaseReady
 			}
 			continue
 		}
 		if msg.Method != "" {
 			if _, exists := requests[id]; exists || len(requests) >= 256 {
-				s.invalid = true
+				s.invalidate()
 				break
 			}
 			requests[id] = msg.Method
@@ -129,7 +142,7 @@ func (s *stdioService) observe(chunk []byte, input bool) {
 		}
 		method, exists := responses[id]
 		if !exists || len(msg.Result) == 0 && len(msg.Error) == 0 {
-			s.invalid = true
+			s.invalidate()
 			break
 		}
 		delete(responses, id)
@@ -139,16 +152,16 @@ func (s *stdioService) observe(chunk []byte, input bool) {
 				ServerInfo      *struct{ Name string }
 			}
 			if json.Unmarshal(msg.Result, &result) != nil || result.ProtocolVersion == "" || result.ServerInfo == nil {
-				s.invalid = true
-			} else {
-				s.initialized = true
+				s.invalidate()
+			} else if s.phase == stdioPhaseInit {
+				s.phase = stdioPhaseInitialized
 			}
 		}
 	}
 }
 
 func (s *stdioService) idle() bool {
-	return s.ready && !s.invalid && len(s.input) == 0 && len(s.output) == 0 && len(s.client) == 0 && len(s.server) == 0
+	return s.phase == stdioPhaseReady && len(s.input) == 0 && len(s.output) == 0 && len(s.client) == 0 && len(s.server) == 0
 }
 
 func (b *executorBootstrap) finish(err error) {
@@ -346,7 +359,7 @@ func (e *Executor) read(reader io.Reader) {
 			b := e.boots[request.process]
 			uncertain := b != nil && b.service != nil
 			if uncertain {
-				b.service.invalid = true
+				b.service.invalidate()
 				e.beginServiceActivity(b)
 				e.scope.SetServiceUnverified(b.id)
 			}
@@ -588,11 +601,11 @@ func (e *Executor) observeServiceWrite(process string, params json.RawMessage) e
 		WriteID string `json:"writeId"`
 	}
 	if err := json.Unmarshal(params, &input); err != nil {
-		b.service.invalid = true
+		b.service.invalidate()
 		return err
 	}
 	b.service.write(input.WriteID, input.Chunk)
-	if b.service.invalid {
+	if b.service.isInvalid() {
 		return e.scope.SetServiceUnverified(b.id)
 	}
 	return e.scope.SetServiceIdle(b.id, b.service.idle())
@@ -639,21 +652,21 @@ func (e *Executor) filterOutput(msg *wire.Message) bool {
 	}
 	if b.registered {
 		if service := b.service; service != nil && (!service.seenOutput || output.Seq > service.lastOutput) {
-			wasInvalid := service.invalid
+			wasInvalid := service.isInvalid()
 			// A reversible idle observation must delay, never discard, a new
 			// server request. Do not mutate the protocol ledger until it ends.
 			if err := e.beginServiceActivity(b); err != nil {
-				service.invalid = true
+				service.invalidate()
 			}
 			service.seenOutput, service.lastOutput = true, output.Seq
 			service.observe(output.Chunk, false)
-			if service.invalid {
+			if service.isInvalid() {
 				e.scope.SetServiceUnverified(b.id)
 			} else if err := e.scope.SetServiceIdle(b.id, service.idle()); err != nil {
-				service.invalid = true
+				service.invalidate()
 				e.scope.SetServiceUnverified(b.id)
 			}
-			if !wasInvalid && service.invalid {
+			if !wasInvalid && service.isInvalid() {
 				e.mu.Unlock()
 				// Includes malformed or over-limit (>16 MiB) protocol lines.
 				// Report why maintenance is unavailable, preserving actual work.

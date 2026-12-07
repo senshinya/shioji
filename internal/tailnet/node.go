@@ -296,6 +296,46 @@ func (n *Node) ResetNetwork() bool {
 	return true
 }
 
+type NodePhase string
+
+const (
+	NodePhaseUnenrolled NodePhase = "unenrolled"
+	NodePhaseStarting   NodePhase = "starting"
+	NodePhaseStaging    NodePhase = "staging"
+	NodePhaseResetting  NodePhase = "resetting"
+	NodePhaseRunning    NodePhase = "running"
+	NodePhasePaused     NodePhase = "paused"
+	NodePhaseOffline    NodePhase = "offline"
+)
+
+func (n *Node) Phase() NodePhase {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch {
+	case n.staging:
+		return NodePhaseStaging
+	case n.resetting:
+		return NodePhaseResetting
+	case n.status.State == "Running":
+		return NodePhaseRunning
+	case n.status.State == "Starting", n.status.State == "NoState":
+		return NodePhaseStarting
+	case n.status.State == "Stopped", n.status.State == "NeedsLogin", n.status.State == "NeedsMachineAuth":
+		return NodePhasePaused
+	case n.status.State == "Offline":
+		return NodePhaseOffline
+	default:
+		return NodePhaseUnenrolled
+	}
+}
+
+func (n *Node) isStaging() bool {
+	n.mu.Lock()
+	staging := n.staging
+	n.mu.Unlock()
+	return staging
+}
+
 func (n *Node) clearResetting() {
 	n.mu.Lock()
 	n.resetting = false
@@ -305,6 +345,9 @@ func (n *Node) clearResetting() {
 func (n *Node) setStaging(staging bool) {
 	n.mu.Lock()
 	n.staging = staging
+	if staging {
+		n.resetting = false
+	}
 	n.mu.Unlock()
 }
 
@@ -738,7 +781,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 	}
 	fail := func(message string) {
 		operationError = message
-		if n.staging {
+		if n.isStaging() {
 			last.State = "NeedsLogin"
 		} else if lc == nil && intent.Mode == "connected" {
 			last.State = "Offline"
@@ -777,7 +820,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			s.AuthURL = st.AuthURL
 		}
 		if s.State == "Running" && login {
-			if n.staging {
+			if n.isStaging() {
 				n.mu.Lock()
 				store := n.server.Store.(*encryptedStore)
 				n.mu.Unlock()
@@ -918,7 +961,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				// Re-check interfaces and DERP/direct paths after mobile background suspension.
 				// If wireguard-go's receive loop exited after OS socket reclamation, in-place
 				// Rebind cannot revive it; rebuild the embedded server instead.
-				if lc != nil && !n.staging && intent.Mode == "connected" && n.needsServerRestart() &&
+				if lc != nil && !n.isStaging() && intent.Mode == "connected" && n.needsServerRestart() &&
 					(lastRestartAt.IsZero() || time.Since(lastRestartAt) >= healthRestartMinInterval) {
 					restartServer()
 					wakeFresh = true
@@ -935,7 +978,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				}
 			case "reset":
 				n.clearResetting()
-				if n.staging || intent.Mode != "connected" {
+				if n.isStaging() || intent.Mode != "connected" {
 					if lc == nil {
 						n.publish(last, changed)
 					}
@@ -980,7 +1023,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				}
 			case "resume":
 				retry.clear()
-				if n.staging {
+				if n.isStaging() {
 					setClient(nil)
 					err = n.retirePending()
 				}
@@ -1011,7 +1054,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			case "cancel":
 				retry.clear()
 				login = false
-				if n.staging {
+				if n.isStaging() {
 					setClient(nil)
 					err = n.retirePending()
 				}
@@ -1028,7 +1071,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 				retry.clear()
 				login = false
 				setClient(nil)
-				if n.staging {
+				if n.isStaging() {
 					err = n.retirePending()
 				} else {
 					n.closeServer()
@@ -1047,7 +1090,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 					err = lc.Logout(call)
 				}
 				setClient(nil)
-				if n.staging {
+				if n.isStaging() {
 					e := n.retirePending()
 					if err == nil {
 						err = e
@@ -1101,7 +1144,7 @@ func (n *Node) run(ctx context.Context, changed func(Snapshot)) {
 			n.mu.Lock()
 			n.pruneBridgesLocked(time.Now())
 			n.mu.Unlock()
-			if lc != nil && !n.staging && intent.Mode == "connected" && n.needsServerRestart() &&
+			if lc != nil && !n.isStaging() && intent.Mode == "connected" && n.needsServerRestart() &&
 				(lastRestartAt.IsZero() || time.Since(lastRestartAt) >= healthRestartMinInterval) {
 				restartServer()
 			}

@@ -434,7 +434,7 @@ func (c *Controller) Run(ctx context.Context) {
 	defer func() {
 		cancel()
 		c.networkWG.Wait()
-		c.historyPool.closeAll()
+		c.historyPool.shutdown()
 		c.lanePool.shutdown()
 		if c.forwards != nil {
 			c.forwards.Close()
@@ -1085,7 +1085,6 @@ func (c *Controller) Run(ctx context.Context) {
 			rejectQueued(queued)
 		}
 		laneJobs = nil
-		connectionPhase = ConnectionReconnecting
 		for id := range pendingReceiptErrors {
 			postReceiptError(id)
 		}

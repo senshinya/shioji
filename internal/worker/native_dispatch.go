@@ -20,7 +20,7 @@ func (s *Server) runtimeCallOutsideDispatch(ctx context.Context, id string, r ha
 	s.runtimeMu.RUnlock()
 	var retired <-chan struct{}
 	if gate != nil {
-		retired = gate.done
+		retired = gate.doneChan()
 	}
 	result := make(chan nativeRuntimeResult, 1)
 	s.dispatchMu.Unlock()

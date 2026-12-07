@@ -178,7 +178,7 @@ func (h *host) withSchemaLease(run func() error) error {
 func interruptedSchemaMigration(op Operation) bool {
 	return op.Input.SchemaMigration && op.SourceSchema > 0 && op.TargetSchema > op.SourceSchema &&
 		(op.Phase == "migrating" || op.Phase == "observing" || op.Phase == "rollback-stop" || op.Legacy && op.Phase == "switching" ||
-			op.Phase == "blocked" && op.Error == interruptedSwitchError)
+			op.Phase == "blocked" && op.isInterruptedSwitch())
 }
 
 // InterruptedSchemaControl is also checked by the signed repair installer

@@ -226,6 +226,9 @@ func (m *Model) ApplyQuotaResult(target QuotaTarget, kind string, result protoco
 		st.AuthUnavailable = false
 		st.ConsecutiveFailures = 0
 		st.BackoffUntil = time.Time{}
+		if !st.NextRefreshAt.After(now) {
+			st.NextRefreshAt = now.Add(QuotaRefreshInterval(st.Snapshot.Kind))
+		}
 		return
 	}
 	if snap.Kind == "" {

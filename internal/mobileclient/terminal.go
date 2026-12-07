@@ -305,9 +305,8 @@ func (s *TerminalInputState) EncodeText(text string) []byte {
 		return nil
 	}
 	out := terminalvt.EncodeTextWithModifiers(text, s.CtrlLatched, s.AltLatched)
-	if s.CtrlLatched || s.AltLatched {
-		s.CtrlLatched = false
-		s.AltLatched = false
+	if s.CtrlLatched || s.AltLatched || s.ShiftLatched {
+		s.ClearModifiers()
 	}
 	return out
 }

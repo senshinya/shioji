@@ -24,15 +24,14 @@ type maintenanceQuerier interface{ QueryRow(string, ...any) *sql.Row }
 // Queued messages are allowed: admission pauses them in the same transaction.
 const maintenanceIdleQuery = `SELECT
  COALESCE(json_extract(s.body,'$.status'),'') IN ('idle','completed','interrupted','failed')
- AND COALESCE(json_extract(s.body,'$.executionGuard'),'')=''
- AND COALESCE(json_extract(s.body,'$.contextAction.state'),'') IN ('','completed','interrupted','failed')
- AND NOT EXISTS(SELECT 1 FROM operations WHERE session_id=s.id AND state IN ('accepted','dispatched','indeterminate'))
- AND NOT EXISTS(SELECT 1 FROM requests WHERE session_id=s.id AND json_extract(body,'$.state') NOT IN ('answered','resolved','invalidated'))
- AND NOT EXISTS(SELECT 1 FROM turns WHERE session_id=s.id AND json_extract(body,'$.status') NOT IN ('completed','interrupted','failed','abandoned'))
+ AND ` + sqlSessionNoExecutionGuard + `
+ AND ` + sqlSessionContextActionOff + `
+ AND ` + sqlSessionNoActiveOps + `
+ AND ` + sqlSessionNoOpenRequests + `
+ AND ` + sqlSessionNoActiveTurns + `
  AND NOT EXISTS(SELECT 1 FROM works WHERE session_id=s.id AND COALESCE(json_extract(body,'$.state'),'') NOT IN ('completed','stopped','failed') AND (COALESCE(json_extract(body,'$.originRef'),'')='' OR json_extract(body,'$.originRef')=json_extract(s.body,'$.threadId')))
- AND NOT EXISTS(SELECT 1 FROM work_inputs WHERE session_id=s.id AND json_extract(body,'$.state') IN ('accepted','dispatched','indeterminate') AND COALESCE(json_extract(body,'$.executionStopped'),0)=0)
- AND NOT EXISTS(SELECT 1 FROM history_operations WHERE json_extract(body,'$.state') IN ('prepared','forked') AND json_extract(body,'$.source.id')=?1)
- AND NOT EXISTS(SELECT 1 FROM history_operations WHERE json_extract(body,'$.state') IN ('prepared','forked') AND json_extract(body,'$.session.id')=?1)
+ AND ` + sqlSessionNoActiveWorkIn + `
+ AND ` + sqlSessionNoPendingHistory + `
  AND NOT EXISTS(SELECT 1 FROM title_jobs WHERE session_id=s.id AND state='running')
  FROM sessions s WHERE s.id=?1`
 

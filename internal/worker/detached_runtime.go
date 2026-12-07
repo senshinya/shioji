@@ -27,6 +27,26 @@ func (g *runtimeEventGate) deactivate() {
 	g.mu.Unlock()
 }
 
+// reactivate reopens a gate whose suspension was cancelled while its runtime
+// remained alive, allocating a fresh done channel so subsequent waits do not
+// immediately observe the previous deactivation.
+func (g *runtimeEventGate) reactivate() {
+	g.mu.Lock()
+	if !g.Load() {
+		g.done = make(chan struct{})
+		g.doneOnce = sync.Once{}
+		g.Store(true)
+	}
+	g.mu.Unlock()
+}
+
+func (g *runtimeEventGate) doneChan() <-chan struct{} {
+	g.mu.RLock()
+	ch := g.done
+	g.mu.RUnlock()
+	return ch
+}
+
 var errRuntimeRetired = errors.New("运行环境已退休")
 
 // Only short worker-owned writes hold this gate. Native calls may emit gated

@@ -82,7 +82,14 @@ func (s *Server) titleLoop() {
 		}
 		if err != nil {
 			log.Printf("automatic title claim failed: %v", err)
-			return
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-s.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
 		}
 		title := s.generateTitle(manager, job)
 		if err = s.store.FinishTitleGeneration(job, title); err != nil {
@@ -92,7 +99,14 @@ func (s *Server) titleLoop() {
 				continue
 			}
 			log.Printf("automatic title save failed: %v", err)
-			return
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-s.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				continue
+			}
 		}
 	}
 }

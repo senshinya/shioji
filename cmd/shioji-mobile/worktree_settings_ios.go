@@ -12,16 +12,48 @@ import (
 	"shioji/internal/protocol"
 )
 
+type mobileWorktreeLoadPhase int
+
+const (
+	worktreeLoadIdle mobileWorktreeLoadPhase = iota
+	worktreeLoadAttempted
+	worktreeLoadReady
+)
+
+type mobileWorktreeLoadTracker struct {
+	phase     mobileWorktreeLoadPhase
+	epoch     string
+	workspace string
+}
+
+func (t mobileWorktreeLoadTracker) needsAutoLoad(epoch, workspace string) bool {
+	if t.phase == worktreeLoadReady {
+		return false
+	}
+	return t.phase == worktreeLoadIdle || t.epoch != epoch || t.workspace != workspace
+}
+
+func (t *mobileWorktreeLoadTracker) markAttempted(epoch, workspace string) {
+	t.phase = worktreeLoadAttempted
+	t.epoch = epoch
+	t.workspace = workspace
+}
+
+func (t *mobileWorktreeLoadTracker) markReady() {
+	t.phase = worktreeLoadReady
+}
+
+func (t *mobileWorktreeLoadTracker) reset() {
+	*t = mobileWorktreeLoadTracker{}
+}
+
 type mobileWorktreeState struct {
-	loaded           bool
-	loading          bool
-	actionBusy       bool
+	load             mobileWorktreeLoadTracker
 	prewarmPathsText string
 	showScriptDetail bool
 	showCandidates   bool
 	status           protocol.WorktreeStatusResult
 	notice           string
-	err              string
 	req              mobileRequest
 }
 
@@ -52,11 +84,11 @@ func parseMobilePrewarmPaths(raw string) []string {
 }
 
 func (a *mobileApp) refreshMobileWorktreeStatus(w *mygo.Window, ws *domain.Workspace, st *mobileWorktreeState) {
-	if st.loading || ws.ID == "" {
+	if st.req.busy || ws.ID == "" {
 		return
 	}
 	if a.preview {
-		st.loaded = true
+		st.load.markReady()
 		st.status = protocol.WorktreeStatusResult{
 			Exists:        true,
 			ConfigPath:    ".shioji/worktree.json",
@@ -76,18 +108,18 @@ func (a *mobileApp) refreshMobileWorktreeStatus(w *mygo.Window, ws *domain.Works
 	if !a.model.Connected || a.model.WorkerMinor < protocol.WorktreeAutomationMinor {
 		return
 	}
-	st.loading = true
-	st.err = ""
 	a.pageJob(w, &st.req, "workspace.worktree-status", protocol.WorktreeStatusRequest{WorkspaceID: ws.ID}, decodePage(func(res protocol.WorktreeStatusResult) error {
-		st.loading = false
-		st.loaded = true
+		st.load.markReady()
 		st.status = res
 		return nil
 	}))
+	if st.req.busy || st.req.err != "" {
+		st.load.markAttempted(a.model.ConnectionEpoch, ws.ID)
+	}
 }
 
 func (a *mobileApp) setMobileWorktreeTrust(w *mygo.Window, ws *domain.Workspace, st *mobileWorktreeState, revoke bool) {
-	if st.actionBusy || ws.ID == "" {
+	if st.req.busy || ws.ID == "" {
 		return
 	}
 	if a.preview {
@@ -99,14 +131,12 @@ func (a *mobileApp) setMobileWorktreeTrust(w *mygo.Window, ws *domain.Workspace,
 		}
 		return
 	}
-	st.actionBusy = true
-	st.err, st.notice = "", ""
+	st.notice = ""
 	a.pageJob(w, &st.req, "workspace.worktree-trust", protocol.WorktreeTrustRequest{
 		WorkspaceID: ws.ID,
 		SHA256:      st.status.SHA256,
 		Revoke:      revoke,
 	}, decodePage(func(updated domain.Workspace) error {
-		st.actionBusy = false
 		ws.Revision = updated.Revision
 		st.status.Trusted = !revoke
 		if revoke {
@@ -119,7 +149,7 @@ func (a *mobileApp) setMobileWorktreeTrust(w *mygo.Window, ws *domain.Workspace,
 }
 
 func (a *mobileApp) triggerMobileWorktreeCleanup(w *mygo.Window, ws *domain.Workspace, st *mobileWorktreeState) {
-	if st.actionBusy || ws.ID == "" {
+	if st.req.busy || ws.ID == "" {
 		return
 	}
 	if a.preview {
@@ -129,13 +159,11 @@ func (a *mobileApp) triggerMobileWorktreeCleanup(w *mygo.Window, ws *domain.Work
 		return
 	}
 	reqMerged := ws.Worktree == nil || ws.Worktree.RequireMerged
-	st.actionBusy = true
-	st.err, st.notice = "", ""
+	st.notice = ""
 	a.pageJob(w, &st.req, "workspace.worktree-cleanup", protocol.WorktreeCleanupRequest{
 		WorkspaceID:   ws.ID,
 		RequireMerged: &reqMerged,
 	}, decodePage(func(res protocol.WorktreeCleanupResult) error {
-		st.actionBusy = false
 		st.notice = fmt.Sprintf("已清理 %d 个 Worktree，保留 %d 个", len(res.Removed), len(res.Skipped))
 		a.refreshMobileWorktreeStatus(w, ws, st)
 		return nil
@@ -146,7 +174,7 @@ func (a *mobileApp) triggerMobileWorktreeCleanup(w *mygo.Window, ws *domain.Work
 // automation settings tab ("创建时" / "清理") inside mobile Workspace Settings.
 func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws *domain.Workspace, st *mobileWorktreeState, busy bool) {
 	policy := ensureMobileWorktreePolicy(ws, st)
-	if !st.loaded && !st.loading {
+	if !st.req.busy && st.load.needsAutoLoad(a.model.ConnectionEpoch, ws.ID) {
 		a.refreshMobileWorktreeStatus(w, ws, st)
 	}
 	p := palette(c)
@@ -162,9 +190,9 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 		ui.Row(c.Key("mwt-sec1-head")).FillWidth().AlignItems(ui.Center).Padding(4, 0, 2, 0).Children(func() {
 			oneLine(c, "创建时", 14, p.ink).FontWeight(600).Grow(1)
 			action(c.Key("mwt-refresh"), "刷新", func() {
-				st.loaded = false
+				st.load.reset()
 				a.refreshMobileWorktreeStatus(w, ws, st)
-			}).PaddingX(6).Disabled(st.loading || st.actionBusy)
+			}).PaddingX(6).Disabled(st.req.busy)
 		})
 
 		// 1a. Initialization commands (.shioji/worktree.json)
@@ -181,10 +209,10 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 					lbl = "收起"
 				}
 				action(c.Key("mwt-toggle-cmd"), lbl, func() { st.showScriptDetail = !st.showScriptDetail }).PaddingX(6)
-				action(c.Key("mwt-revoke"), "撤销", func() { a.setMobileWorktreeTrust(w, ws, st, true) }).PaddingX(6).Disabled(st.actionBusy)
+				action(c.Key("mwt-revoke"), "撤销", func() { a.setMobileWorktreeTrust(w, ws, st, true) }).PaddingX(6).Disabled(st.req.busy)
 			} else {
 				oneLine(c, "等待确认", 13, warnColor).Shrink(0)
-				action(c.Key("mwt-allow"), "允许运行", func() { a.setMobileWorktreeTrust(w, ws, st, false) }).PaddingX(8).Disabled(st.actionBusy)
+				action(c.Key("mwt-allow"), "允许运行", func() { a.setMobileWorktreeTrust(w, ws, st, false) }).PaddingX(8).Disabled(st.req.busy)
 			}
 		})
 
@@ -219,7 +247,7 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 		ui.Column(c.Key("mwt-paths")).FillWidth().Padding(6, 0, 4, 0).Gap(6).Children(func() {
 			oneLine(c, "复制依赖目录", 15, p.ink)
 			ui.TextInputBase(c.Key("mwt-paths-in"), &st.prewarmPathsText).
-				Placeholder("node_modules, .venv（留空跳过）").Font("monospace").FontSize(13.5 * c.Preferences().TextScale).
+				Placeholder("node_modules, .venv（留空跳过）").Font("monospace").FontSize(13.5*c.Preferences().TextScale).
 				TextColor(p.ink).PlaceholderColor(p.secondary).Background(p.inset).Radius(10).
 				MinHeight(mobileTapSize(c)).Padding(9, 12).FillWidth().Disabled(busy).Label("复制依赖目录")
 			parsed := parseMobilePrewarmPaths(st.prewarmPathsText)
@@ -297,7 +325,7 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 				if st.status.EligibleCount > 0 {
 					action(c.Key("mwt-clean-now"), "立即清理", func() {
 						a.triggerMobileWorktreeCleanup(w, ws, st)
-					}).PaddingX(6).MinHeight(32).Disabled(st.actionBusy)
+					}).PaddingX(6).MinHeight(32).Disabled(st.req.busy)
 				}
 			})
 			mobileDisclosureBody(c.Key("mwt-cand-disclosure"), st.showCandidates, func(c *ui.Context) {
@@ -311,7 +339,7 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 						if !cand.Eligible {
 							statusText, statusColor = cand.SkipReason, p.secondary
 						}
-						ui.Row(c.Key("mwt-c:"+cand.Path)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Row(c.Key("mwt-c:" + cand.Path)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 							oneLine(c, name, 12.5, p.ink).Font("monospace").Grow(1).MinWidth(0).Ellipsis("…")
 							oneLine(c, statusText, 11.5, statusColor)
 						})
@@ -323,8 +351,8 @@ func (a *mobileApp) mobileWorkspaceWorktreeTab(c *ui.Context, w *mygo.Window, ws
 		if st.notice != "" {
 			label(c.Key("mwt-notice"), st.notice, captionTextSize, p.secondary).Padding(8, 0)
 		}
-		if st.err != "" {
-			label(c.Key("mwt-err"), st.err, captionTextSize, p.warning).Padding(6, 0)
+		if st.req.err != "" {
+			label(c.Key("mwt-err"), st.req.err, captionTextSize, p.warning).Padding(6, 0)
 		}
 	})
 }

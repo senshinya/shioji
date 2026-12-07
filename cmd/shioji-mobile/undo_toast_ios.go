@@ -8,17 +8,42 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
 
 const mobileUndoToastDuration = 6 * time.Second
 
+type mobileUndoInFlight struct {
+	req        *mobileRequest
+	pausedRem  time.Duration
+	owner      *mobileApp
+	model      *app.Model
+	controller *app.Controller
+	epoch      string
+}
+
+func (f *mobileUndoInFlight) stale() bool {
+	if f == nil || f.owner == nil {
+		return false
+	}
+	return f.owner.closed ||
+		f.owner.controller != f.controller ||
+		f.owner.model == nil ||
+		f.owner.model != f.model ||
+		f.owner.model.ConnectionEpoch != f.epoch
+}
+
 type mobileUndoToast struct {
 	message   string
 	expiresAt time.Time
-	busy      bool
+	inFlight  *mobileUndoInFlight // nil = counting down; non-nil = undo RPC in flight
 	undo      func()
+}
+
+func (toast *mobileUndoToast) isBusy() bool {
+	return toast.inFlight != nil && toast.inFlight.req.busy
 }
 
 func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
@@ -32,10 +57,9 @@ func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
 		message:   fmt.Sprintf("已归档「%s」", title),
 		expiresAt: time.Now().Add(mobileUndoToastDuration),
 		undo: func() {
-			if toast.busy {
+			if toast.isBusy() {
 				return
 			}
-			toast.busy = true
 			if a.preview {
 				for i := range a.model.Snapshot.Sessions {
 					if a.model.Snapshot.Sessions[i].ID == session.ID {
@@ -51,24 +75,35 @@ func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
 				return
 			}
 			if a.controller == nil || !a.model.Connected {
-				toast.busy = false
 				a.refresh()
 				return
 			}
-			req := &mobileRequest{}
+			flight := &mobileUndoInFlight{
+				req:        &mobileRequest{},
+				pausedRem:  max(0, time.Until(toast.expiresAt)),
+				owner:      a,
+				model:      a.model,
+				controller: a.controller,
+				epoch:      a.model.ConnectionEpoch,
+			}
+			toast.inFlight = flight
 			input := protocol.SessionChangeInput{
 				SessionID: session.ID,
 				Revision:  session.Revision,
 				Archived:  false,
 			}
-			a.runPageJobResult(nil, a.home, req, "session.archive", input, nil, func(data json.RawMessage, err error) error {
+			a.runPageJobResult(nil, a.home, flight.req, "session.archive", input, nil, func(data json.RawMessage, err error) error {
+				if toast.inFlight != flight {
+					return nil
+				}
+				toast.inFlight = nil
 				if err != nil {
-					toast.busy = false
+					toast.expiresAt = time.Now().Add(mobileUndoToastDuration)
 					return err
 				}
 				var restored domain.Session
 				if err := json.Unmarshal(data, &restored); err != nil {
-					toast.busy = false
+					toast.expiresAt = time.Now().Add(mobileUndoToastDuration)
 					return err
 				}
 				a.applySessionArchiveResult(restored)
@@ -77,6 +112,9 @@ func (a *mobileApp) showArchiveUndoToast(session domain.Session) {
 				}
 				return nil
 			})
+			if toast.inFlight == flight && !flight.req.busy {
+				toast.inFlight = nil
+			}
 		},
 	}
 	root.undoToast = toast
@@ -103,8 +141,19 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context, menu *contextMenuFrame) 
 		return
 	}
 	now := c.Now()
+	if f := toast.inFlight; f != nil {
+		if f.stale() {
+			toast.inFlight = nil
+			if !toast.expiresAt.IsZero() {
+				toast.expiresAt = now.Add(mobileUndoToastDuration)
+			}
+		} else if !f.req.busy {
+			toast.inFlight = nil
+		}
+	}
+	busy := toast.isBusy()
 	hasExpiry := !toast.expiresAt.IsZero()
-	if hasExpiry {
+	if hasExpiry && !busy {
 		rem := toast.expiresAt.Sub(now)
 		if rem <= 0 {
 			root.undoToast = nil
@@ -136,7 +185,7 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context, menu *contextMenuFrame) 
 				if toast.undo != nil {
 					mobileButton(c.Key("undo-toast-btn"), "撤销归档", toast.undo).
 						MinHeight(32).PaddingX(10).Radius(8).Background(p.selected).
-						Disabled(toast.busy).AlignItems(ui.Center).Gap(4).Children(func() {
+						Disabled(busy).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Icon(c, undoSymbol).Size(13, 13).TextColor(p.ink).PassThrough()
 						oneLine(c, "撤销", 13, p.ink).FontWeight(600).PassThrough()
 					})
@@ -150,9 +199,17 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context, menu *contextMenuFrame) 
 			})
 			if hasExpiry {
 				expiresAt := toast.expiresAt
+				paused := busy
+				var pausedRem time.Duration
+				if toast.inFlight != nil {
+					pausedRem = toast.inFlight.pausedRem
+				}
 				reduceMotion := c.Preferences().ReduceMotion
 				ui.Box(c.Key("undo-toast-track")).FillWidth().Height(2).Background(trackBg).Clip().Draw(func(p *ui.Painter, r ui.Rect) {
-					rem := expiresAt.Sub(p.Now())
+					rem := pausedRem
+					if !paused {
+						rem = expiresAt.Sub(p.Now())
+					}
 					if rem <= 0 {
 						return
 					}
@@ -161,7 +218,7 @@ func (a *mobileApp) sessionListUndoToast(c *ui.Context, menu *contextMenuFrame) 
 						frac = 1
 					}
 					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, fillBg, 0)
-					if !reduceMotion {
+					if !paused && !reduceMotion {
 						p.After(min(33*time.Millisecond, max(time.Millisecond, rem)))
 					}
 				})
