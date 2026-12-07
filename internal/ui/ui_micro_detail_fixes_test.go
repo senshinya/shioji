@@ -204,3 +204,112 @@ func TestArchiveSearchClearButtonFitsInsideInputBorder(t *testing.T) {
 		t.Fatalf("archive clear button overflows 26px inner search field height: %+v", clearBtn)
 	}
 }
+
+func TestGitComposerTopAndBottomTextIncludingIconsMatch(t *testing.T) {
+	m := layoutModel()
+	m.Readiness = domain.Readiness{
+		State:       domain.RuntimeReady,
+		Permissions: []string{"default", "read-only"},
+		Models:      []domain.Model{{ID: "gpt-5.4", Default: true, Efforts: []string{"high"}}},
+	}
+	m.Snapshot.Sessions[0].Config = domain.RunConfig{Model: "gpt-5.4", Effort: "high", Permission: "default"}
+	m.Snapshot.Sessions[0].GitBranch = "main"
+	m.Snapshot.Sessions[0].GitHead = "eacc2482"
+	m.Snapshot.Sessions[0].Context.Repository = "/Users/dev/shioji"
+	m.Configs[m.DraftKey()] = m.Snapshot.Sessions[0].Config
+	v := New(m, nil, "")
+	key, _ := v.gitQuery()
+	m.GitStatuses[key] = domain.GitStatus{Applicable: true, Repository: "/Users/dev/shioji", Branch: "main", Head: "eacc2482", Branches: []string{"main"}}
+
+	ui := n.NewTester(v.View, 1140, 720)
+	ui.SetScale(2)
+	ui.Advance(time.Second)
+
+	frame, ok := ui.Find("消息编辑器")
+	if !ok {
+		t.Fatal("missing composer frame")
+	}
+	img := ui.Image()
+	const scale = 2
+	fx0, fy0 := int(frame.X*scale), int(frame.Y*scale)
+	fy1 := int((frame.Y + frame.H) * scale)
+	bg := img.RGBAAt(fx0+12, fy0+12)
+	diff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	topMinY := fy1
+	for y := fy0 + 6; y < fy0+64; y++ {
+		for x := fx0 + 24; x < fx0+320; x++ {
+			c := img.RGBAAt(x, y)
+			if diff(c.R, bg.R)+diff(c.G, bg.G)+diff(c.B, bg.B) > 35 && y < topMinY {
+				topMinY = y
+			}
+		}
+	}
+	botMaxY := fy0
+	for y := fy1 - 64; y < fy1-6; y++ {
+		for x := fx0 + 80; x < fx0+320; x++ {
+			c := img.RGBAAt(x, y)
+			if diff(c.R, bg.R)+diff(c.G, bg.G)+diff(c.B, bg.B) > 35 && y > botMaxY {
+				botMaxY = y
+			}
+		}
+	}
+	topDist := float64(topMinY-fy0) / scale
+	botDist := float64(fy1-1-botMaxY) / scale
+	if math.Abs(topDist-botDist) > 1.0 {
+		t.Fatalf("Git composer top (icon+text) and bottom (icon+text) vertical margins diverge: top=%.1f bot=%.1f", topDist, botDist)
+	}
+}
+
+func TestComposerTabBadgeAlignsWithFirstLine(t *testing.T) {
+	m := layoutModel()
+	m.PromptSuggestions = map[string]string{"s": "检查 Tab 徽章与首行文本居中对齐"}
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1140, 720)
+	ui.Advance(time.Second)
+
+	frame, ok1 := ui.Find("消息编辑器")
+	input, ok2 := ui.Find("消息输入")
+	tabBadge, ok3 := ui.Find("按 Tab 采纳建议")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("missing composer nodes frame=%v input=%v tab=%v", ok1, ok2, ok3)
+	}
+	if math.Abs(float64((input.Y-frame.Y)-11)) > 0.5 {
+		t.Fatalf("non-Git composer top inset shifted unexpectedly: inputRelY=%.2f", input.Y-frame.Y)
+	}
+	lineCenter := input.Y + 11
+	badgeCenter := tabBadge.Y + tabBadge.H/2
+	if math.Abs(float64(lineCenter-badgeCenter)) > 1.5 {
+		t.Fatalf("prompt suggestion Tab badge misaligned with first line: lineCenter=%.2f badgeCenter=%.2f", lineCenter, badgeCenter)
+	}
+}
+
+func TestHistoryEditorConfirmButtonHasSymmetricCornerInset(t *testing.T) {
+	m := layoutModel()
+	m.Readiness.Capabilities.Restart = true
+	d := m.Details["s"]
+	d.Turns = []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionCompleted}}
+	d.Items = []domain.Item{{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "Edit me", Status: "sent", Final: true}}
+	m.Details["s"] = d
+	m.HistoryEdits["s"] = app.HistoryEdit{ItemID: "u1"}
+	m.Drafts[m.HistoryDraftKey()] = "Edit me"
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1140, 720)
+	ui.Advance(time.Second)
+
+	panel, ok1 := ui.Find("历史消息编辑器")
+	confirmBtn, ok2 := ui.Find("保存并重新开始")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing history editor nodes panel=%v confirm=%v", ok1, ok2)
+	}
+	botDist := (panel.Y + panel.H) - (confirmBtn.Y + confirmBtn.H)
+	rightDist := (panel.X + panel.W) - (confirmBtn.X + confirmBtn.W)
+	if math.Abs(float64(botDist-rightDist)) > 0.5 {
+		t.Fatalf("history editor confirm button corner inset asymmetric: bot=%.2f right=%.2f", botDist, rightDist)
+	}
+}

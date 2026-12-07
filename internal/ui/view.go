@@ -1029,7 +1029,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 						Children(func() {
 							input = composerInput{Element: richtext.EditorBase(c.Key("editor"), binding.doc, options).FocusRing(false).Absolute().Left(0).Right(0).Top(0).MinHeight(inputHeight), binding: binding}
 							if suggestion != "" && !waiting {
-								hint := controlFeedback(c, n.ButtonBase(c.Key("accept-prompt-suggestion")).Absolute().Right(textInset).Top(6).Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入").Transition(fadeMotion(c, 120*time.Millisecond)), 4)
+								hint := controlFeedback(c, n.ButtonBase(c.Key("accept-prompt-suggestion")).Absolute().Right(textInset).Top(1).Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).Label("按 Tab 采纳建议").Tooltip("按 Tab 采纳建议输入").Transition(fadeMotion(c, 120*time.Millisecond)), 4)
 								hint.Children(func() {
 									n.Text(c, "Tab").Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(16).TextColor(t.TextMuted)
 								})

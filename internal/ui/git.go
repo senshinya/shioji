@@ -365,10 +365,10 @@ func (v *View) branchStrip(c *n.Context, t *n.Theme, home bool) {
 	}
 	target := float32(0)
 	if visible {
-		target = 30
-	} // The existing 26-DIP row plus its composer gap.
+		target = 25
+	} // The 21-DIP row plus its composer gap.
 	height := frame.AnimateTo("height", target, motionAnimation(c, 180*time.Millisecond))
-	frame.Height(height).Opacity(height / 30)
+	frame.Height(height).Opacity(height / 25)
 	n.Inert(frame, !visible)
 	if height == 0 {
 		return
@@ -390,7 +390,7 @@ func (v *View) branchStrip(c *n.Context, t *n.Theme, home bool) {
 		label += " · 待确认"
 	}
 	frame.Children(func() {
-		n.Row(c.Key("branch-strip")).Absolute().Top(0).Left(0).Right(0).FillWidth().Height(26).Gap(12).AlignItems(n.Center).Children(func() {
+		n.Row(c.Key("branch-strip")).Absolute().Top(0).Left(0).Right(0).FillWidth().Height(21).Gap(12).AlignItems(n.Center).Children(func() {
 			if showIssue || rechecking {
 				if rechecking {
 					label := "正在读取分支"
@@ -400,7 +400,7 @@ func (v *View) branchStrip(c *n.Context, t *n.Theme, home bool) {
 					n.Text(c, label).FontSize(11).TextColor(t.TextMuted)
 				} else {
 					n.Text(c, load.problem).FontSize(11).TextColor(t.TextMuted).Tooltip(feedbackDetails(load.details))
-					if ghost(c, "重新读取分支").FontSize(11).Height(26).Disabled(!v.Model.Connected).Clicked() {
+					if ghost(c, "重新读取分支").FontSize(11).Height(21).Disabled(!v.Model.Connected).Clicked() {
 						v.requestGit(true)
 					}
 				}
@@ -408,7 +408,7 @@ func (v *View) branchStrip(c *n.Context, t *n.Theme, home bool) {
 			}
 			canSwitch := v.canSwitchBranch()
 			canReview := contextChanged && v.Model.Connected
-			trigger := control(c, 5).Height(26).MaxWidth(330).MinWidth(0).Shrink(1).Padding(3, 10).Radius(5).Label("选择分支").Tooltip(label).Disabled(!canSwitch && !canReview).Children(func() {
+			trigger := control(c, 5).Height(21).MaxWidth(330).MinWidth(0).Shrink(1).Padding(2, 10).Radius(5).Label("选择分支").Tooltip(label).Disabled(!canSwitch && !canReview).Children(func() {
 				inlineIconText(c, branchIcon, label, n.Font{Family: "Menlo", Size: 11, Weight: 400}, 12, 5, t.TextMuted).MinWidth(0).Shrink(1).Ellipsis("…")
 			})
 			if trigger.Clicked() {

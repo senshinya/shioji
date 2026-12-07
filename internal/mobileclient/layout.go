@@ -70,18 +70,19 @@ func ComposerGeometry(progress float32, draft bool, lineHeight, touchSize float3
 	progress = max(0, min(progress, 1))
 	// The compact editor shares the row with the attachment and send targets.
 	inlineControls := touchSize + ComposerControlInset + ComposerControlGap
+	textSide := 12 + (inlineControls-12)*(1-progress)
 	metrics := ComposerMetrics{
 		Height: 56 + 52*progress, ControlsY: 6 + 52*progress,
-		TextInset: 12 + (inlineControls-12)*(1-progress), TextTop: 8 - 4*progress,
-		TextRight:    inlineControls * (1 - progress),
+		TextInset: textSide, TextTop: 8 - 4*progress,
+		TextRight:    textSide,
 		EditorHeight: 44 + 11*progress, ControlsProgress: progress,
 	}
 	// When an enlarged line no longer fits in the compact editor, put the
 	// controls on their own row and reserve room for the actual font metrics.
 	extra := max(0, lineHeight+2*ComposerEditorPadding-44) * (1 + progress)
 	if draft || extra > 0 {
-		metrics.Height, metrics.ControlsY = 92+16*progress, 43+15*progress
-		metrics.TextInset, metrics.TextTop, metrics.TextRight, metrics.ControlsProgress = 12, 4, 0, 1
+		metrics.Height, metrics.ControlsY = 96+12*progress, 46+12*progress
+		metrics.TextInset, metrics.TextTop, metrics.TextRight, metrics.ControlsProgress = 12, 4, 12, 1
 	}
 	metrics.Height += extra
 	metrics.ControlsY += extra
@@ -90,6 +91,7 @@ func ComposerGeometry(progress float32, draft bool, lineHeight, touchSize float3
 	metrics.Height += startSpace
 	inlineSpace := startSpace * (1 - metrics.ControlsProgress)
 	metrics.EditorHeight += inlineSpace
+	metrics.TextTop += inlineSpace / 2
 	// Reveal the options after the editor starts clearing their row.
 	metrics.ControlsOpacity = max(0, 2*metrics.ControlsProgress-1)
 	return metrics

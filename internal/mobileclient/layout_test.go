@@ -50,12 +50,24 @@ func TestCompactComposerReservesAttachmentAndSendTargets(t *testing.T) {
 
 func TestDraftComposerKeepsControlsExpanded(t *testing.T) {
 	idle, focused := ComposerGeometry(-1, true, 18.6, 44), ComposerGeometry(2, true, 18.6, 44)
-	if idle.Height != 92 || idle.ControlsY != 43 || focused.Height != 108 || focused.ControlsY != 58 {
+	if idle.Height != 96 || idle.ControlsY != 46 || focused.Height != 108 || focused.ControlsY != 58 {
 		t.Fatalf("unexpected draft geometry: idle = %+v focused = %+v", idle, focused)
 	}
 	for _, metrics := range []ComposerMetrics{idle, focused} {
-		if metrics.ControlsProgress != 1 || metrics.ControlsOpacity != 1 || metrics.TextInset != 12 || metrics.TextTop != 4 || metrics.TextRight != 0 {
-			t.Fatalf("draft lost its expanded controls: %+v", metrics)
+		if metrics.ControlsProgress != 1 || metrics.ControlsOpacity != 1 || metrics.TextInset != 12 || metrics.TextTop != 4 || metrics.TextRight != 12 {
+			t.Fatalf("draft lost its expanded controls or symmetric horizontal insets: %+v", metrics)
+		}
+		if metrics.Height-metrics.ControlsY != 50 {
+			t.Fatalf("draft bottom control clearance drifted: %+v", metrics)
+		}
+	}
+}
+
+func TestExpandedComposerKeepsSymmetricHorizontalInsets(t *testing.T) {
+	for _, draft := range []bool{false, true} {
+		metrics := ComposerGeometry(1, draft, 18.6, 44)
+		if metrics.TextInset != 12 || metrics.TextRight != 12 {
+			t.Fatalf("draft=%v expanded composer horizontal insets are asymmetric: %+v", draft, metrics)
 		}
 	}
 }
@@ -69,7 +81,7 @@ func TestComposerReservesAnEnlargedLineAboveTheControls(t *testing.T) {
 			if metrics.EditorHeight-2*ComposerEditorPadding < lineHeight || editorBottom > metrics.ControlsY {
 				t.Fatalf("draft=%v progress=%g: %v", draft, progress, metrics)
 			}
-			if metrics.ControlsProgress != 1 || metrics.TextRight != 0 {
+			if metrics.ControlsProgress != 1 || metrics.TextRight != 12 {
 				t.Fatalf("the enlarged editor competes with inline controls: %v", metrics)
 			}
 		}
@@ -85,6 +97,12 @@ func TestZoomedOutComposerReservesRoomForTouchTargets(t *testing.T) {
 				t.Fatalf("draft=%v progress=%g: controls escape their surface: %+v", draft, progress, metrics)
 			}
 		}
+	}
+	compact := ComposerGeometry(0, false, 18.6, touchSize)
+	textCenter := 1 + compact.TextTop + ComposerEditorPadding + 18.6/2
+	ctrlCenter := compact.ControlsY + touchSize/2
+	if diff := textCenter - ctrlCenter; diff < -1.5 || diff > 1.5 {
+		t.Fatalf("zoomed-out compact placeholder off-center: textCenter=%.2f ctrlCenter=%.2f metrics=%+v", textCenter, ctrlCenter, compact)
 	}
 }
 

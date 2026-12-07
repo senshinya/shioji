@@ -1102,9 +1102,9 @@ func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.S
 	req := a.historyRequests[m.WorkKey(s.ID, "")]
 	busy := req != nil && req.busy
 	p := palette(c)
-	ui.Column(c.Key("user-surface")).WidthPercent(92).AlignSelf(ui.End).Padding(8).Gap(4).Background(p.inset).Radius(16).Transition(mobileHistoryBubbleMotion).Children(func() {
+	ui.Column(c.Key("user-surface")).WidthPercent(92).AlignSelf(ui.End).Padding(12, 14, 6, 14).Gap(4).Background(p.inset).Radius(18).Transition(mobileHistoryBubbleMotion).Children(func() {
 		a.mobileQuoteTray(c, parent, editor)
-		ui.Column(c).MinHeight(mobileTapSize(c)).Padding(8).Children(func() {
+		ui.Column(c).MinHeight(mobileTapSize(c)).Children(func() {
 			editor.field(a, c, parent, "编辑已发送消息", "", edit.OperationID != "", 6, func(bool) {
 				if !busy && !editor.pending() && m.Connected && m.HasDraftContent(key) {
 					a.submitHistoryEdit(parent, s, editor, historySubmit)
@@ -1114,10 +1114,10 @@ func (a *mobileApp) historyEditor(c *ui.Context, parent *mygo.Window, s domain.S
 		a.draftReferences(c, parent, editor)
 		editor.referencePanel(a, c, parent)
 		if req != nil && req.err != "" && edit.OperationID == "" {
-			label(c.Key("history-edit-err"), req.err, captionTextSize, p.warning).Padding(2, 8, 0)
+			label(c.Key("history-edit-err"), req.err, captionTextSize, p.warning).Padding(2, 0, 0)
 		}
 		if edit.OperationID == "" {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(4).Padding(0, 4, 0, 8).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(4).Children(func() {
 				action(c, "取消", func() {
 					delete(a.historyRequests, m.WorkKey(s.ID, ""))
 					m.CancelSessionHistoryEdit(s.ID)

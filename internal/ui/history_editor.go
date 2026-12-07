@@ -336,7 +336,7 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item, cancel 
 			v.mentionPopup(c, t, panel, input)
 		}
 
-		n.Row(c).FillWidth().Gap(messageFooterGap).AlignItems(n.Center).Children(func() {
+		n.Row(c).AlignSelf(n.Stretch).Margin(0, -4, 0, 0).Gap(messageFooterGap).AlignItems(n.Center).Children(func() {
 			n.Spacer(c).Grow(1)
 			cancelText := "取消"
 			if edit.OperationID != "" {
