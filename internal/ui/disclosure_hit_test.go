@@ -40,6 +40,12 @@ func TestTranscriptDisclosureIgnoresBlankHeadingSpace(t *testing.T) {
 				}, 620, 400)
 				ui.SetDark(dark)
 				ui.Advance(time.Second)
+				if kind == "child-command" {
+					if err := ui.Click("1 次工具调用"); err != nil {
+						t.Fatal(err)
+					}
+					ui.Advance(250 * time.Millisecond)
+				}
 				if ui.HasText(item.Text) {
 					t.Fatal("fixture did not start folded")
 				}

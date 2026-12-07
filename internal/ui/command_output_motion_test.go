@@ -103,6 +103,10 @@ func TestChildCommandOutputCollapseMovesFollowingMessageContinuously(t *testing.
 			v.Model.WorkDetails[key] = d
 			ui.Click("查看子 Agent：检查边界条件")
 			ui.Advance(time.Second)
+			if err := ui.Click("1 次工具调用"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
 			ui.Click("child command")
 			ui.Advance(time.Second)
 			before, ok := ui.Find("after child output")

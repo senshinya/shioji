@@ -4,6 +4,8 @@ import (
 	"fmt"
 	n "github.com/egoist/mygo/ui"
 	"math"
+	"os"
+	"shioji/internal/domain"
 	"strings"
 	"testing"
 	"time"
@@ -197,3 +199,231 @@ func TestLongChildTitleKeepsTheStatusInsideNarrowSidebar(t *testing.T) {
 		t.Fatal("long title squeezes its status caption", caption, panel)
 	}
 }
+
+func TestChildDetailAlignsToolGroupsFootersAndComposerWithSession(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			v, ui := sessionWorkFixture(t)
+			ui.SetDark(dark)
+			ui.SetScale(2)
+			duration := int64(14200)
+			sent := time.Date(2026, 12, 7, 15, 20, 0, 0, time.Local)
+			d := v.Model.Details["s"]
+			d.Works[0].State = "completed"
+			d.Works[0].CanContinue = true
+			d.Works[0].Model = "gpt-5.4"
+			d.Works[0].Effort = "medium"
+			d.Works[0].DurationMS = &duration
+			v.Model.Details["s"] = d
+			key := v.Model.WorkKey("s", "agent-a")
+			child := v.Model.WorkDetails[key]
+			child.Work = d.Works[0]
+			child.Items = []domain.WorkItem{
+				{Item: domain.Item{ID: "t1", Kind: "tool", Presentation: "file-read", Name: "读取 rotate.go", Text: "func rotateLeft()", Status: "completed", Final: true}},
+				{Item: domain.Item{ID: "t2", Kind: "tool", Presentation: "command", Name: "go test ./...", Text: "ok  tree/rotation\t0.14s", Status: "completed", Final: true}},
+				{Item: domain.Item{ID: "a1", Kind: "assistant", Text: "已完成边界条件检查，**旋转不变量**全部通过。", Final: true}},
+				{Item: domain.Item{ID: "u2", Kind: "user", Text: "再核对一下空子树场景", Status: "sent", SentAt: &sent, Final: true}},
+				{Item: domain.Item{ID: "a2", Kind: "assistant", Text: "空子树路径已补充断言并验证通过。", Final: true}},
+			}
+			v.Model.WorkDetails[key] = child
+			ui.Frame()
+			if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+
+			// Consecutive tool calls are grouped and folded before prose, matching main sessions.
+			if _, ok := ui.Find("2 次工具调用"); !ok {
+				t.Fatalf("missing grouped tool heading in child detail: %v", ui.Texts())
+			}
+			if ui.HasText("ok  tree/rotation") {
+				t.Fatal("folded child tool group should not display command output")
+			}
+
+			// Expanding the group reveals both tools and clicking the command opens its codeSurface output.
+			if err := ui.Click("2 次工具调用"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			if err := ui.Click("go test ./..."); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			if !ui.HasText("ok  tree/rotation") {
+				t.Fatal("expanding child command did not show output")
+			}
+
+			// User message footer shows timestamp; completed reply footer shows copy action.
+			if !ui.HasText("15:20") {
+				t.Fatalf("child user message footer missing sent time: %v", ui.Texts())
+			}
+			if _, ok := ui.Find("复制回复"); !ok {
+				t.Fatalf("child reply footer missing copy control: %v", ui.Texts())
+			}
+
+			// Child composer frame shares main composer surface color (white in light, Surface in dark).
+			if err := ui.Click("继续执行"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			// Floating return-to-latest capsule is centered horizontally inside the detail column.
+			if latest, ok := ui.Find("跟随最新输出"); ok {
+				port, _ := ui.Find("子 Agent内容")
+				centerDelta := math.Abs(float64((latest.X + latest.W/2) - (port.X + port.W/2)))
+				if centerDelta > 1.5 {
+					t.Fatalf("floating return-to-latest capsule is off center by %.2f DIP: latest=%v port=%v", centerDelta, latest, port)
+				}
+			}
+			saveNativeSkillImage(t, ui, "child-aligned-"+name+".png")
+
+			mainComp, okMain := ui.Find("消息编辑器")
+			childComp, okChild := ui.Find("子 Agent 输入区")
+			if !okMain || !okChild {
+				t.Fatalf("missing composer bounds: main=%v child=%v", okMain, okChild)
+			}
+			im := ui.Image()
+			mainBg := im.RGBAAt(int((mainComp.X+mainComp.W-16)*2), int((mainComp.Y+12)*2))
+			childBg := im.RGBAAt(int((childComp.X+childComp.W-16)*2), int((childComp.Y+12)*2))
+			if max(absChannel(mainBg.R, childBg.R), absChannel(mainBg.G, childBg.G), absChannel(mainBg.B, childBg.B)) > 4 {
+				t.Fatalf("child composer surface %v does not match main composer %v", childBg, mainBg)
+			}
+		})
+	}
+}
+
+func TestSubagentDetailParitySnapshots(t *testing.T) {
+	if os.Getenv("SHIOJI_SKILL_SNAPSHOTS") == "" {
+		t.Skip("set SHIOJI_SKILL_SNAPSHOTS to capture macOS verification screenshots")
+	}
+	for _, dark := range []bool{false, true} {
+		theme := "light"
+		if dark {
+			theme = "dark"
+		}
+		t.Run("completed-"+theme, func(t *testing.T) {
+			v, ui := sessionWorkFixture(t)
+			ui.SetDark(dark)
+			ui.SetScale(2)
+			sent := time.Date(2026, 12, 7, 15, 18, 0, 0, time.Local)
+			sent2 := time.Date(2026, 12, 7, 15, 20, 0, 0, time.Local)
+			ended := time.Date(2026, 12, 7, 15, 19, 0, 0, time.Local)
+			parentDur := int64(22400)
+			childDur := int64(14200)
+			tools := 2
+			tokens := int64(1840)
+
+			d := v.Model.Details["s"]
+			d.Turns = []domain.Turn{{ID: "t", Status: "completed", CompletedAt: &ended, DurationMS: &parentDur}}
+			d.Items = []domain.Item{
+				{ID: "u-main", TurnID: "t", Kind: "user", Text: "检查红黑树左旋边界条件并运行回归测试", Status: "sent", SentAt: &sent, Final: true},
+				{ID: "t-main-1", TurnID: "t", Kind: "tool", Presentation: "file-read", Name: "读取 rotate.go", Text: "func rotateLeft(n *node)", Status: "completed", Final: true},
+				{ID: "t-main-2", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test ./...", Text: "ok  tree/rotation\t0.14s", Status: "completed", Final: true},
+				{ID: "a-main", TurnID: "t", Kind: "assistant", Text: "旋转实现已核对，**父节点引用与根切换**均符合红黑树不变量。", Final: true},
+			}
+			d.Works[0].State = "completed"
+			d.Works[0].CanContinue = true
+			d.Works[0].Model = "gpt-5.4"
+			d.Works[0].Effort = "medium"
+			d.Works[0].DurationMS = &childDur
+			d.Works[0].ToolUses = &tools
+			d.Works[0].TotalTokens = &tokens
+			d.Works[0].Brief = "检查根节点与空子树边界条件"
+			v.Model.Details["s"] = d
+			v.Model.InspectorWidth = 440
+
+			key := v.Model.WorkKey("s", "agent-a")
+			child := v.Model.WorkDetails[key]
+			child.Work = d.Works[0]
+			child.Items = []domain.WorkItem{
+				{Item: domain.Item{ID: "t1", Kind: "tool", Presentation: "file-read", Name: "读取 rotate.go", Text: "func rotateLeft(n *node)", Status: "completed", Final: true}},
+				{Item: domain.Item{ID: "t2", Kind: "tool", Presentation: "command", Name: "go test ./...", Text: "ok  tree/rotation\t0.14s", Status: "completed", Final: true}},
+				{Item: domain.Item{ID: "a1", Kind: "assistant", Text: "已完成边界条件检查，**旋转不变量**全部通过。", Final: true}},
+				{Item: domain.Item{ID: "u2", Kind: "user", Text: "再核对一下空子树场景", Status: "sent", SentAt: &sent2, Final: true}},
+				{Item: domain.Item{ID: "a2", Kind: "assistant", Text: "空子树路径已补充断言并验证通过。", Final: true}},
+			}
+			v.Model.WorkDetails[key] = child
+			ui.Frame()
+			ui.Advance(time.Second)
+
+			// Expand main session's tool group & command output for direct visual parity comparison.
+			if err := ui.Click("2 次工具调用"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			if err := ui.Click("go test ./..."); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+
+			// Open subagent detail and expand its tool group + command output + composer.
+			if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			// Click the subagent's 2 次工具调用 (right side of window).
+			childKey := "tool-group:s/agent-a/t1"
+			v.Model.SetToolDisclosure(childKey, v.Model.ToolDisclosure(childKey).Toggle())
+			v.Model.Collapsed[v.commandOutputKey("t2", "agent-a")] = false
+			v.workPanel("agents").detail("agent-a").input.open = true
+			ui.Frame()
+			ui.Advance(time.Second)
+			saveNativeSkillImage(t, ui, "mac-completed-"+theme+".png")
+		})
+
+		t.Run("running-"+theme, func(t *testing.T) {
+			v, ui := sessionWorkFixture(t)
+			ui.SetDark(dark)
+			ui.SetScale(2)
+			started := time.Now().Add(-16 * time.Second)
+			sent := time.Date(2026, 12, 7, 15, 22, 0, 0, time.Local)
+			tools := 2
+
+			d := v.Model.Details["s"]
+			d.Turns = []domain.Turn{{ID: "t", Status: "running", StartedAt: &started}}
+			d.Items = []domain.Item{
+				{ID: "u-main", TurnID: "t", Kind: "user", Text: "排查并发重连竞态并执行 race 回归", Status: "sent", SentAt: &sent, Final: true},
+				{ID: "t-main-1", TurnID: "t", Kind: "tool", Presentation: "file-read", Name: "读取 ssh_pool.go", Text: "func (p *SSHPool) Acquire()", Status: "completed", Final: true},
+				{ID: "t-main-2", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test -race ./internal/mobileclient/...", Text: "=== RUN TestSSHPoolReconnect", Status: "running", Final: false},
+			}
+			d.Works[0].Title = "排查并发重连竞态"
+			d.Works[0].Brief = "运行 mobileclient 竞态测试并检查锁顺序"
+			d.Works[0].State = "running"
+			d.Works[0].Phase = "正在执行命令"
+			d.Works[0].Model = "gpt-5.4"
+			d.Works[0].Effort = "high"
+			d.Works[0].StartedAt = &started
+			d.Works[0].ToolUses = &tools
+			d.Works[0].CanSteer = true
+			d.Works[0].CanStop = true
+			d.Works[0].SourceItemID = "t-main-1"
+			v.Model.Details["s"] = d
+			v.Model.InspectorWidth = 440
+
+			key := v.Model.WorkKey("s", "agent-a")
+			child := v.Model.WorkDetails[key]
+			child.Work = d.Works[0]
+			child.Items = []domain.WorkItem{
+				{Item: domain.Item{ID: "r1", Kind: "reasoning", Presentation: "reasoning", Text: "先检查连接池读写锁顺序，再运行竞态测试。", Final: true}},
+				{Item: domain.Item{ID: "t1", Kind: "tool", Presentation: "file-read", Name: "读取 ssh_pool.go", Text: "func (p *SSHPool) Acquire()", Status: "completed", Final: true}},
+				{Item: domain.Item{ID: "t2", Kind: "tool", Presentation: "command", Name: "go test -race ./internal/mobileclient/...", Text: "=== RUN TestSSHPoolReconnect\n--- PASS: TestSSHPoolReconnect (0.12s)", Status: "running", Final: false}},
+			}
+			v.Model.WorkDetails[key] = child
+			ui.Frame()
+			ui.Advance(time.Second)
+
+			if err := ui.Click("查看子 Agent：排查并发重连竞态"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(time.Second)
+			v.Model.Collapsed[v.commandOutputKey("t2", "agent-a")] = false
+			ui.Frame()
+			ui.Advance(time.Second)
+			saveNativeSkillImage(t, ui, "mac-running-"+theme+".png")
+		})
+	}
+}
+

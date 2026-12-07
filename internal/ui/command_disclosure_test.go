@@ -119,6 +119,13 @@ func TestChildCommandOutputsAndBackgroundCommandStayCompact(t *testing.T) {
 	if ui.HasText("old child output") || ui.HasText("latest child output") {
 		t.Error("child command outputs do not start collapsed")
 	}
+	if err := ui.Click("2 次工具调用"); err != nil {
+		t.Fatal("child commands are not grouped like main session:", err)
+	}
+	ui.Advance(250 * time.Millisecond)
+	if ui.HasText("old child output") || ui.HasText("latest child output") {
+		t.Error("child command outputs do not start collapsed inside expanded group")
+	}
 	ui.Click("latest child command")
 	ui.Advance(250 * time.Millisecond)
 	if !ui.HasText("latest child output") {
@@ -181,6 +188,10 @@ func TestChildLongCommandHeadingUsesTwoLines(t *testing.T) {
 			d.Items = []domain.WorkItem{{Item: domain.Item{ID: "long-child-command", Kind: "tool", Presentation: "command", Name: command, Text: "child result", Final: true}}}
 			v.Model.WorkDetails[key] = d
 			ui.Click("查看子 Agent：检查边界条件")
+			ui.Advance(time.Second)
+			if err := ui.Click("1 次工具调用"); err != nil {
+				t.Fatal(err)
+			}
 			ui.Advance(time.Second)
 			heading, ok := ui.Find(command)
 			if !ok || heading.H <= 21 || heading.H > 40.5 {

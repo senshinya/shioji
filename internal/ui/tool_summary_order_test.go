@@ -80,21 +80,23 @@ func TestCommandDisclosureCueRequiresExpandableOutput(t *testing.T) {
 					})
 				}, 620, 400)
 				ui.Advance(time.Second)
+				if child {
+					if err := ui.Click("1 次工具调用"); err != nil {
+						t.Fatal(err)
+					}
+					ui.Advance(250 * time.Millisecond)
+				}
 				heading, found := ui.Find(item.Name)
 				if !found {
 					t.Fatal("command heading missing")
 				}
 				font := n.Font{Family: v.Model.Preferences.InterfaceFont, Size: transcriptCaptionSize}
-				prefix := float32(0)
-				if child {
-					prefix = 22 // command icon and its gap
-				}
 				width, _ := n.ShapeText(item.Name, font, 0).Size()
 				im := ui.Image()
 				background := im.RGBAAt(0, 0)
 				ink := false
 				for y := int(heading.Y); y < int(heading.Y+20); y++ {
-					for x := int(heading.X + prefix + width + 6); x < int(heading.X+prefix+width+20); x++ {
+					for x := int(heading.X + width + 6); x < int(heading.X+width+20); x++ {
 						p := im.RGBAAt(x, y)
 						ink = ink || max(absChannel(p.R, background.R), absChannel(p.G, background.G), absChannel(p.B, background.B)) > 25
 					}

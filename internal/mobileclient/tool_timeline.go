@@ -139,3 +139,76 @@ func LatestTurnActivity(items []domain.Item, turnID string) *domain.Item {
 	}
 	return latest
 }
+
+// WorkGroups projects tool-group disclosures and outcomes for a subagent
+// transcript, matching ToolTimeline.Groups for main sessions.
+func (t *ToolTimeline) WorkGroups(items []domain.Item, rows []TranscriptRow, active, observeLatest, collapse bool) map[int]ToolGroup {
+	if len(items) == 0 {
+		return nil
+	}
+	initial := t.disclosures == nil
+	if initial {
+		t.disclosures = make(map[string]app.ToolDisclosure)
+	}
+	lastContent := -1
+	for _, row := range slices.Backward(rows) {
+		if row.Footer != "" || row.tool.ID != "" {
+			continue
+		}
+		for i := row.End - 1; i >= row.First; i-- {
+			item := items[i]
+			if !transcriptSpacer(item) {
+				lastContent = i
+				break
+			}
+		}
+		if lastContent >= 0 {
+			break
+		}
+	}
+	lastToolStart := -1
+	for _, row := range slices.Backward(rows) {
+		if row.Footer == "" && row.tool.ID != "" {
+			lastToolStart = row.First
+			break
+		}
+	}
+	groups := make(map[int]ToolGroup)
+	for _, row := range rows {
+		span := row.tool
+		if span.ID == "" {
+			continue
+		}
+		group := ToolGroup{Key: "tool-group:" + span.ID, Count: span.Count, Ended: !active}
+		outcome := ToolGroupCompleted
+		unfinished := false
+		for _, item := range items[row.First:row.End] {
+			if item.Kind == "tool" {
+				unfinished = unfinished || !item.Final
+				if item.Status != "completed" || item.ExitCode != nil && *item.ExitCode != 0 {
+					outcome = ToolGroupEnded
+				}
+			}
+		}
+		if active && observeLatest && row.First == lastToolStart && row.End > lastContent {
+			group.Live = true
+		}
+		if (group.Ended || row.End <= lastContent) && !unfinished && span.Count == span.Loaded {
+			group.Outcome = outcome
+		}
+		state, known := t.disclosures[group.Key]
+		if !known {
+			state = app.ToolClosedBeforeProse
+			if group.Live && !collapse && (!initial || span.Unfinished) {
+				state = app.ToolOpenedBeforeProse
+			}
+		}
+		if row.End <= lastContent {
+			state = state.ObserveProse()
+		}
+		t.disclosures[group.Key] = state
+		group.Open = !state.Closed()
+		groups[row.First] = group
+	}
+	return groups
+}

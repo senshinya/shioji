@@ -894,7 +894,7 @@ func (a *mobileApp) openPreviewBoard(board string) {
 	case "plan":
 		a.seedArtboardConversation(false)
 		a.openPlan(a.home, review.ID)
-	case "child-agent", "background-task":
+	case "child-agent", "child-agent-aligned", "child-agent-running", "background-task":
 		a.seedArtboardConversation(false)
 		work := a.model.Details[review.ID].Works[0]
 		if board == "child-agent" {
@@ -907,7 +907,57 @@ func (a *mobileApp) openPreviewBoard(board string) {
 					{Item: domain.Item{ID: "child-reply", Kind: "assistant", Text: work.Latest, Final: true}},
 				},
 			}
-
+		} else if board == "child-agent-aligned" {
+			sent := time.Date(2026, 12, 7, 15, 20, 0, 0, time.Local)
+			started := sent.Add(-14 * time.Second)
+			duration := int64(14200)
+			tools := 2
+			tokens := int64(1840)
+			work.Title = "检查重连状态与回执"
+			work.Brief = "核对断线前已接纳的操作回执，并补充边界条件测试。"
+			work.State = "completed"
+			work.Model = "gpt-5.4"
+			work.Effort = "medium"
+			work.StartedAt = &started
+			work.DurationMS = &duration
+			work.ToolUses = &tools
+			work.TotalTokens = &tokens
+			work.CanContinue = true
+			work.CanSteer = false
+			work.CanStop = false
+			work.SourceItemID = "tool-1"
+			a.model.WorkDetails[a.model.WorkKey(review.ID, work.ID)] = domain.WorkDetail{
+				SessionID: review.ID, Work: work, Items: []domain.WorkItem{
+					{Item: domain.Item{ID: "ct1", WorkID: work.ID, Order: 1, Kind: "tool", Presentation: "file-read", Name: "读取 internal/transport/ssh.go", Text: "func (c *Client) Reconnect()", Status: "completed", Final: true}},
+					{Item: domain.Item{ID: "ct2", WorkID: work.ID, Order: 2, Kind: "tool", Presentation: "command", Name: "go test ./internal/transport/...", Text: "ok  shioji/internal/transport\t0.18s", Status: "completed", Final: true}},
+					{Item: domain.Item{ID: "ca1", WorkID: work.ID, Order: 3, Kind: "assistant", Text: "已完成重连回执检查，**断线期间未确认操作**均保留查询入口且不会重复发送。", Final: true}},
+					{Item: domain.Item{ID: "cu2", WorkID: work.ID, Order: 4, Kind: "user", Text: "顺便核对一下并发重连的竞态", Status: "sent", SentAt: &sent, Final: true}},
+					{Item: domain.Item{ID: "ca2", WorkID: work.ID, Order: 5, Kind: "assistant", Text: "已补充 `-race` 并发重连断言，全部 12 项用例通过。", Final: true}},
+				},
+			}
+		} else if board == "child-agent-running" {
+			a.preferences.CollapseLatestTools = false
+			a.model.Preferences.CollapseLatestTools = false
+			started := time.Now().Add(-19 * time.Second)
+			tools := 2
+			work.Title = "排查并发重连竞态"
+			work.Brief = "运行 transport 包竞态测试并定位重连时的锁顺序问题。"
+			work.State = "running"
+			work.Phase = "正在执行命令"
+			work.Model = "gpt-5.4"
+			work.Effort = "high"
+			work.StartedAt = &started
+			work.ToolUses = &tools
+			work.CanSteer = true
+			work.CanStop = true
+			work.SourceItemID = "tool-1"
+			a.model.WorkDetails[a.model.WorkKey(review.ID, work.ID)] = domain.WorkDetail{
+				SessionID: review.ID, Work: work, Items: []domain.WorkItem{
+					{Item: domain.Item{ID: "rt1", WorkID: work.ID, Order: 1, Kind: "reasoning", Presentation: "reasoning", Text: "先检查连接池读写锁顺序，再跑竞态测试。", Final: true}},
+					{Item: domain.Item{ID: "rt2", WorkID: work.ID, Order: 2, Kind: "tool", Presentation: "file-read", Name: "读取 internal/mobileclient/ssh_pool.go", Text: "func (p *SSHPool) Acquire()", Status: "completed", Final: true}},
+					{Item: domain.Item{ID: "rt3", WorkID: work.ID, Order: 3, Kind: "tool", Presentation: "command", Name: "go test -race ./internal/mobileclient/...", Text: "=== RUN TestSSHPoolReconnect\n--- PASS: TestSSHPoolReconnect (0.12s)", Status: "running", Final: false}},
+				},
+			}
 		}
 		if board == "background-task" {
 			work = a.model.Details[review.ID].Works[1]

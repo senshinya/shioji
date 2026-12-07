@@ -76,12 +76,16 @@ func (v *View) commandOutput(c *n.Context, t *n.Theme, item domain.Item, heading
 }
 
 func (v *View) commandOutputWithText(c *n.Context, t *n.Theme, item domain.Item, heading n.Element, display string, hasBody bool) {
+	v.commandOutputForWork(c, t, item, heading, "", display, hasBody)
+}
+
+func (v *View) commandOutputForWork(c *n.Context, t *n.Theme, item domain.Item, heading n.Element, workID, display string, hasBody bool) {
 	const height = 160
-	key := v.commandOutputKey(item.ID, "")
+	key := v.commandOutputKey(item.ID, workID)
 	// The heading exists before stdout does. Preserve the running state there,
 	// including a short command whose start/completion share one UI frame.
 	state := n.Local(heading, "command-output", func() commandOutputState {
-		arriving := v.toolArrivals != nil && v.toolArrivals.motions[item.ID] != nil
+		arriving := workID == "" && v.toolArrivals != nil && v.toolArrivals.motions[item.ID] != nil
 		return commandOutputState{text: display, following: arriving, open: hasBody && !v.Model.Collapsed[key]}
 	})
 	live := !item.Final && (item.Status == "running" || item.Status == "starting")
@@ -104,9 +108,7 @@ func (v *View) commandOutputWithText(c *n.Context, t *n.Theme, item domain.Item,
 	if open {
 		*retained = item
 	}
-	// Own the spacing inside the animated frame too, so a closed command
-	// leaves just its heading without a last-frame gap jump.
-	v.transcriptContentHeight(c, frame, open, open, 160*time.Millisecond, func() float32 {
+	build := func() float32 {
 		if display != "" {
 			n.Column(c).FillWidth().Padding(8, 0, 0, 0).Children(func() {
 				output := n.Scroll(c.Key("output:" + item.ID)).FillWidth().MaxHeight(height)
@@ -142,7 +144,9 @@ func (v *View) commandOutputWithText(c *n.Context, t *n.Theme, item domain.Item,
 				}
 				output.TrackScroll(&state.scroll).Children(func() {
 					text := n.RichText(c, spans...).Bind(&state.textHandle).FillWidth().Padding(8, 10).Background(codeSurface(t)).Radius(6).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
-					v.decoratePlainFind(c, text, item, &state.scroll)
+					if workID == "" {
+						v.decoratePlainFind(c, text, item, &state.scroll)
+					}
 				})
 				animation := motionAnimation(c, 160*time.Millisecond)
 				invalidate := c.Services().Invalidate
@@ -181,5 +185,12 @@ func (v *View) commandOutputWithText(c *n.Context, t *n.Theme, item domain.Item,
 			return v.activityResultContents(c.Key("command-details"), t, details, key, false, false)
 		}
 		return 0
-	})
+	}
+	// Own the spacing inside the animated frame too, so a closed command
+	// leaves just its heading without a last-frame gap jump.
+	if workID != "" {
+		animatedContentHeight(c, frame, open, 160*time.Millisecond, build)
+		return
+	}
+	v.transcriptContentHeight(c, frame, open, open, 160*time.Millisecond, build)
 }

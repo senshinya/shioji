@@ -44,6 +44,8 @@ type workDetailUI struct {
 	stopping          bool
 	markdown          markdown.Options
 	markdownTheme     markdown.Theme
+	toolMotions       map[string]*toolDisclosureMotion
+	toolSeen          map[string]bool
 }
 type workPanelUI struct {
 	selected, requested, scopeInput, scopeTurn string
@@ -576,11 +578,17 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 		if w.Effort != "" {
 			metadata = append(metadata, w.Effort)
 		}
+		if w.ToolUses != nil && *w.ToolUses > 0 {
+			metadata = append(metadata, fmt.Sprintf("%d 次工具", *w.ToolUses))
+		}
+		if w.TotalTokens != nil && *w.TotalTokens > 0 {
+			metadata = append(metadata, count(w.TotalTokens)+" tokens")
+		}
 		if duration := workDuration(w, c.Now()); duration != "" {
 			metadata = append(metadata, duration)
 		}
 		if len(metadata) > 0 {
-			n.Text(c, strings.Join(metadata, " · ")).FontSize(11).TextColor(t.TextMuted)
+			n.Text(c, strings.Join(metadata, " · ")).FontSize(11).FontFeatures("tnum").FixedLineHeight(18).TextColor(t.TextMuted)
 		}
 		prompt := w.Brief
 		if prompt == "" && kind == "agents" {
@@ -592,14 +600,14 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 					transcriptSymbol(c, commandActivityIcon(w.Brief), w.Brief, n.Font{Family: outputFont, Size: transcriptCaptionSize}, outputColor)
 					n.Text(c, commandPreview(w.Brief)).Label(w.Brief).Tooltip(w.Brief).ContextMenu(commandCopyMenu(c, w.Brief)).Grow(1).MinWidth(0).MaxLines(2).Ellipsis("…").Font(outputFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(outputColor).Selectable()
 				})
-			} else {
-				n.Text(c, prompt).AlignSelf(n.End).MaxWidth(width-24).FontSize(12).FixedLineHeight(20).Padding(8, 10).Radius(6).Background(userBubble(t)).Selectable()
+			} else if len(items) == 0 || items[0].Item.Kind != "user" || items[0].Item.Text != prompt {
+				v.childUserMessage(c, t, domain.Item{ID: "brief:" + w.ID, Kind: "user", Text: prompt, Status: "sent", Final: true}, width, nil, false)
 			}
 		}
 		if detail.History == nil && (detail.Truncated || kind == "background" && slices.ContainsFunc(detail.Items, func(entry domain.WorkItem) bool {
 			return entry.Item.Truncated
 		})) {
-			n.Text(c, "仅显示最近的输出").FontSize(11).TextColor(t.TextMuted)
+			n.Text(c, "仅显示最近的输出").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
 		}
 		if u.history != nil && u.history.before > 0 && failure != nil {
 			failure()
@@ -614,135 +622,61 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 			n.Text(c, label).FontSize(12).TextColor(t.TextMuted)
 		}
 	}
-	entry := func(entry domain.WorkItem) {
+	backgroundEntry := func(entry domain.WorkItem) {
 		item := entry.Item
-		if item.Kind == "assistant" && domain.HistorySpacer(item) {
-			return
-		}
-		stream := u.streams[item.ID]
-		if item.Kind == "assistant" && stream != nil && stream.live() && !c.Preferences().ReduceMotion && c.Now().Before(stream.revealAfter) {
-			c.After(stream.revealAfter.Sub(c.Now()))
-			return
-		}
-		block := n.Column(c.Key("work-item:" + item.ID)).FillWidth().Gap(6)
-		if kind == "background" {
-			block.Transition(resultBlockMotion(c))
-		}
+		block := n.Column(c.Key("work-item:" + item.ID)).FillWidth().Gap(6).Transition(resultBlockMotion(c))
 		block.Children(func() {
-			if item.Kind == "assistant" {
-
-				initialized := n.Local(n.Column(c.Key("mount")), "seeded", func() bool { return false })
-				streaming := stream != nil && stream.live() && (!item.Final || stream.changedAt.Equal(c.Now()) || stream.fresh())
-				if !*initialized && (stream == nil || !stream.fresh()) {
-					streaming = false
-				}
-				*initialized = true
-				if stream != nil {
-					stream.mount()
-				}
-				if c.Preferences().ReduceMotion || stream == nil || !stream.live() {
-					u.markdown.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-				} else {
-					u.markdown.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
-				}
-				if streaming {
-					markdown.Stream(c.Key("body"), item.Text, &u.markdown).FillWidth().FontSize(12)
-				} else {
-					markdown.View(c.Key("body"), item.Text, &u.markdown).FillWidth().FontSize(12)
-				}
-			} else if item.Kind == "user" {
-				bubble := n.Text(c, item.Text).AlignSelf(n.End).MaxWidth(width-24).FontSize(12).FixedLineHeight(20).Padding(8, 10).Radius(6).Background(userBubble(t)).Selectable()
-				u.input.messagePose(c, bubble, item.ID)
-			} else if item.Kind == "request" {
-				v.requestSource(c, t, receipts.attach(item), true, stream)
-			} else if item.Kind == "request_result" {
-				v.requestResultWithStream(c, t, item, stream, false)
-			} else if item.Presentation != "command" {
+			if item.Presentation != "command" {
 				item.ID = w.ID + "\x00" + item.ID
 				v.activityItem(c, t, item, false)
-			} else {
-				wrapper := n.Column(c.Key("command-content")).FillWidth()
-				if kind == "background" {
-					wrapper.Gap(6)
-				}
-				wrapper.Children(func() {
-					key := v.commandOutputKey(item.ID, w.ID)
-					outputText := conversationui.CommandOutputText(item)
-					hasOutput := outputText != ""
-					for _, part := range item.Parts {
-						hasOutput = hasOutput || part.Text != ""
-					}
-					if kind != "background" || w.Brief == "" && item.Name != "" {
-						info := conversationui.ParseToolTitle(item)
-						label := info.Full()
-						if label == "" {
-							label = "命令"
-						}
-						cmd := conversationui.ToolCommand(item)
-						accessibleLabel := label
-						if cmd != "" && info.Verb == "" && info.CodeTarget {
-							accessibleLabel = cmd
-						}
-						tooltip := info.Tooltip
-						if tooltip == "" {
-							tooltip = label
-						}
-						heading := n.ButtonBase(c.Key("command-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start).Label(accessibleLabel).Tooltip(tooltip).ContextMenu(commandCopyMenu(c, cmd))
-						heading.Children(func() {
-							n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
-								cmdIcon := commandActivityIcon(cmd)
-								if info.IconPresentation != "" {
-									cmdIcon = activityIcon(info.IconPresentation)
-								}
-								transcriptSymbol(c, cmdIcon, label, n.Font{Family: t.Font, Size: transcriptCaptionSize}, t.TextMuted)
-								title := n.Text(c, commandPreview(label)).Font(t.Font).FontSize(transcriptCaptionSize).FixedLineHeight(20).MinWidth(0).TextColor(toolTargetColor(t))
-								if info.Verb == "" && info.CodeTarget {
-									title.MaxLines(2).Ellipsis("…")
-								} else {
-									title.SingleLine().Ellipsis("…")
-								}
-								if hasOutput && kind != "background" {
-									angle := float32(0)
-									if v.Model.Collapsed[key] {
-										angle = -90
-									}
-									inlineSymbol(c.Key("command-chevron"), transcriptChevron, label, n.Font{Family: t.Font, Size: transcriptCaptionSize}, 14, t.TextMuted, angle).Shrink(0).Transition(resultBlockMotion(c))
-								}
-							})
-						})
-						if heading.Clicked() && kind != "background" {
-							v.Model.Collapsed[key] = !v.Model.Collapsed[key]
-						}
-					}
-					drawOutput := func(item domain.Item) {
-						n.Column(c).FillWidth().Gap(6).Children(func() {
-							text := conversationui.CommandOutputText(item)
-							if text != "" {
-								resultText(c.Key("output"), text, outputColor, func(e n.Element) { e.Font(outputFont).FontSize(11).FixedLineHeight(18).Selectable() })
-							}
-							for i, part := range item.Parts {
-								if part.Text != "" && part.Text != text {
-									resultText(c.Key(fmt.Sprint("part", i)), part.Text, t.TextMuted, func(e n.Element) { e.FontSize(12).Selectable() })
-								}
-							}
-						})
-					}
-					if kind == "background" {
-						drawOutput(item)
-						return
-					}
-					frame := n.Column(c.Key("command-output-frame")).FillWidth().Clip()
-					retained := n.Local(frame, "item", func() domain.Item { return item })
-					open := hasOutput && !v.Model.Collapsed[key]
-					if open {
-						*retained = item
-					}
-					animatedContentHeight(c, frame, open, 160*time.Millisecond, func() float32 {
-						n.Column(c).FillWidth().Padding(6, 0, 0, 0).Children(func() { drawOutput(*retained) })
-						return 0
-					})
-				})
+				return
 			}
+			wrapper := n.Column(c.Key("command-content")).FillWidth().Gap(6)
+			wrapper.Children(func() {
+				if w.Brief == "" && item.Name != "" {
+					info := conversationui.ParseToolTitle(item)
+					label := info.Full()
+					if label == "" {
+						label = "命令"
+					}
+					cmd := conversationui.ToolCommand(item)
+					accessibleLabel := label
+					if cmd != "" && info.Verb == "" && info.CodeTarget {
+						accessibleLabel = cmd
+					}
+					tooltip := info.Tooltip
+					if tooltip == "" {
+						tooltip = label
+					}
+					heading := n.ButtonBase(c.Key("command-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start).Label(accessibleLabel).Tooltip(tooltip).ContextMenu(commandCopyMenu(c, cmd))
+					heading.Children(func() {
+						n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
+							cmdIcon := commandActivityIcon(cmd)
+							if info.IconPresentation != "" {
+								cmdIcon = activityIcon(info.IconPresentation)
+							}
+							transcriptSymbol(c, cmdIcon, label, n.Font{Family: t.Font, Size: transcriptCaptionSize}, t.TextMuted)
+							title := n.Text(c, commandPreview(label)).Font(t.Font).FontSize(transcriptCaptionSize).FixedLineHeight(20).MinWidth(0).TextColor(toolTargetColor(t))
+							if info.Verb == "" && info.CodeTarget {
+								title.MaxLines(2).Ellipsis("…")
+							} else {
+								title.SingleLine().Ellipsis("…")
+							}
+						})
+					})
+				}
+				n.Column(c).FillWidth().Gap(6).Children(func() {
+					text := conversationui.CommandOutputText(item)
+					if text != "" {
+						resultText(c.Key("output"), text, outputColor, func(e n.Element) { e.Font(outputFont).FontSize(11).FixedLineHeight(18).Selectable() })
+					}
+					for i, part := range item.Parts {
+						if part.Text != "" && part.Text != text {
+							resultText(c.Key(fmt.Sprint("part", i)), part.Text, t.TextMuted, func(e n.Element) { e.FontSize(12).Selectable() })
+						}
+					}
+				})
+			})
 		})
 	}
 	failure = func() {
@@ -757,56 +691,18 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 			}
 		}
 	}
+	animation := motionAnimation(c, 160*time.Millisecond)
+	invalidate := c.Services().Invalidate
 	if kind == "background" {
 		port.Children(func() {
 			n.Column(c).FillWidth().Padding(8, 12, 12, 12).Gap(12).Children(func() {
 				header()
 				for _, item := range detail.Items {
-					entry(item)
+					backgroundEntry(item)
 				}
 				failure()
 			})
 		})
-	} else {
-		// Keep offscreen history out of width reflow, and preserve a reader's
-		// item anchor instead of retargeting an animated pixel offset each frame.
-		u.list.FollowEnd = true
-		u.list.FollowAnimation = nil
-		if !v.splitRoot().resizingInspector {
-			u.list.FollowAnimation = animationPointer(c, 160*time.Millisecond)
-		}
-		u.list.Key = func(row int) any {
-			if row == 0 {
-				return "header"
-			}
-			if row <= len(items) {
-				return "item:" + items[row-1].Item.ID
-			}
-			return "failure"
-		}
-		u.list.SkipAnchor = func(row int) bool { return row == 0 || row > len(items) }
-		rows := len(items) + 1
-		if u.error != "" && (u.history == nil || u.history.before == 0) {
-			rows++
-		}
-		port = n.List(c.Key("work-detail-output:"+w.ID), &u.list, rows, func(row int) {
-			n.Column(c).FillWidth().Padding(0, 12, 12, 12).Gap(12).Children(func() {
-				switch {
-				case row == 0:
-					n.Column(c).FillWidth().Padding(8, 0, 0, 0).Gap(12).Children(header)
-				case row <= len(items):
-					entry(items[row-1])
-				default:
-					failure()
-				}
-			})
-		}).FillWidth().FillHeight().Grow(1).Label(inspectorWorkName(kind) + "内容")
-		v.workHistoryScroll(c, port, w, u, detail)
-		u.following = u.list.FollowingEnd()
-	}
-	animation := motionAnimation(c, 160*time.Millisecond)
-	invalidate := c.Services().Invalidate
-	if kind == "background" {
 		port.DrawOver(func(_ *n.Painter, _ n.Rect) {
 			u.lastY = u.scroll.Y
 			if !u.following {
@@ -826,59 +722,171 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 				invalidate()
 			}
 		})
+	} else {
+		liveWork := w.Active() && v.Model.Connected && v.pendingWorkRequest(w) == nil
+		childRows, replyFooters, lastReplyID := v.projectChildWorkRows(c, w, u, items, detail.History, receipts, liveWork)
+		showFailure := u.error != "" && (u.history == nil || u.history.before == 0)
+		// Keep offscreen history out of width reflow, and preserve a reader's
+		// item anchor instead of retargeting an animated pixel offset each frame.
+		u.list.FollowEnd = true
+		u.list.FollowAnimation = nil
+		if !v.splitRoot().resizingInspector {
+			u.list.FollowAnimation = animationPointer(c, 160*time.Millisecond)
+		}
+		u.list.Key = func(row int) any {
+			if row == 0 {
+				return "header"
+			}
+			if row <= len(childRows) {
+				return childRows[row-1].key
+			}
+			return "failure"
+		}
+		u.list.SkipAnchor = func(row int) bool {
+			if row == 0 || row > len(childRows) {
+				return true
+			}
+			r := childRows[row-1]
+			return r.toolStatus || r.liveStatus
+		}
+		rowCount := len(childRows) + 1
+		if showFailure {
+			rowCount++
+		}
+		stage := n.Column(c.Key("work-transcript-stage:" + w.ID)).FillWidth().FillHeight().Grow(1).MinHeight(0)
+		stage.Children(func() {
+			port = n.List(c.Key("work-detail-output:"+w.ID), &u.list, rowCount, func(row int) {
+				if row == 0 {
+					bottom := float32(8)
+					if len(childRows) > 0 && (w.Brief != "" || w.Title != "") && (len(items) == 0 || items[0].Item.Kind != "user") {
+						bottom = 16
+					}
+					n.Column(c).FillWidth().Padding(8, 12, bottom, 12).Gap(8).ClipX().Children(header)
+					return
+				}
+				if row > len(childRows) {
+					n.Column(c).FillWidth().Padding(0, 12, 12, 12).Gap(8).ClipX().Children(failure)
+					return
+				}
+				entry := childRows[row-1]
+				bottom := float32(8)
+				if entry.item.Kind == "user" || entry.item.Kind == "command" {
+					bottom = 20
+				}
+				if entry.toolStatus || entry.liveStatus {
+					bottom = 4
+				} else if entry.toolTitle && entry.liveGroup {
+					bottom = 4 + 4*entry.toolReveal
+				}
+				if entry.item.Kind == "assistant" && row < len(childRows) {
+					next := childRows[row]
+					if next.group != "" || next.liveStatus || next.item.Kind == "request" || next.item.Presentation == "compaction" || domain.ReasoningSummary(next.item) {
+						bottom = v.bodyMetadataGap()
+					}
+				}
+				if row < len(childRows) && (childRows[row].item.Kind == "user" || childRows[row].item.Kind == "command") {
+					bottom = 20
+				}
+				if row == len(childRows) && !showFailure {
+					bottom = 12
+				}
+				n.Column(c).FillWidth().PaddingX(12).Children(func() {
+					content := n.Column(c).FillWidth().MinWidth(0).Gap(8).Padding(0, 0, bottom, 0).ClipX().Selectable()
+					if entry.toolParent != "" && !entry.toolStatus {
+						railX := float32(toolTimelineInset+toolGlyphSlot/2) - .5
+						hasNext := row < len(childRows) && childRows[row].toolParent == entry.toolParent && !childRows[row].toolStatus
+						content.Padding(0, 0, bottom, toolTimelineInset+toolGlyphSlot+toolTimelineGap).Draw(func(p *n.Painter, r n.Rect) {
+							if hasNext && r.H > 20 {
+								p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 20, W: 1, H: r.H - 20}, t.Border, 0)
+							}
+						})
+						if entry.opacity < 1 {
+							content.Opacity(entry.opacity)
+							if !v.reduceMotion {
+								content.Transform(n.Translation(0, -4*(1-entry.opacity)))
+							}
+						}
+					} else if entry.opacity < 1 {
+						content.Opacity(entry.opacity)
+					}
+					content.Children(func() {
+						switch {
+						case entry.toolTitle:
+							v.childToolGroupTitle(c, t, w, u, entry, row)
+						case entry.toolStatus || entry.liveStatus:
+							v.childLiveProgressLine(c, t, w, entry.opacity)
+						case entry.toolParent != "":
+							v.childToolTimelineItem(c, t, w, entry)
+						default:
+							v.childWorkEntry(c, t, w, u, entry.item, width, receipts, replyFooters, lastReplyID)
+						}
+					})
+				})
+			}).FillWidth().FillHeight().Grow(1).ScrollbarInsets(8, 0, 8, 0).Label(inspectorWorkName(kind) + "内容")
+			v.workHistoryScroll(c, port, w, u, detail)
+			u.following = u.list.FollowingEnd()
+			if !u.following && !u.list.AtEnd() {
+				v.childReturnToLatest(c, t, w, u, liveWork, animation)
+			}
+		})
 	}
-	n.Row(c.Key("work-detail-actions")).FillWidth().Shrink(0).Height(36).PaddingX(12).Gap(8).AlignItems(n.Center).Children(func() {
-		if w.SourceItemID != "" {
-			if control(c).Padding(3, 5).Children(func() {
-				inlineIconText(c, locateWorkIcon, "定位来源", n.Font{Family: t.Font, Size: 11}, 12, 5, t.TextMuted)
-			}).Clicked() {
-				v.locateWorkSource(c, w.SourceItemID)
-			}
-		}
-		n.Spacer(c).Grow(1)
-		if !u.following && (kind != "background" || u.scroll.MaxY > 0) {
-			if control(c).Padding(3, 5).Label("跟随最新输出").Children(func() {
-				inlineIconText(c, workDownIcon, "最新输出", n.Font{Family: t.Font, Size: 11}, 12, 5, t.TextMuted)
-			}).Clicked() {
-				u.following = true
-				u.target = -1
-				if kind != "background" {
-					u.list.ScrollToEnd(animation)
-				}
-			}
-		}
+	showActions := kind == "background" || w.SourceItemID != "" || (w.CanStop && w.Active())
+	if showActions {
+		actionHeight := float32(28)
+		actionPadBottom := float32(6)
 		if kind == "background" {
-			if iconButton(c, copyReplyIcon, "复制后台输出").Clicked() {
-				parts := []string{}
-				for _, entry := range detail.Items {
-					if entry.Item.Text != "" {
-						parts = append(parts, entry.Item.Text)
-					}
-				}
-				c.WriteClipboard(strings.Join(parts, "\n\n"))
-			}
+			actionHeight, actionPadBottom = 36, 0
 		}
-		if w.CanStop && w.Active() {
-			label := "停止"
-			if u.stopping {
-				label = "正在停止"
+		n.Row(c.Key("work-detail-actions")).FillWidth().Shrink(0).Height(actionHeight+actionPadBottom).Padding(0, 12, actionPadBottom, 12).Gap(8).AlignItems(n.Center).Children(func() {
+			if w.SourceItemID != "" {
+				if control(c).Padding(3, 5).Children(func() {
+					inlineIconText(c, locateWorkIcon, "定位来源", n.Font{Family: t.Font, Size: 11}, 12, 5, t.TextMuted)
+				}).Clicked() {
+					v.locateWorkSource(c, w.SourceItemID)
+				}
 			}
-			if control(c.Key("stop-work")).Padding(3, 6).Disabled(!v.Model.Connected || u.stopping).Label("停止" + inspectorWorkName(kind)).Children(func() {
-				n.Text(c.Key("caption"), label).FontSize(11).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 120*time.Millisecond)})
-			}).Clicked() {
-				u.stopping = true
-				sid := v.Model.SessionID
-				if !v.do(app.Job{Method: "session.work.stop", Input: protocol.WorkQuery{SessionID: sid, ID: w.ID}, Apply: func(_ *app.Model, _ json.RawMessage, err error) {
-					if err != nil && u.stopping {
+			n.Spacer(c).Grow(1)
+			if kind == "background" && !u.following && u.scroll.MaxY > 0 {
+				if control(c).Padding(3, 5).Label("跟随最新输出").Children(func() {
+					inlineIconText(c, workDownIcon, "最新输出", n.Font{Family: t.Font, Size: 11}, 12, 5, t.TextMuted)
+				}).Clicked() {
+					u.following = true
+					u.target = -1
+				}
+			}
+			if kind == "background" {
+				if iconButton(c, copyReplyIcon, "复制后台输出").Clicked() {
+					parts := []string{}
+					for _, entry := range detail.Items {
+						if entry.Item.Text != "" {
+							parts = append(parts, entry.Item.Text)
+						}
+					}
+					c.WriteClipboard(strings.Join(parts, "\n\n"))
+				}
+			}
+			if w.CanStop && w.Active() {
+				label := "停止"
+				if u.stopping {
+					label = "正在停止"
+				}
+				if control(c.Key("stop-work")).Padding(3, 6).Disabled(!v.Model.Connected || u.stopping).Label("停止" + inspectorWorkName(kind)).Children(func() {
+					n.Text(c.Key("caption"), label).FontSize(11).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 120*time.Millisecond)})
+				}).Clicked() {
+					u.stopping = true
+					sid := v.Model.SessionID
+					if !v.do(app.Job{Method: "session.work.stop", Input: protocol.WorkQuery{SessionID: sid, ID: w.ID}, Apply: func(_ *app.Model, _ json.RawMessage, err error) {
+						if err != nil && u.stopping {
+							u.stopping = false
+							u.error = err.Error()
+						}
+					}}) {
 						u.stopping = false
-						u.error = err.Error()
 					}
-				}}) {
-					u.stopping = false
 				}
 			}
-		}
-	})
+		})
+	}
 	if kind == "agents" {
 		v.workInput(c.Key("child-input:"+w.ID), t, w, u)
 	}

@@ -276,3 +276,24 @@ func TranscriptRows(items []domain.Item, turns []domain.Turn, atLatest bool, his
 	}
 	return rows
 }
+
+// WorkTranscriptRows groups consecutive tool calls and reasoning summaries in a
+// subagent's own transcript using the same ToolSpans boundary as main sessions.
+func WorkTranscriptRows(items []domain.Item, history *domain.HistoryWindow) []TranscriptRow {
+	rows := make([]TranscriptRow, 0, len(items))
+	spans := app.ToolSpans(items, history, transcriptSpacer)
+	for start := 0; start < len(items); {
+		if transcriptSpacer(items[start]) {
+			start++
+			continue
+		}
+		end := start + 1
+		span := spans[start]
+		if span.ID != "" {
+			end = span.End
+		}
+		rows = append(rows, TranscriptRow{First: start, End: end, tool: span})
+		start = end
+	}
+	return rows
+}

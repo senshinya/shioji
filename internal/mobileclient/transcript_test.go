@@ -487,3 +487,42 @@ func TestWorkContinuationPrecedesCompactionAndStaysVisible(t *testing.T) {
 	}
 }
 
+func TestWorkTranscriptRowsAndGroupsMatchSessionToolGrouping(t *testing.T) {
+	var timeline ToolTimeline
+	items := []domain.Item{
+		{ID: "r1", WorkID: "agent-1", Kind: "reasoning", Presentation: "reasoning", Text: "先检查测试目录", Final: true},
+		{ID: "t1", WorkID: "agent-1", Kind: "tool", Presentation: "file-read", Name: "读取 rotate.go", Status: "completed", Final: true},
+		{ID: "t2", WorkID: "agent-1", Kind: "tool", Presentation: "command", Name: "go test ./...", Status: "running", Final: false},
+	}
+	rows := WorkTranscriptRows(items, nil)
+	if len(rows) != 1 || rows[0].First != 0 || rows[0].End != 3 {
+		t.Fatalf("expected one grouped tool span, got %+v", rows)
+	}
+	groups := timeline.WorkGroups(items, rows, true, true, false)
+	g, ok := groups[0]
+	if !ok || g.Count != 2 || !g.Live || !g.Open || g.Outcome != "" {
+		t.Fatalf("running tail tool group should start open and live: %+v", g)
+	}
+
+	// Arriving assistant prose seals and folds the group once, matching main sessions.
+	items[2].Status, items[2].Final = "completed", true
+	items = append(items, domain.Item{ID: "a1", WorkID: "agent-1", Kind: "assistant", Text: "所有边界测试均通过。", Final: true})
+	rows = WorkTranscriptRows(items, nil)
+	if len(rows) != 2 {
+		t.Fatalf("expected tool group + assistant row, got %+v", rows)
+	}
+	groups = timeline.WorkGroups(items, rows, false, false, false)
+	g = groups[0]
+	if g.Live || g.Open || g.Outcome != ToolGroupCompleted {
+		t.Fatalf("sealed tool group should fold with completed outcome: %+v", g)
+	}
+
+	// Manual toggle reopens the folded group and persists across subsequent projections.
+	timeline.Toggle(g.Key)
+	groups = timeline.WorkGroups(items, rows, false, false, false)
+	if !groups[0].Open {
+		t.Fatalf("manual toggle should keep group open: %+v", groups[0])
+	}
+}
+
+

@@ -84,9 +84,9 @@ func (s *mobileChildInput) finish(a *mobileApp, confirmed bool) {
 	s.message = ""
 }
 
-func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, source domain.Session, work domain.WorkActivity) {
+func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, source domain.Session, work domain.WorkActivity, stopBusy bool, onStop func()) bool {
 	if work.Kind != "agent" {
-		return
+		return false
 	}
 	if s.busy && (s.controller != a.controller || s.epoch != a.model.ConnectionEpoch) {
 		s.busy = false
@@ -121,7 +121,7 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 				}
 			})
 		})
-		return
+		return false
 	}
 	mode, title := "", ""
 	switch {
@@ -147,13 +147,14 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 				}).PaddingX(0)
 			})
 		})
-		return
+		return false
 	}
+	handledStop := false
 	if mode != "" {
 		p := palette(c)
 		surface, geometry := mobileComposerSurface(c, s.draftKey, false, s.focused || s.draft != "", nil, nil)
 		surface.Children(func() {
-			textRight := (mobileTapSize(c) + 5) * (1 - geometry.ControlsProgress)
+			textRight := 12 + (mobileTapSize(c)+5-12)*(1-geometry.ControlsProgress)
 			ui.Column(c).Margin(geometry.TextTop, textRight, 0, 12).Padding(8, 4).Height(geometry.EditorHeight).Children(func() {
 				field := ui.TextAreaBase(c.Key("child-draft"), &s.draft).Label("补充给子 Agent").Placeholder("补充给子 Agent…").
 					Multiline(true).Fill().FontSize(bodyTextSize * c.Preferences().TextScale).TextColor(p.ink).PlaceholderColor(p.secondary).
@@ -186,17 +187,25 @@ func (s *mobileChildInput) view(a *mobileApp, c *ui.Context, w *mygo.Window, sou
 					c.AnimationFrame()
 				}
 			})
-			if mode != "" {
-				ui.Row(c).Absolute().Right(5).Top(geometry.ControlsY).Height(mobileTapSize(c)).Children(func() {
-					sendButton(c, title, sendSymbol, false, !s.ready || !a.model.Connected || strings.TrimSpace(s.draft) == "",
-						func() { s.submit(a, w, source, mode) }).KeepFocus()
-				})
+			canStop := work.Active() && work.CanStop && onStop != nil
+			if canStop {
+				handledStop = true
 			}
+			showStop := canStop && strings.TrimSpace(s.draft) == ""
+			ui.Row(c).Absolute().Right(5).Top(geometry.ControlsY).Height(mobileTapSize(c)).Children(func() {
+				if showStop {
+					sendButton(c.Key("child-action"), "停止任务", stopSymbol, false, stopBusy || !a.model.Connected, onStop).KeepFocus()
+				} else {
+					sendButton(c.Key("child-action"), title, sendSymbol, false, !s.ready || !a.model.Connected || strings.TrimSpace(s.draft) == "",
+						func() { s.submit(a, w, source, mode) }).KeepFocus()
+				}
+			})
 		})
 	}
 	if s.message != "" {
 		label(c, s.message, captionTextSize, palette(c).warning)
 	}
+	return handledStop
 }
 
 // A receipt lookup uses the original input. It never issues a new send.

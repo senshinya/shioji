@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -60,5 +61,63 @@ func workScrollMotion(c *ui.Context) ui.Animation {
 	if c.Preferences().ReduceMotion {
 		return ui.Animation{}
 	}
-	return ui.Smooth
+	return ui.Animation{Duration: 320 * time.Millisecond, Ease: mobileComposerMotionEase}
+}
+
+func mobileWorkLatestButton(c *ui.Context, dock ui.Element, list *ui.ListState, caption string, started *time.Time, live bool, onClick func()) {
+	p := palette(c)
+	button := mobileButton(c, "跟随最新输出", onClick).KeepFocus().Value(caption).AlignItems(ui.Center).Justify(ui.Center).
+		AttachTo(dock, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 4, 0).ZIndex(2).
+		Transition(mobileLiftFade(c, 160*time.Millisecond, 6))
+	const padding, gap, border = 10, 5, 1
+	font := mobileStatusFont(c, captionTextSize)
+	textWidth, _ := ui.ShapeText(caption, font, 0).Size()
+	width := 2*(padding+border) + textWidth + footerIconSize + gap
+	if live {
+		width += transcriptGlyphSlot + gap
+	}
+	target := max(float32(math.Ceil(float64(width))), mobileTapSize(c))
+	shown := button.AnimateTo("latest-width", target, mobileTitleMotion)
+	button.Width(shown)
+	if list != nil {
+		if pane := list.Bounds(c); pane.W > 0 {
+			button.MaxWidth(max(mobileTapSize(c), pane.W-2*pageInset))
+		}
+	}
+	button.Children(func() {
+		ink := p.secondary
+		lineHeight := mobileStatusLineHeight(font)
+		chip := ui.Row(c.Key("chip")).FillWidth().Height(max(28, lineHeight+6)).PaddingX(padding).
+			AlignItems(ui.Center).Justify(ui.Center).Radius(14).Background(p.floating).Border(border, p.floatingEdge).
+			PassThrough().Transition(ui.ElementTransition{Colors: true, Duration: mobilePanelTransition.Duration, Ease: ui.EaseOut})
+		chip.Children(func() {
+			line := c.Key("content")
+			row := ui.Row(line.Key(live)).MinWidth(0).Shrink(1).AlignItems(ui.Baseline).Gap(gap).PassThrough().Transition(mobileFeedbackFade(160 * time.Millisecond)).
+				Transform(ui.Translation(0, -inkCenterOffset(caption, font)))
+			var sweep *mobileToolSweep
+			if live {
+				phase := *ui.Local(row, "latest-sweep-start", c.Now)
+				if started != nil && !started.IsZero() {
+					phase = *started
+				}
+				sweep = newMobileToolSweep(line, row, phase)
+			}
+			row.Children(func() {
+				arrow := func() {
+					transcriptGlyph(line.Key("arrow"), caption, font, footerIconSize, footerIconSize, func(p *ui.Painter, r ui.Rect) {
+						paintCenteredSymbol(p, latestMobileSymbol, r, sweep.color(p, r, ink))
+					})
+				}
+				if live {
+					mobileToolStatusDot(line.Key("dot"), caption, font, sweep)
+				} else {
+					arrow()
+				}
+				sweep.caption(line.Key("caption"), caption, ui.ContentTransition{Animation: &ui.Animation{Duration: 160 * time.Millisecond}})
+				if live {
+					arrow()
+				}
+			})
+		})
+	})
 }

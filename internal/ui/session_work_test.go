@@ -279,6 +279,10 @@ func TestChildToolResourcesRenderNativeFile(t *testing.T) {
 	v.Model.WorkDetails[key] = d
 	ui.Click("查看子 Agent：检查边界条件")
 	ui.Advance(time.Second)
+	if err := ui.Click("1 次工具调用"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
 	ui.Click("生成审阅文件")
 	ui.Advance(time.Second)
 	if !ui.HasText("review.txt") {

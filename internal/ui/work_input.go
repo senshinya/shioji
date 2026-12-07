@@ -225,11 +225,15 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 		return
 	}
 	n.Column(c.Key("child-input-dock")).FillWidth().Shrink(0).Padding(0, 12, 12, 12).Gap(0).Children(func() {
+		bg := t.Background
+		if t.Dark {
+			bg = t.Surface
+		}
 		target := float32(28)
 		if s.open {
-			target = max(78, s.height)
+			target = max(82, s.height)
 		}
-		frame := n.Column(c.Key("child-input-frame")).FillWidth().Shrink(0).Clip().Radius(10).Background(t.Surface).Border(1, t.Border).Label("子 Agent 输入区")
+		frame := n.Column(c.Key("child-input-frame")).FillWidth().Shrink(0).Clip().Radius(14).Background(bg).Border(1, t.Border).Shadow(0, 4, 14, 0, n.RGBA(0, 0, 0, .04)).Label("子 Agent 输入区")
 		height := frame.AnimateTo("height", target, motionAnimation(c, 240*time.Millisecond))
 		frame.Height(height)
 		editing := s.open || height > 28.5
@@ -243,7 +247,7 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 			}
 			var field n.Element
 			if !editing {
-				trigger := n.ButtonBase(c.Key("open-child-input")).FillWidth().Height(26).PaddingX(8).Radius(8).Justify(n.Start).Label(label)
+				trigger := n.ButtonBase(c.Key("open-child-input")).FillWidth().Height(26).PaddingX(12).Radius(13).Justify(n.Start).Label(label)
 				trigger.Children(func() {
 					n.Spacer(c).Grow(1)
 					n.Icon(c, arrow).Size(14, 14).TextColor(t.TextMuted)
@@ -253,7 +257,7 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 					s.focus = true
 				}
 			} else {
-				content := n.Column(c.Key("child-editor-content")).Absolute().Left(0).Right(0).Top(0).Padding(8).Gap(0)
+				content := n.Column(c.Key("child-editor-content")).Absolute().Left(0).Right(0).Top(0).Padding(10, 12, 8, 12).Gap(4)
 				n.Inert(content, !s.open)
 				invalidate := c.Services().Invalidate
 				content.DrawOver(func(_ *n.Painter, r n.Rect) {
@@ -317,7 +321,8 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 						if disabled {
 							fill = subtle(t)
 						}
-						send := controlFeedback(c, n.ButtonBase(c.Key("send-child-input")), 14, true).Size(28, 28).Radius(14).Background(fill).TextColor(t.AccentText).Disabled(disabled).Label("发送给子 Agent")
+						send := controlFeedback(c, n.ButtonBase(c.Key("send-child-input")), 14, true).Size(28, 28).Radius(14).TextColor(t.AccentText).Disabled(disabled).Label("发送给子 Agent")
+						send.Background(send.AnimateColor("send-fill", fill, nonMotionAnimation(c, 140*time.Millisecond)))
 						send.Children(func() { n.Icon(c, arrow).Size(28.0*14/24, 28.0*14/24) })
 						if send.Clicked() {
 							v.sendChildInput(w, u, false)
@@ -334,11 +339,11 @@ func (v *View) workInput(c *n.Context, t *n.Theme, w domain.WorkActivity, u *wor
 			prompt := n.Text(c.Key("child-input-prompt"), promptText).Absolute().Right(32).Height(20).SingleLine().Font(t.Font).FontSize(12).FixedLineHeight(20).PassThrough().Role(n.RoleNone).Label("子 Agent 输入提示")
 			font := n.Font{Family: t.Font, Size: 12, Weight: 400}
 			// Center ink in the bordered 26-DIP interior; the open position
-			// matches the editor's 8-DIP inset and 2-DIP horizontal text padding.
-			x, y := float32(8), (float32(28)-2-20)/2+inlineCenterOffset(label, font)
+			// matches the editor's 10-DIP top / 12-DIP horizontal inset and 2-DIP field padding.
+			x, y := float32(12), (float32(28)-2-20)/2+inlineCenterOffset(label, font)
 			color := t.TextMuted
 			if s.open {
-				x, y, color = 10, 8, subtle(t)
+				x, y, color = 14, 10, subtle(t)
 			}
 			prompt.Left(prompt.AnimateTo("x", x, motionAnimation(c, 240*time.Millisecond))).Top(prompt.AnimateTo("y", y, motionAnimation(c, 240*time.Millisecond))).TextColor(prompt.AnimateColor("color", color, motionAnimation(c, 240*time.Millisecond)))
 			if editing && (s.draft != "" || field.Composing()) {
