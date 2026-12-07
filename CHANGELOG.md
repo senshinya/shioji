@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-07
+
+[源码](https://github.com/senshinya/shioji/tree/v0.18.0) · [与上一正式版 v0.17.2 比较](https://github.com/senshinya/shioji/compare/v0.17.2...v0.18.0)
+
+### Added
+
+- 多 Agent 编排支持将任务委派给独立子会话，并汇总进度和结果。macOS、iPhone 和 iPad 都可以在主会话中查看编排状态，并打开可访问的子会话。
+- 新增团队 Skill，可从 `/` 菜单选用内置模板，也可在 Skill 管理中创建、编辑或停用团队 Skill。
+- Agent Profile 支持设置系统提示词和用途说明，运行配置菜单可直接选择 Profile。
+
+### Fixed
+
+- 统一 macOS 和 iOS 的子 Agent 详情与会话详情样式，改善 iPhone 和 iPad 的 SSH 重连及会话历史加载。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。使用编排功能需要更新客户端和所属设备的执行服务。本版使用协议 2.71，数据库迁移到 schema 19。
+
 ## [0.17.2] - 2026-12-07
 
 [源码](https://github.com/senshinya/shioji/tree/v0.17.2) · [与上一正式版 v0.17.1 比较](https://github.com/senshinya/shioji/compare/v0.17.1...v0.17.2)
