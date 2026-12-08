@@ -84,6 +84,7 @@ final class WindowController: ScreenController {
     /// Allow content to start immediately below the inline bar's controls.
     /// The remaining transparent bar space overlaps the content.
     var compactInlineBar = false
+    var preparePushFromRoot: ((UINavigationController) -> (() -> Void)?)?
     var alongsideReturnToRoot: ((UINavigationController, any UIViewControllerTransitionCoordinator) -> Void)?
 
     override func loadView() {
@@ -245,7 +246,11 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         if let i = nav.viewControllers.firstIndex(of: over), i < nav.viewControllers.count - 1 {
             nav.setViewControllers(Array(nav.viewControllers[...i]), animated: false)
         }
+        let finish = animated && nav.viewControllers.count == 1 ? c.preparePushFromRoot?(nav) : nil
         nav.pushViewController(c, animated: animated)
+        if let finish, nav.transitionCoordinator?.animate(alongsideTransition: { _ in }, completion: { _ in finish() }) != true {
+            finish()
+        }
     }
 
     func pop(_ w: HostWindow, animated: Bool) {

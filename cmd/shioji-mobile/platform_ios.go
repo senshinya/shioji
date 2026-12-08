@@ -371,13 +371,13 @@ func (a *mobileApp) openPreviewRoute() {
 }
 
 type nativePageOptions struct {
-	Window            uintptr `json:"window"`
-	Title             string  `json:"title,omitempty"`
-	Subtitle          string  `json:"subtitle,omitempty"`
-	InlineScope       bool    `json:"inlineScope,omitempty"`
-	Commit            bool    `json:"commit,omitempty"`
-	ReduceMotion      bool    `json:"reduceMotion,omitempty"`
-	SlideTabBarOnBack bool    `json:"slideTabBarOnBack,omitempty"`
+	Window              uintptr `json:"window"`
+	Title               string  `json:"title,omitempty"`
+	Subtitle            string  `json:"subtitle,omitempty"`
+	InlineScope         bool    `json:"inlineScope,omitempty"`
+	Commit              bool    `json:"commit,omitempty"`
+	ReduceMotion        bool    `json:"reduceMotion,omitempty"`
+	SlideTabBarWithRoot bool    `json:"slideTabBarWithRoot,omitempty"`
 }
 
 func (a *mobileApp) configureNativePage(page *mygo.Window, options nativePageOptions, done func(error)) {

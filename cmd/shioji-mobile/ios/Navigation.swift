@@ -111,7 +111,10 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "configurePage":
             if let id = args["window"] as? Int, let page = controller(id) {
                 page.hidesBottomBarWhenPushed = true
-                if args["slideTabBarOnBack"] as? Bool == true, let screen = page as? WindowController {
+                if args["slideTabBarWithRoot"] as? Bool == true, let screen = page as? WindowController {
+                    screen.preparePushFromRoot = { [weak self] nav in
+                        self?.prepareDepartingTabBar(in: nav)
+                    }
                     screen.alongsideReturnToRoot = { [weak self] nav, transition in
                         self?.returnTabBarWithPage(in: nav, alongside: transition)
                     }
@@ -878,6 +881,42 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
             tabs.tabBar.isHidden = hidden
         }
         split?.view.setNeedsLayout()
+    }
+
+    private func prepareDepartingTabBar(in nav: UINavigationController) -> (() -> Void)? {
+        guard !effectiveReduceMotion, let tabs, tabs.selectedViewController === nav,
+              tabs.traitCollection.userInterfaceIdiom == .phone,
+              let page = nav.topViewController?.viewIfLoaded else { return nil }
+        returningTabBar?.finish()
+        let bar = tabs.tabBar
+        guard let window = bar.window, page.window === window, !bar.isHidden else { return nil }
+        let frame = window.convert(bar.bounds, from: bar).intersection(window.bounds)
+        guard !frame.isEmpty else { return nil }
+        let format = UIGraphicsImageRendererFormat.default()
+        format.preferredRange = .standard
+        var captured = false
+        let image = UIGraphicsImageRenderer(size: frame.size, format: format).image { _ in
+            captured = window.drawHierarchy(in: window.bounds.offsetBy(dx: -frame.minX, dy: -frame.minY),
+                                            afterScreenUpdates: true)
+        }
+        guard captured else { return nil }
+        let snapshot = UIImageView(image: image)
+        snapshot.frame = page.convert(frame, from: window)
+        snapshot.isUserInteractionEnabled = false
+        snapshot.accessibilityElementsHidden = true
+        // The original tab bar stays in UIKit's hierarchy to keep its safe-area behavior.
+        // The snapshot travels with the page and disappears underneath the detail.
+        let restingAlpha = bar.alpha
+        UIView.performWithoutAnimation {
+            page.addSubview(snapshot)
+            bar.alpha = 0
+        }
+        return {
+            UIView.performWithoutAnimation {
+                snapshot.removeFromSuperview()
+                bar.alpha = restingAlpha
+            }
+        }
     }
 
     private func returnTabBarWithPage(in nav: UINavigationController, alongside transition: any UIViewControllerTransitionCoordinator) {
