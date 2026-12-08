@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"shioji/internal/domain"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -76,13 +77,44 @@ func (s *Store) Enqueue(in domain.Submission) (domain.Operation, error) {
 	if err != nil {
 		return none, err
 	}
-	if len(q.Items) >= 32 {
-		return none, errors.New("queue is full (32 messages)")
-	}
+	isOrchWakeup := strings.HasPrefix(in.OperationID, "orch-wakeup-")
 	input := in
-	input.OperationID = domain.NewID()
+	if isOrchWakeup {
+		input.OperationID = "orch-wakeup-" + domain.NewID()
+	} else {
+		input.OperationID = domain.NewID()
+	}
 	input.Git = domain.GitChoice{}
-	q.Items = append(q.Items, domain.QueueItem{ID: in.OperationID, Input: input})
+	nextItem := domain.QueueItem{ID: in.OperationID, Input: input}
+	if isOrchWakeup {
+		// Coalesce unreserved orchestration wakeups in place so repeated child
+		// updates never stack duplicate auto-continue turns ahead of or behind
+		// user-authored queued messages.
+		replaced := false
+		filtered := make([]domain.QueueItem, 0, len(q.Items)+1)
+		for _, item := range q.Items {
+			if strings.HasPrefix(item.ID, "orch-wakeup-") && !item.State.Reserved() {
+				if !replaced {
+					filtered = append(filtered, nextItem)
+					replaced = true
+				}
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		if !replaced {
+			if len(filtered) >= 32 {
+				return none, errors.New("queue is full (32 messages)")
+			}
+			filtered = append(filtered, nextItem)
+		}
+		q.Items = filtered
+	} else {
+		if len(q.Items) >= 32 {
+			return none, errors.New("queue is full (32 messages)")
+		}
+		q.Items = append(q.Items, nextItem)
+	}
 	q.Revision++
 	if len(blob(q)) > 384<<10 {
 		return none, errors.New("queue content exceeds 384 KiB")

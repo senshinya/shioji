@@ -31,9 +31,9 @@ func (v *View) delegatedHarnessLabel(ch domain.DelegatedChild) string {
 
 func delegatedStatusColor(t *n.Theme, state string) n.Color {
 	switch state {
-	case domain.DelegatedStateRunning, domain.DelegatedStateStarting:
+	case domain.DelegatedStateRunning, domain.DelegatedStateStarting, "interim", "progress":
 		return t.Success
-	case domain.DelegatedStateApproval, domain.DelegatedStateWaiting:
+	case domain.DelegatedStateApproval, domain.DelegatedStateWaiting, "blocked":
 		return t.Warning
 	case domain.DelegatedStateFailed, domain.DelegatedStateCircuitBroken:
 		return t.Danger
@@ -48,8 +48,12 @@ func delegatedStateLabel(state string) string {
 		return "启动中"
 	case domain.DelegatedStateRunning:
 		return "运行中"
+	case "interim", "progress":
+		return "进行中"
 	case domain.DelegatedStateWaiting:
 		return "等待中"
+	case "blocked":
+		return "已阻塞"
 	case domain.DelegatedStateApproval:
 		return "待审批"
 	case domain.DelegatedStateCompleted:

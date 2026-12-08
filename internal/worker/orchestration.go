@@ -648,7 +648,7 @@ func (s *Server) orchestrationReport(in domain.OrchestrationReportInput) error {
 		child.CompletedAt = &now
 	case "blocked":
 		state = domain.DelegatedStateWaiting
-		reportState = "interim"
+		reportState = "blocked"
 	}
 	child.State = state
 	saved, err := s.store.UpsertDelegatedChild(child)
@@ -657,6 +657,34 @@ func (s *Server) orchestrationReport(in domain.OrchestrationReportInput) error {
 	}
 	s.enqueueDelegationReport(saved, reportState, strings.TrimSpace(in.PendingWork), strings.TrimSpace(in.Summary))
 	return nil
+}
+
+// notifyDelegatedChildRunning syncs a watched child projection back to running
+// when a new turn begins (e.g. after background-work tracking, queued follow-up,
+// or unblocking). Guards against races with fast completions by checking live
+// session activity before writing.
+func (s *Server) notifyDelegatedChildRunning(childSessionID string) {
+	child, err := s.store.DelegatedChildBySession(s.store.DeviceID(), childSessionID)
+	if err != nil || child.Detached {
+		return
+	}
+	watches, wErr := s.store.ActiveWatchesForChild(s.store.DeviceID(), childSessionID)
+	if wErr != nil || len(watches) == 0 {
+		return
+	}
+	sess, err := s.store.SessionRecord(childSessionID)
+	if err != nil || !sess.Status.Active() {
+		return
+	}
+	if child.State == domain.DelegatedStateRunning && child.Phase != "后台任务运行中" {
+		return
+	}
+	now := time.Now().UTC()
+	child.State = domain.DelegatedStateRunning
+	child.Phase = "执行中"
+	child.CompletedAt = nil
+	child.LastConfirmedAt = &now
+	_, _ = s.store.UpsertDelegatedChild(child)
 }
 
 // notifyDelegatedChildSettled updates child projection, trips circuit breaker on
@@ -689,14 +717,22 @@ func (s *Server) notifyDelegatedChildSettled(childSessionID string, status domai
 	}
 	now := time.Now().UTC()
 	hasBg, _ := s.store.HasActiveWork(childSessionID)
+	if status == domain.ExecutionCompleted && hasBg {
+		// The child finished an intermediate inference turn while its own
+		// background subagents/commands are still running. Keep tracking
+		// quietly as running without emitting spurious parent wakeups.
+		child.State = domain.DelegatedStateRunning
+		child.Phase = "后台任务运行中"
+		if summary != "" {
+			child.Latest = summary
+		}
+		child.LastConfirmedAt = &now
+		_, _ = s.store.UpsertDelegatedChild(child)
+		return
+	}
 	reportState := "completed"
 	pendingWork := ""
-	if hasBg {
-		reportState = "interim"
-		pendingWork = "background_work"
-		child.State = domain.DelegatedStateWaiting
-		child.Phase = "推理轮次结束，后台任务仍在运行（继续追踪）"
-	} else if status == domain.ExecutionInterrupted {
+	if status == domain.ExecutionInterrupted {
 		reportState = "stopped"
 		child.State = domain.DelegatedStateStopped
 		child.CompletedAt = &now
@@ -772,9 +808,11 @@ func (s *Server) flushDelegationBatch(parentID string, entries []domain.Delegati
 			hasNonStopped = true
 		case "stopped":
 			settledIDs = append(settledIDs, ev.ChildSessionID)
-		case "interim":
+		case "blocked":
 			needsAttention = true
 			hasNonStopped = true
+		case "interim":
+			// Informational progress milestone; do not wake the parent early.
 		}
 	}
 	if len(settledIDs) > 0 {
@@ -865,18 +903,23 @@ func (s *Server) wakeParentAfterDelegationBatch(parentID string, latest []domain
 	for _, ev := range latest {
 		writeEntry(ev.Title, ev.ChildSessionID, ev.HarnessID, ev.Branch, ev.State, ev.Summary)
 	}
-	if remainingCount == 0 {
-		if all, err := s.store.DelegatedChildren(parentID); err == nil {
-			for _, ch := range all {
-				if ch.Detached || ch.State == domain.DelegatedStateStopped {
+	if all, err := s.store.DelegatedChildren(parentID); err == nil {
+		for _, ch := range all {
+			if ch.Detached || ch.State == domain.DelegatedStateStopped {
+				continue
+			}
+			if remainingCount > 0 {
+				switch ch.State {
+				case domain.DelegatedStateCompleted, domain.DelegatedStateFailed, domain.DelegatedStateCircuitBroken, domain.DelegatedStateWaiting:
+				default:
 					continue
 				}
-				summary := ch.Latest
-				if summary == "" && !ch.Remote {
-					summary = s.store.LatestAssistantSummary(ch.SessionID, 600)
-				}
-				writeEntry(ch.Title, ch.SessionID, ch.HarnessID, ch.Branch, string(ch.State), summary)
 			}
+			summary := ch.Latest
+			if summary == "" && !ch.Remote {
+				summary = s.store.LatestAssistantSummary(ch.SessionID, 600)
+			}
+			writeEntry(ch.Title, ch.SessionID, ch.HarnessID, ch.Branch, string(ch.State), summary)
 		}
 	}
 

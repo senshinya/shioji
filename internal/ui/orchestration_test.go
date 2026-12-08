@@ -232,6 +232,25 @@ func TestOrderDelegatedChildrenFreezesOnHover(t *testing.T) {
 	}
 }
 
+func TestDelegatedStateLabelHandlesInterimAndBlocked(t *testing.T) {
+	cases := map[string]string{
+		"interim":                         "进行中",
+		"progress":                        "进行中",
+		"blocked":                         "已阻塞",
+		domain.DelegatedStateRunning:      "运行中",
+		domain.DelegatedStateWaiting:      "等待中",
+		domain.DelegatedStateCompleted:    "已完成",
+		domain.DelegatedStateFailed:       "失败",
+		domain.DelegatedStateStopped:      "已停止",
+		domain.DelegatedStateCircuitBroken: "已熔断",
+	}
+	for state, want := range cases {
+		if got := delegatedStateLabel(state); got != want {
+			t.Errorf("delegatedStateLabel(%q) = %q, want %q", state, got, want)
+		}
+	}
+}
+
 func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
 	dir, err := os.MkdirTemp("", "sh-orch-refresh-")
 	if err != nil {

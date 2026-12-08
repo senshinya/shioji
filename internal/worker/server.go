@@ -1988,9 +1988,13 @@ func (s *Server) onEvent(e domain.Event) error {
 		s.wakeRecovery()
 		s.wakeQueue()
 	}
-	if err == nil && e.Turn != nil && e.Turn.Presentation != "compaction" &&
-		(e.Turn.Status == domain.ExecutionCompleted || e.Turn.Status == domain.ExecutionFailed || e.Turn.Status == domain.ExecutionInterrupted) {
-		go s.notifyDelegatedChildSettled(e.SessionID, e.Turn.Status, e.Turn.Error)
+	if err == nil && e.Turn != nil && e.Turn.Presentation != "compaction" {
+		switch e.Turn.Status {
+		case domain.ExecutionRunning, domain.ExecutionStarting:
+			go s.notifyDelegatedChildRunning(e.SessionID)
+		case domain.ExecutionCompleted, domain.ExecutionFailed, domain.ExecutionInterrupted:
+			go s.notifyDelegatedChildSettled(e.SessionID, e.Turn.Status, e.Turn.Error)
+		}
 	}
 	return err
 }

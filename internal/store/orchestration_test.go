@@ -181,3 +181,60 @@ func TestOrchestrationBreakerDetachAndRuntimeIdleDecoupling(t *testing.T) {
 		t.Fatalf("expected 0 active watches after detach, got %d err=%v", len(watches), err)
 	}
 }
+
+func TestEnqueueCoalescesUnreservedOrchWakeupsAndPreservesPrefix(t *testing.T) {
+	st, ws, parent := openOrchestrationTestStore(t)
+
+	// User queues a regular message first.
+	if _, err := st.Enqueue(domain.Submission{
+		OperationID: "user-q-1",
+		WorkspaceID: ws.ID,
+		SessionID:   parent.ID,
+		HarnessID:   parent.HarnessID,
+		Text:        "user follow-up",
+		Config:      parent.Config,
+	}); err != nil {
+		t.Fatalf("enqueue user item: %v", err)
+	}
+
+	// Repeated orchestration wakeups coalesce in place without duplicating or touching user items.
+	if _, err := st.Enqueue(domain.Submission{
+		OperationID: "orch-wakeup-first",
+		WorkspaceID: ws.ID,
+		SessionID:   parent.ID,
+		HarnessID:   parent.HarnessID,
+		Title:       "受管子会话进展汇报，自动继续",
+		Text:        "[子会话进展汇报] first",
+		Config:      parent.Config,
+	}); err != nil {
+		t.Fatalf("enqueue first wakeup: %v", err)
+	}
+	if _, err := st.Enqueue(domain.Submission{
+		OperationID: "orch-wakeup-second",
+		WorkspaceID: ws.ID,
+		SessionID:   parent.ID,
+		HarnessID:   parent.HarnessID,
+		Title:       "全部受管子会话已完成，自动继续",
+		Text:        "[子会话完成汇总] final",
+		Config:      parent.Config,
+	}); err != nil {
+		t.Fatalf("enqueue second wakeup: %v", err)
+	}
+
+	q, err := st.Queue(parent.ID)
+	if err != nil {
+		t.Fatalf("read queue: %v", err)
+	}
+	if len(q.Items) != 2 {
+		t.Fatalf("expected 2 queued items (1 user + 1 coalesced wakeup), got %d: %+v", len(q.Items), q.Items)
+	}
+	if q.Items[0].ID != "user-q-1" || q.Items[0].Input.Text != "user follow-up" {
+		t.Fatalf("expected user item preserved first, got %+v", q.Items[0])
+	}
+	if q.Items[1].ID != "orch-wakeup-second" || q.Items[1].Input.Text != "[子会话完成汇总] final" {
+		t.Fatalf("expected latest coalesced wakeup second, got %+v", q.Items[1])
+	}
+	if !strings.HasPrefix(q.Items[1].Input.OperationID, "orch-wakeup-") {
+		t.Fatalf("expected queued wakeup dispatch OperationID to preserve orch-wakeup- prefix, got %q", q.Items[1].Input.OperationID)
+	}
+}
