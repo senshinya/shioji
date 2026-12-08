@@ -199,9 +199,10 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 		v.toolArrivals = nil
 		v.replyStreams = nil
 		if replace {
+			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == p.session
 			if q.AroundID != "" {
 				v.historyTarget = q.AroundID
-			} else if state := v.lists[p.session]; state != nil {
+			} else if state := v.lists[p.session]; state != nil && !pendingForkGlide {
 				state.ScrollToEnd()
 			}
 		}

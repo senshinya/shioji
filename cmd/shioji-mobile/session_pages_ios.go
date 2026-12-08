@@ -826,11 +826,16 @@ func (a *mobileApp) finishFork(parent *mygo.Window, source domain.Session, op do
 	a.openSessionFrom(parent, op.Session.ID)
 }
 
+func mobileForkRoundMarker(item domain.Item) bool {
+	return item.Kind == "user" ||
+		item.Kind == "activity" && (item.Presentation == domain.WorkContinuationPresentation || item.Presentation == domain.GoalContinuationPresentation)
+}
+
 func (a *mobileApp) seedForkHistory(op domain.HistoryOperation, source domain.SessionDetail) {
 	if a.model.Details[op.Session.ID].HasLoadedHistory() ||
 		source.Session.ID != op.Source.ID || source.Session.ThreadID != op.Source.ThreadID ||
 		source.Session.Revision != op.Source.Revision || !source.HasLoadedHistory() || source.HasMore ||
-		source.History != nil && (source.History.Invalidated || source.History.Older || source.History.Newer) {
+		source.History != nil && source.History.Invalidated {
 		return
 	}
 	target := a.sessionByID(op.Session.ID)
@@ -848,15 +853,37 @@ func (a *mobileApp) seedForkHistory(op domain.HistoryOperation, source domain.Se
 			detail.Turns = append(detail.Turns, turn)
 		}
 	}
+	if op.TurnID != "" && !kept[op.TurnID] {
+		return
+	}
+	hasTargetMarker := op.TurnID == ""
 	for _, item := range source.Items {
 		if kept[item.TurnID] {
 			detail.Items = append(detail.Items, item)
+			if item.TurnID == op.TurnID && mobileForkRoundMarker(item) {
+				hasTargetMarker = true
+			}
 		}
 	}
 	if len(detail.Items) == 0 {
 		return
 	}
+	if source.History != nil && source.History.Older {
+		if !mobileForkRoundMarker(detail.Items[0]) || !hasTargetMarker {
+			return
+		}
+	}
 	detail.HistoryLoaded = true
+	if source.History != nil {
+		first, last := detail.Items[0].Order, detail.Items[len(detail.Items)-1].Order
+		h := &domain.HistoryWindow{First: first, Last: last, Older: source.History.Older, Newer: false}
+		for _, g := range source.History.Groups {
+			if g.First >= first && g.Last <= last {
+				h.Groups = append(h.Groups, g)
+			}
+		}
+		detail.History = h
+	}
 	for _, request := range source.Requests {
 		if kept[request.TurnID] && !request.State.AwaitingResolution() {
 			request.SessionID = target.ID

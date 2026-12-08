@@ -209,7 +209,11 @@ func (v *View) anchorHistoryRows(c *n.Context, state *n.ListState, rows []transc
 					// Keep the sending anchor's eventual end-following behavior.
 					state.AnchorRow(i+1, *m.anchorY)
 				} else {
-					state.ScrollToEndFromRow(i+1, *m.anchorY, motionAnimation(c, 260*time.Millisecond))
+					glide := n.Animation{Duration: 320 * time.Millisecond, Ease: composerDescentEase}
+					if c.Preferences().ReduceMotion {
+						glide = n.Animation{}
+					}
+					state.ScrollToEndFromRow(i+1, *m.anchorY, glide)
 				}
 			}
 			m.handOff()
@@ -225,11 +229,12 @@ func (v *View) anchorHistoryRows(c *n.Context, state *n.ListState, rows []transc
 					}
 				}
 				m.pinSource()
-			} else if m.in.Restart && !m.targetAnchored() && m.anchorY != nil {
-				// Hand the replacement the position after end clamping, rather
-				// than restoring the blank space removed with the old suffix.
-				if bounds, ok := v.historyRowBounds[row.key]; ok {
-					*m.anchorY = bounds.Y
+			} else if !m.targetAnchored() {
+				// Keep the handoff aligned with the row's latest on-screen Y
+				// after end clamping or user scrolling while the RPC is in flight.
+				if bounds, ok := v.historyRowBounds[row.key]; ok && bounds.H > 0 {
+					y := bounds.Y
+					m.anchorY = &y
 				}
 			}
 			if m.in.Restart && m.phase >= historyCollapsing && m.anchor == historyAnchorSource {
@@ -240,6 +245,11 @@ func (v *View) anchorHistoryRows(c *n.Context, state *n.ListState, rows []transc
 			}
 		}
 	}
+}
+
+func forkRoundMarker(item domain.Item) bool {
+	return item.Kind == "user" ||
+		item.Kind == "activity" && (item.Presentation == domain.WorkContinuationPresentation || item.Presentation == domain.GoalContinuationPresentation)
 }
 
 func (v *View) seedHistoryFork(op domain.HistoryOperation) {
@@ -254,9 +264,7 @@ func (v *View) seedHistoryFork(op domain.HistoryOperation) {
 	if source.Session.ID != op.Source.ID || source.Session.ThreadID != op.Source.ThreadID || source.Session.Revision != op.Source.Revision {
 		return
 	}
-	// The receipt proves the source revision, but a paged window can omit
-	// items from retained turns on either side of the window.
-	if !source.HasLoadedHistory() || source.HasMore || source.History != nil && (source.History.Older || source.History.Newer) {
+	if !source.HasLoadedHistory() || source.HasMore || source.History != nil && source.History.Invalidated {
 		return
 	}
 	detail := domain.SessionDetail{Session: op.Session, Queue: domain.QueueState{SessionID: op.Session.ID}, HasMore: source.HasMore}
@@ -278,13 +286,41 @@ func (v *View) seedHistoryFork(op domain.HistoryOperation) {
 			detail.Turns = append(detail.Turns, turn)
 		}
 	}
+	if op.TurnID != "" && !kept[op.TurnID] {
+		return
+	}
+	hasTargetMarker := op.TurnID == ""
 	for _, item := range source.Items {
 		if kept[item.TurnID] {
 			detail.Items = append(detail.Items, item)
+			if item.TurnID == op.TurnID && forkRoundMarker(item) {
+				hasTargetMarker = true
+			}
+		}
+	}
+	if len(detail.Items) == 0 {
+		return
+	}
+	// A paged source window that omits earlier items can still seed the branch
+	// seamlessly when it starts at a complete round boundary and includes the
+	// forked turn's own start; a single truncated tail item waits for history.
+	if source.History != nil && source.History.Older {
+		if !forkRoundMarker(detail.Items[0]) || !hasTargetMarker {
+			return
 		}
 	}
 	// A worker-confirmed fork can display its verified prefix immediately.
-	detail.HistoryLoaded = len(detail.Items) > 0
+	detail.HistoryLoaded = true
+	if source.History != nil {
+		first, last := detail.Items[0].Order, detail.Items[len(detail.Items)-1].Order
+		h := &domain.HistoryWindow{First: first, Last: last, Older: source.History.Older, Newer: false}
+		for _, g := range source.History.Groups {
+			if g.First >= first && g.Last <= last {
+				h.Groups = append(h.Groups, g)
+			}
+		}
+		detail.History = h
+	}
 	for _, request := range source.Requests {
 		if kept[request.TurnID] && !request.State.AwaitingResolution() {
 			request.SessionID = op.Session.ID

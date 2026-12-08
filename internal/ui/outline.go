@@ -329,13 +329,34 @@ func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock
 	if !newer && (state.AtEnd() || state.FollowingEnd()) || v.Model.HistoryEdits[v.Model.SessionID].ItemID != "" {
 		return
 	}
-	v.splitRoot().returnToLatestVisible = true
+	forkOpacity := float32(1)
+	forking := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.in.SessionID == v.Model.SessionID
+	if forking {
+		if v.reduceMotion {
+			return
+		}
+		elapsed := c.Now().Sub(v.historyExit.started)
+		p := min(float32(elapsed)/float32(historyForkFadeDuration), 1)
+		if p >= 1 {
+			return
+		}
+		forkOpacity = 1 - n.EaseOut(max(p, 0))
+		c.AnimationFrame()
+	} else {
+		v.splitRoot().returnToLatestVisible = true
+	}
 	motion := fadeMotion(c, 160*time.Millisecond)
 	if !c.Preferences().ReduceMotion {
 		motion.Enter.Y, motion.Exit.Y = 4, 4
 	}
+	if forking {
+		motion.Exit = nil
+	}
 	button := control(c.Key("return-to-latest"), 14).KeepFocus().Height(28).PaddingX(10).Clip().Radius(14).Background(raised(t)).Border(1, t.Border.Alpha(.65)).
 		Label("回到最新").Tooltip("回到最新消息").AttachTo(dock, n.AnchorTop, n.AnchorBottom).Margin(0, 0, 12, 0).Transition(motion)
+	if forking {
+		button.IgnoreInput(true).Opacity(forkOpacity)
+	}
 	color := textHoverColor(c, button, t.TextMuted)
 	width := float32(20) // Horizontal capsule insets; child glyphs keep natural widths.
 	button.Children(func() {

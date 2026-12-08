@@ -759,17 +759,19 @@ func TestForkFadesSuffixAndGlidesFromSelectedReplyToLatest(t *testing.T) {
 	for _, scenario := range []struct {
 		name       string
 		scrollable bool
+		paged      bool
 	}{
 		{name: "short"},
 		{name: "scrollable", scrollable: true},
+		{name: "paged", scrollable: true, paged: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			checkForkGlide(t, scenario.name, scenario.scrollable)
+			checkForkGlide(t, scenario.name, scenario.scrollable, scenario.paged)
 		})
 	}
 }
 
-func checkForkGlide(t *testing.T, name string, scrollable bool) {
+func checkForkGlide(t *testing.T, name string, scrollable, paged bool) {
 	t.Helper()
 	v, ui, _ := historyFixture()
 	v.Model.Readiness.Capabilities.Fork = true
@@ -779,11 +781,19 @@ func checkForkGlide(t *testing.T, name string, scrollable bool) {
 	}
 	d.Items = append(d.Items, domain.Item{ID: "later", TurnID: "later-turn", Kind: "assistant", Order: 3, Text: strings.Repeat("Later context\n\n", 30), Final: true})
 	d.Turns = append(d.Turns, domain.Turn{ID: "later-turn", Order: 1, Status: "completed"})
+	if paged {
+		d.History = &domain.HistoryWindow{First: 1, Last: 3, Older: true, Newer: true}
+	}
 	v.Model.Details["s"] = d
 	ui.Frame()
 	ui.Advance(time.Second)
 	v.lists["s"].KeepRowWithinContent(3, 270)
 	ui.Frame()
+	if scrollable {
+		if _, ok := ui.Find("回到最新"); !ok {
+			t.Fatal("expected return-to-latest indicator when scrolled up before fork")
+		}
+	}
 	before, _ := ui.Find("回复信息")
 	if err := ui.Click("从这里分叉"); err != nil {
 		t.Fatal(err)
@@ -798,6 +808,9 @@ func checkForkGlide(t *testing.T, name string, scrollable bool) {
 		}
 	}
 	ui.Advance(time.Second)
+	if _, ok := ui.Find("回到最新"); ok {
+		t.Fatal("return-to-latest indicator remained visible after fork suffix faded")
+	}
 	for len(v.Controller.Jobs) > 0 {
 		j := <-v.Controller.Jobs
 		if j.Method == "session.fork" {
@@ -816,10 +829,19 @@ func checkForkGlide(t *testing.T, name string, scrollable bool) {
 	data, _ := json.Marshal(domain.HistoryOperation{ID: in.OperationID, Input: in, Source: d.Session, Session: branch, State: "complete", KeepOrder: 0})
 	sent.Apply(v.Model, data, nil)
 	ui.Frame()
+	if paged {
+		seeded := v.Model.Details["branch"]
+		if seeded.History == nil || !seeded.History.Older || seeded.History.Newer {
+			t.Fatalf("paged fork did not preserve Older=true Newer=false window: %+v", seeded.History)
+		}
+	}
 	first, ok := ui.Find("回复信息")
 	saveNativeSkillImage(t, ui, "fork-"+name+"-first-frame.png")
 	if !ok || v.Model.SessionID != "branch" || math.Abs(float64(first.Y-before.Y)) > 1 {
 		t.Fatal("fork did not start from the selected reply", before, first, v.Model.SessionID)
+	}
+	if _, ok := ui.Find("回到最新"); ok {
+		t.Fatal("return-to-latest indicator flashed during fork glide")
 	}
 	ui.Advance(120 * time.Millisecond)
 	ui.Frame()

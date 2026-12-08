@@ -89,7 +89,8 @@ func (v *View) syncSessionLoading(c *n.Context) {
 	}
 	if ready {
 		if s.ready.IsZero() {
-			if list := v.lists[m.SessionID]; list != nil {
+			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == m.SessionID && !v.historyExit.targetAnchored()
+			if list := v.lists[m.SessionID]; list != nil && !pendingForkGlide {
 				list.ScrollToEnd()
 			}
 		}
