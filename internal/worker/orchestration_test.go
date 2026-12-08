@@ -277,3 +277,132 @@ func TestWorkerOrchestrationOverProtocolRPC(t *testing.T) {
 	}
 	_ = protocol.OrchestrationMinor
 }
+
+func TestWorkerOrchestrationAutoWakesParentOnceAllSiblingsSettle(t *testing.T) {
+	_, client, _ := startServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Shorten coalescer window for deterministic test speed.
+	pol, err := client.OrchestrationPolicy(ctx)
+	if err != nil {
+		t.Fatalf("policy: %v", err)
+	}
+	pol.CoalesceQuietMS = 200
+	pol.CoalesceMaxMS = 600
+	if _, err := client.SaveOrchestrationPolicy(ctx, pol); err != nil {
+		t.Fatalf("save policy: %v", err)
+	}
+
+	rts, err := client.OrchestrationRuntimes(ctx, "", "")
+	if err != nil || len(rts) == 0 {
+		t.Fatalf("runtimes: %v", err)
+	}
+	repo := t.TempDir()
+	var ws domain.Workspace
+	if err := client.Call(ctx, "workspace.create", protocol.WorkspaceInput{Name: "wake-ws", Folders: []string{repo}}, &ws); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
+	// Start parent session and wait for its first turn to complete so parent is idle.
+	var op domain.Operation
+	if err := client.Call(ctx, "session.submit", protocol.SubmissionInput{
+		Submission: domain.Submission{
+			OperationID: "op-wake-parent",
+			WorkspaceID: ws.ID,
+			HarnessID:   "codex",
+			Text:        "run two reviewers",
+			Config:      domain.RunConfig{Model: rts[0].DefaultModel, Permission: "default"},
+		},
+	}, &op); err != nil {
+		t.Fatalf("submit parent: %v", err)
+	}
+	parentID := op.SessionID
+	waitParentIdle := func(minTurns int) domain.SessionDetail {
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			var d domain.SessionDetail
+			if err := client.Call(ctx, "session", protocol.SessionQuery{ID: parentID, Limit: 100}, &d); err == nil {
+				if len(d.Turns) >= minTurns && d.Session.Status == domain.ExecutionCompleted {
+					return d
+				}
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		var d domain.SessionDetail
+		_ = client.Call(ctx, "session", protocol.SessionQuery{ID: parentID, Limit: 100}, &d)
+		t.Fatalf("parent did not settle with >=%d turns (status=%s turns=%d items=%d)", minTurns, d.Session.Status, len(d.Turns), len(d.Items))
+		return d
+	}
+	before := waitParentIdle(1)
+	turnsBefore := len(before.Turns)
+
+	// Delegate two sibling children.
+	c1, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
+		ClientOperationID: "op-wake-c1",
+		ParentSessionID:   parentID,
+		Title:             "Reviewer-A",
+		HarnessID:         "codex",
+		Isolation:         domain.IsolationShared,
+		Permission:        "read-only",
+		Prompt:            "review part A",
+	})
+	if err != nil {
+		t.Fatalf("delegate c1: %v", err)
+	}
+	c2, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
+		ClientOperationID: "op-wake-c2",
+		ParentSessionID:   parentID,
+		Title:             "Reviewer-B",
+		HarnessID:         "codex",
+		Isolation:         domain.IsolationShared,
+		Permission:        "read-only",
+		Prompt:            "review part B",
+	})
+	if err != nil {
+		t.Fatalf("delegate c2: %v", err)
+	}
+
+	// Both stub children complete automatically, triggering notifyDelegatedChildSettled,
+	// settling both watches, flushing the batch report, and waking up the idle parent
+	// for a continuation synthesis turn containing both children's summaries.
+	after := waitParentIdle(turnsBefore + 1)
+	var sawWakeupInput bool
+	for _, it := range after.Items {
+		if it.Kind == "activity" && it.Presentation == domain.WorkContinuationPresentation &&
+			strings.Contains(it.Text, "[子会话完成汇总]") &&
+			strings.Contains(it.Text, c1.Child.SessionID) && strings.Contains(it.Text, c2.Child.SessionID) {
+			sawWakeupInput = true
+			break
+		}
+	}
+	if !sawWakeupInput {
+		t.Fatalf("expected quiet WorkContinuationPresentation parent wake-up referencing both children (%s, %s); items=%+v", c1.Child.SessionID, c2.Child.SessionID, after.Items)
+	}
+
+	// Verify orch_inspect(childSessionId) returns ONLY the matching child plus its latest
+	// assistant output (not all sibling metadata and not truncated by a first-20 query),
+	// and orch_send(mode="queue") on an idle completed child resumes it and triggers a Round-2 wake-up!
+	insp, err := client.OrchestrationInspect(ctx, domain.OrchestrationInspectQuery{
+		ParentSessionID: parentID,
+		ChildSessionID:  c1.Child.SessionID,
+		MaxBytes:        16384,
+	})
+	if err != nil || strings.TrimSpace(insp.Detail) == "" || len(insp.Children) != 1 || insp.Children[0].SessionID != c1.Child.SessionID {
+		t.Fatalf("expected single-child orch_inspect detail for %s, got %+v err=%v", c1.Child.SessionID, insp, err)
+	}
+	turnsBeforeRound2 := len(after.Turns)
+	if err := client.OrchestrationSend(ctx, domain.OrchestrationSendInput{
+		ClientOperationID: "op-wake-c1-r2",
+		ParentSessionID:   parentID,
+		ChildSessionID:    c1.Child.SessionID,
+		Mode:              "queue",
+		Text:              "round 2 follow-up on existing child",
+	}); err != nil {
+		t.Fatalf("orch_send round 2 on idle child failed: %v", err)
+	}
+	afterR2 := waitParentIdle(turnsBeforeRound2 + 1)
+	if len(afterR2.Turns) <= turnsBeforeRound2 {
+		t.Fatalf("expected parent to auto-wake after child round 2 settled; turns=%d", len(afterR2.Turns))
+	}
+}

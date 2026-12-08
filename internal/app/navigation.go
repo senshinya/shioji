@@ -123,7 +123,7 @@ func (m *Model) promoteNavigationSession(id string) {
 		return
 	}
 	session, workspace, ok := m.navigationSession(ref)
-	if !ok || session.Archived || workspace.Archived {
+	if !ok || session.Archived || workspace.Archived || session.Lineage.IsDelegated() {
 		return
 	}
 	m.ObserveNavigation()

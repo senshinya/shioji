@@ -36,16 +36,26 @@ func BrowseSessionCatalog(catalog domain.Snapshot, scope WorkspaceLocation, arch
 			workspaces[workspace.ID] = workspace
 		}
 	}
+	parentByChild := make(map[string]string)
+	for _, session := range catalog.Sessions {
+		if session.Lineage.IsDelegated() && session.Lineage.ParentSessionID != "" {
+			parentByChild[session.ID] = session.Lineage.ParentSessionID
+		}
+	}
 	requests := make(map[string]int)
 	for _, request := range catalog.PendingRequests {
 		if request.State == "" || request.State.AwaitingResolution() {
 			requests[request.SessionID]++
+			if parentID := parentByChild[request.SessionID]; parentID != "" {
+				requests[parentID]++
+			}
 		}
 	}
 	var rows []SessionCatalogEntry
 	for _, session := range catalog.Sessions {
 		workspace, ok := workspaces[session.WorkspaceID]
 		if !ok || session.ID == "" || (workspace.Archived || session.Archived) != archived ||
+			(!archived && session.Lineage.IsDelegated()) ||
 			(session.Context.DeviceID != "" && session.Context.DeviceID != catalog.DeviceID) {
 			continue
 		}

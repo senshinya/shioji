@@ -417,7 +417,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 		ref := app.SessionLocation{DeviceID: w.DeviceID, WorkspaceID: w.ID, SessionID: s.ID}
 		sessions[ref] = s
 		operation := v.pendingArchiveChange(s.WorkspaceID, s.ID)
-		shown[ref] = !w.Archived && !s.Archived && (operation == nil || !operation.archived)
+		shown[ref] = !w.Archived && !s.Archived && !s.Lineage.IsDelegated() && (operation == nil || !operation.archived)
 		presence[ref] = v.navigationPresence(c, "session:"+s.ID, shown[ref])
 		if grouping == app.NavigationGroupWorkspace && v.collapsedWorkspaces[w.ID] && shown[ref] {
 			pending[w.ID] += v.pendingCount(s.ID)
@@ -831,7 +831,18 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 		}
 	}
 	archiveOpen := v.archive != nil && v.archive.open
-	selected := !archiveOpen && !v.schedulePageOpen() && s.ID == v.focusedSessionID() && !v.devices && v.workspaceEditor == nil
+	focusedID := v.focusedSessionID()
+	selected := !archiveOpen && !v.schedulePageOpen() && !v.devices && v.workspaceEditor == nil && s.ID == focusedID
+	if !selected && !archiveOpen && !v.schedulePageOpen() && !v.devices && v.workspaceEditor == nil && focusedID != "" {
+		// While viewing a delegated child (which stays hidden from top-level sidebar
+		// rows), keep its owning parent row highlighted for clear orientation.
+		for _, cur := range m.Snapshot.Sessions {
+			if cur.ID == focusedID && cur.Lineage.IsDelegated() && cur.Lineage.ParentSessionID == s.ID {
+				selected = true
+				break
+			}
+		}
+	}
 	if finishing {
 		c.AnimationFrame()
 	}

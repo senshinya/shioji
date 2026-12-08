@@ -224,6 +224,8 @@ type transcriptItemSnap struct {
 	refPosPtr                          *domain.ReferencePosition
 	skillCount                         int
 	skillPtr                           *domain.SkillReference
+	delegationGroup                    *domain.DelegationGroup
+	delegationReport                   *domain.DelegationBatchReport
 }
 
 func makeTranscriptItemSnap(item domain.Item) transcriptItemSnap {
@@ -260,6 +262,8 @@ func makeTranscriptItemSnap(item domain.Item) transcriptItemSnap {
 		refPosPtr:        unsafe.SliceData(item.ReferencePositions),
 		skillCount:       len(item.Skills),
 		skillPtr:         unsafe.SliceData(item.Skills),
+		delegationGroup:  item.DelegationGroup,
+		delegationReport: item.DelegationReport,
 	}
 	if item.ExitCode != nil {
 		s.hasExitCode = true
@@ -357,6 +361,9 @@ func transcriptItemMatchesMeta(item domain.Item, s *transcriptItemSnap) bool {
 		if (sn.AfterTokens != nil) != s.hasAfterTokens || (s.hasAfterTokens && *sn.AfterTokens != s.afterTokens) {
 			return false
 		}
+	}
+	if item.DelegationGroup != s.delegationGroup || item.DelegationReport != s.delegationReport {
+		return false
 	}
 	if len(item.Attachments) != s.attachmentCount || unsafe.SliceData(item.Attachments) != s.attachmentPtr ||
 		len(item.Questions) != s.questionCount || unsafe.SliceData(item.Questions) != s.questionPtr ||

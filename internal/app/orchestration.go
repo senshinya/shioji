@@ -67,7 +67,7 @@ func (m *Model) DelegatedChildren(parentSessionID string) []domain.DelegatedChil
 	}
 	devID := m.Snapshot.DeviceID
 	for _, s := range m.Snapshot.Sessions {
-		if s.Lineage == nil || s.Lineage.ParentSessionID != parentSessionID {
+		if s.Archived || s.Lineage == nil || s.Lineage.ParentSessionID != parentSessionID {
 			continue
 		}
 		key := devID + ":" + s.ID
@@ -437,10 +437,27 @@ func (m *Model) ClearFinishedDelegatedChildrenJob(connID, parentSessionID string
 		ConnectionID: connID,
 		Method:       "orchestration.clear_finished",
 		Input:        domain.OrchestrationClearFinishedInput{ParentSessionID: parentSessionID},
-		Apply: func(_ *Model, raw json.RawMessage, err error) {
+		Apply: func(model *Model, raw json.RawMessage, err error) {
 			var res domain.OrchestrationClearFinishedResult
 			if err == nil && len(raw) > 0 {
 				err = json.Unmarshal(raw, &res)
+			}
+			if err == nil && len(res.Cleared) > 0 && model != nil {
+				clearedSet := make(map[string]bool, len(res.Cleared))
+				for _, cid := range res.Cleared {
+					clearedSet[cid] = true
+				}
+				if detail, ok := model.Details[parentSessionID]; ok {
+					detail.DelegatedChildren = slices.DeleteFunc(detail.DelegatedChildren, func(ch domain.DelegatedChild) bool {
+						return clearedSet[ch.SessionID]
+					})
+					model.Details[parentSessionID] = detail
+				}
+				for i := range model.Snapshot.Sessions {
+					if clearedSet[model.Snapshot.Sessions[i].ID] {
+						model.Snapshot.Sessions[i].Archived = true
+					}
+				}
 			}
 			if onDone != nil {
 				onDone(res, err)

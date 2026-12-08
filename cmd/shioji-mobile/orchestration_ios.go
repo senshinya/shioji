@@ -32,6 +32,24 @@ func mobileDelegatedStateText(state string) string {
 	}
 }
 
+func (a *mobileApp) mobileDelegatedHarnessLabel(ch domain.DelegatedChild) string {
+	id := strings.TrimSpace(ch.ProfileID)
+	if id == "" {
+		id = strings.TrimSpace(ch.HarnessID)
+	}
+	if id != "" {
+		for _, info := range a.model.Readiness.Harnesses {
+			if info.ID == id && strings.TrimSpace(info.Name) != "" {
+				return strings.TrimSpace(info.Name)
+			}
+		}
+	}
+	if strings.TrimSpace(ch.Model) != "" {
+		return strings.TrimSpace(ch.Model)
+	}
+	return strings.TrimSpace(ch.HarnessID)
+}
+
 func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid string) bool {
 	children := a.model.DelegatedChildren(sid)
 	if len(children) == 0 {
@@ -51,14 +69,14 @@ func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid s
 			if finished > 0 && (a.controller != nil || a.preview) {
 				action(c.Key("clear-finished"), fmt.Sprintf("清理已完成 (%d)", finished), func() {
 					if a.controller != nil {
-						a.controller.Do(a.model.ClearFinishedDelegatedChildrenJob(a.model.ActiveConnection, sid, nil))
+						a.controller.Do(a.model.ClearFinishedDelegatedChildrenJob(a.model.ConnectionID(), sid, nil))
 					}
 				}).Label(fmt.Sprintf("清理已完成 (%d)", finished)).PaddingX(2)
 			}
 		})
 		for _, ch := range children {
 			ch := ch
-			subtitle := strings.TrimSpace(ch.HarnessID)
+			subtitle := a.mobileDelegatedHarnessLabel(ch)
 			if ch.Remote && ch.DeviceName != "" {
 				if subtitle != "" {
 					subtitle += " · " + ch.DeviceName
@@ -102,8 +120,8 @@ func (a *mobileApp) openDelegatedChildDetail(parent *mygo.Window, ch domain.Dele
 				parentTitle = ps.Title
 			}
 			scopeParts := []string{}
-			if ch.HarnessID != "" {
-				scopeParts = append(scopeParts, ch.HarnessID)
+			if hLabel := a.mobileDelegatedHarnessLabel(ch); hLabel != "" {
+				scopeParts = append(scopeParts, hLabel)
 			}
 			if ch.Branch != "" {
 				scopeParts = append(scopeParts, ch.Branch)
@@ -162,7 +180,7 @@ func (a *mobileApp) openDelegatedChildActions(parent *mygo.Window, ch domain.Del
 			if ch.Remote && ch.DeviceName != "" {
 				deviceLabel = ch.DeviceName
 			}
-			mobileMessage(c, fmt.Sprintf("设备：%s · Agent：%s · 权限上限：%s", deviceLabel, ch.HarnessID, ch.Permission))
+			mobileMessage(c, fmt.Sprintf("设备：%s · Agent：%s · 权限上限：%s", deviceLabel, a.mobileDelegatedHarnessLabel(ch), ch.Permission))
 			if ch.Branch != "" {
 				mobileMessage(c, fmt.Sprintf("分支 / 隔离：%s（%s）", ch.Branch, ch.Isolation))
 			}
@@ -190,14 +208,14 @@ func (a *mobileApp) openDelegatedChildActions(parent *mygo.Window, ch domain.Del
 			if ch.CircuitBroken && (a.controller != nil || a.preview) {
 				immediate("reset-breaker", "重置熔断并重试", moreSymbol, func() {
 					if a.controller != nil {
-						a.controller.Do(a.model.ResetDelegatedBreakerJob(a.model.ActiveConnection, ch.ParentSessionID, ch.SessionID, false, nil))
+						a.controller.Do(a.model.ResetDelegatedBreakerJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
 					}
 				})
 			}
 			if ch.Active() && (a.controller != nil || a.preview) {
 				immediate("stop-child", "停止此子会话", closeSymbol, func() {
 					if a.controller != nil {
-						a.controller.Do(a.model.StopDelegatedChildJob(a.model.ActiveConnection, ch.ParentSessionID, ch.SessionID, false, nil))
+						a.controller.Do(a.model.StopDelegatedChildJob(a.model.ConnectionID(), ch.ParentSessionID, ch.SessionID, false, nil))
 					}
 				})
 			}

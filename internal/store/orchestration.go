@@ -398,6 +398,73 @@ func (s *Store) ActiveWatchesForParent(parentSessionID string) ([]domain.Delegat
 	)
 }
 
+// SettleDelegationWatches transitions active watches for the given child session
+// IDs under parentSessionID into a terminal state ("settled" or "cancelled").
+func (s *Store) SettleDelegationWatches(parentSessionID string, childSessionIDs []string, state string) error {
+	if parentSessionID == "" || len(childSessionIDs) == 0 {
+		return nil
+	}
+	if state == "" {
+		state = "settled"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, cid := range childSessionIDs {
+		if cid == "" {
+			continue
+		}
+		if _, err := s.db.Exec(
+			"UPDATE delegation_watches SET state=?, body=json_set(body,'$.state',?,'$.updatedAt',?) WHERE parent_session_id=? AND child_session_id=? AND state IN ('watching','interim')",
+			state, state, now, parentSessionID, cid,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LatestAssistantSummary returns a bounded plain-text excerpt of the session's
+// most recent non-empty assistant reply for automatic parent handoff summaries.
+func (s *Store) LatestAssistantSummary(sessionID string, maxRunes int) string {
+	if sessionID == "" {
+		return ""
+	}
+	if maxRunes <= 0 {
+		maxRunes = 600
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		"SELECT body FROM items WHERE session_id=? AND json_extract(body,'$.kind')='assistant' ORDER BY position DESC LIMIT 8",
+		sessionID,
+	)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		var item domain.Item
+		if err := unmarshalJSON(raw, &item); err != nil {
+			continue
+		}
+		text := strings.TrimSpace(item.Text)
+		if text == "" {
+			continue
+		}
+		runes := []rune(text)
+		if len(runes) > maxRunes {
+			return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+		}
+		return text
+	}
+	return ""
+}
+
 func (s *Store) RecordDelegatedChildFailure(childDeviceID, childSessionID, reason string) (domain.DelegatedChild, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -550,8 +617,31 @@ func (s *Store) DetachDelegatedSession(sessionID string, revision int64) (domain
 	return sess, nil
 }
 
+// ActiveOrLatestTurnID returns the session's currently active non-compaction
+// turn ID, falling back to its most recent turn ID if all turns have settled.
+func (s *Store) ActiveOrLatestTurnID(sessionID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var id string
+	if err := s.db.QueryRow(
+		`SELECT id FROM turns WHERE session_id=? AND COALESCE(json_extract(body,'$.presentation'),'')<>'compaction' AND json_extract(body,'$.status') IN ('starting','running') ORDER BY rowid DESC LIMIT 1`,
+		sessionID,
+	).Scan(&id); err == nil && id != "" {
+		return id
+	}
+	if err := s.db.QueryRow(
+		`SELECT id FROM turns WHERE session_id=? AND COALESCE(json_extract(body,'$.presentation'),'')<>'compaction' ORDER BY rowid DESC LIMIT 1`,
+		sessionID,
+	).Scan(&id); err == nil {
+		return id
+	}
+	return ""
+}
+
 // AppendStructuredItem persists a worker-owned structured item (e.g.
 // delegation_group or delegation_batch_report) without touching user drafts.
+// Updating an existing item ID preserves its persisted position/Order and TurnID
+// so in-place updates never corrupt transcript ordering or force re-layout.
 func (s *Store) AppendStructuredItem(sessionID string, item domain.Item) (domain.Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -563,16 +653,29 @@ func (s *Store) AppendStructuredItem(sessionID string, item domain.Item) (domain
 	if item.ID == "" {
 		item.ID = domain.NewID()
 	}
-	var maxPos int64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(position), 0) FROM items WHERE session_id=?", sessionID).Scan(&maxPos); err != nil {
+	var pos int64
+	var existingBody []byte
+	err = tx.QueryRow("SELECT position, body FROM items WHERE session_id=? AND id=?", sessionID, item.ID).Scan(&pos, &existingBody)
+	if errors.Is(err, sql.ErrNoRows) {
+		var maxPos int64
+		if err := tx.QueryRow("SELECT COALESCE(MAX(position), 0) FROM items WHERE session_id=?", sessionID).Scan(&maxPos); err != nil {
+			return domain.Item{}, err
+		}
+		pos = maxPos + 1
+	} else if err != nil {
 		return domain.Item{}, err
+	} else if item.TurnID == "" && len(existingBody) > 0 {
+		var prev domain.Item
+		if unmarshalJSON(existingBody, &prev) == nil && prev.TurnID != "" {
+			item.TurnID = prev.TurnID
+		}
 	}
-	item.Order = maxPos + 1
+	item.Order = pos
 	item.Final = true
 	if _, err := tx.Exec("INSERT OR REPLACE INTO items(session_id, id, position, body) VALUES(?, ?, ?, ?)", sessionID, item.ID, item.Order, blob(item)); err != nil {
 		return domain.Item{}, err
 	}
-	if _, err := journal(tx, domain.Event{Type: "item", SessionID: sessionID, ItemID: item.ID, Item: &item}); err != nil {
+	if _, err := journal(tx, domain.Event{Type: "item.upsert", SessionID: sessionID, ItemID: item.ID, Item: &item}); err != nil {
 		return domain.Item{}, err
 	}
 	if err := s.commit(tx); err != nil {

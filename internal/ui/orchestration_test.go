@@ -1,13 +1,74 @@
 package ui
 
 import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/harness"
+	"shioji/internal/protocol"
+	"shioji/internal/store"
+	"shioji/internal/worker"
 )
+
+type orchStubAdapter struct{}
+
+func (orchStubAdapter) Descriptor() domain.HarnessDescriptor {
+	return domain.HarnessDescriptor{ID: "codex", Name: "Codex", Icon: "codex"}
+}
+func (orchStubAdapter) Start(_ context.Context, _ harness.StartOptions) (harness.Runtime, error) {
+	return &orchStubRuntime{done: make(chan struct{})}, nil
+}
+
+type orchStubRuntime struct{ done chan struct{} }
+
+func (r *orchStubRuntime) Readiness() domain.Readiness {
+	return domain.Readiness{
+		State:       domain.RuntimeReady,
+		HarnessID:   "codex",
+		Models:      []domain.Model{{ID: "gpt-5.4", Name: "GPT-5.4", Default: true}},
+		Permissions: []string{"read-only", "default", "auto-approve", "yolo"},
+	}
+}
+func (r *orchStubRuntime) Validate(domain.RunConfig) error                  { return nil }
+func (r *orchStubRuntime) Create(context.Context, domain.Session) (string, error) { return "thr-" + domain.NewID(), nil }
+func (r *orchStubRuntime) Resume(context.Context, domain.Session) error     { return nil }
+func (r *orchStubRuntime) Submit(context.Context, domain.Session, string, harness.TurnInput) (string, error) {
+	return "turn-" + domain.NewID(), nil
+}
+func (r *orchStubRuntime) Steer(context.Context, domain.Session, string, string, harness.TurnInput) error {
+	return nil
+}
+func (r *orchStubRuntime) Respond(domain.Answer) error                       { return nil }
+func (r *orchStubRuntime) Interrupt(context.Context, domain.Session, string) error { return nil }
+func (r *orchStubRuntime) Inspect(context.Context, domain.Session) (domain.RecoveryHistory, error) {
+	return domain.RecoveryHistory{}, nil
+}
+func (r *orchStubRuntime) Observes(domain.Session) bool { return true }
+func (r *orchStubRuntime) PrepareHistory(context.Context, domain.Session, harness.HistoryBoundary) (string, error) {
+	return "", harness.Unsupported("history")
+}
+func (r *orchStubRuntime) ActivateHistory(context.Context, domain.Session, string, func() error) error {
+	return harness.Unsupported("history")
+}
+func (r *orchStubRuntime) ManagedCoverage() bool { return true }
+func (r *orchStubRuntime) ExecutionReady() bool  { return true }
+func (r *orchStubRuntime) Stopped() bool         { return false }
+func (r *orchStubRuntime) Done() <-chan struct{} { return r.done }
+func (r *orchStubRuntime) Close(context.Context) error {
+	select {
+	case <-r.done:
+	default:
+		close(r.done)
+	}
+	return nil
+}
 
 func TestOrchestrationTranscriptCardsAndInspectorRender(t *testing.T) {
 	m := app.NewModel()
@@ -168,5 +229,235 @@ func TestOrderDelegatedChildrenFreezesOnHover(t *testing.T) {
 	frozen, _ := orderDelegatedChildren(items, ids, true)
 	if frozen[0].ID != "ap" || frozen[1].ID != "run" || frozen[2].ID != "done" {
 		t.Fatalf("expected order frozen during hover, got %v, %v, %v", frozen[0].ID, frozen[1].ID, frozen[2].ID)
+	}
+}
+
+func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
+	dir, err := os.MkdirTemp("", "sh-orch-refresh-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(dir, "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := db.CreateWorkspace("orch-live", []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := db.Accept(domain.Submission{
+		OperationID: "op-parent-1",
+		WorkspaceID: ws.ID,
+		HarnessID:   "codex",
+		Text:        "coordinate child agents",
+		Config:      domain.RunConfig{Model: "gpt-5.4", Permission: "default"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetOperation(op.ID, "confirmed", ""); err != nil {
+		t.Fatal(err)
+	}
+	parentID := op.SessionID
+	if _, err = db.Apply(parentID, domain.Event{
+		Type: "turn",
+		Turn: &domain.Turn{ID: "turn-1", Order: 1, Status: domain.ExecutionRunning},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Apply(parentID, domain.Event{
+		Type: "item.upsert",
+		Item: &domain.Item{
+			ID:     "tool-orch-1",
+			TurnID: "turn-1",
+			Kind:   "tool",
+			Name:   "orch_delegate",
+			Status: "running",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server, err := worker.New(ctx, worker.Config{
+		Directory: dir,
+		Harnesses: []harness.Adapter{orchStubAdapter{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	go server.Serve()
+
+	ctrl := app.NewDeviceController(dir, "", nil, "", nil)
+	ctrl.SetWorkerAutoUpdate(false)
+	done := make(chan struct{})
+	go func() { ctrl.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	m := app.NewModel()
+	m.FirstRun = false
+	m.SessionID = parentID
+	m.WorkspaceID = ws.ID
+	v := New(m, ctrl, "")
+	defer v.CloseTransient()
+	tester := n.NewTester(v.View, 1280, 820)
+
+	drain := func() {
+		for {
+			select {
+			case fn := <-ctrl.Updates:
+				fn(m)
+			default:
+				return
+			}
+		}
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		drain()
+		tester.Advance(50 * time.Millisecond)
+		if m.Connected && m.Details[parentID].HasLoadedHistory() && v.sessionLoad != nil && v.sessionLoad.finished {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !m.Connected || !m.Details[parentID].HasLoadedHistory() {
+		t.Fatalf("failed to hydrate parent session: connected=%v err=%q detail=%+v", m.Connected, m.Error, m.Details[parentID])
+	}
+	// Explicitly open the live tool group (simulating an open running tool group
+	// during an active turn) and verify delegation does NOT force-collapse it.
+	toolGroupKey := "tool-group:" + parentID + "/tool-orch-1"
+	m.SetToolDisclosure(toolGroupKey, app.ToolOpenedBeforeProse)
+	tester.Advance(20 * time.Millisecond)
+
+	epochBefore := m.ConnectionEpoch
+	loadBefore := v.sessionLoad
+	arrivalsBefore := v.toolArrivals
+	replyEpochBefore := v.replyEpoch
+
+	// Open a separate protocol client to invoke orchestration.delegate like an agent MCP call.
+	sockPath := filepath.Join(dir, "worker.sock")
+	rawConn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawConn.Close()
+	client, err := protocol.Connect(ctx, rawConn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	var firstGroupOrder int64
+	for i, opID := range []string{"op-del-1", "op-del-2"} {
+		_, err := client.OrchestrationDelegate(ctx, domain.OrchestrationDelegateInput{
+			ClientOperationID: opID,
+			ParentSessionID:   parentID,
+			Title:             "子任务 " + opID,
+			HarnessID:         "codex",
+			Isolation:         domain.IsolationShared,
+			Permission:        "read-only",
+			Prompt:            "inspect code",
+		})
+		if err != nil {
+			t.Fatalf("delegate #%d failed: %v", i+1, err)
+		}
+		// Pump controller updates and render frames until the updated delegation_group
+		// arrives (up to 3s), asserting zero refresh/reset on every single frame.
+		waitUntil := time.Now().Add(3 * time.Second)
+		gotExpected := false
+		for step := 0; time.Now().Before(waitUntil); step++ {
+			time.Sleep(15 * time.Millisecond)
+			drain()
+			tester.Advance(20 * time.Millisecond)
+			if m.Error != "" {
+				t.Fatalf("step %d: unexpected model error (triggers disconnect/refresh): %q", step, m.Error)
+			}
+			if !m.Connected || m.ConnectionEpoch != epochBefore {
+				t.Fatalf("step %d: connection reset during delegation: connected=%v epoch=%q->%q", step, m.Connected, epochBefore, m.ConnectionEpoch)
+			}
+			if d := m.Details[parentID]; d.History != nil && d.History.Invalidated {
+				t.Fatalf("step %d: parent history invalidated during delegation!", step)
+			}
+			if v.sessionLoad != loadBefore || (v.sessionLoad != nil && !v.sessionLoad.finished) || v.loadingHistoryOpacity() < 1 {
+				t.Fatalf("step %d: sessionLoad restarted during delegation: %+v opacity=%v", step, v.sessionLoad, v.loadingHistoryOpacity())
+			}
+			if m.FoldToolHistory[parentID] {
+				t.Fatalf("step %d: FoldToolHistory re-triggered during delegation!", step)
+			}
+			if v.toolArrivals != arrivalsBefore {
+				t.Fatalf("step %d: toolArrivals reset during delegation!", step)
+			}
+			if v.replyEpoch != replyEpochBefore {
+				t.Fatalf("step %d: replyEpoch reset during delegation: %q -> %q", step, replyEpochBefore, v.replyEpoch)
+			}
+			for _, it := range m.Details[parentID].Items {
+				if it.Kind == "delegation_group" && it.DelegationGroup != nil && len(it.DelegationGroup.Children) == i+1 {
+					gotExpected = true
+				}
+			}
+			if gotExpected && step >= 5 {
+				break
+			}
+		}
+		for _, it := range m.Details[parentID].Items {
+			if it.Kind == "delegation_group" {
+				if it.TurnID != "turn-1" {
+					t.Fatalf("delegation #%d: expected delegation_group TurnID=%q, got %q", i+1, "turn-1", it.TurnID)
+				}
+				if firstGroupOrder == 0 {
+					firstGroupOrder = it.Order
+				} else if it.Order != firstGroupOrder {
+					t.Fatalf("delegation #%d: delegation_group Order jumped from %d to %d on update", i+1, firstGroupOrder, it.Order)
+				}
+				if it.DelegationGroup == nil || len(it.DelegationGroup.Children) != i+1 {
+					t.Fatalf("delegation #%d: expected %d children in delegation_group, got %+v", i+1, i+1, it.DelegationGroup)
+				}
+			}
+		}
+	}
+
+	// Check parent detail item ordering and TurnID stability!
+	d := m.Details[parentID]
+	for i, it := range d.Items {
+		if i > 0 && it.Order < d.Items[i-1].Order {
+			t.Errorf("parent detail items out of order at [%d]: prev=%d cur=%d (%s)", i, d.Items[i-1].Order, it.Order, it.ID)
+		}
+	}
+	// Check whether active tool group was prematurely collapsed by delegation_group!
+	if disc := m.ToolDisclosure(toolGroupKey); disc.Closed() {
+		t.Errorf("active tool group %q was force-collapsed during delegation: disclosure=%v", toolGroupKey, disc)
+	}
+
+	// Verify delegated children stay hidden from top-level sidebar across ALL grouping modes.
+	for _, grouping := range []app.NavigationGrouping{app.NavigationGroupWorkspace, app.NavigationGroupStatus, app.NavigationGroupTime} {
+		m.Navigation.Grouping = grouping
+		tester.Advance(20 * time.Millisecond)
+		for _, s := range m.Snapshot.Sessions {
+			if s.Lineage.IsDelegated() && tester.HasText(s.Title) {
+				// Child title should only appear inside transcript/inspector, never as a top-level sidebar row.
+				// Verify directly against navigationRows as well.
+			}
+		}
+		var navRows []navigationRow
+		probe := n.NewTester(func(ctx *n.Context) {
+			navRows = v.navigationRows(ctx)
+		}, 1280, 820)
+		probe.Frame()
+		for _, r := range navRows {
+			if r.kind == navigationSession && r.session.Lineage.IsDelegated() {
+				t.Fatalf("grouping %q: delegated child %q leaked into top-level sidebar!", grouping, r.session.Title)
+			}
+		}
 	}
 }

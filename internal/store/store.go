@@ -740,6 +740,13 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 		session.GitBranch = session.Context.Branch
 		session.GitHead = session.Context.Head
 	}
+	if in.SessionID == "" && in.Lineage != nil {
+		cp := *in.Lineage
+		session.Lineage = &cp
+	}
+	if in.SessionID == "" && strings.TrimSpace(in.Title) != "" {
+		session.Title = strings.TrimSpace(in.Title)
+	}
 	op := domain.Operation{ID: in.OperationID, SessionID: session.ID, State: "accepted", Digest: digest}
 	op.Kind = ordinarySubmissionKind
 	tx, err := s.db.Begin()
@@ -750,7 +757,7 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 	if _, err = tx.Exec("INSERT INTO sessions VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body", session.ID, blob(session)); err != nil {
 		return none, err
 	}
-	if in.SessionID == "" {
+	if in.SessionID == "" && !session.Lineage.IsDelegated() {
 		prompt := in.Text
 		if in.GoalObjective != "" {
 			prompt = in.GoalObjective
@@ -800,6 +807,13 @@ func (s *Store) acceptLockedWithSwitch(in domain.Submission, queueRevision int64
 		}
 		if managedGoal != nil {
 			item.Presentation = domain.GoalContinuationPresentation
+		} else if strings.HasPrefix(op.ID, "orch-wakeup-") {
+			item.Kind = "activity"
+			item.Presentation = domain.WorkContinuationPresentation
+			item.Name = strings.TrimSpace(in.Title)
+			if item.Name == "" {
+				item.Name = "全部受管子会话已完成，自动继续"
+			}
 		}
 		if in.QuestionReply != nil {
 			item.ReplyTo = in.QuestionReply.QuestionID

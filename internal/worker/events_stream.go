@@ -28,7 +28,8 @@ func isCoalesceableItemUpsert(e domain.Event) (itemCoalesceKey, bool) {
 	if e.Workspace != nil || e.Session != nil || e.Operation != nil || e.Request != nil ||
 		e.Turn != nil || e.Plan != nil || e.Queue != nil || e.Work != nil || e.WorkItem != nil ||
 		e.Goal != nil || e.Deletion != nil || e.ArchivePolicy != nil || e.ContextUsage != nil ||
-		e.HistoryTurnOrder != nil || e.Quota != nil || e.PromptSuggestion != "" {
+		e.HistoryTurnOrder != nil || e.Quota != nil || e.PromptSuggestion != "" ||
+		e.DelegatedChild != nil || e.OrchestrationPolicy != nil {
 		return itemCoalesceKey{}, false
 	}
 	return itemCoalesceKey{sessionID: e.SessionID, itemID: e.Item.ID}, true
@@ -41,7 +42,8 @@ func isCoalesceableWorkItem(e domain.Event) (itemCoalesceKey, bool) {
 	if e.Workspace != nil || e.Session != nil || e.Operation != nil || e.Request != nil ||
 		e.Turn != nil || e.Plan != nil || e.Queue != nil || e.Work != nil || e.Item != nil ||
 		e.Goal != nil || e.Deletion != nil || e.ArchivePolicy != nil || e.ContextUsage != nil ||
-		e.HistoryTurnOrder != nil || e.Quota != nil || e.PromptSuggestion != "" {
+		e.HistoryTurnOrder != nil || e.Quota != nil || e.PromptSuggestion != "" ||
+		e.DelegatedChild != nil || e.OrchestrationPolicy != nil {
 		return itemCoalesceKey{}, false
 	}
 	return itemCoalesceKey{sessionID: e.SessionID, workID: e.WorkID, itemID: e.WorkItem.ID}, true

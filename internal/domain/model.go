@@ -122,6 +122,8 @@ type Submission struct {
 	OperationID        string              `json:"operationId"`
 	WorkspaceID        string              `json:"workspaceId"`
 	SessionID          string              `json:"sessionId,omitempty"`
+	Title              string              `json:"title,omitempty"`
+	Lineage            *SessionLineage     `json:"lineage,omitempty"`
 	Text               string              `json:"text"`
 	Config             RunConfig           `json:"config"`
 	Git                GitChoice           `json:"git,omitempty,omitzero"`

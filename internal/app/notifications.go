@@ -27,13 +27,23 @@ func (m *Model) notificationForEvent(e domain.Event) *SessionNotification {
 	if notice.ConnectionID == "" {
 		notice.ConnectionID = "local"
 	}
+	delegated := e.Session != nil && e.Session.Lineage.IsDelegated()
 	for _, session := range m.Snapshot.Sessions {
 		if session.ID == e.SessionID {
 			notice.Body = session.Title
 			notice.WorkspaceID = session.WorkspaceID
 			notice.ThreadID = session.ThreadID
+			if !delegated && session.Lineage.IsDelegated() {
+				delegated = true
+			}
 			break
 		}
+	}
+	// Delegated child sessions report back to their parent orchestrator; suppress
+	// noisy completion/failure notifications until the child is detached, while
+	// still allowing explicit approval/question requests that require human input.
+	if delegated && e.Type != "request.open" {
+		return nil
 	}
 	// Completion publications may arrive on the final work event or runtime-loss
 	// metadata, after the parent turn and its reading cache have already settled.

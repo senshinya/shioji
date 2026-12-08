@@ -551,6 +551,12 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		newBoundary := hasLaterContent && !disclosure.SawProse()
 		if newBoundary {
 			next := items[following]
+			if next.Kind == "delegation_group" && (item.TurnID == "" || next.TurnID == item.TurnID) {
+				// Dispatching orchestrated children during an active turn is part of
+				// the same tool workflow; keep the open tool group calm instead of
+				// abruptly collapsing the transcript mid-turn.
+				newBoundary = false
+			}
 			if item.TurnID != "" && next.TurnID == item.TurnID && next.Kind == "user" && !acceptedReplyInput(next) {
 				// Wait for confirmation before recording a prose boundary so a
 				// rejected dispatching steer cannot lock the open group.

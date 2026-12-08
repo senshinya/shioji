@@ -40,6 +40,13 @@ func (m *Model) completionCutoff() time.Time {
 }
 
 func (m *Model) projectCompletion(session domain.Session, cutoff time.Time) {
+	if session.Lineage.IsDelegated() {
+		if _, ok := m.CompletedReplies[session.ID]; ok {
+			m.CompletedReplies = maps.Clone(m.CompletedReplies)
+			delete(m.CompletedReplies, session.ID)
+		}
+		return
+	}
 	c := session.Completion
 	if c == nil || c.Pending || c.ID == "" || c.HistoryRef != session.ThreadID {
 		m.CompletedReplies = maps.Clone(m.CompletedReplies)
@@ -86,6 +93,14 @@ func (m *Model) observeCompletedReply(e domain.Event) {
 	}
 	if e.Turn.CompletedAt != nil && e.Turn.CompletedAt.Before(m.completionCutoff()) {
 		return
+	}
+	if e.Session != nil && e.Session.Lineage.IsDelegated() {
+		return
+	}
+	for _, session := range m.Snapshot.Sessions {
+		if session.ID == e.SessionID && session.Lineage.IsDelegated() {
+			return
+		}
 	}
 	previous := m.CompletedReplies[e.SessionID]
 	history := ""

@@ -7,8 +7,27 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+func (v *View) delegatedHarnessLabel(ch domain.DelegatedChild) string {
+	id := strings.TrimSpace(ch.ProfileID)
+	if id == "" {
+		id = strings.TrimSpace(ch.HarnessID)
+	}
+	if id != "" {
+		for _, info := range v.Model.Readiness.Harnesses {
+			if info.ID == id && strings.TrimSpace(info.Name) != "" {
+				return strings.TrimSpace(info.Name)
+			}
+		}
+	}
+	if strings.TrimSpace(ch.Model) != "" {
+		return strings.TrimSpace(ch.Model)
+	}
+	return strings.TrimSpace(ch.HarnessID)
+}
 
 func delegatedStatusColor(t *n.Theme, state string) n.Color {
 	switch state {
@@ -189,7 +208,7 @@ func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
 	}
 	titleFont := n.Font{Family: t.Font, Size: 12, Weight: 600}
 	n.Column(c.Key("delegation-group:"+item.ID)).FillWidth().Radius(requestRadius).Background(raised(t)).Border(1, t.Border).Padding(10, 12).Gap(8).
-		Transition(fadeMotion(c, 180*time.Millisecond)).Children(func() {
+		Children(func() {
 		n.Row(c.Key("head")).FillWidth().AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
 			n.Text(c, fmt.Sprintf("已委派 %d 个受管子会话", len(group.Children))).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text)
 			n.Text(c, "点击在右侧检查器查看").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
@@ -207,8 +226,8 @@ func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
 				n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
 						n.Text(c, ch.Title).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…")
-						if ch.HarnessID != "" {
-							n.Text(c, ch.HarnessID).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+						if hLabel := v.delegatedHarnessLabel(ch); hLabel != "" {
+							n.Text(c, hLabel).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
 						}
 						if ch.Remote && ch.DeviceName != "" {
 							n.Text(c, ch.DeviceName).FontSize(11).FixedLineHeight(18).FontWeight(500).TextColor(t.Text)
@@ -245,7 +264,7 @@ func (v *View) delegationBatchReportCard(c *n.Context, t *n.Theme, item domain.I
 	}
 	bodyFont := n.Font{Family: t.Font, Size: 12}
 	n.Column(c.Key("delegation-report:"+item.ID)).FillWidth().Radius(requestRadius).Background(raised(t)).Border(1, t.Border).Padding(10, 12).Gap(8).
-		Transition(fadeMotion(c, 180*time.Millisecond)).Children(func() {
+		Children(func() {
 		n.Row(c.Key("head")).FillWidth().AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
 			n.Text(c, fmt.Sprintf("已合批接收 %d 个子会话汇报", len(rep.Events))).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text)
 			n.Text(c, fmt.Sprintf("%dms 合批窗口", rep.CoalesceWindowMS)).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
@@ -306,11 +325,18 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 
 	titleFont := n.Font{Family: t.Font, Size: 12, Weight: 600}
 	container.Children(func() {
+		connID := v.Model.ConnectionID()
 		n.Row(c.Key("orch-header")).FillWidth().AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
 			n.Text(c, fmt.Sprintf("受管编排子会话（%d）", len(ordered))).FontSize(11).FontWeight(500).FixedLineHeight(18).TextColor(t.TextMuted)
 			if finishedCount > 0 && v.Controller != nil {
 				if ghost(c.Key("clear-finished"), fmt.Sprintf("清理已完成 (%d)", finishedCount)).Height(22).FontSize(11).Transition(fadeMotion(c, 180*time.Millisecond)).Clicked() {
-					v.do(v.Model.ClearFinishedDelegatedChildrenJob(v.Model.ActiveConnection, v.Model.SessionID, nil))
+					v.do(v.Model.ClearFinishedDelegatedChildrenJob(connID, v.Model.SessionID, func(res domain.OrchestrationClearFinishedResult, err error) {
+						if err != nil {
+							v.reportFeedback(app.Feedback{Title: "清理已完成子会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+						} else if res.Message != "" {
+							v.reportFeedback(app.Feedback{Title: res.Message, Kind: app.FeedbackInformation})
+						}
+					}))
 				}
 			}
 		})
@@ -335,7 +361,7 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 					n.Text(c, delegatedStateLabel(ch.State)).FontSize(11).FixedLineHeight(18).TextColor(delegatedStatusColor(t, ch.State)).Shrink(0).
 						ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
 				})
-				meta := ch.HarnessID
+				meta := v.delegatedHarnessLabel(ch)
 				if ch.Remote && ch.DeviceName != "" {
 					meta += " · " + ch.DeviceName
 				}
@@ -356,30 +382,60 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 					}
 					if ch.CircuitBroken && v.Controller != nil {
 						if orchActionButton(c.Key("reset:"+ch.ID), t, "重试", true, false).Clicked() {
-							v.do(v.Model.ResetDelegatedBreakerJob(v.Model.ActiveConnection, ch.ParentSessionID, ch.SessionID, false, nil))
+							v.do(v.Model.ResetDelegatedBreakerJob(connID, ch.ParentSessionID, ch.SessionID, false, func(_ domain.DelegatedChild, err error) {
+								if err != nil {
+									v.reportFeedback(app.Feedback{Title: "重置熔断失败", Details: err.Error(), Kind: app.FeedbackFailure})
+								}
+							}))
 						}
 						if orchActionButton(c.Key("abandon:"+ch.ID), t, "放弃", false, true).Clicked() {
-							v.do(v.Model.ResetDelegatedBreakerJob(v.Model.ActiveConnection, ch.ParentSessionID, ch.SessionID, true, nil))
+							v.do(v.Model.ResetDelegatedBreakerJob(connID, ch.ParentSessionID, ch.SessionID, true, func(_ domain.DelegatedChild, err error) {
+								if err != nil {
+									v.reportFeedback(app.Feedback{Title: "放弃子会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+								}
+							}))
 						}
 					}
 					if ch.Active() && v.Controller != nil {
 						if orchActionButton(c.Key("stop:"+ch.ID), t, "停止", false, true).Clicked() {
-							v.do(v.Model.StopDelegatedChildJob(v.Model.ActiveConnection, ch.ParentSessionID, ch.SessionID, false, nil))
+							v.do(v.Model.StopDelegatedChildJob(connID, ch.ParentSessionID, ch.SessionID, false, func(err error) {
+								if err != nil {
+									v.reportFeedback(app.Feedback{Title: "停止子会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+								}
+							}))
 						}
 					}
 					if !ch.Detached && connected && v.Controller != nil {
 						if orchActionButton(c.Key("detach:"+ch.ID), t, "提升独立", false, false).Clicked() {
-							if job, err := v.Model.DetachDelegatedSessionJob(ch, 0, nil); err == nil {
+							if job, err := v.Model.DetachDelegatedSessionJob(ch, 0, func(_ domain.Session, err error) {
+								if err != nil {
+									v.reportFeedback(app.Feedback{Title: "提升为独立会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+								} else {
+									v.reportFeedback(app.Feedback{Title: "已提升为独立会话", Kind: app.FeedbackInformation})
+								}
+							}); err == nil {
 								v.do(job)
 							}
 						}
 					}
 					if !ch.Remote && ch.State == domain.DelegatedStateCompleted && ch.Isolation == domain.IsolationWorktree && ch.Branch != "" && v.Controller != nil {
 						if orchActionButton(c.Key("merge:"+ch.ID), t, "合并", true, false).Clicked() {
-							v.do(v.Model.MergeDelegatedWorktreeJob(v.Model.ActiveConnection, ch.ParentSessionID, ch.SessionID, "merge", nil))
+							v.do(v.Model.MergeDelegatedWorktreeJob(connID, ch.ParentSessionID, ch.SessionID, "merge", func(res domain.OrchestrationWorktreeActionResult, err error) {
+								if err != nil {
+									v.reportFeedback(app.Feedback{Title: "合并分支失败", Details: err.Error(), Kind: app.FeedbackFailure})
+								} else if res.Message != "" {
+									v.reportFeedback(app.Feedback{Title: res.Message, Kind: app.FeedbackInformation})
+								}
+							}))
 						}
 						if orchActionButton(c.Key("discard:"+ch.ID), t, "丢弃", false, false).Clicked() {
-							v.do(v.Model.DiscardDelegatedWorktreeJob(v.Model.ActiveConnection, ch.ParentSessionID, ch.SessionID, nil))
+							v.do(v.Model.DiscardDelegatedWorktreeJob(connID, ch.ParentSessionID, ch.SessionID, func(res domain.OrchestrationWorktreeActionResult, err error) {
+								if err != nil {
+									v.reportFeedback(app.Feedback{Title: "丢弃 Worktree 失败", Details: err.Error(), Kind: app.FeedbackFailure})
+								} else if res.Message != "" {
+									v.reportFeedback(app.Feedback{Title: res.Message, Kind: app.FeedbackInformation})
+								}
+							}))
 						}
 					}
 				})

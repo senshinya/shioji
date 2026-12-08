@@ -70,6 +70,7 @@ func (l *SessionLineage) IsDelegated() bool {
 type DelegatedChild struct {
 	ID                  string     `json:"id"` // stable dispatch/link ID
 	ParentSessionID     string     `json:"parentSessionId"`
+	ParentTurnID        string     `json:"parentTurnId,omitempty"`
 	RootSessionID       string     `json:"rootSessionId"`
 	Depth               int        `json:"depth"`
 	DeviceID            string     `json:"deviceId"` // owning device ID
