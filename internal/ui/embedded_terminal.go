@@ -177,6 +177,9 @@ func (v *View) openEmbeddedTerminalTab(panel *embeddedTerminalPanel) {
 				if resolved, err := resolveLocalTerminalDir(dir); err == nil {
 					dir = resolved
 				}
+				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+					dir, _ = os.UserHomeDir()
+				}
 			}
 			shell := os.Getenv("SHELL")
 			if shell == "" {

@@ -24,11 +24,12 @@ func buildReferenceAuditFixture(now time.Time) (*app.Model, *View) {
 		{ID: "studio", Name: "Mac Studio", DeviceID: "studio"},
 	}
 
+	repoDir, _ := filepath.Abs(filepath.Join("..", ".."))
 	wsMain := domain.Workspace{
 		ID:       "ws-shioji",
 		DeviceID: "dev-local",
 		Name:     "shioji",
-		Folders:  []string{"/Users/shinya/src/shioji"},
+		Folders:  []string{repoDir},
 	}
 	wsMobile := domain.Workspace{
 		ID:       "ws-mobile",
@@ -346,9 +347,14 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 			saveReferenceAuditPNG(t, tester, "mac-inspector-unified-changes-dark.png")
 		}
 
-		// Switch to Embedded Terminal tab + widen mode.
+		// Switch to Embedded Terminal tab + widen mode + open 2 real local PTY tabs.
 		v.selectUnifiedInspectorTab("s-unread-claude", "terminal")
 		v.inspectorWide = true
+		termPanel := v.embeddedTerminalFor("s-unread-claude")
+		v.openEmbeddedTerminalTab(termPanel)
+		v.openEmbeddedTerminalTab(termPanel)
+		// Wait briefly for Ghostty PTY shell prompt to render real output.
+		time.Sleep(700 * time.Millisecond)
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
 		if !tester.HasText("终端局部字号缩放") {
@@ -356,6 +362,16 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		}
 		if save {
 			saveReferenceAuditPNG(t, tester, "mac-inspector-terminal-wide-dark.png")
+		}
+		// Clean up spawned PTY tabs.
+		termPanel.mu.Lock()
+		var tabIDs []string
+		for _, tb := range termPanel.tabs {
+			tabIDs = append(tabIDs, tb.id)
+		}
+		termPanel.mu.Unlock()
+		for _, tid := range tabIDs {
+			v.closeEmbeddedTerminalTab(termPanel, tid)
 		}
 	}
 
