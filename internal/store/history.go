@@ -16,6 +16,24 @@ func (s *Store) HistoryOperation(id string) (domain.HistoryOperation, error) {
 	defer s.mu.Unlock()
 	return load[domain.HistoryOperation](s.db.QueryRow("SELECT body FROM history_operations WHERE id=?", id))
 }
+func (s *Store) TurnItemIDs(sessionID, turnID string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id FROM items WHERE session_id=? AND json_extract(body,'$.turnId')=? ORDER BY position`, sessionID, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
 func (s *Store) historyAvailable(q interface{ QueryRow(string, ...any) *sql.Row }, source domain.Session) error {
 	if source.ThreadID == "" || source.Archived || source.ExecutionGuard != "" || source.Goal.Active() {
 		return errors.New("会话尚不能修改历史")

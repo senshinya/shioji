@@ -109,9 +109,14 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 		if portable {
 			return s.store.CommitPortableFork(op.ID)
 		}
+		itemIDs, e := s.store.TurnItemIDs(op.Source.ID, op.TurnID)
+		if e != nil {
+			s.store.FailHistory(op.ID, e)
+			return op, e
+		}
 		ctx, cancel := context.WithTimeout(owner.ctx, 20*time.Second)
 		s.dispatchMu.Unlock()
-		thread, e := runtime.PrepareHistory(ctx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, Restart: in.Restart})
+		thread, e := runtime.PrepareHistory(ctx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, ItemIDs: itemIDs, Restart: in.Restart})
 		s.dispatchMu.Lock()
 		cancel()
 		if !owner.active() {
@@ -142,9 +147,13 @@ func (s *Server) changeHistory(in domain.HistoryChange) (domain.HistoryOperation
 			return op, err
 		}
 	}
-	releaseCtx, cancelRelease := context.WithTimeout(owner.ctx, 5*time.Second)
+	itemIDs, err := s.store.TurnItemIDs(op.Source.ID, op.TurnID)
+	if err != nil {
+		return op, err
+	}
+	releaseCtx, cancelRelease := context.WithTimeout(owner.ctx, 15*time.Second)
 	s.dispatchMu.Unlock()
-	_, releaseErr := runtime.PrepareHistory(releaseCtx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, Restart: in.Restart, PreparedRef: op.ThreadID})
+	_, releaseErr := runtime.PrepareHistory(releaseCtx, op.Source, harness.HistoryBoundary{TurnID: op.TurnID, ItemIDs: itemIDs, Restart: in.Restart, PreparedRef: op.ThreadID})
 	s.dispatchMu.Lock()
 	cancelRelease()
 	if !owner.active() {

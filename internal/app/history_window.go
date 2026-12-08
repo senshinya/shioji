@@ -691,6 +691,7 @@ func (m *Model) MergeHistoryPage(page domain.SessionDetail, r *HistoryRead, repl
 			h.Groups = append(h.Groups, g)
 		}
 		page.History = &h
+		page.CompactedThrough = max(page.CompactedThrough, current.CompactedThrough)
 		page.Turns = mergeHistoryTurns(current.Turns, page.Turns)
 		requests := map[string]domain.PendingRequest{}
 		for _, list := range [][]domain.PendingRequest{current.Requests, page.Requests} {
@@ -708,6 +709,9 @@ func (m *Model) MergeHistoryPage(page domain.SessionDetail, r *HistoryRead, repl
 		page.Plan = current.Plan
 		page.Works = current.Works
 		page.WorksTruncated = current.WorksTruncated
+		if current.Session.ThreadID == page.Session.ThreadID {
+			page.CompactedThrough = max(page.CompactedThrough, current.CompactedThrough)
+		}
 	}
 	if current.Queue.Revision > page.Queue.Revision {
 		page.Queue = current.Queue

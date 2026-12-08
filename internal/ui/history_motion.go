@@ -18,6 +18,7 @@ type historyRestartMotion struct {
 	started         time.Time
 	runningShown    time.Time
 	collapseStarted time.Time
+	handoffStarted  time.Time
 	epoch           string
 	turns           map[string]bool
 	phase           historyExitPhase
@@ -259,6 +260,9 @@ func (v *View) seedHistoryFork(op domain.HistoryOperation) {
 		return
 	}
 	detail := domain.SessionDetail{Session: op.Session, Queue: domain.QueueState{SessionID: op.Session.ID}, HasMore: source.HasMore}
+	if source.CompactedThrough <= op.KeepOrder {
+		detail.CompactedThrough = source.CompactedThrough
+	}
 	for _, current := range m.Snapshot.Sessions {
 		if current.ID == op.Session.ID && current.Revision > op.Session.Revision {
 			if current.ThreadID != op.Session.ThreadID {
@@ -323,7 +327,12 @@ func (v *View) syncHistoryExit(c *n.Context) {
 				}
 			}
 		}
-		finished := !motion.in.Restart || v.persistenceModel().HistoryEdits[motion.in.SessionID].OperationID == ""
+		finished := !v.historyBusy[motion.in.SessionID]
+		if motion.in.Restart {
+			finished = v.persistenceModel().HistoryEdits[motion.in.SessionID].OperationID == ""
+		} else if finished && motion.handoffStarted.IsZero() {
+			motion.handoffStarted = c.Now()
+		}
 		if finished && motion.in.Restart && v.Model.SessionID == motion.in.SessionID {
 			// Submission retires the edit before the harness supplies a turn.
 			// The first real footer can belong to an assistant item before the
@@ -345,7 +354,7 @@ func (v *View) syncHistoryExit(c *n.Context) {
 				}
 			}
 		}
-		if finished && (motion.targetAnchored() || !motion.in.Restart && c.Now().Sub(motion.started) >= 5*time.Second || v.Model.SessionID != motion.in.SessionID && v.Model.SessionID != motion.targetSession) {
+		if finished && (motion.targetAnchored() || !motion.in.Restart && c.Now().Sub(motion.handoffStarted) >= 5*time.Second || v.Model.SessionID != motion.in.SessionID && v.Model.SessionID != motion.targetSession) {
 			v.historyExit = nil
 		}
 		return

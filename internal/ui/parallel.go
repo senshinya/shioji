@@ -139,6 +139,7 @@ func (v *View) prepareSecondary() {
 		v.secondary = New(&clone, v.Controller, "")
 		v.secondary.parent = v
 		v.secondary.historyBusy = v.historyBusy
+		v.secondary.historyInFlight = v.historyInFlight
 		v.secondary.historyChecked = v.historyChecked
 		v.secondary.historyForked = v.historyForked
 		v.secondary.StatePath = v.StatePath

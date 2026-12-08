@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"shioji/internal/domain"
@@ -24,6 +25,7 @@ var nativeUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 
 type historyRecord struct {
 	UUID, Type, Digest string
+	MessageID          string `json:"messageId,omitempty"`
 	User, Continuation bool
 	Timestamp          string
 	ToolUseResult      json.RawMessage
@@ -152,12 +154,22 @@ func (r *runtime) PrepareHistory(ctx context.Context, s domain.Session, boundary
 		}
 		return isBoundary(candidate) && candidate.UUID == selected
 	})
-	if start < 0 {
+	var end int
+	resolvedSingleSeg := false
+	if start >= 0 {
+		end = start + 1
+		for end < len(records) && !isBoundary(records[end]) {
+			end++
+		}
+		resolvedSingleSeg = true
+	} else if !boundary.Restart {
+		var ok bool
+		start, end, resolvedSingleSeg, ok = resolveContinuationBoundary(records, isBoundary, boundary.TurnID, boundary.ItemIDs)
+		if !ok {
+			return "", errors.New("Claude Code 原生历史中找不到所选轮次")
+		}
+	} else {
 		return "", errors.New("Claude Code 原生历史中找不到所选轮次")
-	}
-	end := start + 1
-	for end < len(records) && !isBoundary(records[end]) {
-		end++
 	}
 	if boundary.Restart {
 		end = start
@@ -221,6 +233,11 @@ func (r *runtime) PrepareHistory(ctx context.Context, s domain.Session, boundary
 			ids[id] = saved.UUID
 		}
 	}
+	if !boundary.Restart && resolvedSingleSeg && boundary.TurnID != "" && start < len(copied) {
+		if _, exists := ids[boundary.TurnID]; !exists {
+			ids[boundary.TurnID] = copied[start].UUID
+		}
+	}
 	if previous.Digest == "" {
 		record, _ := json.Marshal(forkRecord{Source: s.ThreadID, Selected: boundary.TurnID, Digest: digest, Restart: boundary.Restart,
 			Empty: end == 0, IDs: ids, Steers: copiedSteers})
@@ -229,6 +246,77 @@ func (r *runtime) PrepareHistory(ctx context.Context, s domain.Session, boundary
 		}
 	}
 	return fork, nil
+}
+
+func assistantMessageIDs(turnID string, itemIDs []string) map[string]bool {
+	if turnID == "" {
+		return nil
+	}
+	prefix := turnID + ":"
+	var ids map[string]bool
+	for _, id := range itemIDs {
+		rest, ok := strings.CutPrefix(id, prefix)
+		if !ok {
+			continue
+		}
+		at := strings.LastIndexByte(rest, ':')
+		if at <= 0 || at+1 >= len(rest) {
+			continue
+		}
+		if _, err := strconv.Atoi(rest[at+1:]); err != nil {
+			continue
+		}
+		msgID := rest[:at]
+		if msgID == "compact" {
+			continue
+		}
+		if ids == nil {
+			ids = make(map[string]bool)
+		}
+		ids[msgID] = true
+	}
+	return ids
+}
+
+// Work-continuation turns can start from a system/status or stream frame whose
+// UUID is not the persisted task-notification user record. Locate the native
+// continuation segment through the assistant message IDs produced in that turn.
+func resolveContinuationBoundary(records []historyRecord, isBoundary func(historyRecord) bool, turnID string, itemIDs []string) (int, int, bool, bool) {
+	mids := assistantMessageIDs(turnID, itemIDs)
+	if len(mids) == 0 {
+		return -1, -1, false, false
+	}
+	segStart := -1
+	minSeg, maxSeg := -1, -1
+	for i, rec := range records {
+		if isBoundary(rec) {
+			segStart = i
+			continue
+		}
+		if rec.Type != "assistant" || rec.MessageID == "" || !mids[rec.MessageID] {
+			continue
+		}
+		if segStart < 0 || !records[segStart].Continuation {
+			return -1, -1, false, false
+		}
+		if minSeg < 0 {
+			minSeg = segStart
+		}
+		maxSeg = segStart
+	}
+	if minSeg < 0 {
+		return -1, -1, false, false
+	}
+	for i := minSeg; i <= maxSeg; i++ {
+		if isBoundary(records[i]) && !records[i].Continuation {
+			return -1, -1, false, false
+		}
+	}
+	end := maxSeg + 1
+	for end < len(records) && !isBoundary(records[end]) {
+		end++
+	}
+	return minSeg, end, minSeg == maxSeg, true
 }
 
 func (r *runtime) ActivateHistory(ctx context.Context, s domain.Session, prepared string, commit func() error) error {

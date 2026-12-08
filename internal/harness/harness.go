@@ -27,6 +27,7 @@ type AttachmentInput struct {
 // commit while excluding stale source events; Worker owns the durable commit.
 type HistoryBoundary struct {
 	TurnID      string
+	ItemIDs     []string
 	Restart     bool
 	PreparedRef string
 }

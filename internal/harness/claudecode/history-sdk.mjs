@@ -44,6 +44,7 @@ try {
       type: record.type,
       user: isUserInput(record),
       continuation: isTaskContinuation(record),
+      ...(record.type === "assistant" && typeof record.message?.id === "string" ? { messageId: record.message.id } : {}),
       ...(request.action === "read" ? { message: record.message, timestamp: record.timestamp, toolUseResult: record.toolUseResult ?? record.tool_use_result } : {}),
       digest: createHash("sha256").update(JSON.stringify(record.message ?? null)).digest("hex"),
     }));

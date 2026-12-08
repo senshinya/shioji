@@ -12,7 +12,7 @@ var forkIcon = svg("M6 6v3a4 4 0 0 0 4 4v1M14 6v3a4 4 0 0 1-4 4M6 2a2 2 0 1 0 0 
 
 func (v *View) historyReady(s domain.Session) bool {
 	m := v.persistenceModel()
-	if !v.splitRoot().canManage(m.WorkspaceConnection(s.WorkspaceID)) || s.Archived || s.ContextChanged || s.ExecutionGuard != "" || s.ThreadID == "" {
+	if !v.splitRoot().canManage(m.WorkspaceConnection(s.WorkspaceID)) || s.Archived || s.ContextChanged || s.ExecutionGuard != "" || s.ThreadID == "" || s.Goal.Active() {
 		return false
 	}
 	state := m.DeviceStates[m.WorkspaceConnection(s.WorkspaceID)]
@@ -128,6 +128,12 @@ func (v *View) historyCommand(in domain.HistoryChange, query bool) {
 		v.historyBusy = map[string]bool{}
 	}
 	v.historyBusy[in.SessionID] = true
+	if v.historyInFlight == nil {
+		v.historyInFlight = map[string]bool{}
+	}
+	if !query && !v.historyForked[in.SessionID] {
+		v.historyInFlight[in.SessionID] = true
+	}
 	if v.historyChecked == nil {
 		v.historyChecked = map[string]string{}
 	}
@@ -146,6 +152,7 @@ func (v *View) historyCommand(in domain.HistoryChange, query bool) {
 	}
 	if !v.splitRoot().do(app.Job{ConnectionID: key, Method: method, Input: payload, Prepare: prepare, Apply: func(model *app.Model, b json.RawMessage, err error) {
 		v.historyBusy[in.SessionID] = false
+		delete(v.historyInFlight, in.SessionID)
 		if err != nil {
 			v.historyExit = nil
 			model.Error = err.Error()
@@ -238,6 +245,7 @@ func (v *View) historyCommand(in domain.HistoryChange, query bool) {
 		}
 	}}) {
 		v.historyBusy[in.SessionID] = false
+		delete(v.historyInFlight, in.SessionID)
 		v.historyExit = nil
 		delete(m.HistoryActions, in.SessionID)
 		m.Error = "操作繁忙，请重试"

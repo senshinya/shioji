@@ -316,6 +316,179 @@ func TestForkPendingRequestDoesNotInsertARecoveryNoticeOrMoveComposer(t *testing
 	t.Fatal("fork request missing")
 }
 
+func TestSlowForkAndSidebarForkDoNotFlashRecoveryNoticeBeforeCompletion(t *testing.T) {
+	v, ui, _ := historyFixture()
+	ui.Advance(time.Second)
+	before, _ := ui.Find("消息编辑器")
+	source := v.Model.Details["s"].Session
+	v.forkSession(source, "turn")
+	// Exceed the 5s handoff fallback while the fork RPC is still in flight.
+	ui.Advance(6 * time.Second)
+	during, _ := ui.Find("消息编辑器")
+	if v.historyExit == nil || ui.HasText("会话操作结果待核对") || math.Abs(float64(during.Y-before.Y)) > 1 || during.H != before.H {
+		t.Fatal("slow in-flight fork cleared exit motion or flashed recovery notice", v.historyExit, before, during)
+	}
+	var sent app.Job
+	for len(v.Controller.Jobs) > 0 {
+		if j := <-v.Controller.Jobs; j.Method == "session.fork" {
+			sent = j
+		}
+	}
+	if sent.Method == "" {
+		t.Fatal("fork job missing")
+	}
+	in := sent.Input.(domain.HistoryChange)
+	branch := source
+	branch.ID, branch.ForkedFrom, branch.ThreadID, branch.Revision = "branch", source.ID, "branch-thread", 1
+	data, _ := json.Marshal(domain.HistoryOperation{ID: in.OperationID, Input: in, Source: source, Session: branch, State: "complete", KeepOrder: 0})
+	sent.Apply(v.Model, data, nil)
+	ui.Frame()
+	if v.Model.SessionID != "branch" || ui.HasText("会话操作结果待核对") {
+		t.Fatal("slow fork did not finish cleanly", v.Model.SessionID)
+	}
+
+	// A fork started without exit motion (e.g. before details load) also must
+	// not flash the uncertain recovery banner while the initial RPC is running.
+	v2, ui2, _ := historyFixture()
+	s2 := v2.Model.Details["s"].Session
+	delete(v2.Model.Details, "s")
+	v2.forkSession(s2, "")
+	ui2.Frame()
+	if ui2.HasText("会话操作结果待核对") {
+		t.Fatal("in-flight fork without exit motion flashed recovery notice")
+	}
+	for len(v2.Controller.Jobs) > 0 {
+		job := <-v2.Controller.Jobs
+		if job.Method != "session.fork" {
+			continue
+		}
+		job.Apply(v2.Model, nil, errors.New("connection lost"))
+		ui2.Frame()
+		ui2.Advance(300 * time.Millisecond)
+		if !ui2.HasText("会话操作结果待核对") || !ui2.HasText("核对结果") {
+			t.Fatal("failed fork without exit motion did not surface recovery notice")
+		}
+		return
+	}
+	t.Fatal("second fork job missing")
+}
+
+func TestUnforkableTurnsAndUneditableMessagesDisableTheirButtons(t *testing.T) {
+	build := func(turns []domain.Turn, items []domain.Item, compactedThrough int64) (*View, *n.Tester) {
+		m := layoutModel()
+		m.WorkerMinor = 12
+		m.ConnectionEpoch = "e"
+		m.Readiness.Capabilities.Fork = true
+		m.Readiness.Capabilities.Restart = true
+		m.Readiness.Capabilities.CompactionTruncatesHistory = true
+		for i := range m.Readiness.Harnesses {
+			m.Readiness.Harnesses[i].Capabilities = m.Readiness.Capabilities
+		}
+		d := m.Details["s"]
+		d.Session.ThreadID = "thread"
+		d.Session.Status = domain.ExecutionCompleted
+		d.Session.Revision = 4
+		d.CompactedThrough = compactedThrough
+		d.Turns = turns
+		d.Items = items
+		d.HistoryLoaded = true
+		m.Snapshot.Sessions[0] = d.Session
+		m.Details["s"] = d
+		v := New(m, app.NewController(""), "")
+		ui := n.NewTester(v.View, 1200, 900)
+		ui.Advance(time.Second)
+		return v, ui
+	}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+
+	t.Run("pre-compaction turn disables fork and edit", func(t *testing.T) {
+		v, ui := build(
+			[]domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionCompleted, CompletedAt: &now}},
+			[]domain.Item{
+				{ID: "u1", TurnID: "t1", Kind: "user", Text: "before compact", Status: "sent", Order: 1, Final: true},
+				{ID: "c1", TurnID: "t1", Kind: "activity", Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Order: 2, Final: true},
+				{ID: "a1", TurnID: "t1", Kind: "assistant", Text: "reply 1", Status: "completed", Order: 3, Final: true},
+			},
+			1,
+		)
+		edit, ok := ui.Find("修改并重新开始")
+		if !ok {
+			t.Fatal("edit button missing")
+		}
+		ui.ClickAt(edit.X+edit.W/2, edit.Y+edit.H/2)
+		ui.Frame()
+		if len(v.Model.HistoryEdits) != 0 || v.Model.Error != "" {
+			t.Fatalf("pre-compaction edit button acted: edits=%+v err=%q", v.Model.HistoryEdits, v.Model.Error)
+		}
+		fork, ok := ui.Find("从这里分叉")
+		if !ok {
+			t.Fatal("fork button missing")
+		}
+		ui.ClickAt(fork.X+fork.W/2, fork.Y+fork.H/2)
+		ui.Frame()
+		if v.historyExit != nil {
+			t.Fatal("pre-compaction fork button acted")
+		}
+	})
+
+	t.Run("interrupted turn disables fork", func(t *testing.T) {
+		v, ui := build(
+			[]domain.Turn{{ID: "t2", Order: 2, Status: domain.ExecutionInterrupted, CompletedAt: &now}},
+			[]domain.Item{
+				{ID: "u2", TurnID: "t2", Kind: "user", Text: "stopped prompt", Status: "sent", Order: 1, Final: true},
+				{ID: "a2", TurnID: "t2", Kind: "assistant", Text: "partial reply", Status: "interrupted", Order: 2, Final: true},
+			},
+			0,
+		)
+		fork, ok := ui.Find("从这里分叉")
+		if !ok {
+			t.Fatal("fork button missing")
+		}
+		ui.ClickAt(fork.X+fork.W/2, fork.Y+fork.H/2)
+		ui.Frame()
+		if v.historyExit != nil {
+			t.Fatal("interrupted turn fork button acted")
+		}
+	})
+
+	t.Run("mid-turn steer message disables edit while post-compaction turn allows both", func(t *testing.T) {
+		v, ui := build(
+			[]domain.Turn{{ID: "t3", Order: 3, Status: domain.ExecutionCompleted, CompletedAt: &now}},
+			[]domain.Item{
+				{ID: "u3", TurnID: "t3", Kind: "user", Text: "first prompt", Status: "sent", Order: 1, Final: true},
+				{ID: "a3a", TurnID: "t3", Kind: "assistant", Text: "first reply", Status: "completed", Order: 2, Final: true},
+				{ID: "u3-steer", TurnID: "t3", Kind: "user", Text: "steer followup", Status: "sent", Order: 3, Final: true},
+				{ID: "a3b", TurnID: "t3", Kind: "assistant", Text: "final reply", Status: "completed", Order: 4, Final: true},
+			},
+			1,
+		)
+		// First edit button belongs to u3 (first prompt of t3), so it must work.
+		if err := ui.Click("修改并重新开始"); err != nil || v.Model.HistoryEdits["s"].ItemID != "u3" {
+			t.Fatalf("first user prompt edit failed: err=%v edits=%+v", err, v.Model.HistoryEdits)
+		}
+		// While u3 is in inline editor, the only visible "修改并重新开始" button is u3-steer's.
+		ui.Frame()
+		steerEdit, ok := ui.Find("修改并重新开始")
+		if !ok {
+			t.Fatal("steer message edit button missing")
+		}
+		ui.ClickAt(steerEdit.X+steerEdit.W/2, steerEdit.Y+steerEdit.H/2)
+		ui.Frame()
+		if v.Model.HistoryEdits["s"].ItemID != "u3" || v.Model.Error != "" {
+			t.Fatalf("disabled steer edit button acted: edits=%+v err=%q", v.Model.HistoryEdits, v.Model.Error)
+		}
+		v.Model.CancelHistoryEdit()
+		ui.Frame()
+		if err := v.Model.BeginHistoryEdit(v.Model.Details["s"].Items[2]); err == nil {
+			t.Fatal("BeginHistoryEdit unexpectedly allowed mid-turn steer message")
+		}
+		v.Model.Error = ""
+		if err := ui.Click("从这里分叉"); err != nil || v.historyExit == nil || v.historyExit.in.TurnID != "t3" {
+			t.Fatalf("post-compaction completed turn fork failed: err=%v exit=%+v", err, v.historyExit)
+		}
+	})
+}
+
 func TestSavedForkCanExplicitlyFinishWithSameOperation(t *testing.T) {
 	v, ui, item := historyFixture()
 	v.beginHistoryEdit(item)

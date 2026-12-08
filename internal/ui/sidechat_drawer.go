@@ -203,7 +203,8 @@ func (v *View) forkFromSideChat(entry sideChatEntry) {
 		SourceSessionID: source.ID,
 		Draft:           prefill,
 	}
-	if v.historyReady(source) && v.persistenceModel().SessionReadiness(source).Capabilities.Fork {
+	m := v.persistenceModel()
+	if v.historyReady(source) && m.Details[source.ID].CanForkSession(m.SessionReadiness(source).Capabilities) {
 		v.forkSession(source, "")
 	} else {
 		v.pendingSideChatFork = nil

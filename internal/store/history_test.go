@@ -323,3 +323,65 @@ func TestPortableForkHasIndependentHistoryBeforeFirstNativeSession(t *testing.T)
 		t.Fatalf("context was replayed on later input: %+v, %v", context, err)
 	}
 }
+
+func TestSessionDetailReportsCompactedThroughAcrossHistoryPages(t *testing.T) {
+	s := open(t)
+	w := workspace(t, s)
+	op1, err := s.Accept(domain.Submission{OperationID: "o1", WorkspaceID: w.ID, Text: "turn 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := op1.SessionID
+	if err := s.SetOperation(op1.ID, "confirmed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "input:" + op1.ID, TurnID: "t1", Kind: "user", Text: "turn 1", Status: "sent", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "a1", TurnID: "t1", Kind: "assistant", Text: "r1", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "t1", Status: domain.ExecutionCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	op2, err := s.Accept(domain.Submission{OperationID: "o2", WorkspaceID: w.ID, SessionID: sid, Text: "turn 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOperation(op2.ID, "confirmed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "input:" + op2.ID, TurnID: "t2", Kind: "user", Text: "turn 2", Status: "sent", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "c2", TurnID: "t2", Kind: "activity", Presentation: "compaction", Status: "completed", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "a2", TurnID: "t2", Kind: "assistant", Text: "r2", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(sid, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "t2", Status: domain.ExecutionCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	full, err := s.Session(sid, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var t2Order int64
+	for _, turn := range full.Turns {
+		if turn.ID == "t2" {
+			t2Order = turn.Order
+		}
+	}
+	if full.CompactedThrough != t2Order || t2Order == 0 {
+		t.Fatalf("full.CompactedThrough = %d, want %d", full.CompactedThrough, t2Order)
+	}
+	// Querying only the oldest item still reports the session-wide compaction order.
+	older, err := s.SessionHistory(domain.HistoryQuery{SessionID: sid, Before: full.Items[len(full.Items)-2].Order, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older.CompactedThrough != t2Order {
+		t.Fatalf("older page CompactedThrough = %d, want %d", older.CompactedThrough, t2Order)
+	}
+}

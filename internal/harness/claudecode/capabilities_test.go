@@ -495,6 +495,106 @@ export function forkSession(id, { upToMessageId }) {
 	}
 }
 
+func TestClaudeHistoryForkResolvesWorkContinuationByAssistantMessageID(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	sdk := filepath.Join(t.TempDir(), "sdk.mjs")
+	const source = "f2e4bf78-97b9-4a1e-8147-01d907a39f6a"
+	const child = "5962ae01-49e4-4177-adbb-ae2bf33c7997"
+	const grandchild = "0d2f0e93-5f49-41f3-b836-7b02c2b6b0e0"
+	const first = "f58770ab-333a-4f97-bd1f-13be75d6f3ba"
+	const firstReply = "1f47d32e-04c1-4d38-aab8-8c2baad69462"
+	const nativeCont = "5952e11f-fe89-424b-a5a8-5c6db144584e"
+	const contReply1 = "1487e209-0b4c-485e-b386-aabe05518b1a"
+	const contReply2 = "ec58d36e-251d-4eae-98ed-0a7880bc457c"
+	const later = "14e54d96-006a-4055-8ad5-4e9198356a89"
+	const ephemeralTurn = "593a0c6e-5742-4803-beb1-c6b9190ae056"
+	const remappedFirst = "4464c528-24c5-458d-9ea3-a4e49a87bd78"
+	const remappedFirstReply = "3b8fb184-0e9b-4d67-b32b-a3350db25b9c"
+	const remappedCont = "7e5a0456-9a38-4b71-90f8-12b0dc4df222"
+	const remappedContReply1 = "9a338c2a-a47d-4e95-b28f-6f53d06df444"
+	const remappedContReply2 = "8e44110b-86d0-4b23-8136-1c0ef7f65410"
+	const grandFirst = "aa11c528-24c5-458d-9ea3-a4e49a87bd78"
+	const grandFirstReply = "bb22b184-0e9b-4d67-b32b-a3350db25b9c"
+	const grandCont = "cc330456-9a38-4b71-90f8-12b0dc4df222"
+	const grandContReply1 = "dd448c2a-a47d-4e95-b28f-6f53d06df444"
+	const grandContReply2 = "ee55110b-86d0-4b23-8136-1c0ef7f65410"
+	fixture := `
+function rec(type, uuid, content, extra = {}) {
+  return { type, uuid, message: { role: type, ...(extra.id ? { id: extra.id } : {}), content: [{type:"text", text: content}] }, ...(extra.origin ? { origin: extra.origin } : {}) };
+}
+const source = [
+  rec("user", "` + first + `", "first"),
+  rec("assistant", "` + firstReply + `", "answer", { id: "msg-user-1" }),
+  rec("user", "` + nativeCont + `", "task done", { origin: { kind: "task-notification" } }),
+  rec("assistant", "` + contReply1 + `", "working", { id: "msg-cont-1" }),
+  rec("assistant", "` + contReply2 + `", "finished", { id: "msg-cont-2" }),
+  rec("user", "` + later + `", "later"),
+];
+const child = [
+  rec("user", "` + remappedFirst + `", "first"),
+  rec("assistant", "` + remappedFirstReply + `", "answer", { id: "msg-user-1" }),
+  rec("user", "` + remappedCont + `", "task done", { origin: { kind: "task-notification" } }),
+  rec("assistant", "` + remappedContReply1 + `", "working", { id: "msg-cont-1" }),
+  rec("assistant", "` + remappedContReply2 + `", "finished", { id: "msg-cont-2" }),
+];
+const grandchild = [
+  rec("user", "` + grandFirst + `", "first"),
+  rec("assistant", "` + grandFirstReply + `", "answer", { id: "msg-user-1" }),
+  rec("user", "` + grandCont + `", "task done", { origin: { kind: "task-notification" } }),
+  rec("assistant", "` + grandContReply1 + `", "working", { id: "msg-cont-1" }),
+  rec("assistant", "` + grandContReply2 + `", "finished", { id: "msg-cont-2" }),
+];
+export function getSessionMessages(id) {
+  if (id === "` + source + `") return source;
+  if (id === "` + child + `") return child;
+  if (id === "` + grandchild + `") return grandchild;
+  return [];
+}
+export function forkSession(id, { upToMessageId }) {
+  if (id === "` + source + `" && upToMessageId === "` + contReply2 + `") return { sessionId: "` + child + `" };
+  if (id === "` + child + `" && upToMessageId === "` + remappedContReply2 + `") return { sessionId: "` + grandchild + `" };
+  throw new Error("wrong history boundary: " + id + " " + upToMessageId);
+}`
+	if err := os.WriteFile(sdk, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r := runtime{node: node, sdk: sdk, home: t.TempDir()}
+	cwd := t.TempDir()
+	s := domain.Session{ThreadID: source, Context: domain.LaunchContext{CWD: cwd}}
+	items := []string{
+		"work-continuation:" + ephemeralTurn,
+		ephemeralTurn + ":msg-cont-1:0",
+		ephemeralTurn + ":msg-cont-2:0",
+	}
+	boundary := harness.HistoryBoundary{TurnID: ephemeralTurn, ItemIDs: items}
+	got, err := r.PrepareHistory(ctx, s, boundary)
+	if err != nil || got != child {
+		t.Fatalf("work-continuation fork failed: %s %v", got, err)
+	}
+	boundary.PreparedRef = got
+	if got, err := r.PrepareHistory(ctx, s, boundary); err != nil || got != child {
+		t.Fatalf("could not reuse prepared work-continuation fork: %s %v", got, err)
+	}
+	// Forking the child session at the same work-continuation turn uses the saved mapping.
+	childSession := domain.Session{ThreadID: child, Context: domain.LaunchContext{CWD: cwd}}
+	if got, err := r.PrepareHistory(ctx, childSession, harness.HistoryBoundary{TurnID: ephemeralTurn, ItemIDs: items}); err != nil || got != grandchild {
+		t.Fatalf("re-forking child work-continuation failed: %s %v", got, err)
+	}
+	// Restart must never resolve a non-user continuation boundary.
+	if _, err := r.PrepareHistory(ctx, s, harness.HistoryBoundary{TurnID: ephemeralTurn, ItemIDs: items, Restart: true}); err == nil {
+		t.Fatal("restart unexpectedly resolved a work-continuation boundary")
+	}
+	// Assistant message IDs from a regular user turn must never be resolved as a continuation.
+	if _, err := r.PrepareHistory(ctx, s, harness.HistoryBoundary{TurnID: ephemeralTurn, ItemIDs: []string{ephemeralTurn + ":msg-user-1:0"}}); err == nil {
+		t.Fatal("continuation fallback matched a regular user turn")
+	}
+}
+
 func TestClaudeSteerWaitsForItsOwnNativeReceipt(t *testing.T) {
 	out, err := os.CreateTemp(t.TempDir(), "stdin-*")
 	if err != nil {

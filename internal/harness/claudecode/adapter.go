@@ -359,7 +359,7 @@ func (a Adapter) readiness(config configuration) domain.Readiness {
 		Permissions:       permissions,
 		PermissionChoices: choices,
 		Capabilities: domain.HarnessCapabilities{Steer: true, Interrupt: true, Recovery: true, Resume: true, Continue: true,
-			Fork: true, Restart: true, CompactNeedsCheck: true, ConversationImport: true,
+			Fork: true, Restart: true, CompactionTruncatesHistory: true, CompactNeedsCheck: true, ConversationImport: true,
 			ToolServices: true, ToolServiceInspection: true, Skills: true, SkillManagement: true, Goals: true, WorkerGoals: true,
 			PathAttachments: true, HookManagement: true, HookInspection: true, AcceptsHandoff: true},
 	}
@@ -377,7 +377,7 @@ func (a Adapter) subscriptionReadiness(account *domain.RuntimeAccount, sdkCaps s
 		PermissionChoices: choices,
 		Capabilities: domain.HarnessCapabilities{
 			Steer: true, Interrupt: true, Recovery: true, Resume: true, Continue: true,
-			Fork: true, Restart: true, CompactNeedsCheck: true, ConversationImport: hasExternalHome,
+			Fork: true, Restart: true, CompactionTruncatesHistory: true, CompactNeedsCheck: true, ConversationImport: hasExternalHome,
 			ToolServices: true, ToolServiceInspection: true, Skills: true, SkillManagement: true, Goals: true, WorkerGoals: true,
 			PathAttachments: true, HookManagement: true, HookInspection: true, AcceptsHandoff: true,
 		},

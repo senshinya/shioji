@@ -153,7 +153,7 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 				a.openSideChat(sid, "")
 			})
 			mobileRow(c, "搜索对话内容", "", "", searchSymbol, func() { a.openConversationFindFromActions(w, parent, sid) })
-			mobileDetailRow(c, "分叉会话", "", "分叉会话", branchSymbol, func() { a.confirmFork(w, s, "", nil) }, nil).Disabled(!a.forkAvailable(s))
+			mobileDetailRow(c, "分叉会话", "", "分叉会话", branchSymbol, func() { a.confirmFork(w, s, "", nil) }, nil).Disabled(!a.forkAvailable(s) || !a.model.Details[s.ID].CanForkSession(a.model.SessionReadiness(s).Capabilities))
 			if s.ForkedFrom != "" {
 				origin := a.forkOrigin(s)
 				subtitle := origin.Title
@@ -838,6 +838,9 @@ func (a *mobileApp) seedForkHistory(op domain.HistoryOperation, source domain.Se
 		return
 	}
 	detail := domain.SessionDetail{Session: target, Queue: domain.QueueState{SessionID: target.ID}}
+	if source.CompactedThrough <= op.KeepOrder {
+		detail.CompactedThrough = source.CompactedThrough
+	}
 	kept := make(map[string]bool)
 	for _, turn := range source.Turns {
 		if turn.Order <= op.KeepOrder {
@@ -1302,6 +1305,6 @@ func (a *mobileApp) historyPageJob(page *mygo.Window, req *mobileRequest, method
 
 func (a *mobileApp) historyActionAvailable(s domain.Session) bool {
 	return a.model.Connected && s.ID != "" && s.ThreadID != "" && s.Status.CanSubmit() && !s.ReadOnlyHistory() &&
-		!s.Archived && !a.workspace(s.WorkspaceID).Archived && !s.ContextChanged && s.ExecutionGuard == "" &&
+		!s.Archived && !a.workspace(s.WorkspaceID).Archived && !s.ContextChanged && s.ExecutionGuard == "" && !s.Goal.Active() &&
 		!a.model.HasPendingInputForSession(s.ID)
 }

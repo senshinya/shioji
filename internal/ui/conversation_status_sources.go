@@ -8,6 +8,9 @@ import (
 func (v *View) historyConversationStatus() *conversationStatus {
 	m := v.Model
 	sid := m.SessionID
+	if v.historyInFlight[sid] {
+		return nil
+	}
 	if motion := v.historyExit; motion != nil && motion.in.SessionID == sid && (motion.phase != historyDispatched || v.historyBusy[sid]) {
 		return nil
 	}

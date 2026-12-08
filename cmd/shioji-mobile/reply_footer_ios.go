@@ -68,8 +68,10 @@ func (a *mobileApp) replyFooter(c *ui.Context, parent *mygo.Window, sid string, 
 		}
 		copy := copyFooterAction(copyTitle, copyText)
 		copy.disabled = copyText == ""
+		detail := a.model.Details[sid]
+		forkReason := detail.ForkTurnRestriction(turn, a.model.SessionReadiness(session).Capabilities)
 		fork := footerAction{title: "从这里分叉", icon: forkSymbol,
-			disabled: intermediate || !historyActions || parent == nil || turn.ID == "" || !a.forkAvailable(session),
+			disabled: intermediate || !historyActions || parent == nil || forkReason != "" || !a.forkAvailable(session),
 			click: func() {
 				var y *float32
 				if list := a.history[sid]; list != nil && anchor.H > 0 {

@@ -114,6 +114,7 @@ type View struct {
 	historyForked                                                                                                   map[string]bool
 	historyChecked                                                                                                  map[string]string
 	historyBusy                                                                                                     map[string]bool
+	historyInFlight                                                                                                 map[string]bool
 	sessionReloads                                                                                                  map[string]*sessionReloadUI
 	notificationDeliveries                                                                                          []nativeNotificationDelivery
 	nativeWindow                                                                                                    *mygo.Window
@@ -263,7 +264,7 @@ type View struct {
 }
 
 func New(model *app.Model, controller *app.Controller, path string) *View {
-	v := &View{historyForked: map[string]bool{}, historyChecked: map[string]string{}, historyBusy: map[string]bool{}, draftBindings: map[string]*editBinding{}, answerBindings: map[string]*editBinding{}, customBindings: map[string]*editBinding{}, Model: model, Controller: controller, StatePath: path, lists: map[string]*n.ListState{}, collapsedWorkspaces: map[string]bool{}, collapsedGroups: map[string]bool{}, md: markdown.Options{ShareSelection: true, WrapCode: true}}
+	v := &View{historyForked: map[string]bool{}, historyChecked: map[string]string{}, historyBusy: map[string]bool{}, historyInFlight: map[string]bool{}, draftBindings: map[string]*editBinding{}, answerBindings: map[string]*editBinding{}, customBindings: map[string]*editBinding{}, Model: model, Controller: controller, StatePath: path, lists: map[string]*n.ListState{}, collapsedWorkspaces: map[string]bool{}, collapsedGroups: map[string]bool{}, md: markdown.Options{ShareSelection: true, WrapCode: true}}
 	if path != "" {
 		v.Saver = app.NewStateWriter(path)
 	}
@@ -2265,12 +2266,19 @@ func (v *View) replyFooterSummary(c *n.Context, t *n.Theme, turn domain.Turn, bo
 			c.After(delay)
 		}
 	}
+	detail := v.Model.Details[v.Model.SessionID]
 	fork := n.ButtonBase(c.Key("fork:"+turn.ID+before)).Size(messageFooterActionWidth, 24).Justify(n.Start)
 	if boundary != nil {
 		fork.Label("轮次中途无法分叉").Tooltip("只支持在轮次边界分叉").Disabled(true)
 	} else {
-		fork.Label("从这里分叉").Tooltip("从这里分叉").
-			Disabled(!v.historyReady(v.Model.Details[v.Model.SessionID].Session) || !v.Model.RunReadiness().Capabilities.Fork || v.historyBusy[v.Model.SessionID] || forking)
+		caps := v.Model.RunReadiness().Capabilities
+		reason := detail.ForkTurnRestriction(turn, caps)
+		tooltip := "从这里分叉"
+		if reason != "" {
+			tooltip = reason
+		}
+		fork.Label("从这里分叉").Tooltip(tooltip).
+			Disabled(reason != "" || !v.historyReady(detail.Session) || !caps.Fork || v.historyBusy[v.Model.SessionID] || forking)
 	}
 	forkColor := textHoverColor(c, fork, t.TextMuted)
 	fork.Children(func() {

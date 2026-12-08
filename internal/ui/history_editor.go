@@ -165,8 +165,9 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 				}
 			}
 			if item.Kind == "user" {
+				editDisabled := preview || v.historyBusy[m.SessionID] || m.Details[m.SessionID].EditItemRestriction(item, m.RunReadiness().Capabilities) != ""
 				bubble.ContextMenu(func(menu *n.Menu) {
-					if menu.Item("修改并重新开始").Disabled(item.Status != "sent" || item.TurnID == "" || !v.Model.RunReadiness().Capabilities.Restart).Chosen() {
+					if menu.Item("修改并重新开始").Disabled(editDisabled).Chosen() {
 						begin()
 					}
 				})
@@ -213,7 +214,12 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 			})
 		}
 		if item.Kind == "user" {
-			edit := n.ButtonBase(c.Key("edit")).Size(messageFooterActionWidth, 24).Justify(n.Start).Label("修改并重新开始").Tooltip("修改并重新开始").Disabled(preview || item.Status != "sent" || item.TurnID == "" || v.historyBusy[v.Model.SessionID] || !v.Model.RunReadiness().Capabilities.Restart)
+			reason := v.Model.Details[v.Model.SessionID].EditItemRestriction(item, v.Model.RunReadiness().Capabilities)
+			tooltip := "修改并重新开始"
+			if reason != "" {
+				tooltip = reason
+			}
+			edit := n.ButtonBase(c.Key("edit")).Size(messageFooterActionWidth, 24).Justify(n.Start).Label("修改并重新开始").Tooltip(tooltip).Disabled(preview || v.historyBusy[v.Model.SessionID] || reason != "")
 			color := textHoverColor(c, edit, t.TextMuted)
 			edit.Children(func() { inlineSymbol(c, footerEditIcon, "消息", font, 14, color) })
 			if edit.Clicked() {

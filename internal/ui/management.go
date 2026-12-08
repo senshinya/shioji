@@ -185,7 +185,9 @@ func (v *View) workspaceMenu(menu *n.Menu, w domain.Workspace) {
 }
 func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocation) {
 	v.navigationMenu(menu, s, ref)
-	if menu.Item("分叉会话").Disabled(!v.historyReady(s) || !v.persistenceModel().SessionReadiness(s).Capabilities.Fork || v.historyBusy[s.ID]).Chosen() {
+	m := v.persistenceModel()
+	caps := m.SessionReadiness(s).Capabilities
+	if menu.Item("分叉会话").Disabled(!v.historyReady(s) || !m.Details[s.ID].CanForkSession(caps) || v.historyBusy[s.ID]).Chosen() {
 		v.forkSession(s, "")
 	}
 	if menu.Item("旁路追问 (/btw)").Disabled(s.Archived || s.ID != v.Model.SessionID).Chosen() {

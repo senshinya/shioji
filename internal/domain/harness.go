@@ -22,10 +22,11 @@ type HarnessCapabilities struct {
 	Recovery              bool `json:"recovery"`
 	Resume                bool `json:"resume,omitempty"`
 	Continue              bool `json:"continue"`
-	PortableFork          bool `json:"portableFork,omitempty"`
-	AcceptsHandoff        bool `json:"acceptsHandoff,omitempty"`
-	Fork                  bool `json:"fork"`
-	Restart               bool `json:"restart"`
+	PortableFork               bool `json:"portableFork,omitempty"`
+	AcceptsHandoff             bool `json:"acceptsHandoff,omitempty"`
+	CompactionTruncatesHistory bool `json:"compactionTruncatesHistory,omitempty"`
+	Fork                       bool `json:"fork"`
+	Restart                    bool `json:"restart"`
 }
 
 // CanRequestCompaction includes a worker that can verify compaction on demand

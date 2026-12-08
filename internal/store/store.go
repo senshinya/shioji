@@ -1283,6 +1283,17 @@ const workRosterSQL = `SELECT body FROM works WHERE rowid IN (
 	SELECT rowid FROM works WHERE session_id=? ORDER BY ` + workRosterRankSQL + ` DESC, rowid DESC LIMIT 129
 ) ORDER BY rowid`
 
+func (s *Store) latestCompactionOrderLocked(sessionID string) (int64, error) {
+	var turnOrder, itemOrder int64
+	if err := s.historyQueries().QueryRow(`SELECT COALESCE(MAX(json_extract(body,'$.order')), 0) FROM turns WHERE session_id=? AND json_extract(body,'$.presentation')='compaction' AND json_extract(body,'$.status')='completed'`, sessionID).Scan(&turnOrder); err != nil {
+		return 0, err
+	}
+	if err := s.historyQueries().QueryRow(`SELECT COALESCE(MAX(json_extract(t.body,'$.order')), 0) FROM items i JOIN turns t ON t.session_id=i.session_id AND t.id=json_extract(i.body,'$.turnId') WHERE i.session_id=? AND json_extract(i.body,'$.kind')='activity' AND json_extract(i.body,'$.presentation')='compaction' AND json_extract(i.body,'$.status')='completed'`, sessionID).Scan(&itemOrder); err != nil {
+		return 0, err
+	}
+	return max(turnOrder, itemOrder), nil
+}
+
 func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.HistoryQuery) (domain.SessionDetail, error) {
 	out := domain.SessionDetail{}
 	var err error
@@ -1310,6 +1321,9 @@ func (s *Store) sessionLocked(id string, after int64, limit int, window *domain.
 	}
 	// The client keeps the first chunk's roster throughout this read snapshot.
 	if !continuation {
+		if out.CompactedThrough, err = s.latestCompactionOrderLocked(id); err != nil {
+			return out, err
+		}
 		if out.Works, err = rowsOf[domain.WorkActivity](s.historyQueries(), workRosterSQL, id); err != nil {
 			return out, err
 		}

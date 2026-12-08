@@ -772,6 +772,9 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 			}
 			detail.Items = slices.DeleteFunc(detail.Items, func(item domain.Item) bool { return !retained[item.TurnID] })
 			detail.Turns = slices.DeleteFunc(detail.Turns, func(turn domain.Turn) bool { return !retained[turn.ID] })
+			if detail.CompactedThrough > *e.HistoryTurnOrder {
+				detail.CompactedThrough = 0
+			}
 			detail.Requests = slices.DeleteFunc(detail.Requests, func(req domain.PendingRequest) bool { return !retained[req.TurnID] })
 			detail.Plan = nil
 			detail.Works = slices.DeleteFunc(detail.Works, func(w domain.WorkActivity) bool { return !retained[w.TurnID] })

@@ -1571,7 +1571,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						canEdit := false
 						if item.Kind == "user" && historyActions && !userEditSource.Archived {
 							source := userEditSource
-							canEdit = item.Status == "sent" && item.TurnID != "" && userEditBase
+							canEdit = userEditBase && detail.EditItemRestriction(item, a.model.SessionReadiness(source).Capabilities) == ""
 							edit = func() {
 								if !a.visibleLinkSource(parent, source) || a.detachedHistoryEdit(sid).ItemID != "" {
 									return

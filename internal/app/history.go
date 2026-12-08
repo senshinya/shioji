@@ -25,10 +25,10 @@ func (m *Model) BeginSessionHistoryEdit(sid string, item domain.Item) error {
 		return errors.New("请先结束待发送消息的编辑")
 	}
 	d := m.Details[sid]
-	for _, earlier := range d.Items {
-		if earlier.Kind == "user" && earlier.TurnID == item.TurnID && earlier.Order < item.Order {
-			return errors.New("轮次内的追加消息暂不能单独重开")
-		}
+	caps := m.SessionReadiness(d.Session).Capabilities
+	caps.Restart = true
+	if reason := d.EditItemRestriction(item, caps); reason != "" {
+		return errors.New(reason)
 	}
 	if old := m.HistoryEdits[sid]; old.OperationID != "" {
 		return errors.New("先核对上次重开的结果")

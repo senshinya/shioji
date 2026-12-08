@@ -450,7 +450,8 @@ type SessionDetail struct {
 	History *HistoryWindow `json:"history,omitempty"`
 	// HistoryLoaded records a client-side baseline even while its window is
 	// being refreshed, or when a legacy worker returned history without a window.
-	HistoryLoaded  bool             `json:"-"`
+	HistoryLoaded     bool             `json:"-"`
+	CompactedThrough  int64            `json:"compactedThrough,omitempty"`
 	WorksTruncated    bool             `json:"worksTruncated,omitempty"`
 	Works             []WorkActivity   `json:"works,omitempty"`
 	DelegatedChildren []DelegatedChild `json:"delegatedChildren,omitempty"`
