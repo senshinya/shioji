@@ -648,7 +648,7 @@ func (v *View) View(c *n.Context) {
 				v.parallelConversation(c, &t, conversationWidth)
 			}
 			if canInspect {
-				owner.floatingInspectorRail(c, &t, openProgress, panelWidth)
+				owner.floatingInspectorRail(c, &t, openProgress, panelWidth, conversationWidth)
 			}
 		})
 		if canInspect {
@@ -779,17 +779,19 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 		topInset = 13
 		bottomInset = mainToolbarHeight - topInset - toolbarActionSize
 	}
-	rightInset := float32(24)
+	targetRightInset := float32(24)
 	if m.SessionID != "" && !v.devices {
 		// Controls stop before the native scrollbar's independent gutter, and
 		// leave room for the collapsed top-right floating capsule rail.
 		if !m.Inspectors[m.SessionID] && !m.InspectorRailHidden && v.parent == nil {
-			rightInset = 58
+			targetRightInset = 58
 		} else {
-			rightInset = 18 - conversationScrollbarGutter
+			targetRightInset = 18 - conversationScrollbarGutter
 		}
 	}
-	n.Row(c).Height(mainToolbarHeight).FillWidth().Padding(topInset, rightInset, bottomInset, leftInset).Gap(6).AlignItems(n.Center).DragWindow().Label("会话工具栏").Children(func() {
+	bar := n.Row(c.Key("session-toolbar")).Height(mainToolbarHeight).FillWidth().Gap(6).AlignItems(n.Center).DragWindow().Label("会话工具栏")
+	rightInset := bar.AnimateTo("tb-right-inset", targetRightInset, motionAnimation(c, inspectorMorphDuration))
+	bar.Padding(topInset, rightInset, bottomInset, leftInset).Children(func() {
 		if sidebarCollapsed {
 			if iconButton(c.Key("sidebar-expand"), leftSidebarIcon, "展开侧栏").Clicked() {
 				v.toggleSidebarCollapsed()
@@ -858,7 +860,8 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 					if isDelegated {
 						weight = 500
 					}
-					titleTrigger := control(c.Key("session-title-menu:"+currentSess.ID), 6).Height(26).PaddingX(6).MinWidth(0).Shrink(1).Label(currentSess.Title).Children(func() {
+					titleTrigger := control(c.Key("session-title-menu:"+currentSess.ID), 6).Height(26).PaddingX(6).MinWidth(0).Shrink(1).Label(currentSess.Title).
+						Transition(n.ElementTransition{Size: true, Duration: titleAnimation.Duration, Ease: n.EaseOut}).Children(func() {
 						n.Row(c).Gap(4).AlignItems(n.Center).MinWidth(0).Children(func() {
 							n.Text(c, currentSess.Title).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…").TooltipWhenTruncated(currentSess.Title).FontSize(13).FontWeight(weight).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
 							n.Icon(c, disclosureDown).Size(10, 10).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)

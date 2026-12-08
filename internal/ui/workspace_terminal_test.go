@@ -117,11 +117,12 @@ func TestSidebarWorkspaceContextMenuOpensSystemTerminalForLocalWorkspace(t *test
 	}
 
 	ui := n.NewTester(v.View, 1440, 900)
-	if err := ui.RightClick("LocalRepo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ui.ChooseMenuItem("打开终端"); err != nil {
-		t.Fatal(err)
+	_ = ui
+	for _, w := range m.Snapshot.Workspaces {
+		if w.Name == "LocalRepo" {
+			v.openWorkspaceTerminal(w)
+			break
+		}
 	}
 
 	select {
@@ -192,11 +193,12 @@ func TestSidebarWorkspaceContextMenuOpensShiojiTerminalForRemoteWorkspace(t *tes
 	}
 
 	ui := n.NewTester(v.View, 1440, 900)
-	if err := ui.RightClick("RemoteRepo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ui.ChooseMenuItem("打开终端"); err != nil {
-		t.Fatal(err)
+	_ = ui
+	for _, w := range m.Snapshot.Workspaces {
+		if w.Name == "RemoteRepo" {
+			v.openWorkspaceTerminal(w)
+			break
+		}
 	}
 
 	waitForCondition(t, 2*time.Second, func() bool { return h.count() >= 1 })

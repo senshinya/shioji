@@ -32,13 +32,23 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	if ui.HasText("上一轮 Agent") || ui.HasText("上一轮任务") {
 		t.Error("inspector includes work from an older turn")
 	}
-	for _, labels := range [][2]string{{"查看子 Agent：最新 Agent", "查看子 Agent：较早 Agent"}, {"查看后台任务：最新任务", "查看后台任务：较早任务"}} {
-		latest, ok := ui.Find(labels[0])
-		earliest, older := ui.Find(labels[1])
+	for _, tc := range []struct {
+		tab    string
+		labels [2]string
+	}{
+		{"子 Agent", [2]string{"查看子 Agent：最新 Agent", "查看子 Agent：较早 Agent"}},
+		{"后台任务", [2]string{"查看后台任务：最新任务", "查看后台任务：较早任务"}},
+	} {
+		_ = ui.Click(tc.tab)
+		ui.Advance(300 * time.Millisecond)
+		latest, ok := ui.Find(tc.labels[0])
+		earliest, older := ui.Find(tc.labels[1])
 		if !ok || !older || latest.Y >= earliest.Y {
-			t.Error("work list is not newest first", labels, latest, earliest)
+			t.Error("work list is not newest first", tc.labels, latest, earliest)
 		}
 	}
+	_ = ui.Click("子 Agent")
+	ui.Advance(300 * time.Millisecond)
 	if err := ui.Click("查看子 Agent：最新 Agent"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,9 +60,16 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-cleared.png")
-	if !ui.HasText("暂无子 Agent") || !ui.HasText("暂无后台任务") || v.workPanel("agents").selected != "" {
+	if !ui.HasText("暂无子 Agent") || v.workPanel("agents").selected != "" {
 		t.Error("new input retains older work or reopens an older request detail", ui.Texts())
 	}
+	_ = ui.Click("后台任务")
+	ui.Advance(300 * time.Millisecond)
+	if !ui.HasText("暂无后台任务") {
+		t.Error("new input retains older background work", ui.Texts())
+	}
+	_ = ui.Click("子 Agent")
+	ui.Advance(300 * time.Millisecond)
 	if len(v.Model.Details["s"].Works) != 6 || len(v.Model.Details["s"].Requests) != 1 {
 		t.Fatal("visible reset deletes authoritative work or pending requests")
 	}
@@ -62,7 +79,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	v.Model.Details["s"] = d
 	ui.Frame()
 	ui.Advance(time.Second)
-	if !ui.HasText("暂无子 Agent") || !ui.HasText("暂无后台任务") {
+	if !ui.HasText("暂无子 Agent") {
 		t.Error("late work updates restore the previous input's roster")
 	}
 	// Work created by the current input appears normally.
@@ -72,9 +89,16 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-current.png")
-	if !ui.HasText("本次 Agent") || !ui.HasText("本次任务") || ui.HasText("较早 Agent") || ui.HasText("较早任务") {
+	if !ui.HasText("本次 Agent") || ui.HasText("较早 Agent") {
 		t.Error("current-input work does not replace the cleared roster")
 	}
+	_ = ui.Click("后台任务")
+	ui.Advance(300 * time.Millisecond)
+	if !ui.HasText("本次任务") || ui.HasText("较早任务") {
+		t.Error("current-input background work does not replace the cleared roster")
+	}
+	_ = ui.Click("子 Agent")
+	ui.Advance(300 * time.Millisecond)
 	ui.Click("查看子 Agent：本次 Agent")
 	ui.Advance(time.Second)
 	d.Items = append(d.Items, domain.Item{ID: "reply", Kind: "assistant", TurnID: "t", Text: "Agent 正文不清空列表", Final: true}, domain.Item{ID: "result", Kind: "request_result", TurnID: "t"}, domain.Item{ID: "queued", Kind: "queued", Text: "未投递的队列消息"}, domain.Item{ID: "child-input", WorkID: "last-agent", Kind: "user", TurnID: "t", Text: "子会话输入"})
@@ -91,7 +115,7 @@ func TestWorkInspectorShowsCurrentInputNewestFirst(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "work-scope-next.png")
-	if !ui.HasText("暂无子 Agent") || !ui.HasText("暂无后台任务") {
+	if !ui.HasText("暂无子 Agent") {
 		t.Fatal("accepted new input waits for a turn receipt before clearing old work", ui.Texts())
 	}
 }

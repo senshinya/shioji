@@ -115,18 +115,17 @@ func TestWelcomeSSHFieldsShareTheNarrowContentEdge(t *testing.T) {
 }
 
 func TestCollapsedWorkspaceKeepsItsPendingAttention(t *testing.T) {
+	// Flat sidebar promotes pending sessions to the top 待我处理 section so
+	// attention remains visible regardless of day-section folding.
 	m := layoutModel()
 	d := m.Details["s"]
 	d.Requests = []domain.PendingRequest{{ID: "r", SessionID: "s", Title: "等待确认", State: "pending", Kind: "approval"}}
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 850, 600)
-	if err := ui.Click("Example"); err != nil {
-		t.Fatal(err)
-	}
 	ui.Advance(time.Second)
-	if !v.collapsedWorkspaces["w"] || !ui.HasText("工作区待处理：w") || ui.HasText("会话等待状态：s") {
-		t.Fatal("collapsed workspace has no group-level pending indicator")
+	if !ui.HasText("分区：待我处理") || !ui.HasText("会话等待状态：s") {
+		t.Fatalf("pending attention missing from top 待我处理 section: %v", ui.Texts())
 	}
 }
 

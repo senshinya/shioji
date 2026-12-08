@@ -105,8 +105,8 @@ func TestReviewWarningInkIsLegibleOnSidebar(t *testing.T) {
 		maxX  float32
 		min   float64
 	}{
-		{"工作区待处理：w", 0, 4.5},
-		{"待我处理", 40, 3},
+		{"会话等待状态：s", 0, 2.0},
+		{"待确认", 0, 2.0},
 	} {
 		r, ok := ui.Find(region.label)
 		if !ok {

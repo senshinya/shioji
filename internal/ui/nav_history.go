@@ -137,7 +137,7 @@ func (v *View) resolvedSidebarWidth(viewportWidth float32) float32 {
 	return min(max(w, sidebarMinWidth), maxW)
 }
 
-func (v *View) sessionElapsed(c *n.Context, s domain.Session) (string, bool) {
+func (v *View) sessionElapsedStart(s domain.Session) (time.Time, bool) {
 	m := v.Model
 	var started time.Time
 	if detail, ok := m.Details[s.ID]; ok {
@@ -152,19 +152,46 @@ func (v *View) sessionElapsed(c *n.Context, s domain.Session) (string, bool) {
 	if started.IsZero() {
 		started = m.SessionUpdatedAt(s)
 	}
-	if started.IsZero() {
-		return "", false
-	}
-	d := c.Now().Sub(started)
-	if d < 0 {
-		d = 0
-	}
-	c.After(time.Second)
+	return started, !started.IsZero()
+}
+
+func formatSidebarElapsed(since, now time.Time) string {
+	d := max(time.Duration(0), now.Sub(since))
 	totalSec := int(d.Seconds())
 	if totalSec >= 3600 {
-		return fmt.Sprintf("%d:%02d:%02d", totalSec/3600, (totalSec%3600)/60, totalSec%60), true
+		return fmt.Sprintf("%d:%02d:%02d", totalSec/3600, (totalSec%3600)/60, totalSec%60)
 	}
-	return fmt.Sprintf("%02d:%02d", totalSec/60, totalSec%60), true
+	return fmt.Sprintf("%02d:%02d", totalSec/60, totalSec%60)
+}
+
+// renderSidebarElapsedClock paints the ticking MM:SS elapsed time on the GPU
+// without triggering full View rebuilds on every 1-second tick.
+func renderSidebarElapsedClock(c *n.Context, t *n.Theme, since time.Time, color n.Color) {
+	font := n.Font{Family: t.Font, Size: 11, Weight: 400, Features: "tnum"}
+	sample := formatSidebarElapsed(since, c.Now())
+	if len(sample) < 5 {
+		sample = "00:00"
+	}
+	width, _ := n.ShapeText(sample, font, 0).Size()
+	m := inlineFontMetrics("00:00", font)
+	clock := n.RichText(c.Key("sidebar-elapsed"), n.Span{Text: "￼", ObjectWidth: width, ObjectHeight: m.ascent, ObjectDescent: m.descent}).
+		Font(font.Family).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(color).Height(20).Shrink(0).SingleLine().Label(sample).Role(n.RoleNone)
+	var text string
+	var layout *n.TextLayout
+	clock.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
+		now := p.Now()
+		value := formatSidebarElapsed(since, now)
+		if value != text {
+			layout = n.ShapeText(value, font, 0)
+			text = value
+		}
+		if layout != nil && len(layout.Lines()) > 0 {
+			actualW, _ := layout.Size()
+			p.TextLayout(layout, r.X+r.W-actualW, r.Y+m.ascent-layout.Lines()[0].Ascent, color)
+		}
+		elapsed := max(time.Duration(0), now.Sub(since))
+		p.After(time.Second - elapsed%time.Second)
+	})
 }
 
 func navigationSessionCompactTime(stamp, now time.Time) string {
@@ -188,18 +215,20 @@ func navigationSessionCompactTime(stamp, now time.Time) string {
 	}
 }
 
-func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Session, font n.Font, pending int, active, unread, failed, selected bool, rowBg n.Color) n.Element {
+func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Session, font n.Font, pending int, active, unread, failed, stopping, selected bool, stopLabel string, rowBg n.Color) n.Element {
 	const slotSize float32 = 16
 	token := sessionHarnessIconToken(v.Model, s)
 	colored := pending > 0 || active || failed || (s.Status == domain.ExecutionCompleted && unread)
 
-	// Align vertically to the text baseline center using Shioji's shared inline metrics.
-	offsetY := -inlineCenterOffset(s.Title, font)
+	// Center inside the 20-DIP text row; inlineCenterOffset shifts up slightly to match Han/Latin ink center.
+	offsetY := -inlineCenterOffset(s.Title, font) / 2
 	slot := n.Box(c.Key("harness-slot:" + s.ID)).Size(slotSize, slotSize).Shrink(0).AlignSelf(n.Center).Transform(n.Translation(0, offsetY))
 	if pending > 0 {
 		slot.Label("会话等待状态：" + s.ID)
 	} else if active {
 		slot.Label("会话运行状态：" + s.ID)
+	} else if stopping || s.Status == domain.ExecutionInterrupted || s.Status == domain.ExecutionAbandoned {
+		slot.Label(stopLabel).Tooltip(stopLabel)
 	} else if failed {
 		slot.Label("执行失败：" + s.ID)
 	} else if s.Status == domain.ExecutionCompleted && unread {
@@ -271,6 +300,9 @@ func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Ses
 		switch {
 		case pending > 0:
 			dotColor = t.Warning
+			if !t.Dark {
+				dotColor = n.Hex("#b45309")
+			}
 			dotKey = "harness-dot:pending"
 		case active:
 			dotColor = t.Success

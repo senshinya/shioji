@@ -248,12 +248,12 @@ func TestConversationToolbarOnlyKeepsTheSidebarEntry(t *testing.T) {
 			t.Fatal("redundant toolbar entry remains", label)
 		}
 	}
-	if err := ui.Click("展开侧栏"); err != nil {
+	if err := ui.Click("Todo"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(300 * time.Millisecond)
 	if _, ok := ui.Find("Todo 面板"); !ok {
-		t.Fatal("sidebar entry does not expose the plan")
+		t.Fatal("floating rail Todo entry does not expose the plan")
 	}
 }
 
@@ -657,7 +657,7 @@ func TestFollowingReplyWaitsForReceiptEntrance(t *testing.T) {
 			for i := 0; i < 7; i++ {
 				ui.Advance(time.Second / 60)
 				for _, text := range ui.Texts() {
-					if strings.HasPrefix(text, "后") {
+					if strings.HasPrefix(text, "后续") {
 						t.Fatalf("following prose reveals before the receipt settles: %q", text)
 					}
 				}

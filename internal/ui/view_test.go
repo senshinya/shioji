@@ -187,15 +187,15 @@ func TestCompactTokenCounts(t *testing.T) {
 }
 func TestNativeChromeUsesLabeledIconsAndCompactNavigationGap(t *testing.T) {
 	test := native.NewTester(New(layoutModel(), nil, "").View, 1440, 900)
-	for _, label := range []string{"新建会话", "待我处理", "搜索", "设置", "设备", "权限"} {
+	for _, label := range []string{"新建会话", "收起侧栏", "搜索", "设置", "设备", "权限"} {
 		if _, ok := test.Find(label); !ok {
 			t.Errorf("missing native control %s", label)
 		}
 	}
-	first, _ := test.Find("新建会话")
-	next, _ := test.Find("待我处理")
-	if math.Abs(float64(first.Y-47)) > 1 || math.Abs(float64(next.Y-first.Y-first.H-4)) > 1 {
-		t.Errorf("navigation geometry first=%+v next=%+v", first, next)
+	compose, _ := test.Find("新建会话")
+	search, _ := test.Find("搜索")
+	if math.Abs(float64(compose.Y-13)) > 1 || math.Abs(float64(compose.Y-search.Y)) > 1 {
+		t.Errorf("titlebar geometry compose=%+v search=%+v", compose, search)
 	}
 	if !test.HasText("只读") {
 		t.Fatal("permission control lacks visible named permission")
@@ -210,14 +210,14 @@ func TestBranchStripAndIndependentInspectorGeometry(t *testing.T) {
 	if _, ok := test.Find("选择分支"); !ok {
 		t.Fatal("missing branch control")
 	}
-	if err := test.Click("展开侧栏"); err != nil {
+	if err := test.Click("更改"); err != nil {
 		t.Fatal("missing inspector toggle")
 	}
-	test.Advance(220 * time.Millisecond)
+	test.Advance(240 * time.Millisecond)
 	inspector, ok := test.Find("更改侧栏")
 	history, _ := test.Find("对话记录")
 	device, _ := test.Find("当前设备")
-	if !ok || inspector.Y != 0 || inspector.H != 900 || inspector.W != 280 || history.X+history.W > inspector.X || device.X+device.W > inspector.X {
+	if !ok || inspector.Y != 0 || inspector.H != 900 || inspector.W != 340 || history.X+history.W > inspector.X || device.X+device.W > inspector.X {
 		t.Fatalf("inspector does not own a full-height column: inspector=%+v history=%+v device=%+v", inspector, history, device)
 	}
 }
@@ -266,7 +266,7 @@ func TestFileDiffKeepsConversationAndDeviceBesideSingleInspector(t *testing.T) {
 	panel, _ := ui.Find("更改侧栏")
 	history, _ := ui.Find("对话记录")
 	device, _ := ui.Find("当前设备")
-	if panel.W != 280 || history.X+history.W > panel.X || device.X+device.W > panel.X {
+	if panel.W != 340 || history.X+history.W > panel.X || device.X+device.W > panel.X {
 		t.Fatal("file diff changes conversation bounds or steals device control", panel, history, device)
 	}
 	if _, extra := ui.Find("文件差异阅读器"); extra {
@@ -649,7 +649,7 @@ func TestHomeAndConversationShareComposerLeadingEdge(t *testing.T) {
 				t.Fatal(err)
 			}
 			caret, cok := test.TextCaret()
-			if !bok || !aok || !cok || math.Abs(float64(branch.X-attach.X)) > 1 || math.Abs(float64(caret.X-attach.X-9)) > 1 {
+			if !bok || !aok || !cok || (home && math.Abs(float64(branch.X-attach.X)) > 1) || math.Abs(float64(caret.X-attach.X-9)) > 1 {
 				t.Fatalf("composer leading edges differ: branch=%+v attachment=%+v caret=%+v", branch, attach, caret)
 			}
 		})

@@ -786,10 +786,10 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 				}
 				n.Spacer(c).Grow(1)
 			} else {
-				n.Text(c, r.title).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Grow(1)
+				n.Text(c, r.title).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Label("分区：" + r.title).Grow(1)
 			}
 			if r.pending > 0 {
-				n.Text(c, fmt.Sprint(r.pending)).Font("Menlo").FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted.Alpha(.75))
+				n.Text(c, fmt.Sprint(r.pending)).Font("Menlo").FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted.Alpha(.75)).Label("分区计数：" + r.title)
 			}
 		})
 	case navigationNeedsMore:
@@ -1025,7 +1025,7 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 			if s.ReadOnlyHistory() {
 				inlineSymbol(c, modelEye, s.Title, font, 14, t.TextMuted).Width(markerSize).TextAlign(n.Center).Label("只读会话：" + s.ID).Tooltip("只读会话")
 			} else {
-				v.renderSessionHarnessMarker(c, t, s, font, pending, active, unread, failed, selected, rowBg)
+				v.renderSessionHarnessMarker(c, t, s, font, pending, active, unread, failed, stopping, selected, stopLabel, rowBg)
 			}
 			color := t.TextMuted
 			if selected || (s.Status == domain.ExecutionCompleted && unread) || pending > 0 || active {
@@ -1045,28 +1045,37 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 			}
 			trailingText := r.dateLabel
 			trailingColor := t.TextMuted
+			var liveElapsedSince time.Time
+			hasLiveElapsed := false
 			if !archiving && v.navigationGrouping() != app.NavigationGroupTime {
 				switch {
 				case pending > 0:
 					trailingText = "待确认"
 					trailingColor = t.Warning
+					if !t.Dark {
+						trailingColor = n.Hex("#92400e")
+					}
 				case active:
-					if elapsed, ok := v.sessionElapsed(c, s); ok {
-						trailingText = elapsed
+					if since, ok := v.sessionElapsedStart(s); ok {
+						liveElapsedSince = since
+						hasLiveElapsed = true
+						trailingText = ""
 					}
 				case failed:
 					trailingText = "失败"
 					trailingColor = t.Danger
 				}
 			}
-			if !archiving && (trailingText != "" || muted) {
+			if !archiving && (trailingText != "" || hasLiveElapsed || muted) {
 				meta := n.Row(c.Key("row-meta")).Gap(4).AlignItems(n.Center).PaddingEnd(sidebarMetadataInset).Shrink(0)
 				meta.Opacity(meta.AnimateTo("meta-opacity", 1-moreTarget, motionAnimation(c, 120*time.Millisecond)))
 				meta.Children(func() {
 					if muted {
 						n.Icon(c.Key("muted-icon"), bellOffIcon).Size(12, 12).TextColor(t.TextMuted.Alpha(.7)).Tooltip("已静音通知").Role(n.RoleNone)
 					}
-					if trailingText != "" {
+					if hasLiveElapsed {
+						renderSidebarElapsedClock(c, t, liveElapsedSince, trailingColor)
+					} else if trailingText != "" {
 						n.Text(c.Key("date-label"), trailingText).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextAlign(n.End).SingleLine().TextColor(trailingColor)
 					}
 				})

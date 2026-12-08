@@ -85,10 +85,11 @@ func TestWorkspaceEditorPromotesReplacementOnPrimaryRemoval(t *testing.T) {
 	m.Snapshot.Workspaces[0].Folders = []string{"/remote/old", "/remote/new"}
 	c := app.NewController("")
 	ui := n.NewTester(New(m, c, "").View, 1440, 900)
-	if err := ui.RightClick("Example"); err != nil {
+	if err := ui.Click("工作区目录"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ui.ChooseMenuItem("工作区设置"); err != nil {
+	ui.Advance(250 * time.Millisecond)
+	if err := ui.Click("工作区设置"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Frame()

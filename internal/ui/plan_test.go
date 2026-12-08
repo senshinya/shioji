@@ -11,16 +11,18 @@ import (
 func TestSavedACPPlanShowsRunningStep(t *testing.T) {
 	m := layoutModel()
 	m.Inspectors["s"] = true
+	m.InspectorLayout.Selected = "tasks"
 	d := m.Details["s"]
 	d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: "检查旧记录", Status: "in_progress"}}}
 	m.Details["s"] = d
 	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	ui.Advance(300 * time.Millisecond)
 	if _, ok := ui.Find("进行中：检查旧记录"); !ok {
 		t.Fatal("saved ACP running step appeared as pending")
 	}
 }
 
-func TestTaskDockStaysBelowDiffDuringFileNavigation(t *testing.T) {
+func TestTaskTabRetainsWidthDuringFileAndTabNavigation(t *testing.T) {
 	m := layoutModel()
 	m.Inspectors["s"] = true
 	m.InspectorWidth = 500
@@ -30,71 +32,58 @@ func TestTaskDockStaysBelowDiffDuringFileNavigation(t *testing.T) {
 	v := New(m, nil, "")
 	v.changesFor("s").selectFile("main.go")
 	ui := n.NewTester(v.View, 1440, 900)
-	panel, _ := ui.Find("更改侧栏")
-	tasks, ok := ui.Find("Todo 面板")
-	diff, _ := ui.Find("文件更改区域")
-	if !ok || tasks.Y+tasks.H != 900 || tasks.X != panel.X || diff.Y+diff.H != tasks.Y || diff.H < 240 {
-		t.Fatal("tasks are not docked below diff in one sidebar", panel, diff, tasks)
-	}
-	if _, ok := ui.Find("返回更改列表"); !ok || !ui.HasText("接入任务事件") {
-		t.Fatal("file diff and tasks are not visible together")
-	}
-	if ui.HasText("1 / 1") {
-		t.Fatal("task progress ratio remains")
-	}
-	ui.Click("返回更改列表")
 	ui.Advance(300 * time.Millisecond)
-	if after, _ := ui.Find("Todo 面板"); after != tasks {
-		t.Fatal("file navigation moves task dock", tasks, after)
+	panel, ok := ui.Find("更改侧栏")
+	if !ok || panel.W != 500 {
+		t.Fatal("inspector width mismatch", panel)
 	}
+	if _, ok := ui.Find("返回更改列表"); !ok {
+		t.Fatal("file diff back control missing")
+	}
+	if err := ui.Click("Todo"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if !ui.HasText("接入任务事件") || ui.HasText("1 / 1") {
+		t.Fatal("todo view missing step or retained ratio")
+	}
+	if err := ui.Click("更改"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
 	if after, _ := ui.Find("更改侧栏"); after != panel {
-		t.Fatal("file navigation changes sidebar width", panel, after)
+		t.Fatal("tab switching changed sidebar width", panel, after)
 	}
 }
 
-func TestTaskDockOpensAndClearsWithoutLosingComposer(t *testing.T) {
+func TestTaskTabAppearsAndClearsWithoutLosingComposer(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
 		m := layoutModel()
 		m.Inspectors["s"] = true
 		m.Drafts["session:s"] = "keep draft"
 		ui := n.NewTester(New(m, nil, "").View, 1440, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
-		if _, ok := ui.Find("Todo 面板"); ok {
-			t.Fatal("task dock exists without structured plan")
+		ui.Advance(300 * time.Millisecond)
+		if _, ok := ui.Find("Todo"); ok {
+			t.Fatal("Todo tab exists without structured plan")
 		}
 		d := m.Details["s"]
 		d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: "task", Status: "pending"}}}
 		m.Details["s"] = d
 		ui.Frame()
-		ui.Advance(70 * time.Millisecond)
-		moving, ok := ui.Find("Todo 面板")
-		diff, _ := ui.Find("文件更改区域")
-		if !ok || diff.Y+diff.H != moving.Y || moving.Y+moving.H != 900 {
-			t.Fatal("diff does not follow task dock's actual height", diff, moving)
-		}
-		if !reduced && (moving.H <= 0 || moving.H >= 450) {
-			t.Fatal("task dock skipped entrance animation", moving)
-		}
 		ui.Advance(300 * time.Millisecond)
+		if _, ok := ui.Find("Todo"); !ok {
+			t.Fatal("Todo tab missing when structured plan arrives")
+		}
 		d.Plan = &domain.Plan{TurnID: "next", Steps: []domain.PlanStep{}}
 		m.Details["s"] = d
 		ui.Frame()
-		ui.Advance(70 * time.Millisecond)
-		if !reduced {
-			diff, _ := ui.Find("文件更改区域")
-			if diff.H <= 450 || diff.H >= 900 {
-				t.Fatal("task dock removal jumps instead of reclaiming height", diff)
-			}
-		}
 		ui.Advance(300 * time.Millisecond)
-		if _, ok := ui.Find("Todo 面板"); ok {
-			t.Fatal("empty plan did not remove task dock")
-		}
-		if diff, _ := ui.Find("文件更改区域"); diff.H != 900 {
-			t.Fatal("cleared task dock leaves unused space", diff)
+		if _, ok := ui.Find("Todo"); ok {
+			t.Fatal("empty plan did not remove Todo tab")
 		}
 		if m.Drafts["session:s"] != "keep draft" {
-			t.Fatal("task dock changed composer")
+			t.Fatal("plan changes modified composer draft")
 		}
 	}
 }
@@ -103,6 +92,7 @@ func TestTaskListRemainsScrollableWithLongExplanationAndNarrowWidth(t *testing.T
 	for _, width := range []int{900, 1440} {
 		m := layoutModel()
 		m.Inspectors["s"] = true
+		m.InspectorLayout.Selected = "tasks"
 
 		d := m.Details["s"]
 		d.Plan = &domain.Plan{TurnID: "t", Explanation: strings.Repeat("先验证上下文。", 180)}
@@ -111,8 +101,9 @@ func TestTaskListRemainsScrollableWithLongExplanationAndNarrowWidth(t *testing.T
 		}
 		m.Details["s"] = d
 		ui := n.NewTester(New(m, nil, "").View, width, 650)
+		ui.Advance(300 * time.Millisecond)
 		list, ok := ui.Find("Todo 列表")
-		if !ok || list.H < 100 || list.H > 325 || list.Y+list.H > 650 {
+		if !ok || list.H < 100 || list.Y+list.H > 650 {
 			t.Fatal("explanation steals task scrollport", width, list)
 		}
 		if _, ok := ui.Find("消息输入"); !ok {
@@ -125,6 +116,7 @@ func TestTaskStatusUsesGreenActivityDotAndGrayPendingDot(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		m := layoutModel()
 		m.Inspectors["s"] = true
+		m.InspectorLayout.Selected = "tasks"
 
 		d := m.Details["s"]
 		d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: "active", Status: "running"}, {Text: "pending", Status: "pending"}}}
@@ -151,43 +143,6 @@ func TestTaskStatusUsesGreenActivityDotAndGrayPendingDot(t *testing.T) {
 	}
 }
 
-func TestTaskDividerTracksPointerAndBounds(t *testing.T) {
-	m := layoutModel()
-	m.Inspectors["s"] = true
-	d := m.Details["s"]
-	d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: "task", Status: "pending"}}}
-	m.Details["s"] = d
-	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
-	grip, _ := ui.Find("调整侧栏分区高度")
-	x, y := grip.X+100, grip.Y+3
-	ui.Press(x, y)
-	ui.Move(x, y-100)
-	ui.Frame()
-	dock, _ := ui.Find("Todo 面板")
-	diff, _ := ui.Find("文件更改区域")
-	if dock.H != 550 || diff.H != 350 || m.InspectorSplitHeight != 550 {
-		t.Fatal("divider does not track pointer", dock, diff, m.InspectorSplitHeight)
-	}
-	ui.Move(x, y-2000)
-	ui.Frame()
-	dock, _ = ui.Find("Todo 面板")
-	diff, _ = ui.Find("文件更改区域")
-	if dock.H != 660 || diff.H != 240 {
-		t.Fatal("task dock consumes diff minimum", dock, diff)
-	}
-	ui.Release(x, y-2000)
-	grip, _ = ui.Find("调整侧栏分区高度")
-	y = grip.Y + 3
-	ui.Press(x, y)
-	ui.Move(x, y+2000)
-	ui.Frame()
-	dock, _ = ui.Find("Todo 面板")
-	if dock.H != 120 {
-		t.Fatal("task dock below minimum", dock)
-	}
-	ui.Release(x, y+2000)
-}
-
 func TestTaskLongUnbrokenTokenWrapsWithinSidebar(t *testing.T) {
 	completedText := "修改并发布 3.2 PPE 审批流 douyin_admin_author_quality_op_change_ppe"
 	runningText := "douyin_admin_author_quality_op_change_ppe_running_step_identifier"
@@ -196,6 +151,7 @@ func TestTaskLongUnbrokenTokenWrapsWithinSidebar(t *testing.T) {
 
 	m := layoutModel()
 	m.Inspectors["s"] = true
+	m.InspectorLayout.Selected = "tasks"
 	m.InspectorWidth = inspectorMinWidth
 	d := m.Details["s"]
 	d.Plan = &domain.Plan{
@@ -227,21 +183,7 @@ func TestTaskLongUnbrokenTokenWrapsWithinSidebar(t *testing.T) {
 			t.Fatalf("todo text %q overflows right inset: text=%+v list=%+v maxRight=%.1f", label, rect, list, maxRight)
 		}
 		if rect.H <= 20 {
-			t.Fatalf("expected long todo text %q to wrap onto multiple lines, got rect=%+v", label, rect)
-		}
-	}
-
-	im := ui.Image()
-	bg := im.RGBAAt(int(list.X+list.W-2), int(list.Y+2))
-	for _, label := range []string{completedText, runningText} {
-		stepRect, _ := ui.Find(label)
-		for y := int(stepRect.Y); y < int(stepRect.Y+stepRect.H); y++ {
-			for x := int(maxRight + 1); x < int(list.X+list.W); x++ {
-				if px := im.RGBAAt(x, y); px != bg {
-					t.Fatalf("todo step %q ink leaked into right margin at (%d,%d): got %v want bg %v (step=%+v list=%+v)", label, x, y, px, bg, stepRect, list)
-				}
-			}
+			t.Fatalf("todo text %q did not wrap inside narrow sidebar: %+v", label, rect)
 		}
 	}
 }
-

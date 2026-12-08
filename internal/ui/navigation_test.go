@@ -87,14 +87,9 @@ func TestGlobalPinMenuRetainsSelectionDraftAndWorkspaceFold(t *testing.T) {
 		t.Fatal("missing global pinned section")
 	}
 	pinned, _ := ui.Find("Remote running")
-	workspace, _ := ui.Find("Remote workspace")
-	if pinned.Y >= workspace.Y {
-		t.Fatal("pin remains inside its workspace", pinned, workspace)
-	}
-	ui.Click("Remote workspace")
-	ui.Advance(time.Second)
-	if _, ok := ui.Find("Remote running"); !ok {
-		t.Fatal("workspace folding hid global pin")
+	scope, _ := ui.Find("筛选范围：全部设备")
+	if pinned.Y >= scope.Y {
+		t.Fatal("pin is not above the main flat list", pinned, scope)
 	}
 	count := 0
 	for _, text := range ui.Texts() {
@@ -117,8 +112,8 @@ func TestGlobalPinMenuRetainsSelectionDraftAndWorkspaceFold(t *testing.T) {
 		t.Fatal("expected undo toast after unpinning session")
 	}
 	ui.Advance(undoToastDuration + time.Second)
-	if ui.HasText("置顶") || ui.HasText("Remote running") {
-		t.Fatal("last pin did not return to collapsed workspace")
+	if ui.HasText("置顶") || !ui.HasText("Remote running") {
+		t.Fatal("last pin did not hide 置顶 and return Remote running to main list")
 	}
 }
 func TestNavigationMenuAndKeyboardUseGlobalPinOrderAcrossDevices(t *testing.T) {

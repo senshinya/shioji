@@ -11,7 +11,7 @@ import (
 
 func TestInteractiveControlsFadeTheirHoverFeedback(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		for _, label := range []string{"新建会话", "待我处理", "搜索", "Layout", "当前设备", "权限", "运行配置"} {
+		for _, label := range []string{"新建会话", "收起侧栏", "搜索", "Layout", "当前设备", "权限", "运行配置"} {
 			t.Run(label+map[bool]string{false: "/light", true: "/dark"}[dark], func(t *testing.T) {
 				m := layoutModel()
 				if label == "待我处理" {
@@ -183,6 +183,7 @@ func TestInspectorOpensContinuouslyAndRespectsReducedMotion(t *testing.T) {
 	} {
 		for _, reduced := range []bool{false, true} {
 			m := layoutModel()
+			m.InspectorWidth = 280
 			m.Preferences.InterfaceZoom = layout.zoom
 			ui := n.NewTester(New(m, nil, "").View, layout.width, 900)
 			checkInspectorOpening(t, ui, layout.width, 280*layout.zoom, reduced)
@@ -193,7 +194,7 @@ func TestInspectorOpensContinuouslyAndRespectsReducedMotion(t *testing.T) {
 func checkInspectorOpening(t *testing.T, ui *n.Tester, windowWidth int, panelWidth float32, reduced bool) {
 	t.Helper()
 	ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
-	if err := ui.Click("展开侧栏"); err != nil {
+	if err := ui.Click("更改"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(70 * time.Millisecond)
@@ -224,7 +225,7 @@ func checkInspectorOpening(t *testing.T, ui *n.Tester, windowWidth int, panelWid
 func TestInspectorReversesFromItsCurrentPosition(t *testing.T) {
 	m := layoutModel()
 	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
-	if err := ui.Click("展开侧栏"); err != nil {
+	if err := ui.Click("更改"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(70 * time.Millisecond)
@@ -248,11 +249,12 @@ func TestInspectorReversesFromItsCurrentPosition(t *testing.T) {
 
 func TestNarrowInspectorSlidesFromWindowEdge(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
-		ui := n.NewTester(New(layoutModel(), nil, "").View, 850, 900)
+		m := layoutModel()
+		m.InspectorWidth = 280
+		ui := n.NewTester(New(m, nil, "").View, 850, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
-		if err := ui.Click("展开侧栏"); err != nil {
-			t.Fatal(err)
-		}
+		m.Inspectors["s"] = true
+		ui.Frame()
 		ui.Advance(70 * time.Millisecond)
 		moving, _ := ui.Find("更改侧栏")
 		// Find reports the visible box, clipped where the drawer enters.

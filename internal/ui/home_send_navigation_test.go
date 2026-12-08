@@ -9,10 +9,7 @@ import (
 func TestNewSessionWhileFirstSendIsPending(t *testing.T) {
 	v, ui, first := sendFixture(t, true)
 	in := first.Input.(domain.Submission)
-	if err := ui.RightClick("Example"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ui.ChooseMenuItem("新建会话"); err != nil {
+	if err := ui.Click("新建会话"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Frame()

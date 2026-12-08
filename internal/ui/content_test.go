@@ -126,7 +126,9 @@ func TestNarrativePlanUsesInspectorWithoutInventingTaskSteps(t *testing.T) {
 	json.Unmarshal([]byte(`{"turnId":"t","narrative":"先验证设备，再检查会话。"}`), &d.Plan)
 	m.Details["s"] = d
 	m.Inspectors["s"] = true
+	m.InspectorLayout.Selected = "tasks"
 	ui := n.NewTester(New(m, nil, "").View, 1440, 900)
+	ui.Advance(300 * time.Millisecond)
 	if !ui.HasText("先验证设备，再检查会话。") {
 		t.Fatal("plan narrative absent from inspector")
 	}

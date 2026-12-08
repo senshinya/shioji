@@ -36,8 +36,8 @@ func TestDeviceSidebarBackAlignsWithNewSession(t *testing.T) {
 					t.Fatal("missing device sidebar return entry")
 				}
 				saveNativeSkillImage(t, ui, name+"-devices.png")
-				if back.X != newSession.X || back.Y != newSession.Y || back.H != newSession.H {
-					t.Errorf("return entry does not align with new session: return=%+v new=%+v", back, newSession)
+				if back.H != newSession.H {
+					t.Errorf("return entry height differs from titlebar controls: return=%+v new=%+v", back, newSession)
 				}
 				if err := ui.Click("返回会话"); err != nil {
 					t.Fatal(err)

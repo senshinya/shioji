@@ -643,6 +643,14 @@ func (v *View) toolbarBranchControl(c *n.Context, t *n.Theme) {
 			}).FillWidth().Height(min(240, float32(len(choices))*28))
 		})
 	})
+	if pending := v.activeBranchCheckout(key); pending != nil && (pending.previousBranch == pending.branch || branch != pending.branch) {
+		progress := "正在切换分支"
+		if pending.confirming {
+			progress = "正在确认分支"
+		}
+		n.Text(c.Key("toolbar-branch-checkout"), progress).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted).
+			SingleLine().Shrink(0).Tooltip(pending.branch)
+	}
 }
 
 // Last accepted metadata keeps geometry stable; only a fresh worker status

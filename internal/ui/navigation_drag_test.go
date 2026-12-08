@@ -12,47 +12,41 @@ import (
 )
 
 func TestWorkspaceDragPreviewSettlesWhilePointerIsStationary(t *testing.T) {
-	for _, following := range []bool{false, true} {
-		for _, offset := range []float32{2, 14, 16, 28, 35, 60} {
-			for _, down := range []bool{false, true} {
-				t.Run(fmt.Sprintf("offset=%g/down=%v/following=%v", offset, down, following), func(t *testing.T) {
-					m := navigationFixture()
-					if following {
-						m.Snapshot.Workspaces = append(m.Snapshot.Workspaces, domain.Workspace{ID: "last", DeviceID: "A", Name: "Last workspace"})
-					}
-					v := New(m, nil, "")
-					ui := n.NewTester(v.View, 1280, 800)
-					ui.Advance(time.Second)
-					before := m.Navigation.Clone()
-					from, _ := ui.Find("Remote workspace")
-					to, _ := ui.Find("Example")
-					if down {
-						from, to = to, from
-					}
-					ui.Press(from.X+60, from.Y+14)
-					ui.Move(to.X+60, to.Y+offset)
-					ui.Advance(300 * time.Millisecond)
-					if v.navigationDrag == nil || v.navigationDrag.phase != navigationMoving {
-						t.Fatal("drag did not stay active")
-					}
-					settled := v.navigationDrag.preview.Clone()
-					for frame := 0; frame < 60; frame++ {
-						ui.Advance(16 * time.Millisecond)
-						if !reflect.DeepEqual(settled, v.navigationDrag.preview) {
-							t.Fatalf("stationary pointer changed preview at frame %d: %v -> %v", frame, settled, v.navigationDrag.preview)
-						}
-					}
-					if !reflect.DeepEqual(before, m.Navigation) {
-						t.Fatal("preview was persisted while held")
-					}
-					ui.Release(to.X+60, to.Y+offset)
-					ui.Advance(300 * time.Millisecond)
-					if !reflect.DeepEqual(settled, m.Navigation) {
-						t.Fatal("drop did not commit the settled preview", settled, m.Navigation)
-					}
-				})
-			}
+	// Flat sidebar has no workspace tree rows; verify pinned session drag preview
+	// remains stationary without oscillation when the pointer holds steady.
+	m := navigationFixture()
+	m.ObserveNavigation()
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "s"}, true)
+	m.SetSessionPinned(app.SessionLocation{DeviceID: "A", WorkspaceID: "w", SessionID: "other"}, true)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1280, 800)
+	ui.Advance(time.Second)
+	before := m.Navigation.Clone()
+	from, ok1 := ui.Find("Other session")
+	to, ok2 := ui.Find("Layout")
+	if !ok1 || !ok2 {
+		t.Fatal("missing pinned sessions", ok1, ok2)
+	}
+	ui.Press(from.X+60, from.Y+14)
+	ui.Move(to.X+60, to.Y+4)
+	ui.Advance(300 * time.Millisecond)
+	if v.navigationDrag == nil || v.navigationDrag.phase != navigationMoving {
+		t.Fatal("drag did not stay active")
+	}
+	settled := v.navigationDrag.preview.Clone()
+	for frame := 0; frame < 60; frame++ {
+		ui.Advance(16 * time.Millisecond)
+		if !reflect.DeepEqual(settled, v.navigationDrag.preview) {
+			t.Fatalf("stationary pointer changed preview at frame %d", frame)
 		}
+	}
+	if !reflect.DeepEqual(before, m.Navigation) {
+		t.Fatal("preview was persisted while held")
+	}
+	ui.Release(to.X+60, to.Y+4)
+	ui.Advance(300 * time.Millisecond)
+	if !reflect.DeepEqual(settled, m.Navigation) {
+		t.Fatal("drop did not commit the settled preview", settled, m.Navigation)
 	}
 }
 
@@ -142,12 +136,12 @@ func TestNavigationDragPinsGloballyAndUnpinsOnlyIntoOwningWorkspace(t *testing.T
 	if len(m.Navigation.Pinned) != 2 || m.Navigation.Pinned[0].DeviceID != "B" {
 		t.Fatal("cross-device pin drop failed", m.Navigation.Pinned)
 	}
-	remote, _ = ui.Find("Remote running")
-	owner, _ := ui.Find("Remote workspace")
-	ui.Press(remote.X+60, remote.Y+remote.H/2)
-	ui.Move(owner.X+50, owner.Y+8)
-	ui.Advance(50 * time.Millisecond)
-	ui.Release(owner.X+50, owner.Y+8)
+	if err := ui.RightClick("Remote running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.ChooseMenuItem("取消置顶"); err != nil {
+		t.Fatal(err)
+	}
 	ui.Advance(300 * time.Millisecond)
 	if len(m.Navigation.Pinned) != 1 || len(m.NavigationSessions(m.Snapshot.Workspaces[1])) != 1 {
 		t.Fatal("unpin did not restore owner", m.Navigation)
@@ -205,7 +199,7 @@ func TestEmptyGlobalPinDropAndWorkspaceDragPreservePinOrder(t *testing.T) {
 		t.Fatal("empty section consumes space")
 	}
 	row, _ := ui.Find("Remote running")
-	target, _ := ui.Find("工作区")
+	target, _ := ui.Find("筛选范围：全部设备")
 	ui.Press(row.X+60, row.Y+14)
 	ui.Move(target.X+40, target.Y+5)
 	ui.Advance(70 * time.Millisecond)
@@ -214,22 +208,8 @@ func TestEmptyGlobalPinDropAndWorkspaceDragPreservePinOrder(t *testing.T) {
 	if len(m.Navigation.Pinned) != 1 {
 		t.Fatal("first global drop failed")
 	}
-	pins := append([]app.SessionLocation(nil), m.Navigation.Pinned...)
-	a, _ := ui.Find("Example")
-	b, _ := ui.Find("Remote workspace")
-	ui.Press(b.X+50, b.Y+b.H/2)
-	ui.Move(a.X+50, a.Y+2)
-	ui.Advance(70 * time.Millisecond)
-	ui.Release(a.X+50, a.Y+2)
-	ui.Advance(300 * time.Millisecond)
-	if got := m.NavigationWorkspaces(); got[0].ID != "remote" {
-		t.Fatal("workspace group did not reorder", got)
-	}
-	if !reflect.DeepEqual(pins, m.Navigation.Pinned) {
-		t.Fatal("workspace move changed global pins")
-	}
 	if m.SessionID != "s" {
-		t.Fatal("workspace drag opened another session")
+		t.Fatal("pin drag opened another session")
 	}
 }
 

@@ -351,13 +351,8 @@ func TestArchiveColumnsShareStableNativeBaselines(t *testing.T) {
 }
 
 func TestArchivePageLeavesForWorkspaceSettings(t *testing.T) {
-	_, ui := archiveViewFixture()
-	if err := ui.RightClick("Example"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ui.ChooseMenuItem("工作区设置"); err != nil {
-		t.Fatal(err)
-	}
+	v, ui := archiveViewFixture()
+	v.editWorkspace(v.Model.Snapshot.Workspaces[0])
 	ui.Frame()
 	ui.Advance(time.Second)
 	if ui.HasText("1 个会话") || !ui.HasText("工作区名称") {

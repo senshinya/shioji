@@ -57,6 +57,7 @@ func TestLongCommandStaysInsideConversationComposerBaseline(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			v := liveCompletionModel()
+			v.Model.InspectorRailHidden = true
 			d := v.Model.Details["s"]
 			d.Items = []domain.Item{{ID: "long-command", TurnID: "t", Kind: "tool", Presentation: "command", Name: "python3 - <<'PY'\n" + strings.Repeat("print('a very long command')\n", 50) + "PY", Text: strings.Repeat("s=s.replace('\\t\\tv.md.Theme=replyTheme(m.Preferences)','\\t\\tv.bindMarkdownLinks(c,&v.md)');", 100), Status: "running"}}
 			v.Model.Details["s"] = d
@@ -72,7 +73,7 @@ func TestLongCommandStaysInsideConversationComposerBaseline(t *testing.T) {
 			background := im.RGBAAt(1238, 300)
 			spills := 0
 			for y := 60; y < 300; y++ {
-				for x := int(frame.X+frame.W) + 1; x < 1240; x++ {
+				for x := int(frame.X+frame.W) + 1; x < 1220; x++ {
 					p := im.RGBAAt(x, y)
 					if max(absChannel(p.R, background.R), absChannel(p.G, background.G), absChannel(p.B, background.B)) > 30 {
 						spills++

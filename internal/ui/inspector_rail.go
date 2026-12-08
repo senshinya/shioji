@@ -41,15 +41,28 @@ func (v *View) unifiedInspectorViews(id string) ([]string, string) {
 	plan := detail.Plan
 	hasTasks := plan != nil && (len(plan.Steps) > 0 || plan.Narrative != "")
 	hasFiles := v.Model.WorkerMinor >= protocol.WorkspaceFilesMinor && v.Model.WorkspaceID != ""
+	hasWork := len(domain.SessionWorks(detail)) > 0 || len(v.Model.DelegatedChildren(id)) > 0
 
-	defaults := []string{"changes"}
-	if hasFiles {
-		defaults = append(defaults, "files")
+	var defaults []string
+	if hasWork && len(v.Model.InspectorLayout.Groups) == 0 && v.Model.InspectorLayout.Selected == "" {
+		defaults = []string{"agents", "background", "changes"}
+		if hasFiles {
+			defaults = append(defaults, "files")
+		}
+		if hasTasks {
+			defaults = append(defaults, "tasks")
+		}
+		defaults = append(defaults, "terminal")
+	} else {
+		defaults = []string{"changes"}
+		if hasFiles {
+			defaults = append(defaults, "files")
+		}
+		if hasTasks {
+			defaults = append(defaults, "tasks")
+		}
+		defaults = append(defaults, "agents", "background", "terminal")
 	}
-	if hasTasks {
-		defaults = append(defaults, "tasks")
-	}
-	defaults = append(defaults, "agents", "background", "terminal")
 
 	ordered, selected := app.FlattenInspectorOrder(v.Model.InspectorLayout, defaults)
 	// Filter optional views that aren't applicable to this session unless explicitly selected.
@@ -129,13 +142,15 @@ func renderTabStatusDot(c *n.Context, key string, color n.Color, breathing bool)
 // During the open/close transition (0.01 < openProgress < 0.99), the capsule
 // shell smoothly dissolves while inspectorMorphOverlay flies each icon smoothly
 // between its vertical rail slot and its horizontal inspector header slot.
-func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress float32, panelWidth float32) {
+func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress float32, panelWidth, conversationWidth float32) {
 	id := v.Model.SessionID
 	if id == "" || v.devices || v.workspaceEditor != nil || v.parent != nil {
 		return
 	}
 	views, _ := v.unifiedInspectorViews(id)
-	hidden := v.Model.InspectorRailHidden
+	// On very narrow windows where the composer reaches the right margin, auto-tuck
+	// the capsule rail to its compact edge handle so it never occludes right-edge buttons.
+	hidden := v.Model.InspectorRailHidden || conversationWidth < 640
 
 	reduce := c.Preferences().ReduceMotion
 	morphing := !reduce && openProgress > 0.01 && openProgress < 0.99
@@ -153,22 +168,22 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 	shadowY, shadowBlur := float32(2), float32(8)
 	if t.Dark {
 		railSurface = n.Hex("#1c1c20").Alpha(.92)
-		railShadow = n.RGBA(0, 0, 0, .28)
-		shadowY, shadowBlur = 4, 14
+		railShadow = n.RGBA(0, 0, 0, .24)
+		shadowY, shadowBlur = 3, 8
 	}
 
-	railHost := n.Box(c.Key("inspector-floating-rail-host")).Absolute().Top(mainWindowTopInset).Right(12).Size(38, 0).PassThrough()
+	railHost := n.Box(c.Key("inspector-floating-rail-host")).Absolute().Top(mainWindowTopInset).Right(20).Size(38, 0).PassThrough()
 	hideProgress := railHost.AnimateTo("rail-hidden", hideTarget, motionAnimation(c, 200*time.Millisecond))
 
 	railAlpha := shellVis * (1 - hideProgress)
 	if railAlpha > 0.01 {
-		shiftX := 52 * hideProgress
+		shiftX := 60 * hideProgress
 		if reduce {
 			shiftX = 0
 		}
 		radius := 19 - 7*min(1, openProgress*2)
 		rail := n.Column(c.Key("inspector-floating-rail")).
-			Absolute().Top(mainWindowTopInset).Right(12).Width(38).
+			Absolute().Top(mainWindowTopInset).Right(20).Width(38).
 			Padding(6, 5).Gap(3).AlignItems(n.Center).
 			Radius(radius).Background(railSurface).Border(1, t.Border.Alpha(.85)).
 			Shadow(0, shadowY, shadowBlur, 0, railShadow).
@@ -244,7 +259,7 @@ func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, win
 	// Smooth cubic ease on top of the linear-to-eased progress for crisp arc choreography.
 	p := openProgress
 	// Exact start (vertical capsule rail) and end (horizontal inspector header) coordinates.
-	startX := windowWidth - 12 - 38 + 5 // right: 12, railW: 38, innerPadX: 5
+	startX := windowWidth - 20 - 38 + 5 // right: 20 (clear of scrollbar gutter), railW: 38, innerPadX: 5
 	startBaseY := float32(mainWindowTopInset) + 6
 	endBaseX := windowWidth - panelWidth + 10
 	endY := float32(mainWindowTopInset)
@@ -456,6 +471,9 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 		// Unified single-group body with smooth horizontal slide between views.
 		bodyWrap := n.Column(c.Key("unified-insp-body")).FillWidth().Grow(1).MinHeight(0).Opacity(contentOpacity)
 		bodyWrap.Children(func() {
+			if !v.Model.Inspectors[id] {
+				return
+			}
 			index := max(0, slices.Index(views, selectedKind))
 			configurationTabPanel(c.Key("unified-tab-panel"), selectedKind, index, configurationPanelFill, func() {
 				switch selectedKind {

@@ -43,15 +43,14 @@ func sessionWorkFixture(t *testing.T) (*View, *n.Tester) {
 }
 func TestSessionWorkViewsKeepIndependentDetailsAndComposer(t *testing.T) {
 	v, ui := sessionWorkFixture(t)
-	upper, ok := ui.Find("子 Agent 面板")
-	if !ok {
-		t.Fatal("subagent view missing", ui.Texts())
-	}
-	lower, ok := ui.Find("后台任务面板")
-	if !ok || upper.Y+upper.H != lower.Y || lower.Y+lower.H != 900 {
-		t.Fatal("work views not split in same sidebar", upper, lower)
-	}
 	if err := ui.Click("查看子 Agent：检查边界条件"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("子 Agent 正在检查父节点引用") {
+		t.Fatal("subagent detail missing", ui.Texts())
+	}
+	if err := ui.Click("后台任务"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -59,20 +58,20 @@ func TestSessionWorkViewsKeepIndependentDetailsAndComposer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
-	if !ui.HasText("子 Agent 正在检查父节点引用") || !ui.HasText("first\nlast") {
-		t.Fatal("details replaced the other view", ui.Texts())
+	if !ui.HasText("first\nlast") {
+		t.Fatal("background detail missing", ui.Texts())
 	}
 	ui.Click("Todo")
 	ui.Advance(time.Second)
+	ui.Click("子 Agent")
+	ui.Advance(time.Second)
+	if !ui.HasText("子 Agent 正在检查父节点引用") {
+		t.Fatal("tab change lost independent subagent detail", ui.Texts())
+	}
 	ui.Click("后台任务")
 	ui.Advance(time.Second)
-	if !ui.HasText("子 Agent 正在检查父节点引用") || !ui.HasText("first\nlast") {
-		t.Fatal("tab change lost independent details", ui.Texts())
-	}
-	ui.Click("返回子 Agent 列表")
-	ui.Advance(time.Second)
 	if !ui.HasText("first\nlast") || v.Model.Drafts["session:s"] != "keep draft" || len(v.Model.Details["s"].Items) != 1 {
-		t.Fatal("back changed other view, composer or transcript")
+		t.Fatal("tab switch changed other view, composer or transcript")
 	}
 }
 
@@ -131,6 +130,13 @@ func TestBackgroundOutputAppearsOnlyInDetails(t *testing.T) {
 			ui.SetDark(theme == "dark")
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, "background-"+theme+".png")
+			if !ui.HasText("读取 rotate.go") {
+				t.Fatal("subagent activity preview disappeared")
+			}
+			if err := ui.Click("后台任务"); err != nil {
+				t.Fatal(err)
+			}
+			ui.Advance(300 * time.Millisecond)
 			label := "查看后台任务：" + work.Title
 			for _, state := range []string{"completed", "running", "failed"} {
 				work.State = state
@@ -139,9 +145,6 @@ func TestBackgroundOutputAppearsOnlyInDetails(t *testing.T) {
 				if row, ok := ui.Find(label); !ok || row.H != 36 || ui.HasText(work.Latest) {
 					t.Fatalf("%s task showed output in the list: bounds=%v", state, row)
 				}
-			}
-			if !ui.HasText("读取 rotate.go") {
-				t.Fatal("subagent activity preview disappeared")
 			}
 			if err := ui.Click(label); err != nil {
 				t.Fatal(err)
@@ -158,39 +161,24 @@ func TestSessionWorkDockingAndArrivalKeepSelections(t *testing.T) {
 	v, ui := sessionWorkFixture(t)
 	ui.Click("查看子 Agent：检查边界条件")
 	ui.Advance(time.Second)
-	// Drag all lower views into the upper group, then split one out again.
-	for _, label := range []string{"Todo", "后台任务"} {
-		tab, ok := ui.Find(label)
-		if !ok {
-			t.Fatal("missing tab", label)
-		}
-		panel, _ := ui.Find("更改侧栏")
-		ui.Press(tab.X+14, tab.Y+14)
-		ui.Move(panel.X+30, 24)
-		ui.Release(panel.X+30, 24)
-		ui.Advance(time.Second)
-	}
+	// Unified single-group inspector has no upper/lower split divider, while
+	// preserving tab drag-to-reorder and independent selection across arrivals.
 	if _, ok := ui.Find("调整侧栏分区高度"); ok {
-		t.Fatal("merging all tabs left a second group")
+		t.Fatal("unified inspector should not have an upper/lower split divider")
 	}
-	tab, _ := ui.Find("后台任务")
+	tab, ok := ui.Find("后台任务")
+	if !ok {
+		t.Fatal("missing tab 后台任务")
+	}
 	panel, _ := ui.Find("更改侧栏")
 	ui.Press(tab.X+14, tab.Y+14)
-	ui.Move(panel.X+180, 850)
-	ui.Advance(100 * time.Millisecond)
-	preview, ok := ui.Find("下方分屏预览")
-	if !ok || preview.H != 438 {
-		t.Fatal("split preview does not match half height", preview)
-	}
-	ui.Release(panel.X+180, 850)
+	ui.Move(panel.X+14, tab.Y+14)
+	ui.Release(panel.X+14, tab.Y+14)
 	ui.Advance(time.Second)
-	if lower, ok := ui.Find("后台任务面板"); !ok || lower.H != 450 {
-		t.Fatal("split not half height", lower)
-	}
 	ui.Click("子 Agent")
 	ui.Advance(time.Second)
 	if !ui.HasText("子 Agent 正在检查父节点引用") {
-		t.Fatal("docking lost selected detail")
+		t.Fatal("reordering tabs lost selected detail")
 	}
 	d := v.Model.Details["s"]
 	d.Works = append(d.Works, domain.WorkActivity{ID: "new", Kind: "agent", TurnID: "t", Title: "后到任务", State: "running", Revision: 3})
@@ -208,6 +196,8 @@ func TestBackgroundDetailFollowsAppendsAndPausesWhileReading(t *testing.T) {
 	d := v.Model.WorkDetails[key]
 	d.Items[0].Item.Text = strings.Repeat("stable output line\n", 80)
 	v.Model.WorkDetails[key] = d
+	ui.Click("后台任务")
+	ui.Advance(300 * time.Millisecond)
 	ui.Click("查看后台任务：运行回归测试")
 	ui.Advance(time.Second)
 	state := v.workPanel("background").detail("command-a")
@@ -348,10 +338,21 @@ func TestEmptyWorkRosterKeepsExistingInspectorViews(t *testing.T) {
 	v.Model.Details["s"] = d
 	ui.Frame()
 	ui.Advance(time.Second)
-	if _, ok := ui.Find("子 Agent 面板"); !ok {
-		t.Fatal("history replacement unexpectedly removed work views")
+	if !ui.HasText("子 Agent") || !ui.HasText("后台任务") {
+		t.Fatal("history replacement unexpectedly removed work views", ui.Texts())
 	}
-	if !ui.HasText("暂无子 Agent") || !ui.HasText("暂无后台任务") {
-		t.Fatal("empty views missing", ui.Texts())
+	if err := ui.Click("子 Agent"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if !ui.HasText("暂无子 Agent") {
+		t.Fatal("empty subagent view missing", ui.Texts())
+	}
+	if err := ui.Click("后台任务"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if !ui.HasText("暂无后台任务") {
+		t.Fatal("empty background view missing", ui.Texts())
 	}
 }

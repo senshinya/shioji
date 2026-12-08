@@ -45,12 +45,16 @@ func TestWorkListDensityTracksSummaryContent(t *testing.T) {
 					name = "后台任务"
 					withOutputHeight = 36
 				}
+				_ = ui.Click(name)
+				ui.Advance(300 * time.Millisecond)
 				plain, _ := ui.Find("查看" + name + "：" + title(kind, 0))
 				detail, _ := ui.Find("查看" + name + "：" + title(kind, 1))
 				if math.Abs(float64(plain.H-36)) > .5 || math.Abs(float64(detail.H-withOutputHeight)) > .5 {
 					t.Errorf("unexpected %s row heights with and without output: %v %v", kind, detail, plain)
 				}
 			}
+			_ = ui.Click("子 Agent")
+			ui.Advance(300 * time.Millisecond)
 			// A real summary arriving/removing changes height continuously, and the
 			// title/status remain aligned to the first line throughout.
 			label := "查看子 Agent：" + title("agent", 0)

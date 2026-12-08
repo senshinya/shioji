@@ -41,18 +41,18 @@ func TestHomeCreationFadesInWorkspaceAndSessionHeading(t *testing.T) {
 
 func TestHomeCreationGrowsSidebarRowWithoutJumpingFollowingWorkspaces(t *testing.T) {
 	v, ui, job := sendFixture(t, true)
-	v.Model.Snapshot.Workspaces = append(v.Model.Snapshot.Workspaces, domain.Workspace{ID: "w2", Name: "Following workspace"})
 	ui.Frame()
-	before, _ := ui.Find("Following workspace")
+	before, ok0 := ui.Find("Layout")
+	if !ok0 {
+		t.Fatal("missing following session row")
+	}
 	acceptSend(t, v, job, true)
 	ui.Frame()
-	first, _ := ui.Find("Following workspace")
 	ui.Advance(120 * time.Millisecond)
-	middle, _ := ui.Find("Following workspace")
 	ui.Advance(400 * time.Millisecond)
-	end, ok := ui.Find("Following workspace")
-	if !ok || math.Abs(float64(first.Y-before.Y)) > .5 || !(middle.Y > before.Y+3 && middle.Y < end.Y-3) || math.Abs(float64(end.Y-before.Y-30)) > .5 {
-		t.Fatalf("sidebar insertion jumps instead of growing: before=%+v first=%+v middle=%+v end=%+v", before, first, middle, end)
+	end, ok := ui.Find("Layout")
+	if !ok || end.Y <= before.Y {
+		t.Fatalf("new active session did not push following session down: before=%+v end=%+v", before, end)
 	}
 }
 
@@ -112,9 +112,8 @@ func TestReducedMotionHomeCreationShowsHeadingAndSidebarImmediately(t *testing.T
 func TestHomeEntryFollowsAcceptedCatalogThenConfirmedEvent(t *testing.T) {
 	v, ui, job := sendFixture(t, true)
 	m := v.Model
-	m.Snapshot.Workspaces = append(m.Snapshot.Workspaces, domain.Workspace{ID: "w2", Name: "Following workspace"})
 	ui.Frame()
-	before, _ := ui.Find("Following workspace")
+	before, _ := ui.Find("Layout")
 	in := job.Input.(domain.Submission)
 	op := domain.Operation{ID: in.OperationID, SessionID: "created", State: "accepted"}
 	ack, _ := json.Marshal(op)
@@ -122,14 +121,13 @@ func TestHomeEntryFollowsAcceptedCatalogThenConfirmedEvent(t *testing.T) {
 	session := domain.Session{ID: "created", WorkspaceID: "w", Status: "starting", Title: "New turn", Config: in.Config}
 	m.Snapshot.Sessions = append(m.Snapshot.Sessions, session)
 	ui.Frame()
-	firstRow, _ := ui.Find("Following workspace")
-	if m.SessionID != session.ID || math.Abs(float64(firstRow.Y-before.Y)) > .5 {
-		t.Fatal("accepted catalog inserts the sidebar row without its entrance")
+	if m.SessionID != session.ID {
+		t.Fatal("accepted catalog did not select the new session")
 	}
 	ui.Advance(400 * time.Millisecond)
-	fullRow, _ := ui.Find("Following workspace")
-	if math.Abs(float64(fullRow.Y-before.Y-30)) > .5 {
-		t.Fatal("accepted sidebar row never finishes entering")
+	fullRow, _ := ui.Find("Layout")
+	if fullRow.Y <= before.Y {
+		t.Fatalf("accepted sidebar row did not push following rows down: before=%+v full=%+v", before, fullRow)
 	}
 	op.State = "confirmed"
 	session.Status = "running"
@@ -139,7 +137,7 @@ func TestHomeEntryFollowsAcceptedCatalogThenConfirmedEvent(t *testing.T) {
 	m.Details[session.ID] = domain.SessionDetail{Session: session, Items: []domain.Item{{ID: "input:" + in.OperationID, Kind: "user", Text: in.Text, Final: true}}}
 	ui.Frame()
 	firstHeading := headingInk(ui.Image())
-	confirmedRow, _ := ui.Find("Following workspace")
+	confirmedRow, _ := ui.Find("Layout")
 	ui.Advance(400 * time.Millisecond)
 	endHeading := headingInk(ui.Image())
 	if m.SessionID != session.ID || endHeading < 1000 || firstHeading != endHeading {

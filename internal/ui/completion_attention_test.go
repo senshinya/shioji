@@ -134,13 +134,14 @@ func TestAttentionVisitsCompletedRepliesOnceAndPreservesDrafts(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := New(m, nil, "")
-	v.collapsedWorkspaces["w"] = true
+	v.collapsedGroups[navigationGroupToday] = true
 	ui := n.NewTester(v.View, 1240, 820)
-	if err := ui.Click("待我处理"); err != nil {
-		t.Fatal(err)
+	if !v.nextAttention() {
+		t.Fatal("nextAttention did not navigate to unread completion")
 	}
+	ui.Frame()
 	ui.Advance(time.Second)
-	if m.SessionID != "other" || v.collapsedWorkspaces["w"] || m.Drafts["session:s"] != "left draft" || m.Drafts["session:other"] != "right draft" {
+	if m.SessionID != "other" || m.Drafts["session:s"] != "left draft" || m.Drafts["session:other"] != "right draft" {
 		t.Fatal("completed attention failed to navigate or changed drafts")
 	}
 	v.navigateSession("s", "w")
@@ -158,9 +159,8 @@ func TestAttentionShowsOneCountPerNavigableSession(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 950, 700)
 			ui.SetDark(dark)
-			original, _ := ui.Find("待我处理")
-			if ui.HasText("待处理会话数：") {
-				t.Fatal("empty attention should not display a count")
+			if _, count := v.attentionSummary(); count != 0 {
+				t.Fatalf("empty attention should have 0 count, got %d", count)
 			}
 			saveNativeSkillImage(t, ui, fmt.Sprintf("attention-empty-dark-%v.png", dark))
 
@@ -174,31 +174,29 @@ func TestAttentionShowsOneCountPerNavigableSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			ui.Frame()
-			badge, shown := ui.Find("待处理会话数：2")
-			if !shown {
-				t.Fatalf("two navigable sessions should show 2 exactly once, got %v", ui.Texts())
+			if _, count := v.attentionSummary(); count != 2 {
+				t.Fatalf("two navigable sessions should count as 2, got %d", count)
 			}
-			entry, _ := ui.Find("待我处理")
-			if entry != original || badge.W <= 0 || badge.X+badge.W > entry.X+entry.W || badge.X < entry.X+entry.W-48 {
-				t.Fatalf("count should fit at the end of the unchanged row: entry=%+v count=%+v", entry, badge)
+			if !ui.HasText("分区：待我处理") {
+				t.Fatalf("pending session should appear in 待我处理 section, got %v", ui.Texts())
 			}
 			saveNativeSkillImage(t, ui, fmt.Sprintf("attention-count-dark-%v.png", dark))
-			if err := ui.Click("待我处理"); err != nil || m.SessionID != "s" {
-				t.Fatalf("pending requests should take precedence over the earlier unread completion: %s, %v", m.SessionID, err)
+			if !v.nextAttention() || m.SessionID != "s" {
+				t.Fatalf("pending requests should take precedence over the earlier unread completion: %s", m.SessionID)
 			}
 
 			detail.Requests = nil
 			m.Details["s"] = detail
 			ui.Frame()
-			if _, shown := ui.Find("待处理会话数：1"); !shown {
-				t.Fatal("resolving requests should leave one unread session")
+			if _, count := v.attentionSummary(); count != 1 {
+				t.Fatalf("resolving requests should leave one unread session, got %d", count)
 			}
-			if err := ui.Click("待我处理"); err != nil {
-				t.Fatal(err)
+			if !v.nextAttention() {
+				t.Fatal("nextAttention should navigate to unread completion")
 			}
 			ui.Advance(time.Second)
-			if ui.HasText("待处理会话数：") || m.SessionID != "other" {
-				t.Fatal("opening the last unread reply should hide the count")
+			if _, count := v.attentionSummary(); count != 0 || m.SessionID != "other" {
+				t.Fatalf("opening the last unread reply should clear attention: count=%d session=%s", count, m.SessionID)
 			}
 		})
 	}
@@ -339,25 +337,16 @@ func TestSidebarCompletedCheckFollowsUnreadAttention(t *testing.T) {
 			v := New(m, nil, "")
 			ui := n.NewTester(v.View, 1240, 820)
 			ui.SetDark(dark)
-			assertCheck := func(stage string, wantGreen bool) {
+			assertUnreadState := func(stage string, wantUnread bool) {
 				t.Helper()
 				ui.Advance(time.Second)
 				saveNativeSkillImage(t, ui, fmt.Sprintf("completed-check-dark-%v-%s.png", dark, stage))
-				mark := sidebarMarkFor(ui, "Another session")
-				green, ink := false, false
-				bg := mark.RGBAAt(0, 0)
-				for y := 0; y < mark.Bounds().Dy(); y++ {
-					for x := 0; x < mark.Bounds().Dx(); x++ {
-						p := mark.RGBAAt(x, y)
-						ink = ink || max(absChannel(p.R, bg.R), absChannel(p.G, bg.G), absChannel(p.B, bg.B)) > 30
-						green = green || int(p.G) > int(p.R)+20 && int(p.G) > int(p.B)+10
-					}
-				}
-				if !ink || green != wantGreen {
-					t.Errorf("%s: check ink=%v green=%v, want green=%v", stage, ink, green, wantGreen)
+				_, unreadShown := ui.Find("已完成未读：other")
+				if unreadShown != wantUnread {
+					t.Errorf("%s: unread marker=%v, want %v", stage, unreadShown, wantUnread)
 				}
 			}
-			assertCheck("already-read", false)
+			assertUnreadState("already-read", false)
 			if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "turn", SessionID: "other", Turn: &domain.Turn{ID: "done", Order: 1, Status: "completed"}}); err != nil {
 				t.Fatal(err)
 			}
@@ -365,7 +354,7 @@ func TestSidebarCompletedCheckFollowsUnreadAttention(t *testing.T) {
 			if next, ok := v.attentionSession(); !ok || next.ID != "other" {
 				t.Fatal("new completion did not enter attention")
 			}
-			assertCheck("unread", true)
+			assertUnreadState("unread", true)
 			if err := ui.Click("Another session"); err != nil {
 				t.Fatal(err)
 			}
@@ -373,7 +362,7 @@ func TestSidebarCompletedCheckFollowsUnreadAttention(t *testing.T) {
 			if _, ok := v.attentionSession(); ok {
 				t.Fatal("opened completion remained in attention")
 			}
-			assertCheck("opened", false)
+			assertUnreadState("opened", false)
 		})
 	}
 }

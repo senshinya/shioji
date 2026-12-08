@@ -124,7 +124,7 @@ func TestSidebarToggleTranscriptReflowHasNoBlankVoidOrBubbleClipping(t *testing.
 					t.Fatalf("expected visible ink in top reply band before open, got %d", beforeInk)
 				}
 
-				if err := ui.Click("展开侧栏"); err != nil {
+				if err := ui.Click("更改"); err != nil {
 					t.Fatalf("open sidebar: %v", err)
 				}
 				for f := 1; f <= 18; f++ {
@@ -138,7 +138,7 @@ func TestSidebarToggleTranscriptReflowHasNoBlankVoidOrBubbleClipping(t *testing.
 				ui.Advance(300 * time.Millisecond)
 				ui.Frame()
 
-				if err := ui.Click("收起侧栏"); err != nil {
+				if err := ui.Click("关闭更改侧栏"); err != nil {
 					t.Fatalf("close sidebar: %v", err)
 				}
 				for f := 1; f <= 18; f++ {
@@ -185,7 +185,7 @@ func TestSidebarToggleKeepsLatestPillStableAcrossOutlineThreshold(t *testing.T) 
 				t.Fatal("expected return-to-latest pill visible when scrolled up")
 			}
 
-			if err := ui.Click("展开侧栏"); err != nil {
+			if err := ui.Click("更改"); err != nil {
 				t.Fatalf("open sidebar: %v", err)
 			}
 			for f := 1; f <= 16; f++ {
@@ -203,7 +203,7 @@ func TestSidebarToggleKeepsLatestPillStableAcrossOutlineThreshold(t *testing.T) 
 				t.Fatal("expected outline rail hidden once conversation pane narrowed below 880px")
 			}
 
-			if err := ui.Click("收起侧栏"); err != nil {
+			if err := ui.Click("关闭更改侧栏"); err != nil {
 				t.Fatalf("close sidebar: %v", err)
 			}
 			for f := 1; f <= 16; f++ {
@@ -261,7 +261,7 @@ func TestSidebarToggleNativeRecording(t *testing.T) {
 		for i := 0; i < 6; i++ {
 			capture()
 		}
-		if err := ui.Click("展开侧栏"); err != nil {
+		if err := ui.Click("更改"); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < 20; i++ {
@@ -271,7 +271,7 @@ func TestSidebarToggleNativeRecording(t *testing.T) {
 		for i := 0; i < 6; i++ {
 			capture()
 		}
-		if err := ui.Click("收起侧栏"); err != nil {
+		if err := ui.Click("关闭更改侧栏"); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < 20; i++ {

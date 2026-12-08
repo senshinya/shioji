@@ -85,10 +85,10 @@ func TestConversationToolbarActionsAlignWithSidebarFrame(t *testing.T) {
 					t.Errorf("%s starts at y=%g (found: %v), want sidebar frame y=%d", label, bounds.Y, ok, sidebarFrameTop)
 				}
 			}
-			for _, label := range []string{"当前设备", "保持设备唤醒", "最近消息", "展开侧栏"} {
+			for _, label := range []string{"当前设备", "保持设备唤醒", "最近消息", "检查器悬浮入口"} {
 				checkTop(label)
 			}
-			if err := ui.Click("展开侧栏"); err != nil {
+			if err := ui.Click("更改"); err != nil {
 				t.Fatal(err)
 			}
 			ui.Advance(time.Second)
@@ -288,6 +288,7 @@ func TestConversationContentStaysInsideTheComposerRightEdge(t *testing.T) {
 	for _, kind := range []string{"markdown", "tool-code", "command", "nested-markdown"} {
 		for _, width := range []int{1000, 1240, 1800} {
 			v := occlusionView(kind)
+			v.Model.InspectorRailHidden = true
 			ui := n.NewTester(v.View, width, 820)
 			ui.SetDark(true)
 			ui.Advance(time.Second)
@@ -302,7 +303,7 @@ func TestConversationContentStaysInsideTheComposerRightEdge(t *testing.T) {
 			bg := im.RGBAAt(int(history.X+1), 70)
 			outside := 0
 			for y := 110; y < int(dock.Y-30); y++ {
-				for x := int(composer.X + composer.W + 1); x < int(history.X+history.W-conversationScrollbarGutter-1); x++ {
+				for x := int(composer.X + composer.W + 1); x < int(history.X+history.W-20); x++ {
 					if im.RGBAAt(x, y) != bg {
 						outside++
 					}

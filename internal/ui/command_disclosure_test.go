@@ -136,6 +136,8 @@ func TestChildCommandOutputsAndBackgroundCommandStayCompact(t *testing.T) {
 	detail = v.Model.WorkDetails[key]
 	detail.Work.Brief = command
 	v.Model.WorkDetails[key] = detail
+	ui.Click("后台任务")
+	ui.Advance(300 * time.Millisecond)
 	ui.Click("查看后台任务：运行回归测试")
 	ui.Advance(time.Second)
 	saveNativeSkillImage(t, ui, "background-command.png")

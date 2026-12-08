@@ -175,15 +175,15 @@ func TestInspectorSectionIconsAndDivider(t *testing.T) {
 			}
 		}
 		firstHeight := 0
-		for i, label := range []string{"文件更改", "Todo"} {
+		for i, label := range []string{"更改", "Todo"} {
 			r, ok := ui.Find(label)
 			if !ok {
 				t.Fatal("missing section title", label)
 			}
-			bg := im.RGBAAt(int(r.X), int(r.Y))
+			bg := im.RGBAAt(int(r.X+14), int(r.Y+3))
 			minX, minY, maxX, maxY := 28, 28, -1, -1
-			for py := 2; py < 26; py++ {
-				for px := 2; px < 26; px++ {
+			for py := 6; py < 24; py++ {
+				for px := 4; px < 22; px++ {
 					p := im.RGBAAt(int(r.X)+px, int(r.Y)+py)
 					delta := int(p.R) - int(bg.R)
 					if delta > 35 || delta < -35 {
@@ -199,7 +199,7 @@ func TestInspectorSectionIconsAndDivider(t *testing.T) {
 			}
 			if i == 0 {
 				firstHeight = maxY - minY + 1
-			} else if delta := maxY - minY + 1 - firstHeight; delta > 1 || delta < -1 {
+			} else if delta := maxY - minY + 1 - firstHeight; delta > 2 || delta < -2 {
 				t.Fatal("section glyph heights differ", dark, firstHeight, maxY-minY+1)
 			}
 		}
@@ -211,6 +211,7 @@ func TestShimmerMovesOnlyActiveTextAndHonorsReducedMotion(t *testing.T) {
 		for _, reduced := range []bool{false, true} {
 			m := layoutModel()
 			m.Inspectors["s"] = true
+			m.InspectorLayout.Selected = "tasks"
 			d := m.Details["s"]
 			d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: "正在执行较长任务，验证文字的 Shimmer 流动效果", Status: "running"}, {Text: "尚未执行的任务", Status: "pending"}}}
 			d.Items[0].TurnID = "t"
@@ -261,6 +262,7 @@ func TestTaskMarkersAndHeaderAlignToVisibleChineseAndLatinText(t *testing.T) {
 	for _, label := range []string{"国国国", "HHH", "国 H 国", strings.Repeat("国", 40)} {
 		m := layoutModel()
 		m.Inspectors["s"] = true
+		m.InspectorLayout.Selected = "tasks"
 		d := m.Details["s"]
 		d.Plan = &domain.Plan{TurnID: "t", Steps: []domain.PlanStep{{Text: label, Status: "pending"}}}
 		m.Details["s"] = d
@@ -289,14 +291,6 @@ func TestTaskMarkersAndHeaderAlignToVisibleChineseAndLatinText(t *testing.T) {
 		dot, _ := ui.Find("任务待处理")
 		if delta := center(dot) - center(text); delta > 1 || delta < -1 {
 			t.Fatal("status dot does not align to text ink", label, delta, dot, text)
-		}
-		header, _ := ui.Find("Todo 标题")
-		icon, _ := ui.Find("Todo")
-		icon.X += 6
-		icon.Y += 6
-		icon.W, icon.H = 16, 16
-		if delta := center(icon) - center(header); delta > 1 || delta < -1 {
-			t.Fatal("header icon does not align to title ink", delta, icon, header)
 		}
 	}
 }

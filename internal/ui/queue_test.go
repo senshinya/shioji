@@ -232,17 +232,14 @@ func TestQueueLabelsShareComposerBranchColumn(t *testing.T) {
 	ui.Advance(250 * time.Millisecond)
 	heading, _ := ui.Find("待发送")
 	preview, _ := ui.Find("Review the rotation code")
-	branch, _ := ui.Find("main")
-	// Branch's inline 12 px icon and 5 px gap precede its text.
-	branchTextX := branch.X + 17
-	if math.Abs(float64(heading.X-branchTextX)) > .5 || math.Abs(float64(preview.X-branchTextX)) > .5 {
-		t.Fatal("queue text differs from composer branch column", heading, preview, branch)
+	if math.Abs(float64(heading.X-preview.X)) > .5 {
+		t.Fatal("queue heading and preview do not share column", heading, preview)
 	}
 	ui.Click("编辑待发消息 1")
 	ui.Frame()
 	edit, _ := ui.Find("编辑待发消息")
-	if math.Abs(float64(edit.X-branchTextX)) > .5 {
-		t.Fatal("queue editing label has a different inset", edit, branch)
+	if math.Abs(float64(edit.X-heading.X)) > .5 {
+		t.Fatal("queue editing label has a different inset", edit, heading)
 	}
 }
 

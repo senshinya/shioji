@@ -88,8 +88,10 @@ func TestAttachedRuntimeMetadataSweepsWithItsStatus(t *testing.T) {
 			ui.SetDark(dark)
 			ui.Advance(time.Second)
 			ui.Frame()
-			probe(t, ui, glyph(t, ui, d.Works[0].Title, false), glyph(t, ui, workDuration(d.Works[0], ui.Now()), true),
-				glyph(t, ui, d.Works[1].Title, false), glyph(t, ui, workDuration(d.Works[1], ui.Now()), true))
+			probe(t, ui, glyph(t, ui, d.Works[0].Title, false), glyph(t, ui, workDuration(d.Works[0], ui.Now()), true))
+			_ = ui.Click("后台任务")
+			ui.Advance(300 * time.Millisecond)
+			probe(t, ui, glyph(t, ui, d.Works[1].Title, false), glyph(t, ui, workDuration(d.Works[1], ui.Now()), true))
 		})
 	}
 }

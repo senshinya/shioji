@@ -38,12 +38,15 @@ func TestColdGitHydrationKeepsComposerLayout(t *testing.T) {
 }
 
 func TestPreviouslyUnknownBranchExpandsWithoutAHeightJump(t *testing.T) {
+	// Session branch picker lives in the top bar; the home composer still
+	// animates branchStrip smoothly when Git status arrives.
 	m := layoutModel()
+	m.SessionID = ""
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Advance(time.Second)
 	before, _ := ui.Find("消息编辑器")
-	m.GitStatuses["session:s"] = domain.GitStatus{Applicable: true, Branch: "main"}
+	m.GitStatuses["workspace:w"] = domain.GitStatus{Applicable: true, Branch: "main"}
 	ui.Frame()
 	first, _ := ui.Find("消息编辑器")
 	ui.Advance(80 * time.Millisecond)
@@ -59,15 +62,15 @@ func TestEmptyAttentionIsDisabledAndHasImmediateHoverHint(t *testing.T) {
 	v := New(layoutModel(), nil, "")
 	ui := n.NewTester(v.View, 1240, 820)
 	ui.Advance(time.Second)
-	r, _ := ui.Find("待我处理")
-	ui.Click("待我处理")
-	ui.Advance(300 * time.Millisecond)
+	// Dynamic Needs You section stays hidden when nothing needs attention, and
+	// Cmd+Shift+J reports an informational feedback instead of modifying drafts.
+	if ui.HasText("分区：待我处理") {
+		t.Fatal("empty attention section should stay hidden in flat sidebar")
+	}
+	if v.nextAttention() {
+		t.Fatal("empty attention unexpectedly navigated")
+	}
 	if v.Model.Error != "" {
 		t.Fatal("empty attention writes a notice below the composer", v.Model.Error)
-	}
-	ui.Move(r.X+r.W/2, r.Y+r.H/2)
-	ui.Frame()
-	if !ui.HasText("无待处理会话") {
-		t.Fatal("empty attention hover waits for a tooltip delay", ui.Texts())
 	}
 }

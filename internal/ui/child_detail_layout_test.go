@@ -72,14 +72,19 @@ func TestChildDetailShowsListTaskWhenRuntimeOmitsInitialBody(t *testing.T) {
 }
 func TestWorkListsKeepTheirTrailingArrowInsideTheReadingInset(t *testing.T) {
 	_, ui := sessionWorkFixture(t)
-	for _, name := range []string{"查看子 Agent：检查边界条件", "查看后台任务：运行回归测试"} {
-		row, ok := ui.Find(name)
+	for _, tc := range []struct{ tab, name string }{
+		{"子 Agent", "查看子 Agent：检查边界条件"},
+		{"后台任务", "查看后台任务：运行回归测试"},
+	} {
+		_ = ui.Click(tc.tab)
+		ui.Advance(300 * time.Millisecond)
+		row, ok := ui.Find(tc.name)
 		if !ok {
-			t.Fatal("missing work row", name)
+			t.Fatal("missing work row", tc.name)
 		}
 		panel, _ := ui.Find("更改侧栏")
 		if row.X+row.W > panel.X+panel.W-6+.5 {
-			t.Fatal("full-width row plus margin escapes its right inset", name, row, panel)
+			t.Fatal("full-width row plus margin escapes its right inset", tc.name, row, panel)
 		}
 	}
 }
