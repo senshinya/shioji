@@ -94,9 +94,9 @@ func (s *Store) MigrateSessionWorkspace(sessionID, targetWorkspaceID string, exp
 	session.Context = targetContext
 	session.GitBranch = targetContext.Branch
 	session.GitHead = targetContext.Head
+	session.ContextChanged = false
 	if prevCWD != targetContext.CWD {
 		session.ThreadID = ""
-		session.ContextChanged = true
 		session.PortableFork = true
 	}
 	session.Revision++

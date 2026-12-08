@@ -74,6 +74,28 @@ func TestGitHeadCacheHitsAndInvalidatesOnBranchChange(t *testing.T) {
 	if _, ok := srv.cachedGitHead(repo); ok {
 		t.Fatal("expected git head cache to invalidate after new commit on branch")
 	}
+
+	// TOCTOU race: if disk moves to another branch or commit between readGitStatusWithDir
+	// and storeGitHeadCache, captureGitHeadCache must reject storing the stale status.
+	staleStatus, staleGitDir, err := readGitStatusWithDir(context.Background(), repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repo, "switch", "main")
+	srv.storeGitHeadCache(repo, staleStatus, staleGitDir)
+	if cached, ok := srv.cachedGitHead(repo); ok {
+		t.Fatalf("TOCTOU race poisoned git head cache with stale branch %q while disk is on main", cached.Branch)
+	}
+
+	staleCommitStatus, staleCommitGitDir, err := readGitStatusWithDir(context.Background(), repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repo, "commit", "--allow-empty", "-m", "race commit")
+	srv.storeGitHeadCache(repo, staleCommitStatus, staleCommitGitDir)
+	if cached, ok := srv.cachedGitHead(repo); ok {
+		t.Fatalf("TOCTOU race poisoned git head cache with stale head %q", cached.Head)
+	}
 }
 
 func TestWorkspaceGitStatusInheritsUntrackedSubfoldersAndUnicode(t *testing.T) {

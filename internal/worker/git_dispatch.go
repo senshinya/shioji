@@ -10,15 +10,28 @@ import (
 func (s *Server) queryGitOutsideDispatch(ctx context.Context, dir string) (out domain.GitStatus, err error) {
 	return s.readGitOutsideDispatch(ctx, dir, true)
 }
+func (s *Server) queryGitOutsideDispatchWithDir(ctx context.Context, dir string) (out domain.GitStatus, gitDir string, err error) {
+	return s.readGitOutsideDispatchWithDir(ctx, dir, true)
+}
 func (s *Server) readGitOutsideDispatch(ctx context.Context, dir string, detailed bool) (out domain.GitStatus, err error) {
+	out, _, err = s.readGitOutsideDispatchWithDir(ctx, dir, detailed)
+	return out, err
+}
+func (s *Server) readGitOutsideDispatchWithDir(ctx context.Context, dir string, detailed bool) (out domain.GitStatus, gitDir string, err error) {
 	s.dispatchMu.Unlock()
 	defer s.dispatchMu.Lock()
-	return readGitStatus(ctx, dir, detailed)
+	return readGitStatusWithDir(ctx, dir, detailed)
 }
 func (s *Server) gitRunOutsideDispatch(ctx context.Context, dir string, args ...string) (string, error) {
 	s.dispatchMu.Unlock()
 	defer s.dispatchMu.Lock()
 	return gitRun(ctx, dir, args...)
+}
+func (s *Server) isGitAncestorOutsideDispatch(ctx context.Context, checkout, ancestor, descendant string) bool {
+	s.dispatchMu.Unlock()
+	defer s.dispatchMu.Lock()
+	_, err := gitRun(ctx, checkout, "merge-base", "--is-ancestor", ancestor, descendant)
+	return err == nil
 }
 
 // All keys are acquired together under dispatchMu. Never wait while retaining

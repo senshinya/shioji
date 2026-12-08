@@ -473,3 +473,142 @@ func TestDirtyBranchSwitchExplainsCheckoutAndPreservesFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestGitContextChangedClearsAutomaticallyWhenBranchSwitchesBack(t *testing.T) {
+	for _, status := range []string{"running", "completed"} {
+		t.Run(status, func(t *testing.T) {
+			s, w, dir := gitTestServer(t)
+			id := gitTestSession(t, s, w, "main", status)
+			if _, err := s.store.Enqueue(domain.Submission{
+				OperationID: domain.NewID(),
+				WorkspaceID: w.ID,
+				SessionID:   id,
+				HarnessID:   "codex",
+				Text:        "Queued turn",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			gitTestRun(t, dir, "switch", "other")
+			if err := s.checkGitContexts(); err != nil {
+				t.Fatal(err)
+			}
+			d, err := s.store.Session(id, 0, 1)
+			if err != nil || !d.Session.ContextChanged {
+				t.Fatalf("expected ContextChanged=true after switching away: %+v %v", d.Session, err)
+			}
+			if !d.Queue.Paused {
+				t.Fatal("expected queue paused when branch changed")
+			}
+
+			// Switch back to the session's original branch.
+			gitTestRun(t, dir, "switch", "main")
+			if err := s.checkGitContexts(); err != nil {
+				t.Fatal(err)
+			}
+			d, err = s.store.Session(id, 0, 1)
+			if err != nil || d.Session.ContextChanged || d.Session.GitBranch != "main" {
+				t.Fatalf("expected ContextChanged=false after switching back to main: %+v %v", d.Session, err)
+			}
+			if !d.Queue.Paused {
+				t.Fatal("paused queue should not auto-resume silently after branch returns")
+			}
+		})
+	}
+}
+
+func TestGitRebaseOnSameBranchDoesNotTriggerContextChanged(t *testing.T) {
+	s, w, dir := gitTestServer(t)
+	id := gitTestSession(t, s, w, "main", "running")
+	gitDir := filepath.Join(dir, ".git")
+
+	// Simulate mid-rebase detached HEAD on main.
+	gitTestRun(t, dir, "switch", "--detach")
+	rebaseDir := filepath.Join(gitDir, "rebase-merge")
+	if err := os.MkdirAll(rebaseDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rebaseDir, "head-name"), []byte("refs/heads/main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.checkGitContexts(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.store.Session(id, 0, 1)
+	if err != nil || d.Session.ContextChanged {
+		t.Fatalf("in-progress rebase on same branch should not mark ContextChanged: %+v %v", d.Session, err)
+	}
+	if _, ok := s.cachedGitHead(dir); ok {
+		t.Fatal("mid-rebase state should not be cached in gitHeadCache")
+	}
+
+	// Rebasing a different branch still marks ContextChanged.
+	if err := os.WriteFile(filepath.Join(rebaseDir, "head-name"), []byte("refs/heads/other\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkGitContexts(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.store.Session(id, 0, 1)
+	if err != nil || !d.Session.ContextChanged {
+		t.Fatalf("rebase of another branch should mark ContextChanged: %+v %v", d.Session, err)
+	}
+
+	// Rebase finishes back on main -> ContextChanged clears automatically.
+	_ = os.RemoveAll(rebaseDir)
+	gitTestRun(t, dir, "switch", "main")
+	if err := s.checkGitContexts(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.store.Session(id, 0, 1)
+	if err != nil || d.Session.ContextChanged {
+		t.Fatalf("expected ContextChanged to clear after returning to main: %+v %v", d.Session, err)
+	}
+}
+
+func TestDetachedHeadForwardCommitDoesNotTriggerContextChanged(t *testing.T) {
+	s, w, dir := gitTestServer(t)
+	gitTestRun(t, dir, "switch", "--detach")
+	baseHead := gitTestRun(t, dir, "rev-parse", "HEAD")
+
+	id := gitTestSession(t, s, w, "", "completed")
+	d, err := s.store.Session(id, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Session.GitHead = baseHead
+	if _, err := s.store.Apply(id, domain.Event{Type: "session.git", Session: &d.Session}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ordinary forward commit on detached HEAD advances GitHead without ContextChanged.
+	gitTestRun(t, dir, "commit", "--allow-empty", "-m", "detached forward commit")
+	newHead := gitTestRun(t, dir, "rev-parse", "HEAD")
+	if err := s.checkGitContexts(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.store.Session(id, 0, 1)
+	if err != nil || d.Session.ContextChanged || d.Session.GitHead != newHead {
+		t.Fatalf("forward commit on detached HEAD should advance GitHead without ContextChanged: %+v %v", d.Session, err)
+	}
+
+	// Switching away to a named branch marks ContextChanged, and switching back clears it.
+	gitTestRun(t, dir, "switch", "other")
+	if err := s.checkGitContexts(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.store.Session(id, 0, 1)
+	if err != nil || !d.Session.ContextChanged {
+		t.Fatalf("expected ContextChanged after switching away from detached HEAD: %+v %v", d.Session, err)
+	}
+
+	gitTestRun(t, dir, "switch", "--detach", newHead)
+	if err := s.checkGitContexts(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.store.Session(id, 0, 1)
+	if err != nil || d.Session.ContextChanged {
+		t.Fatalf("expected ContextChanged to clear after returning to detached HEAD: %+v %v", d.Session, err)
+	}
+}

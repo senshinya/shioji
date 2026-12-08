@@ -70,8 +70,8 @@ func TestMigrateSessionWorkspaceSameDevicePreservesIDAndBlocksWhenBusy(t *testin
 	if migrated.Context.CWD != dirB || migrated.GitBranch != "feature/migrate" {
 		t.Fatalf("unexpected launch context after migration: %+v branch=%q", migrated.Context, migrated.GitBranch)
 	}
-	if !migrated.PortableFork || !migrated.ContextChanged || migrated.ThreadID != "" {
-		t.Fatalf("expected PortableFork=true, ContextChanged=true, ThreadID='' after CWD change: %+v", migrated)
+	if !migrated.PortableFork || migrated.ContextChanged || migrated.ThreadID != "" {
+		t.Fatalf("expected PortableFork=true, ContextChanged=false, ThreadID='' after explicit workspace migration: %+v", migrated)
 	}
 	detail, err := st.Session(op.SessionID, 0, 50)
 	if err != nil {

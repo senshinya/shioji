@@ -251,9 +251,9 @@ func (s *Server) gitStatusLocked(q protocol.GitQuery) (domain.GitStatus, error) 
 	if err != nil {
 		return domain.GitStatus{}, err
 	}
-	status, err := s.queryGitOutsideDispatch(s.ctx, dir)
+	status, gitDir, err := s.queryGitOutsideDispatchWithDir(s.ctx, dir)
 	if err == nil && status.Applicable {
-		err = s.detectGitContext(status, dir, observed.Sessions)
+		err = s.detectGitContext(status, gitDir, dir, observed.Sessions)
 	}
 	return status, err
 }
@@ -266,10 +266,29 @@ func sameCheckout(ctx context.Context, cwd, checkout string) bool {
 	return err == nil && actual == checkout
 }
 func firstImportedExecution(session domain.Session) bool {
-	return session.Origin != nil && session.ThreadID == "" && session.Context.Repository == ""
+	return (session.Origin != nil || session.PortableFork && session.ForkedFrom != "") &&
+		session.ThreadID == "" && session.Context.Repository == "" &&
+		session.GitBranch == "" && session.GitHead == ""
 }
 
-func (s *Server) detectGitContext(status domain.GitStatus, observedDir string, observed ...[]domain.Session) error {
+func gitRebaseBranch(gitDir string) string {
+	if gitDir == "" {
+		return ""
+	}
+	for _, sub := range []string{"rebase-merge/head-name", "rebase-apply/head-name"} {
+		data, exists, err := readSmallRefFile(filepath.Join(gitDir, filepath.FromSlash(sub)))
+		if err != nil || !exists {
+			continue
+		}
+		name := strings.TrimSpace(string(data))
+		if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok && branch != "" {
+			return branch
+		}
+	}
+	return ""
+}
+
+func (s *Server) detectGitContext(status domain.GitStatus, gitDir, observedDir string, observed ...[]domain.Session) error {
 	snap, err := s.store.Snapshot()
 	if err != nil {
 		return err
@@ -278,28 +297,67 @@ func (s *Server) detectGitContext(status domain.GitStatus, observedDir string, o
 	if len(observed) > 0 {
 		sessions = observed[0]
 	}
+	rebaseBranch := ""
+	if status.Branch == "" {
+		rebaseBranch = gitRebaseBranch(gitDir)
+	}
 	for _, session := range sessions {
-		if session.ContextChanged {
-			continue
-		}
+		nextChanged := session.ContextChanged
+		nextHead := session.GitHead
 		if session.GitBranch == "" && session.GitHead == "" {
 			// A session can create a repository in its original non-Git directory.
 			// Use a successful read for that directory before requesting confirmation.
-			if session.Context.CWD != observedDir || firstImportedExecution(session) {
+			if session.ContextChanged || session.Context.CWD != observedDir || firstImportedExecution(session) {
 				continue
+			}
+			nextChanged = true
+		} else if session.GitBranch != "" {
+			matches := status.Branch == session.GitBranch || (status.Branch == "" && rebaseBranch == session.GitBranch)
+			if session.ContextChanged == !matches {
+				continue
+			}
+			if !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+				continue
+			}
+			nextChanged = !matches
+			if matches && status.Branch == session.GitBranch && status.Head != "" {
+				nextHead = status.Head
 			}
 		} else {
-			changed := session.GitBranch != status.Branch || (session.GitBranch == "" && session.GitHead != status.Head)
-			if !changed || !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
-				continue
+			// Detached HEAD session (GitBranch == "" && GitHead != "").
+			exactMatch := status.Branch == "" && status.Head == session.GitHead
+			if session.ContextChanged {
+				if !exactMatch || !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+					continue
+				}
+				nextChanged = false
+			} else {
+				if exactMatch {
+					continue
+				}
+				if !s.sameCheckoutOutsideDispatch(session.Context.CWD, status.Checkout) {
+					continue
+				}
+				// Ordinary forward commits on the same detached HEAD advance GitHead
+				// without forcing branch-change confirmation.
+				if status.Branch == "" && status.Head != "" &&
+					s.isGitAncestorOutsideDispatch(s.ctx, status.Checkout, session.GitHead, status.Head) {
+					nextHead = status.Head
+				} else {
+					nextChanged = true
+				}
 			}
 		}
+		if nextChanged == session.ContextChanged && nextHead == session.GitHead {
+			continue
+		}
 		fresh, err := s.store.SessionRecord(session.ID)
-		if err != nil || fresh.ContextChanged || fresh.ThreadID != session.ThreadID || fresh.Context.CWD != session.Context.CWD ||
+		if err != nil || fresh.ContextChanged != session.ContextChanged || fresh.ThreadID != session.ThreadID || fresh.Context.CWD != session.Context.CWD ||
 			fresh.GitBranch != session.GitBranch || fresh.GitHead != session.GitHead {
 			continue
 		}
-		fresh.ContextChanged = true
+		fresh.ContextChanged = nextChanged
+		fresh.GitHead = nextHead
 		if _, err = s.store.Apply(fresh.ID, domain.Event{Type: "session.git", Session: &fresh}); err != nil {
 			return err
 		}
@@ -455,11 +513,12 @@ func (s *Server) updateCheckout(in protocol.CheckoutInput, observedHead *string)
 			return status, err
 		}
 		s.invalidateGitDirCaches()
-		status, err = s.queryGitOutsideDispatch(s.ctx, status.Checkout)
+		var gitDir string
+		status, gitDir, err = s.queryGitOutsideDispatchWithDir(s.ctx, status.Checkout)
 		if err != nil {
 			return status, err
 		}
-		if err = s.detectGitContext(status, status.Checkout); err != nil {
+		if err = s.detectGitContext(status, gitDir, status.Checkout); err != nil {
 			return status, err
 		}
 	}
@@ -491,6 +550,7 @@ func (s *Server) confirmGitContext(session domain.Session, status domain.GitStat
 }
 
 func (s *Server) saveGitContext(session domain.Session, status domain.GitStatus) error {
+	s.invalidateGitDirCaches()
 	session.GitBranch, session.GitHead = status.Branch, status.Head
 	session.ContextChanged = false
 	_, err := s.store.Apply(session.ID, domain.Event{Type: "session.git", Session: &session})
@@ -541,6 +601,7 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 	}
 
 	var release func()
+	var gitDir string
 	for {
 		common := ""
 		mutating := in.Git.NewWorktree || in.SessionID == "" && in.Git.Branch != "" && in.Git.Branch != status.Branch
@@ -551,7 +612,7 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 		if err != nil {
 			return launch, err
 		}
-		current, e := s.readGitOutsideDispatch(s.ctx, launch.CWD, mutating)
+		current, currentGitDir, e := s.readGitOutsideDispatchWithDir(s.ctx, launch.CWD, mutating)
 		if e != nil {
 			release()
 			return launch, e
@@ -565,14 +626,14 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 			status = current
 			continue
 		}
-		status = current
+		status, gitDir = current, currentGitDir
 		break
 	}
 	defer release()
 	if err = valid(); err != nil {
 		return launch, err
 	}
-	if err = s.detectGitContext(status, launch.CWD); err != nil {
+	if err = s.detectGitContext(status, gitDir, launch.CWD); err != nil {
 		return launch, err
 	}
 	if in.SessionID != "" {
@@ -681,11 +742,11 @@ func (s *Server) prepareGitLocked(in domain.Submission, launch domain.LaunchCont
 			return launch, err
 		}
 		s.invalidateGitDirCaches()
-		status, err = s.queryGitOutsideDispatch(s.ctx, launch.CWD)
+		status, gitDir, err = s.queryGitOutsideDispatchWithDir(s.ctx, launch.CWD)
 		if err != nil {
 			return launch, err
 		}
-		if err = s.detectGitContext(status, launch.CWD); err != nil {
+		if err = s.detectGitContext(status, gitDir, launch.CWD); err != nil {
 			return launch, err
 		}
 	}
@@ -944,10 +1005,17 @@ func captureGitHeadCache(cwd string, status domain.GitStatus, gitDir string) (gi
 		entry.cwdDotGitPath = cwdDotGitPath
 		entry.cwdDotGitStat = cwdDotGitStat
 	}
+	// Do not cache mid-rebase detached states so completion is observed immediately.
+	if status.Branch == "" && gitRebaseBranch(gitDir) != "" {
+		return gitHeadCacheEntry{}, false
+	}
 	line := strings.TrimRight(string(headBytes), "\r\n")
 	if strings.HasPrefix(line, "ref: ") {
 		refName := strings.TrimSpace(strings.TrimPrefix(line, "ref: "))
 		if !strings.HasPrefix(refName, "refs/heads/") || strings.Contains(refName, "..") || filepath.IsAbs(refName) {
+			return gitHeadCacheEntry{}, false
+		}
+		if strings.TrimPrefix(refName, "refs/heads/") != status.Branch {
 			return gitHeadCacheEntry{}, false
 		}
 		entry.looseRefPath = filepath.Join(status.CommonDir, filepath.FromSlash(refName))
@@ -955,16 +1023,26 @@ func captureGitHeadCache(cwd string, status domain.GitStatus, gitDir string) (gi
 		if refErr != nil {
 			return gitHeadCacheEntry{}, false
 		}
-		if refExists && strings.HasPrefix(strings.TrimSpace(string(refBytes)), "ref: ") {
-			return gitHeadCacheEntry{}, false
+		if refExists {
+			refVal := strings.TrimSpace(string(refBytes))
+			if strings.HasPrefix(refVal, "ref: ") || refVal != status.Head {
+				return gitHeadCacheEntry{}, false
+			}
 		}
 		entry.looseRefExists = refExists
 		entry.looseRefBytes = refBytes
-	} else if len(line) != 40 && len(line) != 64 {
+	} else if len(line) == 40 || len(line) == 64 {
+		if status.Branch != "" || line != status.Head {
+			return gitHeadCacheEntry{}, false
+		}
+	} else {
 		return gitHeadCacheEntry{}, false
 	}
 	packedStat, err := statFileSig(entry.packedRefsPath, false)
 	if err != nil {
+		return gitHeadCacheEntry{}, false
+	}
+	if entry.looseRefPath != "" && !entry.looseRefExists && status.Head != "" && !packedStat.exists {
 		return gitHeadCacheEntry{}, false
 	}
 	entry.packedRefsStat = packedStat
@@ -1018,19 +1096,24 @@ func (s *Server) invalidateGitDirCaches() {
 }
 
 func (s *Server) cachedGitHead(cwd string) (domain.GitStatus, bool) {
+	status, _, ok := s.cachedGitHeadWithDir(cwd)
+	return status, ok
+}
+
+func (s *Server) cachedGitHeadWithDir(cwd string) (domain.GitStatus, string, bool) {
 	s.gitHeadCacheMu.Lock()
 	entry, ok := s.gitHeadCache[cwd]
 	s.gitHeadCacheMu.Unlock()
 	if !ok {
-		return domain.GitStatus{}, false
+		return domain.GitStatus{}, "", false
 	}
 	if entry.validOnDisk() {
-		return entry.status, true
+		return entry.status, entry.gitDir, true
 	}
 	s.gitHeadCacheMu.Lock()
 	delete(s.gitHeadCache, cwd)
 	s.gitHeadCacheMu.Unlock()
-	return domain.GitStatus{}, false
+	return domain.GitStatus{}, "", false
 }
 
 func (s *Server) storeGitHeadCache(cwd string, status domain.GitStatus, gitDir string) {
@@ -1048,13 +1131,10 @@ func (s *Server) storeGitHeadCache(cwd string, status domain.GitStatus, gitDir s
 	s.gitHeadCacheMu.Unlock()
 }
 
-func needsGitContextDetection(status domain.GitStatus, observedDir string, sessions []domain.Session) bool {
+func needsGitContextDetection(status domain.GitStatus, rebaseBranch, observedDir string, sessions []domain.Session) bool {
 	for _, session := range sessions {
-		if session.ContextChanged {
-			continue
-		}
 		if session.GitBranch == "" && session.GitHead == "" {
-			if session.Context.CWD != observedDir || firstImportedExecution(session) {
+			if session.ContextChanged || session.Context.CWD != observedDir || firstImportedExecution(session) {
 				continue
 			}
 			return true
@@ -1066,7 +1146,15 @@ func needsGitContextDetection(status domain.GitStatus, observedDir string, sessi
 		} else if session.Context.CWD != observedDir {
 			continue
 		}
-		if session.GitBranch != status.Branch || (session.GitBranch == "" && session.GitHead != status.Head) {
+		if session.GitBranch != "" {
+			matches := status.Branch == session.GitBranch || (status.Branch == "" && rebaseBranch == session.GitBranch)
+			if session.ContextChanged == matches {
+				return true
+			}
+			continue
+		}
+		exactMatch := status.Branch == "" && status.Head == session.GitHead
+		if session.ContextChanged == exactMatch {
 			return true
 		}
 	}
@@ -1092,9 +1180,8 @@ func (s *Server) checkGitContexts() error {
 		}
 		seen[key] = true
 		cwd := session.Context.CWD
-		status, ok := s.cachedGitHead(cwd)
+		status, gitDir, ok := s.cachedGitHeadWithDir(cwd)
 		if !ok {
-			var gitDir string
 			var e error
 			status, gitDir, e = readGitStatusWithDir(s.ctx, cwd, false)
 			if e != nil {
@@ -1104,11 +1191,15 @@ func (s *Server) checkGitContexts() error {
 				s.storeGitHeadCache(cwd, status, gitDir)
 			}
 		}
-		if !status.Applicable || !needsGitContextDetection(status, cwd, snapshot.Sessions) {
+		rebaseBranch := ""
+		if status.Applicable && status.Branch == "" {
+			rebaseBranch = gitRebaseBranch(gitDir)
+		}
+		if !status.Applicable || !needsGitContextDetection(status, rebaseBranch, cwd, snapshot.Sessions) {
 			continue
 		}
 		s.dispatchMu.Lock()
-		err = s.detectGitContext(status, cwd, snapshot.Sessions)
+		err = s.detectGitContext(status, gitDir, cwd, snapshot.Sessions)
 		s.dispatchMu.Unlock()
 		if err != nil {
 			return err
