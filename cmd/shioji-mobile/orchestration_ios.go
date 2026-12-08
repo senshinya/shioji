@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -50,11 +51,120 @@ func (a *mobileApp) mobileDelegatedHarnessLabel(ch domain.DelegatedChild) string
 	return strings.TrimSpace(ch.HarnessID)
 }
 
+type mobileOrchExitingChild struct {
+	child   domain.DelegatedChild
+	started time.Time
+	height  float32
+}
+
+type mobileOrchListMotion struct {
+	session    string
+	prev       []domain.DelegatedChild
+	heights    map[string]float32
+	exiting    map[string]*mobileOrchExitingChild
+	headerExit time.Time
+	clearing   bool
+}
+
+const mobileOrchExitDuration = 180 * time.Millisecond
+
 func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid string) bool {
 	children := a.model.DelegatedChildren(sid)
-	if len(children) == 0 {
+	host := ui.Column(c.Key("orch-section-host:" + sid)).FillWidth()
+	motion := ui.Local(host, "orch-exit-motion", func() mobileOrchListMotion { return mobileOrchListMotion{} })
+	now := c.Now()
+	reduced := c.Preferences().ReduceMotion
+
+	if motion.session != sid || motion.heights == nil {
+		motion.session = sid
+		motion.heights = make(map[string]float32, len(children))
+		motion.exiting = make(map[string]*mobileOrchExitingChild)
+		motion.headerExit = time.Time{}
+		motion.clearing = false
+	} else {
+		present := make(map[string]bool, len(children))
+		for _, ch := range children {
+			present[ch.ID] = true
+			delete(motion.exiting, ch.ID)
+		}
+		if !reduced {
+			for _, prev := range motion.prev {
+				if !present[prev.ID] {
+					if _, already := motion.exiting[prev.ID]; !already {
+						h := motion.heights[prev.ID]
+						if h <= 0 {
+							h = 60
+						}
+						motion.exiting[prev.ID] = &mobileOrchExitingChild{child: prev, started: now, height: h}
+					}
+				}
+			}
+			if len(motion.prev) > 0 && len(children) == 0 && motion.headerExit.IsZero() {
+				motion.headerExit = now
+			}
+		} else {
+			clear(motion.exiting)
+			motion.headerExit = time.Time{}
+		}
+		if len(children) > 0 {
+			motion.headerExit = time.Time{}
+		}
+	}
+
+	for id, ex := range motion.exiting {
+		if reduced || now.Sub(ex.started) >= mobileOrchExitDuration {
+			delete(motion.exiting, id)
+			delete(motion.heights, id)
+		}
+	}
+	if !motion.headerExit.IsZero() && (reduced || now.Sub(motion.headerExit) >= mobileOrchExitDuration) {
+		motion.headerExit = time.Time{}
+	}
+
+	if len(children) == 0 && len(motion.exiting) == 0 && motion.headerExit.IsZero() {
+		motion.prev = nil
 		return false
 	}
+
+	type displayRow struct {
+		child   domain.DelegatedChild
+		exiting *mobileOrchExitingChild
+	}
+	rows := make([]displayRow, 0, len(children)+len(motion.exiting))
+	seen := make(map[string]bool, len(children)+len(motion.exiting))
+	byID := make(map[string]domain.DelegatedChild, len(children))
+	for _, ch := range children {
+		byID[ch.ID] = ch
+	}
+	if len(motion.exiting) > 0 {
+		for _, prev := range motion.prev {
+			if cur, ok := byID[prev.ID]; ok {
+				rows = append(rows, displayRow{child: cur})
+				seen[prev.ID] = true
+			} else if ex, ok := motion.exiting[prev.ID]; ok {
+				rows = append(rows, displayRow{child: ex.child, exiting: ex})
+				seen[prev.ID] = true
+			}
+		}
+		for _, ch := range children {
+			if !seen[ch.ID] {
+				rows = append(rows, displayRow{child: ch})
+				seen[ch.ID] = true
+			}
+		}
+		for id, ex := range motion.exiting {
+			if !seen[id] {
+				rows = append(rows, displayRow{child: ex.child, exiting: ex})
+				seen[id] = true
+			}
+		}
+	} else {
+		for _, ch := range children {
+			rows = append(rows, displayRow{child: ch})
+		}
+	}
+	motion.prev = append(motion.prev[:0], children...)
+
 	finished := 0
 	for _, ch := range children {
 		if !ch.Detached && !ch.Active() && !ch.CircuitBroken &&
@@ -62,39 +172,78 @@ func (a *mobileApp) delegatedChildRows(c *ui.Context, parent *mygo.Window, sid s
 			finished++
 		}
 	}
-	ui.Column(c.Key("orch-section:" + sid)).FillWidth().Transition(mobilePanelTransition).Children(func() {
-		p := palette(c)
-		ui.Row(c.Key("orch-header")).FillWidth().MinHeight(34).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			label(c, fmt.Sprintf("受管编排子会话（%d）", len(children)), 13, p.secondary).FontWeight(600).Grow(1).MinWidth(0)
-			if finished > 0 && (a.controller != nil || a.preview) {
-				action(c.Key("clear-finished"), fmt.Sprintf("清理已完成 (%d)", finished), func() {
-					if a.controller != nil {
-						a.controller.Do(a.model.ClearFinishedDelegatedChildrenJob(a.model.ConnectionID(), sid, nil))
+	host.Children(func() {
+		ui.Column(c.Key("orch-section:" + sid)).FillWidth().Children(func() {
+			p := palette(c)
+			headerWrap := ui.Column(c.Key("orch-header-wrap")).FillWidth().Clip()
+			if !motion.headerExit.IsZero() && !reduced {
+				prog := ui.EaseOut(min(1, max(0, float32(now.Sub(motion.headerExit))/float32(mobileOrchExitDuration))))
+				remain := 1 - prog
+				if remain > 0 {
+					c.AnimationFrame()
+				}
+				headerWrap.Height(34 * remain).Opacity(remain).IgnoreInput(true)
+			}
+			headerWrap.Children(func() {
+				ui.Row(c.Key("orch-header")).FillWidth().MinHeight(34).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+					label(c, fmt.Sprintf("受管编排子会话（%d）", len(children)), 13, p.secondary).FontWeight(600).Grow(1).MinWidth(0)
+					if finished > 0 && (a.controller != nil || a.preview) {
+						title := fmt.Sprintf("清理已完成 (%d)", finished)
+						if motion.clearing {
+							title = "正在清理…"
+						}
+						action(c.Key("clear-finished"), title, func() {
+							if a.controller != nil && !motion.clearing {
+								motion.clearing = true
+								a.controller.Do(a.model.ClearFinishedDelegatedChildrenJob(a.model.ConnectionID(), sid, func(_ domain.OrchestrationClearFinishedResult, _ error) {
+									motion.clearing = false
+								}))
+							}
+						}).Label(title).PaddingX(2).Disabled(motion.clearing)
 					}
-				}).Label(fmt.Sprintf("清理已完成 (%d)", finished)).PaddingX(2)
+				})
+			})
+			for _, item := range rows {
+				ch := item.child
+				subtitle := a.mobileDelegatedHarnessLabel(ch)
+				if ch.Remote && ch.DeviceName != "" {
+					if subtitle != "" {
+						subtitle += " · " + ch.DeviceName
+					} else {
+						subtitle = ch.DeviceName
+					}
+				}
+				if ch.Branch != "" {
+					if subtitle != "" {
+						subtitle += " · " + ch.Branch
+					} else {
+						subtitle = ch.Branch
+					}
+				}
+				if ex := item.exiting; ex != nil {
+					prog := ui.EaseOut(min(1, max(0, float32(now.Sub(ex.started))/float32(mobileOrchExitDuration))))
+					remain := 1 - prog
+					if remain > 0 {
+						c.AnimationFrame()
+					}
+					ui.Column(c.Key("orch-exit:"+ch.ID)).FillWidth().Height(ex.height * remain).Clip().Opacity(remain).Transform(ui.Translation(0, -4*prog)).IgnoreInput(true).Children(func() {
+						mobileRow(c.Key("orch-child:"+ch.ID), ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {})
+					})
+					continue
+				}
+				wrap := ui.Column(c.Key("orch-live:" + ch.ID)).FillWidth()
+				wrap.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+					if r.H > 0 {
+						motion.heights[ch.ID] = r.H
+					}
+				})
+				wrap.Children(func() {
+					mobileRow(c.Key("orch-child:"+ch.ID), ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {
+						a.openDelegatedChildDetail(parent, ch)
+					})
+				})
 			}
 		})
-		for _, ch := range children {
-			ch := ch
-			subtitle := a.mobileDelegatedHarnessLabel(ch)
-			if ch.Remote && ch.DeviceName != "" {
-				if subtitle != "" {
-					subtitle += " · " + ch.DeviceName
-				} else {
-					subtitle = ch.DeviceName
-				}
-			}
-			if ch.Branch != "" {
-				if subtitle != "" {
-					subtitle += " · " + ch.Branch
-				} else {
-					subtitle = ch.Branch
-				}
-			}
-			mobileRow(c.Key("orch-child:"+ch.ID), ch.Title, mobileDelegatedStateText(ch.State), subtitle, branchSymbol, func() {
-				a.openDelegatedChildDetail(parent, ch)
-			})
-		}
 	})
 	return true
 }

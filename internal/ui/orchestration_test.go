@@ -461,3 +461,95 @@ func TestOrchestrationDelegateDoesNotRefreshParentSessionDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestOrchestratedChildrenClearFinishedExitAnimation(t *testing.T) {
+	runCase := func(reduceMotion bool) {
+		m := app.NewModel()
+		m.Connected = true
+		m.Snapshot.DeviceID = "local"
+		m.SessionID = "ses-parent"
+		m.WorkspaceID = "ws-1"
+		m.Inspectors["ses-parent"] = true
+		m.Snapshot.Workspaces = []domain.Workspace{{ID: "ws-1", DeviceID: "local", Name: "shioji"}}
+		m.Snapshot.Sessions = []domain.Session{{ID: "ses-parent", WorkspaceID: "ws-1", Title: "Parent"}}
+		doneChild := domain.DelegatedChild{
+			ID:              "ch-done",
+			ParentSessionID: "ses-parent",
+			DeviceID:        "local",
+			SessionID:       "ses-done",
+			Title:           "已完成的子任务",
+			HarnessID:       "codex",
+			State:           domain.DelegatedStateCompleted,
+		}
+		runningChild := domain.DelegatedChild{
+			ID:              "ch-run",
+			ParentSessionID: "ses-parent",
+			DeviceID:        "local",
+			SessionID:       "ses-run",
+			Title:           "运行中的子任务",
+			HarnessID:       "codex",
+			State:           domain.DelegatedStateRunning,
+		}
+		m.Details["ses-parent"] = domain.SessionDetail{
+			Session:           m.Snapshot.Sessions[0],
+			HistoryLoaded:     true,
+			DelegatedChildren: []domain.DelegatedChild{doneChild, runningChild},
+		}
+		v := New(m, app.NewController(""), "")
+		var visible bool
+		tester := n.NewTester(func(c *n.Context) {
+			tTheme := applyAppearance(c, m.Preferences)
+			n.Column(c).FillWidth().Background(tTheme.Background).Children(func() {
+				visible = v.orchestratedChildrenSection(c, tTheme, m.DelegatedChildren("ses-parent"))
+			})
+		}, 360, 500)
+		tester.SetPreferences(n.Preferences{ReduceMotion: reduceMotion})
+		tester.Advance(time.Second)
+
+		if !visible || !tester.HasText("已完成的子任务") || !tester.HasText("运行中的子任务") {
+			t.Fatalf("reduceMotion=%v: expected both children visible initially", reduceMotion)
+		}
+
+		// Clear the completed child and advance halfway through the 180ms exit animation.
+		d := m.Details["ses-parent"]
+		d.DelegatedChildren = []domain.DelegatedChild{runningChild}
+		m.Details["ses-parent"] = d
+		tester.Frame()
+		tester.Advance(90 * time.Millisecond)
+
+		if reduceMotion {
+			if tester.HasText("已完成的子任务") {
+				t.Fatal("reduceMotion=true: cleared child should disappear immediately without lingering exit")
+			}
+		} else {
+			if !tester.HasText("已完成的子任务") {
+				t.Fatal("reduceMotion=false: expected cleared child to remain visible mid-exit at 90ms")
+			}
+			// Complete the 180ms exit animation.
+			tester.Advance(120 * time.Millisecond)
+			if tester.HasText("已完成的子任务") {
+				t.Fatal("reduceMotion=false: cleared child should be fully gone after 180ms exit completes")
+			}
+		}
+		if !tester.HasText("运行中的子任务") {
+			t.Fatalf("reduceMotion=%v: remaining running child should still be visible", reduceMotion)
+		}
+
+		// Clear the last child and verify section collapses out cleanly.
+		d.DelegatedChildren = nil
+		m.Details["ses-parent"] = d
+		tester.Frame()
+		if !reduceMotion {
+			tester.Advance(90 * time.Millisecond)
+			if !visible {
+				t.Fatal("reduceMotion=false: section should stay mounted while final child exits")
+			}
+		}
+		tester.Advance(220 * time.Millisecond)
+		if visible {
+			t.Fatalf("reduceMotion=%v: section should report invisible once exit completes", reduceMotion)
+		}
+	}
+	runCase(false)
+	runCase(true)
+}
