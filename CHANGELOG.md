@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.18.4] - 2026-12-08
+
+[源码](https://github.com/senshinya/shioji/tree/v0.18.4) · [与上一正式版 v0.18.3 比较](https://github.com/senshinya/shioji/compare/v0.18.3...v0.18.4)
+
+### Fixed
+
+- 改善从分页历史分叉时的阅读位置衔接。macOS 在分叉期间不再闪现恢复提示，「回到最新」按钮随原对话内容一起退场。
+- 修复 Claude Code 后台任务自动续跑的轮次无法分叉的问题。根据轮次状态和 Agent 能力禁用不适用的分叉及历史编辑操作，包括已经被该 Agent 的上下文压缩截断的历史。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。Claude Code 分叉修复需要更新所属设备的执行服务。本版沿用协议 2.71 和 schema 19。
+
 ## [0.18.3] - 2026-12-08
 
 [源码](https://github.com/senshinya/shioji/tree/v0.18.3) · [与上一正式版 v0.18.2 比较](https://github.com/senshinya/shioji/compare/v0.18.2...v0.18.3)
