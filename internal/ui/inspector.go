@@ -262,7 +262,7 @@ func (v *View) inspector(c *n.Context, t *n.Theme, drawer bool, width, limit flo
 	works := visibleSessionWorks(detail, all)
 	prior := state.DockSeen
 	state.DockSeen = true
-	if len(all) > 0 || len(v.Model.InspectorLayout.Groups) > 0 || state.WorkGroups != nil {
+	if len(all) > 0 || len(v.Model.DelegatedChildren(id)) > 0 || len(v.Model.InspectorLayout.Groups) > 0 || state.WorkGroups != nil {
 		v.workInspector(c, t, drawer, width, limit, state, works, prior)
 		return
 	}

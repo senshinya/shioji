@@ -85,6 +85,8 @@ type View struct {
 	contextRowKeys                                                                                                  map[app.WorkKey]string
 	requestActionsState                                                                                             map[app.WorkKey]*requestActionState
 	workPanels                                                                                                      map[app.WorkKey]*workPanelUI
+	delegatedHighlight                                                                                              *delegatedChildHighlight
+	delegatedHighlightSeq                                                                                           uint64
 	workspaceTools                                                                                                  map[string]*workspaceToolsUI
 	hookManagement                                                                                                  map[string]*hookManagementUI
 	skillManagement                                                                                                 map[string]*skillManagementUI

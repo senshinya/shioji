@@ -298,17 +298,28 @@ func (v *View) sessionWorkBody(c *n.Context, t *n.Theme, kind string, all []doma
 			v.sessionWorkDetail(c, t, kind, p, selected, width)
 			return
 		}
-		orchestratedVisible := false
 		if kind == "agents" {
-			orchestratedVisible = v.orchestratedChildrenSection(c, t, v.Model.DelegatedChildren(v.Model.SessionID))
+			orchestratedVisible := false
+			scroll := n.Scroll(c.Key("orch-scroll")).FillWidth().MinHeight(0).Label("受管编排子会话列表")
+			if len(works) == 0 {
+				scroll.FillHeight().Grow(1)
+			} else {
+				scroll.MaxHeight(280)
+			}
+			scroll.Children(func() {
+				orchestratedVisible = v.orchestratedChildrenSection(c, t, v.Model.DelegatedChildren(v.Model.SessionID))
+				if len(works) == 0 && !orchestratedVisible {
+					n.Text(c, "暂无子 Agent").FontSize(12).TextColor(t.TextMuted).Padding(12)
+				}
+			})
+			if len(works) == 0 {
+				return
+			}
 		}
 		if len(works) > 0 && v.Model.Details[v.Model.SessionID].WorksTruncated {
 			n.Text(c, "仅显示最近的工作记录").FontSize(11).TextColor(t.TextMuted).Padding(4, 12)
 		}
 		if len(works) == 0 {
-			if orchestratedVisible {
-				return
-			}
 			label := "暂无子 Agent"
 			if kind == "background" {
 				label = "暂无后台任务"

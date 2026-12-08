@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -572,3 +573,494 @@ func TestOrchestratedChildrenClearFinishedExitAnimation(t *testing.T) {
 	runCase(false)
 	runCase(true)
 }
+
+func TestDelegationGroupClickOpensFocusesAndHighlightsChild(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name := "light"
+		if dark {
+			name = "dark"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := app.NewModel()
+			m.Connected = true
+			m.ActiveConnection = "local"
+			m.Snapshot.DeviceID = "mac-studio"
+			m.Snapshot.Workspaces = []domain.Workspace{{
+				ID:       "ws-1",
+				DeviceID: "mac-studio",
+				Name:     "shioji-server",
+				Folders:  []string{"/tmp/shioji-server"},
+			}}
+			sess := domain.Session{
+				ID:          "ses-parent",
+				WorkspaceID: "ws-1",
+				Title:       "并行改造",
+				HarnessID:   "claude",
+				Status:      domain.ExecutionRunning,
+			}
+			m.Snapshot.Sessions = []domain.Session{sess}
+			m.WorkspaceID = "ws-1"
+			m.SessionID = "ses-parent"
+			// Inspector starts CLOSED and with no saved InspectorLayout.Groups or native Works.
+			m.Inspectors["ses-parent"] = false
+
+			children := []domain.DelegatedChild{
+				{
+					ID:              "ch-1",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c1",
+					Title:           "子任务 Alpha",
+					HarnessID:       "codex",
+					State:           domain.DelegatedStateRunning,
+					StartedAt:       time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC),
+				},
+				{
+					ID:              "ch-2",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c2",
+					Title:           "子任务 Beta",
+					HarnessID:       "codex",
+					State:           domain.DelegatedStateRunning,
+					StartedAt:       time.Date(2026, 12, 8, 10, 1, 0, 0, time.UTC),
+				},
+			}
+			m.Details["ses-parent"] = domain.SessionDetail{
+				Session:           sess,
+				HistoryLoaded:     true,
+				DelegatedChildren: children,
+				Items: []domain.Item{{
+					ID:              "it-del-1",
+					Kind:            "delegation_group",
+					Order:           1,
+					Final:           true,
+					DelegationGroup: &domain.DelegationGroup{Children: children},
+				}},
+			}
+
+			v := New(m, app.NewController(""), "")
+			tester := n.NewTester(v.View, 1280, 900)
+			tester.SetDark(dark)
+			tester.Advance(time.Second)
+
+			// 1. Inspector is closed: clicking child Beta opens inspector directly to "agents"
+			//    and visibly highlights child Beta with two distinct flashes.
+			if err := tester.Click("查看受管子会话：子任务 Beta"); err != nil {
+				t.Fatalf("click child Beta when closed: %v", err)
+			}
+			tester.Advance(180 * time.Millisecond)
+
+			if !m.Inspectors["ses-parent"] {
+				t.Fatal("expected inspector to open after clicking delegated child")
+			}
+			if !tester.HasText("受管编排子会话（2）") {
+				t.Fatal("expected agents tab with orchestrated children to be visible")
+			}
+			if v.delegatedHighlight == nil || v.delegatedHighlight.ChildID != "ch-2" {
+				t.Fatalf("expected delegatedHighlight to target ch-2, got %+v", v.delegatedHighlight)
+			}
+			alphaRect, ok := tester.Find("受管子会话：子任务 Alpha")
+			if !ok {
+				t.Fatal("expected Alpha card in inspector")
+			}
+			betaRect, ok := tester.Find("受管子会话：子任务 Beta")
+			if !ok {
+				t.Fatal("expected Beta card in inspector")
+			}
+			img := tester.Image()
+			alphaBg := img.RGBAAt(int(alphaRect.X+alphaRect.W-6), int(alphaRect.Y+alphaRect.H-6))
+			betaBg := img.RGBAAt(int(betaRect.X+betaRect.W-6), int(betaRect.Y+betaRect.H-6))
+			if alphaBg == betaBg {
+				t.Fatalf("expected pulse 1 Beta card surface (%v) to differ from resting Alpha card (%v)", betaBg, alphaBg)
+			}
+			// Valley between flash 1 and flash 2 (~470ms from start -> +290ms).
+			tester.Advance(290 * time.Millisecond)
+			valleyImg := tester.Image()
+			valleyAlpha := valleyImg.RGBAAt(int(alphaRect.X+alphaRect.W-6), int(alphaRect.Y+alphaRect.H-6))
+			valleyBeta := valleyImg.RGBAAt(int(betaRect.X+betaRect.W-6), int(betaRect.Y+betaRect.H-6))
+			if valleyBeta != valleyAlpha {
+				t.Fatalf("expected valley between flashes to return to resting surface (%v vs %v)", valleyBeta, valleyAlpha)
+			}
+			// Flash 2 peak (~680ms from start -> +210ms).
+			tester.Advance(210 * time.Millisecond)
+			pulse2Img := tester.Image()
+			pulse2Alpha := pulse2Img.RGBAAt(int(alphaRect.X+alphaRect.W-6), int(alphaRect.Y+alphaRect.H-6))
+			pulse2Beta := pulse2Img.RGBAAt(int(betaRect.X+betaRect.W-6), int(betaRect.Y+betaRect.H-6))
+			if pulse2Beta == pulse2Alpha {
+				t.Fatalf("expected pulse 2 Beta surface (%v) to highlight again vs Alpha (%v)", pulse2Beta, pulse2Alpha)
+			}
+
+			// 2. Highlight fades out cleanly after full two-flash duration.
+			tester.Advance(800 * time.Millisecond)
+			if v.delegatedHighlight != nil {
+				t.Fatalf("expected highlight to clear after duration, got %+v", v.delegatedHighlight)
+			}
+			settledImg := tester.Image()
+			settledAlphaBg := settledImg.RGBAAt(int(alphaRect.X+alphaRect.W-6), int(alphaRect.Y+alphaRect.H-6))
+			settledBetaBg := settledImg.RGBAAt(int(betaRect.X+betaRect.W-6), int(betaRect.Y+betaRect.H-6))
+			if settledAlphaBg != settledBetaBg {
+				t.Fatalf("expected settled Beta surface (%v) to match resting Alpha surface (%v)", settledBetaBg, settledAlphaBg)
+			}
+
+			// 3. Inspector ALREADY OPEN on "agents": clicking child Alpha highlights Alpha.
+			if err := tester.Click("查看受管子会话：子任务 Alpha"); err != nil {
+				t.Fatalf("click child Alpha when open on agents: %v", err)
+			}
+			tester.Advance(150 * time.Millisecond)
+			if v.delegatedHighlight == nil || v.delegatedHighlight.ChildID != "ch-1" {
+				t.Fatalf("expected highlight to switch to ch-1, got %+v", v.delegatedHighlight)
+			}
+			seq1 := v.delegatedHighlight.Sequence
+			img2 := tester.Image()
+			alphaHi := img2.RGBAAt(int(alphaRect.X+alphaRect.W-6), int(alphaRect.Y+alphaRect.H-6))
+			betaRest := img2.RGBAAt(int(betaRect.X+betaRect.W-6), int(betaRect.Y+betaRect.H-6))
+			if alphaHi == betaRest {
+				t.Fatalf("expected Alpha to be highlighted (%v) vs resting Beta (%v)", alphaHi, betaRest)
+			}
+
+			// 4. Re-clicking the SAME child Alpha re-triggers a fresh highlight sequence.
+			if err := tester.Click("查看受管子会话：子任务 Alpha"); err != nil {
+				t.Fatalf("re-click child Alpha: %v", err)
+			}
+			tester.Frame()
+			if v.delegatedHighlight == nil || v.delegatedHighlight.Sequence <= seq1 {
+				t.Fatalf("expected re-click to advance highlight sequence beyond %d, got %+v", seq1, v.delegatedHighlight)
+			}
+
+			// 5. Inspector ALREADY OPEN on another tab ("changes"): clicking child Beta
+			//    switches back to "agents" and highlights Beta.
+			for i := range m.InspectorLayout.Groups {
+				if m.InspectorLayout.Groups[i].Selected == "agents" {
+					m.InspectorLayout.Groups[i].Selected = "changes"
+				}
+			}
+			v.changesFor("ses-parent").WorkGroups = app.CloneInspectorGroups(m.InspectorLayout.Groups)
+			tester.Advance(400 * time.Millisecond)
+			if err := tester.Click("查看受管子会话：子任务 Beta"); err != nil {
+				t.Fatalf("click child Beta when inspector open on changes: %v", err)
+			}
+			tester.Advance(300 * time.Millisecond)
+			if !tester.HasText("受管编排子会话（2）") {
+				t.Fatal("expected inspector to switch from changes back to agents tab")
+			}
+			if v.delegatedHighlight == nil || v.delegatedHighlight.ChildID != "ch-2" {
+				t.Fatalf("expected highlight on ch-2 after switching tab, got %+v", v.delegatedHighlight)
+			}
+		})
+	}
+}
+
+func TestDelegationGroupClickExitsWorkDetailAndScrollsIntoView(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.ActiveConnection = "local"
+	m.Snapshot.DeviceID = "mac-studio"
+	m.Snapshot.Workspaces = []domain.Workspace{{
+		ID:       "ws-1",
+		DeviceID: "mac-studio",
+		Name:     "shioji-server",
+		Folders:  []string{"/tmp/shioji-server"},
+	}}
+	sess := domain.Session{
+		ID:          "ses-parent",
+		WorkspaceID: "ws-1",
+		Title:       "长子会话列表",
+		HarnessID:   "claude",
+		Status:      domain.ExecutionRunning,
+	}
+	m.Snapshot.Sessions = []domain.Session{sess}
+	m.WorkspaceID = "ws-1"
+	m.SessionID = "ses-parent"
+	m.Inspectors["ses-parent"] = true
+	m.InspectorLayout = app.InspectorLayout{
+		Groups: []app.InspectorGroup{{Views: []string{"changes", "agents"}, Selected: "agents"}},
+	}
+
+	var children []domain.DelegatedChild
+	for i := 0; i < 8; i++ {
+		children = append(children, domain.DelegatedChild{
+			ID:              "ch-" + string(rune('1'+i)),
+			ParentSessionID: "ses-parent",
+			DeviceID:        "mac-studio",
+			WorkspaceID:     "ws-1",
+			SessionID:       "ses-c" + string(rune('1'+i)),
+			Title:           "并行子任务 #" + string(rune('1'+i)),
+			HarnessID:       "codex",
+			Branch:          "shioji/wt-" + string(rune('1'+i)),
+			State:           domain.DelegatedStateRunning,
+			StartedAt:       time.Date(2026, 12, 8, 10, i, 0, 0, time.UTC),
+		})
+	}
+	m.Details["ses-parent"] = domain.SessionDetail{
+		Session:           sess,
+		HistoryLoaded:     true,
+		DelegatedChildren: children,
+		Items: []domain.Item{{
+			ID:              "it-del-scroll",
+			Kind:            "delegation_group",
+			Order:           1,
+			Final:           true,
+			DelegationGroup: &domain.DelegationGroup{Children: children},
+		}},
+	}
+
+	v := New(m, app.NewController(""), "")
+	// Simulate being drilled into a native subagent detail while inspector is open.
+	p := v.workPanel("agents")
+	p.selected = "native-sub-1"
+
+	tester := n.NewTester(v.View, 1280, 560)
+	tester.SetPreferences(n.Preferences{ReduceMotion: true})
+	tester.Advance(500 * time.Millisecond)
+
+	// Click the last child (#8) which is below the fold of the 560px viewport.
+	if err := tester.Click("查看受管子会话：并行子任务 #8"); err != nil {
+		t.Fatalf("click child #8: %v", err)
+	}
+	tester.Advance(100 * time.Millisecond)
+
+	if p.selected != "" {
+		t.Fatalf("expected native subagent detail selection to clear, got %q", p.selected)
+	}
+	if v.delegatedHighlight == nil || v.delegatedHighlight.ChildID != "ch-8" {
+		t.Fatalf("expected highlight on ch-8, got %+v", v.delegatedHighlight)
+	}
+	scrollRect, ok := tester.Find("受管编排子会话列表")
+	if !ok {
+		t.Fatal("expected orchestrated children scroll container")
+	}
+	cardRect, ok := tester.Find("受管子会话：并行子任务 #8")
+	if !ok {
+		t.Fatal("expected card #8 in inspector")
+	}
+	if cardRect.Y < scrollRect.Y || cardRect.Y+cardRect.H > scrollRect.Y+scrollRect.H+1 {
+		t.Fatalf("expected card #8 (%+v) to scroll within viewport (%+v)", cardRect, scrollRect)
+	}
+
+	// Under ReduceMotion, highlight clears cleanly after delegatedHighlightReducedDuration.
+	tester.Advance(delegatedHighlightReducedDuration + 50*time.Millisecond)
+	if v.delegatedHighlight != nil {
+		t.Fatalf("expected ReduceMotion highlight to clear, got %+v", v.delegatedHighlight)
+	}
+}
+
+// TestDelegationChildHighlightRecording captures native Retina frame sequences
+// (light and dark) demonstrating clicking managed child sessions in the
+// conversation when the right sidebar is closed, open on "子 Agent" (including
+// scroll-into-view and re-click), and open on "更改".
+func TestDelegationChildHighlightRecording(t *testing.T) {
+	dir := os.Getenv("SHIOJI_DELEGATION_HIGHLIGHT_RECORDING")
+	if dir == "" {
+		t.Skip("set SHIOJI_DELEGATION_HIGHLIGHT_RECORDING to capture native frames")
+	}
+	for _, dark := range []bool{false, true} {
+		themeName := "light"
+		if dark {
+			themeName = "dark"
+		}
+		t.Run(themeName, func(t *testing.T) {
+			outDir := filepath.Join(dir, themeName)
+			t.Setenv("SHIOJI_SKILL_SNAPSHOTS", outDir)
+
+			m := app.NewModel()
+			m.Connected = true
+			m.ActiveConnection = "local"
+			m.Snapshot.DeviceID = "mac-studio"
+			m.Snapshot.Workspaces = []domain.Workspace{{
+				ID:       "ws-1",
+				DeviceID: "mac-studio",
+				Name:     "shioji-server",
+				Folders:  []string{"/Users/dev/shioji-server"},
+			}}
+			sess := domain.Session{
+				ID:          "ses-parent",
+				WorkspaceID: "ws-1",
+				Title:       "并行重构认证链路",
+				HarnessID:   "claude",
+				Status:      domain.ExecutionRunning,
+			}
+			m.Snapshot.Sessions = []domain.Session{sess}
+			m.WorkspaceID = "ws-1"
+			m.SessionID = "ses-parent"
+			m.Inspectors["ses-parent"] = false
+
+			baseTime := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+			children := []domain.DelegatedChild{
+				{
+					ID:              "ch-1",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c1",
+					Title:           "前端 E2E 快照",
+					HarnessID:       "codex",
+					Branch:          "shioji/wt-e2e",
+					Phase:           "等待审批执行命令",
+					State:           domain.DelegatedStateApproval,
+					StartedAt:       baseTime,
+				},
+				{
+					ID:              "ch-2",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c2",
+					Title:           "实现 JWT 刷新",
+					HarnessID:       "codex",
+					Branch:          "shioji/wt-jwt",
+					Phase:           "编写 refresh token 轮换单测",
+					State:           domain.DelegatedStateRunning,
+					StartedAt:       baseTime.Add(time.Minute),
+				},
+				{
+					ID:              "ch-3",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c3",
+					Title:           "并发压测",
+					HarnessID:       "codex",
+					Branch:          "shioji/wt-bench",
+					Phase:           "检查连接池上限",
+					State:           domain.DelegatedStateRunning,
+					StartedAt:       baseTime.Add(2 * time.Minute),
+				},
+				{
+					ID:              "ch-4",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c4",
+					Title:           "审计日志脱敏",
+					HarnessID:       "codex",
+					Branch:          "shioji/wt-audit",
+					Phase:           "过滤私密请求头",
+					State:           domain.DelegatedStateRunning,
+					StartedAt:       baseTime.Add(3 * time.Minute),
+				},
+				{
+					ID:              "ch-5",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c5",
+					Title:           "会话迁移校验",
+					HarnessID:       "codex",
+					Branch:          "shioji/wt-migrate",
+					Isolation:       domain.IsolationWorktree,
+					Phase:           "全部用例通过",
+					State:           domain.DelegatedStateCompleted,
+					StartedAt:       baseTime.Add(4 * time.Minute),
+				},
+				{
+					ID:              "ch-6",
+					ParentSessionID: "ses-parent",
+					DeviceID:        "mac-studio",
+					WorkspaceID:     "ws-1",
+					SessionID:       "ses-c6",
+					Title:           "归档策略校验",
+					HarnessID:       "codex",
+					Branch:          "shioji/wt-archive",
+					Isolation:       domain.IsolationWorktree,
+					Phase:           "已核对归档回收语义",
+					State:           domain.DelegatedStateCompleted,
+					StartedAt:       baseTime.Add(5 * time.Minute),
+				},
+			}
+			m.Details["ses-parent"] = domain.SessionDetail{
+				Session:           sess,
+				HistoryLoaded:     true,
+				DelegatedChildren: children,
+				Items: []domain.Item{
+					{
+						ID:     "it-user-1",
+						TurnID: "turn-1",
+						Kind:   "user",
+						Order:  1,
+						Final:  true,
+						Text:   "把认证链路改造、并发压测、日志脱敏和归档校验拆成并行子会话推进。",
+					},
+					{
+						ID:     "it-asst-1",
+						TurnID: "turn-1",
+						Kind:   "assistant",
+						Order:  2,
+						Final:  true,
+						Text:   "已将 6 项独立任务派发为受管子会话并行执行，点击下方任意子会话可在右侧检查器定位并高亮。",
+					},
+					{
+						ID:              "it-del-1",
+						TurnID:          "turn-1",
+						Kind:            "delegation_group",
+						Order:           3,
+						Final:           true,
+						DelegationGroup: &domain.DelegationGroup{Children: children},
+					},
+				},
+			}
+
+			v := New(m, app.NewController(""), "")
+			ui := n.NewTester(v.View, 1240, 740)
+			ui.SetScale(2)
+			ui.SetDark(dark)
+			ui.Advance(time.Second)
+
+			hoverLabel := func(label string) {
+				t.Helper()
+				r, ok := ui.Find(label)
+				if !ok {
+					t.Fatalf("missing hover target %q", label)
+				}
+				ui.Move(r.X+r.W/2, r.Y+r.H/2)
+			}
+			clickLabel := func(label string) {
+				t.Helper()
+				if err := ui.Click(label); err != nil {
+					t.Fatalf("click %q: %v", label, err)
+				}
+			}
+
+			const totalFrames = 390 // 13s @ 30fps
+			for frame := range totalFrames {
+				switch frame {
+				case 10:
+					// Hover child #2 while inspector is closed.
+					hoverLabel("查看受管子会话：实现 JWT 刷新")
+				case 24:
+					// Click child #2 -> inspector opens to "子 Agent" and highlights child #2.
+					clickLabel("查看受管子会话：实现 JWT 刷新")
+				case 90:
+					// Hover child #1 while inspector is already open on "子 Agent".
+					hoverLabel("查看受管子会话：前端 E2E 快照")
+				case 102:
+					// Click child #1 -> immediately highlights child #1.
+					clickLabel("查看受管子会话：前端 E2E 快照")
+				case 150:
+					// Hover child #6 (below fold in inspector).
+					hoverLabel("查看受管子会话：归档策略校验")
+				case 162:
+					// Click child #6 -> scrolls overflowing list into view + highlights child #6.
+					clickLabel("查看受管子会话：归档策略校验")
+				case 228:
+					// Re-click child #6 -> re-triggers highlight pulse.
+					clickLabel("查看受管子会话：归档策略校验")
+				case 288:
+					// Switch inspector to "更改" tab while keeping inspector open.
+					clickLabel("更改")
+				case 304:
+					hoverLabel("查看受管子会话：并发压测")
+				case 315:
+					// Click child #3 while inspector is open on "更改" -> switches back to "子 Agent",
+					// scrolls to child #3, and highlights it.
+					clickLabel("查看受管子会话：并发压测")
+				}
+				ui.Advance(time.Second / 30)
+				saveNativeSkillImage(t, ui, fmt.Sprintf("frame-%04d.png", frame))
+			}
+		})
+	}
+}
+

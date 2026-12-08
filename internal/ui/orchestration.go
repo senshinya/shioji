@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,140 @@ import (
 	"shioji/internal/app"
 	"shioji/internal/domain"
 )
+
+type delegatedChildHighlight struct {
+	SessionID      string
+	ChildID        string
+	ChildSessionID string
+	Sequence       uint64
+	Started        time.Time
+	Until          time.Time
+	PendingReveal  bool
+}
+
+const (
+	delegatedHighlightDuration        = 1080 * time.Millisecond
+	delegatedHighlightReducedDuration = 1000 * time.Millisecond
+)
+
+// delegatedHighlightPulse computes a clean two-flash highlight envelope in [0, 1]:
+// Pulse 1 (0..440ms), brief breath (440..500ms), Pulse 2 (500..1080ms).
+func delegatedHighlightPulse(elapsed time.Duration) float32 {
+	ms := float32(elapsed) / float32(time.Millisecond)
+	switch {
+	case ms < 0:
+		return 0
+	case ms < 130:
+		return n.EaseOut(ms / 130)
+	case ms < 230:
+		return 1
+	case ms < 440:
+		return 1 - n.EaseInOut((ms-230)/210)
+	case ms < 500:
+		return 0
+	case ms < 630:
+		return n.EaseOut((ms - 500) / 130)
+	case ms < 750:
+		return 1
+	case ms < 1080:
+		return 1 - n.EaseOut((ms-750)/330)
+	default:
+		return 0
+	}
+}
+
+// focusDelegatedChildInInspector opens (or focuses) the right inspector's
+// "子 Agent" view, returns from any native subagent detail to the list, and
+// scrolls + highlights the clicked orchestrated child card.
+func (v *View) focusDelegatedChildInInspector(c *n.Context, ch domain.DelegatedChild) {
+	m := v.Model
+	sid := m.SessionID
+	if sid == "" {
+		return
+	}
+	m.Inspectors[sid] = true
+	state := v.changesFor(sid)
+	groups := m.InspectorLayout.Groups
+	if len(groups) == 0 {
+		groups = state.WorkGroups
+	}
+	if len(groups) == 0 {
+		plan := m.Details[sid].Plan
+		hasTasks := plan != nil && (len(plan.Steps) > 0 || plan.Narrative != "")
+		groups = workDockGroups(m.InspectorLayout, false, hasTasks)
+	}
+	groups = app.CloneInspectorGroups(groups)
+	foundAgents := false
+	for i := range groups {
+		if slices.Contains(groups[i].Views, "agents") {
+			groups[i].Selected = "agents"
+			foundAgents = true
+		}
+	}
+	if !foundAgents && len(groups) > 0 {
+		groups[0].Views = append(groups[0].Views, "agents")
+		groups[0].Selected = "agents"
+	}
+	m.InspectorLayout.Groups = groups
+	state.WorkGroups = app.CloneInspectorGroups(groups)
+
+	p := v.workPanel("agents")
+	p.selected = ""
+	p.requested = ""
+
+	now := c.Now()
+	duration := delegatedHighlightDuration
+	if c.Preferences().ReduceMotion {
+		duration = delegatedHighlightReducedDuration
+	}
+	v.delegatedHighlightSeq++
+	v.delegatedHighlight = &delegatedChildHighlight{
+		SessionID:      sid,
+		ChildID:        ch.ID,
+		ChildSessionID: ch.SessionID,
+		Sequence:       v.delegatedHighlightSeq,
+		Started:        now,
+		Until:          now.Add(duration),
+		PendingReveal:  true,
+	}
+	c.AnimationFrame()
+}
+
+func (v *View) delegatedChildHighlightStrength(c *n.Context, ch domain.DelegatedChild, card n.Element) float32 {
+	h := v.delegatedHighlight
+	if h == nil || h.SessionID != v.Model.SessionID {
+		return 0
+	}
+	matches := (h.ChildID != "" && ch.ID == h.ChildID) || (h.ChildSessionID != "" && ch.SessionID == h.ChildSessionID)
+	if !matches {
+		return 0
+	}
+	now := c.Now()
+	reduced := c.Preferences().ReduceMotion
+	if h.PendingReveal {
+		card.ScrollIntoView(n.ScrollIntoViewOptions{
+			Block:     n.ScrollNearest,
+			Animation: animationPointer(c, 220*time.Millisecond),
+		})
+		h.PendingReveal = false
+		h.Started = now
+		if reduced {
+			h.Until = now.Add(delegatedHighlightReducedDuration)
+		} else {
+			h.Until = now.Add(delegatedHighlightDuration)
+		}
+	}
+	if !now.Before(h.Until) {
+		v.delegatedHighlight = nil
+		return 0
+	}
+	if reduced {
+		c.After(h.Until.Sub(now))
+		return 1
+	}
+	c.AnimationFrame()
+	return delegatedHighlightPulse(now.Sub(h.Started))
+}
 
 func (v *View) delegatedHarnessLabel(ch domain.DelegatedChild) string {
 	id := strings.TrimSpace(ch.ProfileID)
@@ -219,7 +354,7 @@ func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
 		})
 		for _, ch := range group.Children {
 			ch := ch
-			row := n.Row(c.Key("child:"+ch.ID)).FillWidth().Radius(6).Padding(7, 9).Gap(8).AlignItems(n.Start).Border(1, t.Border).Cursor(n.CursorPointer)
+			row := n.Row(c.Key("child:"+ch.ID)).FillWidth().Radius(6).Padding(7, 9).Gap(8).AlignItems(n.Start).Border(1, t.Border).Cursor(n.CursorPointer).Label("查看受管子会话：" + ch.Title)
 			bg := t.Surface
 			if row.Hovered() {
 				bg = t.SurfaceHover
@@ -253,7 +388,7 @@ func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
 					ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
 			})
 			if row.Clicked() {
-				v.Model.Inspectors[v.Model.SessionID] = true
+				v.focusDelegatedChildInInspector(c, ch)
 			}
 		}
 	})
@@ -506,7 +641,7 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 					totalH := (ex.height + rowGap) * remain
 					slot := n.Column(c.Key("orch-exit:"+ch.ID)).FillWidth().Height(totalH).Clip().Opacity(remain).Transform(n.Translation(0, -4*p)).IgnoreInput(true)
 					slot.Children(func() {
-						v.delegatedChildCard(c, t, ch, titleFont, connID, false)
+						v.delegatedChildCard(c, t, ch, titleFont, connID, false, nil)
 					})
 					continue
 				}
@@ -523,10 +658,9 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 					slot.Transform(n.Translation(0, 4*(1-progress)))
 				}
 				slot.Children(func() {
-					card := v.delegatedChildCard(c, t, ch, titleFont, connID, true)
-					card.DrawOver(func(_ *n.Painter, r n.Rect) {
-						if r.H > 0 {
-							tracker.heights[ch.ID] = r.H
+					v.delegatedChildCard(c, t, ch, titleFont, connID, true, func(h float32) {
+						if h > 0 {
+							tracker.heights[ch.ID] = h
 						}
 					})
 				})
@@ -536,9 +670,36 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 	return true
 }
 
-func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedChild, titleFont n.Font, connID string, interactive bool) n.Element {
+func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedChild, titleFont n.Font, connID string, interactive bool, onMeasure func(float32)) n.Element {
 	_, connected := v.Model.DirectConnectionForDevice(ch.DeviceID)
-	card := n.Column(c.Key("orch-row:"+ch.ID)).FillWidth().Radius(7).Background(t.Surface).Border(1, t.Border).Padding(8, 10).Gap(5)
+	card := n.Column(c.Key("orch-row:"+ch.ID)).FillWidth().Radius(7).Padding(8, 10).Gap(5).Label("受管子会话：" + ch.Title)
+	strength := float32(0)
+	if interactive {
+		strength = v.delegatedChildHighlightStrength(c, ch, card)
+	}
+	bg := t.Surface
+	border := t.Border
+	if strength > 0 {
+		if t.Dark {
+			bg = t.Surface.Mix(n.Hex("#2e2e32"), strength)
+			border = t.Border.Mix(n.Hex("#686870"), strength)
+		} else {
+			bg = t.Surface.Mix(n.Hex("#e6e6ea"), strength)
+			border = t.Border.Mix(n.Hex("#b8b8c0"), strength)
+		}
+	}
+	card.Background(bg).Border(1, border)
+	if onMeasure != nil || (t.Dark && strength > 0) {
+		dark := t.Dark
+		card.DrawOver(func(p *n.Painter, r n.Rect) {
+			if onMeasure != nil {
+				onMeasure(r.H)
+			}
+			if dark && strength > 0 && r.W > 16 && r.H > 16 {
+				p.Fill(n.Rect{X: r.X + 7, Y: r.Y + 1, W: r.W - 14, H: 1}, n.RGBA(1, 1, 1, 0.08*strength), 0)
+			}
+		})
+	}
 	card.Children(func() {
 		n.Row(c).FillWidth().AlignItems(n.Start).Justify(n.SpaceBetween).Gap(6).Children(func() {
 			n.Row(c).Gap(6).AlignItems(n.Start).Grow(1).MinWidth(0).Children(func() {
