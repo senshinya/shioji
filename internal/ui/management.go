@@ -230,6 +230,14 @@ func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocati
 	if s.ID == v.splitRoot().Model.SecondarySessionID && menu.Item("关闭并排会话").Chosen() {
 		v.closeParallel()
 	}
+	muteLabel := "静音此会话通知"
+	muted := m.SessionMuted(s.ID)
+	if muted {
+		muteLabel = "取消静音通知"
+	}
+	if menu.Item(muteLabel).Chosen() {
+		m.SetSessionMuted(s.ID, !muted)
+	}
 	menu.Separator()
 	label := "归档会话"
 	if s.Archived {

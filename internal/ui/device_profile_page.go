@@ -74,9 +74,9 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 						if agent.Name == "" {
 							agent.Name = "不可用"
 						}
-						n.Row(c).FillWidth().PaddingX(configurationFieldInset).AlignItems(n.Baseline).Children(func() {
-							icon := harnessIcon(domain.HarnessDescriptor{ID: agent.ID, Name: agent.Name, Icon: agent.Icon})
-							inlineIconText(c, icon, agent.Name, n.Font{Family: t.Font, Size: configurationValueSize}, 16, 6, t.Text).
+						n.Row(c).FillWidth().PaddingX(configurationFieldInset).Gap(6).AlignItems(n.Center).Children(func() {
+							renderColoredHarnessIcon(c, t, agent.Icon, 18)
+							n.Text(c, agent.Name).FontSize(configurationValueSize).FixedLineHeight(20).TextColor(t.Text).
 								Grow(1).MinWidth(0).SingleLine().TooltipWhenTruncated(agent.Name)
 						})
 						return

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"github.com/egoist/mygo"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -257,8 +259,19 @@ type View struct {
 	branchCheckouts                                                                                                 map[string]*branchCheckout
 	gitLoads                                                                                                        map[string]*gitLoadState
 	resizingInspector                                                                                               bool
+	resizingSidebar                                                                                                 bool
+	sidebarDragStartX                                                                                               float32
+	sidebarDragStartWidth                                                                                           float32
+	sidebarDeviceFilter                                                                                             string
+	sidebarNeedsExpanded                                                                                            bool
+	sidebarRunningExpanded                                                                                          bool
+	navHistory                                                                                                      []navHistoryEntry
+	navHistoryIdx                                                                                                   int
+	navHistoryApplying                                                                                              bool
+	inspectorWide                                                                                                   bool
 	inspectorFocus                                                                                                  inspectorTabDrag
 	changes                                                                                                         map[string]*changesState
+	embeddedTerminals                                                                                               map[string]*embeddedTerminalPanel
 	menuOpen                                                                                                        map[string]bool
 	menuContext                                                                                                     string
 }
@@ -448,6 +461,7 @@ func (v *View) View(c *n.Context) {
 	// persistent parent, even when no popup is currently open.
 	n.Overlay(c, func() {})
 	v.md.Theme = replyTheme(m.Preferences)
+	v.md.TableExportCSV = v.exportMarkdownTableCSV
 	v.bindMarkdownLinks(c, &v.md)
 	if v.fileLink != nil && !v.fileLinkCurrent(v.fileLink) {
 		v.cancelFileLink()
@@ -504,6 +518,15 @@ func (v *View) View(c *n.Context) {
 	if c.Shortcut(n.Cmd, n.KeyN) {
 		v.home()
 	}
+	if c.Shortcut(n.Cmd, n.KeyBackslash) {
+		v.toggleSidebarCollapsed()
+	}
+	if c.Shortcut(n.Cmd, n.KeyBracketLeft) {
+		v.navigateHistory(-1)
+	}
+	if c.Shortcut(n.Cmd, n.KeyBracketRight) {
+		v.navigateHistory(1)
+	}
 	if c.Shortcut(n.Cmd, n.KeyComma) && v.OpenSettings != nil {
 		v.OpenSettings()
 	}
@@ -540,13 +563,20 @@ func (v *View) View(c *n.Context) {
 			v.welcome = nil
 		}
 	}
+	v.syncNavHistory()
 	main.Children(func() {
 		if v.devices && v.skillReturn == nil {
 			v.deviceView(c, &t)
 			return
 		}
 		width, _ := c.Size()
-		navigationWidth := navigationSidebarWidth(width)
+		targetSidebarW := v.resolvedSidebarWidth(width)
+		var navigationWidth float32
+		if v.resizingSidebar {
+			navigationWidth = main.Jump("sidebar-w", targetSidebarW)
+		} else {
+			navigationWidth = main.AnimateTo("sidebar-w", targetSidebarW, motionAnimation(c, sidebarCollapseDuration))
+		}
 		v.sidebar(c, &t, navigationWidth)
 		if v.schedulePageOpen() {
 			v.schedulePage(c, &t)
@@ -557,7 +587,8 @@ func (v *View) View(c *n.Context) {
 			return
 		}
 		owner = v.focusedView()
-		open := owner.Model.SessionID != "" && !v.devices && v.workspaceEditor == nil && m.Inspectors[owner.Model.SessionID] && (!m.FocusSecondary || m.SecondarySessionID == owner.Model.SessionID)
+		canInspect := owner.Model.SessionID != "" && !v.devices && v.workspaceEditor == nil && v.skillReturn == nil && (!m.FocusSecondary || m.SecondarySessionID == owner.Model.SessionID)
+		open := canInspect && m.Inspectors[owner.Model.SessionID]
 		if !open {
 			v.resizingInspector = false
 		}
@@ -567,15 +598,34 @@ func (v *View) View(c *n.Context) {
 		if !inline {
 			limit = available - 16
 		}
-		panelWidth := min(max(m.InspectorWidth, inspectorMinWidth), min(limit, inspectorMaxWidth))
-		conversationWidth := available
-		if open && inline {
-			conversationWidth -= panelWidth
+		basePanelW := m.InspectorWidth
+		if basePanelW <= 0 {
+			basePanelW = 340
 		}
+		targetPanelW := min(max(basePanelW, inspectorMinWidth), min(limit, inspectorMaxWidth))
+		if v.inspectorWide {
+			targetPanelW = min(max(targetPanelW+180, 560), min(limit, inspectorMaxWidth))
+		}
+		var panelWidth float32
+		if v.resizingInspector {
+			panelWidth = main.Jump("insp-panel-w", targetPanelW)
+		} else {
+			panelWidth = main.AnimateTo("insp-panel-w", targetPanelW, motionAnimation(c, 220*time.Millisecond))
+		}
+		openTarget := float32(0)
+		if open {
+			openTarget = 1
+		}
+		openProgress := main.AnimateTo("inspector-open", openTarget, motionAnimation(c, inspectorMorphDuration))
+		if !canInspect {
+			openProgress = main.Jump("inspector-open", 0)
+		}
+		animatedColumnW := float32(0)
+		if inline {
+			animatedColumnW = panelWidth * openProgress
+		}
+		conversationWidth := available - animatedColumnW
 		conversation := n.Column(c.Key("conversation-pane")).FillHeight().Grow(1)
-		if !v.resizingInspector {
-			conversation.Transition(n.ElementTransition{Duration: motionAnimation(c, 200*time.Millisecond).Duration, Ease: n.EaseOut, Size: true})
-		}
 		conversation.Children(func() {
 			if v.workspaceEditor != nil || v.skillReturn != nil {
 				page, depth := "workspace", 0
@@ -597,16 +647,19 @@ func (v *View) View(c *n.Context) {
 			} else {
 				v.parallelConversation(c, &t, conversationWidth)
 			}
+			if canInspect {
+				owner.floatingInspectorRail(c, &t, openProgress, panelWidth)
+			}
 		})
-		if open {
+		if canInspect {
+			if inline && animatedColumnW > 1 {
+				column := n.Column(c.Key("review-column")).Width(animatedColumnW).FillHeight().Shrink(0).Clip()
+				column.Children(func() { owner.unifiedInspector(c, &t, false, panelWidth, limit, openProgress) })
+			} else if !inline && open {
+				owner.unifiedInspector(c, &t, true, panelWidth, limit, 1)
+			}
 			if inline {
-				column := n.Column(c.Key("review-column")).FillHeight().Shrink(0).Clip()
-				if !v.resizingInspector {
-					column.Transition(columnMotion(c, panelWidth))
-				}
-				column.Children(func() { owner.inspector(c, &t, false, panelWidth, limit) })
-			} else {
-				owner.inspector(c, &t, true, panelWidth, limit)
+				owner.inspectorMorphOverlay(c, &t, openProgress, width, panelWidth)
 			}
 		}
 	})
@@ -692,6 +745,23 @@ func ghost(c *n.Context, label string, radius ...float32) n.Element {
 	}
 	return controlFeedback(c, n.Button(c, label).Radius(r), r).FontWeight(400).Justify(n.Start).Background(n.Transparent).Border(0, n.Transparent).Height(28)
 }
+func (v *View) exportMarkdownTableCSV(csv string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		v.reportFeedback(app.Feedback{Title: "无法确定下载目录", Kind: app.FeedbackFailure})
+		return
+	}
+	dir := filepath.Join(home, "Downloads")
+	_ = os.MkdirAll(dir, 0o755)
+	name := "shioji-table-" + time.Now().Format("20060102-150405") + ".csv"
+	target := filepath.Join(dir, name)
+	if err := os.WriteFile(target, []byte(csv), 0o644); err != nil {
+		v.reportFeedback(app.Feedback{Title: "导出 CSV 失败", Body: err.Error(), Kind: app.FeedbackFailure})
+		return
+	}
+	v.reportFeedback(app.Feedback{Title: "已导出 " + name, Body: target, Kind: app.FeedbackInformation})
+}
+
 func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 	if v.workspaceEditor != nil && !v.devices {
 		v.workspaceSettingsHeader(c, t)
@@ -699,12 +769,38 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 	}
 	titleAnimation := motionAnimation(c, 160*time.Millisecond)
 	m := v.Model
+	leftInset := float32(24)
+	topInset := float32(mainWindowTopInset)
+	bottomInset := float32(mainToolbarBottomInset)
+	sidebarCollapsed := v.parent == nil && v.splitRoot().Model.SidebarCollapsed
+	if sidebarCollapsed {
+		// Clear macOS traffic lights (right edge X=74, centerY=27) cleanly.
+		leftInset = 84
+		topInset = 13
+		bottomInset = mainToolbarHeight - topInset - toolbarActionSize
+	}
 	rightInset := float32(24)
 	if m.SessionID != "" && !v.devices {
-		// Controls stop before the native scrollbar's independent gutter.
-		rightInset = 18 - conversationScrollbarGutter
+		// Controls stop before the native scrollbar's independent gutter, and
+		// leave room for the collapsed top-right floating capsule rail.
+		if !m.Inspectors[m.SessionID] && !m.InspectorRailHidden && v.parent == nil {
+			rightInset = 58
+		} else {
+			rightInset = 18 - conversationScrollbarGutter
+		}
 	}
-	n.Row(c).Height(mainToolbarHeight).FillWidth().Padding(mainWindowTopInset, rightInset, mainToolbarBottomInset, 24).Gap(6).AlignItems(n.Center).DragWindow().Label("会话工具栏").Children(func() {
+	n.Row(c).Height(mainToolbarHeight).FillWidth().Padding(topInset, rightInset, bottomInset, leftInset).Gap(6).AlignItems(n.Center).DragWindow().Label("会话工具栏").Children(func() {
+		if sidebarCollapsed {
+			if iconButton(c.Key("sidebar-expand"), leftSidebarIcon, "展开侧栏").Clicked() {
+				v.toggleSidebarCollapsed()
+			}
+			if iconButton(c.Key("toolbar-nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
+				v.navigateHistory(-1)
+			}
+			if iconButton(c.Key("toolbar-nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
+				v.navigateHistory(1)
+			}
+		}
 		if schedules := v.splitRoot().schedules; schedules != nil && schedules.session != "" && schedules.session == m.SessionID {
 			if iconButton(c, conversationBackIcon, "返回定时任务").Clicked() {
 				v.splitRoot().openSchedulePage()
@@ -743,7 +839,7 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 			heading.Children(func() {
 				if currentSess.ID != "" {
 					v.toolbarWorkspace(c, t)
-					n.Column(c).Size(1, 14).Background(t.Border).MarginX(6)
+					n.Text(c, "/").FontSize(12).TextColor(t.TextMuted.Alpha(.5)).MarginX(2).Shrink(0)
 					if isDelegated {
 						crumbFont := n.Font{Family: t.Font, Size: 13}
 						crumb := control(c.Key("parent-crumb"), 6).Height(26).PaddingX(6).Shrink(1).MinWidth(0).Label("返回父会话：" + parentTitle)
@@ -762,7 +858,22 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 					if isDelegated {
 						weight = 500
 					}
-					n.Text(c, currentSess.Title).SingleLine().Grow(1).MinWidth(0).TooltipWhenTruncated(currentSess.Title).FontSize(13).FontWeight(weight).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
+					titleTrigger := control(c.Key("session-title-menu:"+currentSess.ID), 6).Height(26).PaddingX(6).MinWidth(0).Shrink(1).Label(currentSess.Title).Children(func() {
+						n.Row(c).Gap(4).AlignItems(n.Center).MinWidth(0).Children(func() {
+							n.Text(c, currentSess.Title).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…").TooltipWhenTruncated(currentSess.Title).FontSize(13).FontWeight(weight).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
+							n.Icon(c, disclosureDown).Size(10, 10).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+						})
+					})
+					deviceID := ""
+					for _, w := range m.Snapshot.Workspaces {
+						if w.ID == currentSess.WorkspaceID {
+							deviceID = w.DeviceID
+							break
+						}
+					}
+					ref := app.SessionLocation{DeviceID: deviceID, WorkspaceID: currentSess.WorkspaceID, SessionID: currentSess.ID}
+					titleTrigger.Menu(func(menu *n.Menu) { v.sessionMenu(menu, currentSess, ref) })
+					v.toolbarBranchControl(c, t)
 				}
 			})
 		} else {
@@ -780,16 +891,6 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 		} else if iconButton(c, closeIcon, "关闭并排会话").Clicked() {
 			v.closeParallel()
 		}
-		if m.SessionID != "" && !v.devices {
-			label := "展开侧栏"
-			if m.Inspectors[m.SessionID] {
-				label = "收起侧栏"
-			}
-			if iconButton(c, sidebarIcon, label).Clicked() {
-				m.Inspectors[m.SessionID] = !m.Inspectors[m.SessionID]
-			}
-		}
-
 	})
 }
 func (v *View) workspaceName() string {
@@ -970,7 +1071,9 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					n.Column(c).Height(28)
 				}
 				binding = v.composerDocument(c, key)
-				v.branchStrip(c, t, home)
+				if home {
+					v.branchStrip(c, t, true)
+				}
 				v.contextCommandNotice(c, t)
 				if !waiting {
 					quoteHeight = v.draftQuoteTray(c, t, key)
@@ -1293,8 +1396,8 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 		if cfg.Effort != "" {
 			text += " · " + cfg.Effort
 		}
-		n.Row(c).MinWidth(0).Gap(6).AlignItems(n.Baseline).Children(func() {
-			inlineSymbol(c, harnessIcon(descriptor), text, font, 20, t.TextMuted).Shrink(0)
+		n.Row(c).MinWidth(0).Gap(6).AlignItems(n.Center).Children(func() {
+			renderColoredHarnessIcon(c, t, descriptor.Icon, 18)
 			n.RichText(c, n.Span{Text: model, Color: modelColor}, n.Span{Text: strings.TrimPrefix(text, model)}).
 				MinWidth(0).Shrink(1).Font(font.Family).FontSize(font.Size).FixedLineHeight(20).SingleLine().
 				Ellipsis("…").TextColor(t.TextMuted).Label(summary)

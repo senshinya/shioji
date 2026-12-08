@@ -229,6 +229,9 @@ func profileIconView(c *n.Context, value string, size float32, color n.Color) n.
 	if picture := app.AgentProfileIconImage(value); picture != nil {
 		return n.Image(c, n.NewBitmap(picture)).Size(size, size).Fit(n.Contain)
 	}
+	if _, branded := assets.HarnessBrandColor(value, c.Theme().Dark); branded || value == "antigravity" {
+		return renderColoredHarnessIcon(c, c.Theme(), value, size)
+	}
 	return n.Icon(c, harnessIcon(domain.HarnessDescriptor{Icon: value})).Size(size, size).TextColor(color)
 }
 

@@ -34,9 +34,16 @@ func (v *View) contextMeter(c *n.Context, t *n.Theme, cfg domain.RunConfig) {
 	if compacting {
 		label = "压缩中"
 	}
-	trigger := control(c.Key("context-meter:" + session.ID)).Width(28).Height(28).PaddingX(4).Radius(6).Label("上下文用量").Children(func() {
+	compactReadout := ""
+	if usage != nil && usage.UsedTokens != nil && *usage.UsedTokens > 0 {
+		compactReadout = formatContextCompact(*usage.UsedTokens)
+	} else if known {
+		compactReadout = label
+	}
+	showReadout := compactReadout != "" && (v.composerBounds.W == 0 || v.composerBounds.W >= 440)
+	trigger := control(c.Key("context-meter:" + session.ID)).MinWidth(28).Height(28).PaddingX(5).Radius(6).Label("上下文用量").Children(func() {
 		font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-		n.Row(c).FillWidth().Justify(n.Center).AlignItems(n.Baseline).Children(func() {
+		n.Row(c).Gap(4).Justify(n.Center).AlignItems(n.Center).Children(func() {
 			ring := n.RichText(c.Key("ring"), inlineIconSpan(cfg.Model, font, 16, 0)).Font(t.Font).FontSize(12).FixedLineHeight(20).Label("上下文圆环").Role(n.RoleNone)
 			progress := ring.AnimateTo("used", fraction, motionAnimation(c, 500*time.Millisecond))
 			mix := float32(0)
@@ -72,6 +79,11 @@ func (v *View) contextMeter(c *n.Context, t *n.Theme, cfg domain.RunConfig) {
 					}
 				}
 			})
+			if showReadout {
+				numAnim := motionAnimation(c, 220*time.Millisecond)
+				n.Text(c.Key("context-inline"), compactReadout).FontSize(11).FontFeatures("tnum").FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().
+					ContentTransition(n.ContentTransition{Numeric: true, Animation: &numAnim}).Role(n.RoleNone)
+			}
 		})
 	})
 	hasAction := v.Model.WorkerMinor >= 29 && v.Model.RunReadiness().Capabilities.CanRequestCompaction()
@@ -196,4 +208,15 @@ func contextTokenNumber(value int64) string {
 		b.WriteRune(c)
 	}
 	return b.String()
+}
+
+func formatContextCompact(used int64) string {
+	switch {
+	case used >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(used)/1_000_000)
+	case used >= 1000:
+		return fmt.Sprintf("%dk", used/1000)
+	default:
+		return strconv.FormatInt(used, 10)
+	}
 }

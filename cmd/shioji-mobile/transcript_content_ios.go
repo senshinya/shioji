@@ -32,6 +32,10 @@ func (a *mobileApp) drawTranscriptMarkdown(c *ui.Context, parent *mygo.Window, s
 	// Keep that navigation request with this document until the next draw.
 	options := ui.Local(frame, "markdown-options", func() markdown.Options { return markdown.Options{} })
 	options.WrapCode, options.DecorateRange = true, mark
+	options.TableExportCSV = func(csvText string) {
+		body.WriteClipboard(csvText)
+		body.AddToast(ui.Toast{ID: "csv-export", Title: "已复制 CSV 表格数据", Timeout: 1600 * time.Millisecond})
+	}
 	options.Reveal, options.OnRevealState = nil, nil
 	options.AnchorScroll = ui.ScrollIntoViewOptions{Block: ui.ScrollStart}
 	if options.Theme == nil {

@@ -85,6 +85,9 @@ func (v *View) deliverNotifications() {
 	}
 	foreground := v.nativeWindow.IsFocused() && v.nativeWindow.IsVisible() && !v.nativeWindow.IsMinimized()
 	for _, event := range queue {
+		if event.SessionID != "" && v.persistenceModel().SessionMuted(event.SessionID) {
+			continue
+		}
 		if event.Kind == "recovery" && foreground && v.devices && v.deviceSelected == event.ConnectionID {
 			continue
 		}

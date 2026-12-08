@@ -126,11 +126,11 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 		button := control(c.Key(info.ID), 6).FillWidth().Height(56).PaddingX(configurationHoverInset).
 			Gap(8).AlignItems(n.Center).Label("打开 " + name + " 配置")
 		button.Children(func() {
-			n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Baseline).Children(func() {
+			n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Center).Children(func() {
 				if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
-					profileIconView(c, info.Icon, 18, t.TextMuted).AlignSelf(n.Start).Margin(2, 0, 0)
+					profileIconView(c, info.Icon, 22, t.TextMuted)
 				} else {
-					inlineSymbol(c, harnessIcon(domain.HarnessDescriptor{Icon: info.Icon}), name, font, 24, t.TextMuted)
+					renderColoredHarnessIcon(c, t, info.Icon, 22)
 				}
 				n.Column(c).Grow(1).MinWidth(0).Children(func() {
 					n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
@@ -294,14 +294,13 @@ func (v *View) deviceAgentPage(c *n.Context, t *n.Theme, key, deviceName string,
 				}
 			}
 			n.Row(c).FillWidth().Height(32).Gap(16).AlignItems(n.Baseline).Children(func() {
-				n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Baseline).Children(func() {
+				n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Center).Children(func() {
 					if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
-						profileIconView(c, info.Icon, 22, t.Text).AlignSelf(n.Center)
-						n.Text(c, info.Name).FontSize(configurationTitleSize).FixedLineHeight(configurationTitleLine).SingleLine().MinWidth(0).Shrink(1).TooltipWhenTruncated(info.Name)
+						profileIconView(c, info.Icon, 22, t.Text)
 					} else {
-						inlineIconText(c, harnessIcon(domain.HarnessDescriptor{ID: info.ID, Name: info.Name, Icon: info.Icon}), info.Name, n.Font{Family: t.Font, Size: configurationTitleSize, Weight: 400}, 24, 8, t.Text).
-							FixedLineHeight(configurationTitleLine).MinWidth(0).Shrink(1).TooltipWhenTruncated(info.Name)
+						renderColoredHarnessIcon(c, t, info.Icon, 22)
 					}
+					n.Text(c, info.Name).FontSize(configurationTitleSize).FixedLineHeight(configurationTitleLine).SingleLine().MinWidth(0).Shrink(1).TooltipWhenTruncated(info.Name)
 
 					systemProfileBadge(c, info)
 				})
@@ -397,8 +396,8 @@ func (v *View) agentRows(c *n.Context, t *n.Theme, key string, connected bool, e
 					e.pageID = info.ID
 				}
 				button := n.ButtonBase(c).Background(n.Transparent).Grow(1).Height(56).Padding(10, 0).Label("配置 " + info.Name + " 路径").Disabled(info.Installation == nil).Children(func() {
-					n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-						inlineSymbol(c, harnessIcon(domain.HarnessDescriptor{ID: info.ID, Name: info.Name, Icon: info.Icon}), info.Name, n.Font{Family: t.Font, Size: 14, Weight: 500}, 24, t.TextMuted)
+					n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
+						renderColoredHarnessIcon(c, t, info.Icon, 22)
 						n.Column(c).Grow(1).MinWidth(0).Children(func() {
 							n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
 								n.Text(c, info.Name).FontSize(14).FontWeight(500).FixedLineHeight(20).

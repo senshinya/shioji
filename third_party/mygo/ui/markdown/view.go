@@ -124,6 +124,9 @@ type Options struct {
 	// WrapCode wraps the lines of code blocks rather than scrolling them
 	// sideways.
 	WrapCode bool
+	// TableExportCSV, when set, handles exporting a rendered table as CSV.
+	// When nil, the export action writes the CSV text to the clipboard.
+	TableExportCSV func(csv string)
 	// Math, when set, builds blocks of display math from their TeX, which
 	// show as their TeX without it; math within text shows as its TeX.
 	Math func(c *ui.Context, tex string)

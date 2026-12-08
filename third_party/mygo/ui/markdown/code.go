@@ -124,26 +124,30 @@ var (
 	checkIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>`))
 )
 
-// CopyButton builds a button copying the block's code, which shows that
-// it did for two seconds, and waits for a block being written to close.
+// CopyButton builds an icon-only button copying the block's code, morphing
+// into a checkmark for two seconds, and waits for a streaming block to close.
 func (b *CodeBlockView) CopyButton(c *ui.Context) ui.Element {
 	st := b.st
 	th := &st.th
 	cs := st.codeState(b.Index)
 	copied := !cs.copiedAt.IsZero() && c.Now().Sub(cs.copiedAt) < 2*time.Second
 	tx := l10n.In(c.Locale())
-	btn := ui.ButtonBase(c).Padding(th.em(0.2), th.em(0.45)).Radius(5).Gap(th.em(0.3)).Label(tx.CopyCode()).Disabled(b.Open)
+	tip := tx.Copy()
+	if copied {
+		tip = tx.Copied()
+	}
+	btn := ui.ButtonBase(c).Size(28, 28).Radius(6).Label(tx.CopyCode()).Tooltip(tip).Disabled(b.Open)
 	if btn.Hovered() && !b.Open {
 		btn.Background(th.Text.Alpha(0.08))
 	}
 	btn.Children(func() {
-		icon, label := copyIcon, tx.Copy()
+		icon := copyIcon
+		ink := th.Muted
 		if copied {
-			icon, label = checkIcon, tx.Copied()
+			icon = checkIcon
+			ink = c.Theme().Success
 		}
-		size := th.em(0.95)
-		ui.Icon(c, icon).Size(size, size).TextColor(th.Muted)
-		ui.Text(c, label).FontSize(th.em(0.8)).TextColor(th.Muted)
+		ui.Icon(c, icon).Size(15, 15).TextColor(ink)
 	})
 	if btn.Clicked() {
 		c.WriteClipboard(b.Code())

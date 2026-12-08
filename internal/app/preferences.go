@@ -39,6 +39,57 @@ type ClientPreferences struct {
 	Notifications           *NotificationPreferences `json:"notifications,omitempty"`
 	CustomEditors           *CustomEditorList        `json:"customEditors,omitempty"`
 	DefaultEditor           string                   `json:"defaultEditor,omitempty"`
+	MutedSessions           *MutedSessionSet         `json:"mutedSessions,omitempty"`
+}
+
+// MutedSessionSet wraps muted session IDs behind a pointer so ClientPreferences
+// remains directly comparable with == while serializing as a JSON object.
+type MutedSessionSet struct {
+	IDs map[string]bool
+}
+
+func (s *MutedSessionSet) MarshalJSON() ([]byte, error) {
+	if s == nil || len(s.IDs) == 0 {
+		return []byte("null"), nil
+	}
+	return json.Marshal(s.IDs)
+}
+
+func (s *MutedSessionSet) UnmarshalJSON(data []byte) error {
+	var ids map[string]bool
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return err
+	}
+	s.IDs = ids
+	return nil
+}
+
+func (p ClientPreferences) SessionMuted(sessionID string) bool {
+	return sessionID != "" && p.MutedSessions != nil && p.MutedSessions.IDs[sessionID]
+}
+
+func (p *ClientPreferences) SetSessionMuted(sessionID string, muted bool) {
+	if p == nil || sessionID == "" {
+		return
+	}
+	next := map[string]bool{}
+	if p.MutedSessions != nil {
+		for k, v := range p.MutedSessions.IDs {
+			if v {
+				next[k] = true
+			}
+		}
+	}
+	if muted {
+		next[sessionID] = true
+	} else {
+		delete(next, sessionID)
+	}
+	if len(next) == 0 {
+		p.MutedSessions = nil
+		return
+	}
+	p.MutedSessions = &MutedSessionSet{IDs: next}
 }
 
 // CustomEditorList wraps []CustomEditor behind a pointer so ClientPreferences

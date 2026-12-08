@@ -462,7 +462,7 @@ func (v *View) quickQuotaPicker(c *n.Context, t *n.Theme, pm *app.Model, prefs a
 									} else {
 										box.Border(1, t.Border)
 									}
-									n.Icon(c, harnessIcon(quotaHarnessDescriptor(p))).Size(14, 14).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+									renderColoredHarnessIcon(c, t, quotaHarnessDescriptor(p).Icon, 16)
 									n.Text(c, p.Label).FontSize(12).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(p.Label)
 									if tag := quotaKindTag(p.Kind); tag != "" {
 										n.Text(c, tag).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted).Shrink(0)
@@ -503,12 +503,13 @@ func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profile
 							dotColor = quotaSeverityColor(t, sev)
 						}
 						n.Box(c).Size(5, 5).Radius(3).Background(dotColor).Shrink(0).Role(n.RoleNone)
+						renderColoredHarnessIcon(c, t, quotaHarnessDescriptor(desc).Icon, 15)
 						n.Text(c, tabLabels[i]).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(desc.Label + " · " + desc.DeviceName)
 						summary, summaryColor := quotaCompactSummary(t, desc, st)
 						n.Text(c, summary).FontSize(11).FontWeight(500).FixedLineHeight(18).TextColor(summaryColor).Shrink(0)
 					})
 					if sub := quotaCompactSubtitle(desc, st, now); sub != "" {
-						n.Text(c, sub).FontSize(10).FixedLineHeight(14).PaddingStart(11).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(sub)
+						n.Text(c, sub).FontSize(10).FixedLineHeight(14).PaddingStart(32).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(sub)
 					}
 				})
 			})
@@ -533,7 +534,7 @@ func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, 
 	content.Children(func() {
 		// Compact profile context line directly anchored to the tab bar (no heavy header gap).
 		n.Row(c).FillWidth().Height(20).Gap(6).AlignItems(n.Center).Children(func() {
-			n.Icon(c, harnessIcon(quotaHarnessDescriptor(desc))).Size(14, 14).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+			renderColoredHarnessIcon(c, t, quotaHarnessDescriptor(desc).Icon, 16)
 			n.Text(c, desc.Label).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).TooltipWhenTruncated(desc.Label)
 			if desc.DeviceName != "" {
 				n.Text(c, "· "+desc.DeviceName).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(desc.DeviceName)

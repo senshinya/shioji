@@ -774,4 +774,89 @@ func (a *mobileApp) seedPreview() {
 	if a.previewRoute == "board-home-empty" {
 		m.Snapshot.Sessions = nil
 	}
+	if a.previewRoute == "batch2-list" || a.previewRoute == "batch2-chat" {
+		a.seedPreviewBatch2()
+	}
+}
+
+func (a *mobileApp) seedPreviewBatch2() {
+	m := a.model
+	now := time.Now()
+	m.Readiness = domain.Readiness{
+		State:     domain.RuntimeReady,
+		HarnessID: "claude",
+		Harnesses: []domain.HarnessInfo{
+			{ID: "claude", Name: "Claude", Icon: "claude", State: domain.RuntimeReady},
+			{ID: "codex", Name: "Codex", Icon: "openai", State: domain.RuntimeReady},
+			{ID: "deepseek", Name: "DeepSeek", Icon: "deepseek", State: domain.RuntimeReady},
+			{ID: "antigravity", Name: "Antigravity", Icon: "antigravity", State: domain.RuntimeReady},
+		},
+		Models:            []domain.Model{{ID: "claude-opus-5-5", Name: "Opus 5.5", Default: true}},
+		Permissions:       []string{"default"},
+		PermissionChoices: []domain.OptionChoice{{ID: "default", Name: "默认权限"}},
+	}
+	m.Snapshot.Workspaces = []domain.Workspace{
+		{ID: "shioji", DeviceID: m.Snapshot.DeviceID, Name: "shioji", Folders: []string{"/Users/shinya/src/shioji"}, Revision: 1},
+		{ID: "mobile", DeviceID: m.Snapshot.DeviceID, Name: "shioji-mobile", Folders: []string{"/Users/shinya/src/shioji-mobile"}, Revision: 1},
+	}
+	m.WorkspaceID = "shioji"
+	tRun1 := now.Add(-147 * time.Second)
+	tRun2 := now.Add(-48 * time.Second)
+	tUnreadClaude := now.Add(-8 * time.Minute)
+	tUnreadAGY := now.Add(-16 * time.Minute)
+	tFailed := now.Add(-1 * time.Hour)
+	tYesterday := now.Add(-26 * time.Hour)
+	m.Snapshot.Sessions = []domain.Session{
+		{ID: "b2-chat", WorkspaceID: "shioji", Title: "多设备延迟与表格导出", GitBranch: "desktop-native-mygo", Status: domain.ExecutionCompleted, HarnessID: "claude"},
+		{ID: "b2-work-claude", WorkspaceID: "shioji", Title: "MyGo 列表虚拟化回归", GitBranch: "perf/virtual-list", Status: domain.ExecutionRunning, HarnessID: "claude"},
+		{ID: "b2-work-codex", WorkspaceID: "shioji", Title: "Codex app-server 升级", GitBranch: "chore/codex", Status: domain.ExecutionRunning, HarnessID: "codex"},
+		{ID: "b2-needs-ds", WorkspaceID: "shioji", Title: "DeepSeek 成本压测", GitBranch: "feat/deepseek", Status: domain.ExecutionRunning, HarnessID: "deepseek"},
+		{ID: "b2-unread-agy", WorkspaceID: "mobile", Title: "AGY 附件同步校验", GitBranch: "ios/sync", Status: domain.ExecutionCompleted, HarnessID: "antigravity"},
+		{ID: "b2-failed-ds", WorkspaceID: "mobile", Title: "DeepSeek 分块超时排查", GitBranch: "fix/chunk", Status: domain.ExecutionFailed, HarnessID: "deepseek"},
+		{ID: "b2-read-codex", WorkspaceID: "mobile", Title: "历史修改散沙退场优化", GitBranch: "main", Status: domain.ExecutionCompleted, HarnessID: "codex"},
+	}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		"b2-chat":        tUnreadClaude,
+		"b2-work-claude": tRun1,
+		"b2-work-codex":  tRun2,
+		"b2-needs-ds":    now.Add(-3 * time.Minute),
+		"b2-unread-agy":  tUnreadAGY,
+		"b2-failed-ds":   tFailed,
+		"b2-read-codex":  tYesterday,
+	}
+	m.CompletedReplies = map[string]app.CompletedReply{
+		"b2-chat":       {TurnID: "t1", Unread: true},
+		"b2-unread-agy": {TurnID: "t2", Unread: true},
+	}
+	m.Preferences.SetSessionMuted("b2-work-claude", true)
+	m.Preferences.SetSessionMuted("b2-needs-ds", true)
+
+	m.Details["b2-needs-ds"] = domain.SessionDetail{
+		Session:  m.Snapshot.Sessions[3],
+		Requests: []domain.PendingRequest{{ID: "req-ds", SessionID: "b2-needs-ds", State: "pending"}},
+	}
+	replyMD := "已完成多设备 Worker 连接延迟基准核对：\n\n" +
+		"| 执行设备 | 活跃路径 | 端到端 RTT |\n" +
+		"| --- | --- | --- |\n" +
+		"| 本机 Mac | Local Socket | < 1 ms |\n" +
+		"| Mac Studio | Tailnet Direct | 14 ms |\n" +
+		"| Mac mini | DERP (Tokyo) | 62 ms |\n\n" +
+		"```go\nfunc formatContextCompact(used int64) string {\n\tif used >= 1000 {\n\t\treturn fmt.Sprintf(\"%dk\", used/1000)\n\t}\n\treturn strconv.FormatInt(used, 10)\n}\n```"
+	sentAt := tUnreadClaude
+	completedAt := tUnreadClaude.Add(42 * time.Second)
+	durMS := int64(42000)
+	m.Details["b2-chat"] = domain.SessionDetail{
+		Session:       m.Snapshot.Sessions[0],
+		HistoryLoaded: true,
+		Turns: []domain.Turn{{
+			ID:          "t1",
+			Status:      domain.ExecutionCompleted,
+			CompletedAt: &completedAt,
+			DurationMS:  &durMS,
+		}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Kind: "user", SentAt: &sentAt, Text: "帮我核对一下多设备连接延迟，并列出精简上下文计数函数。"},
+			{ID: "a1", TurnID: "t1", Kind: "assistant", Text: replyMD, Final: true},
+		},
+	}
 }

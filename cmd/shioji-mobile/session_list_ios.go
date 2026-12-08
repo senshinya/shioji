@@ -491,7 +491,7 @@ func (a *mobileApp) filterInlineSearchHits(hits []mobileclient.DeviceSearchHit) 
 
 func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceChoice, workspaces []sessionWorkspaceChoice, global bool) {
 	p := palette(c)
-	title, scopeIcon := "全局视图", layersSymbol
+	title, scopeIcon := "全部设备", layersSymbol
 	if !global {
 		title, scopeIcon = "设备", deviceSymbol
 		for _, device := range devices {
@@ -502,7 +502,6 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 			}
 		}
 	}
-	scopedWorkspaces := a.scopedWorkspaces(workspaces)
 	attentionCount := a.totalAttentionCount()
 	size := mobileHeaderSize(c)
 	barHeight := size
@@ -513,7 +512,7 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 	bar.Children(func() {
 		mobileHeaderPicker(c, title, "切换会话范围", scopeIcon).
 			Menu(func(m *ui.Menu) {
-				menuChoice(m, "全局视图", global, func() { a.selectListScope(mobileclient.WorkspaceLocation{}) })
+				menuChoice(m, "全部设备", global, func() { a.selectListScope(mobileclient.WorkspaceLocation{}) })
 				for _, device := range devices {
 					icon := mobileDeviceMenuIcon(device.icon)
 					scope := mobileclient.WorkspaceLocation{DeviceID: device.deviceID}
@@ -528,32 +527,19 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 		viewSlot := ui.Box(c.Key("session-view-slot")).Shrink(0)
 		viewSlot.Children(func() {
 			mobileHeaderButton(c, "会话视图", filterSymbol, nil).Menu(func(m *ui.Menu) {
-				selected := a.groupingForScope(global)
-				choose := func(title string, mode sessionGrouping) {
-					menuChoice(m, title, selected == mode, func() {
-						a.setSessionGrouping(mode, global)
-					})
-				}
-				choose("按状态分组", groupByStatus)
-				choose("按时间分组", groupByTime)
 				if a.filter.WorkspaceID == "" {
-					choose("按工作区分组", groupByWorkspace)
-					m.Separator()
-					if m.Item("排列工作区").Disabled(len(scopedWorkspaces) < 2).Chosen() {
-						a.arrangeWorkspaces()
-					}
 					if m.Item("排列置顶会话").Disabled(len(a.pinnedRows()) < 2).Chosen() {
 						a.arrangePins()
 					}
-				} else if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
 					m.Separator()
+				} else if commands := a.workspaceListCommands(a.filter); len(commands) > 0 {
 					for _, command := range commands {
 						if m.Item(command.Title).Disabled(command.Disabled).Chosen() {
 							command.run()
 						}
 					}
+					m.Separator()
 				}
-				m.Separator()
 				menuChoice(m, "归档", false, func() { a.openArchive(a.home) })
 				menuChoice(m, "全文搜索", false, func() { a.openContentSearch(a.home, "") })
 				menuChoice(m, "待我处理", false, func() { a.openAttention(a.home) })
@@ -569,32 +555,16 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 }
 
 func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, workspaces []sessionWorkspaceChoice, global bool, now time.Time, flat bool) ([]mobileSessionGroup, int) {
-	mode := a.groupingForScope(global)
-	byWorkspace, byTime := !flat && mode == groupByWorkspace, !flat && mode == groupByTime
 	groups := []mobileSessionGroup{{}}
-	workspaceGroups := make(map[mobileclient.WorkspaceLocation]int)
 	if !flat {
 		groups[0] = mobileSessionGroup{key: "pinned", title: "置顶", rows: a.pinnedRows()}
-		switch mode {
-		case groupByWorkspace:
-			for _, workspace := range workspaces {
-				workspaceGroups[workspace.location] = len(groups)
-				device := ""
-				if global {
-					device = workspace.device
-				}
-				groups = append(groups, mobileSessionGroup{key: "workspace:" + workspace.location.DeviceID + ":" + workspace.location.WorkspaceID,
-					title: workspace.name, device: device, workspace: workspace.location})
-			}
-		case groupByTime:
-			groups = append(groups, mobileSessionGroup{key: "time:today", title: "今天"},
-				mobileSessionGroup{key: "time:yesterday", title: "昨天"}, mobileSessionGroup{key: "time:earlier", title: "更早"},
-				mobileSessionGroup{key: "time:unknown", title: "时间未知"})
-		default:
-			groups = append(groups, mobileSessionGroup{key: "attention", title: "待我处理"},
-				mobileSessionGroup{key: "running", title: "进行中"}, mobileSessionGroup{key: "complete", title: "刚完成"},
-				mobileSessionGroup{key: "recent", title: "最近"})
-		}
+		groups = append(groups,
+			mobileSessionGroup{key: "attention", title: "待我处理"},
+			mobileSessionGroup{key: "running", title: "进行中"},
+			mobileSessionGroup{key: "time:today", title: "今天"},
+			mobileSessionGroup{key: "time:yesterday", title: "昨天"},
+			mobileSessionGroup{key: "time:earlier", title: "更早"},
+		)
 	}
 	count := len(groups[0].rows)
 	for _, catalog := range catalogs {
@@ -606,7 +576,6 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 				session:   session,
 				workspace: workspace,
 				requests:  entry.Pending,
-				inGroup:   byWorkspace,
 				cached:    live == nil && catalog.RequestedAt.IsZero(),
 				updatedAt: mobileclient.SessionUpdatedAt(session, catalog.Snapshot.SessionInputTimes),
 			}
@@ -621,32 +590,34 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 			if a.isSessionPinned(app.SessionLocation{SessionID: session.ID, WorkspaceID: workspace.ID, DeviceID: id}) {
 				continue
 			}
+			day := mobileclient.InputDay(row.updatedAt, now)
+			if day != mobileclient.SessionInputUnknown {
+				stamp := row.updatedAt.In(now.Location())
+				switch day {
+				case mobileclient.SessionInputToday:
+					row.dateLabel = stamp.Format("15:04")
+				case mobileclient.SessionInputYesterday:
+					row.dateLabel = "昨天"
+				case mobileclient.SessionInputEarlier:
+					if stamp.Year() != now.Year() {
+						row.dateLabel = stamp.Format("2006/01")
+					} else {
+						row.dateLabel = stamp.Format("1月2日")
+					}
+				}
+			}
 			var group int
 			switch {
-			case byWorkspace:
-				group = workspaceGroups[mobileclient.WorkspaceLocation{DeviceID: id, WorkspaceID: workspace.ID}]
-			case byTime:
-				day := mobileclient.InputDay(row.updatedAt, now)
-				group = 1 + int(day)
-				if day != mobileclient.SessionInputUnknown {
-					stamp := row.updatedAt.In(now.Location())
-					format := "15:04"
-					if day == mobileclient.SessionInputEarlier {
-						format = "1月2日"
-						if stamp.Year() != now.Year() {
-							format = "2006年1月2日"
-						}
-					}
-					row.dateLabel = stamp.Format(format)
-				}
 			case entry.Pending > 0:
 				group = 1
 			case session.Status.Active():
 				group = 2
-			case session.Status == domain.ExecutionCompleted && a.sessionCompletionUnread(catalog, session):
+			case day == mobileclient.SessionInputToday:
 				group = 3
-			default:
+			case day == mobileclient.SessionInputYesterday:
 				group = 4
+			default:
+				group = 5
 			}
 			groups[group].rows = append(groups[group].rows, row)
 			count++
@@ -657,24 +628,9 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 			return b.updatedAt.Compare(a.updatedAt)
 		})
 	} else {
-		order := a.navigationOrder
-		if byWorkspace && a.wide {
-			order = a.currentNavigationOrder()
-		}
 		for i := 1; i < len(groups); i++ {
 			if len(groups[i].rows) < 2 {
 				continue
-			}
-			if byWorkspace {
-				workspace := groups[i].rows[0].workspace
-				scope := mobileclient.WorkspaceLocation{DeviceID: workspace.DeviceID, WorkspaceID: workspace.ID}
-				ranks := navigationRanks(order.SessionIDs(scope))
-				slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int {
-					return navigationRank(ranks, a.session.ID) - navigationRank(ranks, b.session.ID)
-				})
-				if a.wide {
-					continue
-				}
 			}
 			slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int {
 				return b.updatedAt.Compare(a.updatedAt)
@@ -890,7 +846,17 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 			ui.Column(row).WidthPercent(100).Gap(3).Children(func() {
 				ui.Row(row).Gap(10).AlignItems(ui.Center).Children(func() {
 					font := mobileStatusFont(row, 15)
-					if glyph != nil {
+					unread := session.Status == domain.ExecutionCompleted && a.sessionCompletionUnread(a.sessionCatalog(ref.DeviceID), session)
+					active := session.Status.Active()
+					failed := session.Status == domain.ExecutionFailed
+					descIcon := ""
+					if live := a.poolDevice(ref.DeviceID); live != nil {
+						descIcon = live.model.SessionReadiness(session).Descriptor().Icon
+					}
+					token := mobileSessionHarnessToken(session.HarnessID, descIcon)
+					if token != "" {
+						renderMobileSessionHarnessMarker(row, p, session.Title, font, token, item.requests, active, unread, failed, session.Status == domain.ExecutionCompleted, rowBg)
+					} else if glyph != nil {
 						alignedSymbol(row, glyph, session.Title, font, 10, status)
 					} else {
 						ui.Box(row).Size(10, 10).Shrink(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
@@ -899,13 +865,42 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 					}
 					oneLine(row.Key("session-title"), session.Title, 15, p.ink).Grow(1).
 						ContentTransition(ui.ContentTransition{Animation: &mobileTitleMotion})
-					if item.dateLabel != "" {
-						oneLine(row, item.dateLabel, captionTextSize, p.secondary).Shrink(0)
+					muted := a.splitRoot().preferences.SessionMuted(session.ID)
+					trailingText := item.dateLabel
+					trailingColor := p.secondary
+					if item.requests > 0 {
+						trailingText = "待确认"
+						trailingColor = p.warning
+					} else if active && !item.updatedAt.IsZero() {
+						d := row.Now().Sub(item.updatedAt)
+						if d < 0 {
+							d = 0
+						}
+						row.After(time.Second)
+						sec := int(d.Seconds())
+						if sec >= 3600 {
+							trailingText = fmt.Sprintf("%d:%02d:%02d", sec/3600, (sec%3600)/60, sec%60)
+						} else {
+							trailingText = fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+						}
+					} else if failed {
+						trailingText = "失败"
+						trailingColor = p.diffRemoved
+					}
+					if muted || trailingText != "" {
+						ui.Row(row.Key("session-meta-right")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if muted {
+								ui.Icon(row, bellOffSymbol).Size(12, 12).TextColor(p.secondary.Alpha(.75)).PassThrough()
+							}
+							if trailingText != "" {
+								oneLine(row, trailingText, captionTextSize, trailingColor).FontFeatures("tnum").Shrink(0)
+							}
+						})
 					}
 				})
 				meta := item.metadata()
 				if meta != "" {
-					oneLine(row, meta, 11.5, p.secondary).Font("monospace").Margin(0, 0, 0, 20)
+					oneLine(row, meta, 11.5, p.secondary).Font("monospace").Margin(0, 0, 0, 26)
 				}
 			})
 		})
@@ -965,6 +960,18 @@ func (a *mobileApp) sessionRowCommands(target sessionListTarget, row mobileSessi
 			operation := target
 			operation.action = "manage"
 			a.openSessionListTarget(operation)
+		}})
+	root := a.splitRoot()
+	muted := root.preferences.SessionMuted(ref.SessionID)
+	muteTitle, muteSym := "静音此会话通知", "bell.slash"
+	if muted {
+		muteTitle, muteSym = "取消静音通知", "bell"
+	}
+	commands = append(commands, contextMenuCommand{ID: "mute", Title: muteTitle, Symbol: muteSym,
+		run: func() {
+			root.preferences.SetSessionMuted(ref.SessionID, !muted)
+			_ = root.savePreferences()
+			a.home.Invalidate()
 		}})
 	if !row.workspace.Archived && (live == nil || live.model.Connected) {
 		title, icon := "归档会话", "archivebox"

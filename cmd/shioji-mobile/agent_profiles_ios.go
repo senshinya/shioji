@@ -40,12 +40,11 @@ var mobileProfileMenuIcons = sync.OnceValue(func() map[string]*mygo.MenuIcon {
 })
 
 func mobileProfileIcon(c *ui.Context, icon string, disabled bool, choose func(string)) {
-	p := palette(c)
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		if picture := app.AgentProfileIconImage(icon); picture != nil {
 			ui.Image(c, ui.NewBitmap(picture)).Size(20, 20).Fit(ui.Contain).PassThrough()
 		} else {
-			ui.Icon(c, mobileHarnessSymbol(icon)).Size(20, 20).TextColor(p.secondary).PassThrough()
+			renderMobileColoredHarnessIcon(c, icon, 20)
 		}
 		iconAction(c, "选择图标", "选择图标", nil, 0, pickerSymbol, pickerIconSize, bodyTextSize, 400, nil).
 			PaddingX(0).Disabled(disabled).Menu(func(menu *ui.Menu) {

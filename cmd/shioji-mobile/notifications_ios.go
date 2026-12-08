@@ -59,6 +59,9 @@ func (a *mobileApp) deliverNotifications() {
 	var notices []*mygo.Notification
 	for _, event := range events {
 		location := event.SessionLocation
+		if location.SessionID != "" && root.preferences.SessionMuted(location.SessionID) {
+			continue
+		}
 		id := fmt.Sprintf("shioji-%x", sha256.Sum256([]byte(a.model.Snapshot.DeviceID+"\x00"+event.ID)))
 		if slices.ContainsFunc(state.routes, func(route mobileNotificationRoute) bool { return route.ID == id }) {
 			continue

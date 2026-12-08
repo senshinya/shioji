@@ -228,7 +228,7 @@ func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
 		boxW := min(float32(410), max(float32(320), width-32))
 		paneLeft := float32(0)
 		if !(v.devices && v.skillReturn == nil) {
-			paneLeft = navigationSidebarWidth(width)
+			paneLeft = v.resolvedSidebarWidth(width)
 		}
 		paneW := max(boxW, width-paneLeft)
 		left := max(float32(16), paneLeft+(paneW-boxW)/2)

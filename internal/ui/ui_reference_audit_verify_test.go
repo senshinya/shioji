@@ -1,0 +1,404 @@
+package ui
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/protocol"
+)
+
+func buildReferenceAuditFixture(now time.Time) (*app.Model, *View) {
+	m := app.NewModel()
+	m.FirstRun = false
+	m.Connected = true
+	m.WorkerMinor = protocol.WorkspaceFilesMinor + 10
+	m.LocalDeviceID = "dev-local"
+	m.LocalDeviceName = "当前 Mac"
+	m.Connections = []app.DeviceConnection{
+		{ID: "studio", Name: "Mac Studio", DeviceID: "studio"},
+	}
+
+	wsMain := domain.Workspace{
+		ID:       "ws-shioji",
+		DeviceID: "dev-local",
+		Name:     "shioji",
+		Folders:  []string{"/Users/shinya/src/shioji"},
+	}
+	wsMobile := domain.Workspace{
+		ID:       "ws-mobile",
+		DeviceID: "studio",
+		Name:     "shioji-mobile",
+		Folders:  []string{"/Users/shinya/src/shioji-mobile"},
+	}
+
+	tStart1 := now.Add(-147 * time.Second)
+	tStart2 := now.Add(-48 * time.Second)
+	tDoneUnread := now.Add(-8 * time.Minute)
+	tDoneAGY := now.Add(-18 * time.Minute)
+	tRead := now.Add(-2 * time.Hour)
+	tYesterday := now.Add(-26 * time.Hour)
+
+	sessions := []domain.Session{
+		{ID: "s-needs-1", WorkspaceID: wsMain.ID, Title: "审批权限回调核对", HarnessID: "claude", Status: domain.ExecutionRunning},
+		{ID: "s-needs-2", WorkspaceID: wsMain.ID, Title: "DeepSeek 成本压测", HarnessID: "deepseek", Status: domain.ExecutionRunning},
+		{ID: "s-needs-3", WorkspaceID: wsMobile.ID, Title: "AGY 键盘避让检查", HarnessID: "antigravity", Status: domain.ExecutionRunning},
+		{ID: "s-needs-4", WorkspaceID: wsMobile.ID, Title: "签名证书过期提醒", HarnessID: "codex", Status: domain.ExecutionRunning},
+		{ID: "s-work-1", WorkspaceID: wsMain.ID, Title: "MyGo 列表虚拟化回归", HarnessID: "claude", Status: domain.ExecutionRunning},
+		{ID: "s-work-2", WorkspaceID: wsMain.ID, Title: "Codex app-server 升级", HarnessID: "codex", Status: domain.ExecutionRunning},
+		{ID: "s-unread-claude", WorkspaceID: wsMain.ID, Title: "图片超出宽度修复", HarnessID: "claude", Status: domain.ExecutionCompleted, ContextUsage: &domain.ContextUsage{UsedTokens: new(int64(97420)), LimitTokens: new(int64(200000))}},
+		{ID: "s-unread-agy", WorkspaceID: wsMain.ID, Title: "AGY 附件同步校验", HarnessID: "antigravity", Status: domain.ExecutionCompleted},
+		{ID: "s-failed-ds", WorkspaceID: wsMain.ID, Title: "DeepSeek 分块超时排查", HarnessID: "deepseek", Status: domain.ExecutionFailed},
+		{ID: "s-read-codex", WorkspaceID: wsMobile.ID, Title: "历史修改散沙退场优化", HarnessID: "codex", Status: domain.ExecutionCompleted},
+	}
+
+	m.Snapshot = domain.Snapshot{
+		DeviceID:   "dev-local",
+		Workspaces: []domain.Workspace{wsMain, wsMobile},
+		Sessions:   sessions,
+		SessionInputTimes: map[string]time.Time{
+			"s-needs-1":       now.Add(-2 * time.Minute),
+			"s-needs-2":       now.Add(-4 * time.Minute),
+			"s-needs-3":       now.Add(-9 * time.Minute),
+			"s-needs-4":       now.Add(-15 * time.Minute),
+			"s-work-1":        tStart1,
+			"s-work-2":        tStart2,
+			"s-unread-claude": tDoneUnread,
+			"s-unread-agy":    tDoneAGY,
+			"s-failed-ds":     tRead,
+			"s-read-codex":    tYesterday,
+		},
+	}
+
+	m.Readiness = domain.Readiness{
+		State:     domain.RuntimeReady,
+		HarnessID: "claude",
+		Harnesses: []domain.HarnessInfo{
+			{ID: "claude", Name: "Claude", Icon: "claude", State: domain.RuntimeReady},
+			{ID: "codex", Name: "Codex", Icon: "openai", State: domain.RuntimeReady},
+			{ID: "deepseek", Name: "DeepSeek", Icon: "deepseek", State: domain.RuntimeReady},
+			{ID: "antigravity", Name: "Antigravity", Icon: "antigravity", State: domain.RuntimeReady},
+		},
+		Models: []domain.Model{{ID: "claude-opus-5-5", Name: "Opus 5.5"}},
+	}
+
+	m.WorkspaceID = wsMain.ID
+	m.SessionID = "s-unread-claude"
+	m.SetSessionMuted("s-work-1", true)
+	m.SetSessionMuted("s-needs-1", true)
+
+	// Mark two completed sessions as unread for colored->gray visual verification.
+	m.CompletedReplies = map[string]app.CompletedReply{
+		"s-unread-claude": {TurnID: "turn-1", Unread: true},
+		"s-unread-agy":    {TurnID: "turn-agy", Unread: true},
+	}
+
+	for _, id := range []string{"s-needs-1", "s-needs-2", "s-needs-3", "s-needs-4"} {
+		m.Details[id] = domain.SessionDetail{
+			Session:  sessions[0],
+			Requests: []domain.PendingRequest{{ID: "req-" + id, SessionID: id, State: "pending"}},
+		}
+	}
+	m.Details["s-work-1"] = domain.SessionDetail{
+		Session: sessions[4],
+		Turns:   []domain.Turn{{ID: "tw1", Status: domain.ExecutionRunning, StartedAt: &tStart1}},
+	}
+	m.Details["s-work-2"] = domain.SessionDetail{
+		Session: sessions[5],
+		Turns:   []domain.Turn{{ID: "tw2", Status: domain.ExecutionRunning, StartedAt: &tStart2}},
+	}
+
+	replyMD := "已完成多设备 Worker 延迟与渲染核对，结果如下：\n\n" +
+		"| 执行设备 | 活跃路径 | 端到端 RTT | 断线恢复 |\n" +
+		"| --- | --- | --- | --- |\n" +
+		"| 本机 Mac | Local Unix Socket | < 1 ms | 即时 |\n" +
+		"| Mac Studio | Tailnet Direct | 14 ms | 380 ms |\n" +
+		"| Mac mini | DERP (Tokyo) | 62 ms | 910 ms |\n\n" +
+		"```go\nfunc formatContextCompact(used int64) string {\n\tif used >= 1000 {\n\t\treturn fmt.Sprintf(\"%dk\", used/1000)\n\t}\n\treturn strconv.FormatInt(used, 10)\n}\n```"
+
+	completedAt := tDoneUnread
+	durMS := int64(79000)
+	inTok, outTok, cacheTok := int64(18400), int64(2100), int64(14200)
+	m.Details["s-unread-claude"] = domain.SessionDetail{
+		Session: sessions[6],
+		Turns: []domain.Turn{{
+			ID:                "turn-1",
+			Status:            domain.ExecutionCompleted,
+			CompletedAt:       &completedAt,
+			DurationMS:        &durMS,
+			InputTokens:       &inTok,
+			OutputTokens:      &outTok,
+			CachedInputTokens: &cacheTok,
+		}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "turn-1", Kind: "user", SentAt: &tDoneUnread, Text: "帮我核对一下多设备连接延迟，并列出精简上下文计数逻辑。", Order: 1, Final: true},
+			{ID: "a1", TurnID: "turn-1", Kind: "assistant", Text: replyMD, Order: 2, Final: true},
+		},
+		Plan: &domain.Plan{
+			Steps: []domain.PlanStep{
+				{Text: "约束聊天列内图片最大宽度", Status: "completed"},
+				{Text: "验证亮暗主题与悬浮图标轨过渡", Status: "in_progress"},
+				{Text: "导出原生实拍截图至画板 Verify 页", Status: "pending"},
+			},
+		},
+	}
+
+	gitKey := "session:s-unread-claude"
+	m.GitStatuses[gitKey] = domain.GitStatus{
+		Applicable: true,
+		Branch:     "desktop-native-mygo",
+		Head:       "ca6b7212",
+		Branches:   []string{"desktop-native-mygo", "main", "feat/sidebar-rail"},
+	}
+
+	v := New(m, nil, "")
+	a1, d1 := 280, 0
+	a2, d2 := 210, 0
+	a3, d3 := 142, 68
+	v.changesFor("s-unread-claude").Files = []domain.ChangedFile{
+		{Path: "internal/ui/inspector_rail.go", Added: &a1, Removed: &d1, Kind: "added"},
+		{Path: "internal/ui/nav_history.go", Added: &a2, Removed: &d2, Kind: "added"},
+		{Path: "internal/ui/navigation.go", Added: &a3, Removed: &d3, Kind: "modified"},
+	}
+	v.changesFor("s-unread-claude").load = changesLoaded
+	return m, v
+}
+
+func saveReferenceAuditPNG(t *testing.T, tester *n.Tester, name string) {
+	t.Helper()
+	dir := filepath.Join("..", "..", ".artideck", "artifacts", "artboard", "ui-reference-audit", "pages", "verify")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tester.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// macViewWithTrafficLights wraps v.View with macOS AppKit's exact traffic-light
+// geometry at WindowTrafficLightPosition() ({X: 22, Y: 21}, diameter 12, pitch 20)
+// for headless macOS verification screenshots.
+func macViewWithTrafficLights(v *View) func(*n.Context) {
+	return func(c *n.Context) {
+		n.Box(c).Fill().Children(func() {
+			v.View(c)
+			pos := WindowTrafficLightPosition()
+			lights := []struct {
+				fill, stroke n.Color
+			}{
+				{n.Hex("#FF5F57"), n.Hex("#E0443E")},
+				{n.Hex("#FEBC2E"), n.Hex("#DEA123")},
+				{n.Hex("#28C840"), n.Hex("#1AAB29")},
+			}
+			n.Box(c.Key("macos-traffic-lights")).Absolute().Left(float32(pos.X)).Top(float32(pos.Y)).Size(52, 12).PassThrough().Draw(func(p *n.Painter, r n.Rect) {
+				for i, l := range lights {
+					cx := r.X + float32(i)*20 + 6
+					cy := r.Y + 6
+					var circle n.Path
+					circle.Circle(cx, cy, 6)
+					p.FillPath(&circle, l.fill)
+					p.StrokePath(&circle, 0.5, l.stroke)
+				}
+			})
+		})
+	}
+}
+
+func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
+	now := time.Now()
+	save := os.Getenv("SHIOJI_SAVE_VERIFY") == "1"
+
+	// 1. Dark & Light full workspace: flush left sidebar, 4 native-colored harnesses,
+	//    pinned Needs/Working + N more, borderless top bar, single branch picker,
+	//    inline 97k context meter, icon-only Markdown table/code buttons, and collapsed floating capsule rail.
+	for _, dark := range []bool{true, false} {
+		m, v := buildReferenceAuditFixture(now)
+		if dark {
+			m.Preferences.Appearance = "dark"
+		} else {
+			m.Preferences.Appearance = "light"
+		}
+		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+		tester.SetDark(dark)
+		tester.SetScale(2)
+		tester.Advance(600 * time.Millisecond)
+
+		if !tester.HasText("检查器悬浮入口") {
+			t.Fatalf("dark=%v: expected collapsed floating capsule rail", dark)
+		}
+		if !tester.HasText("desktop-native-mygo") {
+			t.Fatalf("dark=%v: expected top-bar branch picker", dark)
+		}
+		if !tester.HasText("97k") {
+			t.Fatalf("dark=%v: expected inline 97k context meter readout", dark)
+		}
+		if !tester.HasText("展开其余 1 项") {
+			t.Fatalf("dark=%v: expected Needs You >3 N more fold button", dark)
+		}
+		if !tester.HasText("复制表格") || !tester.HasText("导出 CSV") {
+			t.Fatalf("dark=%v: expected icon-only Markdown table actions", dark)
+		}
+		// Verify descending last-active order inside 进行中 (00:48 above 02:27) and 今天 (21:58 above 21:48 above failed).
+		assertAbove := func(higher, lower string) {
+			r1, ok1 := tester.Find(higher)
+			r2, ok2 := tester.Find(lower)
+			if !ok1 || !ok2 {
+				t.Fatalf("dark=%v: missing row for order check: %q(%v) vs %q(%v)", dark, higher, ok1, lower, ok2)
+			}
+			if r1.Y >= r2.Y {
+				t.Fatalf("dark=%v: expected %q (Y=%.1f) above %q (Y=%.1f)", dark, higher, r1.Y, lower, r2.Y)
+			}
+		}
+		assertAbove("Codex app-server 升级", "MyGo 列表虚拟化回归")
+		assertAbove("图片超出宽度修复", "AGY 附件同步校验")
+		assertAbove("AGY 附件同步校验", "DeepSeek 分块超时排查")
+		if save {
+			suffix := "light"
+			if dark {
+				suffix = "dark"
+			}
+			saveReferenceAuditPNG(t, tester, "mac-overview-floating-rail-"+suffix+".png")
+		}
+	}
+
+	// 2. Left sidebar collapsed (Cmd+\) + resized wide (320px) + navigation history (< >)
+	{
+		m, v := buildReferenceAuditFixture(now)
+		m.Preferences.Appearance = "dark"
+		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+		tester.SetDark(true)
+		tester.SetScale(2)
+		tester.Advance(400 * time.Millisecond)
+
+		// Navigate to another session to verify history stack + back/forward.
+		v.navigateSession("s-unread-agy", "ws-shioji")
+		tester.Advance(300 * time.Millisecond)
+		if !v.canNavigateBack() {
+			t.Fatal("expected back navigation to become enabled after switching sessions")
+		}
+		if !v.navigateHistory(-1) || m.SessionID != "s-unread-claude" {
+			t.Fatalf("back navigation failed: session=%s", m.SessionID)
+		}
+		if !v.canNavigateForward() || !v.navigateHistory(1) || m.SessionID != "s-unread-agy" {
+			t.Fatalf("forward navigation failed: session=%s", m.SessionID)
+		}
+		// Return to primary session and collapse left sidebar.
+		v.navigateHistory(-1)
+		v.toggleSidebarCollapsed()
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		if !m.SidebarCollapsed || !tester.HasText("展开侧栏") {
+			t.Fatal("expected collapsed sidebar with expand button in top bar")
+		}
+		if save {
+			saveReferenceAuditPNG(t, tester, "mac-sidebar-collapsed-dark.png")
+		}
+
+		// Expand and widen left sidebar to 320px (persisted drag width).
+		v.toggleSidebarCollapsed()
+		m.SidebarWidth = 320
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		if save {
+			saveReferenceAuditPNG(t, tester, "mac-sidebar-resized-wide-dark.png")
+		}
+	}
+
+	// 3. Choreographed morph: Floating Capsule Rail -> Mid-transition -> Expanded Unified Inspector
+	//    (no upper/lower split, drag-reordered tab order persisted, widen toggle, embedded terminal tab).
+	{
+		m, v := buildReferenceAuditFixture(now)
+		m.Preferences.Appearance = "dark"
+		// Reorder tabs: move terminal right after changes to prove custom icon order persists.
+		m.InspectorLayout = app.ReorderUnifiedInspectorView(
+			[]string{"changes", "files", "tasks", "agents", "background", "terminal"},
+			"changes", "terminal", "files", false,
+		)
+		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+		tester.SetDark(true)
+		tester.SetScale(2)
+		tester.Advance(400 * time.Millisecond)
+
+		// Trigger opening inspector and capture mid-morph frame at 90ms.
+		m.Inspectors["s-unread-claude"] = true
+		tester.Frame()
+		tester.Advance(90 * time.Millisecond)
+		if save {
+			saveReferenceAuditPNG(t, tester, "mac-rail-to-inspector-morph-mid.png")
+		}
+
+		// Settle expanded unified inspector (Changes view, single unified group).
+		tester.Advance(400 * time.Millisecond)
+		if !tester.HasText("更改侧栏") || !tester.HasText("临时放大宽度") {
+			t.Fatal("expected expanded unified right inspector with widen button")
+		}
+		if save {
+			saveReferenceAuditPNG(t, tester, "mac-inspector-unified-changes-dark.png")
+		}
+
+		// Switch to Embedded Terminal tab + widen mode.
+		v.selectUnifiedInspectorTab("s-unread-claude", "terminal")
+		v.inspectorWide = true
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+		if !tester.HasText("终端局部字号缩放") {
+			t.Fatal("expected embedded terminal tab with floating zoom pill")
+		}
+		if save {
+			saveReferenceAuditPNG(t, tester, "mac-inspector-terminal-wide-dark.png")
+		}
+	}
+
+	// 4. Quota panel + Profile/Agent icon color & optical-size parity check.
+	if save {
+		m, v := buildReferenceAuditFixture(now)
+		m.Preferences.Appearance = "dark"
+		m.DeviceStates["local"] = &app.DeviceState{
+			Connected:   true,
+			WorkerMinor: protocol.QuotaMinor + 10,
+			Snapshot:    m.Snapshot,
+			Readiness: domain.Readiness{
+				State:     domain.RuntimeReady,
+				HarnessID: "claude",
+				Harnesses: []domain.HarnessInfo{
+					{ID: "claude", Name: "Claude", Icon: "claude", State: domain.RuntimeReady, Configured: true, Account: &domain.RuntimeAccount{Mode: "claude", State: "authenticated"}},
+					{ID: "codex", Name: "Codex", Icon: "openai", State: domain.RuntimeReady, Configured: true, Account: &domain.RuntimeAccount{Mode: "chatgpt", State: "authenticated"}},
+					{ID: "deepseek", Name: "DeepSeek", Icon: "deepseek", State: domain.RuntimeReady, Configured: true},
+					{ID: "antigravity", Name: "Antigravity", Icon: "antigravity", State: domain.RuntimeReady, Configured: true},
+				},
+			},
+		}
+		m.QuotaPanel.Targets = []app.QuotaTarget{
+			{ConnectionID: "local", ProfileID: "claude"},
+			{ConnectionID: "local", ProfileID: "codex"},
+			{ConnectionID: "local", ProfileID: "deepseek"},
+			{ConnectionID: "local", ProfileID: "antigravity"},
+		}
+		m.QuotaPanel.ActiveTab = "all"
+		v.selectQuick("quota")
+		tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+		tester.SetDark(true)
+		tester.SetScale(2)
+		tester.Advance(500 * time.Millisecond)
+		saveReferenceAuditPNG(t, tester, "mac-quota-panel-colored-dark.png")
+
+		// Device Agents / Profile list view with all 4 native-colored Harness icons.
+		v.quickUI().selected = ""
+		v.devices = true
+		v.deviceSelected = "local"
+		v.deviceTab = "agents"
+		tester.Frame()
+		tester.Advance(500 * time.Millisecond)
+		saveReferenceAuditPNG(t, tester, "mac-device-profiles-colored-dark.png")
+	}
+}

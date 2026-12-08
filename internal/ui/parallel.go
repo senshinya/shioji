@@ -58,6 +58,7 @@ func (v *View) openParallel(id string) {
 	}
 	m.FoldToolHistory[id] = true
 	root.readCompletedReply(id)
+	root.syncNavHistory()
 }
 func (v *View) closeParallel() {
 	root := v.splitRoot()
@@ -107,6 +108,7 @@ func (v *View) navigateSession(id, workspace string) {
 	}
 	m.FoldToolHistory[id] = true
 	root.readCompletedReply(id)
+	root.syncNavHistory()
 }
 func (v *View) prepareSecondary() {
 	m := v.Model

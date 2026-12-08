@@ -127,11 +127,34 @@ type Model struct {
 	InspectorLayout      InspectorLayout
 	InspectorSplitHeight float32
 	InspectorWidth       float32
+	InspectorRailHidden  bool
+	SidebarCollapsed     bool
+	SidebarWidth         float32
+	MutedSessions        map[string]bool
+	TerminalFontSize     float32
 	Error                string
 }
 
 func NewModel() *Model {
-	return &Model{Quota: &QuotaStore{Entries: map[string]*QuotaProfileState{}}, RemotePathUploads: map[string]bool{}, startedAt: time.Now(), completionCutoffs: map[string]time.Time{}, completionReads: map[string]string{}, HistoryAnchors: map[string]string{}, HistoryOpenings: map[string]bool{}, HistoryReads: map[string]*HistoryRead{}, HistoryOutlines: map[string]domain.HistoryOutline{}, homeDefaultsPending: true, WorkDetails: map[WorkKey]domain.WorkDetail{}, DraftSkills: map[string][]DraftSkill{}, HarnessConfigs: map[string]domain.RunConfig{}, RecentHarnessConfigs: map[string]RecentHarnessConfig{}, HistoryActions: map[string]domain.HistoryChange{}, HistoryEdits: map[string]HistoryEdit{}, Preferences: (ClientPreferences{CollapseLatestTools: true}).Normalized(), Attachments: map[string][]DraftAttachment{}, DeviceStates: map[string]*DeviceState{}, PendingDevices: map[string]string{}, pendingGenerations: map[string]string{}, QueueExpanded: map[string]bool{}, QueueEdits: map[string]QueueEdit{}, FoldToolHistory: map[string]bool{}, Inspectors: map[string]bool{}, GitEpochs: map[string]string{}, GitDrafts: map[string]domain.GitChoice{}, GitRepositories: map[string]string{}, GitStatuses: map[string]domain.GitStatus{}, Drafts: map[string]string{}, Configs: map[string]domain.RunConfig{}, sessionConfigDrafts: map[string]sessionConfigDraft{}, Answers: map[string]string{}, Pager: map[string]int{}, Collapsed: map[string]bool{}, Pending: map[string]domain.Submission{}, independentInputs: map[string]bool{}, Details: map[string]domain.SessionDetail{}, Resolved: map[string]bool{}}
+	return &Model{Quota: &QuotaStore{Entries: map[string]*QuotaProfileState{}}, RemotePathUploads: map[string]bool{}, startedAt: time.Now(), completionCutoffs: map[string]time.Time{}, completionReads: map[string]string{}, HistoryAnchors: map[string]string{}, HistoryOpenings: map[string]bool{}, HistoryReads: map[string]*HistoryRead{}, HistoryOutlines: map[string]domain.HistoryOutline{}, homeDefaultsPending: true, WorkDetails: map[WorkKey]domain.WorkDetail{}, DraftSkills: map[string][]DraftSkill{}, HarnessConfigs: map[string]domain.RunConfig{}, RecentHarnessConfigs: map[string]RecentHarnessConfig{}, HistoryActions: map[string]domain.HistoryChange{}, HistoryEdits: map[string]HistoryEdit{}, Preferences: (ClientPreferences{CollapseLatestTools: true}).Normalized(), Attachments: map[string][]DraftAttachment{}, DeviceStates: map[string]*DeviceState{}, PendingDevices: map[string]string{}, pendingGenerations: map[string]string{}, QueueExpanded: map[string]bool{}, QueueEdits: map[string]QueueEdit{}, FoldToolHistory: map[string]bool{}, Inspectors: map[string]bool{}, MutedSessions: map[string]bool{}, GitEpochs: map[string]string{}, GitDrafts: map[string]domain.GitChoice{}, GitRepositories: map[string]string{}, GitStatuses: map[string]domain.GitStatus{}, Drafts: map[string]string{}, Configs: map[string]domain.RunConfig{}, sessionConfigDrafts: map[string]sessionConfigDraft{}, Answers: map[string]string{}, Pager: map[string]int{}, Collapsed: map[string]bool{}, Pending: map[string]domain.Submission{}, independentInputs: map[string]bool{}, Details: map[string]domain.SessionDetail{}, Resolved: map[string]bool{}}
+}
+
+func (m *Model) SessionMuted(sessionID string) bool {
+	return sessionID != "" && m != nil && m.MutedSessions[sessionID]
+}
+
+func (m *Model) SetSessionMuted(sessionID string, muted bool) {
+	if m == nil || sessionID == "" {
+		return
+	}
+	if m.MutedSessions == nil {
+		m.MutedSessions = map[string]bool{}
+	}
+	if muted {
+		m.MutedSessions[sessionID] = true
+	} else {
+		delete(m.MutedSessions, sessionID)
+	}
 }
 func (m *Model) DraftKey() string {
 	if m.SessionID == "" {
@@ -904,6 +927,11 @@ type savedState struct {
 	InspectorLayout            InspectorLayout                            `json:"inspectorLayout,omitempty"`
 	InspectorSplitHeight       float32                                    `json:"inspectorSplitHeight,omitempty"`
 	InspectorWidth             float32                                    `json:"inspectorWidth,omitempty"`
+	InspectorRailHidden        bool                                       `json:"inspectorRailHidden,omitempty"`
+	SidebarCollapsed           bool                                       `json:"sidebarCollapsed,omitempty"`
+	SidebarWidth               float32                                    `json:"sidebarWidth,omitempty"`
+	MutedSessions              map[string]bool                            `json:"mutedSessions,omitempty"`
+	TerminalFontSize           float32                                    `json:"terminalFontSize,omitempty"`
 }
 
 func (m *Model) Save(path string) error {
@@ -980,12 +1008,19 @@ func (m *Model) Load(path string) error {
 	m.ModelMenus = saved.ModelMenus
 	m.InspectorWidth = saved.InspectorWidth
 	m.InspectorSplitHeight = saved.InspectorSplitHeight
+	m.InspectorRailHidden = saved.InspectorRailHidden
+	m.SidebarCollapsed = saved.SidebarCollapsed
+	m.SidebarWidth = saved.SidebarWidth
+	if saved.MutedSessions != nil {
+		m.MutedSessions = saved.MutedSessions
+	}
+	m.TerminalFontSize = saved.TerminalFontSize
 	m.InspectorLayout = saved.InspectorLayout
 	m.InspectorLayout.Groups = SanitizeInspectorGroups(m.InspectorLayout.Groups)
 	if m.InspectorLayout.First != "changes" && m.InspectorLayout.First != "tasks" {
 		m.InspectorLayout.First = ""
 	}
-	if m.InspectorLayout.Selected != "changes" && m.InspectorLayout.Selected != "tasks" {
+	if !IsValidInspectorView(m.InspectorLayout.Selected) {
 		m.InspectorLayout.Selected = ""
 	}
 	if saved.Inspectors != nil {

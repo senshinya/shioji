@@ -532,6 +532,119 @@ func (v *View) branchStrip(c *n.Context, t *n.Theme, home bool) {
 	})
 }
 
+// toolbarBranchControl renders the single interactive branch picker in the
+// conversation top bar for existing sessions (replacing the duplicate row
+// inside the composer).
+func (v *View) toolbarBranchControl(c *n.Context, t *n.Theme) {
+	key, _ := v.gitQuery()
+	status, known := v.composerGitStatus(key)
+	load := v.gitLoads[key]
+	showIssue := load != nil && load.problem != "" && (!known || load.showProblem || v.feedbackGitWait == key)
+	rechecking := load != nil && (load.recheckCheckout || v.feedbackGitWait == key || !known && load.showProblem) && v.gitLoading(key)
+	visible := known && status.Applicable || showIssue || rechecking
+	if !visible {
+		return
+	}
+	if showIssue || rechecking {
+		if rechecking {
+			n.Text(c.Key("tb-branch-loading"), "读取分支…").FontSize(11).TextColor(t.TextMuted).Shrink(0)
+		} else if ghost(c.Key("tb-branch-retry"), "重试分支").FontSize(11).Height(22).Disabled(!v.Model.Connected).Clicked() {
+			v.requestGit(true)
+		}
+		return
+	}
+	branch := status.Branch
+	label := branch
+	if label == "" {
+		label = "分离 HEAD"
+		if len(status.Head) >= 7 {
+			label += " · " + status.Head[:7]
+		}
+	}
+	contextChanged := v.Model.Details[v.Model.SessionID].Session.ContextChanged
+	if contextChanged {
+		label += " · 待确认"
+	}
+	canSwitch := v.canSwitchBranch()
+	canReview := contextChanged && v.Model.Connected
+	trigger := control(c.Key("toolbar-branch"), 6).Height(24).MaxWidth(196).MinWidth(0).Shrink(1).Padding(2, 8).Radius(6).
+		Background(t.Text.Alpha(.045)).Label("选择分支").Tooltip(label).Disabled(!canSwitch && !canReview).Children(func() {
+		n.Row(c).Gap(4).AlignItems(n.Center).MinWidth(0).Children(func() {
+			inlineIconText(c, branchIcon, label, n.Font{Family: "Menlo", Size: 11, Weight: 400}, 12, 4, t.TextMuted).MinWidth(0).Shrink(1).Ellipsis("…")
+			if canSwitch || canReview {
+				n.Icon(c, disclosureDown).Size(10, 10).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+			}
+		})
+	})
+	if trigger.Clicked() {
+		v.branchOpen = !v.branchOpen
+		v.branchSearch = ""
+		v.requestGit(true)
+	}
+	popover(c.Key("toolbar-branches"), trigger, &v.branchOpen, func(panel n.Element) {
+		cursor := n.Local(panel, "branch-keyboard-choice", func() string { return "" })
+		compactMenuSurface(panel, t).Width(260).Gap(4).Children(func() {
+			search := textField(c.Key("filter"), &v.branchSearch).FillWidth().Height(28).FontSize(12).Label("搜索分支").Placeholder("搜索分支…").AutoFocus()
+			if search.Changed() {
+				*cursor = ""
+			}
+			choices := []string{}
+			for _, name := range status.Branches {
+				if strings.Contains(strings.ToLower(name), strings.ToLower(v.branchSearch)) {
+					choices = append(choices, name)
+				}
+			}
+			canConfirm := v.canConfirmBranch(key)
+			enabled := func(name string) bool {
+				if name == status.Branch {
+					return contextChanged && canConfirm
+				}
+				return canSwitch
+			}
+			choose := func(name string) {
+				if !enabled(name) {
+					return
+				}
+				if name == status.Branch {
+					v.confirmBranch(status)
+				} else {
+					v.chooseBranch(name)
+				}
+			}
+			if contextChanged {
+				confirm := ghost(c, "确认当前分支").FillWidth().FontSize(12).Disabled(!canConfirm)
+				if confirm.Clicked() {
+					v.confirmBranch(status)
+				}
+			}
+			if len(choices) == 0 {
+				n.Text(c, "没有匹配的分支").FontSize(12).TextColor(t.TextMuted).Padding(8)
+			}
+			v.branchList.Key = func(i int) any { return choices[i] }
+			n.List(c, &v.branchList, len(choices), func(i int) {
+				name := choices[i]
+				row := control(c, compactMenuRowRadius).FillWidth().MinHeight(compactMenuRowHeight).
+					Padding(3, compactMenuRowInset).Radius(compactMenuRowRadius).Label("分支:" + name).
+					Role(n.RoleMenuItemRadio).AccessSelected(name == branch).Disabled(!enabled(name))
+				if search.Focused() && name == *cursor {
+					row.Background(t.Selection)
+				}
+				row.Children(func() {
+					n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+						n.Text(c, name).Grow(1).FontSize(compactMenuFontSize).FixedLineHeight(20)
+						if name == branch {
+							inlineSymbol(c, check, name, n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, t.Text)
+						}
+					})
+				})
+				if row.Clicked() {
+					choose(name)
+				}
+			}).FillWidth().Height(min(240, float32(len(choices))*28))
+		})
+	})
+}
+
 // Last accepted metadata keeps geometry stable; only a fresh worker status
 // populates GitEpochs and authorizes checkout or submission.
 func (v *View) composerGitStatus(key string) (domain.GitStatus, bool) {

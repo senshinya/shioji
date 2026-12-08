@@ -361,7 +361,7 @@ func (a *mobileApp) openPreviewRoute() {
 		return
 	}
 	switch route {
-	case "session":
+	case "session", "batch2-chat":
 		if len(a.model.Snapshot.Sessions) != 0 {
 			a.openSession(a.model.Snapshot.Sessions[0].ID)
 		}
