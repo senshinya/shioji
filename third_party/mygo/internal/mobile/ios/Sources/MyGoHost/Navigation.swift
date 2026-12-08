@@ -84,6 +84,7 @@ final class WindowController: ScreenController {
     /// Allow content to start immediately below the inline bar's controls.
     /// The remaining transparent bar space overlaps the content.
     var compactInlineBar = false
+    var alongsideReturnToRoot: ((UINavigationController, any UIViewControllerTransitionCoordinator) -> Void)?
 
     override func loadView() {
         super.loadView()
@@ -262,6 +263,11 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
 
     func navigationController(_ nav: UINavigationController, willShow vc: UIViewController, animated: Bool) {
         syncPushedTabBar(nav, showing: vc, animated: animated)
+        if animated, vc === nav.viewControllers.first, let transition = nav.transitionCoordinator,
+           transition.viewController(forKey: .to) === vc,
+           let outgoing = transition.viewController(forKey: .from) as? WindowController {
+            outgoing.alongsideReturnToRoot?(nav, transition)
+        }
     }
 
     func navigationController(_ nav: UINavigationController, didShow vc: UIViewController, animated: Bool) {

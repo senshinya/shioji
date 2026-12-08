@@ -21,6 +21,7 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
     private let composerPhotoPicker = ComposerPhotoPicker()
     private var split: SessionSplitController?
     private weak var tabs: UITabBarController?
+    private weak var returningTabBar: ReturningTabBar?
     private var canvasColor = UIColor.systemBackground
     private var sidebarColor = UIColor.secondarySystemBackground
     private var secondaryInk = UIColor.secondaryLabel
@@ -110,6 +111,11 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         case "configurePage":
             if let id = args["window"] as? Int, let page = controller(id) {
                 page.hidesBottomBarWhenPushed = true
+                if args["slideTabBarOnBack"] as? Bool == true, let screen = page as? WindowController {
+                    screen.alongsideReturnToRoot = { [weak self] nav, transition in
+                        self?.returnTabBarWithPage(in: nav, alongside: transition)
+                    }
+                }
                 page.navigationItem.backButtonDisplayMode = .minimal
                 configureInlineBar(page)
                 if let title = args["title"] as? String {
@@ -874,6 +880,22 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         split?.view.setNeedsLayout()
     }
 
+    private func returnTabBarWithPage(in nav: UINavigationController, alongside transition: any UIViewControllerTransitionCoordinator) {
+        guard let tabs, tabs.selectedViewController === nav,
+              tabs.traitCollection.userInterfaceIdiom == .phone,
+              let incoming = transition.view(forKey: .to), let outgoing = transition.view(forKey: .from) else { return }
+        returningTabBar?.finish()
+        let content = transition.containerView.layer
+        let bar = ReturningTabBar(tabs.tabBar, incoming: incoming, outgoing: outgoing, destinationX: content.convert(content.bounds, to: nil).minX)
+        returningTabBar = bar
+        bar.start(moving: !effectiveReduceMotion)
+        if !transition.animate(alongsideTransition: { _ in }, completion: { _ in
+            bar.finish()
+        }) {
+            bar.finish()
+        }
+    }
+
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
         syncSplitTabs()
     }
@@ -983,6 +1005,63 @@ final class ShiojiUIKit: NSObject, MyGoPlugin, UIAdaptivePresentationControllerD
         split.setViewController(secondary, for: .secondary)
         if wasSelected { tabs.selectedViewController = split }
         self.split = split
+    }
+}
+
+// UIKit keeps the tab bar above the navigation stack. Follow the incoming
+// page's presentation position and clip where the outgoing page covers it.
+private final class ReturningTabBar: NSObject {
+    private let bar: UITabBar
+    private let incoming: UIView
+    private let outgoing: UIView
+    private let destinationX: CGFloat
+    private let restingX: CGFloat
+    private let restingTransform: CGAffineTransform
+    private let restingMask: CALayer?
+    private let reveal = CALayer()
+    private var displayLink: CADisplayLink?
+
+    init(_ bar: UITabBar, incoming: UIView, outgoing: UIView, destinationX: CGFloat) {
+        self.bar = bar
+        self.incoming = incoming
+        self.outgoing = outgoing
+        self.destinationX = destinationX
+        restingX = bar.layer.convert(bar.bounds, to: nil).minX
+        restingTransform = bar.transform
+        restingMask = bar.layer.mask
+    }
+
+    func start(moving: Bool) {
+        reveal.backgroundColor = UIColor.black.cgColor
+        bar.layer.mask = reveal
+        if moving {
+            let link = CADisplayLink(target: self, selector: #selector(sample))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+    }
+
+    @objc private func sample() {
+        guard let arriving = incoming.layer.presentation(), let departing = outgoing.layer.presentation() else { return }
+        let offset = arriving.convert(arriving.bounds, to: nil).minX - destinationX
+        let edge = departing.convert(departing.bounds, to: nil).minX - restingX - offset
+        var visible = bar.bounds
+        visible.size.width = min(visible.width, max(0, edge))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bar.transform = restingTransform.translatedBy(x: offset, y: 0)
+        reveal.frame = visible
+        CATransaction.commit()
+    }
+
+    func finish() {
+        displayLink?.invalidate()
+        displayLink = nil
+        guard bar.layer.mask === reveal else { return }
+        UIView.performWithoutAnimation {
+            bar.transform = restingTransform
+            bar.layer.mask = restingMask
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import os
 
 final class ShiojiMobileUITests: XCTestCase {
     private func launch(_ argument: String) -> XCUIApplication {
@@ -10,8 +11,7 @@ final class ShiojiMobileUITests: XCTestCase {
         return app
     }
 
-    private func hasVisibleInk(in frame: CGRect) -> Bool {
-        let image = XCUIScreen.main.screenshot().image
+    private func hasVisibleInk(in frame: CGRect, image: UIImage = XCUIScreen.main.screenshot().image) -> Bool {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let crop = UIGraphicsImageRenderer(size: frame.size, format: format).image { _ in
@@ -10278,6 +10278,51 @@ final class ShiojiMobileUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["新建会话"].waitForExistence(timeout: 5))
         app.navigationBars.buttons["BackButton"].tap()
         XCTAssertTrue(compose.waitForExistence(timeout: 5))
+    }
+
+    func testPhoneTabBarReturnsWithTheSessionList() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Only applies to the phone tab bar")
+        let app = launch("--preview")
+        let row = app.buttons["检查移动端会话体验"].firstMatch
+        let detail = app.buttons["核对浅色和深色状态"].firstMatch
+        let sessionsTab = app.tabBars.buttons["会话"].firstMatch
+        XCTAssertTrue(sessionsTab.waitForExistence(timeout: 8))
+        let tabFrame = sessionsTab.frame
+        let tabIcon = CGRect(x: tabFrame.midX - 13, y: tabFrame.minY + 7, width: 26, height: 22)
+        let incomingIcon = CGRect(x: max(0, tabIcon.minX - app.frame.width * 0.11), y: tabIcon.minY,
+                                  width: app.frame.width * 0.10, height: tabIcon.height)
+        let outgoingRightEdge = CGRect(x: app.frame.maxX - 22, y: tabIcon.minY, width: 20, height: tabIcon.height)
+        let exposedRow = CGRect(x: row.frame.minX, y: row.frame.midY - 20, width: 45, height: 32)
+        XCTAssertTrue(hasVisibleInk(in: tabIcon))
+        row.tap()
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        XCTAssertFalse(hasVisibleInk(in: exposedRow))
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.002, dy: 0.34))
+        func snapshotDuringBackSwipe(to fraction: CGFloat) throws -> UIImage {
+            let destination = app.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.34))
+            let captured = expectation(description: "Screenshot while the back swipe is held")
+            let screenshot = OSAllocatedUnfairLock(initialState: nil as UIImage?)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.8) {
+                screenshot.withLock { $0 = XCUIScreen.main.screenshot().image }
+                captured.fulfill()
+            }
+            edge.press(forDuration: 0.05, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 2.5)
+            wait(for: [captured], timeout: 3)
+            return try XCTUnwrap(screenshot.withLock { $0 })
+        }
+
+        let cancelledSwipe = try snapshotDuringBackSwipe(to: 0.23)
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertFalse(sessionsTab.exists)
+        let completedSwipe = try snapshotDuringBackSwipe(to: 0.80)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(sessionsTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(hasVisibleInk(in: tabIcon))
+        XCTAssertTrue(hasVisibleInk(in: exposedRow, image: completedSwipe), "The held swipe should expose the session list")
+        XCTAssertTrue(hasVisibleInk(in: exposedRow, image: cancelledSwipe), "The cancelled swipe should have exposed the session list")
+        XCTAssertTrue(hasVisibleInk(in: incomingIcon, image: completedSwipe), "The tab bar should still be left of its final position, together with the session list")
+        XCTAssertFalse(hasVisibleInk(in: outgoingRightEdge, image: cancelledSwipe), "The outgoing conversation should cover the tab bar")
     }
 
     func testPhoneQueueAndBackGesture() {

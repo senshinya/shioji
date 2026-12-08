@@ -607,7 +607,7 @@ func (a *mobileApp) pushConversation(parent *mygo.Window) {
 	menu.listen(a.splitRoot(), w)
 	a.chatPending = true
 	a.mountConversationPage(w, title, scope, opening)
-	a.configureNativePage(w, nativePageOptions{Title: title, Subtitle: scope, InlineScope: isTablet()}, func(err error) {
+	a.configureNativePage(w, nativePageOptions{Title: title, Subtitle: scope, InlineScope: isTablet(), SlideTabBarOnBack: true}, func(err error) {
 		if a.chat == w {
 			a.chatPending = false
 		}
@@ -784,7 +784,8 @@ func (a *mobileApp) presentDraft(parent *mygo.Window, startAtTop bool) {
 			}
 		})
 	} else {
-		a.pushNative(parent, w)
+		// The first submission can promote this page in place to a conversation.
+		a.pushNativePage(parent, w, nativePageOptions{SlideTabBarOnBack: true})
 	}
 }
 
