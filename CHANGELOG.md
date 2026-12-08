@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-08
+
+[源码](https://github.com/senshinya/shioji/tree/v0.18.2) · [与上一正式版 v0.18.1 比较](https://github.com/senshinya/shioji/compare/v0.18.1...v0.18.2)
+
+### Fixed
+
+- 受管子会话完成或需要处理时，主会话会自动继续并收到结果摘要。修复向子会话追加任务、查看结果和停止执行时的状态处理。
+- 受管子会话集中显示在主会话中，并从普通会话列表和完成通知中移除。改进已完成子会话的清理、Agent 名称显示和 Worktree 操作反馈。
+- 修复 iPhone 打开会话时底部标签栏突然消失的问题，使其随会话列表一起滑出。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。编排修复需要更新客户端和所属设备的执行服务。本版沿用协议 2.71 和 schema 19。
+
 ## [0.18.1] - 2026-12-08
 
 [源码](https://github.com/senshinya/shioji/tree/v0.18.1) · [与上一正式版 v0.18.0 比较](https://github.com/senshinya/shioji/compare/v0.18.0...v0.18.1)
