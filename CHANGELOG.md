@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-08
+
+[源码](https://github.com/senshinya/shioji/tree/v0.18.3) · [与上一正式版 v0.18.2 比较](https://github.com/senshinya/shioji/compare/v0.18.2...v0.18.3)
+
+### Changed
+
+- 在 macOS 对话中点击委派子会话，可在右侧检查器中定位并短暂高亮对应卡片。
+- 在 macOS、iPhone 和 iPad 清理已完成的子会话时，列表行会平滑收起。开启系统「减少动态效果」时立即移除。
+
+### Fixed
+
+- 子会话仍有后台任务运行时保持运行状态，普通进展汇报不会提前唤醒主会话。主会话待发队列会合并重复的自动续跑消息，保留用户消息的顺序。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。编排修复需要更新所属设备的执行服务。本版沿用协议 2.71 和 schema 19。
+
 ## [0.18.2] - 2026-12-08
 
 [源码](https://github.com/senshinya/shioji/tree/v0.18.2) · [与上一正式版 v0.18.1 比较](https://github.com/senshinya/shioji/compare/v0.18.1...v0.18.2)
