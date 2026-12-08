@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-08
+
+[源码](https://github.com/senshinya/shioji/tree/v0.18.1) · [与上一正式版 v0.18.0 比较](https://github.com/senshinya/shioji/compare/v0.18.0...v0.18.1)
+
+### Fixed
+
+- 修复 iPhone 从会话详情侧滑返回时底部标签栏提前出现的问题。标签栏随会话列表从左侧露出，取消手势时随列表退回。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。本版沿用协议 2.71 和 schema 19。
+
 ## [0.18.0] - 2026-12-07
 
 [源码](https://github.com/senshinya/shioji/tree/v0.18.0) · [与上一正式版 v0.17.2 比较](https://github.com/senshinya/shioji/compare/v0.17.2...v0.18.0)
