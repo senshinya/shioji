@@ -151,6 +151,67 @@ func TestMobileConnectionRecoveryEndsWithActionableStatus(t *testing.T) {
 	}
 }
 
+func TestMobileTailnetOfflineAndPeerOfflineStayRecoveringDuringResumeWindow(t *testing.T) {
+	started := time.Now().Add(-3 * time.Second)
+	session := domain.Session{ID: "s", WorkspaceID: "w", ThreadID: "thread", Status: domain.ExecutionRunning}
+	detail := domain.SessionDetail{
+		Session:       session,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 2},
+		Turns:         []domain.Turn{{ID: "turn", Order: 1, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items: []domain.Item{
+			{ID: "input", Kind: "user", TurnID: "turn", Order: 1, Text: "Original message", Final: true},
+			{ID: "reply", Kind: "assistant", TurnID: "turn", Order: 2, Text: "Cached reply"},
+		},
+	}
+	a := newAlignmentTestApp(session, detail)
+	a.endpoint = mobileclient.Endpoint{DeviceID: a.model.Snapshot.DeviceID, Address: "100.64.0.1:22", TailnetPeerID: "fixture"}
+	a.savedDevices.Devices = []savedMobileDevice{{Slot: "dev", Endpoint: a.endpoint}}
+	a.controller = app.NewController(t.TempDir())
+	var now time.Time
+	tester := ui.NewTester(func(c *ui.Context) {
+		now = c.Now()
+		ui.Column(c).Fill().Children(func() {
+			a.connectionNotice(c.Key("connection"), nil)
+			a.disconnectedReplyProgress(c.Key("progress"))
+		})
+	}, 390, 240)
+	m := a.model
+	m.Connected, m.ConnectionPhase, m.ConnectionEpoch = false, app.ConnectionReconnecting, ""
+
+	// Transient Tailnet "Offline" during foreground recovery stays recovering until the window expires.
+	a.tailnetStatus.State = "Offline"
+	a.connectionRecoveryUntil = now.Add(sessionCatalogTimeout)
+	tester.Frame()
+	tester.Advance(2 * time.Second)
+	if !tester.HasText("正在连接 Tailnet") || tester.HasText("网络离线") || tester.HasText("暂时无法查看回复进度") {
+		t.Fatalf("transient Tailnet Offline should stay in recovery during resume window: %v", tester.Texts())
+	}
+
+	// Stale peer offline right after Tailnet enters Running also stays recovering inside the window.
+	a.tailnetStatus.State = "Running"
+	a.tailnetStatus.Peers = nil
+	tester.Frame()
+	tester.Advance(time.Second)
+	if tester.HasText("连接不可用") || tester.HasText("暂时无法查看回复进度") {
+		t.Fatalf("stale peer offline should stay recovering during resume window: %v", tester.Texts())
+	}
+
+	// Explicit user-paused Tailnet remains actionable immediately even inside the recovery window.
+	a.tailnetStatus.State = "Stopped"
+	tester.Frame()
+	if !tester.HasText("网络已暂停") || !tester.HasText("暂时无法查看回复进度") {
+		t.Fatalf("explicitly paused Tailnet should remain immediately actionable: %v", tester.Texts())
+	}
+
+	// Once the recovery window expires, transient Offline surfaces as actionable.
+	a.tailnetStatus.State = "Offline"
+	tester.Advance(sessionCatalogTimeout)
+	if !tester.HasText("网络离线") || !tester.HasText("暂时无法查看回复进度") {
+		t.Fatalf("Tailnet Offline should become actionable after recovery window expires: %v", tester.Texts())
+	}
+}
+
 func TestMobileSyncRetiresOldReadsAndShowsFreshFailures(t *testing.T) {
 	session := domain.Session{ID: "s", WorkspaceID: "w", ThreadID: "thread"}
 	detail := domain.SessionDetail{

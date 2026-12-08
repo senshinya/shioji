@@ -456,6 +456,12 @@ const (
 
 func (a *mobileApp) tailnetLocalPhase() tailnetLocalPhase {
 	root := a.splitRoot()
+	if root.tailnetNode != nil {
+		switch root.tailnetNode.Phase() {
+		case tailnet.NodePhaseResetting, tailnet.NodePhaseStarting:
+			return tailnetLocalStarting
+		}
+	}
 	switch root.tailnetStatus.State {
 	case "Running":
 		return tailnetLocalRunning

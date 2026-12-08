@@ -48,17 +48,34 @@ func (a *mobileApp) connectionPresentation(c *ui.Context) mobileConnectionPresen
 	if a.model.Connected || state.phase == app.ConnectionWorkerUnavailable || state.phase == app.ConnectionSyncFailed {
 		return state
 	}
-	state.tailnet = a.deviceTailnetState(a.splitRoot().savedDevice(a.endpoint.DeviceID))
+	root := a.splitRoot()
+	state.tailnet = a.deviceTailnetState(root.savedDevice(a.endpoint.DeviceID))
+	recoveryRemaining := a.connectionRecoveryUntil.Sub(c.Now())
 	switch state.tailnet {
 	case deviceTailnetStarting:
 		state.phase = app.ConnectionReconnecting
-	case deviceTailnetPaused, deviceTailnetPeerOffline:
-		state.phase = app.ConnectionUnavailable
+	case deviceTailnetPaused:
+		// Transient Tailnet "Offline" during an active recovery window is provisional;
+		// explicit user-paused or login-required states remain actionable immediately.
+		if root.tailnetStatus.State == "Offline" && recoveryRemaining > 0 {
+			state.tailnet = deviceTailnetStarting
+			state.phase = app.ConnectionReconnecting
+			c.After(recoveryRemaining)
+		} else {
+			state.phase = app.ConnectionUnavailable
+		}
+	case deviceTailnetPeerOffline:
+		if recoveryRemaining > 0 {
+			state.phase = app.ConnectionReconnecting
+			c.After(recoveryRemaining)
+		} else {
+			state.phase = app.ConnectionUnavailable
+		}
 	default:
 		// A failed dial is provisional during the existing device recovery window.
-		if remaining := a.connectionRecoveryUntil.Sub(c.Now()); state.phase == app.ConnectionUnavailable && remaining > 0 {
+		if state.phase == app.ConnectionUnavailable && recoveryRemaining > 0 {
 			state.phase = app.ConnectionReconnecting
-			c.After(remaining)
+			c.After(recoveryRemaining)
 		}
 	}
 	return state
@@ -72,7 +89,9 @@ func (a *mobileApp) connectionPhaseChanged(previous app.ConnectionPhase) {
 	if phase == app.ConnectionIdle && a.model.Connected {
 		a.connectionRecoveryUntil = time.Time{}
 	}
-	if phase == app.ConnectionReconnecting && previous == app.ConnectionIdle && a.connectionRecoveryUntil.IsZero() {
+	if phase == app.ConnectionReconnecting &&
+		(previous == app.ConnectionIdle || previous == app.ConnectionSyncing || previous == app.ConnectionOpening) &&
+		(a.connectionRecoveryUntil.IsZero() || !time.Now().Before(a.connectionRecoveryUntil)) {
 		a.connectionRecoveryUntil = time.Now().Add(sessionCatalogTimeout)
 	}
 	if phase == app.ConnectionReconnecting || phase == app.ConnectionSyncing {
@@ -286,8 +305,13 @@ func (a *mobileApp) wakeConnection() {
 	if a.preview {
 		a.model.Connected, a.model.ConnectionPhase = true, app.ConnectionIdle
 		a.model.ConnectionError = ""
-	} else if (a.controller == nil || !a.controller.WakeConnect()) && a.endpoint.Address != "" {
-		a.connect(a.endpoint)
+	} else {
+		if !a.model.Connected && a.endpoint.Address != "" {
+			a.connectionRecoveryUntil = time.Now().Add(sessionCatalogTimeout)
+		}
+		if (a.controller == nil || !a.controller.WakeConnect()) && a.endpoint.Address != "" {
+			a.connect(a.endpoint)
+		}
 	}
 	a.refresh()
 }

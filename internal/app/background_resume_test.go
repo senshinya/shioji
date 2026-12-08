@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -370,5 +371,56 @@ func TestPreparePathRejectsDeepEventBacklog(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("expected preparePath to reject multi-page event backlog")
+	}
+}
+
+func TestResumeAndWakeFromUnavailablePublishReconnecting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trigger func(*Controller)
+	}{
+		{name: "resume", trigger: func(c *Controller) { c.ResumeFromBackground() }},
+		{name: "wake", trigger: func(c *Controller) { c.WakeConnect() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c := NewController(t.TempDir())
+			dialBlocked := make(chan struct{}, 1)
+			var attempt atomic.Int32
+			c.Dial = func(dialCtx context.Context) (net.Conn, error) {
+				if attempt.Add(1) == 1 {
+					return nil, errors.New("network unreachable")
+				}
+				select {
+				case dialBlocked <- struct{}{}:
+				default:
+				}
+				<-dialCtx.Done()
+				return nil, dialCtx.Err()
+			}
+			go c.Run(ctx)
+			m := NewModel()
+			drainUntil := func(cond func() bool, msg string) {
+				t.Helper()
+				deadline := time.After(3 * time.Second)
+				for !cond() {
+					select {
+					case u := <-c.Updates:
+						u(m)
+					case <-deadline:
+						t.Fatalf("%s (phase=%v connected=%v)", msg, m.ConnectionPhase, m.Connected)
+					}
+				}
+			}
+			drainUntil(func() bool { return m.ConnectionPhase == ConnectionUnavailable }, "expected initial ConnectionUnavailable")
+			tc.trigger(c)
+			drainUntil(func() bool { return m.ConnectionPhase == ConnectionReconnecting }, "expected ConnectionReconnecting after "+tc.name)
+			select {
+			case <-dialBlocked:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("expected %s to start a fresh dial attempt", tc.name)
+			}
+		})
 	}
 }

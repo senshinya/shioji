@@ -1829,6 +1829,8 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 		if client != nil || catalogResults != nil {
 			disconnected()
+		} else if connectionPhase == ConnectionUnavailable {
+			publishConnectionPhase(ConnectionReconnecting)
 		}
 		lastAttempt = time.Time{}
 		nextDialAt = time.Time{}
@@ -1943,6 +1945,9 @@ func (c *Controller) Run(ctx context.Context) {
 				dialFailures = 0
 				if c.paths != nil {
 					c.paths.wakeRoutes()
+				}
+				if connectionPhase == ConnectionUnavailable {
+					publishConnectionPhase(ConnectionReconnecting)
 				}
 				startDial()
 			} else if !catalogReady && catalogResults == nil {
