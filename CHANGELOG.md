@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-09
+
+[源码](https://github.com/senshinya/shioji/tree/v0.19.1) · [与上一正式版 v0.19.0 比较](https://github.com/senshinya/shioji/compare/v0.19.0...v0.19.1)
+
+### Fixed
+
+- 修复 macOS 从全局搜索跳到较早消息时卡在加载页、会话内查找在长回复中定位不准，以及离开会话后仍保留查找状态的问题。会话内查找跳过折叠的工具组。
+- 改善 macOS、iPhone 和 iPad 的目标、任务及定时任务计时显示。macOS 的重试和额度倒计时也会持续更新。已完成但未读的会话保留彩色 Agent 图标，直至查看。
+- 修复 macOS 侧栏顶栏对齐、窗口拖动区域和检查器悬浮轨遮挡，并让 iPhone／iPad 的新会话工作区与分支卡片样式一致。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。历史搜索匹配和 Claude Code 重试时间修复随所属设备的执行服务更新。本版沿用协议 2.71 和 schema 19。
+
 ## [0.19.0] - 2026-12-09
 
 [源码](https://github.com/senshinya/shioji/tree/v0.19.0) · [与上一正式版 v0.18.4 比较](https://github.com/senshinya/shioji/compare/v0.18.4...v0.19.0)
