@@ -172,7 +172,7 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 	ui.Column(c).Fill().Background(p.canvas).Children(func() {
 		a.connectionNotice(c.Key("connection"), parent)
 		ui.Spacer(c).MinHeight(0)
-		mobileContent(c, draftComposerWidth).Padding(0, pageInset).Children(func() {
+		mobileContent(c, draftComposerWidth).Padding(0, 12).Children(func() {
 			title := ws.Name
 			if title == "" {
 				title = "选择工作区"
@@ -187,9 +187,10 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 			gitShowIssue := !gitLoading && m.Connected && !a.connectionPresentation(c).recovering() && gitState != nil && gitState.problem != "" && (gitState.showProblem || gitBlocks)
 			showGitSlot := status.Applicable || gitChecking || gitShowIssue
 			reduceMotion := c.Preferences().ReduceMotion
+			rowHeight := mobileTapSize(c)
 
-			ui.Column(c.Key("context-card")).FillWidth().Radius(15).Background(p.panel).Border(1, p.line).Clip().Margin(0, 0, 6).Children(func() {
-				ui.ButtonBase(c.Key("workspace-row")).FillWidth().MinHeight(mobileTapSize(c)).PaddingX(12).AlignItems(ui.Center).Gap(10).
+			ui.Column(c.Key("context-card")).FillWidth().Radius(16).Background(p.panel).Border(1, p.line).Clip().Margin(0, 0, 6).Children(func() {
+				ui.ButtonBase(c.Key("workspace-row")).FillWidth().MinHeight(rowHeight).PaddingX(14).AlignItems(ui.Center).Gap(10).
 					Disabled(editor.pending() || m.HasPendingInputForSession("")).
 					Label("选择工作区，" + title).Role(ui.RoleButton).Children(func() {
 					ui.Row(c).Size(16, 16).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).PassThrough().Children(func() {
@@ -283,7 +284,8 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 				})
 
 				// Equal-height in-place Git track: checking, branch ready, cached recheck,
-				// and failure share the exact 40pt slot aligned to the workspace icon column.
+				// and failure share the same mobileTapSize row height as workspace-row,
+				// aligned to its 14pt inset and 16pt icon column with a text-aligned hairline.
 				// Only toggling between Git-visible states and non-Git animates height.
 				type gitHelperSnapshot struct {
 					applicable bool
@@ -301,15 +303,17 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 					stageFade := mobileFeedbackFade(mobileReplyFade)
 
 					ui.Column(c.Key("git-slot")).FillWidth().Children(func() {
-						ui.Box(c.Key("git-hairline")).FillWidth().Height(1).Margin(0, 12, 0, 38).Background(p.line)
-						ui.Row(c.Key("git-track")).FillWidth().MinHeight(40).Padding(0, 10, 0, 12).AlignItems(ui.Center).Gap(10).Children(func() {
+						ui.Row(c.Key("git-hairline-wrap")).FillWidth().Padding(0, 0, 0, 40).PassThrough().Children(func() {
+							ui.Box(c.Key("git-hairline")).Grow(1).Height(0.5).Background(p.line).PassThrough()
+						})
+						ui.Row(c.Key("git-track")).FillWidth().MinHeight(rowHeight).PaddingX(14).AlignItems(ui.Center).Gap(10).Children(func() {
 							// Fixed 16x16 icon anchor directly beneath folderSymbol.
 							anchorSymbol, anchorColor := branchSymbol, p.secondary
 							if isErrorTrack {
 								anchorSymbol, anchorColor = alertTriangleSymbol, p.warning
 							}
 							ui.Row(c.Key("git-anchor")).Size(16, 16).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).PassThrough().Children(func() {
-								ui.Icon(c, anchorSymbol).Size(15, 15).TextColor(anchorColor).PassThrough()
+								ui.Icon(c, anchorSymbol).Size(16, 16).TextColor(anchorColor).PassThrough()
 							})
 
 							if status.Applicable {
@@ -338,14 +342,14 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 									}
 									triggerWrap := ui.Row(c.Key("branch-trigger-wrap")).Grow(1).MinWidth(0).AlignItems(ui.Center)
 									triggerWrap.Children(func() {
-										trigger := ui.ButtonBase(c.Key("branch-trigger")).MinHeight(40).Padding(0, 6, 0, 0).Radius(7).
-											AlignItems(ui.Center).Gap(4).MinWidth(0).Shrink(1).
+										trigger := ui.ButtonBase(c.Key("branch-trigger")).MinHeight(rowHeight).Padding(0, 6, 0, 0).Radius(7).
+											AlignItems(ui.Center).Gap(5).MinWidth(0).Shrink(1).
 											Label("选择分支").Value(config.Branch).Role(ui.RoleButton)
 										if gitChecking {
 											trigger.Opacity(0.62)
 										}
 										trigger.Children(func() {
-											oneLine(c, branchTitle, 13.5, p.ink).FontWeight(500).Shrink(1).PassThrough()
+											oneLine(c, branchTitle, 14.5, p.ink).FontWeight(500).Shrink(1).PassThrough()
 											ui.Icon(c, pickerSymbol).Size(12, 12).TextColor(p.secondary).Shrink(0).PassThrough()
 										})
 										if len(status.Branches) > 0 && len(status.Branches) <= 12 {
@@ -370,13 +374,13 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 									})
 
 									if gitChecking {
-										// Cached recheck stays in the same 40pt row with a quiet shimmer whisper.
-										whisper := oneLine(c.Key("git-recheck"), "核对中…", 11.5, p.secondary).
-											Padding(0, 2, 0, 0).Shrink(0).Role(ui.RoleStatus).Label(checkingText)
+										// Cached recheck stays in the same equal-height row with a quiet shimmer whisper.
+										whisper := oneLine(c.Key("git-recheck"), "核对中…", 12, p.secondary).
+											Shrink(0).Role(ui.RoleStatus).Label(checkingText)
 										mobileShimmeredText(c, whisper)
 									} else {
-										// Monochrome Worktree pill toggle inside a 40pt touch target.
-										ui.SwitchBase(c.Key("worktree-toggle"), &config.NewWorktree).MinHeight(40).AlignItems(ui.Center).
+										// Monochrome Worktree pill toggle centered inside a 44pt touch target.
+										ui.SwitchBase(c.Key("worktree-toggle"), &config.NewWorktree).MinHeight(rowHeight).AlignItems(ui.Center).
 											Label("新建 worktree").Shrink(0).OnChange(func() {
 											latest := m.GitDrafts[ws.ID]
 											latest.NewWorktree = config.NewWorktree
@@ -389,7 +393,7 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 												bg, fg, border = p.ink, p.canvas, p.ink
 												sym = checkSymbol
 											}
-											pill := ui.Row(c).Height(28).PaddingX(9).Radius(14).Gap(4.5).
+											pill := ui.Row(c).Height(28).PaddingX(10).Radius(14).Gap(4.5).
 												AlignItems(ui.Center).Background(bg).Border(1, border).PassThrough()
 											if !reduceMotion {
 												pill.Transition(ui.ElementTransition{Duration: 160 * time.Millisecond, Ease: ui.EaseOut, Colors: true})
@@ -407,7 +411,7 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 									stage.Transition(stageFade)
 								}
 								stage.Children(func() {
-									lbl := oneLine(c.Key("git-checking"), checkingText, 13, p.secondary).FontWeight(450).Role(ui.RoleStatus)
+									lbl := oneLine(c.Key("git-checking"), checkingText, 14, p.secondary).FontWeight(450).Role(ui.RoleStatus)
 									mobileShimmeredText(c, lbl)
 								})
 							} else if gitShowIssue {
@@ -416,15 +420,15 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 									stage.Transition(stageFade)
 								}
 								stage.Children(func() {
-									oneLine(c.Key("git-error"), gitState.problem, 13, p.warning).FontWeight(500).Grow(1).Shrink(1).Role(ui.RoleStatus)
-									ui.ButtonBase(c.Key("retry-git")).MinHeight(40).AlignItems(ui.Center).Shrink(0).
+									oneLine(c.Key("git-error"), gitState.problem, 13.5, p.warning).FontWeight(500).Grow(1).Shrink(1).Role(ui.RoleStatus)
+									ui.ButtonBase(c.Key("retry-git")).MinHeight(rowHeight).AlignItems(ui.Center).Shrink(0).
 										Label("重新读取分支").Role(ui.RoleButton).Disabled(!m.Connected).OnClick(func() {
 										a.requestGit(ws.ID, true)
 										a.refresh()
 									}).Children(func() {
-										ui.Row(c).Height(26).PaddingX(9).Radius(13).Gap(4).AlignItems(ui.Center).
+										ui.Row(c).Height(28).PaddingX(10).Radius(14).Gap(4.5).AlignItems(ui.Center).
 											Background(p.inset).Border(1, p.line).PassThrough().Children(func() {
-											ui.Icon(c, refreshSymbol).Size(11, 11).TextColor(p.ink).PassThrough()
+											ui.Icon(c, refreshSymbol).Size(11.5, 11.5).TextColor(p.ink).PassThrough()
 											oneLine(c, "重试", 12, p.ink).FontWeight(500).PassThrough()
 										})
 									})
@@ -448,7 +452,7 @@ func (a *mobileApp) newConversationView(c *ui.Context, startAtTop bool) {
 							if !snap.showIssue && snap.details == "" {
 								return
 							}
-							ui.Column(c).FillWidth().Padding(0, 12, 9, 38).Gap(4).Children(func() {
+							ui.Column(c).FillWidth().Padding(0, 14, 10, 40).Gap(4).Children(func() {
 								if snap.applicable && snap.showIssue {
 									ui.Row(c.Key("git-cached-issue")).AlignItems(ui.Center).Gap(8).Children(func() {
 										label(c, snap.problem, captionTextSize, p.warning).Grow(1).Role(ui.RoleStatus)

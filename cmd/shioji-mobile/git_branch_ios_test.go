@@ -375,7 +375,7 @@ func TestMobileNewSessionOptionAEqualHeightGitTrackTransitions(t *testing.T) {
 		t.Fatalf("checking -> ready changed card height: checkingY=%g readyY=%g", checkingY, readyY)
 	}
 
-	// 3. Reconnect triggers cached recheck: single 40pt row with inline whisper (no dual-row stacking).
+	// 3. Reconnect triggers cached recheck: single equal-height row with inline whisper (no dual-row stacking).
 	a.model.ConnectionEpoch = "epoch-2"
 	tester.Frame()
 	recheckJob := drainMobileJob(t, c, "git.status")
@@ -433,4 +433,103 @@ func TestMobileNewSessionOmitsDirtyWorkspaceNotice(t *testing.T) {
 	if tester.HasText("工作区有未提交改动") || tester.HasText("当前工作区有未提交改动") {
 		t.Fatalf("dirty workspace notice should be removed, got %v", tester.Texts())
 	}
+}
+
+func TestMobileNewSessionContextCardEqualHeightsAndHairline(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		zoom float32
+		dark bool
+	}{
+		{name: "light-100%", zoom: 1},
+		{name: "dark-100%", zoom: 1, dark: true},
+		{name: "light-75%", zoom: 0.75},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, c := newGitBranchTestApp(t, true, "epoch-1")
+			tester := ui.NewTester(func(c *ui.Context) {
+				a.newConversationView(c, false)
+			}, 390, 640)
+			tester.SetScale(2)
+			tester.SetZoom(tc.zoom)
+			tester.SetDark(tc.dark)
+			tester.Frame()
+
+			job := drainMobileJob(t, c, "git.status")
+			raw, err := json.Marshal(domain.GitStatus{
+				Applicable: true,
+				Repository: "/repo",
+				Branch:     "main",
+				Branches:   []string{"main", "feat/context-card"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job.Apply(a.model, raw, nil)
+			tester.Frame()
+			tester.Advance(time.Second)
+
+			wsRect, ok := tester.Find("选择工作区，Shioji")
+			if !ok {
+				t.Fatalf("workspace row missing: %v", tester.Texts())
+			}
+			branchRect, ok := tester.Find("选择分支")
+			if !ok {
+				t.Fatalf("branch trigger missing: %v", tester.Texts())
+			}
+			wtRect, ok := tester.Find("新建 worktree")
+			if !ok {
+				t.Fatalf("worktree toggle missing: %v", tester.Texts())
+			}
+
+			// tester.Find returns viewport coordinates (logical size * zoom);
+			// mobileTapSize divides by min(1, zoom) so the physical row height stays tapSize.
+			wantRowH := tapSize
+			if abs32(wsRect.H-wantRowH) > 0.5 {
+				t.Fatalf("workspace row height = %g, want %g", wsRect.H, wantRowH)
+			}
+			if abs32(branchRect.H-wsRect.H) > 0.5 || abs32(wtRect.H-wsRect.H) > 0.5 {
+				t.Fatalf("workspace/branch/worktree heights differ: ws=%g branch=%g wt=%g", wsRect.H, branchRect.H, wtRect.H)
+			}
+
+			// The 0.5pt hairline separates the two equal-height rows cleanly.
+			wantHairline := float32(0.5) * tc.zoom
+			hairlineGap := branchRect.Y - (wsRect.Y + wsRect.H)
+			if abs32(hairlineGap-wantHairline) > 0.25 {
+				t.Fatalf("hairline gap between rows = %g, want %g (ws=%+v branch=%+v)", hairlineGap, wantHairline, wsRect, branchRect)
+			}
+
+			// Outer card inset matches the home composer's 12pt side inset (+1pt card border).
+			wantInset := float32(13) * tc.zoom
+			if abs32(wsRect.X-wantInset) > 0.5 {
+				t.Fatalf("workspace row X = %g, want %g (12pt inset + 1pt border)", wsRect.X, wantInset)
+			}
+			if abs32((wsRect.X+wsRect.W)-(390-wantInset)) > 0.5 {
+				t.Fatalf("workspace row right = %g, want %g", wsRect.X+wsRect.W, 390-wantInset)
+			}
+
+			// Verify rendered hairline pixels at 100% zoom: clear to the left of the text
+			// column (x < wsRect.X+40), visible along the text column through the right edge.
+			if tc.zoom == 1 {
+				img := tester.Image()
+				hairlineY := int((wsRect.Y + wsRect.H) * 2)
+				leftPx := img.RGBAAt(int((wsRect.X+16)*2), hairlineY)
+				midPx := img.RGBAAt(int((wsRect.X+60)*2), hairlineY)
+				rightPx := img.RGBAAt(int((wsRect.X+wsRect.W-4)*2), hairlineY)
+				if leftPx == midPx {
+					t.Fatalf("expected hairline visible at text column x=%g, got same pixel %v as inset gap", wsRect.X+60, midPx)
+				}
+				if midPx != rightPx {
+					t.Fatalf("expected hairline to extend cleanly to trailing edge: mid=%v right=%v", midPx, rightPx)
+				}
+			}
+		})
+	}
+}
+
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
