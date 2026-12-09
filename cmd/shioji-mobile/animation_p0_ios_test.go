@@ -341,3 +341,52 @@ func TestMobileSessionEntryEmergingFadesAcrossMultipleFrames(t *testing.T) {
 		t.Fatalf("emerging session transcript snapped to full opacity at 40ms (max pixel diff=%d)", maxDiff)
 	}
 }
+
+func TestMobileSessionHarnessDotBreathing(t *testing.T) {
+	const scale = 3
+	// Center of the 6.2x6.2 corner dot at Right(-1), Bottom(-1) inside the 20x20 slot placed at (8, 8).
+	dotX := int(math.Round((8 + float64(mobileSessionMarkerSlot) + 1 - 3.1) * scale))
+	dotY := int(math.Round((8 + float64(mobileSessionMarkerSlot) + 1 - 3.1) * scale))
+
+	sampleGreenRange := func(liveActive, reduceMotion bool) (minG, maxG uint8, pending bool) {
+		tester := ui.NewTesterWith(func(c *ui.Context) {
+			p := palette(c)
+			ui.Box(c).Fill().Background(p.canvas).Padding(8).Children(func() {
+				renderMobileSessionHarnessMarker(c, p, "进行中会话", mobileStatusFont(c, 15), "claude", 0, true, liveActive, false, false, false, p.canvas)
+			})
+		}, 44, 44, ui.TesterOptions{Dark: true, Preferences: ui.Preferences{ReduceMotion: reduceMotion}})
+		tester.SetScale(scale)
+		minG, maxG = 255, 0
+		for step := 0; step < 8; step++ {
+			if step > 0 {
+				tester.Advance(175 * time.Millisecond)
+			}
+			g := tester.Image().RGBAAt(dotX, dotY).G
+			if g < minG {
+				minG = g
+			}
+			if g > maxG {
+				maxG = g
+			}
+			if tester.FramePending() {
+				pending = true
+			}
+		}
+		return minG, maxG, pending
+	}
+
+	minG, maxG, pending := sampleGreenRange(true, false)
+	if !pending || int(maxG)-int(minG) < 35 {
+		t.Fatalf("active connected harness corner dot did not visibly breathe: minG=%d maxG=%d pending=%t", minG, maxG, pending)
+	}
+
+	rMin, rMax, rPending := sampleGreenRange(true, true)
+	if rPending || rMin != rMax {
+		t.Fatalf("harness corner dot animated with ReduceMotion enabled: minG=%d maxG=%d pending=%t", rMin, rMax, rPending)
+	}
+
+	cMin, cMax, cPending := sampleGreenRange(false, false)
+	if cPending || cMin != cMax {
+		t.Fatalf("cached/disconnected active harness dot should not breathe: minG=%d maxG=%d pending=%t", cMin, cMax, cPending)
+	}
+}

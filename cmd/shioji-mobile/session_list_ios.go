@@ -807,6 +807,7 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 	}
 	status, name, glyph := p.secondary, "空闲", (*ui.SVG)(nil)
 	pulse := false
+	liveActive := false
 	switch {
 	case session.ReadOnlyHistory():
 		name, glyph = "只读会话", readOnlySymbol
@@ -816,11 +817,12 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 		name = "进行中"
 		if !item.cached && (live == nil || live.presentationConnected(c)) {
 			status = p.active
+			liveActive = true
 			pulse = !c.Preferences().ReduceMotion
 		}
 	case session.Status == domain.ExecutionCompleted:
 		name, glyph = "已完成", checkSymbol
-		if a.sessionCompletionUnread(a.sessionCatalog(ref.DeviceID), session) {
+		if a.sessionIconUnread(a.sessionCatalog(ref.DeviceID), session) {
 			status = p.active
 		}
 	case session.Status == domain.ExecutionInterrupted || session.Status == domain.ExecutionAbandoned:
@@ -847,11 +849,21 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 		if !selected && button.Pressed() {
 			rowBg = p.selected
 		}
+		surfaceBg := p.canvas
+		if a.wide {
+			surfaceBg = p.panel
+		}
+		dotCutoutTarget := surfaceBg
+		if selected || button.Pressed() {
+			dotCutoutTarget = p.selected
+		}
+		dotCutout := button.AnimateColor("row-dot-bg", dotCutoutTarget, mobileNonMotion(140*time.Millisecond))
 		button.Background(button.AnimateColor("row-bg", rowBg, mobileNonMotion(140*time.Millisecond))).Children(func() {
 			ui.Column(row).WidthPercent(100).Gap(3).Children(func() {
 				ui.Row(row).Gap(10).AlignItems(ui.Center).Children(func() {
 					font := mobileStatusFont(row, 15)
-					unread := session.Status == domain.ExecutionCompleted && a.sessionCompletionUnread(a.sessionCatalog(ref.DeviceID), session)
+					catalog := a.sessionCatalog(ref.DeviceID)
+					unread := session.Status == domain.ExecutionCompleted && a.sessionIconUnread(catalog, session)
 					active := session.Status.Active()
 					failed := session.Status == domain.ExecutionFailed
 					descIcon := ""
@@ -860,12 +872,14 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 					}
 					token := mobileSessionHarnessToken(session.HarnessID, descIcon)
 					if token != "" {
-						renderMobileSessionHarnessMarker(row, p, session.Title, font, token, item.requests, active, unread, failed, session.Status == domain.ExecutionCompleted, rowBg)
+						renderMobileSessionHarnessMarker(row, p, session.Title, font, token, item.requests, active, liveActive, unread, failed, session.Status == domain.ExecutionCompleted, dotCutout)
 					} else if glyph != nil {
-						alignedSymbol(row, glyph, session.Title, font, 10, status)
+						ui.Box(row).Size(mobileSessionMarkerSlot, mobileSessionMarkerSlot).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).PassThrough().Children(func() {
+							alignedSymbol(row, glyph, session.Title, font, 12, status)
+						})
 					} else {
-						ui.Box(row).Size(10, 10).Shrink(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
-							p.Fill(ui.Rect{X: r.X + 3, Y: r.Y + 3 + inkCenterOffset(session.Title, font), W: 4, H: 4}, mobileBreathingInk(p, status, pulse), 2)
+						ui.Box(row).Size(mobileSessionMarkerSlot, mobileSessionMarkerSlot).Shrink(0).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(ui.Rect{X: r.X + (r.W-4)/2, Y: r.Y + (r.H-4)/2 + inkCenterOffset(session.Title, font), W: 4, H: 4}, mobileBreathingInk(p, status, pulse), 2)
 						})
 					}
 					oneLine(row.Key("session-title"), session.Title, 15, p.ink).Grow(1).
@@ -907,7 +921,7 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 				})
 				meta := item.metadata()
 				if meta != "" {
-					oneLine(row, meta, 11.5, p.secondary).Font("monospace").Margin(0, 0, 0, 26)
+					oneLine(row, meta, 11.5, p.secondary).Font("monospace").Margin(0, 0, 0, mobileSessionMarkerSlot+10)
 				}
 			})
 		})
@@ -1029,4 +1043,23 @@ func (a *mobileApp) sessionCompletionUnread(catalog mobileclient.DeviceCatalog, 
 		return false
 	}
 	return mobileclient.UnreadReplySince(session, a.focusDevice().model.CompletionCutoffForSnapshot(catalog.Snapshot, catalog.RequestedAt))
+}
+
+// sessionIconUnread reports whether a completed session row should keep its
+// native harness brand color until the user actually opens and reads it.
+// Unlike sessionCompletionUnread (which excludes pre-launch completions from
+// startup attention jumps), this honors the worker's authoritative
+// Completion.Unread state across cold starts, background resumes, and brief
+// reconnects.
+func (a *mobileApp) sessionIconUnread(catalog mobileclient.DeviceCatalog, session domain.Session) bool {
+	if session.Lineage.IsDelegated() || session.Archived || session.Status != domain.ExecutionCompleted {
+		return false
+	}
+	if live := a.poolDevice(catalog.Snapshot.DeviceID); live != nil {
+		return live.model.SessionHasUnreadCompletion(session)
+	}
+	if c := session.Completion; c != nil {
+		return !c.Pending && c.ID != "" && c.HistoryRef == session.ThreadID && c.Unread
+	}
+	return a.sessionCompletionUnread(catalog, session)
 }

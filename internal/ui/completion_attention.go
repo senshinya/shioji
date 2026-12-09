@@ -25,6 +25,20 @@ func (v *View) readVisibleCompletedReplies() {
 			v.readCompletedReply(id)
 		}
 	}
+	for _, s := range v.Model.Snapshot.Sessions {
+		if !v.sessionVisible(s.ID) || !v.Model.SessionHasUnreadCompletion(s) {
+			continue
+		}
+		c := s.Completion
+		if c == nil {
+			continue
+		}
+		reply := app.CompletedReply{CompletionID: c.ID, HistoryRef: c.HistoryRef, TurnID: c.TurnID, Order: c.Order}
+		visible[s.ID] = reply
+		if previous, ok := v.visibleCompletions[s.ID]; !ok || previous != reply {
+			v.readCompletedReply(s.ID)
+		}
+	}
 	v.visibleCompletions = visible
 }
 

@@ -24,6 +24,22 @@ func (m *Model) HasCompletedReply(session string) bool {
 	return m.CompletedReplies[session].Unread
 }
 
+// SessionHasUnreadCompletion reports whether session has a completed reply that
+// has not been opened/acknowledged yet. Unlike HasCompletedReply (which filters
+// pre-launch completions out of the startup attention queue), this follows the
+// worker's authoritative Completion.Unread state across restarts, mobile
+// background resumes, and reconnects, falling back to CompletedReplies for
+// legacy workers and fixtures without Completion.
+func (m *Model) SessionHasUnreadCompletion(session domain.Session) bool {
+	if session.Lineage.IsDelegated() || session.Archived || session.Status != domain.ExecutionCompleted {
+		return false
+	}
+	if c := session.Completion; c != nil {
+		return !c.Pending && c.ID != "" && c.HistoryRef == session.ThreadID && c.Unread && m.completionReads[session.ID] != c.ID
+	}
+	return m.HasCompletedReply(session.ID)
+}
+
 func (m *Model) ReadCompletedReply(session string) {
 	if reply, ok := m.CompletedReplies[session]; ok && reply.Unread {
 		m.CompletedReplies = maps.Clone(m.CompletedReplies)

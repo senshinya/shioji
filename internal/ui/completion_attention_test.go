@@ -367,6 +367,52 @@ func TestSidebarCompletedCheckFollowsUnreadAttention(t *testing.T) {
 	}
 }
 
+func TestPreLaunchCompletedUnreadSessionKeepsBrandColorUntilClicked(t *testing.T) {
+	m := parallelModel()
+	m.WorkerMinor = 39
+	s := m.Snapshot.Sessions[1]
+	s.Revision = 1
+	s.Status = domain.ExecutionCompleted
+	s.HarnessID = "claude"
+	s.Completion = &domain.ReplyCompletion{
+		ID:          "prelaunch-1",
+		HistoryRef:  s.ThreadID,
+		TurnID:      "turn-old",
+		Order:       1,
+		CompletedAt: time.Now().Add(-2 * time.Hour),
+		Unread:      true,
+	}
+	snap := m.Snapshot
+	snap.Sessions[1] = s
+	m.ApplySnapshot(snap)
+
+	controller := app.NewController("")
+	v := New(m, controller, "")
+	ui := n.NewTester(v.View, 1180, 760)
+	ui.Frame()
+
+	// Startup attention queue stays quiet for pre-launch completions...
+	if _, ok := v.attentionSession(); ok {
+		t.Fatal("pre-launch completion unexpectedly entered startup attention queue")
+	}
+	// ...but the completed-yet-unopened session icon MUST keep its unread brand color!
+	if _, ok := ui.Find("已完成未读：" + s.ID); !ok {
+		t.Fatalf("expected pre-launch completed-unread session to stay colored, texts=%v", ui.Texts())
+	}
+
+	// Clicking/opening the session acknowledges it to the worker and immediately fades it to gray.
+	if err := ui.Click("Another session"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	if _, ok := ui.Find("已完成未读：" + s.ID); ok {
+		t.Fatal("expected opened session to fade to gray immediately")
+	}
+	if _, ok := ui.Find("会话图标：" + s.ID); !ok {
+		t.Fatalf("expected neutral read session icon after click, texts=%v", ui.Texts())
+	}
+}
+
 func TestCompletionAttentionSkipsArchivedAndActiveSessions(t *testing.T) {
 	for _, state := range []string{"archived-session", "archived-workspace", "running"} {
 		t.Run(state, func(t *testing.T) {

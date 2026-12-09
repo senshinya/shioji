@@ -207,6 +207,9 @@ func TestCompletionAttentionUsesWorkerReadStateAndStartupBoundary(t *testing.T) 
 	if m.HasCompletedReply("s") {
 		t.Fatal("pre-startup completion entered attention")
 	}
+	if !m.SessionHasUnreadCompletion(old) {
+		t.Fatal("pre-startup completed-but-unread session must remain unread for icon styling until opened")
+	}
 	live := completionSession(t, "live", time.Now().Add(time.Second), true)
 	m.ApplySnapshot(domain.Snapshot{Sequence: 5, Sessions: []domain.Session{live}})
 	if !m.HasCompletedReply("s") {

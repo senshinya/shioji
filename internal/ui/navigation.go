@@ -948,7 +948,7 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 	pending := v.pendingCount(s.ID)
 	stopping := v.sessionStopInFlight(s.ID)
 	finishing := s.Status == "completed" && v.sessionOutputAnimating(s.ID)
-	unread := m.HasCompletedReply(s.ID)
+	unread := m.SessionHasUnreadCompletion(s)
 	if leaving {
 		g := &v.navigationGeometry
 		if exit, ok := g.archiveExits[r.ref]; ok {

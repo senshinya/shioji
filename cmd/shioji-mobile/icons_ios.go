@@ -149,21 +149,23 @@ func mobileSessionHarnessToken(harnessID, descriptorIcon string) string {
 	return ""
 }
 
+const mobileSessionMarkerSlot float32 = 20
+
 // renderMobileSessionHarnessMarker mirrors the Mac sidebar's 4-harness native
 // brand color attention state with smooth read-to-gray fading and corner micro-dot.
-func renderMobileSessionHarnessMarker(c *ui.Context, p colors, title string, font ui.Font, token string, pending int, active, unread, failed, completed bool, rowBg ui.Color) {
-	const slotSize float32 = 16
+func renderMobileSessionHarnessMarker(c *ui.Context, p colors, title string, font ui.Font, token string, pending int, active, liveActive, unread, failed, completed bool, dotCutout ui.Color) {
+	const slotSize = mobileSessionMarkerSlot
 	colored := pending > 0 || active || failed || (completed && unread)
 	mutedColor := p.secondary.Alpha(.72)
 	dark := c.Theme().Dark
 
-	// Match Mac optical sizing per harness inside the 16×16 slot.
-	iconW, iconH := float32(13.5), float32(13.5)
+	// Optical sizing per harness for iOS's 15pt title line inside the 20×20 slot.
+	iconW, iconH := float32(17), float32(17)
 	switch token {
 	case "deepseek":
-		iconW, iconH = 15, 11.2
+		iconW, iconH = 19, 14.2
 	case "antigravity":
-		iconW, iconH = 13.5, 12.8
+		iconW, iconH = 17, 16.1
 	}
 	left := (slotSize - iconW) / 2
 	top := (slotSize - iconH) / 2
@@ -212,18 +214,24 @@ func renderMobileSessionHarnessMarker(c *ui.Context, p colors, title string, fon
 		case pending > 0:
 			dotColor, showDot = p.warning, true
 		case active:
-			dotColor, showDot, breathing = p.active, true, true
+			showDot = true
+			if liveActive {
+				dotColor = p.active
+				breathing = !c.Preferences().ReduceMotion
+			} else {
+				dotColor = p.secondary
+			}
 		case failed:
 			dotColor, showDot = p.diffRemoved, true
 		}
 		if showDot {
-			dot := ui.Box(c.Key("m-harness-dot")).Absolute().Right(-1).Bottom(-1).Size(6.5, 6.5).Radius(3.25).
-				Background(dotColor).Border(1.25, rowBg).PassThrough()
-			if breathing && !c.Preferences().ReduceMotion {
-				dot.Draw(func(painter *ui.Painter, r ui.Rect) {
-					painter.Fill(r, mobileBreathingInk(painter, dotColor, true), 3.25)
-				})
-			}
+			// 6.2pt opaque cutout ring with a crisp 4.0pt inner status indicator.
+			dot := ui.Box(c.Key("m-harness-dot")).Absolute().Right(-1).Bottom(-1).Size(6.2, 6.2).PassThrough()
+			dot.Draw(func(painter *ui.Painter, r ui.Rect) {
+				painter.Fill(r, dotCutout, r.H/2)
+				inner := ui.Rect{X: r.X + 1.1, Y: r.Y + 1.1, W: r.W - 2.2, H: r.H - 2.2}
+				painter.Fill(inner, mobileBreathingInk(painter, dotColor, breathing), inner.H/2)
+			})
 		}
 	})
 }

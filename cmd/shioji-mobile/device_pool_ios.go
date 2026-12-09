@@ -548,7 +548,7 @@ func (a *mobileApp) openPoolDevice(saved savedMobileDevice) (*mobileApp, error) 
 		owner:        root,
 		directory:    path,
 		endpoint:     saved.Endpoint,
-		model:        app.NewModel(),
+		model:        root.model.NewDeviceSelection(),
 		history:      make(map[string]*ui.ListState),
 	}
 	dev.loadDeviceFiles()
@@ -593,7 +593,7 @@ func (a *mobileApp) acquireDevice(id string, reason deviceAcquireReason) (*mobil
 				mobileShared: root.mobileShared,
 				owner:        root,
 				endpoint:     saved.Endpoint,
-				model:        app.NewModel(),
+				model:        root.model.NewDeviceSelection(),
 				history:      make(map[string]*ui.ListState),
 			}
 			dev.model.Preferences = root.preferences.Normalized()
