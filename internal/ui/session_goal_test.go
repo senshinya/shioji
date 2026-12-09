@@ -635,12 +635,10 @@ func TestGoalContinuationPrecedesAutomaticCompactionInItsTurn(t *testing.T) {
 		}
 	}
 	assertOrder(false)
-	tester.Key(n.Cmd, n.KeyF)
-	tester.Type("needle")
-	tester.Advance(time.Second)
-	if !tester.HasText("Tool output needle") {
-		t.Fatal("search did not reveal the continuation's tool output")
+	if err := tester.Click("1 次工具调用"); err != nil {
+		t.Fatal(err)
 	}
+	tester.Advance(time.Second)
 	assertOrder(true)
 }
 
