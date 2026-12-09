@@ -185,10 +185,31 @@ func TestClaudePermissionModesEnforceApprovalAndRestartBoundaries(t *testing.T) 
 		return decoded, events
 	}
 
-	// Read-only denies writes without prompting.
+	// Read-only denies Write/Edit without prompting, while allowing read-only
+	// tools and sandboxed read-only Bash (unless sandbox bypass or plan mode is active).
 	wire, events := runApproval(permissionReadOnly, false, "Write", `{"file_path":"/tmp/a","content":"x"}`)
 	if wire["allow"] != false || len(events) != 0 {
 		t.Fatalf("read-only must deny Write without opening approval: wire=%v events=%d", wire, len(events))
+	}
+	wire, events = runApproval(permissionReadOnly, false, "Edit", `{"file_path":"/tmp/a","old_string":"a","new_string":"b"}`)
+	if wire["allow"] != false || len(events) != 0 {
+		t.Fatalf("read-only must deny Edit without opening approval: wire=%v events=%d", wire, len(events))
+	}
+	wire, events = runApproval(permissionReadOnly, false, "Read", `{"file_path":"/Users/other/repo/file.go"}`)
+	if wire["allow"] != true || len(events) != 0 {
+		t.Fatalf("read-only must allow cross-directory Read without opening approval: wire=%v events=%d", wire, len(events))
+	}
+	wire, events = runApproval(permissionReadOnly, false, "Bash", `{"command":"git diff --stat origin/master..HEAD"}`)
+	if wire["allow"] != true || len(events) != 0 {
+		t.Fatalf("read-only must allow sandboxed Bash without opening approval: wire=%v events=%d", wire, len(events))
+	}
+	wire, events = runApproval(permissionReadOnly, false, "Bash", `{"command":"git status","dangerouslyDisableSandbox":true}`)
+	if wire["allow"] != false || len(events) != 0 {
+		t.Fatalf("read-only must deny Bash requesting sandbox bypass: wire=%v events=%d", wire, len(events))
+	}
+	wire, events = runApproval(permissionReadOnly, true, "Bash", `{"command":"git diff"}`)
+	if wire["allow"] != false || len(events) != 0 {
+		t.Fatalf("plan mode must still block Bash in read-only: wire=%v events=%d", wire, len(events))
 	}
 
 	// Auto-approve allows Write without prompting.
@@ -249,10 +270,18 @@ func TestClaudeStartConfiguresSandboxAndSDKOptionsPerPermissionMode(t *testing.T
 			permission: permissionReadOnly,
 			assertJS: `
 if (options.permissionMode !== "default") throw new Error("read-only permissionMode");
-if (options.tools.includes("Write") || options.tools.includes("Edit") || options.tools.includes("Bash")) throw new Error("read-only exposed write tools");
-if (!options.settings.sandbox.enabled || options.settings.sandbox.filesystem.allowWrite.length !== 0) throw new Error("read-only allowed writes");
-if (!options.settings.permissions.deny.includes("Write") || !options.settings.permissions.deny.includes("Bash")) throw new Error("read-only missing deny rules");
-if (!Object.hasOwn(options.extraArgs, "restricted")) throw new Error("read-only missing restricted");`,
+if (options.tools.includes("Write") || options.tools.includes("Edit")) throw new Error("read-only exposed write tools");
+if (!options.tools.includes("Bash")) throw new Error("read-only must expose sandboxed Bash");
+const sb = options.settings.sandbox;
+if (!sb.enabled || !sb.failIfUnavailable || sb.allowUnsandboxedCommands || !sb.autoAllowBashIfSandboxed) throw new Error("read-only sandbox flags");
+if (sb.filesystem.allowWrite.length !== 0) throw new Error("read-only allowed writes");
+if (!sb.filesystem.denyWrite.includes("/Users")) throw new Error("read-only missing /Users denyWrite");
+if (sb.filesystem.denyRead.includes("/Users")) throw new Error("read-only should not block reading /Users repos");
+if (!sb.filesystem.denyRead.some((p) => p.endsWith("private-profiles"))) throw new Error("read-only dropped private-profiles denyRead");
+const deny = options.settings.permissions.deny;
+if (!deny.includes("Write") || !deny.includes("Edit") || deny.includes("Bash")) throw new Error("read-only unexpected deny rules: " + JSON.stringify(deny));
+if (!deny.some((rule) => rule.startsWith("Read("))) throw new Error("read-only dropped private profile Read deny rule");
+if (Object.hasOwn(options.extraArgs, "restricted")) throw new Error("read-only must omit restricted so cross-repo file reads work");`,
 		},
 		{
 			name:       "auto-approve",

@@ -3,6 +3,7 @@ package worker
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"shioji/internal/domain"
@@ -109,6 +110,66 @@ func TestTeamSkillEnableToggleAndSlashFiltering(t *testing.T) {
 	for _, sk := range srv.teamSkillSummaries([]string{repo}) {
 		if sk.Name == "my-release" {
 			t.Fatal("disabled project team skill should be omitted from workspace slash menu")
+		}
+	}
+}
+
+func TestBuiltInTeamSkillsRequireOrchDelegateAndUpgradeLegacyDefaults(t *testing.T) {
+	dir := t.TempDir()
+	srv := &Server{config: Config{Directory: dir}}
+
+	// Seed an unmodified legacy committee playbook and a user-edited advisor playbook.
+	committeeTpl, ok := builtInTeamSkillTemplate("committee")
+	if !ok || len(committeeTpl.LegacyMarkdown) == 0 {
+		t.Fatal("expected legacy committee template")
+	}
+	committeePath := filepath.Join(dir, "team-skills", "committee", "SKILL.md")
+	advisorPath := filepath.Join(dir, "team-skills", "advisor", "SKILL.md")
+	for _, p := range []string{committeePath, advisorPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(committeePath, []byte(committeeTpl.LegacyMarkdown[0]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	customAdvisor := "---\nname: advisor\ndescription: custom\n---\n\nmy custom advisor\n"
+	if err := os.WriteFile(advisorPath, []byte(customAdvisor), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.ensureBuiltInTeamSkills()
+
+	// Unmodified legacy committee playbook is upgraded to require orch_delegate and prefer isolation="shared".
+	gotCommittee, err := os.ReadFile(committeePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"orch_delegate", "Agent", `isolation="shared"`} {
+		if !strings.Contains(string(gotCommittee), want) {
+			t.Fatalf("upgraded committee playbook missing %q:\n%s", want, string(gotCommittee))
+		}
+	}
+
+	// User-edited advisor playbook is preserved intact.
+	gotAdvisor, err := os.ReadFile(advisorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotAdvisor) != customAdvisor {
+		t.Fatalf("ensureBuiltInTeamSkills overwrote user-edited advisor playbook:\n%s", string(gotAdvisor))
+	}
+
+	// Built-in defaults for all three playbooks explicitly require orch_delegate and mention isolation="shared".
+	for _, name := range []string{"committee", "advisor", "feature-team"} {
+		tpl, ok := builtInTeamSkillTemplate(name)
+		if !ok {
+			t.Fatalf("missing built-in template %q", name)
+		}
+		for _, want := range []string{"orch_delegate", "Agent", `isolation="shared"`} {
+			if !strings.Contains(tpl.Markdown, want) {
+				t.Fatalf("built-in %q playbook missing %q:\n%s", name, want, tpl.Markdown)
+			}
 		}
 	}
 }

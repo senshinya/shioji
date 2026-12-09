@@ -88,9 +88,10 @@ func splitCombinedSkillRevision(rev string) (base string, ok bool) {
 var validTeamSkillName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 type builtInTeamSkill struct {
-	Name        string
-	Description string
-	Markdown    string
+	Name           string
+	Description    string
+	Markdown       string
+	LegacyMarkdown []string
 }
 
 var builtInTeamSkills = []builtInTeamSkill{
@@ -98,6 +99,22 @@ var builtInTeamSkills = []builtInTeamSkill{
 		Name:        "feature-team",
 		Description: "拆分前后端并行开独立 worktree 实现，完成后拉不同模型家族独立只读审查",
 		Markdown: `---
+name: feature-team
+description: 拆分前后端并行开发，再拉独立审查员复核 Diff
+---
+
+先调用 orch_devices 与 orch_runtimes 读取可用 Agent Profile 及其适用场景，所有分工均通过 ` + "`orch_delegate`" + ` 派出受管子会话（不要用内置 ` + "`Agent`" + ` 工具替代），按以下分工推进：
+
+1. **后端实现（独立 worktree）**
+   - 选适用场景匹配「后端 / Go」的 Profile，调用 ` + "`orch_delegate`" + ` 以 ` + "`isolation=\"worktree\"`" + ` 异步委派并要求补齐单测。
+2. **前端 / 交互实现（本机或已配对设备的独立 worktree）**
+   - 选适用场景匹配「UI / 前端」的 Profile，调用 ` + "`orch_delegate`" + ` 并行委派。
+3. **独立只读审查（不同模型家族）**
+   - 等待上述子会话通过 2s 合批汇报后，挑选与实现者不同模型家族的 Profile，调用 ` + "`orch_delegate`" + ` 以 ` + "`permission=\"read-only\"`" + `、` + "`isolation=\"shared\"`" + ` 独立审阅改动（跨仓审查时优先 ` + "`isolation=\"shared\"`" + `），严禁修改文件。
+4. **收尾**
+   - 汇总全部改动和审查意见交由用户确认，未经明确指令绝不合并 main。
+`,
+		LegacyMarkdown: []string{`---
 name: feature-team
 description: 拆分前后端并行开发，再拉独立审查员复核 Diff
 ---
@@ -112,7 +129,7 @@ description: 拆分前后端并行开发，再拉独立审查员复核 Diff
    - 等待上述子会话通过 2s 合批汇报后，挑选与实现者不同模型家族的 Profile，以 permission="read-only" 独立审阅改动，严禁修改文件。
 4. **收尾**
    - 汇总全部改动和审查意见交由用户确认，未经明确指令绝不合并 main。
-`,
+`},
 	},
 	{
 		Name:        "committee",
@@ -124,10 +141,21 @@ description: 双高推理模型并行根因分析与辩论收敛（严格只读�
 
 调用 orch_runtimes 选择两个**不同模型家族**的高推理 Profile（例如架构规划 + 独立审查）：
 
+1. 两位评审委员均必须调用 ` + "`orch_delegate`" + ` 以 ` + "`permission=\"read-only\"`" + `、` + "`isolation=\"shared\"`" + ` 并行委派同一问题（严禁编辑任何文件）；即使其中一方与当前主会话属于同一模型家族，也不要用内置 ` + "`Agent`" + ` 工具替代受管子会话。跨仓审查时优先使用 ` + "`isolation=\"shared\"`" + `。
+2. 收到合批回报后，通过 ` + "`orch_send`" + `（或新一轮 ` + "`orch_delegate`" + `）将双方的核心分歧交叉转发给对方辩论 1 轮。
+3. 向用户汇报最终共识、未解分歧与推荐取舍。
+`,
+		LegacyMarkdown: []string{`---
+name: committee
+description: 双高推理模型并行根因分析与辩论收敛（严格只读）
+---
+
+调用 orch_runtimes 选择两个**不同模型家族**的高推理 Profile（例如架构规划 + 独立审查）：
+
 1. 并行以 permission="read-only"、isolation="shared" 委派同一问题，严禁编辑任何文件。
 2. 收到合批回报后，将双方的核心分歧交叉转发给对方辩论 1 轮。
 3. 向用户汇报最终共识、未解分歧与推荐取舍。
-`,
+`},
 	},
 	{
 		Name:        "advisor",
@@ -138,14 +166,24 @@ description: 召唤一位不同模型家族的独立顾问给出第二意见（�
 ---
 
 1. 调用 orch_runtimes 挑选与当前主会话不同模型家族的只读审查 Profile。
-2. 使用 orch_delegate（isolation="shared", permission="read-only"）传入问题背景与相关文件路径。
+2. 必须调用 ` + "`orch_delegate`" + `（` + "`isolation=\"shared\"`" + `, ` + "`permission=\"read-only\"`" + `）传入问题背景与相关文件路径，不要用内置 ` + "`Agent`" + ` 工具替代受管子会话；跨仓审查时优先使用 ` + "`isolation=\"shared\"`" + `。
 3. 收到汇报后，整合顾问判断与你的分析一起汇报给用户，由用户决定下一步。
 `,
+		LegacyMarkdown: []string{`---
+name: advisor
+description: 召唤一位不同模型家族的独立顾问给出第二意见（只读）
+---
+
+1. 调用 orch_runtimes 挑选与当前主会话不同模型家族的只读审查 Profile。
+2. 使用 orch_delegate（isolation="shared", permission="read-only"）传入问题背景与相关文件路径。
+3. 收到汇报后，整合顾问判断与你的分析一起汇报给用户，由用户决定下一步。
+`},
 	},
 }
 
 // ensureBuiltInTeamSkills writes Shioji's default team orchestration playbooks
 // into <workerDir>/team-skills/<name>/SKILL.md without overwriting user edits.
+// Unmodified files matching a prior built-in template are upgraded in place.
 func (s *Server) ensureBuiltInTeamSkills() {
 	root := filepath.Join(s.config.Directory, "team-skills")
 	for _, sk := range builtInTeamSkills {
@@ -154,8 +192,10 @@ func (s *Server) ensureBuiltInTeamSkills() {
 			continue
 		}
 		target := filepath.Join(dir, "SKILL.md")
-		if _, err := os.Stat(target); err == nil {
-			continue // Never overwrite user-edited Markdown team playbooks.
+		if raw, err := os.ReadFile(target); err == nil {
+			if !slices.Contains(sk.LegacyMarkdown, string(raw)) {
+				continue // Never overwrite user-edited Markdown team playbooks.
+			}
 		}
 		_ = os.WriteFile(target, []byte(sk.Markdown), 0600)
 	}

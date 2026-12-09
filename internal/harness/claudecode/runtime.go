@@ -467,6 +467,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	readable := slices.Clone(allowed)
 	additional := slices.Clone(s.Context.AdditionalDirectories)
 	denyRead := []string{"/Users"}
+	readOnlyDenyRead := []string{}
 	var protected, rules []string
 	privateProfiles := r.privateProfiles
 	if privateProfiles == "" {
@@ -474,6 +475,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	}
 	if filepath.IsAbs(privateProfiles) {
 		denyRead = append(denyRead, privateProfiles)
+		readOnlyDenyRead = append(readOnlyDenyRead, privateProfiles)
 		protected = append(protected, privateProfiles)
 		glob := "(//" + strings.TrimPrefix(privateProfiles, "/") + "/**)"
 		rules = append(rules, "Read"+glob, "Edit"+glob)
@@ -499,11 +501,11 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	}
 	switch permission {
 	case permissionReadOnly:
-		denyWrite := append(slices.Clone(protected), allowed...)
-		rules = append(rules, "Write", "Edit", "Bash")
+		denyWrite := append([]string{"/Users"}, append(slices.Clone(protected), allowed...)...)
+		rules = append(rules, "Write", "Edit")
 		settings["sandbox"] = map[string]any{
-			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": false,
-			"filesystem": map[string]any{"denyRead": denyRead, "allowRead": readable, "allowWrite": []string{}, "denyWrite": denyWrite},
+			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": true,
+			"filesystem": map[string]any{"denyRead": readOnlyDenyRead, "allowRead": readable, "allowWrite": []string{}, "denyWrite": denyWrite},
 		}
 	case permissionAutoApprove:
 		settings["sandbox"] = map[string]any{

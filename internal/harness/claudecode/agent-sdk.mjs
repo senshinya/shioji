@@ -51,7 +51,7 @@ async function run() {
   lines.once("close", close);
 
   const defaultTools = ["Read", "Glob", "Grep", "Edit", "Write", "Bash", "AskUserQuestion", "ExitPlanMode", "Agent", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"];
-  const readOnlyTools = ["Read", "Glob", "Grep", "AskUserQuestion", "ExitPlanMode", "Agent", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"];
+  const readOnlyTools = ["Read", "Glob", "Grep", "Bash", "AskUserQuestion", "ExitPlanMode", "Agent", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"];
   const permissionModeFor = (config) => {
     if (config?.plan) return "plan";
     if (config?.permission === "yolo") return "bypassPermissions";
@@ -60,7 +60,7 @@ async function run() {
   };
   const extraArgsFor = (config) => {
     const args = { "no-chrome": null, "replay-user-messages": null };
-    if (config?.permission !== "yolo" || start.bypass_restricted) {
+    if (config?.permission !== "read-only" && (config?.permission !== "yolo" || start.bypass_restricted)) {
       args.restricted = null;
     }
     return args;

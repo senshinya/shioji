@@ -47,8 +47,14 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 		return r.reply(p.native, true, nil)
 	}
 	readOnlyTool := in.ToolName == "AskUserQuestion" || in.ToolName == "Read" || in.ToolName == "Glob" || in.ToolName == "Grep"
-	if (plan || permission == permissionReadOnly) && !readOnlyTool {
+	if plan && !readOnlyTool {
 		return r.reply(p.native, false, nil)
+	}
+	if permission == permissionReadOnly {
+		allowReadOnly := readOnlyTool || (in.ToolName == "Bash" && r.launchedPermission == permissionReadOnly && !bashDisablesSandbox(in.Input))
+		if !allowReadOnly {
+			return r.reply(p.native, false, nil)
+		}
 	}
 	if in.ToolName == "AskUserQuestion" {
 		if len(in.Input) > 64<<10 {
@@ -61,7 +67,7 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 		p.questions = native
 		p.request.Kind, p.request.Title, p.request.Text = "questions", "需要回答", ""
 		p.request.Questions, p.request.Choices = questions, nil
-	} else if permission == permissionAutoApprove || permission == permissionYOLO {
+	} else if permission == permissionAutoApprove || permission == permissionYOLO || permission == permissionReadOnly {
 		return r.reply(p.native, true, nil)
 	} else {
 		text, ok := approvalText(in.ToolName, in.Input)
@@ -96,6 +102,16 @@ func (r *runtime) openApproval(turn *activeTurn, in frame) error {
 	}
 	r.approvals[p.request.ID] = p
 	return r.emit(domain.Event{Type: "request.open", Request: &p.request})
+}
+
+func bashDisablesSandbox(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var args struct {
+		DangerouslyDisableSandbox bool `json:"dangerouslyDisableSandbox"`
+	}
+	return json.Unmarshal(raw, &args) == nil && args.DangerouslyDisableSandbox
 }
 
 func approvalText(tool string, raw json.RawMessage) (string, bool) {
