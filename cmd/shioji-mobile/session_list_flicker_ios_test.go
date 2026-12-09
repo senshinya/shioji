@@ -503,6 +503,55 @@ func TestSessionListScopeFiltersByDeviceNotWorkspace(t *testing.T) {
 	}
 }
 
+func TestSessionListDeviceFilterMenuAllDevicesIconAndSeparator(t *testing.T) {
+	if mobileMenuIcon(layersSymbol) == nil {
+		t.Fatal("expected non-nil menu icon for layersSymbol")
+	}
+
+	root := newTestPoolApp(t)
+	root.home = &mygo.Window{}
+	attachTestPoolDevice(root, "dev-a", "Studio Display Mac", true)
+	attachTestPoolDevice(root, "dev-b", "MacBook Pro", true)
+	root.savedDevices.Devices[0].Icon = app.DeviceIconMonitor
+	root.savedDevices.Devices[1].Icon = app.DeviceIconLaptop
+
+	devices := root.sessionDeviceChoices(root.browseCatalogs())
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			root.sessionListToolbar(c, devices, nil, root.filter.DeviceID == "")
+		})
+	}, 390, 120)
+	tester.Frame()
+
+	btn, ok := tester.AccessByRole(ui.RoleMenuButton, "切换会话范围")
+	if !ok {
+		t.Fatalf("expected RoleMenuButton 切换会话范围, got texts=%v", tester.Texts())
+	}
+	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.Frame()
+
+	want := []string{"全部设备", "-", "Studio Display Mac", "MacBook Pro"}
+	if got := tester.Menu(); !slices.Equal(got, want) {
+		t.Fatalf("device filter menu = %v, want %v", got, want)
+	}
+
+	if err := tester.ChooseMenuItem("MacBook Pro"); err != nil {
+		t.Fatalf("choose device item: %v", err)
+	}
+	if root.filter.DeviceID != "dev-b" {
+		t.Fatalf("filter.DeviceID = %q, want %q", root.filter.DeviceID, "dev-b")
+	}
+
+	tester.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	tester.Frame()
+	if err := tester.ChooseMenuItem("全部设备"); err != nil {
+		t.Fatalf("choose all devices item: %v", err)
+	}
+	if root.filter != (mobileclient.WorkspaceLocation{}) {
+		t.Fatalf("filter after selecting 全部设备 = %+v, want empty", root.filter)
+	}
+}
+
 func TestContextMenuPublishDoesNotStarveOnRepeatedFrames(t *testing.T) {
 	var m mobileContextMenu
 	defer m.cancelPending()

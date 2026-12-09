@@ -50,16 +50,23 @@ func mobileDeviceName(name, address string) string {
 	return host
 }
 
-var mobileDeviceMenuIcons = map[app.DeviceIcon]*mygo.MenuIcon{}
+var mobileSymbolMenuIcons = map[*ui.SVG]*mygo.MenuIcon{}
 
-func mobileDeviceMenuIcon(kind app.DeviceIcon) *mygo.MenuIcon {
-	if icon := mobileDeviceMenuIcons[kind]; icon != nil {
+func mobileMenuIcon(glyph *ui.SVG) *mygo.MenuIcon {
+	if glyph == nil {
+		return nil
+	}
+	if icon := mobileSymbolMenuIcons[glyph]; icon != nil {
 		return icon
 	}
-	_, glyph := mobileDeviceIcon(kind)
 	icon, _ := mygo.NewMenuIcon(nativeIconImage(glyph, 16), true)
-	mobileDeviceMenuIcons[kind] = icon
+	mobileSymbolMenuIcons[glyph] = icon
 	return icon
+}
+
+func mobileDeviceMenuIcon(kind app.DeviceIcon) *mygo.MenuIcon {
+	_, glyph := mobileDeviceIcon(kind)
+	return mobileMenuIcon(glyph)
 }
 func (a *mobileApp) openDeviceAppearance(parent *mygo.Window, deviceID string) {
 	root := a.splitRoot()

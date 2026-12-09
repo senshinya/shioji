@@ -512,7 +512,12 @@ func (a *mobileApp) sessionListToolbar(c *ui.Context, devices []sessionDeviceCho
 	bar.Children(func() {
 		mobileHeaderPicker(c, title, "切换会话范围", scopeIcon).
 			Menu(func(m *ui.Menu) {
-				menuChoice(m, "全部设备", global, func() { a.selectListScope(mobileclient.WorkspaceLocation{}) })
+				if m.Item("全部设备").Icon(mobileMenuIcon(layersSymbol)).Checked(global).Chosen() {
+					a.selectListScope(mobileclient.WorkspaceLocation{})
+				}
+				if len(devices) > 0 {
+					m.Separator()
+				}
 				for _, device := range devices {
 					icon := mobileDeviceMenuIcon(device.icon)
 					scope := mobileclient.WorkspaceLocation{DeviceID: device.deviceID}
