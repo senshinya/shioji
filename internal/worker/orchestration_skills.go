@@ -103,7 +103,7 @@ name: feature-team
 description: 拆分前后端并行开发，再拉独立审查员复核 Diff
 ---
 
-先调用 orch_devices 与 orch_runtimes 读取可用 Agent Profile 及其适用场景，所有分工均通过 ` + "`orch_delegate`" + ` 派出受管子会话（不要用内置 ` + "`Agent`" + ` 工具替代），按以下分工推进：
+先调用 orch_devices 与 orch_runtimes 读取可用 Agent Profile 及其适用场景，所有分工均通过 ` + "`orch_delegate`" + ` 派出受管子会话（不要用内置 ` + "`Agent`" + ` 工具替代；若 ` + "`orch_runtimes`" + ` / ` + "`orch_delegate`" + ` 不可用或调用失败，立刻停止并如实向用户汇报，严禁静默降级为内置 ` + "`Agent`" + ` 工具），按以下分工推进：
 
 1. **后端实现（独立 worktree）**
    - 选适用场景匹配「后端 / Go」的 Profile，调用 ` + "`orch_delegate`" + ` 以 ` + "`isolation=\"worktree\"`" + ` 异步委派并要求补齐单测。
@@ -115,6 +115,21 @@ description: 拆分前后端并行开发，再拉独立审查员复核 Diff
    - 汇总全部改动和审查意见交由用户确认，未经明确指令绝不合并 main。
 `,
 		LegacyMarkdown: []string{`---
+name: feature-team
+description: 拆分前后端并行开发，再拉独立审查员复核 Diff
+---
+
+先调用 orch_devices 与 orch_runtimes 读取可用 Agent Profile 及其适用场景，所有分工均通过 ` + "`orch_delegate`" + ` 派出受管子会话（不要用内置 ` + "`Agent`" + ` 工具替代），按以下分工推进：
+
+1. **后端实现（独立 worktree）**
+   - 选适用场景匹配「后端 / Go」的 Profile，调用 ` + "`orch_delegate`" + ` 以 ` + "`isolation=\"worktree\"`" + ` 异步委派并要求补齐单测。
+2. **前端 / 交互实现（本机或已配对设备的独立 worktree）**
+   - 选适用场景匹配「UI / 前端」的 Profile，调用 ` + "`orch_delegate`" + ` 并行委派。
+3. **独立只读审查（不同模型家族）**
+   - 等待上述子会话通过 2s 合批汇报后，挑选与实现者不同模型家族的 Profile，调用 ` + "`orch_delegate`" + ` 以 ` + "`permission=\"read-only\"`" + `、` + "`isolation=\"shared\"`" + ` 独立审阅改动（跨仓审查时优先 ` + "`isolation=\"shared\"`" + `），严禁修改文件。
+4. **收尾**
+   - 汇总全部改动和审查意见交由用户确认，未经明确指令绝不合并 main。
+`, `---
 name: feature-team
 description: 拆分前后端并行开发，再拉独立审查员复核 Diff
 ---
@@ -139,13 +154,23 @@ name: committee
 description: 双高推理模型并行根因分析与辩论收敛（严格只读）
 ---
 
-调用 orch_runtimes 选择两个**不同模型家族**的高推理 Profile（例如架构规划 + 独立审查）：
+调用 orch_runtimes 选择两个**不同模型家族**的高推理 Profile（例如架构规划 + 独立审查）；若 ` + "`orch_runtimes`" + ` / ` + "`orch_delegate`" + ` 不可用、调用失败或当前无两个不同模型家族就绪，立刻停止并如实向用户汇报原因，严禁静默降级为内置 ` + "`Agent`" + ` 工具或退化为同模型家族重复评审：
 
 1. 两位评审委员均必须调用 ` + "`orch_delegate`" + ` 以 ` + "`permission=\"read-only\"`" + `、` + "`isolation=\"shared\"`" + ` 并行委派同一问题（严禁编辑任何文件）；即使其中一方与当前主会话属于同一模型家族，也不要用内置 ` + "`Agent`" + ` 工具替代受管子会话。跨仓审查时优先使用 ` + "`isolation=\"shared\"`" + `。
 2. 收到合批回报后，通过 ` + "`orch_send`" + `（或新一轮 ` + "`orch_delegate`" + `）将双方的核心分歧交叉转发给对方辩论 1 轮。
 3. 向用户汇报最终共识、未解分歧与推荐取舍。
 `,
 		LegacyMarkdown: []string{`---
+name: committee
+description: 双高推理模型并行根因分析与辩论收敛（严格只读）
+---
+
+调用 orch_runtimes 选择两个**不同模型家族**的高推理 Profile（例如架构规划 + 独立审查）：
+
+1. 两位评审委员均必须调用 ` + "`orch_delegate`" + ` 以 ` + "`permission=\"read-only\"`" + `、` + "`isolation=\"shared\"`" + ` 并行委派同一问题（严禁编辑任何文件）；即使其中一方与当前主会话属于同一模型家族，也不要用内置 ` + "`Agent`" + ` 工具替代受管子会话。跨仓审查时优先使用 ` + "`isolation=\"shared\"`" + `。
+2. 收到合批回报后，通过 ` + "`orch_send`" + `（或新一轮 ` + "`orch_delegate`" + `）将双方的核心分歧交叉转发给对方辩论 1 轮。
+3. 向用户汇报最终共识、未解分歧与推荐取舍。
+`, `---
 name: committee
 description: 双高推理模型并行根因分析与辩论收敛（严格只读）
 ---
@@ -165,11 +190,19 @@ name: advisor
 description: 召唤一位不同模型家族的独立顾问给出第二意见（只读）
 ---
 
-1. 调用 orch_runtimes 挑选与当前主会话不同模型家族的只读审查 Profile。
+1. 调用 orch_runtimes 挑选与当前主会话不同模型家族的只读审查 Profile；若 ` + "`orch_runtimes`" + ` / ` + "`orch_delegate`" + ` 不可用、调用失败或没有其他模型家族就绪，立刻停止并如实向用户汇报，严禁静默降级为内置 ` + "`Agent`" + ` 工具。
 2. 必须调用 ` + "`orch_delegate`" + `（` + "`isolation=\"shared\"`" + `, ` + "`permission=\"read-only\"`" + `）传入问题背景与相关文件路径，不要用内置 ` + "`Agent`" + ` 工具替代受管子会话；跨仓审查时优先使用 ` + "`isolation=\"shared\"`" + `。
 3. 收到汇报后，整合顾问判断与你的分析一起汇报给用户，由用户决定下一步。
 `,
 		LegacyMarkdown: []string{`---
+name: advisor
+description: 召唤一位不同模型家族的独立顾问给出第二意见（只读）
+---
+
+1. 调用 orch_runtimes 挑选与当前主会话不同模型家族的只读审查 Profile。
+2. 必须调用 ` + "`orch_delegate`" + `（` + "`isolation=\"shared\"`" + `, ` + "`permission=\"read-only\"`" + `）传入问题背景与相关文件路径，不要用内置 ` + "`Agent`" + ` 工具替代受管子会话；跨仓审查时优先使用 ` + "`isolation=\"shared\"`" + `。
+3. 收到汇报后，整合顾问判断与你的分析一起汇报给用户，由用户决定下一步。
+`, `---
 name: advisor
 description: 召唤一位不同模型家族的独立顾问给出第二意见（只读）
 ---

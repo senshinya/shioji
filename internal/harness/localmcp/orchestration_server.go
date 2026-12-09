@@ -54,7 +54,7 @@ func OrchestrationToolSpecs() []ToolSpec {
 		},
 		{
 			Name:        ToolOrchDelegate,
-			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Never blocks; completion wakes this session via coalesced report.",
+			Description: "Asynchronously delegate a subtask to a managed child session (same or different harness, local or explicitly paired single-hop device). Only call when the user explicitly requests delegation, cross-model/cross-device collaboration, or invokes a Team Skill playbook; do not spawn child sessions unprompted for ordinary single-session tasks. Never blocks; completion wakes this session via coalesced report.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

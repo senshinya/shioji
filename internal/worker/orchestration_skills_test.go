@@ -1,12 +1,15 @@
 package worker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness"
 	"shioji/internal/protocol"
 )
 
@@ -160,16 +163,172 @@ func TestBuiltInTeamSkillsRequireOrchDelegateAndUpgradeLegacyDefaults(t *testing
 		t.Fatalf("ensureBuiltInTeamSkills overwrote user-edited advisor playbook:\n%s", string(gotAdvisor))
 	}
 
-	// Built-in defaults for all three playbooks explicitly require orch_delegate and mention isolation="shared".
+	// Built-in defaults for all three playbooks explicitly require orch_delegate,
+	// forbid silent fallback to built-in Agent when orch tools are unavailable, and mention isolation="shared".
 	for _, name := range []string{"committee", "advisor", "feature-team"} {
 		tpl, ok := builtInTeamSkillTemplate(name)
 		if !ok {
 			t.Fatalf("missing built-in template %q", name)
 		}
-		for _, want := range []string{"orch_delegate", "Agent", `isolation="shared"`} {
+		for _, want := range []string{"orch_delegate", "Agent", `isolation="shared"`, "严禁静默降级"} {
 			if !strings.Contains(tpl.Markdown, want) {
 				t.Fatalf("built-in %q playbook missing %q:\n%s", name, want, tpl.Markdown)
 			}
 		}
+		// Every legacy version must auto-upgrade when unmodified.
+		for i, legacy := range tpl.LegacyMarkdown {
+			upgradeDir := t.TempDir()
+			upgradeSrv := &Server{config: Config{Directory: upgradeDir}}
+			p := filepath.Join(upgradeDir, "team-skills", name, "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(legacy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			upgradeSrv.ensureBuiltInTeamSkills()
+			got, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tpl.Markdown {
+				t.Fatalf("legacy %s[%d] was not upgraded to current built-in markdown", name, i)
+			}
+		}
+	}
+}
+
+type orchTrackingHarness struct {
+	memoryHarness
+	mu     *sync.Mutex
+	starts *[]harness.StartOptions
+}
+
+type orchTrackingRuntime struct {
+	*memoryRuntime
+}
+
+func (r *orchTrackingRuntime) Readiness() domain.Readiness {
+	ready := r.memoryRuntime.Readiness()
+	ready.Capabilities.Skills = true
+	ready.Capabilities.Steer = true
+	for i := range ready.Harnesses {
+		ready.Harnesses[i].Capabilities.Skills = true
+		ready.Harnesses[i].Capabilities.Steer = true
+	}
+	return ready
+}
+
+func (r *orchTrackingRuntime) Steer(context.Context, domain.Session, string, string, harness.TurnInput) error {
+	return nil
+}
+
+func (r *orchTrackingRuntime) Skills(context.Context, domain.LaunchContext) (domain.SkillCatalog, error) {
+	return domain.SkillCatalog{}, nil
+}
+
+func (a orchTrackingHarness) Start(ctx context.Context, options harness.StartOptions) (harness.Runtime, error) {
+	if !options.CatalogOnly {
+		a.mu.Lock()
+		*a.starts = append(*a.starts, options)
+		a.mu.Unlock()
+	}
+	base, err := a.memoryHarness.Start(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &orchTrackingRuntime{memoryRuntime: base.(*memoryRuntime)}, nil
+}
+
+func TestNewSessionMountsOrchestrationByDefaultAndReusesRuntimeForTeamSkills(t *testing.T) {
+	var mu sync.Mutex
+	var starts []harness.StartOptions
+	s, ws := memoryWorker(t, orchTrackingHarness{
+		memoryHarness: memoryHarness{id: "orchtrack", hold: true},
+		mu:            &mu,
+		starts:        &starts,
+	})
+
+	// Turn 1: ordinary prompt without team skill -> runtime ALREADY mounts Orchestration by default.
+	op1, err := s.submit(domain.Submission{
+		HarnessID:   "orchtrack",
+		OperationID: "op-plain-1",
+		WorkspaceID: ws.ID,
+		Text:        "first turn",
+		Config:      domain.RunConfig{Model: "orchtrack-model", Permission: "limited"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitReceipt(t, s, "op-plain-1"); got.State != "confirmed" {
+		t.Fatalf("op-plain-1 state = %+v", got)
+	}
+	mu.Lock()
+	if len(starts) != 1 || starts[0].Orchestration == nil || starts[0].CallerSessionID != op1.SessionID {
+		mu.Unlock()
+		t.Fatalf("turn 1 starts = %d orch=%v caller=%q, want 1 with Orchestration mounted for %s",
+			len(starts), len(starts) > 0 && starts[0].Orchestration != nil, func() string {
+				if len(starts) > 0 {
+					return starts[0].CallerSessionID
+				}
+				return ""
+			}(), op1.SessionID)
+	}
+	mu.Unlock()
+
+	// Steering a team skill into the running turn works immediately because shioji_orch is already mounted.
+	d, err := s.store.Session(op1.SessionID, 0, 10)
+	if err != nil || len(d.Turns) == 0 {
+		t.Fatalf("load session turns: %+v err=%v", d, err)
+	}
+	if _, err := s.steer(protocol.SteerInput{
+		TurnID: d.Turns[0].ID,
+		Input: domain.Submission{
+			SessionID:   op1.SessionID,
+			OperationID: "op-steer-team",
+			WorkspaceID: ws.ID,
+			Text:        "review now",
+			Skills:      []domain.SkillReference{{ID: "shioji:team:committee", Name: "committee"}},
+			Config:      domain.RunConfig{Model: "orchtrack-model", Permission: "limited"},
+		},
+	}); err != nil {
+		t.Fatalf("expected team steer on default-orchestration runtime to succeed, got %v", err)
+	}
+	if got := awaitReceipt(t, s, "op-steer-team"); got.State != "confirmed" {
+		t.Fatalf("op-steer-team state = %+v", got)
+	}
+
+	// Complete Turn 1 so the session is idle while keeping its runtime warm.
+	firstRT := s.currentRuntime(op1.SessionID).(*orchTrackingRuntime)
+	if err := firstRT.options.OnEvent(domain.Event{
+		SessionID: op1.SessionID,
+		Type:      "turn",
+		Turn:      &domain.Turn{ID: d.Turns[0].ID, Status: domain.ExecutionCompleted},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 2: submitting a team skill on the warm session reuses the same runtime without cold-restarting.
+	if _, err := s.submit(domain.Submission{
+		SessionID:   op1.SessionID,
+		HarnessID:   "orchtrack",
+		OperationID: "op-team-2",
+		WorkspaceID: ws.ID,
+		Text:        "review fix plan",
+		Skills:      []domain.SkillReference{{ID: "shioji:team:committee", Name: "committee"}},
+		Config:      domain.RunConfig{Model: "orchtrack-model", Permission: "limited"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitReceipt(t, s, "op-team-2"); got.State != "confirmed" {
+		t.Fatalf("op-team-2 state = %+v", got)
+	}
+	if s.currentRuntime(op1.SessionID) != firstRT {
+		t.Fatal("expected warm session with default orchestration to reuse existing runtime")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(starts) != 1 {
+		t.Fatalf("turn 2 unnecessarily restarted runtime: starts=%d, want 1", len(starts))
 	}
 }

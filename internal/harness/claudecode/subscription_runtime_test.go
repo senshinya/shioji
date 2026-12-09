@@ -108,6 +108,94 @@ export function query({ options }) {
 	}
 }
 
+func TestAPIProfileRuntimeExportsDefaultModelAliases(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js required")
+	}
+	state := t.TempDir()
+	envOut := filepath.Join(t.TempDir(), "api-runtime-env.json")
+	sdkBody := `
+import fs from "node:fs";
+export function query({ options }) {
+  fs.writeFileSync(` + "`" + envOut + "`" + `, JSON.stringify({
+    ANTHROPIC_DEFAULT_OPUS_MODEL: process.env.ANTHROPIC_DEFAULT_OPUS_MODEL || "",
+    ANTHROPIC_DEFAULT_SONNET_MODEL: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL || "",
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || "",
+    ANTHROPIC_SMALL_FAST_MODEL: process.env.ANTHROPIC_SMALL_FAST_MODEL || "",
+    CLAUDE_CODE_SUBAGENT_MODEL: process.env.CLAUDE_CODE_SUBAGENT_MODEL || "",
+    model: options.model || "",
+  }));
+  return {
+    async initializationResult() {
+      return { commands: [] };
+    },
+    async *[Symbol.asyncIterator]() {},
+    close() {},
+  };
+}
+`
+	stageManagedClaudeSDK(t, state, node, sdkBody)
+	cwd := t.TempDir()
+	home := filepath.Join(state, "profile-home")
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := &runtime{
+		subscription: false,
+		config: configuration{
+			Endpoint: "https://gateway.example/v1",
+			Model:    "gemini-4-neon",
+			Key:      "sk-test",
+		},
+		ready: domain.Readiness{
+			HarnessID:   "profile-gemini",
+			State:       domain.RuntimeReady,
+			Models:      []domain.Model{{ID: "gemini-4-neon"}},
+			Permissions: []string{permissionDefault},
+		},
+		binary:    "/usr/bin/true",
+		node:      filepath.Join(state, "agent-runtimes", "claude-sdk-node", "22.23.5", "node-v22.23.5-darwin-arm64", "bin", "node"),
+		sdk:       filepath.Join(state, "agent-runtimes", "claude-agent-sdk", "0.3.312", "package", "sdk.mjs"),
+		env:       []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")},
+		home:      home,
+		done:      make(chan struct{}),
+		approvals: map[string]approval{},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sess := domain.Session{
+		ID:      "sess-api-1",
+		Context: domain.LaunchContext{CWD: cwd},
+		Config:  domain.RunConfig{Model: "gemini-4-neon", Permission: permissionDefault},
+	}
+	if _, err := r.Create(ctx, sess); err != nil {
+		t.Fatalf("Create API profile runtime: %v", err)
+	}
+	defer r.Close(context.Background())
+
+	raw, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("read captured env: %v", err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_SMALL_FAST_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+	} {
+		if got[key] != "gemini-4-neon" {
+			t.Fatalf("expected %s=gemini-4-neon, got %q (all=%+v)", key, got[key], got)
+		}
+	}
+}
+
 func TestSubscriptionAuthFailureDistinguishes403AndEmitsQuotaPush(t *testing.T) {
 	var events []domain.Event
 	now := time.Now().UTC()

@@ -454,6 +454,15 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		})
 		export = append(export, "CLAUDE_CONFIG_DIR="+r.home, "ANTHROPIC_BASE_URL="+endpoint, "ANTHROPIC_API_KEY="+token,
 			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
+		if r.config.Model != "" {
+			export = append(export,
+				"ANTHROPIC_DEFAULT_OPUS_MODEL="+r.config.Model,
+				"ANTHROPIC_DEFAULT_SONNET_MODEL="+r.config.Model,
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL="+r.config.Model,
+				"ANTHROPIC_SMALL_FAST_MODEL="+r.config.Model,
+				"CLAUDE_CODE_SUBAGENT_MODEL="+r.config.Model,
+			)
+		}
 	}
 	ctxWindow := r.effectiveContextWindow(s.Config.Model)
 	if ctxWindow > 0 {
