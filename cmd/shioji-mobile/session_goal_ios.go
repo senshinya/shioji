@@ -51,6 +51,57 @@ func goalElapsed(seconds int64) string {
 	return fmt.Sprintf("%d 秒", max(seconds, 0))
 }
 
+func mobileGoalElapsedTick(elapsed time.Duration) time.Duration {
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed >= time.Hour {
+		rem := time.Minute - elapsed%time.Minute
+		if rem < time.Millisecond {
+			rem = time.Millisecond
+		}
+		return rem
+	}
+	return mobileNextSecondTick(elapsed)
+}
+
+type mobileGoalElapsedAnchor struct {
+	id          string
+	createdAt   int64
+	objective   string
+	state       domain.GoalState
+	baseSeconds int64
+	observedAt  time.Time
+}
+
+func (a *mobileApp) mobileGoalLiveOrigin(c *ui.Context, s domain.Session, goal domain.Goal, anchor *mobileGoalElapsedAnchor) (time.Time, bool) {
+	if !goal.Active() {
+		*anchor = mobileGoalElapsedAnchor{}
+		return time.Time{}, false
+	}
+	base := max(goal.ElapsedSeconds, int64(0))
+	if goal.Managed() {
+		turns := a.model.Details[s.ID].Turns
+		for i := len(turns) - 1; i >= 0; i-- {
+			if turns[i].Status.Active() && turns[i].StartedAt != nil && !turns[i].StartedAt.IsZero() {
+				return turns[i].StartedAt.Add(-time.Duration(base) * time.Second), true
+			}
+		}
+	}
+	if anchor.observedAt.IsZero() || anchor.id != goal.ID || anchor.createdAt != goal.CreatedAt ||
+		anchor.objective != goal.Objective || anchor.state != goal.State || anchor.baseSeconds != base {
+		*anchor = mobileGoalElapsedAnchor{
+			id:          goal.ID,
+			createdAt:   goal.CreatedAt,
+			objective:   goal.Objective,
+			state:       goal.State,
+			baseSeconds: base,
+			observedAt:  c.Now(),
+		}
+	}
+	return anchor.observedAt.Add(-time.Duration(anchor.baseSeconds) * time.Second), true
+}
+
 func goalContinuation(c *ui.Context, name string) {
 	if name == "" {
 		name = "目标自动续跑"
@@ -94,8 +145,9 @@ func (a *mobileApp) canResumeGoal(s domain.Session) bool {
 }
 
 type mobileGoalPresence struct {
-	goal   domain.Goal
-	height float32
+	goal        domain.Goal
+	height      float32
+	clockAnchor mobileGoalElapsedAnchor
 }
 
 func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Session) {
@@ -189,7 +241,19 @@ func (a *mobileApp) goalControl(c *ui.Context, parent *mygo.Window, s domain.Ses
 						oneLine(scope, status, captionTextSize, tint).Shrink(0).PassThrough()
 						oneLine(scope, goal.Objective, controlTextSize, p.ink).Grow(1).MinWidth(0).Ellipsis("…").PassThrough()
 					})
-					oneLine(scope.Key("elapsed"), goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).Shrink(0)
+					if active {
+						if origin, live := a.mobileGoalLiveOrigin(c, s, *goal, &presenceState.clockAnchor); live {
+							font := mobileStatusFont(c, captionTextSize)
+							mobileLiveClock(scope.Key("elapsed"), font, p.secondary, true, func(now time.Time) (string, time.Duration) {
+								d := max(time.Duration(0), now.Sub(origin))
+								return goalElapsed(int64(d / time.Second)), mobileGoalElapsedTick(d)
+							})
+						} else {
+							oneLine(scope.Key("elapsed"), goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
+						}
+					} else {
+						oneLine(scope.Key("elapsed"), goalElapsed(goal.ElapsedSeconds), captionTextSize, p.secondary).FontFeatures("tnum").Shrink(0)
+					}
 					if canControl && (goal.Active() || goal.CanResume()) {
 						name, control := "暂停", domain.PauseGoal
 						if !goal.Active() {

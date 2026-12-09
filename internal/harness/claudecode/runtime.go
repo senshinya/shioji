@@ -1370,10 +1370,16 @@ func (r *runtime) processFrame(in frame) error {
 					Presentation: "compaction", Name: "上下文已压缩", Status: "completed", Final: true, SystemNotice: notice}, false)
 			}
 		case "api_retry":
+			var retryAt *time.Time
+			if in.RetryDelayMS > 0 {
+				at := time.Now().UTC().Add(time.Duration(in.RetryDelayMS) * time.Millisecond)
+				retryAt = &at
+			}
 			t.turn.Retry = &domain.TurnRetry{
 				Attempt:     in.RetryAttempt,
 				MaxAttempts: in.MaxRetries,
 				DelayMS:     in.RetryDelayMS,
+				RetryAt:     retryAt,
 				Reason:      boundedText(r.redact(in.Reason), 512),
 			}
 			turnSnapshot := t.turn

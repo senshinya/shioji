@@ -50,6 +50,9 @@ const (
 )
 
 func goalElapsed(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
 	if seconds >= 3600 {
 		return fmt.Sprintf("%d 小时 %d 分", seconds/3600, seconds%3600/60)
 	}
@@ -57,6 +60,57 @@ func goalElapsed(seconds int64) string {
 		return fmt.Sprintf("%d 分 %d 秒", seconds/60, seconds%60)
 	}
 	return fmt.Sprintf("%d 秒", seconds)
+}
+
+func goalElapsedTick(elapsed time.Duration) time.Duration {
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed >= time.Hour {
+		rem := time.Minute - elapsed%time.Minute
+		if rem < time.Millisecond {
+			rem = time.Millisecond
+		}
+		return rem
+	}
+	return nextSecondTick(elapsed)
+}
+
+type goalElapsedAnchor struct {
+	id          string
+	createdAt   int64
+	objective   string
+	state       domain.GoalState
+	baseSeconds int64
+	observedAt  time.Time
+}
+
+func (v *View) goalLiveOrigin(c *n.Context, session domain.Session, goal domain.Goal, anchor *goalElapsedAnchor) (time.Time, bool) {
+	if !goal.Active() {
+		*anchor = goalElapsedAnchor{}
+		return time.Time{}, false
+	}
+	base := max(goal.ElapsedSeconds, int64(0))
+	if goal.Managed() {
+		turns := v.Model.Details[session.ID].Turns
+		for i := len(turns) - 1; i >= 0; i-- {
+			if turns[i].Status.Active() && turns[i].StartedAt != nil && !turns[i].StartedAt.IsZero() {
+				return turns[i].StartedAt.Add(-time.Duration(base) * time.Second), true
+			}
+		}
+	}
+	if anchor.observedAt.IsZero() || anchor.id != goal.ID || anchor.createdAt != goal.CreatedAt ||
+		anchor.objective != goal.Objective || anchor.state != goal.State || anchor.baseSeconds != base {
+		*anchor = goalElapsedAnchor{
+			id:          goal.ID,
+			createdAt:   goal.CreatedAt,
+			objective:   goal.Objective,
+			state:       goal.State,
+			baseSeconds: base,
+			observedAt:  c.Now(),
+		}
+	}
+	return anchor.observedAt.Add(-time.Duration(anchor.baseSeconds) * time.Second), true
 }
 
 func goalStatusLabel(state domain.GoalState) string {
@@ -81,6 +135,7 @@ func goalStatusLabel(state domain.GoalState) string {
 type goalRowMotion struct {
 	goal         domain.Goal
 	actionsShown float32
+	clockAnchor  goalElapsedAnchor
 }
 
 // sessionGoal reports whether the dock still needs to cover history behind the row.
@@ -167,8 +222,21 @@ func (v *View) goalRow(c *n.Context, t *n.Theme, session domain.Session, key app
 		})
 		// Align the rightmost label with the composer while letting its hover surface extend past the text guide.
 		n.Row(c).Shrink(0).MarginEnd(-goalActionInset).AlignItems(n.Center).Children(func() {
-			n.Text(c, goalElapsed(goal.ElapsedSeconds)).FontSize(12).FixedLineHeight(goalLineHeight).FontFeatures("tnum").
-				TextColor(t.TextMuted).Shrink(0).MarginEnd(goalActionInset)
+			if active {
+				if origin, live := v.goalLiveOrigin(c, session, goal, &state.clockAnchor); live {
+					clockFont := n.Font{Family: t.Font, Size: 12, Weight: 400, Features: "tnum"}
+					liveClockText(rowContext.Key("elapsed-live"), clockFont, goalLineHeight, t.TextMuted, true, "秒", func(now time.Time) (string, time.Duration) {
+						d := max(time.Duration(0), now.Sub(origin))
+						return goalElapsed(int64(d / time.Second)), goalElapsedTick(d)
+					}).MarginEnd(goalActionInset)
+				} else {
+					n.Text(c, goalElapsed(goal.ElapsedSeconds)).FontSize(12).FixedLineHeight(goalLineHeight).FontFeatures("tnum").
+						TextColor(t.TextMuted).Shrink(0).MarginEnd(goalActionInset)
+				}
+			} else {
+				n.Text(c, goalElapsed(goal.ElapsedSeconds)).FontSize(12).FixedLineHeight(goalLineHeight).FontFeatures("tnum").
+					TextColor(t.TextMuted).Shrink(0).MarginEnd(goalActionInset)
+			}
 			if canResume {
 				if goalButton(rowContext.Key("resume"), t, "恢复", !controllable || resumeDisabled).Clicked() && active {
 					v.controlGoal(key, session, domain.ResumeGoal)

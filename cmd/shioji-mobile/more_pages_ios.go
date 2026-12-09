@@ -274,16 +274,12 @@ func (a *mobileApp) workRow(c *ui.Context, parent *mygo.Window, sid string, requ
 			}
 		}
 	}
-	duration := ""
-	if work.DurationMS != nil {
-		duration = mobileElapsed(*work.DurationMS)
-	} else if work.StartedAt != nil && !work.StartedAt.IsZero() {
-		if work.CompletedAt != nil {
-			duration = mobileElapsed(work.CompletedAt.Sub(*work.StartedAt).Milliseconds())
-		} else if active {
-			elapsed := max(0, c.Now().Sub(*work.StartedAt))
-			duration = mobileElapsed(elapsed.Milliseconds())
-			c.After(time.Second - elapsed%time.Second)
+	staticDuration := ""
+	if !active {
+		if work.DurationMS != nil {
+			staticDuration = mobileElapsed(*work.DurationMS)
+		} else if work.StartedAt != nil && !work.StartedAt.IsZero() && work.CompletedAt != nil {
+			staticDuration = mobileElapsed(work.CompletedAt.Sub(*work.StartedAt).Milliseconds())
 		}
 	}
 	row := mobileButton(c, work.Title, func() { a.openWork(parent, sid, work) }).FillWidth().MinWidth(0).
@@ -318,8 +314,14 @@ func (a *mobileApp) workRow(c *ui.Context, parent *mygo.Window, sid string, requ
 				}
 				metadata.Children(func() {
 					oneLine(c, title, captionTextSize, titleInk).Grow(1).FixedLineHeight(mobileStatusLineHeight(font)).PassThrough()
-					if duration != "" {
-						oneLine(c, strings.ReplaceAll(duration, " ", ""), captionTextSize-1, durationInk).
+					if origin, live := mobileWorkLiveOrigin(c, metadata, work, active); live {
+						clockFont := ui.Font{Family: "Menlo", Size: (captionTextSize - 1) * c.Preferences().TextScale, Features: "tnum"}
+						mobileLiveClock(c.Key("duration"), clockFont, durationInk, true, func(now time.Time) (string, time.Duration) {
+							d := max(time.Duration(0), now.Sub(origin))
+							return strings.ReplaceAll(mobileElapsed(d.Milliseconds()), " ", ""), mobileNextSecondTick(d)
+						}).PassThrough()
+					} else if staticDuration != "" {
+						oneLine(c, strings.ReplaceAll(staticDuration, " ", ""), captionTextSize-1, durationInk).
 							Font("Menlo").FontFeatures("tnum").Shrink(0).PassThrough()
 					}
 				})
@@ -346,6 +348,29 @@ func (a *mobileApp) workRow(c *ui.Context, parent *mygo.Window, sid string, requ
 			transcriptSymbol(c, rightSymbol, title, font, 12, p.secondary)
 		})
 	})
+}
+
+type mobileWorkDurationAnchor struct {
+	id         string
+	durationMS int64
+	observedAt time.Time
+}
+
+func mobileWorkLiveOrigin(c *ui.Context, host ui.Element, work domain.WorkActivity, active bool) (time.Time, bool) {
+	if !active {
+		return time.Time{}, false
+	}
+	if work.StartedAt != nil && !work.StartedAt.IsZero() {
+		return *work.StartedAt, true
+	}
+	if work.DurationMS != nil {
+		anchor := ui.Local(host, "mobile-work-duration-anchor", func() mobileWorkDurationAnchor { return mobileWorkDurationAnchor{} })
+		if anchor.observedAt.IsZero() || anchor.id != work.ID || anchor.durationMS != *work.DurationMS {
+			*anchor = mobileWorkDurationAnchor{id: work.ID, durationMS: *work.DurationMS, observedAt: c.Now()}
+		}
+		return anchor.observedAt.Add(-time.Duration(max(anchor.durationMS, int64(0))) * time.Millisecond), true
+	}
+	return time.Time{}, false
 }
 
 func workStateName(state string) string {
@@ -465,9 +490,14 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 					live := a.model.Connected && (current.State == "running" || current.State == "starting")
 					mobileProgressRow(c, workStateName(current.State), current.StartedAt, live, func(sweep *mobileToolSweep) {
 						switch {
+						case live && current.StartedAt != nil && !current.StartedAt.IsZero():
+							mobileClock(c, *current.StartedAt, nil, mobileStatusFont(c, captionTextSize), sweep)
+						case live && current.DurationMS != nil:
+							origin, _ := mobileWorkLiveOrigin(c, c.Root(), current, true)
+							mobileClock(c, origin, nil, mobileStatusFont(c, captionTextSize), sweep)
 						case current.DurationMS != nil:
 							sweep.caption(c.Key("duration"), mobileElapsed(*current.DurationMS), ui.ContentTransition{})
-						case current.StartedAt != nil && !current.StartedAt.IsZero() && (live || current.CompletedAt != nil && !current.CompletedAt.IsZero()):
+						case current.StartedAt != nil && !current.StartedAt.IsZero() && current.CompletedAt != nil && !current.CompletedAt.IsZero():
 							mobileClock(c, *current.StartedAt, current.CompletedAt, mobileStatusFont(c, captionTextSize), sweep)
 						}
 					})
@@ -486,13 +516,30 @@ func (a *mobileApp) openWork(parent *mygo.Window, sid string, work domain.WorkAc
 				if current.TotalTokens != nil && *current.TotalTokens > 0 {
 					meta = append(meta, mobileFormatCompactTokens(*current.TotalTokens)+" tokens")
 				}
-				if current.DurationMS != nil {
+				hasLiveDuration := liveWork && (current.StartedAt != nil && !current.StartedAt.IsZero() || current.DurationMS != nil)
+				if !hasLiveDuration && current.DurationMS != nil {
 					meta = append(meta, strings.ReplaceAll(mobileElapsed(*current.DurationMS), " ", ""))
 				}
-				if len(meta) > 0 || current.SourceItemID != "" {
-					ui.Row(c.Key("work-meta")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 4).Children(func() {
-						if len(meta) > 0 {
-							oneLine(c, strings.Join(meta, " · "), captionTextSize, palette(c).secondary).FontFeatures("tnum").Grow(1)
+				if len(meta) > 0 || hasLiveDuration || current.SourceItemID != "" {
+					metaRow := ui.Row(c.Key("work-meta")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(0, 0, 4)
+					metaRow.Children(func() {
+						if len(meta) > 0 || hasLiveDuration {
+							ui.Row(c.Key("work-meta-values")).AlignItems(ui.Baseline).Grow(1).MinWidth(0).Wrap().Children(func() {
+								if len(meta) > 0 {
+									prefix := strings.Join(meta, " · ")
+									if hasLiveDuration {
+										prefix += " · "
+									}
+									oneLine(c, prefix, captionTextSize, palette(c).secondary).FontFeatures("tnum")
+								}
+								if hasLiveDuration {
+									origin, _ := mobileWorkLiveOrigin(c, metaRow, current, true)
+									mobileLiveClock(c.Key("work-meta-duration"), mobileStatusFont(c, captionTextSize), palette(c).secondary, false, func(now time.Time) (string, time.Duration) {
+										d := max(time.Duration(0), now.Sub(origin))
+										return strings.ReplaceAll(mobileElapsed(d.Milliseconds()), " ", ""), mobileNextSecondTick(d)
+									})
+								}
+							})
 						} else {
 							ui.Spacer(c)
 						}

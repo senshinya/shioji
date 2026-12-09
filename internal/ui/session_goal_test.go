@@ -703,8 +703,12 @@ func TestGoalActiveActionsSlideInOnHover(t *testing.T) {
 	}
 	tester.Move(300, 48)
 	tester.Advance(time.Second)
-	if final, _ := tester.Find("6 分 22 秒"); final != elapsed || has("清除") || has("暂停") {
-		t.Fatal("the running goal did not return to its resting alignment")
+	final, foundFinal := tester.Find("6 分 23 秒")
+	if !foundFinal {
+		final, foundFinal = tester.Find("6 分 24 秒")
+	}
+	if !foundFinal || final != elapsed || has("清除") || has("暂停") {
+		t.Fatalf("the running goal did not tick locally and return to its resting alignment: want rect %v, got %v (found=%v texts=%v)", elapsed, final, foundFinal, tester.Texts())
 	}
 }
 

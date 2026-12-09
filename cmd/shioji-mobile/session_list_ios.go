@@ -868,31 +868,33 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 					muted := a.splitRoot().preferences.SessionMuted(session.ID)
 					trailingText := item.dateLabel
 					trailingColor := p.secondary
+					var liveSince time.Time
+					hasLiveElapsed := false
 					if item.requests > 0 {
 						trailingText = "待确认"
 						trailingColor = p.warning
-					} else if active && !item.updatedAt.IsZero() {
-						d := row.Now().Sub(item.updatedAt)
-						if d < 0 {
-							d = 0
-						}
-						row.After(time.Second)
-						sec := int(d.Seconds())
-						if sec >= 3600 {
-							trailingText = fmt.Sprintf("%d:%02d:%02d", sec/3600, (sec%3600)/60, sec%60)
-						} else {
-							trailingText = fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+					} else if active {
+						if since, ok := a.mobileSessionElapsedStart(session, item.updatedAt); ok {
+							liveSince = since
+							hasLiveElapsed = true
+							trailingText = ""
 						}
 					} else if failed {
 						trailingText = "失败"
 						trailingColor = p.diffRemoved
 					}
-					if muted || trailingText != "" {
+					if muted || trailingText != "" || hasLiveElapsed {
 						ui.Row(row.Key("session-meta-right")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
 							if muted {
 								ui.Icon(row, bellOffSymbol).Size(12, 12).TextColor(p.secondary.Alpha(.75)).PassThrough()
 							}
-							if trailingText != "" {
+							if hasLiveElapsed {
+								clockFont := mobileStatusFont(row, captionTextSize)
+								mobileLiveClock(row.Key("session-elapsed"), clockFont, trailingColor, true, func(now time.Time) (string, time.Duration) {
+									d := max(time.Duration(0), now.Sub(liveSince))
+									return mobileFormatSidebarElapsed(d), mobileNextSecondTick(d)
+								}).PassThrough()
+							} else if trailingText != "" {
 								oneLine(row, trailingText, captionTextSize, trailingColor).FontFeatures("tnum").Shrink(0)
 							}
 						})
@@ -927,6 +929,31 @@ func (a *mobileApp) sessionRow(c *ui.Context, menu *contextMenuFrame, item mobil
 		return draw()
 	}
 	return ui.Box(row.Key("row-controls")).FillWidth().Children(func() { draw() })
+}
+
+func (a *mobileApp) mobileSessionElapsedStart(s domain.Session, fallback time.Time) (time.Time, bool) {
+	checkTurns := func(turns []domain.Turn) time.Time {
+		for i := len(turns) - 1; i >= 0; i-- {
+			turn := turns[i]
+			if turn.StartedAt != nil && !turn.StartedAt.IsZero() && (turn.Status.Active() || turn.CompletedAt == nil) {
+				return *turn.StartedAt
+			}
+		}
+		return time.Time{}
+	}
+	if d, ok := a.model.Details[s.ID]; ok {
+		if started := checkTurns(d.Turns); !started.IsZero() {
+			return started, true
+		}
+	}
+	if dev := a.poolDevice(s.Context.DeviceID); dev != nil && dev.model != nil {
+		if d, ok := dev.model.Details[s.ID]; ok {
+			if started := checkTurns(d.Turns); !started.IsZero() {
+				return started, true
+			}
+		}
+	}
+	return fallback, !fallback.IsZero()
 }
 
 func pendingSessionDescription(value string, count int) string {

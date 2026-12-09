@@ -240,6 +240,14 @@ func turnStopNotice(c *n.Context, t *n.Theme, turn domain.Turn) {
 	})
 }
 
+type retryCountdownAnchor struct {
+	attempt     int
+	maxAttempts int
+	delayMS     int64
+	reason      string
+	deadline    time.Time
+}
+
 // turnRetryBanner renders a compact live retry indicator above/inside the active
 // turn footer while an automatic API retry is pending.
 func (v *View) turnRetryBanner(c *n.Context, t *n.Theme, turn domain.Turn) {
@@ -247,22 +255,56 @@ func (v *View) turnRetryBanner(c *n.Context, t *n.Theme, turn domain.Turn) {
 		return
 	}
 	retry := turn.Retry
-	label := "正在自动重试"
+	prefix := "正在自动重试"
 	if retry.Attempt > 0 && retry.MaxAttempts > 0 {
-		label = fmt.Sprintf("第 %d/%d 次重试", retry.Attempt, retry.MaxAttempts)
+		prefix = fmt.Sprintf("第 %d/%d 次重试", retry.Attempt, retry.MaxAttempts)
 	} else if retry.Attempt > 0 {
-		label = fmt.Sprintf("第 %d 次重试", retry.Attempt)
+		prefix = fmt.Sprintf("第 %d 次重试", retry.Attempt)
 	}
-	if retry.DelayMS > 0 {
-		label += " · " + formatCompactDurationMS(retry.DelayMS) + " 后"
-	}
-	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 	banner := n.Row(c.Key("turn-retry:"+turn.ID)).FillWidth().Gap(8).Padding(6, 10).
 		Background(t.Surface).Border(1, t.Border).Radius(requestRadius).AlignItems(n.Baseline).
-		Transition(fadeMotion(c, 160*time.Millisecond)).Label(label)
+		Transition(fadeMotion(c, 160*time.Millisecond))
+	var deadline time.Time
+	hasCountdown := false
+	if retry.RetryAt != nil && !retry.RetryAt.IsZero() {
+		deadline = *retry.RetryAt
+		hasCountdown = true
+	} else if retry.DelayMS > 0 {
+		anchor := n.Local(banner, "retry-deadline", func() retryCountdownAnchor { return retryCountdownAnchor{} })
+		if anchor.deadline.IsZero() || anchor.attempt != retry.Attempt || anchor.maxAttempts != retry.MaxAttempts ||
+			anchor.delayMS != retry.DelayMS || anchor.reason != retry.Reason {
+			*anchor = retryCountdownAnchor{
+				attempt:     retry.Attempt,
+				maxAttempts: retry.MaxAttempts,
+				delayMS:     retry.DelayMS,
+				reason:      retry.Reason,
+				deadline:    c.Now().Add(time.Duration(retry.DelayMS) * time.Millisecond),
+			}
+		}
+		deadline = anchor.deadline
+		hasCountdown = true
+	}
+	label := prefix
+	if hasCountdown {
+		cd, _ := formatRetryCountdown(deadline.Sub(c.Now()))
+		label += " · " + cd
+	}
+	banner.Label(label)
 	banner.Children(func() {
 		transcriptStatusDot(c, label, font, t.Warning, true)
-		n.Text(c, label).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.Text).SingleLine()
+		n.Row(c.Key("retry-status")).AlignItems(n.Baseline).Shrink(0).Children(func() {
+			textPrefix := prefix
+			if hasCountdown {
+				textPrefix += " · "
+			}
+			n.Text(c, textPrefix).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.Text).SingleLine()
+			if hasCountdown {
+				liveClockText(c.Key("retry-countdown"), font, 18, t.Text, false, "秒", func(now time.Time) (string, time.Duration) {
+					return formatRetryCountdown(deadline.Sub(now))
+				})
+			}
+		})
 		if reason := strings.TrimSpace(retry.Reason); reason != "" {
 			n.Text(c, reason).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…").Tooltip(reason)
 		}

@@ -346,10 +346,11 @@ type Answer struct {
 	Answers      map[string][]string `json:"answers,omitempty"`
 }
 type TurnRetry struct {
-	Attempt     int    `json:"attempt"`
-	MaxAttempts int    `json:"maxAttempts,omitempty"`
-	DelayMS     int64  `json:"delayMs,omitempty"`
-	Reason      string `json:"reason,omitempty"`
+	Attempt     int        `json:"attempt"`
+	MaxAttempts int        `json:"maxAttempts,omitempty"`
+	DelayMS     int64      `json:"delayMs,omitempty"`
+	RetryAt     *time.Time `json:"retryAt,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
 }
 type TurnFailure struct {
 	Class           string `json:"class,omitempty"` // quota_exhausted, validation_required, context_window, auth, rate_limit, network, refusal, error

@@ -564,14 +564,28 @@ func (a *mobileApp) openScheduleReceipt(parent *mygo.Window, task domain.Schedul
 		mobilePageBody(c, func() {
 			mobilePageContext(c, task.Name, a.workspace(task.WorkspaceID).Name, a.deviceName())
 			duration := ""
+			liveDuration := false
 			if !run.StartedAt.IsZero() && !run.FinishedAt.Before(run.StartedAt) {
 				duration = "用时 " + mobileElapsed(run.FinishedAt.Sub(run.StartedAt).Milliseconds())
+			} else if !run.StartedAt.IsZero() && run.FinishedAt.IsZero() &&
+				(run.State == domain.ScheduleRunning || run.State == domain.ScheduleStarting) {
+				liveDuration = true
 			}
 			source := "定时运行"
 			if run.Manual {
 				source = "手动运行"
 			}
-			mobileRow(c, scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, duration, infoSymbol, nil)
+			if liveDuration {
+				started := run.StartedAt
+				mobileRowContent(c, ui.Row(c).MinHeight(max(formRowHeight, mobileTapSize(c))), scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, infoSymbol, false, func() {
+					mobileLiveClock(c.Key("run-elapsed"), mobileStatusFont(c, captionTextSize), palette(c).secondary, true, func(now time.Time) (string, time.Duration) {
+						d := max(time.Duration(0), now.Sub(started))
+						return "用时 " + mobileElapsed(d.Milliseconds()), mobileNextSecondTick(d)
+					})
+				})
+			} else {
+				mobileRow(c, scheduleRunLabel(run.State), mobileScheduleDate(run.At, task.Zone)+" · "+source, duration, infoSymbol, nil)
+			}
 			if run.Error != "" {
 				mobileMessage(c, run.Error)
 			}

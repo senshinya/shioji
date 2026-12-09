@@ -156,8 +156,12 @@ func (v *View) scheduleHistoryRow(c *n.Context, t *n.Theme, g *schedulePageState
 		stamp += " · 手动运行"
 	}
 	meta := run.Error
+	liveDuration := false
 	if !run.StartedAt.IsZero() && run.FinishedAt.After(run.StartedAt) && meta == "" {
 		meta = fmt.Sprintf("持续 %s", run.FinishedAt.Sub(run.StartedAt).Round(time.Second))
+	} else if !run.StartedAt.IsZero() && run.FinishedAt.IsZero() && meta == "" &&
+		(run.State == domain.ScheduleRunning || run.State == domain.ScheduleStarting) {
+		liveDuration = true
 	}
 	switch run.SessionLink {
 	case "archived":
@@ -168,7 +172,19 @@ func (v *View) scheduleHistoryRow(c *n.Context, t *n.Theme, g *schedulePageState
 	draw := func() {
 		n.Column(c).Grow(1).MinWidth(0).Children(func() {
 			n.Text(c, stamp).FontSize(12).FixedLineHeight(18).SingleLine().Ellipsis("…")
-			if meta != "" {
+			if liveDuration {
+				started := run.StartedAt
+				metaFont := n.Font{Family: t.Font, Size: 11, Weight: 400, Features: "tnum"}
+				n.Row(c.Key("run-live-meta")).FillWidth().AlignItems(n.Baseline).Children(func() {
+					if meta != "" {
+						n.Text(c, meta+" · ").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+					}
+					liveClockText(c.Key("run-elapsed"), metaFont, 16, t.TextMuted, false, "秒", func(now time.Time) (string, time.Duration) {
+						d := max(time.Duration(0), now.Sub(started))
+						return fmt.Sprintf("持续 %s", d.Truncate(time.Second)), nextSecondTick(d)
+					})
+				})
+			} else if meta != "" {
 				n.Text(c, meta).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").TooltipWhenTruncated(meta)
 			}
 		})

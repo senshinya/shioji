@@ -247,8 +247,14 @@ func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
 		if kind == "quota" {
 			s := v.quickUI()
 			if !s.quotaPickerOpen {
-				if status := v.quickQuotaHeadingStatus(c.Now()); status != "" {
-					n.Text(c, status).FontSize(11).FixedLineHeight(quickHeadingControlSize).TextColor(t.TextMuted).Padding(0, 4).Shrink(0)
+				if loading, latest := v.quickQuotaHeadingStatusInfo(); loading {
+					n.Text(c, "刷新中…").FontSize(11).FixedLineHeight(quickHeadingControlSize).TextColor(t.TextMuted).Padding(0, 4).Shrink(0)
+				} else if !latest.IsZero() {
+					statusFont := n.Font{Family: t.Font, Size: 11, Weight: 400, Features: "tnum"}
+					liveClockText(c.Key("quota-heading-ago"), statusFont, quickHeadingControlSize, t.TextMuted, true, "前", func(now time.Time) (string, time.Duration) {
+						d := max(time.Duration(0), now.Sub(latest))
+						return formatRelativeAgo(d), nextRelativeAgoBoundary(d)
+					}).Padding(0, 4)
 				}
 			}
 			pickLabel := "管理展示的 Profile"

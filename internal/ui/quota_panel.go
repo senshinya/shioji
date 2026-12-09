@@ -135,8 +135,9 @@ func (v *View) syncQuotaScheduler(c *n.Context) {
 	}
 
 	// Compute the next wakeup needed for scheduled polls, backoff expiry,
-	// batch ceiling timeout, or visible countdown freshness.
-	nextDelay := 15 * time.Second
+	// or batch ceiling timeout. Visible countdown strings self-tick on the GPU
+	// at exact unit boundaries without rebuilding the view.
+	nextDelay := 60 * time.Second
 	shorten := func(d time.Duration) {
 		if d < time.Second {
 			d = time.Second
@@ -155,20 +156,10 @@ func (v *View) syncQuotaScheduler(c *n.Context) {
 			shorten(rem)
 		}
 		if !st.BackoffUntil.IsZero() && st.BackoffUntil.After(now) {
-			rem := st.BackoffUntil.Sub(now)
-			if rem <= 2*time.Minute {
-				shorten(time.Second)
-			} else {
-				shorten(rem)
-			}
+			shorten(st.BackoffUntil.Sub(now))
 		}
 		if !st.NextRefreshAt.IsZero() && st.NextRefreshAt.After(now) {
 			shorten(st.NextRefreshAt.Sub(now))
-		}
-		if st.Snapshot != nil {
-			if nearReset(st.Snapshot, now) {
-				shorten(time.Second)
-			}
 		}
 	}
 
@@ -185,35 +176,6 @@ func (v *View) syncQuotaScheduler(c *n.Context) {
 	}
 }
 
-func nearReset(snap *domain.QuotaSnapshot, now time.Time) bool {
-	if snap == nil {
-		return false
-	}
-	check := func(t *time.Time) bool {
-		if t == nil {
-			return false
-		}
-		d := t.Sub(now)
-		return d > 0 && d <= 2*time.Minute
-	}
-	for _, w := range snap.Windows {
-		if check(w.ResetAt) {
-			return true
-		}
-	}
-	for _, g := range snap.Groups {
-		for _, w := range g.Windows {
-			if check(w.ResetAt) {
-				return true
-			}
-		}
-	}
-	if snap.SpendLimit != nil && check(snap.SpendLimit.ResetAt) {
-		return true
-	}
-	return false
-}
-
 func (v *View) trackQuickQuotaHeight(c *n.Context, content n.Element, precedingHeight float32) {
 	s := v.quickUI()
 	invalidate := c.Services().Invalidate
@@ -228,27 +190,30 @@ func (v *View) trackQuickQuotaHeight(c *n.Context, content n.Element, precedingH
 	})
 }
 
-func (v *View) quickQuotaHeadingStatus(now time.Time) string {
+func (v *View) quickQuotaHeadingStatusInfo() (loading bool, latest time.Time) {
 	pm := v.persistenceModel()
 	prefs := pm.QuotaPanel.Normalized()
 	if len(prefs.Targets) == 0 {
-		return ""
+		return false, time.Time{}
 	}
-	anyLoading := false
-	var latest time.Time
 	for _, target := range prefs.Targets {
 		st := pm.QuotaState(target)
 		if st == nil {
 			continue
 		}
 		if st.Loading {
-			anyLoading = true
+			loading = true
 		}
 		if st.LastSuccessAt.After(latest) {
 			latest = st.LastSuccessAt
 		}
 	}
-	if anyLoading {
+	return loading, latest
+}
+
+func (v *View) quickQuotaHeadingStatus(now time.Time) string {
+	loading, latest := v.quickQuotaHeadingStatusInfo()
+	if loading {
 		return "刷新中…"
 	}
 	if !latest.IsZero() {
@@ -485,7 +450,6 @@ func (v *View) quickQuotaPicker(c *n.Context, t *n.Theme, pm *app.Model, prefs a
 }
 
 func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profiles []app.QuotaProfileDescriptor, tabLabels []string, tabHeight float32) {
-	now := c.Now()
 	content := n.Column(c.Key("quota-all-list")).FillWidth().Padding(2, 8, quickQuotaBottomInset, 8).Gap(2)
 	v.trackQuickQuotaHeight(c, content, tabHeight)
 	content.Children(func() {
@@ -508,8 +472,21 @@ func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profile
 						summary, summaryColor := quotaCompactSummary(t, desc, st)
 						n.Text(c, summary).FontSize(11).FontWeight(500).FixedLineHeight(18).TextColor(summaryColor).Shrink(0)
 					})
-					if sub := quotaCompactSubtitle(desc, st, now); sub != "" {
-						n.Text(c, sub).FontSize(10).FixedLineHeight(14).PaddingStart(32).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(sub)
+					if prefix, resetAt := quotaCompactSubtitleParts(desc, st); prefix != "" || resetAt != nil {
+						if resetAt == nil {
+							n.Text(c, prefix).FontSize(10).FixedLineHeight(14).PaddingStart(32).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(prefix)
+						} else {
+							rt := *resetAt
+							subFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
+							n.Row(c.Key("all-sub")).FillWidth().PaddingStart(32).AlignItems(n.Baseline).Children(func() {
+								if prefix != "" {
+									n.Text(c, prefix+" · ").FontSize(10).FixedLineHeight(14).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).TextColor(t.TextMuted).TooltipWhenTruncated(prefix)
+								}
+								liveClockText(c.Key("all-reset"), subFont, 14, t.TextMuted, false, "置", func(now time.Time) (string, time.Duration) {
+									return formatResetTime(rt, now), nextCountdownBoundary(rt.Sub(now))
+								})
+							})
+						}
 					}
 				})
 			})
@@ -651,7 +628,15 @@ func (v *View) quickQuotaErrorBar(c *n.Context, t *n.Theme, desc app.QuotaProfil
 		n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			n.Text(c, st.Error).FontSize(11).FixedLineHeight(15).TextColor(accent).TooltipWhenTruncated(st.Error)
 			if !st.BackoffUntil.IsZero() && st.BackoffUntil.After(now) {
-				n.Text(c, fmt.Sprintf("%s 后自动重试", formatCountdown(st.BackoffUntil.Sub(now)))).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted)
+				backoffAt := st.BackoffUntil
+				cdFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
+				liveClockText(c.Key("backoff-countdown"), cdFont, 14, t.TextMuted, false, "试", func(now time.Time) (string, time.Duration) {
+					rem := backoffAt.Sub(now)
+					if rem <= 0 {
+						return "即将自动重试", 0
+					}
+					return formatCountdown(rem) + " 后自动重试", nextCountdownBoundary(rem)
+				})
 			}
 		})
 		if desc.Connected && !desc.WorkerLegacy && !st.Unsupported {
@@ -722,10 +707,11 @@ func quotaWindowRow(c *n.Context, t *n.Theme, w domain.QuotaWindow, now time.Tim
 		n.Row(c).FillWidth().Height(16).Gap(6).AlignItems(n.Baseline).Children(func() {
 			n.Text(c, label).FontSize(11).FixedLineHeight(16).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(label)
 			if w.ResetAt != nil {
-				resetText := formatResetTime(*w.ResetAt, now)
-				if resetText != "" {
-					n.Text(c, resetText).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted).Shrink(0)
-				}
+				rt := *w.ResetAt
+				cdFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
+				liveClockText(c.Key("window-reset"), cdFont, 14, t.TextMuted, true, "置", func(now time.Time) (string, time.Duration) {
+					return formatResetTime(rt, now), nextCountdownBoundary(rt.Sub(now))
+				})
 			}
 			if hasPct {
 				n.Text(c, fmt.Sprintf("%d%%", int(math.Round(rem)))).FontSize(11).FontWeight(500).FixedLineHeight(16).TextColor(pctColor).Shrink(0)
@@ -755,9 +741,11 @@ func quotaSpendLimitRow(c *n.Context, t *n.Theme, spend *domain.QuotaSpendLimit,
 				n.Spacer(c).Grow(1)
 			}
 			if spend.ResetAt != nil {
-				if rt := formatResetTime(*spend.ResetAt, now); rt != "" {
-					n.Text(c, rt).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted).Shrink(0)
-				}
+				rt := *spend.ResetAt
+				cdFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
+				liveClockText(c.Key("spend-reset"), cdFont, 14, t.TextMuted, true, "置", func(now time.Time) (string, time.Duration) {
+					return formatResetTime(rt, now), nextCountdownBoundary(rt.Sub(now))
+				})
 			}
 			if spend.RemainingPercent != nil {
 				rem := *spend.RemainingPercent
@@ -919,18 +907,18 @@ func quotaCompactSummary(t *n.Theme, desc app.QuotaProfileDescriptor, st *app.Qu
 	return "正常", t.TextMuted
 }
 
-func quotaCompactSubtitle(desc app.QuotaProfileDescriptor, st *app.QuotaProfileState, now time.Time) string {
+func quotaCompactSubtitleParts(desc app.QuotaProfileDescriptor, st *app.QuotaProfileState) (prefix string, resetAt *time.Time) {
 	var parts []string
 	if desc.DeviceName != "" {
 		parts = append(parts, desc.DeviceName)
 	}
 	if st != nil && st.Error != "" {
 		parts = append(parts, "刷新失败")
-		return strings.Join(parts, " · ")
+		return strings.Join(parts, " · "), nil
 	}
 	if !desc.Connected {
 		parts = append(parts, "离线")
-		return strings.Join(parts, " · ")
+		return strings.Join(parts, " · "), nil
 	}
 	if st != nil && st.Snapshot != nil {
 		if w, group, ok := app.SnapshotTightestWindow(*st.Snapshot); ok {
@@ -938,13 +926,27 @@ func quotaCompactSubtitle(desc app.QuotaProfileDescriptor, st *app.QuotaProfileS
 				parts = append(parts, group)
 			}
 			if w.ResetAt != nil {
-				if rt := formatResetTime(*w.ResetAt, now); rt != "" {
-					parts = append(parts, rt)
-				}
+				rt := *w.ResetAt
+				resetAt = &rt
 			}
 		}
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, " · "), resetAt
+}
+
+func quotaCompactSubtitle(desc app.QuotaProfileDescriptor, st *app.QuotaProfileState, now time.Time) string {
+	prefix, resetAt := quotaCompactSubtitleParts(desc, st)
+	if resetAt == nil {
+		return prefix
+	}
+	rt := formatResetTime(*resetAt, now)
+	if rt == "" {
+		return prefix
+	}
+	if prefix == "" {
+		return rt
+	}
+	return prefix + " · " + rt
 }
 
 func formatCurrencyAmount(currency, amount string) string {

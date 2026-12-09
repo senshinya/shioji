@@ -237,9 +237,22 @@ func workTelemetrySummary(w domain.WorkActivity) string {
 	return strings.Join(parts, " · ")
 }
 
+func formatWorkDurationMS(ms int64) string {
+	if ms < 0 {
+		return ""
+	}
+	s := ms / 1000
+	if s >= 60 {
+		return fmt.Sprintf("%d分%02d秒", s/60, s%60)
+	}
+	return fmt.Sprintf("%d秒", s)
+}
+
 func workDuration(w domain.WorkActivity, now time.Time) string {
 	ms := int64(-1)
-	if w.DurationMS != nil {
+	if w.Active() && w.StartedAt != nil && !w.StartedAt.IsZero() {
+		ms = max(int64(0), now.Sub(*w.StartedAt).Milliseconds())
+	} else if w.DurationMS != nil {
 		ms = *w.DurationMS
 	} else if w.StartedAt != nil {
 		end := now
@@ -250,14 +263,30 @@ func workDuration(w domain.WorkActivity, now time.Time) string {
 		}
 		ms = end.Sub(*w.StartedAt).Milliseconds()
 	}
-	if ms < 0 {
-		return ""
+	return formatWorkDurationMS(ms)
+}
+
+type workDurationAnchor struct {
+	id         string
+	durationMS int64
+	observedAt time.Time
+}
+
+func workLiveOrigin(c *n.Context, host n.Element, w domain.WorkActivity) (time.Time, bool) {
+	if !w.Active() {
+		return time.Time{}, false
 	}
-	s := ms / 1000
-	if s >= 60 {
-		return fmt.Sprintf("%d分%02d秒", s/60, s%60)
+	if w.StartedAt != nil && !w.StartedAt.IsZero() {
+		return *w.StartedAt, true
 	}
-	return fmt.Sprintf("%d秒", s)
+	if w.DurationMS != nil {
+		anchor := n.Local(host, "work-duration-anchor", func() workDurationAnchor { return workDurationAnchor{} })
+		if anchor.observedAt.IsZero() || anchor.id != w.ID || anchor.durationMS != *w.DurationMS {
+			*anchor = workDurationAnchor{id: w.ID, durationMS: *w.DurationMS, observedAt: c.Now()}
+		}
+		return anchor.observedAt.Add(-time.Duration(max(anchor.durationMS, int64(0))) * time.Millisecond), true
+	}
+	return time.Time{}, false
 }
 func (v *View) sessionWorkBody(c *n.Context, t *n.Theme, kind string, all []domain.WorkActivity, width float32) {
 	p := v.workPanel(kind)
@@ -386,7 +415,12 @@ func (v *View) sessionWorkBody(c *n.Context, t *n.Theme, kind string, all []doma
 								n.Text(c, w.Title).Grow(1).MinWidth(0).SingleLine().FontSize(transcriptCaptionSize).FixedLineHeight(20).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
 								v.workRequestLink(c, t, w)
 							})
-							if duration := workDuration(w, c.Now()); duration != "" {
+							if origin, live := workLiveOrigin(c, metadata, w); live {
+								liveClockText(c.Key("work-duration"), n.Font{Family: "Menlo", Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}, 20, t.TextMuted, true, "秒", func(now time.Time) (string, time.Duration) {
+									d := max(time.Duration(0), now.Sub(origin))
+									return formatWorkDurationMS(d.Milliseconds()), nextSecondTick(d)
+								})
+							} else if duration := workDuration(w, c.Now()); duration != "" {
 								n.Text(c, duration).Font("Menlo").FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Numeric: true, Animation: animationPointer(c, 180*time.Millisecond)})
 							}
 						})
@@ -602,11 +636,25 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 		if w.TotalTokens != nil && *w.TotalTokens > 0 {
 			metadata = append(metadata, count(w.TotalTokens)+" tokens")
 		}
-		if duration := workDuration(w, c.Now()); duration != "" {
-			metadata = append(metadata, duration)
-		}
-		if len(metadata) > 0 {
-			n.Text(c, strings.Join(metadata, " · ")).FontSize(11).FontFeatures("tnum").FixedLineHeight(18).TextColor(t.TextMuted)
+		if w.Active() && (w.StartedAt != nil && !w.StartedAt.IsZero() || w.DurationMS != nil) {
+			metaRow := n.Row(c.Key("work-detail-meta:"+w.ID)).FillWidth().AlignItems(n.Baseline).Wrap()
+			origin, _ := workLiveOrigin(c, metaRow, w)
+			metaRow.Children(func() {
+				if len(metadata) > 0 {
+					n.Text(c, strings.Join(metadata, " · ")+" · ").FontSize(11).FontFeatures("tnum").FixedLineHeight(18).TextColor(t.TextMuted)
+				}
+				liveClockText(c.Key("work-detail-duration"), n.Font{Family: t.Font, Size: 11, Weight: 400, Features: "tnum"}, 18, t.TextMuted, false, "秒", func(now time.Time) (string, time.Duration) {
+					d := max(time.Duration(0), now.Sub(origin))
+					return formatWorkDurationMS(d.Milliseconds()), nextSecondTick(d)
+				})
+			})
+		} else {
+			if duration := workDuration(w, c.Now()); duration != "" {
+				metadata = append(metadata, duration)
+			}
+			if len(metadata) > 0 {
+				n.Text(c, strings.Join(metadata, " · ")).FontSize(11).FontFeatures("tnum").FixedLineHeight(18).TextColor(t.TextMuted)
+			}
 		}
 		prompt := w.Brief
 		if prompt == "" && kind == "agents" {

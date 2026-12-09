@@ -280,28 +280,63 @@ func mobileTurnStopNotice(c *ui.Context, turn domain.Turn) {
 	})
 }
 
+type mobileRetryCountdownAnchor struct {
+	attempt     int
+	maxAttempts int
+	delayMS     int64
+	reason      string
+	deadline    time.Time
+}
+
 func mobileTurnRetryBanner(c *ui.Context, retry *domain.TurnRetry) {
 	if retry == nil {
 		return
 	}
 	p := palette(c)
-	parts := []string{}
+	prefix := fmt.Sprintf("第 %d 次重试", max(1, retry.Attempt))
 	if retry.MaxAttempts > 0 {
-		parts = append(parts, fmt.Sprintf("第 %d/%d 次重试", max(1, retry.Attempt), retry.MaxAttempts))
-	} else {
-		parts = append(parts, fmt.Sprintf("第 %d 次重试", max(1, retry.Attempt)))
+		prefix = fmt.Sprintf("第 %d/%d 次重试", max(1, retry.Attempt), retry.MaxAttempts)
 	}
-	if retry.DelayMS > 0 {
-		parts = append(parts, mobileFormatCompactDuration(retry.DelayMS)+" 后")
+	banner := ui.Row(c.Key("turn-retry")).FillWidth().Gap(6).Padding(6, 10).Radius(panelRadius).
+		Background(p.panel).Border(1, p.line).AlignItems(ui.Center).Transition(mobilePanelTransition)
+	var deadline time.Time
+	hasCountdown := false
+	if retry.RetryAt != nil && !retry.RetryAt.IsZero() {
+		deadline = *retry.RetryAt
+		hasCountdown = true
+	} else if retry.DelayMS > 0 {
+		anchor := ui.Local(banner, "retry-deadline", func() mobileRetryCountdownAnchor { return mobileRetryCountdownAnchor{} })
+		if anchor.deadline.IsZero() || anchor.attempt != retry.Attempt || anchor.maxAttempts != retry.MaxAttempts ||
+			anchor.delayMS != retry.DelayMS || anchor.reason != retry.Reason {
+			*anchor = mobileRetryCountdownAnchor{
+				attempt:     retry.Attempt,
+				maxAttempts: retry.MaxAttempts,
+				delayMS:     retry.DelayMS,
+				reason:      retry.Reason,
+				deadline:    c.Now().Add(time.Duration(retry.DelayMS) * time.Millisecond),
+			}
+		}
+		deadline = anchor.deadline
+		hasCountdown = true
 	}
-	if reason := strings.TrimSpace(retry.Reason); reason != "" {
-		parts = append(parts, reason)
-	}
-	text := strings.Join(parts, " · ")
-	ui.Row(c.Key("turn-retry")).FillWidth().Gap(6).Padding(6, 10).Radius(panelRadius).
-		Background(p.panel).Border(1, p.line).AlignItems(ui.Center).Transition(mobilePanelTransition).Children(func() {
+	reason := strings.TrimSpace(retry.Reason)
+	banner.Children(func() {
 		ui.Icon(c.Key("icon"), refreshSymbol).Size(12, 12).TextColor(p.warning).Shrink(0).PassThrough()
-		label(c.Key("summary"), text, captionTextSize, p.warning).FontFeatures("tnum").Grow(1).MinWidth(0)
+		ui.Row(c.Key("summary")).Grow(1).MinWidth(0).AlignItems(ui.Baseline).Wrap().Children(func() {
+			textPrefix := prefix
+			if hasCountdown {
+				textPrefix += " · "
+			}
+			label(c.Key("prefix"), textPrefix, captionTextSize, p.warning).FontFeatures("tnum").Shrink(0)
+			if hasCountdown {
+				mobileLiveClock(c.Key("countdown"), mobileStatusFont(c, captionTextSize), p.warning, false, func(now time.Time) (string, time.Duration) {
+					return mobileFormatRetryCountdown(deadline.Sub(now))
+				})
+			}
+			if reason != "" {
+				label(c.Key("reason"), " · "+reason, captionTextSize, p.warning).Grow(1).MinWidth(0)
+			}
+		})
 	})
 }
 
