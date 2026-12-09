@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	inspectorMinWidth             = 280
+	inspectorMinWidth             = 312
 	inspectorMaxWidth             = 960
 	inspectorMinConversationWidth = 360
 )

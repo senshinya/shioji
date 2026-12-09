@@ -183,10 +183,10 @@ func TestInspectorOpensContinuouslyAndRespectsReducedMotion(t *testing.T) {
 	} {
 		for _, reduced := range []bool{false, true} {
 			m := layoutModel()
-			m.InspectorWidth = 280
+			m.InspectorWidth = inspectorMinWidth
 			m.Preferences.InterfaceZoom = layout.zoom
 			ui := n.NewTester(New(m, nil, "").View, layout.width, 900)
-			checkInspectorOpening(t, ui, layout.width, 280*layout.zoom, reduced)
+			checkInspectorOpening(t, ui, layout.width, inspectorMinWidth*layout.zoom, reduced)
 		}
 	}
 }
@@ -250,7 +250,7 @@ func TestInspectorReversesFromItsCurrentPosition(t *testing.T) {
 func TestNarrowInspectorSlidesFromWindowEdge(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
 		m := layoutModel()
-		m.InspectorWidth = 280
+		m.InspectorWidth = inspectorMinWidth
 		ui := n.NewTester(New(m, nil, "").View, 850, 900)
 		ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
 		m.Inspectors["s"] = true
@@ -261,12 +261,13 @@ func TestNarrowInspectorSlidesFromWindowEdge(t *testing.T) {
 		if math.Abs(float64(moving.W+moving.X-850)) > .5 || moving.H != 900 || moving.Y != 0 {
 			t.Fatalf("drawer resized its contents during entrance: %+v", moving)
 		}
-		if !reduced && moving.X <= 570 || reduced && moving.X != 570 {
+		settledX := float32(850 - inspectorMinWidth)
+		if !reduced && moving.X <= settledX || reduced && moving.X != settledX {
 			t.Fatalf("drawer does not follow the window edge / Reduce Motion: %+v", moving)
 		}
 		ui.Advance(220 * time.Millisecond)
 		settled, _ := ui.Find("更改侧栏")
-		if settled.X != 570 || settled.W != 280 {
+		if settled.X != settledX || settled.W != inspectorMinWidth {
 			t.Fatalf("drawer did not settle at its frozen bounds: %+v", settled)
 		}
 	}

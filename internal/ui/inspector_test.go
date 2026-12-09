@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 	"testing"
 	"time"
 )
@@ -209,9 +210,88 @@ func TestInspectorResizeBoundsInListAndFileViews(t *testing.T) {
 			ui.Release(x+2000, y)
 			ui.Advance(250 * time.Millisecond)
 			panel, _ = ui.Find("更改侧栏")
-			if panel.W != 280 {
+			if panel.W != inspectorMinWidth {
 				t.Fatal("resize lost minimum readable width", layout.width, file, panel)
 			}
 		}
+	}
+}
+
+func TestSidebarAndInspectorMinWidthHeaderButtonsUnclipped(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.WorkspaceFilesMinor
+	m.SidebarWidth = sidebarMinWidth
+	m.InspectorWidth = inspectorMinWidth
+	m.Inspectors["s"] = true
+	d := m.Details["s"]
+	d.Plan = &domain.Plan{
+		TurnID: "t1",
+		Steps:  []domain.PlanStep{{Text: "检查侧栏顶部按钮", Status: "in_progress"}},
+	}
+	m.Details["s"] = d
+
+	ui := n.NewTester(New(m, nil, "").View, 1280, 900)
+	ui.Advance(400 * time.Millisecond)
+
+	mustFind := func(label string) n.Rect {
+		t.Helper()
+		r, ok := ui.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+
+	// Left sidebar at sidebarMinWidth: all 5 topbar buttons remain full size, clear traffic lights,
+	// keep separation between left/right groups, and stay inside symmetric right outer margin.
+	leftButtons := []string{"收起侧栏", "后退", "前进", "搜索", "新建会话"}
+	leftRects := make([]n.Rect, len(leftButtons))
+	for i, label := range leftButtons {
+		r := mustFind(label)
+		if r.W != toolbarActionSize || r.H != toolbarActionSize {
+			t.Fatalf("left sidebar button %q squeezed/clipped: %+v", label, r)
+		}
+		leftRects[i] = r
+	}
+	if leftRects[0].X < 68 {
+		t.Fatalf("left sidebar collapse button overlaps traffic lights: %+v", leftRects[0])
+	}
+	for i := 1; i < len(leftRects); i++ {
+		if leftRects[i].X < leftRects[i-1].X+leftRects[i-1].W {
+			t.Fatalf("left sidebar buttons %q and %q overlap: %+v vs %+v", leftButtons[i-1], leftButtons[i], leftRects[i-1], leftRects[i])
+		}
+	}
+	if leftRects[3].X <= leftRects[2].X+leftRects[2].W {
+		t.Fatalf("left sidebar left/right button groups touch: %+v vs %+v", leftRects[2], leftRects[3])
+	}
+	if wantRight := sidebarMinWidth - 1 - sidebarTrailingInset; leftRects[4].X+leftRects[4].W != wantRight {
+		t.Fatalf("left sidebar rightmost button right edge = %.1f, want %.1f", leftRects[4].X+leftRects[4].W, wantRight)
+	}
+
+	// Right inspector at inspectorMinWidth with all 6 tabs and all 3 action buttons visible:
+	// none of the buttons may be clipped or squeezed.
+	panel := mustFind("更改侧栏")
+	if panel.W != inspectorMinWidth {
+		t.Fatalf("inspector width = %.1f, want %d", panel.W, inspectorMinWidth)
+	}
+	inspButtons := []string{"更改", "文件", "Todo", "子 Agent", "后台任务", "终端", "刷新更改", "临时放大宽度", "关闭更改侧栏"}
+	inspRects := make([]n.Rect, len(inspButtons))
+	for i, label := range inspButtons {
+		r := mustFind(label)
+		if r.W != toolbarActionSize || r.H != toolbarActionSize {
+			t.Fatalf("inspector header button %q squeezed/clipped: %+v (panel=%+v)", label, r, panel)
+		}
+		if r.X < panel.X || r.X+r.W > panel.X+panel.W-12+.5 {
+			t.Fatalf("inspector header button %q overflows panel margin: %+v (panel=%+v)", label, r, panel)
+		}
+		inspRects[i] = r
+	}
+	for i := 1; i < len(inspRects); i++ {
+		if inspRects[i].X < inspRects[i-1].X+inspRects[i-1].W {
+			t.Fatalf("inspector header buttons %q and %q overlap: %+v vs %+v", inspButtons[i-1], inspButtons[i], inspRects[i-1], inspRects[i])
+		}
+	}
+	if inspRects[6].X-inspRects[5].X-inspRects[5].W < 12 {
+		t.Fatalf("inspector header tab group and action group too close: %+v vs %+v", inspRects[5], inspRects[6])
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	sidebarMinWidth         float32 = 212
+	sidebarMinWidth         float32 = 224
 	sidebarMaxWidth         float32 = 380
 	sidebarCollapseDuration         = 220 * time.Millisecond
 	sidebarNeedsPreviewCap          = 3
