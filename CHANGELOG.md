@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-09
+
+[源码](https://github.com/senshinya/shioji/tree/v0.19.2) · [与上一正式版 v0.19.1 比较](https://github.com/senshinya/shioji/compare/v0.19.1...v0.19.2)
+
+### Changed
+
+- macOS 可从首页工作区菜单新建工作区或添加设备，也可直接从会话侧栏打开归档。按状态分组时，已完成但尚未打开的会话留在「待关注」中。
+- macOS 会话内嵌终端使用终端字号设置，并缩短首次打开的等待时间。
+- 三端的会话搜索集中匹配用户消息和回复正文，定位较早的结果时保持工具组原有的展开状态。思考摘要和相邻工具调用采用一致的分组规则，回复过程中展开或收起也更平滑。
+
+### Fixed
+
+- 修复 macOS 拖动检查器标签时闪烁，以及 Markdown 表格右上角操作按钮被裁切的问题。
+- Claude Code 的只读审查可读取其他仓库并运行沙箱内命令。内置团队 Skill 会通过 Shioji 派出受管子会话，保留委派追踪和回报。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。历史搜索、Claude Code 只读审查和内置团队 Skill 的改进随所属设备的执行服务更新。本版沿用协议 2.71 和 schema 19。
+
 ## [0.19.1] - 2026-12-09
 
 [源码](https://github.com/senshinya/shioji/tree/v0.19.1) · [与上一正式版 v0.19.0 比较](https://github.com/senshinya/shioji/compare/v0.19.0...v0.19.1)
