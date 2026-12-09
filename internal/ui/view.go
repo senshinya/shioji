@@ -774,17 +774,16 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 	bottomInset := float32(mainToolbarBottomInset)
 	sidebarCollapsed := v.parent == nil && v.splitRoot().Model.SidebarCollapsed
 	if sidebarCollapsed {
-		// Clear macOS traffic lights (right edge X=74, centerY=27) cleanly.
-		leftInset = 84
-		topInset = 13
-		bottomInset = mainToolbarHeight - topInset - toolbarActionSize
+		// Clear macOS traffic lights (WindowTrafficLightPosition {X:16, Y:16}, right edge X=68, centerY=22) cleanly
+		// while staying on the same mainWindowTopInset (8 DIP) line as the rest of the top bar.
+		leftInset = 78
 	}
 	targetRightInset := float32(24)
 	if m.SessionID != "" && !v.devices {
 		// Controls stop before the native scrollbar's independent gutter, and
 		// leave room for the collapsed top-right floating capsule rail.
 		if !m.Inspectors[m.SessionID] && !m.InspectorRailHidden && v.parent == nil {
-			targetRightInset = 58
+			targetRightInset = floatingRailClearance - conversationScrollbarGutter
 		} else {
 			targetRightInset = 18 - conversationScrollbarGutter
 		}
@@ -1623,7 +1622,6 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	var turns map[string]domain.Turn
 	var projection *transcriptProjection
 	detail.Items, rows, turns, projection = v.buildTranscriptProjection(c, detail, reopening, heldSteer)
-	v.positionHistoryTarget(state, rows)
 	if v.toolsAnimating {
 		c.AnimationFrame()
 	}
@@ -1718,6 +1716,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		return i == 0 || i == historyEndRow || hasNewer && i == len(rows)+1 || i > 0 && i <= len(rows) && rows[i-1].toolGap
 	}
 	state.FollowEnd = !hasNewer
+	v.positionHistoryTarget(state, rows)
 	v.positionWorkSource(c, state, rows)
 	v.anchorHistoryRows(c, state, rows)
 	v.anchorSentMessage(c, state, rows)

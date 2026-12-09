@@ -187,7 +187,7 @@ func saveReferenceAuditPNG(t *testing.T, tester *n.Tester, name string) {
 }
 
 // macViewWithTrafficLights wraps v.View with macOS AppKit's exact traffic-light
-// geometry at WindowTrafficLightPosition() ({X: 22, Y: 21}, diameter 12, pitch 20)
+// geometry at WindowTrafficLightPosition() ({X: 16, Y: 16}, diameter 12, pitch 20)
 // for headless macOS verification screenshots.
 func macViewWithTrafficLights(v *View) func(*n.Context) {
 	return func(c *n.Context) {
@@ -418,3 +418,102 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		saveReferenceAuditPNG(t, tester, "mac-device-profiles-colored-dark.png")
 	}
 }
+
+func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
+	m, v := buildReferenceAuditFixture(time.Now())
+	m.Inspectors[m.SessionID] = true
+	tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+	tester.SetScale(2)
+	tester.Advance(600 * time.Millisecond)
+
+	mustFind := func(label string) n.Rect {
+		t.Helper()
+		r, ok := tester.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+
+	collapse := mustFind("收起侧栏")
+	search := mustFind("搜索")
+	newSess := mustFind("新建会话")
+	scope := mustFind("筛选范围：全部设备")
+	wsMenu := mustFind("工作区菜单")
+	wsAdd := mustFind("创建工作区")
+	branch := mustFind("desktop-native-mygo")
+	inspTab := mustFind("更改")
+
+	// All three top bars (left sidebar, conversation toolbar, right inspector) and traffic lights share centerY=22 DIP.
+	pos := WindowTrafficLightPosition()
+	trafficCenterY := float32(pos.Y) + 6
+	for name, centerY := range map[string]float32{
+		"traffic-lights": trafficCenterY,
+		"sidebar-top":    collapse.Y + collapse.H/2,
+		"branch-picker":  branch.Y + branch.H/2,
+		"inspector-tab":  inspTab.Y + inspTab.H/2,
+	} {
+		if centerY < 21.5 || centerY > 22.5 {
+			t.Fatalf("%s centerY = %.1f, want 22.0", name, centerY)
+		}
+	}
+
+	// Row 1 and Row 2 right-edge action columns align exactly.
+	if newSess.X != wsAdd.X || newSess.X+newSess.W != wsAdd.X+wsAdd.W {
+		t.Fatalf("new-session %+v does not align with workspace-add %+v", newSess, wsAdd)
+	}
+	if search.X != wsMenu.X || search.X+search.W != wsMenu.X+wsMenu.W {
+		t.Fatalf("search %+v does not align with workspace-menu %+v", search, wsMenu)
+	}
+
+	// Row 2 scope button aligns its left edge with the list column (8 DIP) and matches toolbarActionSize height.
+	if scope.X != sidebarLeadingInset || scope.H != toolbarActionSize {
+		t.Fatalf("scope button bounds = %+v, want X=%d H=%d", scope, sidebarLeadingInset, toolbarActionSize)
+	}
+
+	// Left sidebar top bar must be draggable across its empty top/middle/side regions (not only the inner button row).
+	for _, pt := range [][2]float32{
+		{40, 4},    // top strip above traffic lights
+		{174, 4},   // top strip above buttons
+		{174, 22},  // spacer gap between nav-forward and search
+		{72, 22},   // gap between green traffic light and sidebar-collapse
+		{4, 22},    // leading edge of nav-top
+		{248, 22},  // trailing edge of nav-top (clear of 4px resize splitter)
+		{1140, 22}, // right inspector header empty region
+	} {
+		checkWindowDrag(t, tester, pt[0], pt[1], 1)
+	}
+
+	// Collapsing the inspector shows the floating rail with identical top and right margins (mainWindowTopInset = 8 DIP).
+	m.Inspectors[m.SessionID] = false
+	tester.Frame()
+	tester.Advance(600 * time.Millisecond)
+	rail := mustFind("检查器悬浮入口")
+	if rail.Y != mainWindowTopInset || 1280-(rail.X+rail.W) != mainWindowTopInset {
+		t.Fatalf("floating rail margins mismatch: bounds=%+v want top=right=%d", rail, mainWindowTopInset)
+	}
+
+	// Opening the in-conversation find bar clears the floating rail so its close button is fully unobstructed.
+	v.openConversationFind()
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	findBar := mustFind("会话内查找")
+	findClose := mustFind("关闭会话查找")
+	if findBar.X+findBar.W >= rail.X-4 || findClose.X+findClose.W >= rail.X-4 {
+		t.Fatalf("conversation find bar occluded by floating rail: findBar=%+v findClose=%+v rail=%+v", findBar, findClose, rail)
+	}
+	v.closeConversationFind()
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+
+	// Collapsing the sidebar keeps the conversation topbar buttons on the exact same Y=8..36 (centerY=22) line.
+	if err := tester.Click("收起侧栏"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(600 * time.Millisecond)
+	expand := mustFind("展开侧栏")
+	if expand.Y != mainWindowTopInset || expand.Y+expand.H/2 != 22 {
+		t.Fatalf("collapsed sidebar expand button bounds = %+v, want Y=%d centerY=22", expand, mainWindowTopInset)
+	}
+}
+

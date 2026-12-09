@@ -45,11 +45,12 @@ func TestSidebarNavigationColumnsShareVisibleAxes(t *testing.T) {
 			ui.SetScale(2)
 			ui.Advance(400 * time.Millisecond)
 
-			// Titlebar buttons sit at Y=13 aligned with macOS traffic lights.
+			// Titlebar buttons sit at mainWindowTopInset (8 DIP, centerY=22), aligned with
+			// macOS traffic lights ({X:16, Y:16}), the conversation toolbar, and the right inspector header.
 			for _, label := range []string{"收起侧栏", "后退", "前进", "搜索", "新建会话"} {
 				r, ok := ui.Find(label)
-				if !ok || math.Abs(float64(r.Y-13)) > .5 {
-					t.Fatalf("titlebar button %s misaligned: %+v", label, r)
+				if !ok || math.Abs(float64(r.Y-mainWindowTopInset)) > .5 {
+					t.Fatalf("titlebar button %s misaligned: %+v (want Y=%d)", label, r, mainWindowTopInset)
 				}
 			}
 

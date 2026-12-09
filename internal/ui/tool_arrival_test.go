@@ -322,8 +322,11 @@ func TestConversationToolbarDoesNotCoverPartOfTheTopScrollbar(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, dragging := range []bool{false, true} {
 			t.Run(fmt.Sprint(dark, "/", dragging), func(t *testing.T) {
-				_, ui := progressFollowFixture()
+				v, ui := progressFollowFixture()
+				// Isolate the conversation toolbar's scrollbar gutter from the optional right-edge floating rail.
+				v.Model.InspectorRailHidden = true
 				ui.SetDark(dark)
+				ui.Advance(time.Second)
 				ui.Scroll(1150, 300, 0, -10000)
 				ui.Frame()
 				// Newly measured virtual rows can correct the first estimated

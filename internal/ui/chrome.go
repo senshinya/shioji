@@ -46,25 +46,28 @@ var closeIcon = svg("M5 5l10 10M15 5L5 15")
 var branchIcon = designIcon("M6 3v12a4 4 0 0 0 8 0V8M6 5a2 2 0 1 0 0 .01M14 5a2 2 0 1 0 0 .01M6 18a2 2 0 1 0 0 .01")
 
 // WindowTrafficLightPosition is shared by the main and preference windows.
-func WindowTrafficLightPosition() *mygo.Point { return &mygo.Point{X: 22, Y: 21} }
+// Centered vertically with mainWindowTopInset(8) + toolbarActionSize(28)/2 = 22 DIP
+// (12 DIP diameter circles occupy Y=16..28, X=16..68, with the red button centered at X=22).
+func WindowTrafficLightPosition() *mygo.Point { return &mygo.Point{X: 16, Y: 16} }
 
 const (
-	mainToolbarHeight      = 48
-	transcriptStartInset   = mainToolbarHeight + mainWindowTopInset
-	mainWindowTopInset     = 8
-	toolbarActionSize      = 28
-	mainToolbarBottomInset = mainToolbarHeight - mainWindowTopInset - toolbarActionSize
-	mainPageTopInset       = 24
-	mainPageHeaderHeight   = mainPageTopInset + toolbarActionSize + mainToolbarBottomInset
-	sidebarHeaderTopInset  = 6
-	sidebarTitlebarHeight  = 28
-	sidebarHeaderGap       = 4
-	sidebarLeadingInset    = 8
-	sidebarTrailingInset   = 8
-	sidebarIconColumnWidth = 20
-	sidebarIconLabelGap    = 3
-	sidebarHeadingInset    = 6
-	sidebarMetadataInset   = 6
+	mainToolbarHeight        = 48
+	transcriptStartInset     = mainToolbarHeight + mainWindowTopInset
+	mainWindowTopInset       = 8
+	toolbarActionSize        = 28
+	mainToolbarBottomInset   = mainToolbarHeight - mainWindowTopInset - toolbarActionSize
+	mainPageTopInset         = 24
+	mainPageHeaderHeight     = mainPageTopInset + toolbarActionSize + mainToolbarBottomInset
+	sidebarHeaderTopInset    = 6
+	sidebarTitlebarHeight    = 28
+	sidebarHeaderGap         = 4
+	sidebarLeadingInset      = 8
+	sidebarTrailingInset     = 8
+	sidebarListTrailingInset = 4 + sidebarTrailingInset
+	sidebarIconColumnWidth   = 20
+	sidebarIconLabelGap      = 3
+	sidebarHeadingInset      = 6
+	sidebarMetadataInset     = 6
 )
 
 func navButton(c *n.Context, icon *n.SVG, label string, color n.Color) n.Element {

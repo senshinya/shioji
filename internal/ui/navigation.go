@@ -641,32 +641,42 @@ func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
 	viewportWidth, _ := c.Size()
 	maxW := min(sidebarMaxWidth, max(sidebarMinWidth, viewportWidth-420))
 	n.Column(c.Key("sidebar-shell")).Width(width).FillHeight().Shrink(0).Clip().Background(color).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-		// Inner container keeps target content width stable during collapse slide.
-		contentW := max(width, sidebarMinWidth)
+		// Inner container fills the exact space inside the 1px right border and keeps
+		// target content width stable during collapse slide.
+		contentW := max(width-1, sidebarMinWidth-1)
 		card := n.Column(c).Width(contentW).FillHeight()
 		card.Children(func() {
-			n.Column(c.Key("nav-top")).FillWidth().Padding(13, sidebarTrailingInset, 2, sidebarLeadingInset).Gap(4).Children(func() {
-				// Compact macOS titlebar row: vertically centered with WindowTrafficLightPosition (X=22, Y=21, centerY=27)
-				// and leaves 10px breathing room past the green Zoom button (right edge X=74).
-				n.Row(c).Height(sidebarTitlebarHeight).PaddingStart(76).Gap(2).AlignItems(n.Center).DragWindow().Children(func() {
-					if iconButton(c.Key("sidebar-collapse"), leftSidebarIcon, "收起侧栏").Clicked() {
-						v.toggleSidebarCollapsed()
-					}
-					if iconButton(c.Key("nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
-						v.navigateHistory(-1)
-					}
-					if iconButton(c.Key("nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
-						v.navigateHistory(1)
-					}
+			titleStart, titleGap := float32(68), float32(2)
+			if contentW < 235 {
+				titleStart, titleGap = 62, 0
+			}
+			n.Column(c.Key("nav-top")).FillWidth().Padding(mainWindowTopInset, sidebarListTrailingInset, 4, sidebarLeadingInset).Gap(4).DragWindow().Children(func() {
+				// Compact macOS titlebar row: shares mainWindowTopInset (8 DIP, centerY=22) with
+				// WindowTrafficLightPosition ({X:16, Y:16}, right edge X=68), the conversation
+				// toolbar, and the right inspector header; right edge aligns with list rows.
+				n.Row(c).FillWidth().Height(sidebarTitlebarHeight).PaddingStart(titleStart).AlignItems(n.Center).DragWindow().Children(func() {
+					n.Row(c).Gap(titleGap).AlignItems(n.Center).Children(func() {
+						if iconButton(c.Key("sidebar-collapse"), leftSidebarIcon, "收起侧栏").Clicked() {
+							v.toggleSidebarCollapsed()
+						}
+						if iconButton(c.Key("nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
+							v.navigateHistory(-1)
+						}
+						if iconButton(c.Key("nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
+							v.navigateHistory(1)
+						}
+					})
 					n.Spacer(c).Grow(1)
-					v.searchControl(c, t)
-					composeBtn := iconButton(c.Key("new-session"), composeSessionIcon, "新建会话")
-					if m.SessionID == "" && !v.devices && !v.schedulePageOpen() && (v.archive == nil || !v.archive.open) {
-						composeBtn.Background(t.SurfacePressed).TextColor(t.Text)
-					}
-					if composeBtn.Clicked() {
-						v.home()
-					}
+					n.Row(c).Gap(titleGap).AlignItems(n.Center).Children(func() {
+						v.searchControl(c, t)
+						composeBtn := iconButton(c.Key("new-session"), composeSessionIcon, "新建会话")
+						if m.SessionID == "" && !v.devices && !v.schedulePageOpen() && (v.archive == nil || !v.archive.open) {
+							composeBtn.Background(t.SurfacePressed).TextColor(t.Text)
+						}
+						if composeBtn.Clicked() {
+							v.home()
+						}
+					})
 				})
 			})
 			rows := v.navigationRows(c)
@@ -820,7 +830,7 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 				deviceIDs = append(deviceIDs, w.DeviceID)
 			}
 		}
-		n.Row(c).Height(32).Padding(6, 0, 0, 2).Gap(2).AlignItems(n.Center).Transform(shift).Children(func() {
+		n.Row(c).Height(32).Padding(4, 0, 0, 0).Gap(2).AlignItems(n.Center).Transform(shift).Children(func() {
 			label := "全部设备"
 			if wsID, ok := strings.CutPrefix(v.sidebarDeviceFilter, "ws:"); ok {
 				for _, w := range activeWorkspaces {
@@ -832,11 +842,14 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 			} else if v.sidebarDeviceFilter != "" {
 				label = m.DeviceName(v.sidebarDeviceFilter)
 			}
-			scopeBtn := control(c.Key("device-filter"), 6).Height(26).PaddingX(6).MinWidth(0).Shrink(1).Label("筛选范围：" + label).Children(func() {
-				n.Row(c).Gap(5).AlignItems(n.Center).MinWidth(0).Children(func() {
-					n.Icon(c, quickDeviceIcon).Size(13, 13).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
-					n.Text(c, label).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…")
-					n.Icon(c, disclosureDown).Size(10, 10).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+			scopeFont := n.Font{Family: t.Font, Size: 12, Weight: 500}
+			scopeBtn := control(c.Key("device-filter"), 6).Height(toolbarActionSize).PaddingX(6).MinWidth(0).Shrink(1).Label("筛选范围：" + label).Children(func() {
+				n.Row(c).Gap(7).AlignItems(n.Baseline).MinWidth(0).Children(func() {
+					inlineSymbol(c, quickDeviceIcon, label, scopeFont, 14, t.TextMuted).Width(16).TextAlign(n.Center).Role(n.RoleNone)
+					n.Row(c).Gap(4).AlignItems(n.Baseline).MinWidth(0).Shrink(1).Children(func() {
+						n.Text(c, label).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…")
+						inlineSymbol(c, disclosureDown, label, scopeFont, 10, t.TextMuted).Role(n.RoleNone)
+					})
 				})
 			})
 			scopeBtn.Menu(func(menu *n.Menu) {

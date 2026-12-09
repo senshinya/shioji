@@ -903,7 +903,11 @@ func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversatio
 		if v.findState().mode == findLocal {
 			top = 104
 		}
-		toast := n.Column(c.Key("toast:"+feedbackKey(message.Feedback))).Absolute().Right(16).Width(min(336, width-32)).Padding(8, 12).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 18, 0, n.RGBA(0, 0, 0, .08)).Gap(8).Label("弹出消息").Transition(fadeMotion(c, 180*time.Millisecond))
+		toastRight := float32(16)
+		if v.floatingInspectorRailVisible(width - v.resolvedSidebarWidth(width)) {
+			toastRight = floatingRailClearance
+		}
+		toast := n.Column(c.Key("toast:"+feedbackKey(message.Feedback))).Absolute().Right(toastRight).Width(min(336, max(200, width-toastRight-16))).Padding(8, 12).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 18, 0, n.RGBA(0, 0, 0, .08)).Gap(8).Label("弹出消息").Transition(fadeMotion(c, 180*time.Millisecond))
 		if c.Preferences().ReduceMotion {
 			toast.Top(toast.Jump("toast-top", top))
 		} else {

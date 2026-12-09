@@ -457,7 +457,13 @@ func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
 	if c.Preferences().ReduceMotion {
 		findTransition = fadeMotion(c, 60*time.Millisecond)
 	}
-	bar := n.Row(c.Key("conversation-find")).Absolute().Right(24).Top(56).Width(min(352, max(200, width-36))).Height(36).Padding(4, 6).Gap(6).AlignItems(n.Center).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 3, 10, 0, n.RGBA(0, 0, 0, .1)).Label("会话内查找").Transition(findTransition)
+	targetRight := float32(24)
+	if v.floatingInspectorRailVisible(width) {
+		targetRight = floatingRailClearance
+	}
+	bar := n.Row(c.Key("conversation-find")).Absolute().Top(56).Height(36).Padding(4, 6).Gap(6).AlignItems(n.Center).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 3, 10, 0, n.RGBA(0, 0, 0, .1)).Label("会话内查找").Transition(findTransition)
+	rightInset := bar.AnimateTo("find-right", targetRight, motionAnimation(c, inspectorMorphDuration))
+	bar.Right(rightInset).Width(min(352, max(200, width-rightInset-16)))
 	bar.Children(func() {
 		n.Icon(c, searchIcon).Size(14, 14).TextColor(t.TextMuted)
 		field := n.TextInputBase(c.Key("query"), &s.query).Grow(1).MinWidth(0).Height(26).Padding(0).FontSize(13).Label("在会话中查找").Placeholder("查找…")

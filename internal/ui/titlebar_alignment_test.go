@@ -26,10 +26,8 @@ func TestMainToolbarContentAlignsWithSidebarFrame(t *testing.T) {
 					}
 				}
 			}
-			const toolbarCenter = 22 // A 28 DIP control starting at the 8 DIP top inset.
-			const trafficLightCenter = 27
-			check(trafficLightCenter, "搜索", "收起侧栏", "新建会话")
-			check(toolbarCenter, "会话名称", "当前设备")
+			const toolbarCenter = 22 // A 28 DIP control starting at the 8 DIP top inset (shared with traffic lights at Y=16).
+			check(toolbarCenter, "搜索", "收起侧栏", "新建会话", "会话名称", "当前设备")
 			m.Inspectors["s"] = true
 			ui.Frame()
 			ui.Move(0, 0)
@@ -47,8 +45,7 @@ func TestMainToolbarContentAlignsWithSidebarFrame(t *testing.T) {
 				t.Fatal(err)
 			}
 			ui.Advance(time.Second)
-			check(trafficLightCenter, "搜索")
-			check(toolbarCenter, "当前设备")
+			check(toolbarCenter, "搜索", "当前设备")
 		})
 	}
 }

@@ -194,7 +194,7 @@ func TestNativeChromeUsesLabeledIconsAndCompactNavigationGap(t *testing.T) {
 	}
 	compose, _ := test.Find("新建会话")
 	search, _ := test.Find("搜索")
-	if math.Abs(float64(compose.Y-13)) > 1 || math.Abs(float64(compose.Y-search.Y)) > 1 {
+	if math.Abs(float64(compose.Y-mainWindowTopInset)) > 1 || math.Abs(float64(compose.Y-search.Y)) > 1 {
 		t.Errorf("titlebar geometry compose=%+v search=%+v", compose, search)
 	}
 	if !test.HasText("只读") {

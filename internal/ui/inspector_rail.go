@@ -138,6 +138,19 @@ func renderTabStatusDot(c *n.Context, key string, color n.Color, breathing bool)
 	})
 }
 
+const (
+	floatingRailWidth     float32 = 38
+	floatingRailEdgeInset float32 = mainWindowTopInset
+	// Reserve 8 DIP edge margin + 38 DIP rail width + 11 DIP breathing gap = 57 DIP.
+	floatingRailClearance float32 = floatingRailEdgeInset + floatingRailWidth + 11
+)
+
+func (v *View) floatingInspectorRailVisible(conversationWidth float32) bool {
+	m := v.Model
+	return m.SessionID != "" && !v.devices && v.workspaceEditor == nil && v.parent == nil &&
+		!m.Inspectors[m.SessionID] && !m.InspectorRailHidden && conversationWidth >= 640
+}
+
 // floatingInspectorRail renders the collapsed top-right vertical capsule rail.
 // During the open/close transition (0.01 < openProgress < 0.99), the capsule
 // shell smoothly dissolves while inspectorMorphOverlay flies each icon smoothly
@@ -172,7 +185,7 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 		shadowY, shadowBlur = 3, 8
 	}
 
-	railHost := n.Box(c.Key("inspector-floating-rail-host")).Absolute().Top(mainWindowTopInset).Right(20).Size(38, 0).PassThrough()
+	railHost := n.Box(c.Key("inspector-floating-rail-host")).Absolute().Top(floatingRailEdgeInset).Right(floatingRailEdgeInset).Size(floatingRailWidth, 0).PassThrough()
 	hideProgress := railHost.AnimateTo("rail-hidden", hideTarget, motionAnimation(c, 200*time.Millisecond))
 
 	railAlpha := shellVis * (1 - hideProgress)
@@ -183,7 +196,7 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 		}
 		radius := 19 - 7*min(1, openProgress*2)
 		rail := n.Column(c.Key("inspector-floating-rail")).
-			Absolute().Top(mainWindowTopInset).Right(20).Width(38).
+			Absolute().Top(floatingRailEdgeInset).Right(floatingRailEdgeInset).Width(floatingRailWidth).
 			Padding(6, 5).Gap(3).AlignItems(n.Center).
 			Radius(radius).Background(railSurface).Border(1, t.Border.Alpha(.85)).
 			Shadow(0, shadowY, shadowBlur, 0, railShadow).
@@ -259,7 +272,7 @@ func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, win
 	// Smooth cubic ease on top of the linear-to-eased progress for crisp arc choreography.
 	p := openProgress
 	// Exact start (vertical capsule rail) and end (horizontal inspector header) coordinates.
-	startX := windowWidth - 20 - 38 + 5 // right: 20 (clear of scrollbar gutter), railW: 38, innerPadX: 5
+	startX := windowWidth - float32(mainWindowTopInset) - 38 + 5 // right: mainWindowTopInset (8), railW: 38, innerPadX: 5
 	startBaseY := float32(mainWindowTopInset) + 6
 	endBaseX := windowWidth - panelWidth + 10
 	endY := float32(mainWindowTopInset)
@@ -346,7 +359,7 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 		// Unified icon-tab header bar aligned to exact mainWindowTopInset (8 DIP) matching
 		// the conversation toolbar top inset so buttons across both columns sit on the same line.
 		header := n.Row(c.Key("unified-insp-header")).FillWidth().Height(40).
-			Padding(mainWindowTopInset, 12, 4, 10).Gap(4).AlignItems(n.Center)
+			Padding(mainWindowTopInset, 12, 4, 10).Gap(4).AlignItems(n.Center).DragWindow()
 		header.Children(func() {
 			selectedIdx := max(0, slices.Index(views, selectedKind))
 			tabs := n.TabsBase(c.Key("unified-tabs"), &selectedIdx, len(views))
