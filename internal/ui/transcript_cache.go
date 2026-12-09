@@ -646,9 +646,6 @@ func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.It
 		v.contextAction() != nil || len(v.toolMotions) != 0 || v.hasQueuedSendPreview() {
 		return false
 	}
-	if s := v.findState(); s.mode == findPassive && s.target.id != "" && s.placement == findNeedsReveal {
-		return false
-	}
 	if a := v.toolArrivals; a == nil || a.session != m.SessionID || a.epoch != m.ConnectionEpoch ||
 		len(a.motions) != 0 || len(a.morphs) != 0 || len(a.keepStatus) != 0 || a.heldSteerTurn != "" || a.startingStatusKey != "" {
 		return false
@@ -701,7 +698,6 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 	orderedItems := withOrderedGoalContinuationItems(rawItems)
 	detail.Items = orderedItems
 	rows := v.transcriptRows(orderedItems)
-	rows = v.revealFindTarget(rows, reopening)
 	rows = v.contextRows(rows)
 	v.syncRunningGroup(c, rows, detail)
 	rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {

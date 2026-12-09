@@ -441,7 +441,7 @@ func TestToolTextAppendFadesOnlyTheNewBytes(t *testing.T) {
 	}
 }
 
-func TestAnimatedToolSummaryKeepsSearchHighlight(t *testing.T) {
+func TestAnimatedToolSummaryKeepsQuoteHighlight(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "tool", Kind: "tool", Presentation: "mcp", Name: "Result", Text: "Target marker", Final: true}}
@@ -451,9 +451,8 @@ func TestAnimatedToolSummaryKeepsSearchHighlight(t *testing.T) {
 	ui.Frame()
 	m.SetToolDisclosure("tool-group:s/tool", app.ToolOpenedAfterProse)
 	m.Collapsed["activity:s/tool"] = false
+	v.quoteHighlight = &quoteHighlightState{SessionID: "s", ItemID: "tool", Start: 7, End: 13, Until: time.Now().Add(time.Hour)}
 	ui.Frame()
-	ui.Key(n.Cmd, n.KeyF)
-	ui.Type("marker")
 	ui.Advance(time.Second)
 	r, ok := ui.Find("Target marker")
 	if !ok {

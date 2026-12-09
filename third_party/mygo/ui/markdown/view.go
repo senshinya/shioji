@@ -264,10 +264,11 @@ type viewState struct {
 	tasks []taskLabel
 	// elems notes, for copying, the block each paragraph's element shows,
 	// and, for a code block's, its first line.
-	elems  []elemInfo
-	reveal revealState
-	codes  map[int]*codeState
-	tables map[int]*tableState
+	elems     []elemInfo
+	decorated []decoratedRange
+	reveal    revealState
+	codes     map[int]*codeState
+	tables    map[int]*tableState
 	// fmOpen tells that the block of front matter is open.
 	fmOpen bool
 	// scrollTo is a block to scroll into view, -1 for none.
@@ -444,6 +445,7 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		}
 	}
 	st.elems = st.elems[:0]
+	st.decorated = st.decorated[:0]
 	clear(st.nested)
 	st.nested, st.cur = st.nested[:0], 0
 	st.numberNotes()
@@ -454,6 +456,18 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		st.blocks(c, 0, false, spanStyle{})
 		st.footnotes(c)
 	})
+	if len(st.decorated) > 0 && o.DecorateRange != nil && o.DecorateRange.Locate != nil {
+		locate := o.DecorateRange.Locate
+		ranges := slices.Clone(st.decorated)
+		root.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+			for _, dr := range ranges {
+				if rects := c.Resolve(*dr.handle).TextRangeRects(dr.start, dr.end); len(rects) > 0 {
+					locate(rects[0])
+					return
+				}
+			}
+		})
+	}
 	active := revealing || st.reveal.fading() || st.blockFading
 	if active {
 		c.AnimationFrame()

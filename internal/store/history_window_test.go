@@ -388,16 +388,43 @@ func TestHistoryMatchesReportsKindAndCountsOnlyTextMatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Tool matching only in Name/Files/Parts (not Text) must not be counted.
-	if _, err = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{
-		ID:    "tool-meta",
-		Kind:  "tool",
-		Name:  "Read needle.go",
-		Files: []domain.FileChange{{Path: "needle.go"}},
-		Parts: []domain.ContentPart{{Kind: "text", Label: "needle", Text: "needle part"}},
-		Final: true,
-	}}); err != nil {
-		t.Fatal(err)
+	// Tool, reasoning, activity, and plan-proposal items must be excluded even when Text matches.
+	for _, it := range []domain.Item{
+		{
+			ID:    "tool-meta",
+			Kind:  "tool",
+			Name:  "Read needle.go",
+			Text:  "needle in tool body",
+			Files: []domain.FileChange{{Path: "needle.go"}},
+			Parts: []domain.ContentPart{{Kind: "text", Label: "needle", Text: "needle part"}},
+			Final: true,
+		},
+		{
+			ID:           "reason-1",
+			Kind:         "reasoning",
+			Presentation: "reasoning",
+			Text:         "needle in reasoning",
+			Final:        true,
+		},
+		{
+			ID:           "activity-1",
+			Kind:         "activity",
+			Presentation: "reasoning",
+			Text:         "needle in activity",
+			Final:        true,
+		},
+		{
+			ID:           "plan-1",
+			Kind:         "assistant",
+			Text:         "needle in plan proposal",
+			PlanProposal: &domain.PlanProposal{Title: "Plan", Steps: []string{"step"}},
+			Final:        true,
+		},
+	} {
+		item := it
+		if _, err = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &item}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Assistant with two text matches.
 	if _, err = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{

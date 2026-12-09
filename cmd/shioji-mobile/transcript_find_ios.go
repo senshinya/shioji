@@ -407,24 +407,19 @@ func findLoadedMessages(detail domain.SessionDetail, term string) ([]domain.Hist
 	total := 0
 	needle := strings.ToLower(term)
 	for _, item := range mobileclient.ConversationItems(detail) {
-		switch item.Kind {
-		case "user", "assistant", "tool", "activity", "reasoning":
-			count := strings.Count(strings.ToLower(item.Text), needle)
-			if count == 0 && (item.Kind == "tool" || item.Kind == "activity") {
-				var meta strings.Builder
-				meta.WriteString(item.Name)
-				for _, file := range item.Files {
-					meta.WriteByte(' ')
-					meta.WriteString(file.Path)
-				}
-				if strings.Contains(strings.ToLower(meta.String()), needle) {
-					count = 1
-				}
-			}
-			if count > 0 {
-				matches = append(matches, domain.HistoryMatch{ID: item.ID, Order: item.Order, Count: count})
-				total += count
-			}
+		if domain.HookNotice(item) || domain.HistorySpacer(item) {
+			continue
+		}
+		if item.Kind != "user" && item.Kind != "assistant" {
+			continue
+		}
+		if item.Kind == "assistant" && (item.PlanProposal != nil || domain.BrowserCompleteDirective(item.Text)) {
+			continue
+		}
+		count := strings.Count(strings.ToLower(item.Text), needle)
+		if count > 0 {
+			matches = append(matches, domain.HistoryMatch{ID: item.ID, Kind: item.Kind, Order: item.Order, Count: count})
+			total += count
 		}
 	}
 	return matches, total
@@ -472,6 +467,9 @@ func (f *mobileConversationFind) readMatches(a *mobileApp, r *transcriptFindRun)
 			detail := m.Details[q.SessionID]
 			hidden := hiddenFindItems(detail)
 			for _, match := range page.Matches {
+				if match.Kind != "" && match.Kind != "user" && match.Kind != "assistant" {
+					continue
+				}
 				if !hidden[match.ID] {
 					r.matches = append(r.matches, match)
 					r.total += match.Count
@@ -571,11 +569,20 @@ func (f *mobileConversationFind) locateMatch(a *mobileApp, r *transcriptFindRun,
 		}
 		items := mobileclient.ConversationItems(a.model.Details[f.source.ID])
 		if i := slices.IndexFunc(items, func(item domain.Item) bool { return item.ID == entry.ID }); i >= 0 {
-			start, end := domain.FindLiteral(items[i].Text, r.term, occurrence)
-			if start < 0 && (items[i].Kind == "tool" || items[i].Kind == "activity") {
-				r.mark = &transcriptFindMark{item: entry.ID, text: items[i].Text, start: -1, end: -1, reveal: true}
+			if items[i].Kind != "user" && items[i].Kind != "assistant" || domain.HookNotice(items[i]) || domain.HistorySpacer(items[i]) ||
+				items[i].Kind == "assistant" && (items[i].PlanProposal != nil || domain.BrowserCompleteDirective(items[i].Text)) {
+				current := r.current - occurrence
+				r.matches = slices.Delete(r.matches, index, index+1)
+				r.total -= entry.Count
+				r.current = -1
+				if r.total != 0 {
+					f.selectMatch(a, min(current, r.total-1))
+				} else {
+					r.mark = nil
+				}
 				return
 			}
+			start, end := domain.FindLiteral(items[i].Text, r.term, occurrence)
 			if r.mark == nil || r.mark.item != entry.ID || r.mark.text != items[i].Text || r.mark.start != start {
 				r.mark = &transcriptFindMark{item: entry.ID, text: items[i].Text, start: start, end: end, reveal: true}
 			}
@@ -626,22 +633,26 @@ func (f *mobileConversationFind) decoration(c *ui.Context, item domain.Item, sta
 	if c.Theme().Dark {
 		highlight = ui.RGBA(255, 201, 38, .37)
 	}
-	return &markdown.RangeDecoration{Start: mark.start, End: mark.end, Draw: func(p *ui.Painter, box ui.Rect) {
+	align := func(box ui.Rect) {
+		if f.run == nil || f.run.mark != mark || mark.aligned {
+			return
+		}
+		viewport, row := state.Bounds(c), bounds()
+		if viewport.H <= 0 || row.H <= 0 {
+			return
+		}
+		mark.aligned = true
+		if box.Y < viewport.Y+4 || box.Y+box.H > viewport.Y+viewport.H-4 {
+			y := max(8, viewport.H*.25) - (box.Y - row.Y)
+			state.ScrollToRowWithinContent(mark.row, y, mobilePositionMotion(c))
+			f.owner.Invalidate()
+		}
+	}
+	return &markdown.RangeDecoration{Start: mark.start, End: mark.end, Locate: align, Draw: func(p *ui.Painter, box ui.Rect) {
 		if f.run == nil || f.run.mark != mark {
 			return
 		}
-		if !mark.aligned {
-			viewport, row := state.Bounds(c), bounds()
-			if viewport.H <= 0 || row.H <= 0 {
-				return
-			}
-			mark.aligned = true
-			if box.Y < viewport.Y+4 || box.Y+box.H > viewport.Y+viewport.H-4 {
-				y := max(8, viewport.H*.25) - (box.Y - row.Y)
-				state.ScrollToRowWithinContent(mark.row, y, mobilePositionMotion(c))
-				f.owner.Invalidate()
-			}
-		}
+		align(box)
 		p.Fill(ui.Rect{X: box.X - 1, Y: box.Y, W: box.W + 2, H: box.H}, highlight, 3)
 	}}
 }

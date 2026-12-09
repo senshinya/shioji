@@ -48,28 +48,39 @@ func TestGlobalSearchLocatesTheExactMessageAfterHistoryArrives(t *testing.T) {
 	}
 }
 
-func TestConversationFindSkipsCollapsedToolGroupsAndMatchesExpandedTools(t *testing.T) {
+func TestConversationFindExcludesToolsAndReasoningEvenWhenExpanded(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]
-	d.Items = []domain.Item{{ID: "tool-a", Kind: "tool", Text: "Target marker", Name: "First tool", Final: true}, {ID: "between", Kind: "assistant", Text: "First reply", Final: true}, {ID: "tool-b", Kind: "tool", Text: "Other output", Name: "Second tool", Final: true}, {ID: "end", Kind: "assistant", Text: "Final reply", Final: true}}
+	d.Items = []domain.Item{
+		{ID: "user-1", Kind: "user", Text: "User marker question", Status: "sent", Final: true},
+		{ID: "reason-1", Kind: "reasoning", Presentation: "reasoning", Text: "Thinking marker detail", Final: true},
+		{ID: "tool-a", Kind: "tool", Text: "Tool marker output", Name: "First tool", Final: true},
+		{ID: "between", Kind: "assistant", Text: "Assistant marker reply", Final: true},
+		{ID: "tool-b", Kind: "tool", Text: "Other marker output", Name: "Second tool", Final: true},
+		{ID: "end", Kind: "assistant", Text: "Final reply", Final: true},
+	}
 	m.Details["s"] = d
 	m.FoldToolHistory["s"] = true
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
-	ui.Key(n.Cmd, n.KeyF)
-	ui.Type("marker")
-	ui.Advance(800 * time.Millisecond)
-	if ui.HasText("Target marker") || !ui.HasText("0/0") || !m.Collapsed["tool-group:s/tool-a"] || !m.Collapsed["tool-group:s/tool-b"] {
-		t.Fatal("find expanded a collapsed tool group instead of keeping it folded", ui.Texts())
-	}
-	// Explicitly expanding tool-a and its command output makes it searchable
-	// without touching tool-b.
+	// Even after explicitly expanding tools and reasoning, search only matches user and assistant prose.
 	m.SetToolDisclosure("tool-group:s/tool-a", app.ToolOpenedAfterProse)
 	m.Collapsed[v.commandOutputKey("tool-a", "")] = false
+	m.Collapsed["activity:s/reason-1"] = false
 	ui.Frame()
-	ui.Advance(400 * time.Millisecond)
-	if !ui.HasText("Target marker") || !ui.HasText("1/1") || !m.Collapsed["tool-group:s/tool-b"] {
-		t.Fatal("find did not match an already-expanded tool while keeping other groups folded", ui.Texts())
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Type("marker")
+	ui.Advance(600 * time.Millisecond)
+	if !ui.HasText("1/2") && !ui.HasText("2/2") {
+		t.Fatalf("expected exactly 2 prose matches (user + assistant), got total=%d entries=%+v", v.findState().total, v.findState().entries)
+	}
+	for _, e := range v.findState().entries {
+		if e.id != "user-1" && e.id != "between" {
+			t.Fatalf("non-prose item entered find scope: %+v", e)
+		}
+	}
+	if !m.Collapsed["tool-group:s/tool-b"] {
+		t.Fatal("find expanded an unrelated collapsed tool group")
 	}
 }
 
@@ -106,34 +117,41 @@ func TestConversationFindIsIndependentInParallelPanes(t *testing.T) {
 	}
 }
 
-func TestGlobalFindKeepsItsToolTargetVisibleThroughHistoryHydration(t *testing.T) {
+func TestGlobalFindNeverExpandsToolGroups(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]
-	d.Items = []domain.Item{{ID: "command", Kind: "tool", Name: "Run command", Text: "Target marker", Final: true}, {ID: "reply", Kind: "assistant", Text: "Done", Final: true}}
+	d.Items = []domain.Item{
+		{ID: "command", Kind: "tool", Name: "Run command", Text: "Target marker", Final: true},
+		{ID: "reply", Kind: "assistant", Text: "Done with marker", Final: true},
+	}
 	m.Details["s"] = d
 	m.FoldToolHistory["s"] = true
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
 	ui.Click("搜索")
 	v.searchText, v.searchResultsQuery = "marker", "marker"
+	// Simulate an older worker returning a tool ItemID: clicking the result must
+	// never expand the tool group or stall waiting for history.
 	v.searchResults = []domain.SearchResult{{SessionID: "s", WorkspaceID: "w", Title: "Layout", ItemID: "command", MatchStart: 7, MatchEnd: 13}}
 	ui.Frame()
 	if err := ui.Click("搜索结果：Layout，Example"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(600 * time.Millisecond)
-	m.FoldToolHistory["s"] = true
-	ui.Frame()
-	ui.Advance(300 * time.Millisecond)
-	if !ui.HasText("Target marker") || ui.HasText("在会话中查找") {
-		t.Fatal("history hydration hid the global search target or opened local find")
+	if ui.HasText("Target marker") || !m.Collapsed["tool-group:s/command"] || v.findState().mode != findClosed {
+		t.Fatalf("global search expanded a collapsed tool group or stalled: collapsed=%v mode=%v", m.Collapsed["tool-group:s/command"], v.findState().mode)
 	}
-	ui.Advance(3 * time.Second)
-	m.FoldToolHistory["s"] = true
+	// Clicking a prose result locates it while keeping the preceding tool group folded.
+	ui.Click("搜索")
+	v.searchText, v.searchResultsQuery = "marker", "marker"
+	v.searchResults = []domain.SearchResult{{SessionID: "s", WorkspaceID: "w", Title: "Layout", ItemID: "reply", MatchStart: 10, MatchEnd: 16}}
 	ui.Frame()
-	ui.Advance(300 * time.Millisecond)
-	if ui.HasText("Target marker") {
-		t.Fatal("expired global search kept overriding normal history folding")
+	if err := ui.Click("搜索结果：Layout，Example"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(600 * time.Millisecond)
+	if !m.Collapsed["tool-group:s/command"] || v.findState().target.id != "reply" {
+		t.Fatalf("global search prose jump expanded tool group or missed reply: collapsed=%v target=%+v", m.Collapsed["tool-group:s/command"], v.findState().target)
 	}
 }
 
@@ -188,34 +206,122 @@ func TestFindTrimsQueryConsistentlyForCountingAndLocating(t *testing.T) {
 	}
 }
 
-func TestFindRevealsDeepCommandOutputInsideItsScrollport(t *testing.T) {
+func TestConversationFindRevealsDeepOffscreenMatchesInTallRepliesAndTables(t *testing.T) {
 	m := layoutModel()
+	m.WorkerMinor = 37
 	d := m.Details["s"]
-	d.Items = []domain.Item{{ID: "command", Kind: "tool", Presentation: "command", Name: "Run command", Text: strings.Repeat("Earlier output\n", 80) + "Unique needle", Final: true}, {ID: "reply", Kind: "assistant", Text: "Done", Final: true}}
-	m.Details["s"] = d
-	v := New(m, nil, "")
-	ui := n.NewTester(v.View, 1200, 820)
-	m.SetToolDisclosure("tool-group:s/command", app.ToolOpenedAfterProse)
-	m.Collapsed[v.commandOutputKey("command", "")] = false
-	ui.Frame()
-	ui.Key(n.Cmd, n.KeyF)
-	ui.Type("needle")
-	ui.Advance(1200 * time.Millisecond)
-	if v.findState().placement != findPositioned || v.findState().geometry.H == 0 {
-		t.Fatal("command output did not expose match geometry", v.findState().target)
+	d.History = &domain.HistoryWindow{First: 10900, Last: 10941, Older: true}
+	d.Items = []domain.Item{
+		{ID: "tail-reply", Kind: "assistant", Order: 10941, Text: "尾部回复中的生态复审说明。", Final: true},
 	}
-	count := 0
-	im := ui.Image()
-	for y := 95; y < 450; y++ {
-		for x := 350; x < 1150; x++ {
-			p := im.RGBAAt(x, y)
-			if p.R > 180 && p.G > 140 && p.B < 150 {
-				count++
+	m.Details["s"] = d
+	ctrl := app.NewController("")
+	v := New(m, ctrl, "")
+	ui := n.NewTester(v.View, 1200, 820)
+	ui.Frame()
+
+	yellowInViewport := func() int {
+		im := ui.Image()
+		count := 0
+		for y := 70; y < 700; y++ {
+			for x := 320; x < 1150; x++ {
+				p := im.RGBAAt(x, y)
+				if p.R > 180 && p.G > 140 && p.B < 150 {
+					count++
+				}
 			}
 		}
+		return count
 	}
-	if count < 30 {
-		t.Fatal("matching output stayed clipped inside its inner scrollport")
+
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Type("生态复审")
+	ui.Advance(400 * time.Millisecond)
+
+	j := historyJob(t, v, "session.matches")
+	b, _ := json.Marshal(domain.HistoryMatches{
+		SessionID: "s",
+		Query:     "生态复审",
+		Matches: []domain.HistoryMatch{
+			{ID: "early-table", Kind: "assistant", Order: 390, Count: 1, Start: 0, End: 12},
+			{ID: "tall-list", Kind: "assistant", Order: 10039, Count: 2, Start: 0, End: 12},
+			{ID: "tail-reply", Kind: "assistant", Order: 10941, Count: 1, Start: 0, End: 12},
+		},
+	})
+	j.Apply(m, b, nil)
+	ui.Frame()
+	ui.Advance(400 * time.Millisecond)
+	if !ui.HasText("4/4") {
+		t.Fatalf("expected initial selection on loaded tail match 4/4, got current=%d total=%d", v.findState().current, v.findState().total)
+	}
+
+	// Step to 1/4: deep match inside a Markdown table far below the top of the row (>1500 DIPs down).
+	ui.Key(0, n.KeyEnter)
+	ui.Frame()
+	j = historyJob(t, v, "session.history")
+	if q := j.Input.(domain.HistoryQuery); q.AroundID != "early-table" {
+		t.Fatalf("expected AroundID=early-table, got %+v", q)
+	}
+	earlyBody := strings.Repeat("这是很长的背景说明段落，用来把后面的表格推到首屏视口以下很远的位置。\n\n", 36) +
+		"| 入口 | 处理逻辑 |\n|---|---|\n| ① 满 90 天保优期结束 | 到期后防弹衣自动失效，等下一次生态复审推新评级时正常处理。 |\n\n" +
+		strings.Repeat("后续补充说明段落。\n\n", 10)
+	earlyPage := domain.SessionDetail{
+		Session:       d.Session,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 390, Last: 390, Older: true, Newer: true},
+		Items:         []domain.Item{{ID: "early-table", Kind: "assistant", Order: 390, Text: earlyBody, Final: true}},
+	}
+	b, _ = json.Marshal(earlyPage)
+	j.Apply(m, b, nil)
+	ui.Frame()
+	ui.Advance(800 * time.Millisecond)
+	if s := v.findState(); s.target.id != "early-table" || s.placement != findPositioned || !s.hasOffset {
+		t.Fatalf("match 1/4 in deep table was not positioned: target=%+v placement=%v hasOffset=%v", s.target, s.placement, s.hasOffset)
+	}
+	if y := yellowInViewport(); y < 30 {
+		t.Fatalf("match 1/4 in deep table is not visible/highlighted in viewport: yellow=%d offset=%.1f", y, v.findState().matchOffsetY)
+	}
+
+	// Step to 2/4: deep match inside a very tall Markdown list reply (>1600 DIPs down),
+	// followed by match 3/4 even deeper inside the same reply.
+	ui.Key(0, n.KeyEnter)
+	ui.Frame()
+	j = historyJob(t, v, "session.history")
+	if q := j.Input.(domain.HistoryQuery); q.AroundID != "tall-list" {
+		t.Fatalf("expected AroundID=tall-list, got %+v", q)
+	}
+	tallBody := strings.Repeat("前置核对细节段落，确保正文高度远超整个窗口高度。\n\n", 40) +
+		"- 现象：直通生态申诉后等生态复审回调再落标。\n\n" +
+		strings.Repeat("中间间隔段落，让下一处匹配位于更下方视口之外。\n\n", 30) +
+		"- 风险：如果生态复审耗时超过倒计时会提前降级。\n\n" +
+		strings.Repeat("末尾收尾段落。\n\n", 10)
+	tallPage := domain.SessionDetail{
+		Session:       d.Session,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 10039, Last: 10039, Older: true, Newer: true},
+		Items:         []domain.Item{{ID: "tall-list", Kind: "assistant", Order: 10039, Text: tallBody, Final: true}},
+	}
+	b, _ = json.Marshal(tallPage)
+	j.Apply(m, b, nil)
+	ui.Frame()
+	ui.Advance(800 * time.Millisecond)
+	if s := v.findState(); s.target.id != "tall-list" || s.placement != findPositioned || !s.hasOffset {
+		t.Fatalf("match 2/4 in tall reply was not positioned: target=%+v placement=%v hasOffset=%v", s.target, s.placement, s.hasOffset)
+	}
+	if y := yellowInViewport(); y < 30 {
+		t.Fatalf("match 2/4 in tall reply is not visible/highlighted in viewport: yellow=%d offset=%.1f", y, v.findState().matchOffsetY)
+	}
+	offset2 := v.findState().matchOffsetY
+
+	// Step to 3/4 inside the SAME tall reply (offscreen below match 2/4).
+	ui.Key(0, n.KeyEnter)
+	ui.Frame()
+	ui.Advance(800 * time.Millisecond)
+	if s := v.findState(); s.target.id != "tall-list" || s.current != 2 || s.placement != findPositioned || !s.hasOffset || s.matchOffsetY <= offset2+200 {
+		t.Fatalf("match 3/4 inside same tall reply did not scroll deeper: current=%d placement=%v offset2=%.1f offset3=%.1f", s.current, s.placement, offset2, s.matchOffsetY)
+	}
+	if y := yellowInViewport(); y < 30 {
+		t.Fatalf("match 3/4 inside same tall reply is not visible/highlighted in viewport: yellow=%d", y)
 	}
 }
 
@@ -471,6 +577,57 @@ func TestLeavingAndReenteringSessionExitsConversationFind(t *testing.T) {
 	ui.Advance(250 * time.Millisecond)
 	if ui.HasText("在会话中查找") || v.findState().mode != findClosed {
 		t.Fatalf("returning from home kept conversation find open: mode=%v", v.findState().mode)
+	}
+}
+
+func TestConversationFindRevealsWideTableCellAndStepsUpwardInTallReply(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	body := "顶部第一处生态复审说明。\n\n" +
+		strings.Repeat("中间长正文段落用于把两处匹配拉远超过一整屏高度。\n\n", 42) +
+		"| 列一说明较长文本 | 列二说明较长文本 | 列三说明较长文本 | 列四说明较长文本 | 列五说明较长文本 |\n" +
+		"|---|---|---|---|---|\n" +
+		"| 单元格甲内容占位文本 | 单元格乙内容占位文本 | 单元格丙内容占位文本 | 单元格丁内容占位文本 | 最右侧的生态复审回调 |\n"
+	d.Items = []domain.Item{{ID: "tall", Kind: "assistant", Text: body, Final: true}}
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 800)
+	ui.Advance(time.Second)
+
+	yellowInViewport := func() int {
+		im := ui.Image()
+		count := 0
+		for y := 70; y < 700; y++ {
+			for x := 300; x < 1060; x++ {
+				p := im.RGBAAt(x, y)
+				if p.R > 180 && p.G > 140 && p.B < 150 {
+					count++
+				}
+			}
+		}
+		return count
+	}
+
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Type("生态复审")
+	ui.Advance(800 * time.Millisecond)
+	if !ui.HasText("1/2") && !ui.HasText("2/2") {
+		t.Fatalf("expected 2 matches, got current=%d total=%d", v.findState().current, v.findState().total)
+	}
+	if y := yellowInViewport(); y < 30 {
+		t.Fatalf("initial match not visibly highlighted: yellow=%d", y)
+	}
+	// Step to the other match (either deep wide table or top of the tall reply).
+	ui.Key(0, n.KeyEnter)
+	ui.Advance(900 * time.Millisecond)
+	if y := yellowInViewport(); y < 30 {
+		t.Fatalf("second match (across full viewport height / wide table) not visibly highlighted: yellow=%d current=%d", y, v.findState().current)
+	}
+	// Step back via Shift+Enter to verify upward offscreen reveal inside the same tall reply.
+	ui.Key(n.Shift, n.KeyEnter)
+	ui.Advance(900 * time.Millisecond)
+	if y := yellowInViewport(); y < 30 {
+		t.Fatalf("stepping backward to earlier offscreen match failed to highlight: yellow=%d current=%d", y, v.findState().current)
 	}
 }
 

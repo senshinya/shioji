@@ -70,7 +70,8 @@ func (s *mobileContentSearch) read(a *mobileApp, w *mygo.Window) {
 			hit := domain.SearchResult{SessionID: session.ID, WorkspaceID: ws.ID,
 				Title: session.Title, Archived: session.Archived || ws.Archived}
 			for _, item := range model.Details[session.ID].Items {
-				if item.Kind == "queued" {
+				if item.Kind != "user" && item.Kind != "assistant" || domain.HookNotice(item) || domain.HistorySpacer(item) ||
+					item.Kind == "assistant" && (item.PlanProposal != nil || domain.BrowserCompleteDirective(item.Text)) {
 					continue
 				}
 				if start, _ := domain.FindLiteral(item.Text, s.submitted, 0); start >= 0 {

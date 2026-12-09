@@ -202,3 +202,105 @@ func TestSearchStreamingNonFinalItemsAndNulQuery(t *testing.T) {
 		t.Fatalf("NUL-containing query failed: %v", err)
 	}
 }
+
+func TestSearchExcludesToolReasoningActivityAndPlanProposalItems(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "state.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ws, err := st.CreateWorkspace("Repo", []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := st.Accept(domain.Submission{
+		OperationID: "op-scope",
+		WorkspaceID: ws.ID,
+		Text:        "用户提问包含 正文关键词 和 词A",
+		Config:      domain.RunConfig{Model: "m1"},
+	}, domain.LaunchContext{DeviceID: st.DeviceID(), CWD: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	excluded := []domain.Item{
+		{ID: "tool-1", Kind: "tool", Name: "Read", Text: "工具调用独有词ToolOnlyXY 词T", Final: true, TurnID: "turn-1"},
+		{ID: "tool-stream", Kind: "tool", Name: "Exec", Text: "流式工具词ToolStreamXY", Final: false, TurnID: "turn-1"},
+		{ID: "reason-1", Kind: "reasoning", Presentation: "reasoning", Text: "思考内容独有词ReasonOnlyXY 词R", Final: true, TurnID: "turn-1"},
+		{ID: "act-1", Kind: "activity", Presentation: "reasoning", Text: "活动思考词ActivityReasonXY", Final: true, TurnID: "turn-1"},
+		{ID: "plan-1", Kind: "assistant", Text: "计划卡片词PlanCardOnlyXY", PlanProposal: &domain.PlanProposal{Title: "Plan", Steps: []string{"step"}}, Final: true, TurnID: "turn-1"},
+		{ID: "hook-1", Kind: "assistant", Presentation: "hook-context", Text: "钩子上下文词HookContextXY", Final: true, TurnID: "turn-1"},
+	}
+	for _, item := range excluded {
+		it := item
+		if _, err := st.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &it}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Apply(op.SessionID, domain.Event{
+		Type: "item.upsert",
+		Item: &domain.Item{
+			ID:     "reply-1",
+			Kind:   "assistant",
+			Text:   "助手正文包含 生态复审 结果与 词B",
+			Final:  true,
+			TurnID: "turn-1",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both FTS5 (>= 3 runes) and short (< 3 runes) queries must ignore tool/reasoning/activity/plan/hook items.
+	for _, q := range []string{"ToolOnlyXY", "词T", "ToolStreamXY", "ReasonOnlyXY", "词R", "ActivityReasonXY", "PlanCardOnlyXY", "HookContextXY"} {
+		res, err := st.Search(q)
+		if err != nil || len(res) != 0 {
+			t.Fatalf("expected %q to be excluded from global search, got res=%+v err=%v", q, res, err)
+		}
+	}
+	// User messages and assistant prose must still match (both FTS5 and short fallback).
+	for _, tc := range []struct {
+		query  string
+		itemID string
+	}{
+		{"正文关键词", ""},
+		{"词A", ""},
+		{"生态复审", "reply-1"},
+		{"词B", "reply-1"},
+	} {
+		res, err := st.Search(tc.query)
+		if err != nil || len(res) != 1 || res[0].SessionID != op.SessionID {
+			t.Fatalf("expected %q to match prose/user message, got res=%+v err=%v", tc.query, res, err)
+		}
+		if tc.itemID != "" && res[0].ItemID != tc.itemID {
+			t.Fatalf("query %q matched item %q, want %q", tc.query, res[0].ItemID, tc.itemID)
+		}
+	}
+
+	// Simulate an existing v2 FTS index containing stale tool/reasoning rows and
+	// verify reopening rebuilds the index to v3 and drops non-prose entries.
+	if _, err := st.db.Exec(`INSERT INTO items_fts_map(session_id, item_id) VALUES (?, ?)`, op.SessionID, "tool-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO items_fts(rowid, session_id, item_id, text) SELECT fts_id, session_id, item_id, '工具调用独有词ToolOnlyXY' FROM items_fts_map WHERE session_id = ? AND item_id = ?`, op.SessionID, "tool-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE items_fts_meta SET populated = 2 WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if res, err := reopened.Search("ToolOnlyXY"); err != nil || len(res) != 0 {
+		t.Fatalf("reopened v3 FTS index retained stale tool entry: res=%+v err=%v", res, err)
+	}
+	if res, err := reopened.Search("生态复审"); err != nil || len(res) != 1 || res[0].ItemID != "reply-1" {
+		t.Fatalf("reopened v3 FTS index lost assistant prose entry: res=%+v err=%v", res, err)
+	}
+}

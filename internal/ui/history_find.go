@@ -266,8 +266,8 @@ func (v *View) refreshHistoryFind(c *n.Context) bool {
 				if start >= 0 {
 					r.occurrence = occ
 					s.target = findTarget{id: s.target.id, start: start, end: end}
-					s.snapReveal = true
 					s.rearm()
+					s.snapReveal = true
 					localChanged = true
 				} else if strings.Contains(rawItem.Text, "[Output too large for a history page;") {
 					r.error = "匹配位于过长输出的预览范围之外"

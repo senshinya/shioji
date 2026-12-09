@@ -88,7 +88,7 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 	if out.Query == "" {
 		return out, nil
 	}
-	rows, err := s.historyQueries().Query("SELECT id,position,body FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind') IN ('user','assistant','tool','activity','reasoning') ORDER BY position", q.SessionID, q.After)
+	rows, err := s.historyQueries().Query("SELECT id,position,body FROM items WHERE session_id=? AND position>? AND json_extract(body,'$.kind') IN ('user','assistant') ORDER BY position", q.SessionID, q.After)
 	if err != nil {
 		return out, err
 	}
@@ -105,7 +105,7 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 		if err = json.Unmarshal(raw, &item); err != nil {
 			break
 		}
-		if domain.HookNotice(item) || domain.HistorySpacer(item) || item.Kind == "assistant" && domain.BrowserCompleteDirective(item.Text) {
+		if domain.HookNotice(item) || domain.HistorySpacer(item) || item.Kind == "assistant" && (item.PlanProposal != nil || domain.BrowserCompleteDirective(item.Text)) {
 			continue
 		}
 		count, start, end := countHistoryItemMatches(item, out.Query, needle)

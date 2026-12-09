@@ -9,14 +9,22 @@ import (
 
 // RangeDecoration decorates the visible glyphs of source bytes [Start, End).
 // Draw receives window-space text boxes; it may paint or observe their geometry.
+// Locate, when set, receives the first matched glyph box after layout even when
+// the matched block is clipped outside the viewport.
 type RangeDecoration struct {
 	Start, End int
 	Draw       func(*ui.Painter, ui.Rect)
+	Locate     func(ui.Rect)
+}
+
+type decoratedRange struct {
+	handle     *ui.Handle
+	start, end int
 }
 
 func (st *viewState) decorate(c *ui.Context, el ui.Element, block, line, runes int) {
 	h := st.o.DecorateRange
-	if h == nil || h.Draw == nil || h.Start >= h.End {
+	if h == nil || (h.Draw == nil && h.Locate == nil) || h.Start >= h.End {
 		return
 	}
 	b := st.doc.Block(block)
@@ -29,14 +37,17 @@ func (st *viewState) decorate(c *ui.Context, el ui.Element, block, line, runes i
 	if start >= end {
 		return
 	}
-	draw := h.Draw
 	handle := ui.Local(el, "range-decoration-handle", func() ui.Handle { return ui.Handle{} })
 	el.Bind(handle)
-	el.Draw(func(p *ui.Painter, _ ui.Rect) {
-		for _, r := range c.Resolve(*handle).TextRangeRects(start, end) {
-			draw(p, r)
-		}
-	})
+	st.decorated = append(st.decorated, decoratedRange{handle: handle, start: start, end: end})
+	if h.Draw != nil {
+		draw := h.Draw
+		el.Draw(func(p *ui.Painter, _ ui.Rect) {
+			for _, r := range c.Resolve(*handle).TextRangeRects(start, end) {
+				draw(p, r)
+			}
+		})
+	}
 }
 
 func spanRunes(spans []ui.Span) int {

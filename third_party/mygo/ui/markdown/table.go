@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ type tableState struct {
 	seen       bool
 	copiedAt   time.Time
 	exportedAt time.Time
+	scroll     ui.ScrollState
+	scrollKey  [2]int
 }
 
 func (st *viewState) tableMatrix(i int, base spanStyle, cols int) [][]string {
@@ -191,7 +194,8 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 				}
 			})
 		}
-		scroll := ui.ScrollHorizontal(c).AlignSelf(ui.Stretch)
+		scroll := ui.ScrollHorizontal(c).TrackScroll(&ts.scroll).AlignSelf(ui.Stretch)
+		firstDec := len(st.decorated)
 		scroll.Children(func() {
 			grid := ui.Column(c).Border(1, tableBorder).Radius(th.em(0.3)).Clip().Shrink(0).Role(ui.RoleTable)
 			grid.Children(func() {
@@ -246,5 +250,39 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 				}
 			})
 		})
+		if st.o.DecorateRange == nil {
+			ts.scrollKey = [2]int{}
+		} else if len(st.decorated) > firstDec {
+			key := [2]int{st.o.DecorateRange.Start, st.o.DecorateRange.End}
+			if ts.scrollKey != key {
+				decs := slices.Clone(st.decorated[firstDec:])
+				scroll.DrawOver(func(p *ui.Painter, _ ui.Rect) {
+					if ts.scrollKey == key {
+						return
+					}
+					viewport := ts.scroll.Bounds(c)
+					if viewport.W <= 0 {
+						return
+					}
+					for _, dr := range decs {
+						if rects := c.Resolve(*dr.handle).TextRangeRects(dr.start, dr.end); len(rects) > 0 {
+							r := rects[0]
+							ts.scrollKey = key
+							delta := float32(0)
+							if r.X < viewport.X+8 {
+								delta = r.X - viewport.X - 8
+							} else if r.X+r.W > viewport.X+viewport.W-8 {
+								delta = r.X + r.W - viewport.X - viewport.W + 8
+							}
+							if delta != 0 {
+								ts.scroll.X = max(0, min(ts.scroll.MaxX, ts.scroll.X+delta))
+								p.AnimationFrame()
+							}
+							return
+						}
+					}
+				})
+			}
+		}
 	})
 }
