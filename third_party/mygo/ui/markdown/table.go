@@ -139,13 +139,12 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 	tableBorder := th.TableBorder.Alpha(chromeAlpha)
 	tableHeader := th.TableHeader.Alpha(chromeAlpha)
 
-	wrapper := ui.Column(c).AlignSelf(ui.Stretch).Gap(3)
+	wrapper := ui.Column(c).AlignSelf(ui.Start).MaxWidthPercent(100).Gap(3)
 	return wrapper.Children(func() {
-		if !b.Open {
+		if !b.Open || !d.Streaming() {
 			copied := !ts.copiedAt.IsZero() && c.Now().Sub(ts.copiedAt) < 1500*time.Millisecond
 			exported := !ts.exportedAt.IsZero() && c.Now().Sub(ts.exportedAt) < 1500*time.Millisecond
-			// Align the rightmost action icon's visible stroke flush with the 768-DIP column right edge.
-			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(2).Transform(ui.Translation(8, 0)).Opacity(chromeAlpha).Children(func() {
+			ui.Row(c).Justify(ui.End).AlignItems(ui.Center).Gap(2).Opacity(chromeAlpha).Children(func() {
 				copyTip := "复制表格"
 				if copied {
 					copyTip = "已复制表格"
