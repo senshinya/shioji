@@ -68,13 +68,13 @@ func TestSidebarNavigationColumnsShareVisibleAxes(t *testing.T) {
 					t.Fatalf("row %s X=%.1f differs from %.1f", title, r.X, firstX)
 				}
 			}
-			more, ok := ui.Find("展开其余 1 项")
+			more, ok := ui.Find("展开其余 2 项")
 			if !ok {
-				t.Fatal("missing 展开其余 1 项 button")
+				t.Fatal("missing 展开其余 2 项 button")
 			}
 			// Inner button padding is 6 DIP; its text left edge aligns with row titles (leftInset 6 + 16 + 7 = 29).
 			if math.Abs(float64((more.X+6)-(firstX+29))) > 1.5 {
-				t.Fatalf("展开其余 1 项 text left=%.1f not aligned with title axis=%.1f", more.X+6, firstX+29)
+				t.Fatalf("展开其余 2 项 text left=%.1f not aligned with title axis=%.1f", more.X+6, firstX+29)
 			}
 		})
 	}

@@ -243,13 +243,13 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		if !tester.HasText("97k") {
 			t.Fatalf("dark=%v: expected inline 97k context meter readout", dark)
 		}
-		if !tester.HasText("展开其余 1 项") {
+		if !tester.HasText("展开其余 2 项") {
 			t.Fatalf("dark=%v: expected Needs You >3 N more fold button", dark)
 		}
 		if !tester.HasText("复制表格") || !tester.HasText("导出 CSV") {
 			t.Fatalf("dark=%v: expected icon-only Markdown table actions", dark)
 		}
-		// Verify descending last-active order inside 进行中 (00:48 above 02:27) and 今天 (21:58 above 21:48 above failed).
+		// Verify descending last-active order inside 进行中 (00:48 above 02:27) and 今天 (open completed above failed).
 		assertAbove := func(higher, lower string) {
 			r1, ok1 := tester.Find(higher)
 			r2, ok2 := tester.Find(lower)
@@ -261,8 +261,7 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 			}
 		}
 		assertAbove("Codex app-server 升级", "MyGo 列表虚拟化回归")
-		assertAbove("图片超出宽度修复", "AGY 附件同步校验")
-		assertAbove("AGY 附件同步校验", "DeepSeek 分块超时排查")
+		assertAbove("图片超出宽度修复", "DeepSeek 分块超时排查")
 		if save {
 			suffix := "light"
 			if dark {

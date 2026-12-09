@@ -458,6 +458,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 		row       navigationRow
 		updatedAt time.Time
 		day       app.SessionInputDay
+		pending   bool
 	}
 	var attentionItems []flatItem
 	var runningItems []flatItem
@@ -490,6 +491,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			if stopping {
 				pCount = 0
 			}
+			unread := m.SessionHasUnreadCompletion(s)
 			item := flatItem{
 				row: navigationRow{
 					kind:      navigationSession,
@@ -501,6 +503,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 				},
 				updatedAt: updatedAt,
 				day:       app.InputDay(updatedAt, now),
+				pending:   pCount > 0,
 			}
 			switch {
 			case shown[ref] && pCount > 0:
@@ -509,6 +512,9 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			case shown[ref] && !stopping && (s.Status.Active() || finishing):
 				item.row.groupKey = "live:running"
 				runningItems = append(runningItems, item)
+			case shown[ref] && !stopping && unread:
+				item.row.groupKey = "live:attention"
+				attentionItems = append(attentionItems, item)
 			default:
 				switch item.day {
 				case app.SessionInputToday:
@@ -530,7 +536,15 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			return b.updatedAt.Compare(a.updatedAt)
 		})
 	}
-	sortNewest(attentionItems)
+	slices.SortStableFunc(attentionItems, func(a, b flatItem) int {
+		if a.pending != b.pending {
+			if a.pending {
+				return -1
+			}
+			return 1
+		}
+		return b.updatedAt.Compare(a.updatedAt)
+	})
 	sortNewest(runningItems)
 	sortNewest(todayItems)
 	sortNewest(yesterdayItems)
@@ -781,7 +795,7 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 		n.Row(c).Height(26).Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset).AlignItems(n.Center).Opacity(r.presence).Transform(shift).Children(func() {
 			if collapsible {
 				collapsed := v.collapsedGroups[r.groupKey]
-				btn := control(c.Key("day-head:"+r.groupKey), 4).Height(20).PaddingX(2).MarginStart(-2).Label(r.title).Expanded(!collapsed).Children(func() {
+				btn := control(c.Key("day-head:"+r.groupKey), 4).Height(20).PaddingX(2).MarginStart(-2).Label("分区：" + r.title).Expanded(!collapsed).Children(func() {
 					n.Row(c).Gap(4).AlignItems(n.Center).Children(func() {
 						n.Text(c, r.title).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
 						angle := float32(0)

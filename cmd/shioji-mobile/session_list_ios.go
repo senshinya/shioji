@@ -617,6 +617,8 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 				group = 1
 			case session.Status.Active():
 				group = 2
+			case a.sessionIconUnread(catalog, session):
+				group = 1
 			case day == mobileclient.SessionInputToday:
 				group = 3
 			case day == mobileclient.SessionInputYesterday:
@@ -635,6 +637,19 @@ func (a *mobileApp) sessionListRows(catalogs []mobileclient.DeviceCatalog, works
 	} else {
 		for i := 1; i < len(groups); i++ {
 			if len(groups[i].rows) < 2 {
+				continue
+			}
+			if i == 1 {
+				slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int {
+					ap, bp := a.requests > 0, b.requests > 0
+					if ap != bp {
+						if ap {
+							return -1
+						}
+						return 1
+					}
+					return b.updatedAt.Compare(a.updatedAt)
+				})
 				continue
 			}
 			slices.SortStableFunc(groups[i].rows, func(a, b mobileSessionRow) int {
