@@ -14,18 +14,30 @@ import (
 	"shioji/internal/transport"
 )
 
+func openHomeWorkspaceCreation(t *testing.T, ui *n.Tester) {
+	t.Helper()
+	if err := ui.Click("选择工作区"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if err := ui.Click("新建工作区"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+}
+
 func TestWorkspaceCreationMenuWorksWhileSelectedDeviceOffline(t *testing.T) {
 	m := deviceUIModel()
 	m.WorkspaceID, m.ActiveConnection, m.SessionID = "wb", "air", ""
 	m.ApplyDeviceUpdate("air", func(p *app.Model) { p.Connected = false })
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
-	if err := ui.Click("创建工作区"); err != nil {
-		t.Fatal(err)
+	if _, ok := ui.Find("创建工作区"); ok {
+		t.Fatal("sidebar should not render 创建工作区 plus button")
 	}
-	ui.Advance(time.Second)
+	openHomeWorkspaceCreation(t, ui)
 	if !ui.HasText("新建工作区到") {
-		t.Fatal("global + still depends on the selected connection")
+		t.Fatal("home workspace creation still depends on the selected connection")
 	}
 	if _, ok := ui.Find("在 MacBook Air 新建工作区"); !ok {
 		t.Fatal("known offline device missing")
@@ -33,22 +45,32 @@ func TestWorkspaceCreationMenuWorksWhileSelectedDeviceOffline(t *testing.T) {
 	if _, ok := ui.Find("在 " + m.LocalName() + " 新建工作区"); !ok {
 		t.Fatal("local device missing")
 	}
+	if err := ui.Click("返回工作区列表"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if ui.HasText("新建工作区到") || !ui.HasText("新建工作区") || !ui.HasText("添加设备") {
+		t.Fatal("back button did not return to home workspace main menu")
+	}
+	if err := ui.Click("新建工作区"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
 	ui.Key(0, n.KeyEscape)
 	ui.Advance(time.Second)
-	if ui.HasText("新建工作区到") || !ui.Focused("创建工作区") {
+	if ui.HasText("新建工作区到") || !ui.Focused("选择工作区") {
 		t.Fatal("Esc did not dismiss and return focus")
 	}
 }
 
 func TestWorkspaceCreationSelectsAnotherDeviceWithoutNavigating(t *testing.T) {
 	m := deviceUIModel()
-	m.WorkspaceID, m.ActiveConnection = "w", "local"
+	m.WorkspaceID, m.ActiveConnection, m.SessionID = "w", "local", ""
 	m.Drafts["home"], m.Drafts["s"] = "home draft", "session draft"
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
-	ui.Advance(time.Second)
+	openHomeWorkspaceCreation(t, ui)
 	if err := ui.Click("在 MacBook Air 新建工作区"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,8 +102,7 @@ func TestWorkspaceCreationKeyboardStartsOnCurrentDevice(t *testing.T) {
 	m.WorkspaceID, m.ActiveConnection, m.SessionID = "wb", "air", ""
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
-	ui.Advance(time.Second)
+	openHomeWorkspaceCreation(t, ui)
 	if !ui.Focused("在 MacBook Air 新建工作区") {
 		t.Fatal("current device is not initially focused")
 	}
@@ -108,8 +129,7 @@ func TestWorkspaceCreationLocalUsesSystemPickerOnLocalConnection(t *testing.T) {
 		return []string{"/Users/local/project"}, nil
 	}
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
-	ui.Advance(time.Second)
+	openHomeWorkspaceCreation(t, ui)
 	if err := ui.Click("在 " + m.LocalName() + " 新建工作区"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +144,12 @@ func TestWorkspaceCreationLocalUsesSystemPickerOnLocalConnection(t *testing.T) {
 
 func TestWorkspaceCreationCanceledReconnectCannotOpenLater(t *testing.T) {
 	m := deviceUIModel()
+	m.SessionID = ""
 	m.ApplyDeviceUpdate("air", func(p *app.Model) { p.Connected = false; p.Error = "offline" })
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
-	ui.Advance(time.Second)
+	openHomeWorkspaceCreation(t, ui)
 	if err := ui.Click("在 MacBook Air 新建工作区"); err != nil {
 		t.Fatal(err)
 	}
@@ -149,12 +169,12 @@ func TestWorkspaceCreationCanceledReconnectCannotOpenLater(t *testing.T) {
 
 func TestWorkspaceCreationReconnectRetriesInPlace(t *testing.T) {
 	m := deviceUIModel()
+	m.SessionID = ""
 	m.ApplyDeviceUpdate("air", func(p *app.Model) { p.Connected = false })
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
-	ui.Advance(time.Second)
+	openHomeWorkspaceCreation(t, ui)
 	if err := ui.Click("在 MacBook Air 新建工作区"); err != nil {
 		t.Fatal(err)
 	}
@@ -242,12 +262,15 @@ func TestWorkspaceCreationErrorStaysInOwningForm(t *testing.T) {
 
 func TestWorkspaceCreationAddDeviceWaitsForItsWorker(t *testing.T) {
 	m := deviceUIModel()
+	m.SessionID = ""
 	c := app.NewController("")
 	v := New(m, c, "")
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
+	if err := ui.Click("选择工作区"); err != nil {
+		t.Fatal(err)
+	}
 	ui.Advance(time.Second)
-	if err := ui.Click("添加设备…"); err != nil {
+	if err := ui.Click("添加设备"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -274,11 +297,14 @@ func TestWorkspaceCreationAddDeviceWaitsForItsWorker(t *testing.T) {
 
 func TestWorkspaceCreationCancelAddDoesNotContinueAfterSave(t *testing.T) {
 	m := deviceUIModel()
+	m.SessionID = ""
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
-	ui.Click("创建工作区")
+	if err := ui.Click("选择工作区"); err != nil {
+		t.Fatal(err)
+	}
 	ui.Advance(time.Second)
-	if err := ui.Click("添加设备…"); err != nil {
+	if err := ui.Click("添加设备"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -382,5 +408,110 @@ func TestWorkspaceCreationEpochChangeReleasesCurrentForm(t *testing.T) {
 	job.Apply(m, nil, errors.New("notSent"))
 	if v.remoteWorkspaceBusy || v.remoteWorkspaceError == "" || !v.remoteWorkspaceOpen || v.remoteWorkspacePath != "/Users/remote/new" {
 		t.Fatal("epoch rejection left form stuck or lost draft")
+	}
+}
+
+func TestHomeWorkspaceMenuSingleDeviceOpensLocalPickerDirectly(t *testing.T) {
+	m := deviceUIModel()
+	m.Connections = nil
+	delete(m.DeviceStates, "air")
+	m.WorkspaceID, m.ActiveConnection, m.SessionID = "w", "local", ""
+	m.RefreshDevices()
+	c := app.NewController("")
+	v := New(m, c, "")
+	before := openWorkspaceDirectoryDialog
+	t.Cleanup(func() { openWorkspaceDirectoryDialog = before })
+	called := false
+	openWorkspaceDirectoryDialog = func(o mygo.OpenDialogOptions) ([]string, error) {
+		called = true
+		return []string{"/Users/local/solo"}, nil
+	}
+	ui := n.NewTester(v.View, 1240, 820)
+	if err := ui.Click("选择工作区"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("新建工作区") || !ui.HasText("添加设备") {
+		t.Fatal("home workspace menu missing bottom actions")
+	}
+	if err := ui.Click("新建工作区"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !called {
+		t.Fatal("single-device home menu did not open native folder picker directly")
+	}
+	if ui.HasText("新建工作区到") {
+		t.Fatal("single-device home menu should not show target-device subview")
+	}
+	job := welcomeJob(t, c, "workspace.create")
+	if job.ConnectionID != "local" {
+		t.Fatal("unexpected workspace.create target", job)
+	}
+}
+
+func TestHomeEmptyStateHostsWorkspaceCreationMenuAndAddDevice(t *testing.T) {
+	m := deviceUIModel()
+	m.SessionID = ""
+	m.WorkspaceID = ""
+	m.Snapshot.Workspaces = nil
+	m.DeviceStates["local"].Snapshot.Workspaces = nil
+	m.DeviceStates["air"].Snapshot.Workspaces = nil
+	v := New(m, app.NewController(""), "")
+	ui := n.NewTester(v.View, 1240, 820)
+	if err := ui.Click("创建工作区"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("新建工作区到") {
+		t.Fatal("empty-state primary button did not open device-selection popover")
+	}
+	ui.Key(0, n.KeyEscape)
+	ui.Advance(time.Second)
+	if err := ui.Click("添加设备"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(time.Second)
+	if !v.sshCheck.open() {
+		t.Fatal("empty-state 添加设备 button did not open onboarding")
+	}
+}
+
+func TestHomeWorkspaceMenuNativeLayout(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		m := deviceUIModel()
+		m.WorkspaceID, m.ActiveConnection, m.SessionID = "w", "local", ""
+		v := New(m, app.NewController(""), "")
+		ui := n.NewTester(v.View, 1280, 800)
+		ui.SetDark(dark)
+		ui.SetScale(2)
+		ui.Advance(time.Second)
+
+		if _, ok := ui.Find("创建工作区"); ok {
+			t.Fatalf("dark=%v sidebar should not show 创建工作区", dark)
+		}
+		if err := ui.Click("选择工作区"); err != nil {
+			t.Fatal(err)
+		}
+		ui.Advance(time.Second)
+
+		wsRow, ok := ui.Find("Remote")
+		if !ok || wsRow.H != compactMenuRowHeight {
+			t.Fatalf("dark=%v missing workspace row: %+v", dark, wsRow)
+		}
+		newWs, ok := ui.Find("新建工作区")
+		if !ok || newWs.H != compactMenuRowHeight {
+			t.Fatalf("dark=%v invalid 新建工作区 row: %+v", dark, newWs)
+		}
+		addDev, ok := ui.Find("添加设备")
+		if !ok || addDev.H != compactMenuRowHeight {
+			t.Fatalf("dark=%v invalid 添加设备 row: %+v", dark, addDev)
+		}
+		if wsRow.X != newWs.X || newWs.X != addDev.X || wsRow.W != newWs.W || newWs.W != addDev.W {
+			t.Fatalf("dark=%v menu row alignment mismatch: ws=%+v new=%+v add=%+v", dark, wsRow, newWs, addDev)
+		}
+		if newWs.Y <= wsRow.Y || addDev.Y <= newWs.Y {
+			t.Fatalf("dark=%v bottom actions not stacked below workspaces: ws=%+v new=%+v add=%+v", dark, wsRow, newWs, addDev)
+		}
 	}
 }

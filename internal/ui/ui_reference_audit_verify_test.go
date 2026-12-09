@@ -441,8 +441,11 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 	search := mustFind("搜索")
 	newSess := mustFind("新建会话")
 	scope := mustFind("筛选范围：全部设备")
+	sched := mustFind("定时任务")
 	wsMenu := mustFind("工作区菜单")
-	wsAdd := mustFind("创建工作区")
+	if _, ok := tester.Find("创建工作区"); ok {
+		t.Fatal("sidebar should no longer render 创建工作区 plus button")
+	}
 	branch := mustFind("desktop-native-mygo")
 	inspTab := mustFind("更改")
 
@@ -462,11 +465,11 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 
 	// Row 1, Row 2, session pills, and bottom quick footer all share identical
 	// left (8 DIP) and right (8 DIP inside the 1px sidebar border) outer margins.
-	if newSess.X != wsAdd.X || newSess.X+newSess.W != wsAdd.X+wsAdd.W {
-		t.Fatalf("new-session %+v does not align with workspace-add %+v", newSess, wsAdd)
+	if newSess.X != wsMenu.X || newSess.X+newSess.W != wsMenu.X+wsMenu.W {
+		t.Fatalf("new-session %+v does not align with workspace-menu %+v", newSess, wsMenu)
 	}
-	if search.X != wsMenu.X || search.X+search.W != wsMenu.X+wsMenu.W {
-		t.Fatalf("search %+v does not align with workspace-menu %+v", search, wsMenu)
+	if search.X != sched.X || search.X+search.W != sched.X+sched.W {
+		t.Fatalf("search %+v does not align with schedules %+v", search, sched)
 	}
 	sessionRow := mustFind("审批权限回调核对")
 	footerDevices := mustFind("设备")
@@ -484,7 +487,7 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 	}
 	for name, rect := range map[string]n.Rect{
 		"new-session":    newSess,
-		"workspace-add":  wsAdd,
+		"workspace-menu": wsMenu,
 		"session-row":    sessionRow,
 		"footer-setting": footerSettings,
 	} {

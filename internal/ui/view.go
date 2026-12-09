@@ -413,6 +413,7 @@ func (v *View) View(c *n.Context) {
 		v.cancelPagedHistory()
 	}
 	v.syncDeviceConnectionSave()
+	v.syncWorkspaceCreation(c)
 	m.RefreshDevices()
 	v.syncArchiveChanges()
 	v.syncSessionStops()
@@ -931,8 +932,10 @@ func (v *View) homeView(c *n.Context, t *n.Theme) {
 			}
 			n.Text(c, title).FontSize(28)
 			n.Row(c).Margin(18, 0, 0, 0).Gap(8).AlignItems(n.Center).Children(func() {
-				if compactDialogPrimary(c, "创建工作区").Disabled(v.Controller == nil).Clicked() {
-					v.createWorkspace()
+				create := compactDialogPrimary(c, "创建工作区").Disabled(v.Controller == nil)
+				v.workspaceCreationMenu(c, t, create)
+				if configurationAction(c, "添加设备").Disabled(v.Controller == nil).Clicked() {
+					v.startAddDeviceForWorkspace()
 				}
 				if hasArchived && configurationAction(c, "查看已归档").Clicked() {
 					v.openArchive()
@@ -953,7 +956,7 @@ func (v *View) homeView(c *n.Context, t *n.Theme) {
 					choices = append(choices, menuChoice{id: w.ID, name: w.Name, detail: v.Model.DeviceName(w.DeviceID), checked: w.ID == v.Model.WorkspaceID, choose: func() { v.Model.WorkspaceID = w.ID; v.home() }})
 				}
 
-				v.choiceMenu(c, t, "home-workspace", picker, choices)
+				v.homeWorkspaceMenu(c, t, picker, choices)
 				n.Text(c, "做些什么？").FixedLineHeight(48).FontSize(32).TextColor(t.TextMuted)
 			})
 			n.Column(c.Key("home-composer")).FillWidth().MaxWidth(768).Children(func() {

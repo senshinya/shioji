@@ -30,11 +30,14 @@ func TestLightKeyboardFocusContrastsWithTheWindowAndSidebar(t *testing.T) {
 func TestSidebarToolbarButtonsShareTheNativeHitSize(t *testing.T) {
 	ui := n.NewTester(New(layoutModel(), nil, "").View, 850, 600)
 	ui.Advance(time.Second)
-	for _, label := range []string{"搜索", "工作区菜单", "创建工作区"} {
+	for _, label := range []string{"搜索", "定时任务", "工作区菜单"} {
 		r, ok := ui.Find(label)
 		if !ok || r.W != 28 || r.H != 28 {
 			t.Errorf("%s has a different hit size: %v", label, r)
 		}
+	}
+	if _, ok := ui.Find("创建工作区"); ok {
+		t.Errorf("sidebar should not expose 创建工作区 plus button")
 	}
 }
 

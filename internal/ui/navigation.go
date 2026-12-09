@@ -901,7 +901,6 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 					v.openArchive()
 				}
 			})
-			v.workspaceCreationMenu(c, t, iconButton(c, plus, "创建工作区"))
 		})
 	case navigationGroup:
 		expanded := !v.collapsedGroups[r.groupKey]

@@ -61,10 +61,10 @@ func TestToolHoverOnlyChangesText(t *testing.T) {
 	}
 }
 
-func TestWorkspaceHeadingOwnsTheOnlyWorkspaceCreationButton(t *testing.T) {
+func TestWorkspaceHeadingOmitsSidebarWorkspaceCreationButton(t *testing.T) {
 	ui := n.NewTester(New(layoutModel(), nil, "").View, 1440, 900)
-	if _, ok := ui.Find("创建工作区"); !ok {
-		t.Fatal("workspace heading is missing its create button")
+	if _, ok := ui.Find("创建工作区"); ok {
+		t.Fatal("sidebar still exposes a workspace creation plus button")
 	}
 	r, _ := ui.Find("Example")
 	ui.Move(r.X+r.W/2, r.Y+r.H/2)
