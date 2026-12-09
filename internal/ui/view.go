@@ -429,6 +429,7 @@ func (v *View) View(c *n.Context) {
 	v.syncSendMotion()
 	v.syncSessionEntry()
 	if v.selected != m.SessionID || v.selectedDevice != m.ConnectionID() {
+		v.closeConversationFindFor(v.selected)
 		v.selected = m.SessionID
 		v.selectedDevice = m.ConnectionID()
 		if state := v.lists[m.SessionID]; state != nil {
@@ -565,6 +566,12 @@ func (v *View) View(c *n.Context) {
 		}
 	}
 	v.syncNavHistory()
+	if v.devices || v.schedulePageOpen() || v.archive != nil && v.archive.open || v.workspaceEditor != nil || v.skillReturn != nil {
+		v.closeConversationFindFor(m.SessionID)
+		if v.secondary != nil {
+			v.secondary.closeConversationFindFor(v.secondary.Model.SessionID)
+		}
+	}
 	main.Children(func() {
 		if v.devices && v.skillReturn == nil {
 			v.deviceView(c, &t)
@@ -665,6 +672,7 @@ func (v *View) View(c *n.Context) {
 		}
 	})
 	if v.selected != m.SessionID || v.selectedDevice != m.ConnectionID() {
+		v.closeConversationFindFor(v.selected)
 		v.selected = m.SessionID
 		v.selectedDevice = m.ConnectionID()
 		if state := v.lists[m.SessionID]; state != nil {

@@ -62,9 +62,34 @@ func (v *View) syncSessionLoading(c *n.Context) {
 			}
 		}
 	}
-	// A new visit opens at latest. The older window is still useful during
-	// the current visit, but cannot be the new visit's first visible frame.
+	// A new visit opens at latest unless search is targeting a specific message
+	// inside an older paged history window.
+	findTargetID := ""
+	if f := v.findState(); f.mode != findClosed {
+		if f.result.ItemID != "" {
+			findTargetID = f.result.ItemID
+		} else if f.target.id != "" {
+			findTargetID = f.target.id
+		}
+	}
 	ready := d.HasLoadedHistory() && (d.History == nil || !d.History.Newer)
+	if findTargetID != "" && d.HasLoadedHistory() {
+		targetLoaded := false
+		for _, item := range d.Items {
+			if item.ID == findTargetID {
+				targetLoaded = true
+				break
+			}
+		}
+		if targetLoaded {
+			ready = true
+		} else if p := v.historyPage; (p != nil && p.session == m.SessionID && p.read != nil) || (m.HistoryReads[m.SessionID] != nil && m.HistoryReads[m.SessionID].Pending) {
+			// Wait for the targeted AroundID page rather than flashing the latest window.
+			ready = false
+		} else if d.History != nil && d.History.Newer {
+			ready = true
+		}
+	}
 	if v.sessionLoad == nil {
 		if ready {
 			v.sessionLoad = &sessionLoading{session: m.SessionID, connection: m.ConnectionID(), epoch: m.ConnectionEpoch, thread: thread}
@@ -90,7 +115,7 @@ func (v *View) syncSessionLoading(c *n.Context) {
 	if ready {
 		if s.ready.IsZero() {
 			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == m.SessionID && !v.historyExit.targetAnchored()
-			if list := v.lists[m.SessionID]; list != nil && !pendingForkGlide {
+			if list := v.lists[m.SessionID]; list != nil && !pendingForkGlide && findTargetID == "" {
 				list.ScrollToEnd()
 			}
 		}

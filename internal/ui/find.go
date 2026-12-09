@@ -89,7 +89,7 @@ func (v *View) findState() *conversationFind {
 }
 
 func (v *View) openConversationFind() {
-	if v.Model.SessionID == "" || v.devices {
+	if v.Model.SessionID == "" || v.devices || v.loadingBlocksComposer() {
 		return
 	}
 	s := v.findState()
@@ -99,14 +99,29 @@ func (v *View) openConversationFind() {
 	}
 }
 
-func (v *View) closeConversationFind() {
-	s := v.findState()
+func (v *View) closeConversationFindFor(sid string) {
+	if sid == "" || v.finds == nil {
+		return
+	}
+	s := v.finds[sid]
+	if s == nil {
+		return
+	}
 	if s.remote != nil && s.remote.cancel != nil {
 		s.remote.cancel()
 	}
 	s.remote = nil
 	s.mode = findClosed
+	s.placement = findNeedsGeometry
+	s.target = findTarget{}
+	s.result = domain.SearchResult{}
+	s.current = -1
+	s.started = time.Time{}
 	s.version++
+}
+
+func (v *View) closeConversationFind() {
+	v.closeConversationFindFor(v.Model.SessionID)
 	v.focusComposer = true
 }
 

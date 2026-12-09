@@ -211,9 +211,11 @@ func (v *View) openSearchResult(r domain.SearchResult) {
 	v.splitRoot().prepareSecondary()
 	pane := v.focusedView()
 	pane.focusComposer = true
+	pane.closeConversationFindFor(r.SessionID)
 	if r.ItemID != "" {
 		s := pane.findState()
 		s.mode, s.focus, s.placement = findPassive, false, findAwaitingHistory
-		s.query, s.result, s.target = v.searchResultsQuery, r, findTarget{}
+		s.query, s.compiled, s.cache = v.searchResultsQuery, "", nil
+		s.result, s.target = r, findTarget{}
 	}
 }

@@ -335,3 +335,144 @@ func TestConversationFindPositionsLongReplyAccuratelyWithinContent(t *testing.T)
 	}
 }
 
+func TestGlobalSearchIntoOlderPagedWindowFinishesSessionLoading(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = 37
+	targetSession := m.Snapshot.Sessions[0]
+	targetSession.ID = "target-session"
+	targetSession.Title = "Older target"
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, targetSession)
+	delete(m.Details, targetSession.ID)
+
+	ctrl := app.NewController("")
+	v := New(m, ctrl, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Frame()
+
+	ui.Click("搜索")
+	v.searchText, v.searchSent, v.searchResultsQuery = "needle", "needle", "needle"
+	v.searchResults = []domain.SearchResult{{
+		SessionID:   targetSession.ID,
+		WorkspaceID: "w",
+		Title:       targetSession.Title,
+		ItemID:      "old-hit",
+		MatchStart:  0,
+		MatchEnd:    6,
+		Snippet:     "needle in older window",
+	}}
+	ui.Frame()
+	if err := ui.Click("搜索结果：Older target，Example"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	ui.Advance(250 * time.Millisecond)
+	if !v.loadingBlocksComposer() {
+		t.Fatal("expected loading overlay while waiting for target session history")
+	}
+
+	// Simulate $select returning the latest window (which does not include old-hit).
+	latest := domain.SessionDetail{
+		Session:       targetSession,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 600, Last: 600, Older: true},
+		Items:         []domain.Item{{ID: "latest-msg", Kind: "assistant", Order: 600, Text: "Latest tail", Final: true}},
+	}
+	m.Details[targetSession.ID] = latest
+	ui.Frame()
+
+	// syncPagedHistory should request AroundID for old-hit; session loading stays
+	// active instead of flashing the latest window and then getting stuck when
+	// AroundID returns Newer: true.
+	j := historyJob(t, v, "session.history")
+	if q := j.Input.(domain.HistoryQuery); q.AroundID != "old-hit" {
+		t.Fatalf("expected AroundID=old-hit, got %+v", q)
+	}
+	olderPage := domain.SessionDetail{
+		Session:       targetSession,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 100, Last: 101, Older: true, Newer: true},
+		Items: []domain.Item{
+			{ID: "old-hit", Kind: "assistant", Order: 100, Text: "needle in older window", Final: true},
+			{ID: "old-after", Kind: "assistant", Order: 101, Text: "following text", Final: true},
+		},
+	}
+	b, _ := json.Marshal(olderPage)
+	j.Apply(m, b, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	if v.loadingBlocksComposer() || ui.HasText("正在读取会话") {
+		t.Fatalf("global search stuck in session loading after AroundID page arrived: sessionLoad=%+v", v.sessionLoad)
+	}
+	if !ui.HasText("needle in older window") {
+		t.Fatalf("target message not rendered after global search: %v", ui.Texts())
+	}
+	if v.findState().target.id != "old-hit" {
+		t.Fatalf("global search did not locate old-hit: %+v", v.findState().target)
+	}
+}
+
+func TestLeavingAndReenteringSessionExitsConversationFind(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Items = []domain.Item{{ID: "a", Kind: "assistant", Text: "Alpha needle", Final: true}}
+	m.Details["s"] = d
+	other := d
+	other.Session.ID, other.Session.Title = "other", "Other session"
+	other.Items = []domain.Item{{ID: "b", Kind: "assistant", Text: "Beta reply", Final: true}}
+	m.Details["other"] = other
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, other.Session)
+
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1400, 860)
+	ui.Frame()
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Type("needle")
+	ui.Advance(400 * time.Millisecond)
+	if !ui.HasText("在会话中查找") || v.findState().mode != findLocal {
+		t.Fatal("find bar did not open")
+	}
+
+	// Switch to another session and return: find must be closed.
+	v.navigateSession("other", "w")
+	ui.Frame()
+	v.navigateSession("s", "w")
+	ui.Frame()
+	ui.Advance(250 * time.Millisecond)
+	if ui.HasText("在会话中查找") || v.findState().mode != findClosed {
+		t.Fatalf("re-entering session kept conversation find open: mode=%v", v.findState().mode)
+	}
+
+	// Re-open find, navigate to Devices, then return: find must also close.
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Advance(200 * time.Millisecond)
+	if v.findState().mode != findLocal {
+		t.Fatal("find bar did not reopen")
+	}
+	v.devices = true
+	ui.Frame()
+	v.devices = false
+	ui.Frame()
+	ui.Advance(250 * time.Millisecond)
+	if ui.HasText("在会话中查找") || v.findState().mode != findClosed {
+		t.Fatalf("returning from devices view kept conversation find open: mode=%v", v.findState().mode)
+	}
+
+	// Re-open find, go to Home, then return: find must also close.
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Advance(200 * time.Millisecond)
+	if v.findState().mode != findLocal {
+		t.Fatal("find bar did not reopen before home")
+	}
+	v.home()
+	ui.Frame()
+	v.navigateSession("s", "w")
+	ui.Frame()
+	ui.Advance(250 * time.Millisecond)
+	if ui.HasText("在会话中查找") || v.findState().mode != findClosed {
+		t.Fatalf("returning from home kept conversation find open: mode=%v", v.findState().mode)
+	}
+}
+
+
+

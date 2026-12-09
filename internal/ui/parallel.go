@@ -62,10 +62,11 @@ func (v *View) openParallel(id string) {
 }
 func (v *View) closeParallel() {
 	root := v.splitRoot()
-	root.Model.SecondarySessionID = ""
 	if root.secondary != nil {
+		root.secondary.closeConversationFindFor(root.Model.SecondarySessionID)
 		root.secondary.sessionLoad = nil
 	}
+	root.Model.SecondarySessionID = ""
 	root.setSecondaryFocus(false)
 	root.focusComposer = true
 }
@@ -82,6 +83,7 @@ func (v *View) navigateSession(id, workspace string) {
 		current, currentWorkspace = m.SecondarySessionID, m.SecondaryWorkspaceID
 	}
 	if current != "" && current != id {
+		root.focusedView().closeConversationFindFor(current)
 		root.focusedView().cancelPagedHistory()
 		root.previousSession, root.previousWorkspace = current, currentWorkspace
 	}
@@ -113,6 +115,7 @@ func (v *View) navigateSession(id, workspace string) {
 func (v *View) prepareSecondary() {
 	m := v.Model
 	if v.secondary != nil && v.secondary.Model.SessionID != m.SecondarySessionID {
+		v.secondary.closeConversationFindFor(v.secondary.Model.SessionID)
 		v.secondary.cancelFileLink()
 		v.secondary.closeMarkdownImages()
 		v.secondary.cancelPagedHistory()
