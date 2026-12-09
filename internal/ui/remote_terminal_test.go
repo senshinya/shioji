@@ -604,3 +604,102 @@ func TestRemoteTerminalFontAndSizeSettingsApplyLiveToOpenTabs(t *testing.T) {
 	}
 	rt.Close()
 }
+
+func TestEmbeddedTerminalFollowsTerminalFontSizeSettingsWithoutZoomPill(t *testing.T) {
+	m, v := buildReferenceAuditFixture(time.Now())
+	m.Preferences.CodeFont = "Menlo"
+	m.Preferences.TerminalFont = ""
+	m.Preferences.TerminalFontSize = 15
+	m.Inspectors[m.SessionID] = true
+	v.selectUnifiedInspectorTab(m.SessionID, "terminal")
+
+	activeBackend := &fakeRemoteTerminalBackend{}
+	inactiveBackend := &fakeRemoteTerminalBackend{}
+	panel := v.embeddedTerminalFor(m.SessionID)
+	panel.opened = true
+	panel.activeID = "et-1"
+	panel.tabs = []*embeddedTerminalTab{
+		{id: "et-1", index: 1, title: "zsh · shioji", phase: remoteTermRunning, backend: activeBackend},
+		{id: "et-2", index: 2, title: "zsh · shioji #2", phase: remoteTermRunning, backend: inactiveBackend},
+	}
+
+	tester := n.NewTester(v.View, 1280, 800)
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+
+	if !tester.HasText("新建终端标签") {
+		t.Fatalf("expected embedded terminal view to render, texts: %v", tester.Texts())
+	}
+	for _, forbidden := range []string{"终端局部字号缩放", "缩小终端字号", "放大终端字号", "重置终端字号"} {
+		if tester.HasText(forbidden) {
+			t.Fatalf("embedded terminal must not render persistent zoom control %q", forbidden)
+		}
+	}
+
+	activeBackend.mu.Lock()
+	if len(activeBackend.fonts) == 0 {
+		activeBackend.mu.Unlock()
+		t.Fatal("expected embedded terminal to apply configured terminal font and size")
+	}
+	initial := activeBackend.fonts[len(activeBackend.fonts)-1]
+	activeBackend.mu.Unlock()
+	if initial.Family != "Menlo, monospace" || initial.Size != 15 {
+		t.Fatalf("unexpected initial embedded terminal font: %+v", initial)
+	}
+
+	s := NewSettings(v)
+	s.fonts = []n.FontFamily{
+		{Name: "Menlo", Monospaced: true},
+		{Name: "Maple Mono NF CN", Monospaced: true},
+	}
+	s.fontResults = make(chan []n.FontFamily)
+	settingsUI := n.NewTester(s.View, 968, 920)
+	settingsUI.Frame()
+
+	if err := settingsUI.Click("设置终端字号"); err != nil {
+		t.Fatalf("terminal font size picker missing: %v", err)
+	}
+	settingsUI.Advance(150 * time.Millisecond)
+	if err := settingsUI.Click("18 px"); err != nil {
+		t.Fatalf("failed to select 18 px terminal font size: %v", err)
+	}
+	settingsUI.Advance(150 * time.Millisecond)
+
+	for name, b := range map[string]*fakeRemoteTerminalBackend{"active": activeBackend, "inactive": inactiveBackend} {
+		b.mu.Lock()
+		if len(b.fonts) == 0 {
+			b.mu.Unlock()
+			t.Fatalf("expected %s embedded terminal tab to receive live font size update", name)
+		}
+		got := b.fonts[len(b.fonts)-1]
+		b.mu.Unlock()
+		if got.Family != "Menlo, monospace" || got.Size != 18 {
+			t.Fatalf("unexpected %s embedded terminal font after settings change: %+v", name, got)
+		}
+	}
+}
+
+func TestEmbeddedLocalTerminalOpensSynchronouslyOnceLibraryPreloaded(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Skipf("libghostty-vt unavailable in test environment: %v", err)
+	}
+	terminalLibraryReady.Store(true)
+
+	m, v := buildReferenceAuditFixture(time.Now())
+	panel := v.embeddedTerminalFor(m.SessionID)
+	v.openEmbeddedTerminalTab(panel)
+
+	panel.mu.Lock()
+	if len(panel.tabs) != 1 {
+		panel.mu.Unlock()
+		t.Fatalf("expected 1 tab, got %d", len(panel.tabs))
+	}
+	tab := panel.tabs[0]
+	panel.mu.Unlock()
+	defer v.closeEmbeddedTerminalTab(panel, tab.id)
+
+	backend, phase, _, errText, _ := tab.snapshot()
+	if phase != remoteTermRunning || backend == nil {
+		t.Fatalf("expected synchronous running backend once library is preloaded, got phase=%v backend=%v err=%q", phase, backend, errText)
+	}
+}

@@ -131,7 +131,6 @@ type Model struct {
 	SidebarCollapsed     bool
 	SidebarWidth         float32
 	MutedSessions        map[string]bool
-	TerminalFontSize     float32
 	Error                string
 }
 
@@ -931,7 +930,6 @@ type savedState struct {
 	SidebarCollapsed           bool                                       `json:"sidebarCollapsed,omitempty"`
 	SidebarWidth               float32                                    `json:"sidebarWidth,omitempty"`
 	MutedSessions              map[string]bool                            `json:"mutedSessions,omitempty"`
-	TerminalFontSize           float32                                    `json:"terminalFontSize,omitempty"`
 }
 
 func (m *Model) Save(path string) error {
@@ -1014,7 +1012,6 @@ func (m *Model) Load(path string) error {
 	if saved.MutedSessions != nil {
 		m.MutedSessions = saved.MutedSessions
 	}
-	m.TerminalFontSize = saved.TerminalFontSize
 	m.InspectorLayout = saved.InspectorLayout
 	m.InspectorLayout.Groups = SanitizeInspectorGroups(m.InspectorLayout.Groups)
 	if m.InspectorLayout.First != "changes" && m.InspectorLayout.First != "tasks" {

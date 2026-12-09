@@ -223,6 +223,9 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 				if btn.Clicked() {
 					v.selectUnifiedInspectorTab(id, kind)
 					v.Model.Inspectors[id] = true
+					if kind == "terminal" {
+						v.ensureEmbeddedTerminalOpen(id)
+					}
 				}
 			}
 			n.Column(c).Size(16, 1).Background(t.Border).MarginY(2)
@@ -340,7 +343,7 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 		c.After(3 * time.Second)
 	}
 
-	panel := n.Column(c.Key("unified-inspector:" + id)).FillWidth().Shrink(0).FillHeight().Clip().Background(t.Background).Label("更改侧栏")
+	panel := n.Column(c.Key("unified-inspector:" + id)).Width(width).Shrink(0).FillHeight().Clip().Background(t.Background).Label("更改侧栏")
 	if drawer {
 		panel.Width(width).Absolute().Right(0).Top(0).Bottom(0).Shadow(-4, 0, 14, 0, n.RGBA(0, 0, 0, .12))
 		if !v.splitRoot().resizingInspector {
@@ -455,6 +458,9 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 					Selected: displayViews[selectedIdx],
 				}
 				nextLayout = &layout
+				if displayViews[selectedIdx] == "terminal" {
+					v.ensureEmbeddedTerminalOpen(id)
+				}
 			}
 			n.Spacer(c).Grow(1)
 			n.Row(c.Key("insp-header-actions")).Gap(4).AlignItems(n.Center).Opacity(contentOpacity).Children(func() {

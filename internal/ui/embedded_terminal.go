@@ -15,28 +15,35 @@ import (
 	"shioji/internal/protocol"
 )
 
-const (
-	defaultEmbeddedTerminalFontSize float32 = 13
-	minEmbeddedTerminalFontSize     float32 = 10
-	maxEmbeddedTerminalFontSize     float32 = 20
+var (
+	embeddedTerminalTabIcon    = n.MustParseSVG([]byte(`<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="14" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8l2 2-2 2M11 12h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+	terminalLibraryPreloadOnce sync.Once
+	terminalLibraryReady       atomic.Bool
 )
 
-var (
-	embeddedTerminalTabIcon = n.MustParseSVG([]byte(`<svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="14" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M6 8l2 2-2 2M11 12h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
-	terminalResetZoomIcon   = svg("M4.5 10a5.5 5.5 0 1 1 1.6 3.9M4.5 5.5v4.5H9")
-	terminalMinusIcon       = svg("M5 10h10")
-)
+// PreloadTerminalLibrary warms libghostty-vt in the background during desktop
+// startup so opening the first embedded or remote terminal avoids cold dylib
+// loading and FFI binding latency.
+func PreloadTerminalLibrary() {
+	terminalLibraryPreloadOnce.Do(func() {
+		go func() {
+			if err := terminal.Load(); err == nil {
+				terminalLibraryReady.Store(true)
+			}
+		}()
+	})
+}
 
 type embeddedTerminalTab struct {
-	id         string
-	index      int
-	mu         sync.Mutex
-	title      string
-	phase      remoteTerminalPhase
-	errText    string
-	exitCode   int
-	backend    remoteTerminalBackend
-	appliedSz  float32
+	id          string
+	index       int
+	mu          sync.Mutex
+	title       string
+	phase       remoteTerminalPhase
+	errText     string
+	exitCode    int
+	backend     remoteTerminalBackend
+	appliedFont terminal.Font
 }
 
 func (t *embeddedTerminalTab) snapshot() (remoteTerminalBackend, remoteTerminalPhase, string, string, int) {
@@ -86,17 +93,32 @@ func (v *View) hasRunningEmbeddedTerminal(sessionID string) bool {
 	return false
 }
 
-func (v *View) effectiveTerminalFontSize() float32 {
-	sz := v.splitRoot().Model.TerminalFontSize
-	if sz < minEmbeddedTerminalFontSize || sz > maxEmbeddedTerminalFontSize {
-		return defaultEmbeddedTerminalFontSize
+func (v *View) syncEmbeddedTerminalPreferences() {
+	root := v.splitRoot()
+	if root.embeddedTerminals == nil {
+		return
 	}
-	return sz
-}
-
-func (v *View) setTerminalFontSize(sz float32) {
-	sz = min(max(sz, minEmbeddedTerminalFontSize), maxEmbeddedTerminalFontSize)
-	v.splitRoot().Model.TerminalFontSize = sz
+	font := remoteTerminalFont(root.Model.Preferences)
+	for _, panel := range root.embeddedTerminals {
+		if panel == nil {
+			continue
+		}
+		panel.mu.Lock()
+		tabs := append([]*embeddedTerminalTab(nil), panel.tabs...)
+		panel.mu.Unlock()
+		for _, tab := range tabs {
+			tab.mu.Lock()
+			backend := tab.backend
+			changed := backend != nil && (tab.appliedFont.Family != font.Family || tab.appliedFont.Size != font.Size)
+			if changed {
+				tab.appliedFont = font
+			}
+			tab.mu.Unlock()
+			if changed {
+				backend.SetFont(font)
+			}
+		}
+	}
 }
 
 func (v *View) embeddedTerminalWorkdir() (connID, deviceName, workdir string) {
@@ -115,6 +137,30 @@ func (v *View) embeddedTerminalWorkdir() (connID, deviceName, workdir string) {
 		}
 	}
 	return connID, deviceName, workdir
+}
+
+func resolveEmbeddedLocalTerminalDir(workdir string) string {
+	if workdir == "" {
+		return ""
+	}
+	if resolved, err := resolveLocalTerminalDir(workdir); err == nil {
+		return resolved
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+func (v *View) ensureEmbeddedTerminalOpen(sessionID string) {
+	if v.Controller == nil || sessionID == "" {
+		return
+	}
+	panel := v.embeddedTerminalFor(sessionID)
+	panel.mu.Lock()
+	need := !panel.opened && len(panel.tabs) == 0
+	panel.mu.Unlock()
+	if need {
+		v.openEmbeddedTerminalTab(panel)
+	}
 }
 
 func (v *View) openEmbeddedTerminalTab(panel *embeddedTerminalPanel) {
@@ -142,64 +188,50 @@ func (v *View) openEmbeddedTerminalTab(panel *embeddedTerminalPanel) {
 	panel.mu.Unlock()
 
 	root := v.splitRoot()
-	fontSize := v.effectiveTerminalFontSize()
-	fontFamily := remoteTerminalFont(v.Model.Preferences).Family
+	termFont := remoteTerminalFont(root.Model.Preferences)
 	services := root.services
 	invalidate := func() {
 		services.Invalidate()
 	}
-
-	go func() {
-		termFont := remoteTerminalFontFromParams(fontFamily, fontSize)
-		onTitle := func(title string) {
-			if title == "" {
-				return
-			}
-			tab.mu.Lock()
-			tab.title = title
-			tab.mu.Unlock()
-			invalidate()
+	onTitle := func(title string) {
+		if title == "" {
+			return
 		}
-		onExit := func(code int) {
-			tab.mu.Lock()
-			tab.exitCode = code
-			if tab.phase != remoteTermClosed {
-				tab.phase = remoteTermDisconnected
-			}
-			tab.mu.Unlock()
-			invalidate()
+		tab.mu.Lock()
+		tab.title = title
+		tab.mu.Unlock()
+		invalidate()
+	}
+	onExit := func(code int) {
+		tab.mu.Lock()
+		tab.exitCode = code
+		if tab.phase != remoteTermClosed {
+			tab.phase = remoteTermDisconnected
 		}
+		tab.mu.Unlock()
+		invalidate()
+	}
 
-		// Local Mac workspace: spawn interactive shell directly via Ghostty PTY.
-		if connID == "" || connID == "local" {
-			dir := workdir
-			if dir != "" {
-				if resolved, err := resolveLocalTerminalDir(dir); err == nil {
-					dir = resolved
-				}
-				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-					dir, _ = os.UserHomeDir()
-				}
-			}
-			shell := os.Getenv("SHELL")
-			if shell == "" {
-				shell = "/bin/zsh"
-			}
-			term, err := terminal.New(terminal.Options{
-				Command:       []string{shell, "-l"},
-				Dir:           dir,
-				Font:          termFont,
-				Padding:       terminal.Padding{X: 12, Y: 10},
-				Theme:         sshTerminalLight,
-				DarkTheme:     sshTerminalDark,
-				Cursor:        terminal.CursorBlock,
-				Scrollback:    remoteTerminalScrollbackBytes,
-				ImageLimit:    -1,
-				ClipboardRead: terminal.ClipboardDeny,
-				NoExitMessage: true,
-				OnTitle:       onTitle,
-				OnExit:        onExit,
-			})
+	// Local Mac workspace: spawn interactive login shell directly via Ghostty PTY.
+	// Once libghostty-vt is loaded, terminal.New only allocates VT state (~1ms) and
+	// starts the PTY on first paint, so constructing it synchronously avoids an extra
+	// spinner frame and goroutine round-trip.
+	if connID == "" || connID == "local" {
+		opts := terminal.Options{
+			Dir:           resolveEmbeddedLocalTerminalDir(workdir),
+			Font:          termFont,
+			Padding:       terminal.Padding{X: 12, Y: 10},
+			Theme:         sshTerminalLight,
+			DarkTheme:     sshTerminalDark,
+			Cursor:        terminal.CursorBlock,
+			Scrollback:    remoteTerminalScrollbackBytes,
+			ImageLimit:    -1,
+			ClipboardRead: terminal.ClipboardDeny,
+			NoExitMessage: true,
+			OnTitle:       onTitle,
+			OnExit:        onExit,
+		}
+		attachLocal := func(term *terminal.Terminal, err error, notify bool) {
 			tab.mu.Lock()
 			if tab.phase == remoteTermClosed {
 				tab.mu.Unlock()
@@ -212,15 +244,29 @@ func (v *View) openEmbeddedTerminalTab(panel *embeddedTerminalPanel) {
 				tab.phase = remoteTermFailed
 				tab.errText = err.Error()
 			} else {
+				terminalLibraryReady.Store(true)
 				tab.backend = &ghosttyTerminalBackend{term: term}
-				tab.appliedSz = fontSize
+				tab.appliedFont = termFont
 				tab.phase = remoteTermRunning
 			}
 			tab.mu.Unlock()
-			invalidate()
+			if notify {
+				invalidate()
+			}
+		}
+		if terminalLibraryReady.Load() {
+			term, err := terminal.New(opts)
+			attachLocal(term, err, false)
 			return
 		}
+		go func() {
+			term, err := terminal.New(opts)
+			attachLocal(term, err, true)
+		}()
+		return
+	}
 
+	go func() {
 		// Remote SSH / Tailnet device: open worker-proxied PTY stream.
 		conn, ok := root.remoteConnection(connID)
 		if !ok || root.Controller == nil {
@@ -281,7 +327,7 @@ func (v *View) openEmbeddedTerminalTab(panel *embeddedTerminalPanel) {
 			tab.errText = err.Error()
 		} else {
 			tab.backend = &ghosttyTerminalBackend{term: term}
-			tab.appliedSz = fontSize
+			tab.appliedFont = termFont
 			tab.phase = remoteTermRunning
 		}
 		tab.mu.Unlock()
@@ -337,7 +383,7 @@ func (v *View) embeddedTerminalBody(c *n.Context, t *n.Theme, sessionID string) 
 	}
 
 	connID, deviceName, workdir := v.embeddedTerminalWorkdir()
-	fontSize := v.effectiveTerminalFontSize()
+	termFont := remoteTerminalFont(v.splitRoot().Model.Preferences)
 	n.Column(c.Key("embedded-terminal:" + sessionID)).Fill().Children(func() {
 		// Multi-tab sub-strip (`zsh · shioji` + `+`)
 		stripBg := t.Surface
@@ -390,7 +436,7 @@ func (v *View) embeddedTerminalBody(c *n.Context, t *n.Theme, sessionID string) 
 			}
 		})
 
-		// Terminal viewport + floating local font-size zoom capsule (`- 13 pt + ↺`)
+		// Terminal viewport
 		termBg := codeSurface(t)
 		n.Box(c.Key("term-viewport")).FillWidth().Grow(1).MinHeight(0).Background(termBg).Children(func() {
 			var active *embeddedTerminalTab
@@ -412,11 +458,14 @@ func (v *View) embeddedTerminalBody(c *n.Context, t *n.Theme, sessionID string) 
 				backend, phase, _, errText, exitCode := active.snapshot()
 				if backend != nil {
 					active.mu.Lock()
-					if active.appliedSz != fontSize {
-						backend.SetFont(remoteTerminalFontFromParams(remoteTerminalFont(v.Model.Preferences).Family, fontSize))
-						active.appliedSz = fontSize
+					needSetFont := active.appliedFont.Family != termFont.Family || active.appliedFont.Size != termFont.Size
+					if needSetFont {
+						active.appliedFont = termFont
 					}
 					active.mu.Unlock()
+					if needSetFont {
+						backend.SetFont(termFont)
+					}
 					backend.View(c, "内嵌工作区终端", false)
 				} else if phase == remoteTermConnecting {
 					n.Column(c).Fill().AlignItems(n.Center).Justify(n.Center).Gap(8).Children(func() {
@@ -437,29 +486,6 @@ func (v *View) embeddedTerminalBody(c *n.Context, t *n.Theme, sessionID string) 
 					})
 				}
 			}
-
-			// Floating zoom pill (`- 13 pt + ↺`) in top-right corner of terminal body
-			pillBg := raised(t).Alpha(.92)
-			n.Row(c.Key("term-zoom-pill")).Absolute().Top(10).Right(12).Height(26).Padding(0, 4).Gap(2).
-				AlignItems(n.Center).Radius(8).Background(pillBg).Border(1, t.Border).
-				Shadow(0, 2, 8, 0, n.RGBA(0, 0, 0, .16)).Label("终端局部字号缩放").Children(func() {
-				if control(c.Key("tz-dec"), 5).Size(22, 22).Radius(5).Label("缩小终端字号").Tooltip("缩小字号").Disabled(fontSize <= minEmbeddedTerminalFontSize).Children(func() {
-					n.Icon(c, terminalMinusIcon).Size(12, 12).TextColor(t.TextMuted).Role(n.RoleNone)
-				}).Clicked() {
-					v.setTerminalFontSize(fontSize - 1)
-				}
-				n.Text(c.Key("tz-val"), fmt.Sprintf("%.0f pt", fontSize)).Font("Menlo").FontSize(11).FontFeatures("tnum").PaddingX(4).TextColor(t.Text)
-				if control(c.Key("tz-inc"), 5).Size(22, 22).Radius(5).Label("放大终端字号").Tooltip("放大字号").Disabled(fontSize >= maxEmbeddedTerminalFontSize).Children(func() {
-					n.Icon(c, plus).Size(12, 12).TextColor(t.TextMuted).Role(n.RoleNone)
-				}).Clicked() {
-					v.setTerminalFontSize(fontSize + 1)
-				}
-				if control(c.Key("tz-reset"), 5).Size(22, 22).Radius(5).Label("重置终端字号").Tooltip("重置为 13 pt").Disabled(fontSize == defaultEmbeddedTerminalFontSize).Children(func() {
-					n.Icon(c, terminalResetZoomIcon).Size(12, 12).TextColor(t.TextMuted).Role(n.RoleNone)
-				}).Clicked() {
-					v.setTerminalFontSize(defaultEmbeddedTerminalFontSize)
-				}
-			})
 		})
 
 		// Compact bottom status bar (device + workdir)

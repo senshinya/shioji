@@ -112,6 +112,7 @@ func (s *Settings) changed() {
 		root.remoteTerminal.SyncPreferences()
 		root.remoteTerminal.Invalidate()
 	}
+	root.syncEmbeddedTerminalPreferences()
 	if root.Saver != nil {
 		data, err := root.Model.EncodeState()
 		if err != nil {

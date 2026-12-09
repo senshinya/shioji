@@ -356,8 +356,11 @@ func TestUIReferenceAuditFeaturesAndVerifyScreenshots(t *testing.T) {
 		time.Sleep(700 * time.Millisecond)
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
-		if !tester.HasText("终端局部字号缩放") {
-			t.Fatal("expected embedded terminal tab with floating zoom pill")
+		if !tester.HasText("新建终端标签") {
+			t.Fatal("expected embedded terminal tab to render")
+		}
+		if tester.HasText("终端局部字号缩放") {
+			t.Fatal("embedded terminal should not render persistent floating zoom pill")
 		}
 		if save {
 			saveReferenceAuditPNG(t, tester, "mac-inspector-terminal-wide-dark.png")

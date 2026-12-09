@@ -86,6 +86,7 @@ func run() error {
 		controller.Run(ctx)
 	}()
 	mygo.App.SetName("Shioji")
+	presentation.PreloadTerminalLibrary()
 	appupdate.Configure(func(session updater.Session) { presentation.OpenAppUpdate(model, session) })
 	mygo.Theme.SetSource(mygo.ThemeSource(model.Preferences.Appearance))
 	mygo.App.WhenReady(func() {
