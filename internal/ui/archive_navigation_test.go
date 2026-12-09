@@ -27,10 +27,7 @@ func archiveNavigationFixture() (*View, *n.Tester) {
 
 func enterArchiveFromMenu(t *testing.T, ui *n.Tester) {
 	t.Helper()
-	if err := ui.Click("工作区菜单"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ui.ChooseMenuItem("已归档…"); err != nil {
+	if err := ui.Click("归档"); err != nil {
 		t.Fatal(err)
 	}
 	ui.Advance(time.Second)
@@ -227,18 +224,10 @@ func TestArchiveNavigationNativeRecording(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			selectArchive := func() {
-				t.Helper()
-				if err := ui.ChooseMenuItem("已归档…"); err != nil {
-					t.Fatal(err)
-				}
-			}
 			for frame := range 360 {
 				switch frame {
 				case 20, 110, 240:
-					click("工作区菜单")
-				case 35, 125, 255:
-					selectArchive()
+					click("归档")
 				case 60:
 					bounds, _ := ui.Find("Layout")
 					ui.Move(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)

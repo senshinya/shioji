@@ -28,16 +28,36 @@ func TestLightKeyboardFocusContrastsWithTheWindowAndSidebar(t *testing.T) {
 }
 
 func TestSidebarToolbarButtonsShareTheNativeHitSize(t *testing.T) {
-	ui := n.NewTester(New(layoutModel(), nil, "").View, 850, 600)
-	ui.Advance(time.Second)
-	for _, label := range []string{"搜索", "定时任务", "工作区菜单"} {
-		r, ok := ui.Find(label)
-		if !ok || r.W != 28 || r.H != 28 {
-			t.Errorf("%s has a different hit size: %v", label, r)
+	const scale = 2.0
+	for _, dark := range []bool{false, true} {
+		ui := n.NewTester(New(layoutModel(), nil, "").View, 850, 600)
+		ui.SetDark(dark)
+		ui.SetScale(scale)
+		ui.Advance(time.Second)
+		for _, label := range []string{"搜索", "定时任务", "归档"} {
+			r, ok := ui.Find(label)
+			if !ok || r.W != 28 || r.H != 28 {
+				t.Errorf("dark=%v %s has a different hit size: %v", dark, label, r)
+			}
 		}
-	}
-	if _, ok := ui.Find("创建工作区"); ok {
-		t.Errorf("sidebar should not expose 创建工作区 plus button")
+		if _, ok := ui.Find("创建工作区"); ok {
+			t.Errorf("dark=%v sidebar should not expose 创建工作区 plus button", dark)
+		}
+		img := ui.Image()
+		bg := img.RGBAAt(12, int(52*scale))
+		measure := func(label string) (h, cy float64) {
+			r, _ := ui.Find(label)
+			ink := sidebarInkBounds(t, img, r, scale, bg)
+			return float64(ink.Dy()) / scale, float64(ink.Min.Y+ink.Max.Y) / (2 * scale)
+		}
+		clockH, clockCY := measure("定时任务")
+		archH, archCY := measure("归档")
+		if math.Abs(archH-clockH) > 1.0 {
+			t.Errorf("dark=%v archive icon ink height %.2f differs >1 DIP from sibling %.2f", dark, archH, clockH)
+		}
+		if math.Abs(archCY-clockCY) > 1.0 {
+			t.Errorf("dark=%v archive icon ink center %.2f differs >1 DIP from sibling %.2f", dark, archCY, clockCY)
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 const archiveRowHeight float32 = 40
 const archiveActionWidth float32 = 60 // two 28-DIP targets and their 4-DIP gap
 
+var archiveBoxIcon = svg("M3.5 3.75h13a.75.75 0 0 1 .75.75v2a.75.75 0 0 1-.75.75h-13a.75.75 0 0 1-.75-.75v-2a.75.75 0 0 1 .75-.75ZM4.25 7.25v7.75a1.25 1.25 0 0 0 1.25 1.25h9a1.25 1.25 0 0 0 1.25-1.25V7.25M8.25 11h3.5")
 var archiveDeleteIcon = svg("M4 5h12M8 2h4l1 3M5 5l1 13h8l1-13M8 8v7M12 8v7")
 
 type archiveUI struct {

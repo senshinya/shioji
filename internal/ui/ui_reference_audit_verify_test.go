@@ -442,7 +442,7 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 	newSess := mustFind("新建会话")
 	scope := mustFind("筛选范围：全部设备")
 	sched := mustFind("定时任务")
-	wsMenu := mustFind("工作区菜单")
+	archive := mustFind("归档")
 	if _, ok := tester.Find("创建工作区"); ok {
 		t.Fatal("sidebar should no longer render 创建工作区 plus button")
 	}
@@ -465,8 +465,8 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 
 	// Row 1, Row 2, session pills, and bottom quick footer all share identical
 	// left (8 DIP) and right (8 DIP inside the 1px sidebar border) outer margins.
-	if newSess.X != wsMenu.X || newSess.X+newSess.W != wsMenu.X+wsMenu.W {
-		t.Fatalf("new-session %+v does not align with workspace-menu %+v", newSess, wsMenu)
+	if newSess.X != archive.X || newSess.X+newSess.W != archive.X+archive.W {
+		t.Fatalf("new-session %+v does not align with archive %+v", newSess, archive)
 	}
 	if search.X != sched.X || search.X+search.W != sched.X+sched.W {
 		t.Fatalf("search %+v does not align with schedules %+v", search, sched)
@@ -487,7 +487,7 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 	}
 	for name, rect := range map[string]n.Rect{
 		"new-session":    newSess,
-		"workspace-menu": wsMenu,
+		"archive":        archive,
 		"session-row":    sessionRow,
 		"footer-setting": footerSettings,
 	} {
@@ -546,4 +546,90 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 		t.Fatalf("collapsed sidebar expand button bounds = %+v, want Y=%d centerY=22", expand, mainWindowTopInset)
 	}
 }
+
+func TestUnifiedInspectorTabDragDoesNotFlickerSelectionOrBody(t *testing.T) {
+	m, v := buildReferenceAuditFixture(time.Now())
+	m.Inspectors[m.SessionID] = true
+	tester := n.NewTester(v.View, 1280, 800)
+	tester.SetScale(2)
+	tester.Advance(500 * time.Millisecond)
+
+	mustFind := func(label string) n.Rect {
+		t.Helper()
+		r, ok := tester.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+
+	changesTab := mustFind("更改")
+	tasksTab := mustFind("Todo")
+	initialBody, ok := tester.Find("internal/ui/inspector_rail.go")
+	if !ok {
+		t.Fatalf("missing initial changes body item: %v", tester.Texts())
+	}
+
+	// 1. Drag selected tab ("changes") across "files" and "tasks" and verify
+	//    neither Selected nor the body content flickers/slides during drag.
+	startX, startY := changesTab.X+changesTab.W/2, changesTab.Y+changesTab.H/2
+	endX := tasksTab.X + tasksTab.W/2 + 6
+	tester.Press(startX, startY)
+	for step := 1; step <= 12; step++ {
+		x := startX + (endX-startX)*float32(step)/12
+		tester.Move(x, startY)
+		tester.Advance(16 * time.Millisecond)
+		_, sel := v.unifiedInspectorViews(m.SessionID)
+		if sel != "changes" {
+			t.Fatalf("step %d: selected view flickered to %q while dragging changes tab", step, sel)
+		}
+		bodyRect, ok := tester.Find("internal/ui/inspector_rail.go")
+		if !ok {
+			t.Fatalf("step %d: changes body disappeared during tab drag", step)
+		}
+		if bodyRect.X != initialBody.X {
+			t.Fatalf("step %d: changes body slid horizontally during tab drag: before=%.1f now=%.1f", step, initialBody.X, bodyRect.X)
+		}
+	}
+	tester.Release(endX, startY)
+	tester.Advance(300 * time.Millisecond)
+
+	views, sel := v.unifiedInspectorViews(m.SessionID)
+	if sel != "changes" {
+		t.Fatalf("after drop: selected = %q, want changes", sel)
+	}
+	if views[0] == "changes" {
+		t.Fatalf("after drop: changes tab did not reorder: %v", views)
+	}
+
+	// 2. Drag a non-selected tab ("tasks") past the selected tab ("changes")
+	//    and verify selection and body still never flicker.
+	tasksTab = mustFind("Todo")
+	firstTab := mustFind(unifiedInspectorName(views[0]))
+	startX, startY = tasksTab.X+tasksTab.W/2, tasksTab.Y+tasksTab.H/2
+	endX = firstTab.X + 4
+	tester.Press(startX, startY)
+	for step := 1; step <= 10; step++ {
+		x := startX + (endX-startX)*float32(step)/10
+		tester.Move(x, startY)
+		tester.Advance(16 * time.Millisecond)
+		_, curSel := v.unifiedInspectorViews(m.SessionID)
+		if curSel != "changes" {
+			t.Fatalf("non-selected drag step %d: selected flickered to %q", step, curSel)
+		}
+	}
+	tester.Release(endX, startY)
+	tester.Advance(300 * time.Millisecond)
+
+	// 3. Ordinary click still switches tabs cleanly.
+	if err := tester.Click("Todo"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(400 * time.Millisecond)
+	_, sel = v.unifiedInspectorViews(m.SessionID)
+	if sel != "tasks" {
+		t.Fatalf("clicking Todo tab selected %q, want tasks", sel)
+	}
+}
+
 

@@ -24,11 +24,8 @@ func TestArchiveMenuOpensFullListAndDirectHistoryPreservesDraft(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, app.NewController(""), "")
 	ui := n.NewTester(v.View, 1240, 820)
-	if err := ui.Click("工作区菜单"); err != nil {
+	if err := ui.Click("归档"); err != nil {
 		t.Fatal(err)
-	}
-	if err := ui.ChooseMenuItem("已归档…"); err != nil {
-		t.Fatal("archive list entry missing", err)
 	}
 	ui.Advance(time.Second)
 	if !ui.HasText("归档工作区列") || !ui.HasText("1 个会话") {

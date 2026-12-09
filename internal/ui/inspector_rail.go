@@ -363,23 +363,26 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 		// the conversation toolbar top inset so buttons across both columns sit on the same line.
 		header := n.Row(c.Key("unified-insp-header")).FillWidth().Height(40).
 			Padding(mainWindowTopInset, 12, 4, 10).Gap(4).AlignItems(n.Center).DragWindow()
+		dragged, over := n.DragOver[inspectorTabDrag](header)
+		dropped, released := n.Drop[inspectorTabDrag](header)
+		displayViews := views
+		reordering := over && dragged.session == id && slices.Contains(views, dragged.kind) && len(views) > 1
+		if reordering {
+			x, _, _ := header.PointerPosition()
+			displayViews = inspectorTabReorder(views, dragged.kind, inspectorTabInsertIndex(x-10, len(views), true))
+		}
+		if released && dropped.session == id && slices.Contains(views, dropped.kind) && len(views) > 1 {
+			x, _, _ := header.PointerPosition()
+			idx := inspectorTabInsertIndex(x-10, len(views), true)
+			displayViews = inspectorTabReorder(views, dropped.kind, idx)
+			before := inspectorTabBefore(views, dropped.kind, idx)
+			layout := app.ReorderUnifiedInspectorView(views, selectedKind, dropped.kind, before, false)
+			nextLayout = &layout
+		}
 		header.Children(func() {
-			selectedIdx := max(0, slices.Index(views, selectedKind))
-			tabs := n.TabsBase(c.Key("unified-tabs"), &selectedIdx, len(views))
-			dragged, over := n.DragOver[inspectorTabDrag](tabs.List)
-			dropped, released := n.Drop[inspectorTabDrag](tabs.List)
-			displayViews := views
-			if over && dragged.session == id && slices.Contains(views, dragged.kind) && len(views) > 1 {
-				x, _, _ := tabs.List.PointerPosition()
-				displayViews = inspectorTabReorder(views, dragged.kind, inspectorTabInsertIndex(x, len(views), true))
-			}
-			if released && dropped.session == id && slices.Contains(views, dropped.kind) && len(views) > 1 {
-				x, _, _ := tabs.List.PointerPosition()
-				idx := inspectorTabInsertIndex(x, len(views), true)
-				before := inspectorTabBefore(views, dropped.kind, idx)
-				layout := app.ReorderUnifiedInspectorView(views, selectedKind, dropped.kind, before, false)
-				nextLayout = &layout
-			}
+			selectedIdx := max(0, slices.Index(displayViews, selectedKind))
+			initialSelectedIdx := selectedIdx
+			tabs := n.TabsBase(c.Key("unified-tabs"), &selectedIdx, len(displayViews))
 
 			var dragGhost struct {
 				active bool
@@ -394,6 +397,7 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 					kind := kind
 					label := unifiedInspectorName(kind)
 					dotColor, hasDot, breathing := v.inspectorTabDot(t, id, kind)
+					c.Key("unified-tab:" + kind)
 					btn := controlFeedback(c, tabs.Tab(i).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).
 						Label(label).Tooltip(label), 6).
 						Drag(inspectorTabDrag{id, kind}).
@@ -421,12 +425,12 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 					})
 					if btn.Dragging() {
 						btn.Opacity(.22).Cursor(n.CursorGrabbing)
-						px, py, _ := btn.PointerPosition()
-						bb := btn.Bounds()
+						hx, hy, _ := header.PointerPosition()
+						hb := header.Bounds()
 						dragGhost.active = true
 						dragGhost.kind = kind
-						dragGhost.x = bb.X + px - inspectorTabSize/2
-						dragGhost.y = bb.Y + py - inspectorTabSize/2
+						dragGhost.x = hb.X + hx - inspectorTabSize/2
+						dragGhost.y = hb.Y + hy - inspectorTabSize/2
 					}
 					btn.Children(func() {
 						n.Icon(c, unifiedInspectorIcon(kind)).Size(16, 16).TextColor(ink).Role(n.RoleNone)
@@ -451,7 +455,7 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 						Children(func() { n.Icon(c, unifiedInspectorIcon(ghostKind)).Size(16, 16).TextColor(t.Text) })
 				})
 			}
-			if selectedIdx >= 0 && selectedIdx < len(displayViews) && displayViews[selectedIdx] != selectedKind {
+			if !reordering && !released && selectedIdx != initialSelectedIdx && selectedIdx >= 0 && selectedIdx < len(displayViews) && displayViews[selectedIdx] != selectedKind {
 				layout := app.InspectorLayout{
 					Groups:   []app.InspectorGroup{{Views: views, Selected: displayViews[selectedIdx]}},
 					Joined:   true,

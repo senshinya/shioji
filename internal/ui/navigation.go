@@ -896,11 +896,13 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 			if schedBtn.Clicked() {
 				v.openSchedulePage()
 			}
-			iconButton(c, moreActionsIcon, "工作区菜单").Menu(func(menu *n.Menu) {
-				if menu.Item("已归档…").Chosen() {
-					v.openArchive()
-				}
-			})
+			archiveBtn := iconButton(c.Key("workspace-archive"), archiveBoxIcon, "归档")
+			if v.archive != nil && v.archive.open {
+				archiveBtn.Background(t.SurfacePressed).TextColor(t.Text)
+			}
+			if archiveBtn.Clicked() {
+				v.openArchive()
+			}
 		})
 	case navigationGroup:
 		expanded := !v.collapsedGroups[r.groupKey]
