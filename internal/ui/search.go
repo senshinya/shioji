@@ -199,6 +199,9 @@ func (v *View) searchControl(c *n.Context, t *n.Theme) {
 	if panel.Dismissed() {
 		v.resetSearchRequest()
 	}
+	if v.searchOpen {
+		notePopupOpen(c)
+	}
 }
 
 func (v *View) openSearchResult(r domain.SearchResult) {

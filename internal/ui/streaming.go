@@ -255,7 +255,6 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 		return
 	}
 	t := c.Theme()
-	v.md.DecorateRange = v.findDecoration(item, t.Dark)
 	root := n.Column(c.Key(item.ID)).FillWidth().Clip()
 	v.observeQuoteSelection(root, item, "reply")
 	stream := v.replyStreams[item.ID]
@@ -340,6 +339,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			}
 		}
 	}
+	v.md.DecorateRange = v.findDecorationFor(item, text, t.Dark)
 	var childDelta float32
 	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
 		childDelta = v.markdownHeightDelta(func() {

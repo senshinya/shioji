@@ -380,3 +380,46 @@ func TestHistoryToolGroupAndSearchIgnorePersistedBrowserCompleteDirectives(t *te
 		t.Fatalf("persisted browser-complete matched history search: %+v", matches.Matches)
 	}
 }
+
+func TestHistoryMatchesReportsKindAndCountsOnlyTextMatches(t *testing.T) {
+	s := open(t)
+	w := workspace(t, s)
+	op, err := s.Accept(domain.Submission{OperationID: "m1", WorkspaceID: w.ID, Text: "find needle once", Config: domain.RunConfig{Model: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Tool matching only in Name/Files/Parts (not Text) must not be counted.
+	if _, err = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{
+		ID:    "tool-meta",
+		Kind:  "tool",
+		Name:  "Read needle.go",
+		Files: []domain.FileChange{{Path: "needle.go"}},
+		Parts: []domain.ContentPart{{Kind: "text", Label: "needle", Text: "needle part"}},
+		Final: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// Assistant with two text matches.
+	if _, err = s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{
+		ID:    "reply",
+		Kind:  "assistant",
+		Text:  "needle and needle",
+		Final: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.HistoryMatches(domain.HistorySearchQuery{HistoryQuery: domain.HistoryQuery{SessionID: op.SessionID}, Query: "needle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Matches) != 2 {
+		t.Fatalf("expected 2 text-backed matches, got %+v", got.Matches)
+	}
+	if got.Matches[0].Kind != "user" || got.Matches[0].Count != 1 {
+		t.Fatalf("unexpected user match: %+v", got.Matches[0])
+	}
+	if got.Matches[1].ID != "reply" || got.Matches[1].Kind != "assistant" || got.Matches[1].Count != 2 {
+		t.Fatalf("unexpected assistant match: %+v", got.Matches[1])
+	}
+}
+

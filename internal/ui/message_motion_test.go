@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 	"testing"
 	"time"
@@ -447,6 +448,10 @@ func TestAnimatedToolSummaryKeepsSearchHighlight(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
+	ui.Frame()
+	m.SetToolDisclosure("tool-group:s/tool", app.ToolOpenedAfterProse)
+	m.Collapsed["activity:s/tool"] = false
+	ui.Frame()
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("marker")
 	ui.Advance(time.Second)

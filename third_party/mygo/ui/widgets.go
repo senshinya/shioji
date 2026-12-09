@@ -685,6 +685,7 @@ func coreOverlay(c *context, fn func()) {
 // Dismissed reports.
 func coreModal(c *context, open *bool, fn func()) *node {
 	if !*open {
+		c.keySet, c.nextKey = false, nil
 		return nil
 	}
 	t := c.theme
@@ -701,6 +702,7 @@ func coreModal(c *context, open *bool, fn func()) *node {
 // Dismissed reports.
 func corePopover(c *context, anchor *node, open *bool, fn func()) *node {
 	if !*open {
+		c.keySet, c.nextKey = false, nil
 		return nil
 	}
 	return corePopoverBase(c, anchor, open, func(panel *node) {

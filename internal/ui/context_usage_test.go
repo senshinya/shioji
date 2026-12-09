@@ -318,3 +318,52 @@ func TestContextRingInkAlignsWithRunControl(t *testing.T) {
 		}
 	}
 }
+
+func TestContextHoverCardDoesNotOpenOrFlickerRunMenuWhileRunMenuIsOpen(t *testing.T) {
+	m := layoutModel()
+	m.Snapshot.Sessions[0].ContextUsage = contextReport(12000, 128000)
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+
+	if err := ui.Click("运行配置"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(400 * time.Millisecond)
+	menuBefore, ok := ui.Find("运行配置菜单")
+	if !ok {
+		t.Fatal("run menu did not open")
+	}
+
+	// Hovering the context meter while the run menu is open must not open the
+	// context hover card behind it or re-mount / flicker the run menu.
+	meter, ok := ui.Find("上下文用量")
+	if !ok {
+		t.Fatal("missing context meter")
+	}
+	ui.Move(meter.X+meter.W/2, meter.Y+meter.H/2)
+	ui.Advance(30 * time.Millisecond)
+	if _, found := ui.Find("上下文详情"); found {
+		t.Fatal("context hover card opened while run menu was open")
+	}
+	menuMid, ok := ui.Find("运行配置菜单")
+	if !ok || menuMid != menuBefore {
+		t.Fatalf("run menu flickered or shifted while hovering context meter: before=%+v mid=%+v ok=%v", menuBefore, menuMid, ok)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if _, found := ui.Find("上下文详情"); found {
+		t.Fatal("context hover card appeared after dwell while run menu remained open")
+	}
+
+	// Once the run menu closes and the pointer re-enters, context details work normally.
+	ui.Key(0, n.KeyEscape)
+	ui.Advance(300 * time.Millisecond)
+	ui.Move(10, 10)
+	ui.Advance(50 * time.Millisecond)
+	ui.Move(meter.X+meter.W/2, meter.Y+meter.H/2)
+	ui.Advance(200 * time.Millisecond)
+	if _, found := ui.Find("上下文详情"); !found {
+		t.Fatal("context hover card did not reopen after run menu closed")
+	}
+}
+

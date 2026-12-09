@@ -51,6 +51,7 @@ func (v *View) cancelPagedHistory() {
 		}
 	}
 	v.historyPage = nil
+	v.historyTarget = ""
 }
 
 func historySessionSource(m *app.Model, id string, d domain.SessionDetail) string {
@@ -201,7 +202,9 @@ func (v *View) requestHistory(q domain.HistoryQuery, replace bool) {
 		if replace {
 			pendingForkGlide := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.targetSession == p.session
 			if q.AroundID != "" {
-				v.historyTarget = q.AroundID
+				if !fromFind {
+					v.historyTarget = q.AroundID
+				}
 			} else if state := v.lists[p.session]; state != nil && !pendingForkGlide {
 				state.ScrollToEnd()
 			}

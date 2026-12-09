@@ -1255,9 +1255,8 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 	} else if domain.ContextCompaction(row.item) {
 		live := !row.item.Final && row.item.WorkID == "" && v.currentCompaction() == row.item.ID
 		label = v.compactionItemLabel(row.item, live)
-		text := n.Text(c.Key("compaction"), label).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Selectable().
+		n.Text(c.Key("compaction"), label).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Selectable().
 			ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
-		v.decoratePlainFind(c, text, row.item, nil)
 	} else {
 		v.itemWithTitle(c, t, row.item, row.toolTitleInfo)
 	}

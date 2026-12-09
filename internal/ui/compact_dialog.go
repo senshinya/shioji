@@ -24,13 +24,17 @@ func dialogSurface(panel n.Element, t *n.Theme) n.Element {
 }
 
 func compactDialog(c *n.Context, t *n.Theme, open *bool, width float32, build func(n.Element)) n.Element {
-	return n.DialogBase(c, open, func(backdrop, panel n.Element) {
+	panel := n.DialogBase(c, open, func(backdrop, panel n.Element) {
 		w, h := c.Size()
 		backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).Transition(fadeMotion(c, 180*time.Millisecond))
 		dialogSurface(panel, t).Width(min(width, w-2*compactDialogWindowInset)).MaxHeight(h - 2*compactDialogWindowInset).
 			Padding(configurationDialogInset).Clip().Transition(popupMotion(c))
 		build(panel)
 	})
+	if open != nil && *open {
+		notePopupOpen(c)
+	}
+	return panel
 }
 
 func compactDialogContent(c *n.Context, title string, body, footer func()) n.Element {

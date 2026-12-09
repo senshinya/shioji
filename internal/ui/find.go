@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -9,12 +10,15 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
 type findEntry struct {
 	id, text string
 	count    int
+	order    int64
+	loaded   bool
 }
 type findTarget struct {
 	id         string
@@ -52,12 +56,18 @@ type conversationFind struct {
 	target          findTarget
 	result          domain.SearchResult
 	geometry        n.Rect
+	pendingBox      n.Rect
+	pendingVersion  uint64
+	matchOffsetY    float32
+	hasOffset       bool
+	snapReveal      bool
 	version         uint64
 	settle, started time.Time
 }
 
 func (s *conversationFind) rearm() {
 	s.placement, s.started, s.geometry = findNeedsReveal, time.Time{}, n.Rect{}
+	s.pendingBox, s.pendingVersion, s.matchOffsetY, s.hasOffset = n.Rect{}, 0, 0, false
 	s.version++
 }
 
@@ -100,7 +110,171 @@ func (v *View) closeConversationFind() {
 	v.focusComposer = true
 }
 
-func (v *View) refreshConversationFind() {
+func (v *View) visibleLocalFindText(item domain.Item, inSpan bool, groupKey string) (string, bool) {
+	if domain.HookNotice(item) || domain.HistorySpacer(item) {
+		return "", false
+	}
+	sid := v.Model.SessionID
+	switch item.Kind {
+	case "user":
+		if item.Text == "" {
+			return "", false
+		}
+		return item.Text, true
+	case "assistant":
+		if item.PlanProposal != nil || domain.BrowserCompleteDirective(item.Text) {
+			return "", false
+		}
+		text := item.Text
+		if len(item.Questions) > 0 {
+			text = assistantQuestionPreamble(item)
+		}
+		if text == "" {
+			return "", false
+		}
+		return text, true
+	case "tool", "activity", "reasoning":
+		if inSpan && (v.Model.ToolDisclosure(groupKey).Closed() || v.Model.FoldToolHistory[sid]) {
+			return "", false
+		}
+		if domain.ContextCompaction(item) || domain.ContinuationPresentation(item.Presentation) {
+			return "", false
+		}
+		if domain.ReasoningSummary(item) {
+			text := conversationui.ReasoningSummaryText(item)
+			if text == "" {
+				return "", false
+			}
+			if inSpan {
+				return text, true
+			}
+			if v.activityCollapsed("activity:" + sid + "/" + item.ID) {
+				return "", false
+			}
+			return text, true
+		}
+		if commandItem(item) {
+			key := v.commandOutputKey(item.ID, "")
+			collapsed, exists := v.Model.Collapsed[key]
+			if !exists || collapsed {
+				return "", false
+			}
+			display := conversationui.CommandOutputText(conversationui.ToolForDisplay(item))
+			if display == "" {
+				return "", false
+			}
+			return display, true
+		}
+		if v.activityCollapsed("activity:" + sid + "/" + item.ID) {
+			return "", false
+		}
+		text, _, _ := conversationui.ToolResult(item)
+		if text == "" {
+			return "", false
+		}
+		return text, true
+	default:
+		return "", false
+	}
+}
+
+func (v *View) visibleLocalFindMap(detail domain.SessionDetail) ([]domain.Item, map[string]string) {
+	ordered := withOrderedGoalContinuationItems(detail.Items)
+	spans := app.ToolSpans(ordered, detail.History, domain.HistorySpacer)
+	spanGroup := make([]string, len(ordered))
+	sid := v.Model.SessionID
+	for start, span := range spans {
+		key := "tool-group:" + sid + "/" + span.ID
+		for j := start; j < span.End; j++ {
+			spanGroup[j] = key
+		}
+	}
+	texts := make(map[string]string, len(ordered))
+	for i, item := range ordered {
+		groupKey := spanGroup[i]
+		if text, ok := v.visibleLocalFindText(item, groupKey != "", groupKey); ok {
+			texts[item.ID] = text
+		}
+	}
+	return ordered, texts
+}
+
+func (v *View) initialFindIndex(entries []findEntry, detail domain.SessionDetail) int {
+	if len(entries) == 0 {
+		return -1
+	}
+	// 1. Prefer the topmost match already visible in the reading viewport.
+	bestVisible := -1
+	bestVisibleY := float32(math.MaxFloat32)
+	offset := 0
+	for _, e := range entries {
+		if e.loaded {
+			if r, ok := v.historyRowBounds[e.id]; ok && r.H > 0 && r.Y+r.H > 48 {
+				if bestVisible < 0 || r.Y < bestVisibleY {
+					bestVisible = offset
+					bestVisibleY = r.Y
+				}
+			}
+		}
+		offset += e.count
+	}
+	if bestVisible >= 0 {
+		return bestVisible
+	}
+	// 2. Otherwise prefer a loaded match closest to the reader's position
+	// so typing never jumps away to the start of a long session.
+	itemPos := make(map[string]int, len(detail.Items))
+	anchorPos := -1
+	for i, item := range detail.Items {
+		itemPos[item.ID] = i
+		if r, ok := v.historyRowBounds[item.ID]; ok && r.H > 0 && r.Y+r.H > 48 {
+			if anchorPos < 0 {
+				anchorPos = i
+			}
+		}
+	}
+	if anchorPos < 0 {
+		if state := v.lists[v.Model.SessionID]; state == nil || state.FollowingEnd() {
+			anchorPos = len(detail.Items) - 1
+		} else {
+			anchorPos = 0
+		}
+	}
+	bestLoaded := -1
+	bestDist := math.MaxInt
+	offset = 0
+	for _, e := range entries {
+		if e.loaded {
+			if pos, ok := itemPos[e.id]; ok {
+				dist := anchorPos - pos
+				if dist < 0 {
+					dist = -dist
+				}
+				if dist < bestDist || (dist == bestDist && pos <= anchorPos) {
+					bestDist = dist
+					bestLoaded = offset
+				}
+			}
+		}
+		offset += e.count
+	}
+	if bestLoaded >= 0 {
+		return bestLoaded
+	}
+	// 3. No loaded matches exist: pick the remote match nearest to the loaded tail.
+	if detail.History != nil && detail.History.Older && !detail.History.Newer {
+		lastStart := 0
+		offset = 0
+		for _, e := range entries {
+			lastStart = offset
+			offset += e.count
+		}
+		return lastStart
+	}
+	return 0
+}
+
+func (v *View) refreshConversationFind(c *n.Context) {
 	for sid, s := range v.finds {
 		if _, ok := v.Model.Details[sid]; !ok {
 			s.entries, s.cache = nil, nil
@@ -113,12 +287,13 @@ func (v *View) refreshConversationFind() {
 	if s.mode == findClosed {
 		return
 	}
-	if v.refreshHistoryFind() {
+	if v.refreshHistoryFind(c) {
 		return
 	}
 	query := strings.TrimSpace(s.query)
 	queryChanged := query != s.compiled
 	changed := queryChanged
+	prevTarget := s.target
 	if changed {
 		s.compiled, s.needle, s.cache, s.target = query, "", nil, findTarget{}
 		if query != "" && utf8.ValidString(query) && len(query) <= 256 {
@@ -129,15 +304,33 @@ func (v *View) refreshConversationFind() {
 		s.entries, s.cache, s.total, s.current, s.target = nil, nil, 0, -1, findTarget{}
 		return
 	}
+	detail := v.Model.Details[v.Model.SessionID]
 	entries := make([]findEntry, 0)
 	cache := map[string]findEntry{}
-	for _, item := range v.Model.Details[v.Model.SessionID].Items {
-		if domain.HookNotice(item) || item.Text == "" || (item.Kind != "user" && item.Kind != "assistant" && item.Kind != "tool" && item.Kind != "activity") {
-			continue
+	var ordered []domain.Item
+	var visibleTexts map[string]string
+	if s.mode == findLocal {
+		ordered, visibleTexts = v.visibleLocalFindMap(detail)
+	} else {
+		ordered = detail.Items
+	}
+	for _, item := range ordered {
+		var text string
+		if s.mode == findLocal {
+			var ok bool
+			text, ok = visibleTexts[item.ID]
+			if !ok {
+				continue
+			}
+		} else {
+			if domain.HookNotice(item) || item.Text == "" || (item.Kind != "user" && item.Kind != "assistant" && item.Kind != "tool" && item.Kind != "activity" && item.Kind != "reasoning") {
+				continue
+			}
+			text = item.Text
 		}
 		entry, ok := s.cache[item.ID]
-		if !ok || entry.text != item.Text {
-			entry = findEntry{id: item.ID, text: item.Text, count: strings.Count(strings.ToLower(item.Text), s.needle)}
+		if !ok || entry.text != text {
+			entry = findEntry{id: item.ID, text: text, count: strings.Count(strings.ToLower(text), s.needle), order: item.Order, loaded: true}
 			changed = true
 		}
 		cache[item.ID] = entry
@@ -156,16 +349,10 @@ func (v *View) refreshConversationFind() {
 	for _, e := range entries {
 		s.total += e.count
 	}
-	index := 0
-	if !changed || s.target.id != "" {
-		index = -1
-	}
-	wanted := s.target
+	index := -1
+	wanted := prevTarget
 	if s.placement == findAwaitingHistory {
 		wanted = findTarget{id: s.result.ItemID, start: s.result.MatchStart, end: s.result.MatchEnd}
-	}
-	if queryChanged && wanted.id == "" {
-		index = 0
 	}
 	before := 0
 	for _, e := range entries {
@@ -185,6 +372,9 @@ func (v *View) refreshConversationFind() {
 	if s.total == 0 {
 		s.current, s.target = -1, findTarget{}
 		return
+	}
+	if index < 0 && (queryChanged || prevTarget.id == "") {
+		index = v.initialFindIndex(entries, detail)
 	}
 	if index >= 0 {
 		v.selectFindMatch(index)
@@ -207,11 +397,12 @@ func (v *View) selectFindMatch(index int) {
 		}
 		if s.remote != nil {
 			s.remote.occurrence = index
-			if entry.text == "" {
+			if !entry.loaded {
 				s.target = findTarget{id: entry.id}
 				s.result = domain.SearchResult{ItemID: entry.id}
 				s.rearm()
 				s.placement = findAwaitingHistory
+				v.services.Invalidate()
 				return
 			}
 		}
@@ -243,9 +434,23 @@ func (v *View) stepConversationFind(direction int) {
 	}
 }
 
+func (v *View) captureFindRowBounds(rowKey string, r n.Rect) {
+	s := v.findState()
+	if s.mode == findClosed || s.target.id == "" || rowKey != s.target.id {
+		return
+	}
+	if s.pendingVersion == s.version && s.pendingBox.H > 0 && r.H > 0 {
+		s.matchOffsetY = s.pendingBox.Y - r.Y
+		s.geometry = s.pendingBox
+		s.hasOffset = true
+		s.pendingBox = n.Rect{}
+		v.services.Invalidate()
+	}
+}
+
 func (v *View) positionFind(c *n.Context, state *n.ListState, rows []transcriptRow) {
 	s := v.findState()
-	if s.mode == findClosed || s.target.id == "" {
+	if s.mode == findClosed || s.target.id == "" || s.placement == findAwaitingHistory {
 		return
 	}
 	for i, row := range rows {
@@ -253,18 +458,19 @@ func (v *View) positionFind(c *n.Context, state *n.ListState, rows []transcriptR
 			continue
 		}
 		if s.placement == findNeedsReveal {
-			if _, visible := v.historyRowBounds[row.key]; !visible {
-				state.ScrollToRow(i+1, 112, motionAnimation(c, 240*time.Millisecond))
+			if s.snapReveal {
+				state.KeepRowWithinContent(i+1, 112)
+				s.snapReveal = false
+			} else if _, visible := v.historyRowBounds[row.key]; !visible {
+				state.ScrollToRowWithinContent(i+1, 112, motionAnimation(c, 240*time.Millisecond))
 			}
 			s.placement = findNeedsGeometry
 		}
-		if s.placement != findPositioned && s.geometry.H > 0 {
-			if bounds, ok := v.historyRowBounds[row.key]; ok && bounds.H > 0 {
-				y := float32(112) - (s.geometry.Y - bounds.Y)
-				state.ScrollToRow(i+1, y, motionAnimation(c, 240*time.Millisecond))
-				s.placement, s.settle = findPositioned, c.Now().Add(260*time.Millisecond)
-				c.AnimationFrame()
-			}
+		if s.placement != findPositioned && s.hasOffset {
+			y := float32(112) - s.matchOffsetY
+			state.ScrollToRowWithinContent(i+1, y, motionAnimation(c, 240*time.Millisecond))
+			s.placement, s.settle = findPositioned, c.Now().Add(260*time.Millisecond)
+			c.AnimationFrame()
 		}
 		return
 	}
@@ -272,7 +478,7 @@ func (v *View) positionFind(c *n.Context, state *n.ListState, rows []transcriptR
 
 func (v *View) revealFindTarget(rows []transcriptRow, reopening bool) []transcriptRow {
 	s := v.findState()
-	if s.mode == findClosed || s.target.id == "" || s.placement != findNeedsReveal && !reopening {
+	if s.mode != findPassive || s.target.id == "" || s.placement != findNeedsReveal && !reopening {
 		return rows
 	}
 	items := withOrderedGoalContinuationItems(v.Model.Details[v.Model.SessionID].Items)
@@ -313,7 +519,11 @@ func (v *View) revealFindTarget(rows []transcriptRow, reopening bool) []transcri
 }
 
 func (v *View) findDecoration(item domain.Item, dark bool) *markdown.RangeDecoration {
-	if qh := v.quoteHighlight; qh != nil && qh.SessionID == v.Model.SessionID && qh.ItemID == item.ID && qh.Start >= 0 && qh.End > qh.Start && qh.End <= len(item.Text) {
+	return v.findDecorationFor(item, item.Text, dark)
+}
+
+func (v *View) findDecorationFor(item domain.Item, displayed string, dark bool) *markdown.RangeDecoration {
+	if qh := v.quoteHighlight; qh != nil && qh.SessionID == v.Model.SessionID && qh.ItemID == item.ID && qh.Start >= 0 && qh.End > qh.Start && qh.End <= len(displayed) {
 		if v.frameTime.After(qh.Until) {
 			v.quoteHighlight = nil
 		} else {
@@ -340,29 +550,41 @@ func (v *View) findDecoration(item domain.Item, dark bool) *markdown.RangeDecora
 		}
 	}
 	s := v.findState()
-	if s.mode == findClosed || s.target.id != item.ID || s.target.end > len(item.Text) || s.target.start < 0 || s.mode != findLocal && !s.started.IsZero() && v.frameTime.Sub(s.started) >= 2580*time.Millisecond {
+	if s.mode == findClosed || s.target.id != item.ID || s.placement == findAwaitingHistory || s.mode != findLocal && !s.started.IsZero() && v.frameTime.Sub(s.started) >= 2580*time.Millisecond {
 		return nil
 	}
+	start, end := s.target.start, s.target.end
+	if start < 0 || end <= start || end > len(displayed) || (s.mode == findPassive && displayed != item.Text && s.compiled != "" && !strings.EqualFold(displayed[start:end], s.compiled)) {
+		if s.compiled != "" {
+			start, end = domain.FindLiteral(displayed, s.compiled, 0)
+		}
+		if start < 0 || end <= start || end > len(displayed) {
+			return nil
+		}
+	}
 	version := s.version
-	invalidate := v.services.Invalidate
-	return &markdown.RangeDecoration{Start: s.target.start, End: s.target.end, Draw: func(p *n.Painter, box n.Rect) {
+	return &markdown.RangeDecoration{Start: start, End: end, Draw: func(p *n.Painter, box n.Rect) {
 		if s.version != version {
 			return
 		}
-		if s.placement != findPositioned && s.geometry.H == 0 {
-			s.geometry = box
-			invalidate()
-			return
+		if s.placement != findPositioned && !s.hasOffset && s.pendingBox.H == 0 && box.H > 0 {
+			s.pendingBox = box
+			s.pendingVersion = version
+			if s.mode != findLocal {
+				return
+			}
 		}
-		if s.placement != findPositioned {
-			return
-		}
-		if p.Now().Before(s.settle) {
-			p.After(s.settle.Sub(p.Now()))
-			return
-		}
-		if s.started.IsZero() {
-			s.started = p.Now()
+		if s.mode != findLocal {
+			if s.placement != findPositioned {
+				return
+			}
+			if p.Now().Before(s.settle) {
+				p.After(s.settle.Sub(p.Now()))
+				return
+			}
+			if s.started.IsZero() {
+				s.started = p.Now()
+			}
 		}
 		alpha := float32(1)
 		if s.mode != findLocal {
@@ -387,8 +609,12 @@ func (v *View) findDecoration(item domain.Item, dark bool) *markdown.RangeDecora
 }
 
 func (v *View) decoratePlainFind(c *n.Context, el n.Element, item domain.Item, scroll *n.ScrollState, mapOffset ...func(int, bool) int) {
-	if decoration := v.findDecoration(item, c.Theme().Dark); decoration != nil {
-		start, end := utf8.RuneCountInString(item.Text[:decoration.Start]), utf8.RuneCountInString(item.Text[:decoration.End])
+	v.decoratePlainFindText(c, el, item, item.Text, scroll, mapOffset...)
+}
+
+func (v *View) decoratePlainFindText(c *n.Context, el n.Element, item domain.Item, displayed string, scroll *n.ScrollState, mapOffset ...func(int, bool) int) {
+	if decoration := v.findDecorationFor(item, displayed, c.Theme().Dark); decoration != nil {
+		start, end := utf8.RuneCountInString(displayed[:decoration.Start]), utf8.RuneCountInString(displayed[:decoration.End])
 		if len(mapOffset) > 0 {
 			start, end = mapOffset[0](start, false), mapOffset[0](end, true)
 		}

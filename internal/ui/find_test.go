@@ -8,6 +8,7 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
 )
 
@@ -47,7 +48,7 @@ func TestGlobalSearchLocatesTheExactMessageAfterHistoryArrives(t *testing.T) {
 	}
 }
 
-func TestConversationFindRevealsOnlyTheTargetToolGroup(t *testing.T) {
+func TestConversationFindSkipsCollapsedToolGroupsAndMatchesExpandedTools(t *testing.T) {
 	m := layoutModel()
 	d := m.Details["s"]
 	d.Items = []domain.Item{{ID: "tool-a", Kind: "tool", Text: "Target marker", Name: "First tool", Final: true}, {ID: "between", Kind: "assistant", Text: "First reply", Final: true}, {ID: "tool-b", Kind: "tool", Text: "Other output", Name: "Second tool", Final: true}, {ID: "end", Kind: "assistant", Text: "Final reply", Final: true}}
@@ -58,14 +59,17 @@ func TestConversationFindRevealsOnlyTheTargetToolGroup(t *testing.T) {
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("marker")
 	ui.Advance(800 * time.Millisecond)
-	if !ui.HasText("Target marker") || !ui.HasText("1/1") || !m.Collapsed["tool-group:s/tool-b"] {
-		t.Fatal("find did not reveal just the matching tool group", ui.Texts())
+	if ui.HasText("Target marker") || !ui.HasText("0/0") || !m.Collapsed["tool-group:s/tool-a"] || !m.Collapsed["tool-group:s/tool-b"] {
+		t.Fatal("find expanded a collapsed tool group instead of keeping it folded", ui.Texts())
 	}
-	m.FoldToolHistory["s"] = true
+	// Explicitly expanding tool-a and its command output makes it searchable
+	// without touching tool-b.
+	m.SetToolDisclosure("tool-group:s/tool-a", app.ToolOpenedAfterProse)
+	m.Collapsed[v.commandOutputKey("tool-a", "")] = false
 	ui.Frame()
-	ui.Advance(300 * time.Millisecond)
-	if !ui.HasText("Target marker") {
-		t.Fatal("late history hydration folded away the current search match")
+	ui.Advance(400 * time.Millisecond)
+	if !ui.HasText("Target marker") || !ui.HasText("1/1") || !m.Collapsed["tool-group:s/tool-b"] {
+		t.Fatal("find did not match an already-expanded tool while keeping other groups folded", ui.Texts())
 	}
 }
 
@@ -191,7 +195,9 @@ func TestFindRevealsDeepCommandOutputInsideItsScrollport(t *testing.T) {
 	m.Details["s"] = d
 	v := New(m, nil, "")
 	ui := n.NewTester(v.View, 1200, 820)
-	m.Collapsed[v.commandOutputKey("command", "")] = true
+	m.SetToolDisclosure("tool-group:s/command", app.ToolOpenedAfterProse)
+	m.Collapsed[v.commandOutputKey("command", "")] = false
+	ui.Frame()
 	ui.Key(n.Cmd, n.KeyF)
 	ui.Type("needle")
 	ui.Advance(1200 * time.Millisecond)
@@ -298,3 +304,34 @@ func TestGlobalFindTargetsNewSecondarySession(t *testing.T) {
 		t.Fatalf("secondary=%s secondaryfind=%+v rootfind=%+v", m.SecondarySessionID, v.secondary.findState().target, v.findState().target)
 	}
 }
+
+func TestConversationFindPositionsLongReplyAccuratelyWithinContent(t *testing.T) {
+	m := layoutModel()
+	d := m.Details["s"]
+	d.Items = nil
+	for i := 0; i < 12; i++ {
+		d.Items = append(d.Items, domain.Item{ID: fmt.Sprintf("u%d", i), Kind: "user", Text: fmt.Sprintf("Question %d", i), Status: "sent", Final: true})
+		d.Items = append(d.Items, domain.Item{ID: fmt.Sprintf("a%d", i), Kind: "assistant", Text: strings.Repeat("Normal paragraph content for spacing.\n\n", 5), Final: true})
+	}
+	d.Items = append(d.Items, domain.Item{
+		ID:    "long-reply",
+		Kind:  "assistant",
+		Text:  strings.Repeat("Leading filler line.\n\n", 18) + "Deep target keyword here.\n\n" + strings.Repeat("Trailing filler line.\n\n", 18),
+		Final: true,
+	})
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1200, 820)
+	ui.Advance(time.Second)
+	ui.Key(n.Cmd, n.KeyF)
+	ui.Type("Deep target keyword")
+	ui.Advance(time.Second)
+	s := v.findState()
+	if s.target.id != "long-reply" || s.placement != findPositioned || !s.hasOffset {
+		t.Fatalf("find did not position inside long reply: target=%+v placement=%v hasOffset=%v", s.target, s.placement, s.hasOffset)
+	}
+	if box, ok := ui.Find("Deep target keyword here."); !ok || box.Y < 60 || box.Y > 220 {
+		t.Fatalf("deep match was not aligned near the reading area: box=%+v ok=%v", box, ok)
+	}
+}
+

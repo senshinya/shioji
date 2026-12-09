@@ -655,6 +655,7 @@ func corePopoverBase(c *context, anchor *node, open *bool, fn func(panel *node))
 // system's takes them too.
 func popover(c *context, anchor *node, open *bool, modal bool, fn func(panel *node)) *node {
 	if !*open {
+		c.keySet, c.nextKey = false, nil
 		return nil
 	}
 	anchor.popupShows()
@@ -694,6 +695,7 @@ func popover(c *context, anchor *node, open *bool, modal bool, fn func(panel *no
 // with the theme's look.
 func coreDialogBase(c *context, open *bool, fn func(backdrop, panel *node)) *node {
 	if !*open {
+		c.keySet, c.nextKey = false, nil
 		return nil
 	}
 	var panel *node

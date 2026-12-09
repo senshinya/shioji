@@ -646,7 +646,7 @@ func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.It
 		v.contextAction() != nil || len(v.toolMotions) != 0 || v.hasQueuedSendPreview() {
 		return false
 	}
-	if s := v.findState(); s.mode != findClosed && s.target.id != "" && s.placement == findNeedsReveal {
+	if s := v.findState(); s.mode == findPassive && s.target.id != "" && s.placement == findNeedsReveal {
 		return false
 	}
 	if a := v.toolArrivals; a == nil || a.session != m.SessionID || a.epoch != m.ConnectionEpoch ||

@@ -710,7 +710,7 @@ func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item
 			if reasoning {
 				innerHeightDelta += v.reasoningMarkdown(c.Key("summary"), item.ID, item, text, 12, 20, liveReasoning, freshReasoning)
 			} else {
-				resultText(c.Key("summary"), text, t.TextMuted, func(text n.Element) { v.decoratePlainFind(c, text, item, nil) }).
+				resultText(c.Key("summary"), text, t.TextMuted, func(el n.Element) { v.decoratePlainFindText(c, el, item, text, nil) }).
 					Transition(resultBlockMotion(c)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
 			}
 		}
@@ -848,8 +848,8 @@ func (v *View) reasoningMarkdown(c *n.Context, streamKey string, item domain.Ite
 	state.options.Theme = v.reasoningMarkdownTheme(t, fontSize, lineHeight)
 	v.bindMarkdownLinks(c, &state.options)
 	state.options.DecorateRange = nil
-	if item.ID != "" && item.Text != "" {
-		state.options.DecorateRange = v.findDecoration(item, t.Dark)
+	if item.ID != "" && text != "" {
+		state.options.DecorateRange = v.findDecorationFor(item, text, t.Dark)
 	}
 	reduceMotion := c.Preferences().ReduceMotion
 	inherited := !state.mounted && entry.presented != "" && strings.HasPrefix(text, entry.presented)

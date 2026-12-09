@@ -459,6 +459,7 @@ func (v *View) View(c *n.Context) {
 	v.syncLocalTerminal()
 	// Keep the overlay parent alive so popup entrance and exit both have a
 	// persistent parent, even when no popup is currently open.
+	beginPopupFrame(c)
 	n.Overlay(c, func() {})
 	v.md.Theme = replyTheme(m.Preferences)
 	v.md.TableExportCSV = v.exportMarkdownTableCSV
@@ -1207,7 +1208,7 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 					if iconButton(c, plus, "添加附件").Size(28, 28).Disabled(v.Controller == nil || v.StatePath == "" || m.WorkerMinor < 6 || waiting || v.preparingAttachments(m.DraftKey())).Clicked() {
 						v.pickAttachments()
 					}
-					permission := control(c).Height(28).PaddingX(6).Radius(6).Label("权限").Children(func() {
+					permission := control(c.Key("permission-trigger:" + key)).Height(28).PaddingX(6).Radius(6).Label("权限").Children(func() {
 						inlineIconText(c, shieldIcon, m.PermissionName(cfg.Permission), n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 13, 6, t.TextMuted)
 					})
 					choices := []menuChoice{}
@@ -1382,7 +1383,7 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 		}
 		description += "，" + reason
 	}
-	trigger := control(c).Height(28).MaxWidth(390).MinWidth(0).Shrink(1).PaddingX(6).Radius(6).Label("运行配置").Description(description).Tooltip(tip)
+	trigger := control(c.Key("run-trigger:" + key)).Height(28).MaxWidth(390).MinWidth(0).Shrink(1).PaddingX(6).Radius(6).Label("运行配置").Description(description).Tooltip(tip)
 	modelColor := t.TextMuted
 	if missing {
 		modelColor = t.Danger
@@ -1587,7 +1588,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	m := v.Model
 	v.syncPagedHistory(c)
 	v.syncSessionLoading(c)
-	v.refreshConversationFind()
+	v.refreshConversationFind(c)
 	// An empty detail keeps the dock mounted through first-turn hydration.
 	// Its zero Session.ID also keeps the history-fold barrier unconsumed.
 	detail := v.homeSendDetail(v.stoppingReplyDetail(m.Details[m.SessionID]))
@@ -1903,7 +1904,10 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 				content.Opacity(n.EaseOut(min(1, max(0, float32(elapsed)/float32(60*time.Millisecond)))))
 				c.AnimationFrame()
 			}
-			content.DrawOver(func(_ *n.Painter, r n.Rect) { rowBounds[entry.key] = r })
+			content.DrawOver(func(_ *n.Painter, r n.Rect) {
+				rowBounds[entry.key] = r
+				v.captureFindRowBounds(entry.key, r)
+			})
 			v.historySuffixPose(c, content, entry)
 			content.Children(func() {
 				if entry.preparing != "" {

@@ -138,6 +138,9 @@ func (v *View) toolbarWorkspace(c *n.Context, t *n.Theme) {
 	if panel.Dismissed() {
 		trigger.Focus()
 	}
+	if open {
+		notePopupOpen(c)
+	}
 	v.menuOpen["workspace-directories"] = open
 }
 

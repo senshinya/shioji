@@ -105,7 +105,7 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 		if err = json.Unmarshal(raw, &item); err != nil {
 			break
 		}
-		if domain.HookNotice(item) || item.Kind == "assistant" && domain.BrowserCompleteDirective(item.Text) {
+		if domain.HookNotice(item) || domain.HistorySpacer(item) || item.Kind == "assistant" && domain.BrowserCompleteDirective(item.Text) {
 			continue
 		}
 		count, start, end := countHistoryItemMatches(item, out.Query, needle)
@@ -116,7 +116,7 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 			out.More = true
 			break
 		}
-		match := domain.HistoryMatch{ID: id, Order: order, Count: count, Start: start, End: end}
+		match := domain.HistoryMatch{ID: id, Kind: item.Kind, Order: order, Count: count, Start: start, End: end}
 		size := len(blob(match)) + 1
 		if metadataBytes+size > (768<<10)-4096 {
 			if len(out.Matches) == 0 {
@@ -140,35 +140,16 @@ func (s *Store) HistoryMatches(q domain.HistorySearchQuery) (domain.HistoryMatch
 }
 
 func countHistoryItemMatches(item domain.Item, query, needle string) (count, start, end int) {
-	if item.Text != "" {
-		if n := strings.Count(strings.ToLower(item.Text), needle); n > 0 {
-			count += n
-			start, end = domain.FindLiteral(item.Text, query, 0)
-		}
+	if item.Text == "" {
+		return 0, 0, 0
 	}
-	if item.Name != "" {
-		count += strings.Count(strings.ToLower(item.Name), needle)
+	count = strings.Count(strings.ToLower(item.Text), needle)
+	if count == 0 {
+		return 0, 0, 0
 	}
-	for _, p := range item.Parts {
-		if p.Text != "" {
-			count += strings.Count(strings.ToLower(p.Text), needle)
-		}
-		if p.Label != "" {
-			count += strings.Count(strings.ToLower(p.Label), needle)
-		}
-	}
-	for _, f := range item.Files {
-		if f.Path != "" {
-			count += strings.Count(strings.ToLower(f.Path), needle)
-		}
-	}
-	for _, q := range item.Questions {
-		if q.Header != "" {
-			count += strings.Count(strings.ToLower(q.Header), needle)
-		}
-		if q.Text != "" {
-			count += strings.Count(strings.ToLower(q.Text), needle)
-		}
+	start, end = domain.FindLiteral(item.Text, query, 0)
+	if start < 0 {
+		return 0, 0, 0
 	}
 	return count, start, end
 }

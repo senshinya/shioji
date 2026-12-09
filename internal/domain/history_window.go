@@ -65,6 +65,7 @@ type HistorySearchQuery struct {
 }
 type HistoryMatch struct {
 	ID    string `json:"id"`
+	Kind  string `json:"kind,omitempty"`
 	Order int64  `json:"order"`
 	Count int    `json:"count"`
 	Start int    `json:"start"`

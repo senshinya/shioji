@@ -492,6 +492,154 @@ func TestAppendingNewerHistoryDoesNotFollowThePageEnd(t *testing.T) {
 	}
 }
 
+func TestPagedHistoryOutlineJumpIntoLargerWindowUsesUpdatedRowKeys(t *testing.T) {
+	v := New(layoutModel(), app.NewController(""), "")
+	v.Model.WorkerMinor = 37
+	d := v.Model.Details["s"]
+	d.History = &domain.HistoryWindow{First: 800, Last: 800, Older: true}
+	d.Items = []domain.Item{{ID: "latest", Kind: "user", Text: "latest question", Order: 800, Final: true}}
+	v.Model.Details["s"] = d
+	v.Model.HistoryOutlines["s"] = domain.HistoryOutline{SessionID: "s", Prompts: []domain.HistoryPrompt{
+		{ID: "target", Order: 25, Text: "target question"},
+		{ID: "u2", Order: 200, Text: "second question"},
+		{ID: "u3", Order: 400, Text: "third question"},
+		{ID: "latest", Order: 800, Text: "latest question"},
+	}}
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Advance(time.Second)
+	if e := ui.Click("跳转到消息 1"); e != nil {
+		t.Fatal(e)
+	}
+	j := historyJob(t, v, "session.history")
+	page := d
+	page.History = &domain.HistoryWindow{First: 1, Last: 40, Older: true, Newer: true}
+	page.Items = nil
+	for i := 1; i <= 40; i++ {
+		id := fmt.Sprintf("item-%d", i)
+		text := fmt.Sprintf("Message %d", i)
+		if i == 25 {
+			id = "target"
+			text = "target question"
+		}
+		page.Items = append(page.Items, domain.Item{ID: id, Kind: "user", Order: int64(i), Text: text, Final: true})
+	}
+	b, _ := json.Marshal(page)
+	j.Apply(v.Model, b, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	if got, ok := ui.Find("target question"); !ok || got.Y < 48 || got.Y > 180 {
+		t.Fatal("target row was not anchored after jumping into a larger history window", got, ok)
+	}
+}
+
+func TestPagedHistoryFindPrefersLoadedVisibleMatchAndSkipsCollapsedTools(t *testing.T) {
+	v := New(layoutModel(), app.NewController(""), "")
+	v.Model.WorkerMinor = 37
+	d := v.Model.Details["s"]
+	d.History = &domain.HistoryWindow{First: 800, Last: 801, Older: true}
+	d.Items = []domain.Item{
+		{ID: "collapsed-tool", Kind: "tool", Name: "Run needle", Text: "needle in collapsed tool", Order: 800, Final: true},
+		{ID: "latest-reply", Kind: "assistant", Text: "visible needle reply", Order: 801, Final: true},
+	}
+	v.Model.Details["s"] = d
+	v.Model.FoldToolHistory["s"] = true
+	ui := n.NewTester(v.View, 1440, 900)
+	ui.Advance(time.Second)
+	v.openConversationFind()
+	ui.Frame()
+	ui.Advance(time.Second)
+	if e := ui.Click("在会话中查找"); e != nil {
+		t.Fatal(e)
+	}
+	ui.Type("needle")
+	ui.Advance(50 * time.Millisecond)
+	// Immediate local match selects visible reply without firing AroundID or expanding tool.
+	if s := v.findState(); s.target.id != "latest-reply" || s.total != 1 {
+		t.Fatalf("immediate local find did not stay on visible match: target=%+v total=%d", s.target, s.total)
+	}
+	if !v.Model.Collapsed["tool-group:s/collapsed-tool"] {
+		t.Fatal("find expanded collapsed tool group")
+	}
+	ui.Advance(time.Second)
+	j := historyJob(t, v, "session.matches")
+	b, _ := json.Marshal(domain.HistoryMatches{
+		SessionID: "s",
+		Query:     "needle",
+		Matches: []domain.HistoryMatch{
+			{ID: "old-tool", Kind: "tool", Order: 10, Count: 2, Start: 0, End: 6},
+			{ID: "old-reply", Kind: "assistant", Order: 20, Count: 1, Start: 0, End: 6},
+			{ID: "collapsed-tool", Kind: "tool", Order: 800, Count: 1, Start: 0, End: 6},
+			{ID: "latest-reply", Kind: "assistant", Order: 801, Count: 1, Start: 8, End: 14},
+		},
+	})
+	j.Apply(v.Model, b, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	// Must keep the current visible match selected (2/2), filter out both collapsed tool matches,
+	// and NOT trigger session.history AroundID just because an older match exists.
+	for len(v.Controller.Jobs) > 0 {
+		job := <-v.Controller.Jobs
+		if job.Method == "session.history" {
+			t.Fatalf("find unexpectedly replaced history window while a visible match was active: %+v", job.Input)
+		}
+	}
+	if s := v.findState(); s.target.id != "latest-reply" || s.total != 2 || s.current != 1 {
+		t.Fatalf("remote matches disrupted visible selection or failed to filter collapsed tools: target=%+v current=%d total=%d", s.target, s.current, s.total)
+	}
+	if !v.Model.Collapsed["tool-group:s/collapsed-tool"] {
+		t.Fatal("collapsed tool group expanded after remote matches arrived")
+	}
+}
+
+func TestPagedHistoryFindSkipsLegacyUnmatchableToolWithoutStalling(t *testing.T) {
+	v := New(layoutModel(), app.NewController(""), "")
+	v.Model.WorkerMinor = 37
+	d := v.Model.Details["s"]
+	d.History = &domain.HistoryWindow{First: 800, Last: 800, Older: true}
+	d.Items = []domain.Item{{ID: "latest", Kind: "assistant", Text: "unrelated tail", Order: 800, Final: true}}
+	v.Model.Details["s"] = d
+	ui := n.NewTester(v.View, 1440, 900)
+	v.openConversationFind()
+	ui.Frame()
+	ui.Advance(time.Second)
+	if e := ui.Click("在会话中查找"); e != nil {
+		t.Fatal(e)
+	}
+	ui.Type("needle")
+	ui.Advance(time.Second)
+	j := historyJob(t, v, "session.matches")
+	// Simulate an older worker (Kind == "") returning a tool item followed by an assistant item.
+	b, _ := json.Marshal(domain.HistoryMatches{
+		SessionID: "s",
+		Query:     "needle",
+		Matches: []domain.HistoryMatch{
+			{ID: "real-reply", Order: 10, Count: 1, Start: 0, End: 6},
+			{ID: "legacy-tool", Order: 20, Count: 1, Start: 0, End: 6},
+		},
+	})
+	j.Apply(v.Model, b, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	j = historyJob(t, v, "session.history")
+	page := d
+	page.History = &domain.HistoryWindow{First: 10, Last: 21, Newer: true}
+	page.Items = []domain.Item{
+		{ID: "real-reply", Kind: "assistant", Order: 10, Text: "needle reply", Final: true},
+		{ID: "legacy-tool", Kind: "tool", Name: "needle in name", Order: 20, Text: "", Final: true},
+		{ID: "after-tool", Kind: "assistant", Order: 21, Text: "after", Final: true},
+	}
+	b, _ = json.Marshal(page)
+	j.Apply(v.Model, b, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	s := v.findState()
+	if s.target.id != "real-reply" || s.total != 1 || s.placement != findPositioned {
+		t.Fatalf("legacy tool match stalled or polluted search: target=%+v total=%d placement=%v", s.target, s.total, s.placement)
+	}
+}
+
+
+
 func TestOpeningShortSessionDoesNotFlashAHistoryLoaderAtTheTop(t *testing.T) {
 	for _, cached := range []bool{false, true} {
 		t.Run(fmt.Sprint("cached=", cached), func(t *testing.T) {

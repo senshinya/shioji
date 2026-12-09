@@ -263,6 +263,9 @@ func (v *View) currentDeviceControl(c *n.Context, t *n.Theme) {
 			})
 		})
 	})
+	if open != nil && *open {
+		notePopupOpen(c)
+	}
 	v.workerUpgradeConfirmation(c, t, key, v.deviceState(key))
 }
 func deviceHealthRow(c *n.Context, t *n.Theme, label, value string) {

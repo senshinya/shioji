@@ -150,6 +150,9 @@ func popover(c *n.Context, trigger n.Element, open *bool, build func(n.Element))
 	if panel.Dismissed() {
 		trigger.Focus()
 	}
+	if open != nil && *open {
+		notePopupOpen(c)
+	}
 	return panel
 }
 

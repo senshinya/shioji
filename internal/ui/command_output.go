@@ -145,7 +145,7 @@ func (v *View) commandOutputForWork(c *n.Context, t *n.Theme, item domain.Item, 
 				output.TrackScroll(&state.scroll).Children(func() {
 					text := n.RichText(c, spans...).Bind(&state.textHandle).FillWidth().Padding(8, 10).Background(codeSurface(t)).Radius(6).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
 					if workID == "" {
-						v.decoratePlainFind(c, text, item, &state.scroll)
+						v.decoratePlainFindText(c, text, item, display, &state.scroll)
 					}
 				})
 				animation := motionAnimation(c, 160*time.Millisecond)

@@ -18,6 +18,33 @@ func informationPopoverSurface(panel n.Element, t *n.Theme) n.Element {
 		Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14))
 }
 
+type popupTracker struct {
+	open     bool
+	prevOpen bool
+}
+
+func popupTrack(c *n.Context) *popupTracker {
+	return n.Local(c.Root(), "interactive-popup-tracker", func() popupTracker { return popupTracker{} })
+}
+
+func beginPopupFrame(c *n.Context) {
+	t := popupTrack(c)
+	t.prevOpen = t.open
+	t.open = false
+}
+
+func notePopupOpen(c *n.Context) {
+	popupTrack(c).open = true
+}
+
+func anyPopupOpen(c *n.Context) bool {
+	if c.MenuOpen() {
+		return true
+	}
+	t := popupTrack(c)
+	return t.open || t.prevOpen
+}
+
 // hoverCard is interactive information, unlike a pass-through text hint.
 // Hover never moves keyboard focus; crossing the gap keeps the card alive.
 func hoverCard(c *n.Context, trigger n.Element, hoverDelay time.Duration, build func(n.Element)) n.Element {
@@ -25,7 +52,7 @@ func hoverCard(c *n.Context, trigger n.Element, hoverDelay time.Duration, build 
 	focused := trigger.FocusVisible()
 	inside := trigger.Hovered() || focused
 	now := c.Now()
-	if c.MenuOpen() {
+	if anyPopupOpen(c) {
 		s.Open = false
 		s.Dismissed = true
 	}
