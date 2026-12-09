@@ -486,12 +486,16 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			}
 			updatedAt := m.SessionUpdatedAt(s)
 			stopping := v.sessionStopInFlight(s.ID)
-			finishing := s.Status == domain.ExecutionCompleted && v.sessionOutputAnimating(s.ID)
+			status := s.Status
+			finishing := status == domain.ExecutionCompleted && v.sessionOutputAnimating(s.ID)
 			pCount := v.pendingCount(s.ID)
+			unread := m.SessionHasUnreadCompletion(s)
+			if exit, ok := v.navigationGeometry.archiveExits[ref]; ok {
+				status, pCount, stopping, finishing, unread = exit.session.Status, exit.pending, exit.stopping, exit.finishing, exit.unread
+			}
 			if stopping {
 				pCount = 0
 			}
-			unread := m.SessionHasUnreadCompletion(s)
 			item := flatItem{
 				row: navigationRow{
 					kind:      navigationSession,
@@ -506,13 +510,13 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 				pending:   pCount > 0,
 			}
 			switch {
-			case shown[ref] && pCount > 0:
+			case pCount > 0:
 				item.row.groupKey = "live:attention"
 				attentionItems = append(attentionItems, item)
-			case shown[ref] && !stopping && (s.Status.Active() || finishing):
+			case !stopping && (status.Active() || finishing):
 				item.row.groupKey = "live:running"
 				runningItems = append(runningItems, item)
-			case shown[ref] && !stopping && unread:
+			case !stopping && unread:
 				item.row.groupKey = "live:attention"
 				attentionItems = append(attentionItems, item)
 			default:
@@ -550,13 +554,21 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 	sortNewest(yesterdayItems)
 	sortNewest(earlierItems)
 
+	// The last departing row and its section heading share the same height reveal.
+	sectionPresence := func(items []flatItem) float32 {
+		var progress float32
+		for _, item := range items {
+			progress = max(progress, item.row.presence)
+		}
+		return progress
+	}
 	if len(attentionItems) > 0 {
 		rows = append(rows, navigationRow{
 			kind:     navigationLiveHeading,
 			groupKey: "live:attention",
 			title:    "待我处理",
 			pending:  len(attentionItems),
-			presence: 1,
+			presence: sectionPresence(attentionItems),
 		})
 		limit := len(attentionItems)
 		if !v.sidebarNeedsExpanded && limit > sidebarNeedsPreviewCap {
@@ -584,7 +596,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			groupKey: "live:running",
 			title:    "进行中",
 			pending:  len(runningItems),
-			presence: 1,
+			presence: sectionPresence(runningItems),
 		})
 		limit := len(runningItems)
 		if !v.sidebarRunningExpanded && limit > sidebarNeedsPreviewCap {
@@ -614,7 +626,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 			kind:     navigationLiveHeading,
 			groupKey: key,
 			title:    title,
-			presence: 1,
+			presence: sectionPresence(items),
 		})
 		if v.collapsedGroups[key] {
 			return

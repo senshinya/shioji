@@ -539,11 +539,12 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 	} {
 		for _, outcome := range []string{"slow", "fast", "mid-flight", "rejected", "reduced motion"} {
 			t.Run(action.name+"/"+outcome, func(t *testing.T) {
+				leavingAttention := outcome == "mid-flight" && !action.archived
 				m := layoutModel()
 				m.WorkerMinor = 40
 				m.Snapshot.Sessions[0].Archived = action.archived
 				m.Snapshot.Sessions = append(m.Snapshot.Sessions, domain.Session{ID: "next", WorkspaceID: "w", Title: "Next session", Archived: action.archived})
-				if outcome == "mid-flight" && !action.archived {
+				if leavingAttention {
 					m.SessionID = ""
 					m.CompletedReplies = map[string]app.CompletedReply{"s": {Unread: true}}
 				}
@@ -592,6 +593,9 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 				case "mid-flight":
 					ui.Advance(32 * time.Millisecond)
 					ui.Frame()
+					if leavingAttention && !ui.HasText("分区：待我处理") {
+						t.Fatal("attention heading disappeared while its last row was still leaving")
+					}
 					pixels := contextPixels(ui, source)
 					saveNativeSkillImage(t, ui, action.name+"-before-receipt.png")
 					job.Apply(m, nil, nil)
@@ -620,13 +624,16 @@ func TestSessionArchiveAndRestoreAnimateBeforeCatalogChanges(t *testing.T) {
 					saveNativeSkillImage(t, ui, action.name+"-80ms.png")
 				}
 				moving, ok := ui.Find(action.next)
-				if !ok || moving.Y >= before.Y-2 || moving.Y <= before.Y-action.height+1 {
+				if !ok || moving.Y >= before.Y-2 || !leavingAttention && moving.Y <= before.Y-action.height+1 {
 					t.Fatalf("the following row did not move smoothly at 80 ms: %v → %v", before, moving)
 				}
 				ui.Advance(300 * time.Millisecond)
 				settled, _ := ui.Find(action.next)
 				if sourceVisible() || settled.Y >= moving.Y-2 {
 					t.Fatal("the source list did not finish closing the row")
+				}
+				if leavingAttention && ui.HasText("分区：待我处理") {
+					t.Fatal("empty attention heading remained after the archive animation")
 				}
 				if outcome == "rejected" {
 					job.Apply(m, nil, errors.New("revision changed"))
