@@ -5,7 +5,7 @@
 
 ## [Unreleased]
 
-## [0.19.0] - 2026-12-08
+## [0.19.0] - 2026-12-09
 
 [源码](https://github.com/senshinya/shioji/tree/v0.19.0) · [与上一正式版 v0.18.4 比较](https://github.com/senshinya/shioji/compare/v0.18.4...v0.19.0)
 
@@ -16,11 +16,13 @@
 
 ### Changed
 
-- 更新 macOS、iPhone 和 iPad 的会话列表布局，让 Agent 图标、执行状态与时间更易辨认。改善 Markdown 代码块和表格的操作按钮，宽表格可横向滚动，表格可复制为 CSV。
+- 更新 macOS、iPhone 和 iPad 的会话列表布局，让 Agent 图标、执行状态与时间更易辨认。macOS 侧栏可按设备或工作区筛选会话，检查器视图集中在同一排标签中。
+- 改善 Markdown 代码块和表格的操作按钮，宽表格可横向滚动。macOS 可将表格导出为 CSV。
 
 ### Fixed
 
 - 同一分支上的 rebase 或 detached HEAD 上的正常提交不再误触发 Git 上下文确认。共享检出切回会话原分支后，过期的确认提示会自动清除。
+- macOS 工具栏显示切换分支和等待确认的进度，窄窗中的检查器悬浮轨会收起，为会话控件留出空间。
 - iPhone 和 iPad 从后台恢复连接时继续显示重连状态，避免短暂闪现离线提示。
 
 GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。Git 上下文修复需要更新所属设备的执行服务。本版沿用协议 2.71 和 schema 19。
