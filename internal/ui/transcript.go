@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -64,24 +65,50 @@ type toolArrivalState struct {
 }
 
 type standaloneReasoningSnapshot struct {
-	itemID      string
-	label       string
-	wasLive     bool
-	wasOpen     bool
-	hasBody     bool
-	phase       time.Time
-	started     *time.Time
-	turnID      string
-	settledIcon *n.SVG
+	itemID           string
+	label            string
+	wasLive          bool
+	wasOpen          bool
+	openFraction     float32
+	bodyReported     float32
+	bodyNatural      float32
+	collapseStarted  time.Time
+	collapseDuration time.Duration
+	capturedAt       time.Time
+	hasBody          bool
+	phase            time.Time
+	started          *time.Time
+	turnID           string
+	settledIcon      *n.SVG
 }
 
 type toolGroupMorph struct {
-	origin     standaloneReasoningSnapshot
-	started    time.Time
-	duration   time.Duration
-	wasOpen    bool
-	openIDs    map[string]bool
-	keepStatus bool
+	origin         standaloneReasoningSnapshot
+	started        time.Time
+	duration       time.Duration
+	ease           func(float32) float32
+	wasOpen        bool
+	fromFraction   float32
+	bodyNatural    float32
+	closingY0      float32 // total collapsible height below (heading.Y + 24)
+	closingV0      float32 // initial collapse velocity (<= 0, DIP/s) for C^1 continuation
+	chevronStarted time.Time
+	openIDs        map[string]bool
+	keepStatus     bool
+}
+
+func (m *toolGroupMorph) elapsedFraction(now time.Time) float32 {
+	if m == nil || m.duration <= 0 {
+		return 1
+	}
+	elapsed := now.Sub(m.started)
+	if elapsed <= 0 {
+		return 0
+	}
+	if elapsed >= m.duration {
+		return 1
+	}
+	return float32(elapsed) / float32(m.duration)
 }
 
 func (m *toolGroupMorph) progress(now time.Time, reduce bool) float32 {
@@ -93,7 +120,90 @@ func (m *toolGroupMorph) progress(now time.Time, reduce bool) float32 {
 		return 0
 	}
 	t := min(1, max(0, float32(elapsed)/float32(m.duration)))
-	return 1 - n.EaseInOut(t)
+	ease := m.ease
+	if ease == nil {
+		ease = n.EaseInOut
+	}
+	return max(1e-4, 1-ease(t))
+}
+
+// closingY evaluates the single C^1-continuous cubic Hermite height curve
+// driving the entire closing morph (heading extra bottom + reasoning body +
+// gap + status row) from closingY0 to 0 with zero velocity kink or second stage.
+func (m *toolGroupMorph) closingY(now time.Time) float32 {
+	if m == nil || m.closingY0 <= 0 || m.duration <= 0 {
+		return 0
+	}
+	u := m.elapsedFraction(now)
+	if u <= 0 {
+		return m.closingY0
+	}
+	if u >= 1 {
+		return 0
+	}
+	v0T := max(-3*m.closingY0, m.closingV0*float32(m.duration.Seconds()))
+	oneMinusU := 1 - u
+	y := oneMinusU * oneMinusU * (m.closingY0*(1+2*u) + v0T*u)
+	return max(0, min(m.closingY0, y))
+}
+
+func (m *toolGroupMorph) closingHeadingBottom(now time.Time) float32 {
+	y := m.closingY(now)
+	return 4 + max(0, min(4, y-24))
+}
+
+// closingBodyProgress converts the unified remaining height Y(t) into the
+// exact visible text fraction for tool-item:r1 so zero already-clipped pixels
+// pop back on the merge frame and total height equals Y(t) identically.
+func (m *toolGroupMorph) closingBodyProgress(now time.Time) float32 {
+	if m == nil || !m.wasOpen || m.bodyNatural <= 8 {
+		return 0
+	}
+	y := m.closingY(now)
+	return max(0, min(1, (y-36)/(m.bodyNatural-8)))
+}
+
+func (m *toolGroupMorph) closingBodyOpacity(now time.Time) float32 {
+	if m == nil {
+		return 0
+	}
+	rem0 := m.closingY0 - 36
+	if rem0 <= 0 {
+		return 0
+	}
+	fadeRange := min(float32(20), rem0*0.6)
+	if fadeRange <= 0 {
+		return 1
+	}
+	y := m.closingY(now)
+	return max(0, min(1, (y-36)/fadeRange))
+}
+
+func (m *toolGroupMorph) closingStatusTop(now time.Time) float32 {
+	y := m.closingY(now)
+	return max(0, min(8, y-28))
+}
+
+func (m *toolGroupMorph) closingStatusReveal(now time.Time) float32 {
+	y := m.closingY(now)
+	return max(0, min(1, y/24))
+}
+
+func (m *toolGroupMorph) closingChevronAngle(now time.Time) float32 {
+	if m == nil || !m.wasOpen {
+		return -90
+	}
+	start := m.chevronStarted
+	if start.IsZero() {
+		start = m.started
+	}
+	u := min(1, max(0, float32(now.Sub(start))/float32(160*time.Millisecond)))
+	return -90 * n.EaseOut(u)
+}
+
+func (v *View) closingStatusMorph(group string) bool {
+	morph, p := v.activeToolGroupMorph(group)
+	return morph != nil && morph.keepStatus && v.Model.ToolDisclosure(group).Closed() && p > 0
 }
 
 func (v *View) activeToolGroupMorph(group string) (*toolGroupMorph, float32) {
@@ -488,6 +598,15 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				if prev, ok := arrivals.standalone[item.ID]; ok {
 					snap.phase = prev.phase
 					snap.started = prev.started
+					snap.openFraction = prev.openFraction
+					snap.bodyReported = prev.bodyReported
+					snap.bodyNatural = prev.bodyNatural
+					snap.collapseStarted = prev.collapseStarted
+					snap.collapseDuration = prev.collapseDuration
+					snap.capturedAt = prev.capturedAt
+					if prev.wasOpen && snap.bodyReported > 0.5 {
+						snap.wasOpen = true
+					}
 					if prev.wasLive == wasLive && prev.label != "" {
 						snap.label = prev.label
 					}
@@ -617,25 +736,79 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 					}
 				}
 				willOpen := !disclosure.Closed()
-				keepStatus := liveTail && v.Model.Connected && !origin.wasLive && (willOpen || origin.wasOpen)
+				startFrac := origin.openFraction
+				if origin.wasOpen && startFrac <= 0 {
+					startFrac = 1
+				}
+				if !origin.wasOpen {
+					startFrac = 0
+				}
+				keepStatus := liveTail && v.Model.Connected && !origin.wasLive
 				if !v.reduceMotion {
+					morphEase := n.EaseInOut
+					morphDur := reasoningMorphDuration
+					morphStart := v.frameTime
+					closingY0 := float32(0)
+					closingV0 := float32(0)
+					chevronStart := v.frameTime
+					if keepStatus && !willOpen {
+						bodyH := float32(0)
+						if origin.wasOpen {
+							bodyH = origin.bodyReported
+							if bodyH <= 0 && origin.bodyNatural > 0 {
+								bodyH = origin.bodyNatural * startFrac
+							}
+						}
+						closingY0 = bodyH + 28
+						continuingCollapse := origin.wasOpen && !origin.collapseStarted.IsZero() && origin.collapseDuration > 0 &&
+							origin.bodyNatural > 0 && origin.bodyReported > 0.5 && origin.bodyReported < origin.bodyNatural-0.5
+						if continuingCollapse {
+							// Standalone activityBodyDisclosure collapses on cubic EaseOut:
+							//   h(s) = H*(1-s)^3  =>  h'(s) = -(3*H/D)*(h/H)^(2/3).
+							// Anchor morphStart at origin.capturedAt (the previous vsync frame
+							// where bodyReported was measured) so Y(t) advances across the
+							// current frame with zero 1-frame freeze, matching both Y0 and V0
+							// on one strictly-decelerating cubic Hermite curve (T = 2.6*Y0/|V0|).
+							if !origin.capturedAt.IsZero() && origin.capturedAt.Before(v.frameTime) && v.frameTime.Sub(origin.capturedAt) <= 50*time.Millisecond {
+								morphStart = origin.capturedAt
+							}
+							f := max(0, min(1, origin.bodyReported/origin.bodyNatural))
+							v0 := -3 * origin.bodyNatural / float32(origin.collapseDuration.Seconds()) * float32(math.Pow(float64(f), 2.0/3.0))
+							closingV0 = v0
+							chevronStart = origin.collapseStarted
+							if absV0 := -v0; absV0 > 1 {
+								idealSec := 2.6 * float64(closingY0) / float64(absV0)
+								morphDur = max(160*time.Millisecond, min(280*time.Millisecond, time.Duration(idealSec*float64(time.Second))))
+							}
+						} else if !origin.wasOpen {
+							morphDur = 220 * time.Millisecond
+						}
+					} else if origin.wasOpen && willOpen && startFrac < 0.99 {
+						morphEase = n.EaseOut
+					}
 					if arrivals.morphs == nil {
 						arrivals.morphs = map[string]*toolGroupMorph{}
 					}
 					arrivals.morphs[key] = &toolGroupMorph{
-						origin:     origin,
-						started:    v.frameTime,
-						duration:   reasoningMorphDuration,
-						wasOpen:    origin.wasOpen,
-						openIDs:    openIDs,
-						keepStatus: keepStatus,
+						origin:         origin,
+						started:        morphStart,
+						duration:       morphDur,
+						ease:           morphEase,
+						wasOpen:        origin.wasOpen,
+						fromFraction:   startFrac,
+						bodyNatural:    origin.bodyNatural,
+						closingY0:      closingY0,
+						closingV0:      closingV0,
+						chevronStarted: chevronStart,
+						openIDs:        openIDs,
+						keepStatus:     keepStatus,
 					}
 					v.toolsAnimating = true
 					if v.toolMotions == nil {
 						v.toolMotions = map[string]*toolDisclosureMotion{}
 					}
 					if !origin.wasOpen && willOpen {
-						v.toolMotions[key] = &toolDisclosureMotion{from: 0, to: 1, start: v.frameTime, duration: reasoningMorphDuration}
+						v.toolMotions[key] = &toolDisclosureMotion{from: 0, to: 1, start: morphStart, duration: morphDur}
 						for _, call := range items[i:end] {
 							if !domain.HistorySpacer(call) {
 								arrivals.seen[call.ID] = true
@@ -643,7 +816,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 							}
 						}
 					} else if origin.wasOpen && !willOpen {
-						v.toolMotions[key] = &toolDisclosureMotion{from: 1, to: 0, start: v.frameTime, duration: reasoningMorphDuration}
+						v.toolMotions[key] = &toolDisclosureMotion{from: 1, to: 0, start: morphStart, duration: morphDur, ease: morphEase}
 						for _, call := range items[i:end] {
 							if !domain.HistorySpacer(call) {
 								arrivals.seen[call.ID] = true
@@ -654,6 +827,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 						for id := range openIDs {
 							arrivals.seen[id] = true
 							delete(arrivals.motions, id)
+						}
+						if startFrac < 0.99 {
+							// Re-expand from the reasoning body's current visual height
+							// rather than snapping to zero and restarting.
+							arrivals.motions[origin.itemID] = &toolDisclosureMotion{from: startFrac, to: 1, start: v.frameTime, duration: morphDur, ease: n.EaseOut}
 						}
 					}
 				}
@@ -695,6 +873,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		rows = append(rows, heading)
 		morph, morphP := v.activeToolGroupMorph(key)
 		closingMorph := morph != nil && morph.wasOpen && disclosure.Closed()
+		statusMorph := morph != nil && morph.keepStatus && disclosure.Closed() && morphP > 0
 		var disambiguated map[string]*conversationui.ToolTitleInfo
 		if show {
 			disambiguated = v.disambiguateToolTitles(key, items[i:end])
@@ -711,6 +890,9 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				continue
 			}
 			progress := min(opacity, arrival(items[j].ID))
+			if closingMorph && morph.openIDs[items[j].ID] {
+				progress = morph.closingBodyProgress(v.frameTime)
+			}
 			titleInfo := disambiguated[items[j].ID]
 			rows = append(rows, transcriptRow{key: items[j].ID, item: items[j], end: j, toolParent: key, toolTitleInfo: titleInfo, opacity: progress})
 		}
@@ -719,7 +901,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		progress := v.runningProgress
 		outgoing := v.runningGroup == key || progress != nil && progress.handoff != nil && progress.handoff.group == key
 		h := v.outgoingSteerTool(key)
-		if show && v.Model.Connected && (liveTail || h != nil || outgoing && v.toolMotions[key] != nil) {
+		if (show || statusMorph) && v.Model.Connected && (liveTail || h != nil || outgoing && v.toolMotions[key] != nil) {
 			statusOpacity := min(opacity, heading.opacity)
 			if freshGroup && liveTail && !disclosure.Closed() {
 				// Keep the visible footer's full height while the heading
@@ -740,7 +922,10 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				if !disclosure.Closed() {
 					statusOpacity = 1
 				} else if morphP > 0 {
-					statusOpacity = opacity
+					// Drive status reveal on the exact same unified Y(t) curve as
+					// the reasoning body above it so the total height shrinks with
+					// zero kink and the bottom green dot rides smoothly into the heading.
+					statusOpacity = morph.closingStatusReveal(v.frameTime)
 				}
 			}
 			rows = append(rows, transcriptRow{key: key + ":status", item: item, end: end - 1, toolParent: key, toolStatus: true, opacity: statusOpacity})
@@ -794,9 +979,16 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 	var phase string
 	var elapsed *time.Time
 	var shimmerAt time.Time
+	disclosing := row.toolReveal > 0 && row.toolReveal < 1
 	if live {
 		if !suppressInline {
-			inline = 1 - row.toolReveal
+			if disclosing && morph == nil {
+				// Non-overlapping handoff pivot at reveal=0.25 prevents showing two
+				// simultaneous green dots and captions during live expand/collapse.
+				inline = max(0, (0.25-row.toolReveal)/0.25)
+			} else {
+				inline = 1 - row.toolReveal
+			}
 			if inline > 0 {
 				phase, elapsed, shimmerAt = progress.toolCaption(c), v.toolElapsed(row.item.TurnID), progress.started
 			}
@@ -818,13 +1010,8 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 		}
 	}
 	originLive := morph != nil && morph.origin.wasLive
-	closingMorph := morph != nil && morph.wasOpen && !opened
+	statusHandoff := morph != nil && !originLive && !opened && morph.keepStatus && morphProgress > 0
 	inlineFactor := 1 - morphProgress
-	if closingMorph {
-		// row.toolReveal already animates 1 -> 0 on the morph clock, so
-		// inline = 1 - row.toolReveal already carries the 0 -> 1 curve.
-		inlineFactor = 1
-	}
 	dotWeight := inline * inlineFactor
 	if originLive {
 		dotWeight += morphProgress
@@ -833,7 +1020,21 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 	if morph != nil && !originLive {
 		thinkingWeight = morphProgress
 	}
+	if statusHandoff {
+		// The riding bottom green dot glides smoothly all the way up into the
+		// heading's icon slot via LayoutOnly + Translation(0, -(24-Y)), so the
+		// heading's own green dot stays hidden until morph completes (0px jump).
+		y := morph.closingY(v.frameTime)
+		dotWeight = 0
+		thinkingWeight = max(0, min(1, y/14))
+		if live && phase == "" && progress != nil {
+			phase, elapsed, shimmerAt = progress.toolCaption(c), v.toolElapsed(row.item.TurnID), progress.started
+		}
+	}
 	terminalWeight := max(0, 1-dotWeight-thinkingWeight)
+	if statusHandoff {
+		terminalWeight = 0
+	}
 	titleShimmerAt := shimmerAt
 	if titleShimmerAt.IsZero() && originLive {
 		titleShimmerAt = morph.origin.phase
@@ -850,11 +1051,21 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	button.Children(func() {
 		line := n.Row(c.Key("heading-line")).Height(20).AlignItems(n.Baseline)
-		if dotWeight > 0 {
+		shimmerWeight := dotWeight
+		if statusHandoff {
+			shimmerWeight = max(shimmerWeight, max(0, min(1, (14-morph.closingY(v.frameTime))/14)))
+		}
+		if shimmerWeight > 0 {
 			if inline > 0 {
 				line.Label("工具组运行状态")
 			}
-			shimmerToolStatus(c, line, titleShimmerAt, t.Text, dotWeight)
+			// Suspend the offscreen sweep shader while the group is actively
+			// disclosing or morphing so width changes never reallocate offscreen
+			// textures or drop frames mid-animation; shimmer resumes at the same
+			// clock phase once settled.
+			if !disclosing && !statusHandoff {
+				shimmerToolStatus(c, line, titleShimmerAt, t.Text, shimmerWeight)
+			}
 		}
 		line.Children(func() {
 			transcriptMarkerSlot(c.Key("icon")).MarginEnd(toolSummaryGap).Children(func() {
@@ -877,13 +1088,39 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 				originW, _ := n.ShapeText(morph.origin.label, font, 0).Size()
 				targetW, _ := n.ShapeText(label, font, 0).Size()
 				naturalLabelW = max(originW, targetW)
-				labelBox.Width(originW + (targetW-originW)*(1-morphProgress)).Clip()
+				widthProgress := 1 - morphProgress
+				if statusHandoff {
+					// Expand to targetW smoothly before the incoming label fades in
+					// at u=0.22 so "N 次工具调用" is never clipped mid-glyph.
+					u := morph.elapsedFraction(v.frameTime)
+					widthProgress = min(1, u/0.22)
+				}
+				labelBox.Width(originW + (targetW-originW)*widthProgress).Clip()
 			}
 			labelBox.Children(func() {
-				if morphProgress > 0 {
-					morphAnim := motionAnimation(c, reasoningMorphDuration)
+				if morphProgress > 0 && morph.origin.label != "" && statusHandoff {
+					// Smooth cross-dissolve on the unified morph clock u in [0,1]:
+					// outgoing "思考摘要" fades out in [0.10, 0.28], incoming "N 次工具调用"
+					// fades in across [0.22, 0.40] with no empty blank frame and no mid-glyph clip.
+					u := morph.elapsedFraction(v.frameTime)
+					outAlpha := max(0, min(1, (0.28-u)/0.18))
+					inAlpha := max(0, min(1, (u-0.22)/0.18))
+					headingText := n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().Opacity(inAlpha)
+					if naturalLabelW > 0 {
+						headingText.MinWidth(naturalLabelW)
+					}
+					if outAlpha > 0 {
+						n.Text(c.Key("heading-origin"), morph.origin.label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().
+							Absolute().Left(0).Top(0).Opacity(outAlpha)
+					}
+				} else if morphProgress > 0 {
+					morphAnim := motionAnimation(c, morph.duration)
 					if !c.Preferences().ReduceMotion {
-						morphAnim.Ease = n.EaseInOut
+						if morph.ease != nil {
+							morphAnim.Ease = morph.ease
+						} else {
+							morphAnim.Ease = n.EaseInOut
+						}
 					}
 					headingText := n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().
 						ContentTransition(n.ContentTransition{Animation: &morphAnim})
@@ -900,6 +1137,9 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 					ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
 			}
 			inlineExtent := inline * inlineFactor
+			if statusHandoff {
+				inlineExtent = max(0, min(1, (14-morph.closingY(v.frameTime))/14))
+			}
 			if inlineExtent > 0 {
 				v.toolProgressCaption(c.Key("inline"), t, phase, elapsed, inlineExtent, true)
 			}
@@ -918,6 +1158,9 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 				chevronOpacity = max(0, min(1, (.75-morphProgress)/.75))
 			}
 			angle := -90 * (1 - row.toolReveal)
+			if statusHandoff {
+				angle = morph.closingChevronAngle(v.frameTime)
+			}
 			if c.Preferences().ReduceMotion {
 				angle = -90
 				if opened {
@@ -975,10 +1218,46 @@ func (v *View) toolGroupProgress(c *n.Context, t *n.Theme, row transcriptRow) {
 		})
 		return
 	}
-	if row.opacity <= 0 {
-		if morph, p := v.activeToolGroupMorph(row.toolParent); morph != nil && morph.origin.wasLive && p > 0 {
+	if morph, p := v.activeToolGroupMorph(row.toolParent); morph != nil && p > 0 {
+		if row.opacity <= 0 && morph.origin.wasLive {
 			return
 		}
+		if morph.keepStatus && v.Model.ToolDisclosure(row.toolParent).Closed() {
+			// Keep the green dot continuously visible and unclipped as it glides
+			// all the way up into the heading icon slot (y_heading + Y -> y_heading).
+			// Fade the bottom caption out across Y in [12, 24] so it clears before
+			// entering the heading line.
+			y := morph.closingY(v.frameTime)
+			liftY := min(float32(0), y-24)
+			captionOpacity := max(0, min(1, (y-12)/12))
+			phase := progress.toolCaption(c)
+			elapsed := v.toolElapsed(row.item.TurnID)
+			line := n.Row(c).Height(20).AlignSelf(n.Start).AlignItems(n.Baseline).Label("工具组运行状态")
+			if liftY < 0 {
+				line.Transform(n.Translation(0, liftY))
+			}
+			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+			line.Children(func() {
+				transcriptStatusDot(c.Key("dot"), phase, font, t.Success, true, progress.started)
+				if captionOpacity > 0 {
+					n.Row(c.Key("caption-wrap")).Height(20).AlignItems(n.Baseline).Opacity(captionOpacity).Children(func() {
+						v.toolProgressCaption(c.Key("caption"), t, phase, elapsed, 1, false)
+					})
+				}
+			})
+			return
+		}
+	}
+	if row.opacity > 0 && row.opacity < 1 {
+		// Complementary non-overlapping handoff pivot at reveal=0.25 during live
+		// disclosure, without the offscreen shimmer shader pass while moving.
+		fade := max(0, min(1, (row.opacity-0.25)/0.25))
+		if fade <= 0 {
+			n.Column(c).Height(20)
+			return
+		}
+		v.toolProgressLineWithShimmer(c, t, progress.toolCaption(c), v.toolElapsed(row.item.TurnID), progress.started, fade, false)
+		return
 	}
 	v.toolProgressLine(c, t, progress.toolCaption(c), v.toolElapsed(row.item.TurnID), progress.started, row.opacity)
 }
@@ -993,8 +1272,16 @@ func (v *View) toolElapsed(turnID string) *time.Time {
 }
 
 func (v *View) toolProgressLine(c *n.Context, t *n.Theme, phase string, elapsed *time.Time, shimmerAt time.Time, opacity float32) {
+	v.toolProgressLineWithShimmer(c, t, phase, elapsed, shimmerAt, opacity, true)
+}
+
+func (v *View) toolProgressLineWithShimmer(c *n.Context, t *n.Theme, phase string, elapsed *time.Time, shimmerAt time.Time, opacity float32, withShimmer bool) {
 	line := n.Row(c).Height(20).AlignSelf(n.Start).AlignItems(n.Baseline).Label("工具组运行状态")
-	shimmerToolStatus(c, line, shimmerAt, t.Text, opacity)
+	if withShimmer {
+		shimmerToolStatus(c, line, shimmerAt, t.Text, opacity)
+	} else if opacity < 1 {
+		line.Opacity(opacity)
+	}
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	line.Children(func() {
 		transcriptStatusDot(c.Key("dot"), phase, font, t.Success, true, shimmerAt)
@@ -1095,8 +1382,10 @@ func (v *View) toggleToolGroup(c *n.Context, key string, index int, button n.Ele
 		if live && list.FollowingEnd() {
 			// Live running groups keep bottom-follow active while expanding or
 			// collapsing, keeping the reader pinned to live output above the composer.
+			// Use FromEnd only when the transcript already overflows so short
+			// conversations expand naturally downward from the stationary heading.
 			budget = v.toolRevealBudget(c, list, n.Rect{}, false)
-			fromEnd = true
+			fromEnd = conversationui.TranscriptScrollable(list)
 		} else {
 			headingY = button.Bounds().Y - list.Bounds(c).Y
 			// Hold the clicked heading steady on the click frame (and strictly
@@ -1244,13 +1533,20 @@ func (v *View) toolTimelineItem(c *n.Context, t *n.Theme, row transcriptRow, ins
 		label, _, _ = strings.Cut(body, "\n")
 		entry := v.reasoningStreamEntry(row.item.ID)
 		morphP = v.leadingReasoningMorphProgress(row.toolParent, row.item.ID)
+		closingBody := morphP >= 0.99 && v.closingStatusMorph(row.toolParent)
 		bodySlot := n.Column(c.Key("reasoning-body")).FillWidth()
-		if morphP > 0 {
+		if morphP > 0 && !closingBody {
 			const indentDelta = (toolTimelineInset + toolGlyphSlot + toolTimelineGap) - (transcriptGlyphSlot + 6)
 			bodySlot.Transform(n.Translation(-indentDelta*morphP, 0))
 		}
+		bodyFontSize := font.Size
+		if closingBody {
+			// Match standalone reasoning's 12px body size while folding out so
+			// line wrapping never reflows on the merge frame before vanishing.
+			bodyFontSize = 12
+		}
 		bodySlot.Children(func() {
-			v.reasoningMarkdown(c.Key("reasoning"), row.item.ID, row.item, body, font.Size, 20, !row.item.Final, entry.fresh)
+			v.reasoningMarkdown(c.Key("reasoning"), row.item.ID, row.item, body, bodyFontSize, 20, !row.item.Final, entry.fresh)
 		})
 	} else if domain.ContextCompaction(row.item) {
 		live := !row.item.Final && row.item.WorkID == "" && v.currentCompaction() == row.item.ID

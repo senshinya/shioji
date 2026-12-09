@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"os"
 	"testing"
@@ -702,3 +703,213 @@ func TestLeadingReasoningMorphNativeRecording(t *testing.T) {
 		capture(ui, 60)
 	}
 }
+
+func TestLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testing.T) {
+	started := time.Now().Add(-3 * time.Second)
+	const bodyText = "先检查 transcriptRows 对前置思考摘要与后续工具调用的合并边界，确认两者归属同一轮次且中间没有正文或其他工具事件。\n\n接下来核对独立思考块在 Final 到达后的高度收起曲线，以及工具调用到达时如何平滑承接当前剩余高度。"
+
+	assertReasoningBodyUnchanged := func(t *testing.T, label string, beforeImg, afterImg *image.RGBA, headingY, dotY float32, scale float32) {
+		t.Helper()
+		// Inspect the reasoning body band between heading bottom (+26 DIP) and
+		// above the status line (dotY - 14 DIP). Line-wrap reflow or indent
+		// mutation on the merge frame changes hundreds of pixels immediately.
+		y0 := int((headingY + 26) * scale)
+		y1 := int((dotY - 14) * scale)
+		if y1 <= y0+4 {
+			return
+		}
+		b := beforeImg.Bounds()
+		changed := 0
+		for y := max(b.Min.Y, y0); y < min(b.Max.Y, y1); y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				c1 := beforeImg.RGBAAt(x, y)
+				c2 := afterImg.RGBAAt(x, y)
+				dr := int(c1.R) - int(c2.R)
+				dg := int(c1.G) - int(c2.G)
+				db := int(c1.B) - int(c2.B)
+				if dr < -4 || dr > 4 || dg < -4 || dg > 4 || db < -4 || db > 4 {
+					changed++
+				}
+			}
+		}
+		if changed > 0 {
+			t.Fatalf("%s: reasoning body layout mutated on merge frame (%d pixels changed between Y=%.1f and Y=%.1f)", label, changed, headingY+26, dotY-14)
+		}
+	}
+
+	// 1. Same-frame merge under CollapseLatestTools=true: reasoning body and
+	//    bottom status collapse in parallel on one EaseInOut curve, never
+	//    reflowing text on frame 0, showing duplicate green dots, or jumping.
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same-frame/dark=%t", dark), func(t *testing.T) {
+			m := layoutModel()
+			m.Preferences.CollapseLatestTools = true
+			d := m.Details["s"]
+			d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionRunning, StartedAt: &started}}
+			d.Items = []domain.Item{
+				{ID: "u1", TurnID: "t", Kind: "user", Text: "检查连接恢复逻辑", Status: "sent", Order: 1},
+				{ID: "r1", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: bodyText, Status: "running", Final: false, Order: 2, ActivityOrder: 2},
+			}
+			m.Details["s"] = d
+
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			ui.SetDark(dark)
+			ui.SetScale(2)
+			ui.Frame()
+			ui.Advance(450 * time.Millisecond)
+
+			beforeDot, beforeCount := findGreenIndicatorDot(ui)
+			if beforeCount != 1 {
+				t.Fatalf("expected 1 green dot before merge, got %d", beforeCount)
+			}
+			beforeHeading := v.historyRowBounds["r1"]
+			beforeImg := ui.Image()
+
+			d.Items[1].Final, d.Items[1].Status = true, "completed"
+			d.Items = append(d.Items, domain.Item{
+				ID: "t1", TurnID: "t", Kind: "tool", Presentation: "files",
+				Name: "读取 internal/ui/transcript.go", Status: "running", Final: false, Order: 3, ActivityOrder: 3,
+			})
+			m.Details["s"] = d
+			ui.Frame()
+
+			assertReasoningBodyUnchanged(t, "same-frame", beforeImg, ui.Image(), beforeHeading.Y, beforeDot.Y, 2)
+
+			f0Dot, f0Count := findGreenIndicatorDot(ui)
+			if f0Count != 1 || math.Abs(float64(f0Dot.Y-beforeDot.Y)) > 0.5 {
+				t.Fatalf("frame 0 green dot jumped or duplicated: count=%d before=%.2f f0=%.2f", f0Count, beforeDot.Y, f0Dot.Y)
+			}
+
+			prevFooterY := v.historyRowBounds["turn-footer:t"].Y
+			prevStatusY := v.historyRowBounds["tool-group:s/t1:status"].Y
+			frameStep := time.Second/60 + time.Microsecond
+			bodyShrankEarly := false
+			for step := 1; step <= 24; step++ {
+				ui.Advance(frameStep)
+				_, cnt := findGreenIndicatorDot(ui)
+				if cnt != 1 {
+					t.Fatalf("step %d (+%dms): expected exactly 1 green dot, got %d", step, step*16, cnt)
+				}
+				footerY := v.historyRowBounds["turn-footer:t"].Y
+				if footerY > prevFooterY+0.5 {
+					t.Fatalf("step %d: turn-footer reversed downward: prev=%.2f now=%.2f", step, prevFooterY, footerY)
+				}
+				if step <= 6 {
+					if statusRect, ok := v.historyRowBounds["tool-group:s/t1:status"]; ok && statusRect.Y < prevStatusY-1.0 {
+						bodyShrankEarly = true
+					}
+				}
+				// Verify no mid-flight snap when bottom status dot unmounts near p=0.5.
+				if prevFooterY-footerY > 18 {
+					t.Fatalf("step %d (+%dms): discontinuous footer jump %.2f -> %.2f (Δ=%.2f)", step, step*16, prevFooterY, footerY, prevFooterY-footerY)
+				}
+				prevFooterY = footerY
+			}
+			if !bodyShrankEarly {
+				t.Fatal("reasoning body remained frozen during early collapse frames instead of shrinking immediately")
+			}
+		})
+	}
+
+	// 2. Real-world sequential event order: reasoning item/completed arrives
+	//    64ms before tool item/started. Under CollapseLatestTools=true, the
+	//    in-flight collapse continues smoothly with zero snap and zero dot blink.
+	for _, collapseLatest := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sequential-64ms/collapse=%t", collapseLatest), func(t *testing.T) {
+			m := layoutModel()
+			m.Preferences.CollapseLatestTools = collapseLatest
+			d := m.Details["s"]
+			d.Turns = []domain.Turn{{ID: "t", Status: domain.ExecutionRunning, StartedAt: &started}}
+			d.Items = []domain.Item{
+				{ID: "u1", TurnID: "t", Kind: "user", Text: "检查连接恢复逻辑", Status: "sent", Order: 1},
+				{ID: "r1", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: bodyText, Status: "running", Final: false, Order: 2, ActivityOrder: 2},
+			}
+			m.Details["s"] = d
+
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			ui.SetScale(2)
+			ui.Frame()
+			ui.Advance(450 * time.Millisecond)
+
+			frameStep := time.Second/60 + time.Microsecond
+			d.Items[1].Final, d.Items[1].Status = true, "completed"
+			m.Details["s"] = d
+			ui.Frame()
+			for i := 0; i < 4; i++ {
+				ui.Advance(frameStep)
+			}
+			midDot, midCount := findGreenIndicatorDot(ui)
+			if midCount != 1 {
+				t.Fatalf("expected 1 green dot mid-collapse before t1, got %d", midCount)
+			}
+			midHeading := v.historyRowBounds["r1"]
+			midImg := ui.Image()
+
+			d.Items = append(d.Items, domain.Item{
+				ID: "t1", TurnID: "t", Kind: "tool", Presentation: "files",
+				Name: "读取 internal/ui/transcript.go", Status: "running", Final: false, Order: 3, ActivityOrder: 3,
+			})
+			m.Details["s"] = d
+			ui.Frame()
+
+			if collapseLatest {
+				assertReasoningBodyUnchanged(t, "sequential-64ms", midImg, ui.Image(), midHeading.Y, midDot.Y, 2)
+			}
+
+			f0Dot, f0Count := findGreenIndicatorDot(ui)
+			if f0Count != 1 {
+				t.Fatalf("green dot blinked out or duplicated on t1 arrival: count=%d", f0Count)
+			}
+			tol := 0.5
+			if !collapseLatest {
+				// Standalone reasoning (12px / 8px paragraph gap) transitions to
+				// nested timeline style (11px / 6px gap) when re-expanding.
+				tol = 2.0
+			}
+			if math.Abs(float64(f0Dot.Y-midDot.Y)) > tol {
+				t.Fatalf("green dot snapped on t1 arrival: before=%.2f f0=%.2f", midDot.Y, f0Dot.Y)
+			}
+
+			prevFooterY := v.historyRowBounds["turn-footer:t"].Y
+			prevStepDelta := float32(1e9)
+			lastBottomDotY := f0Dot.Y
+			docked := false
+			for step := 1; step <= 24; step++ {
+				ui.Advance(frameStep)
+				dot, cnt := findGreenIndicatorDot(ui)
+				if cnt != 1 {
+					t.Fatalf("step %d: expected 1 green dot, got %d", step, cnt)
+				}
+				footerY := v.historyRowBounds["turn-footer:t"].Y
+				if collapseLatest {
+					if footerY > prevFooterY+0.5 {
+						t.Fatalf("step %d: footer reversed downward during collapse: prev=%.2f now=%.2f", step, prevFooterY, footerY)
+					}
+					stepDelta := prevFooterY - footerY
+					// Strictly decelerating: no mid-collapse speed-up / second stage.
+					if stepDelta > prevStepDelta+1.5 {
+						t.Fatalf("step %d (+%dms): mid-collapse acceleration / second stage: prevΔ=%.2f nowΔ=%.2f", step, step*16, prevStepDelta, stepDelta)
+					}
+					prevStepDelta = stepDelta
+					if !docked {
+						if math.Abs(float64(dot.Y-midHeading.Y)) < 1.0 {
+							docked = true
+							if gap := lastBottomDotY - midHeading.Y; gap > 30 {
+								t.Fatalf("step %d: green dot jumped prematurely from %.2f to heading %.2f (gap=%.2f > 30)", step, lastBottomDotY, midHeading.Y, gap)
+							}
+						} else {
+							lastBottomDotY = dot.Y
+						}
+					}
+				}
+				if !collapseLatest && footerY < prevFooterY-0.5 {
+					t.Fatalf("step %d: footer snapped upward during expand continuation: prev=%.2f now=%.2f", step, prevFooterY, footerY)
+				}
+				prevFooterY = footerY
+			}
+		})
+	}
+}
+

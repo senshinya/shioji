@@ -586,10 +586,28 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 			open = !next
 		}
 	}
-	v.activityBodyDisclosure(c, t, item, key, open, streaming, entry.fresh, transcriptAnchor...)
+	bodyReported, bodyNatural, collapseStarted, collapseDuration := v.activityBodyDisclosure(c, t, item, key, open, streaming, entry.fresh, transcriptAnchor...)
+	if (len(transcriptAnchor) == 0 || transcriptAnchor[0]) && v.toolArrivals != nil {
+		if snap, ok := v.toolArrivals.standalone[item.ID]; ok {
+			bodyFraction := float32(0)
+			if bodyNatural > 0 {
+				bodyFraction = min(1, max(0, bodyReported/bodyNatural))
+			} else if open {
+				bodyFraction = 1
+			}
+			snap.openFraction = bodyFraction
+			snap.bodyReported = bodyReported
+			snap.bodyNatural = bodyNatural
+			snap.collapseStarted = collapseStarted
+			snap.collapseDuration = collapseDuration
+			snap.capturedAt = c.Now()
+			snap.wasOpen = open || bodyReported > 0.5
+			v.toolArrivals.standalone[item.ID] = snap
+		}
+	}
 }
 
-func (v *View) activityBodyDisclosure(c *n.Context, t *n.Theme, item domain.Item, key string, open, liveReasoning, freshReasoning bool, transcriptAnchor ...bool) {
+func (v *View) activityBodyDisclosure(c *n.Context, t *n.Theme, item domain.Item, key string, open, liveReasoning, freshReasoning bool, transcriptAnchor ...bool) (reported, natural float32, started time.Time, duration time.Duration) {
 	// Keep the measured stack in layout while it closes. Element exit
 	// snapshots alone do not reserve height for the transcript that follows.
 	frame := n.Column(c.Key("activity-body")).FillWidth().Clip().Margin(-8, 0, 0, 0)
@@ -621,9 +639,14 @@ func (v *View) activityBodyDisclosure(c *n.Context, t *n.Theme, item domain.Item
 				list.FollowAnimation = nil
 			}
 		} else {
-			v.transcriptContentHeight(c, frame, open, baseline, 180*time.Millisecond, build)
+			dur := 180 * time.Millisecond
+			if domain.ReasoningSummary(item) {
+				dur = reasoningMorphDuration
+			}
+			v.transcriptContentHeight(c, frame, open, baseline, dur, build)
 		}
 	}
+	return conversationui.ContentHeightCollapseState(frame)
 }
 
 func (v *View) activityResultContents(c *n.Context, t *n.Theme, item domain.Item, key string, liveReasoning, freshReasoning bool) float32 {

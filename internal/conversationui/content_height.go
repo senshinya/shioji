@@ -42,14 +42,17 @@ const (
 )
 
 type contentHeightState struct {
-	phase       contentHeightPhase
-	natural     float32
-	baseline    contentHeightBaseline
-	childOffset float32
-	reported    float32
-	lastWidth   float32
-	buildSeq    uint64
-	paintedSeq  uint64
+	phase            contentHeightPhase
+	natural          float32
+	baseline         contentHeightBaseline
+	childOffset      float32
+	reported         float32
+	lastWidth        float32
+	buildSeq         uint64
+	paintedSeq       uint64
+	wasVisible       bool
+	collapseStart    time.Time
+	collapseDuration time.Duration
 }
 
 func contentHeightLocal(frame n.Element) *contentHeightState {
@@ -73,6 +76,16 @@ func ContentHeightPending(frame n.Element) bool {
 		return false
 	}
 	return !frame.Settled("height") || math.Abs(float64(s.natural-s.reported)) > .5
+}
+
+// ContentHeightCollapseState reports frame's current visible height, natural
+// height, and active collapse timeline (if currently collapsing from visible).
+func ContentHeightCollapseState(frame n.Element) (reported, natural float32, started time.Time, duration time.Duration) {
+	s := contentHeightLocal(frame)
+	if s.phase == contentHeightNaturalFlow {
+		return s.natural, s.natural, time.Time{}, 0
+	}
+	return max(0, s.reported), s.natural, s.collapseStart, s.collapseDuration
 }
 
 // SyncAnimatedContentHeight primes AnimatedContentHeight's tracked height when
@@ -131,6 +144,9 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 	// same layout pass without 1-frame clipping, blank gaps, or culled-DrawOver deadlocks.
 	if visible && (animation == nil || c.Preferences().ReduceMotion) {
 		s.phase = contentHeightNaturalFlow
+		s.wasVisible = true
+		s.collapseStart = time.Time{}
+		s.collapseDuration = 0
 		s.childOffset = 0
 		n.Inert(frame, false)
 		childDelta := float32(0)
@@ -168,6 +184,18 @@ func AnimatedContentHeightWith(c *n.Context, frame n.Element, visible, initially
 	target := float32(0)
 	if visible {
 		target = s.natural
+		s.wasVisible = true
+		s.collapseStart = time.Time{}
+		s.collapseDuration = 0
+	} else if s.wasVisible {
+		s.wasVisible = false
+		if animation != nil && animation.Duration > 0 && !c.Preferences().ReduceMotion && s.natural > 0 {
+			s.collapseStart = c.Now()
+			s.collapseDuration = animation.Duration
+		} else {
+			s.collapseStart = time.Time{}
+			s.collapseDuration = 0
+		}
 	}
 	var baseShown float32
 	if animation == nil {

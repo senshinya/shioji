@@ -19,11 +19,17 @@ type toolDisclosureMotion struct {
 	duration  time.Duration
 	maxHeight float32
 	fromEnd   bool
+	ease      func(float32) float32
 }
 
 func toolDisclosureEase(t float32) float32 {
 	u := 1 - max(0, min(1, t))
 	return 1 - u*u
+}
+
+func toolDisclosureEaseInverse(y float32) float32 {
+	clamped := max(0, min(1, y))
+	return 1 - float32(math.Sqrt(float64(1-clamped)))
 }
 
 // Move through the same uneased position in either direction so collapsing
@@ -34,10 +40,22 @@ func (m *toolDisclosureMotion) position(now time.Time) (float32, bool) {
 		return m.to, false
 	}
 	fraction := float32(max(0, elapsed)) / float32(m.duration)
+	if m.ease != nil {
+		sampled := m.from + (m.to-m.from)*m.ease(fraction)
+		return toolDisclosureEaseInverse(sampled), true
+	}
 	return m.from + (m.to-m.from)*fraction, true
 }
 
 func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
+	if m.ease != nil {
+		elapsed := now.Sub(m.start)
+		if elapsed >= m.duration {
+			return m.to, false
+		}
+		fraction := float32(max(0, elapsed)) / float32(m.duration)
+		return m.from + (m.to-m.from)*m.ease(fraction), true
+	}
 	position, active := m.position(now)
 	return toolDisclosureEase(position), active
 }

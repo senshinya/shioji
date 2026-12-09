@@ -1659,13 +1659,25 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			}
 			// When the status already has its full height, reveal the heading
 			// and tool body together so the heading cannot consume the whole reveal.
+			// During a closing morph, collapse the reasoning body and status slot
+			// in parallel on the same clock instead of sequentially clipping status
+			// before the body starts shrinking.
 			if len(state.Reveals) > 0 && owner == previousOwner && rows[i-1].opacity == row.opacity &&
-				(!rows[i-1].toolTitle || !v.toolArrivals.keepStatus[owner]) {
+				(!rows[i-1].toolTitle || !v.toolArrivals.keepStatus[owner]) &&
+				!(row.toolStatus && v.closingStatusMorph(owner)) {
 				state.Reveals[len(state.Reveals)-1].End = i + 2
 			} else {
 				reveal := n.ListReveal{First: i + 1, End: i + 2, Progress: row.opacity}
 				if row.toolParent != "" {
-					if motion := v.toolMotions[owner]; motion != nil {
+					if v.closingStatusMorph(owner) {
+						// During a unified closing morph, keep natural heights uncapped so
+						// r1 + status sum identically to Y(t). For the status row, use
+						// LayoutOnly so the green dot glides unclipped all the way up into
+						// the heading icon slot with zero jump.
+						if row.toolStatus {
+							reveal.LayoutOnly = true
+						}
+					} else if motion := v.toolMotions[owner]; motion != nil {
 						// Animate the visible prefix below the heading rather than
 						// racing through offscreen rows behind the composer.
 						maxHeight := motion.maxHeight
@@ -1831,8 +1843,12 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		if entry.toolStatus {
 			bottom = 4
 		} else if entry.toolTitle && entry.group == v.runningGroup {
-			if morph, _ := v.activeToolGroupMorph(entry.group); morph != nil && morph.keepStatus && !v.Model.ToolDisclosure(entry.group).Closed() {
-				bottom = 8
+			if morph, _ := v.activeToolGroupMorph(entry.group); morph != nil && morph.keepStatus {
+				if !v.Model.ToolDisclosure(entry.group).Closed() {
+					bottom = 8
+				} else {
+					bottom = morph.closingHeadingBottom(v.frameTime)
+				}
 			} else {
 				bottom = 4 + 4*entry.toolReveal
 			}
@@ -1882,8 +1898,22 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		if hasNewer && row == len(rows) && v.historyPage != nil && v.historyPage.error != "" && v.historyPage.readNewer {
 			bottom = 8
 		}
+		// During a closing morph of a leading reasoning block, tool-item:r1's natural
+		// height equals its pure text height (bottom=0) while the 8 DIP gap below the
+		// clipped text moves to the top of tool-group:status. That matches standalone
+		// activityBodyDisclosure's clip geometry pixel-for-pixel with zero pop-back.
+		closingReasoningBody := entry.toolParent != "" && !entry.toolStatus && domain.ReasoningSummary(entry.item) && v.closingStatusMorph(entry.toolParent) && v.leadingReasoningMorphProgress(entry.toolParent, entry.item.ID) >= 0.99
+		if closingReasoningBody {
+			bottom = 0
+		}
+		closingStatusTop := float32(0)
+		if entry.toolStatus && v.closingStatusMorph(entry.toolParent) {
+			if morph, _ := v.activeToolGroupMorph(entry.toolParent); morph != nil {
+				closingStatusTop = morph.closingStatusTop(v.frameTime)
+			}
+		}
 		n.Column(c).FillWidth().PaddingX(18).AlignItems(n.Center).Children(func() {
-			content := n.Column(c).FillWidth().MinWidth(0).MaxWidth(768).Gap(8).Padding(0, 0, bottom, 0).ClipX().Selectable()
+			content := n.Column(c).FillWidth().MinWidth(0).MaxWidth(768).Gap(8).Padding(closingStatusTop, 0, bottom, 0).ClipX().Selectable()
 			if entry.footer == "" && entry.group == "" && (item.Kind == "user" || item.Kind == "assistant" || item.Kind == "command") {
 				n.SelectionItem(content, item.ID)
 			}
@@ -1892,19 +1922,36 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 				morphP := v.leadingReasoningMorphProgress(entry.toolParent, entry.item.ID)
 				railX := toolTimelineInset*(1-morphP) + toolGlyphSlot/2 - .5
 				hasNext := row < len(rows) && rows[row].toolParent == entry.toolParent && !rows[row].toolStatus
-				content.Padding(0, 0, bottom, toolTimelineInset+toolGlyphSlot+toolTimelineGap).Draw(func(p *n.Painter, r n.Rect) {
-					if hasNext && r.H > 20 {
+				leftPadding := float32(toolTimelineInset + toolGlyphSlot + toolTimelineGap)
+				if closingReasoningBody {
+					// Match standalone reasoning's 22 DIP indent (16 + 6) so the
+					// text keeps its exact wrap width with zero reflow on merge.
+					leftPadding = transcriptGlyphSlot + 6
+				}
+				content.Padding(0, 0, bottom, leftPadding).Draw(func(p *n.Painter, r n.Rect) {
+					if closingReasoningBody && r.H > 2 {
+						// Preserve standalone reasoning's vertical rail while folding out.
+						p.Fill(n.Rect{X: r.X + railX, Y: r.Y, W: 1, H: r.H - 2}, t.Border, 0)
+					} else if hasNext && r.H > 20 {
 						p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 20, W: 1, H: r.H - 20}, t.Border, 0)
 					}
 				})
 				if entry.opacity < 1 {
-					content.Opacity(entry.opacity)
-					if !v.reduceMotion {
+					paintOpacity := entry.opacity
+					if closingReasoningBody {
+						// Keep full text contrast while height collapses, gently fading
+						// only over the final 20 DIP (last line) as it tucks away.
+						if morph, _ := v.activeToolGroupMorph(entry.toolParent); morph != nil {
+							paintOpacity = morph.closingBodyOpacity(v.frameTime)
+						}
+					}
+					content.Opacity(paintOpacity)
+					if !v.reduceMotion && !closingReasoningBody {
 						content.Transform(n.Translation(0, -4*(1-entry.opacity)))
 					}
 				}
 			}
-			if entry.group != "" || entry.toolStatus || entry.toolParent == "" && !entry.restarting && entry.opacity < 1 {
+			if (entry.group != "" || entry.toolParent == "" && !entry.restarting) && entry.opacity < 1 {
 				content.Opacity(entry.opacity)
 			}
 			if motion := v.motionForInput(entry.footerAfter); entry.footerAfter != "" && motion != nil && motion.afterToolFooter && motion.phase == sentAnimating &&

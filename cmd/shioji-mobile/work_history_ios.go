@@ -118,24 +118,31 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 			if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem || d.kind == mobileRowToolStatus {
 				lastInGroup := displayIdx+1 >= len(displayRows) || displayRows[displayIdx+1].baseIndex != d.baseIndex || displayRows[displayIdx+1].kind == mobileRowToolGap
 				groupBottom := float32(transcriptItemGap / 2)
+				closingStatusMorph := d.morph != nil && d.morph.wasOpen && d.morph.keepStatus && !d.group.Open && d.morphP > 0
 				var topPad, bottomPad float32
 				switch d.kind {
 				case mobileRowToolHeading:
 					topPad = transcriptItemGap / 2
-					if lastInGroup {
+					if closingStatusMorph {
+						bottomPad = d.morph.closingHeadingBottom(c.Now())
+					} else if lastInGroup {
 						bottomPad = groupBottom
 					} else {
 						bottomPad = transcriptItemGap / 2
 					}
 				case mobileRowToolItem:
-					if d.groupPos == 0 {
-						topPad = mobileToolRowGap - transcriptItemGap/2
-					}
-					if lastInGroup {
-						bottomPad = groupBottom
+					if !closingStatusMorph {
+						if d.groupPos == 0 {
+							topPad = mobileToolRowGap - transcriptItemGap/2
+						}
+						if lastInGroup {
+							bottomPad = groupBottom
+						}
 					}
 				case mobileRowToolStatus:
-					if d.groupLen == 0 {
+					if closingStatusMorph {
+						topPad = d.morph.closingStatusTop(c.Now())
+					} else if d.groupLen == 0 {
 						topPad = mobileToolRowGap - transcriptItemGap/2
 					}
 					if lastInGroup {

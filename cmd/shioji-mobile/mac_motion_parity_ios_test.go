@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"image"
+	"math"
 	"testing"
 	"time"
 
@@ -509,5 +512,125 @@ func TestMobileCompactionUnifiedRowStoppingTitle(t *testing.T) {
 	tester.Frame()
 	if _, ok := tester.Find("正在停止上下文压缩"); !ok {
 		t.Fatalf("expected 正在停止上下文压缩 title while stopping compaction, got %v", tester.Texts())
+	}
+}
+
+func TestMobileLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t *testing.T) {
+	const longText = "先检查移动端工具组合并前置思考摘要的边界条件与折行宽度，确认两者归属同一轮次且中间没有正文或其他非工具事件。\n\n" +
+		"接下来核对独立思考块收起曲线与工具到达后的单一连续 Hermite 衔接，确保底部绿色状态点一路顺滑滑入标题槽，零停顿、零重排、零分段。"
+
+	greenCenterY := func(img *image.RGBA) (float64, int) {
+		b := img.Bounds()
+		sumY, cnt := 0.0, 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < min(b.Max.X, b.Min.X+160); x++ {
+				c := img.RGBAAt(x, y)
+				if int(c.G) > int(c.R)+35 && int(c.G) > int(c.B)+25 && c.G > 100 {
+					sumY += float64(y)
+					cnt++
+				}
+			}
+		}
+		if cnt == 0 {
+			return -1, 0
+		}
+		return sumY / float64(cnt), cnt
+	}
+
+	step := time.Second/60 + time.Microsecond
+
+	for _, preFrames := range []int{0, 4} {
+		t.Run(fmt.Sprintf("preFrames=%d", preFrames), func(t *testing.T) {
+			started := time.Now().Add(-4 * time.Second)
+			m := app.NewModel()
+			m.Preferences.CollapseLatestTools = true
+			session := domain.Session{ID: "s", WorkspaceID: "w", ThreadID: "th", Status: domain.ExecutionRunning}
+			m.SessionID, m.Connected = session.ID, true
+			m.Snapshot = domain.Snapshot{DeviceID: "dev", Sessions: []domain.Session{session}}
+			detail := domain.SessionDetail{
+				Session:  session,
+				Sequence: 1,
+				History:  &domain.HistoryWindow{First: 1, Last: 2},
+				Turns:    []domain.Turn{{ID: "t", Order: 1, Status: domain.ExecutionRunning, StartedAt: &started}},
+				Items: []domain.Item{
+					{ID: "u1", TurnID: "t", Order: 1, Kind: "user", Text: "检查移动端折叠动效", Status: "sent", Final: true},
+					{ID: "r1", TurnID: "t", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "reasoning", Name: "思考摘要", Text: longText, Status: "running", Final: false},
+				},
+			}
+			m.Details[session.ID] = detail
+			a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+			a.preferences.CollapseLatestTools = true
+
+			var invalidate func()
+			tester := ui.NewTester(func(c *ui.Context) {
+				invalidate = c.Services().Invalidate
+				ui.Column(c).Fill().Children(func() {
+					a.renderTranscript(c, nil, session, m.Details[session.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 390, 760)
+			tester.SetDark(true)
+			tester.SetScale(2)
+			tester.Frame()
+			tester.Advance(500 * time.Millisecond)
+
+			if preFrames > 0 {
+				d := m.Details[session.ID]
+				d.Items[1].Final, d.Items[1].Status = true, "completed"
+				d.Sequence++
+				m.Details[session.ID] = d
+				invalidate()
+				for i := 0; i < preFrames; i++ {
+					tester.Advance(step)
+				}
+			}
+
+			beforeY, beforeCnt := greenCenterY(tester.Image())
+			if beforeCnt == 0 {
+				t.Fatal("expected visible green indicator dot before merge")
+			}
+
+			d := m.Details[session.ID]
+			d.Items[1].Final, d.Items[1].Status = true, "completed"
+			d.Items = append(d.Items, domain.Item{
+				ID: "t1", TurnID: "t", Order: 3, ActivityOrder: 3,
+				Kind: "tool", Presentation: "files", Name: "读取 tool_transcript_ios.go", Status: "running", Final: false,
+			})
+			d.History = &domain.HistoryWindow{First: 1, Last: 3}
+			d.Sequence++
+			m.Details[session.ID] = d
+			invalidate()
+
+			prevY := beforeY
+			prevDelta := 1e9
+			movedFrames := 0
+			for f := 0; f < 26; f++ {
+				tester.Advance(step)
+				curY, cnt := greenCenterY(tester.Image())
+				if cnt == 0 {
+					t.Fatalf("frame %d: green dot disappeared", f)
+				}
+				if curY > prevY+1.5 {
+					t.Fatalf("frame %d: green dot reversed downward: prev=%.2f now=%.2f", f, prevY, curY)
+				}
+				upStep := prevY - curY
+				if preFrames > 0 && f == 0 && upStep < 2.0 {
+					t.Fatalf("frame 0: collapse stalled for 1 frame on tool arrival (upStep=%.2f)", upStep)
+				}
+				if preFrames > 0 && f > 0 && upStep > prevDelta+4.0 {
+					t.Fatalf("frame %d: mid-collapse speed-up / jump detected: prevStep=%.2f nowStep=%.2f (%.2f -> %.2f)", f, prevDelta, upStep, prevY, curY)
+				}
+				if upStep > 0.5 {
+					movedFrames++
+				}
+				prevDelta = upStep
+				prevY = curY
+			}
+			if movedFrames < 8 {
+				t.Fatalf("expected smooth multi-frame collapse, got only %d moving frames", movedFrames)
+			}
+			if math.Abs(beforeY-prevY) < 60 {
+				t.Fatalf("expected green dot to travel up to heading, moved only %.2f px", beforeY-prevY)
+			}
+		})
 	}
 }

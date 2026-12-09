@@ -598,12 +598,18 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	})
 	bodyFont := font
 	bodyLineHeight := lineHeight
-	if delta := toolResultPanel(c.Key("body"), visible, mark != nil, nil, func(c *ui.Context) {
-		ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
+	bodyKey := c.Key("body")
+	bodyFrame := ui.Column(bodyKey).FillWidth().Shrink(0).Clip()
+	bodyDur := mobileReasoningMorph
+	if mark != nil {
+		bodyDur = 0
+	}
+	if delta := conversationui.AnimatedContentHeight(bodyKey, bodyFrame, visible, visible, bodyDur, func() float32 {
+		ui.Column(bodyKey.Key("stack")).AlignSelf(ui.Stretch).MinWidth(0).Gap(7).Margin(0, 0, 0, mobileToolGlyphSlot/2).Padding(mobileToolRowGap, 0, 0, mobileToolGlyphSlot/2+6).BorderStartWidth(1).BorderColor(p.line).Children(func() {
 			if item.Text != "" {
-				row := c.Key("tool-summary")
+				row := bodyKey.Key("tool-summary")
 				block := ui.Column(row).FillWidth()
-				animateToolResultBlock(c, block)
+				animateToolResultBlock(bodyKey, block)
 				block.Children(func() {
 					a.reasoningMarkdown(row, parent, session, &rs.presented, item.Text, live, fresh, p.secondary, bodyFont, bodyLineHeight, mark)
 				})
@@ -614,10 +620,10 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			}
 			files := make(map[string]int, len(item.Files))
 			for _, file := range item.Files {
-				row := c.Key(fileKey{file.Path, files[file.Path]})
+				row := bodyKey.Key(fileKey{file.Path, files[file.Path]})
 				files[file.Path]++
 				block := ui.Column(row)
-				animateToolResultBlock(c, block)
+				animateToolResultBlock(bodyKey, block)
 				block.Children(func() { a.transcriptFile(row, file, false) })
 			}
 			var nonTextParts []domain.ContentPart
@@ -628,9 +634,9 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 						rs.partPresented = make(map[int]string)
 					}
 					prev := rs.partPresented[i]
-					row := c.Key(fmt.Sprintf("reasoning-part:%d", i))
+					row := bodyKey.Key(fmt.Sprintf("reasoning-part:%d", i))
 					block := ui.Column(row).FillWidth().Gap(3)
-					animateToolResultBlock(c, block)
+					animateToolResultBlock(bodyKey, block)
 					block.Children(func() {
 						if part.Label != "" {
 							label(row, part.Label, captionTextSize, p.secondary).Selectable()
@@ -648,14 +654,35 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 			if item.Text == "" && len(presentedParts) > 0 {
 				rs.presented = strings.Join(presentedParts, "\n\n")
 			}
-			a.contentParts(c, parent, session, nonTextParts)
+			a.contentParts(bodyKey, parent, session, nonTextParts)
 			if item.Truncated {
-				note := label(c.Key("tool-truncated"), "内容过长，已截断显示", captionTextSize, p.secondary)
-				animateToolResultBlock(c, note)
+				note := label(bodyKey.Key("tool-truncated"), "内容过长，已截断显示", captionTextSize, p.secondary)
+				animateToolResultBlock(bodyKey, note)
 			}
 		})
+		return 0
 	}); delta != 0 && list != nil {
 		list.FollowAnimation = nil
+	}
+	if timeline != nil {
+		if snap, ok := timeline.standalone[item.ID]; ok {
+			bodyReported, bodyNatural, collapseStarted, collapseDuration := conversationui.ContentHeightCollapseState(bodyFrame)
+			bodyFraction := float32(0)
+			if bodyNatural > 0 {
+				bodyFraction = min(1, max(0, bodyReported/bodyNatural))
+			} else if visible {
+				bodyFraction = 1
+			}
+			snap.openFraction = bodyFraction
+			snap.bodyReported = bodyReported
+			snap.bodyNatural = bodyNatural
+			snap.collapseStarted = collapseStarted
+			snap.collapseDuration = collapseDuration
+			snap.capturedAt = c.Now()
+			snap.lineHeight = lineHeight
+			snap.wasOpen = visible || bodyReported > 0.5
+			timeline.standalone[item.ID] = snap
+		}
 	}
 }
 

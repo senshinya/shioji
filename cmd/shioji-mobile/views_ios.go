@@ -1271,24 +1271,31 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				if previewTail {
 					groupBottom = transcriptItemGap
 				}
+				closingStatusMorph := d.morph != nil && d.morph.wasOpen && d.morph.keepStatus && !d.group.Open && d.morphP > 0
 				var topPad, bottomPad float32
 				switch d.kind {
 				case mobileRowToolHeading:
 					topPad = transcriptItemGap / 2
-					if lastInGroup {
+					if closingStatusMorph {
+						bottomPad = d.morph.closingHeadingBottom(c.Now())
+					} else if lastInGroup {
 						bottomPad = groupBottom
 					} else {
 						bottomPad = transcriptItemGap / 2
 					}
 				case mobileRowToolItem:
-					if d.groupPos == 0 {
-						topPad = mobileToolRowGap - transcriptItemGap/2
-					}
-					if lastInGroup {
-						bottomPad = groupBottom
+					if !closingStatusMorph {
+						if d.groupPos == 0 {
+							topPad = mobileToolRowGap - transcriptItemGap/2
+						}
+						if lastInGroup {
+							bottomPad = groupBottom
+						}
 					}
 				case mobileRowToolStatus:
-					if d.outside {
+					if closingStatusMorph {
+						topPad = d.morph.closingStatusTop(c.Now())
+					} else if d.outside {
 						start := float32(transcriptItemGap - transcriptItemGap/2)
 						target := float32(0)
 						if d.groupLen == 0 {
