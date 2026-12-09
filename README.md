@@ -41,7 +41,7 @@ Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji
 
 - **多设备，一套工作流**：支持直连 SSH（校验主机指纹）与内置 Tailscale，无需安装系统 Tailscale 客户端；可查看节点、连接路径与最近 RTT。
 - **并行 Agent 会话**：待发队列（Queue）、运行中引导（Steer）与显式停止（Interrupt）分工明确，并支持会话分叉（Fork）与历史消息重跑（Restart）。
-- **原生审阅流程**：右侧检查器集中呈现文件更改、Diff 行内评论、任务计划、子 Agent 与后台任务；支持 `@` 文件引用、`/` Skill 菜单、MCP 与 Hooks。
+- **原生审阅流程**：右侧检查器集中呈现文件更改、Diff 行内评论、工作区文件、任务计划、多 Agent 编排（Team）、后台任务与内置终端；支持 `@` 文件引用、`/` Skill 与 Team Skill 菜单、MCP 与 Hooks。
 - **内置远程终端**：macOS 提供多 Tab 终端、等宽字体、内联查找、工作区目录定位与自动端口转发；iOS 提供纯 Go VT100 / TrueColor 终端、中文输入法与完整按键栏。
 - **明确的 Git 与权限边界**：目录解析、分支切换与 Git Worktree 创建均在所属设备校验；不隐式 stash 或覆盖未提交更改，Agent 凭据与授权仅保存在设备本地。
 
@@ -59,8 +59,28 @@ Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji
 <table>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/assets/readme/macos-team.png" alt="macOS 多 Agent 编排（Team），展示 /feature-team 委派卡片、合批汇报与右侧受管子会话列表" width="100%" />
+      <p align="center"><b>多 Agent 编排（Team）</b><br /><sub>跨设备与独立 Worktree 并行委派、合批汇报与子会话检查器</sub></p>
+    </td>
+    <td width="50%" valign="top">
       <img src="docs/assets/readme/macos-inspector.png" alt="在会话旁查看 Go 文件的原生 Diff" width="100%" />
-      <p align="center"><b>代码审阅</b><br /><sub>在对话旁查看逐行 Diff</sub></p>
+      <p align="center"><b>代码审阅</b><br /><sub>在对话旁查看逐行原生 Diff</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/macos-terminal.png" alt="macOS 右侧检查器内置多 Tab 终端与局部字号缩放" width="100%" />
+      <p align="center"><b>内置终端</b><br /><sub>右侧检查器内置多 Tab 终端与局部字号缩放</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/macos-inspector-files.png" alt="macOS 右侧工作区文件浏览器与行内评论" width="100%" />
+      <p align="center"><b>文件浏览与行内评论</b><br /><sub>只读浏览工作区源码，选中代码行直接加入消息</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/macos-inspector-tasks.png" alt="macOS 右侧任务计划侧栏，实时显示已完成、进行中与待处理步骤" width="100%" />
+      <p align="center"><b>任务计划</b><br /><sub>按步骤实时追踪本轮计划进度</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/hero-macos-dark.png" alt="深色会话里的多问题表单" width="100%" />
@@ -85,7 +105,7 @@ Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji
   <tr>
     <td width="33.3%" align="center" valign="top">
       <img src="docs/assets/readme/ios-sessions.png" alt="iOS 会话列表" width="100%" />
-      <p><b>会话总览</b><br /><sub>按状态查看工作区会话</sub></p>
+      <p><b>会话总览</b><br /><sub>按状态查看工作区会话与多 Agent 标记</sub></p>
     </td>
     <td width="33.3%" align="center" valign="top">
       <img src="docs/assets/readme/ios-conversation-light.png" alt="iOS 浅色会话与待发队列" width="100%" />
@@ -112,12 +132,26 @@ Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji
   </tr>
   <tr>
     <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-team.png" alt="iOS 多 Agent 编排受管子会话列表" width="100%" />
+      <p><b>多 Agent 编排（Team）</b><br /><sub>查看受管子会话状态与跨设备进度</sub></p>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-team-skills.png" alt="iOS Team Skills 与项目 Skill 管理列表" width="100%" />
+      <p><b>Team Skills</b><br /><sub>管理内置团队剧本与项目 Skill</sub></p>
+    </td>
+    <td width="33.3%" align="center" valign="top">
+      <img src="docs/assets/readme/ios-terminal.png" alt="iOS 内置纯 Go VT100 远程终端与快捷按键栏" width="100%" />
+      <p><b>远程终端</b><br /><sub>纯 Go VT100 终端与完整快捷按键栏</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33.3%" align="center" valign="top">
       <img src="docs/assets/readme/ios-message-search.png" alt="iOS 会话全文搜索结果" width="100%" />
       <p><b>全文搜索</b><br /><sub>按关键字查找历史消息</sub></p>
     </td>
     <td width="33.3%" align="center" valign="top">
-      <img src="docs/assets/readme/ios-history.png" alt="iOS 跳转到长会话的旧消息，仍保留待发队列和输入草稿" width="100%" />
-      <p><b>长会话定位</b><br /><sub>跳到旧消息，保留草稿并随时回到最新</sub></p>
+      <img src="docs/assets/readme/ios-history.png" alt="iOS 历史消息定位，保留行内文件引用与图片附件" width="100%" />
+      <p><b>历史定位与引用</b><br /><sub>跳转历史消息，保留行内文件与图片附件</sub></p>
     </td>
     <td width="33.3%" align="center" valign="top">
       <img src="docs/assets/readme/ios-device-detail.png" alt="iOS 远程设备详情，执行服务已连接且 Agent 就绪" width="100%" />
@@ -142,6 +176,16 @@ Shioji 把执行权留在所属设备。每台执行 Mac 运行独立的 `shioji
     <td width="50%" valign="top">
       <img src="docs/assets/readme/ipados-changes.png" alt="iPad 横屏对话右侧的更改检查器" width="100%" />
       <p align="center"><b>更改检查器</b><br /><sub>在对话旁检查文件变更</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/ipados-team.png" alt="iPad 横屏对话与右侧多 Agent 编排子会话检查器" width="100%" />
+      <p align="center"><b>多 Agent 编排（Team）</b><br /><sub>在双栏对话旁查看受管子会话进度</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/readme/ipados-files.png" alt="iPad 横屏只读工作区文件浏览与行内评论" width="100%" />
+      <p align="center"><b>文件浏览与行内评论</b><br /><sub>在对话旁阅读工作区源码并添加行内评论</sub></p>
     </td>
   </tr>
 </table>
