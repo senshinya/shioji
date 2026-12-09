@@ -63,7 +63,7 @@ const (
 	sidebarHeaderGap         = 4
 	sidebarLeadingInset      = 8
 	sidebarTrailingInset     = 8
-	sidebarListTrailingInset = 4 + sidebarTrailingInset
+	sidebarListTrailingInset = sidebarTrailingInset
 	sidebarIconColumnWidth   = 20
 	sidebarIconLabelGap      = 3
 	sidebarHeadingInset      = 6

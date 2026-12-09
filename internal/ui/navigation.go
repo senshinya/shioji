@@ -719,7 +719,7 @@ func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
 					v.navigationGeometry.bounds[r.key()] = bounds
 				}
 				box.Children(func() { v.navigationRow(c, t, r) })
-			}).Grow(1).FillHeight().Margin(0, 4, 8, sidebarLeadingInset).
+			}).Grow(1).FillHeight().Margin(0, 0, 8, sidebarLeadingInset).
 				Padding(0, sidebarTrailingInset, 0, 0).ScrollbarInsets(4, 1, 4, 0).
 				Label("工作区与会话").TrackScroll(&v.navigationScroll)
 			v.navigationListGestures(c, list, rows)
@@ -775,7 +775,7 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 	shift := n.Translation(0, v.navigationOffset(c, r.key()))
 	switch r.kind {
 	case navigationPinnedHeading:
-		n.Row(c).Height(26).Padding(6, 8, 0, sidebarHeadingInset).Opacity(r.presence).Children(func() { n.Text(c, "置顶").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted) })
+		n.Row(c).Height(26).Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset).Opacity(r.presence).Children(func() { n.Text(c, "置顶").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted) })
 	case navigationLiveHeading:
 		collapsible := r.groupKey == navigationGroupToday || r.groupKey == navigationGroupYesterday || r.groupKey == navigationGroupEarlier
 		n.Row(c).Height(26).Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset).AlignItems(n.Center).Opacity(r.presence).Transform(shift).Children(func() {

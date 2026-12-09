@@ -458,12 +458,37 @@ func TestMacSidebarTopbarAlignsWithConversationAndInspector(t *testing.T) {
 		}
 	}
 
-	// Row 1 and Row 2 right-edge action columns align exactly.
+	// Row 1, Row 2, session pills, and bottom quick footer all share identical
+	// left (8 DIP) and right (8 DIP inside the 1px sidebar border) outer margins.
 	if newSess.X != wsAdd.X || newSess.X+newSess.W != wsAdd.X+wsAdd.W {
 		t.Fatalf("new-session %+v does not align with workspace-add %+v", newSess, wsAdd)
 	}
 	if search.X != wsMenu.X || search.X+search.W != wsMenu.X+wsMenu.W {
 		t.Fatalf("search %+v does not align with workspace-menu %+v", search, wsMenu)
+	}
+	sessionRow := mustFind("审批权限回调核对")
+	footerDevices := mustFind("设备")
+	footerSettings := mustFind("设置")
+	sidebarRightInner := navigationSidebarWidth(1280) - 1
+	wantRight := sidebarRightInner - sidebarTrailingInset
+	for name, rect := range map[string]n.Rect{
+		"scope":       scope,
+		"session-row": sessionRow,
+		"footer-left": footerDevices,
+	} {
+		if rect.X != sidebarLeadingInset {
+			t.Fatalf("%s left edge = %.1f, want %d", name, rect.X, sidebarLeadingInset)
+		}
+	}
+	for name, rect := range map[string]n.Rect{
+		"new-session":    newSess,
+		"workspace-add":  wsAdd,
+		"session-row":    sessionRow,
+		"footer-setting": footerSettings,
+	} {
+		if rect.X+rect.W != wantRight {
+			t.Fatalf("%s right edge = %.1f, want %.1f (symmetric with left=%d)", name, rect.X+rect.W, wantRight, sidebarLeadingInset)
+		}
 	}
 
 	// Row 2 scope button aligns its left edge with the list column (8 DIP) and matches toolbarActionSize height.
