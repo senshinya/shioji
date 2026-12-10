@@ -482,16 +482,30 @@ func (p *Painter) drawSVG(s *SVG, box Rect, fit Fit, pos [2]float32, radius [4]f
 	}
 	dst := box
 	if fit != FillBox {
-		scale := float32(1)
+		w, h := s.w, s.h
 		switch fit {
 		case Contain:
-			scale = min(box.W/s.w, box.H/s.h)
+			if box.W/s.w <= box.H/s.h {
+				w, h = box.W, min(box.W*s.h/s.w, box.H)
+			} else {
+				w, h = min(box.H*s.w/s.h, box.W), box.H
+			}
 		case Cover:
-			scale = max(box.W/s.w, box.H/s.h)
+			if box.W/s.w >= box.H/s.h {
+				w, h = box.W, max(box.W*s.h/s.w, box.H)
+			} else {
+				w, h = max(box.H*s.w/s.h, box.W), box.H
+			}
 		case ScaleDown:
-			scale = min(box.W/s.w, box.H/s.h, 1)
+			if box.W < s.w || box.H < s.h {
+				if box.W/s.w <= box.H/s.h {
+					w, h = box.W, min(box.W*s.h/s.w, box.H)
+				} else {
+					w, h = min(box.H*s.w/s.h, box.W), box.H
+				}
+			}
 		}
-		dst = placeIn(box, s.w*scale, s.h*scale, pos)
+		dst = placeIn(box, w, h, pos)
 	}
 	d := p.snap(dst)
 	w, h := int(d.W), int(d.H)

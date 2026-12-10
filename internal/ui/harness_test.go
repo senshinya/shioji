@@ -1,11 +1,15 @@
 package ui
 
 import (
+	"image"
+	"math"
+	"testing"
+	"time"
+
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
-	"testing"
-	"time"
+	"shioji/internal/ui/assets"
 )
 
 func TestSystemProfileBadgeAppearsInDeviceAndSetupLists(t *testing.T) {
@@ -270,5 +274,134 @@ func TestSessionRunMenuCarriesRecentTargetProviderConfigAndPermission(t *testing
 	}
 	if !ui.HasText("b-pro · high · Plan · Fast") || !ui.HasText("完全信任") {
 		t.Fatalf("composer UI did not reflect carried model and permission: %v", ui.Texts())
+	}
+}
+
+func TestHarnessColoredAndMonochromeIconSilhouettesMatch(t *testing.T) {
+	type iconSpec struct {
+		token string
+		iconW float32
+		iconH float32
+	}
+	specs := []struct {
+		name     string
+		slotSize float32
+		scale    float32
+		items    []iconSpec
+	}{
+		{
+			name:     "mac-sidebar-16",
+			slotSize: 16,
+			scale:    2,
+			items: []iconSpec{
+				{"claude", 13.5, 13.5},
+				{"openai", 13.5, 13.5},
+				{"deepseek", 15, 11.2},
+				{"antigravity", 13.5, 12.8},
+			},
+		},
+		{
+			name:     "ios-list-20",
+			slotSize: 20,
+			scale:    3,
+			items: []iconSpec{
+				{"claude", 17, 17},
+				{"openai", 17, 17},
+				{"deepseek", 19, 14.2},
+				{"antigravity", 17, 16.1},
+			},
+		},
+		{
+			name:     "device-agent-22",
+			slotSize: 22,
+			scale:    2,
+			items: []iconSpec{
+				{"claude", 22 * 0.84, 22 * 0.84},
+				{"openai", 22 * 0.84, 22 * 0.84},
+				{"deepseek", 22 * 0.94, 22 * 0.70},
+				{"antigravity", 22 * 0.84, 22 * 0.80},
+			},
+		},
+	}
+
+	renderGlyph := func(slotSize, scale, iconW, iconH float32, token string, colored bool) *image.RGBA {
+		left := (slotSize - iconW) / 2
+		top := (slotSize - iconH) / 2
+		tester := n.NewTester(func(c *n.Context) {
+			t := c.Theme()
+			n.Box(c).Size(slotSize, slotSize).Background(n.Hex("#FFFFFF")).Children(func() {
+				if token == "antigravity" && colored {
+					n.Image(c, assets.AntigravityColor).Absolute().Left(left).Top(top).Size(iconW, iconH).Role(n.RoleNone)
+					return
+				}
+				icon := harnessIcon(domain.HarnessDescriptor{Icon: token})
+				ink := n.Hex("#71717A")
+				if colored {
+					if brand, ok := assets.HarnessBrandColor(token, t.Dark); ok {
+						ink = brand
+					}
+				}
+				n.Icon(c, icon).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(ink).Role(n.RoleNone)
+			})
+		}, int(slotSize), int(slotSize))
+		tester.SetScale(scale)
+		tester.Frame()
+		return tester.Image()
+	}
+
+	// Measure ink silhouette on a pure white (#FFFFFF) canvas: any pixel that differs
+	// noticeably from white belongs to the rendered glyph silhouette.
+	measureSilhouette := func(img *image.RGBA) (rect image.Rectangle, mask []bool) {
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		mask = make([]bool, w*h)
+		minX, minY, maxX, maxY := w, h, -1, -1
+		for y := range h {
+			for x := range w {
+				px := img.RGBAAt(b.Min.X+x, b.Min.Y+y)
+				delta := max(255-int(px.R), max(255-int(px.G), 255-int(px.B)))
+				if delta >= 12 {
+					mask[y*w+x] = true
+					minX = min(minX, x)
+					minY = min(minY, y)
+					maxX = max(maxX, x)
+					maxY = max(maxY, y)
+				}
+			}
+		}
+		if maxX < minX {
+			return image.Rectangle{}, mask
+		}
+		return image.Rect(minX, minY, maxX+1, maxY+1), mask
+	}
+
+	for _, sc := range specs {
+		for _, item := range sc.items {
+			monoImg := renderGlyph(sc.slotSize, sc.scale, item.iconW, item.iconH, item.token, false)
+			colorImg := renderGlyph(sc.slotSize, sc.scale, item.iconW, item.iconH, item.token, true)
+			monoRect, monoMask := measureSilhouette(monoImg)
+			colorRect, colorMask := measureSilhouette(colorImg)
+
+			inter, union := 0, 0
+			for i := range monoMask {
+				if monoMask[i] && colorMask[i] {
+					inter++
+				}
+				if monoMask[i] || colorMask[i] {
+					union++
+				}
+			}
+			iou := float64(inter) / float64(max(union, 1))
+			if monoRect.Empty() || colorRect.Empty() {
+				t.Fatalf("%s/%s: empty glyph silhouette mono=%v color=%v", sc.name, item.token, monoRect, colorRect)
+			}
+			if math.Abs(float64(monoRect.Dx()-colorRect.Dx())) > 1 || math.Abs(float64(monoRect.Dy()-colorRect.Dy())) > 1 ||
+				math.Abs(float64(monoRect.Min.X-colorRect.Min.X)) > 1 || math.Abs(float64(monoRect.Min.Y-colorRect.Min.Y)) > 1 {
+				t.Errorf("%s/%s: silhouette bounds mismatch mono=%v color=%v", sc.name, item.token, monoRect, colorRect)
+			}
+			if iou < 0.95 {
+				t.Errorf("%s/%s: silhouette IoU too low: %.4f (mono=%v color=%v)", sc.name, item.token, iou, monoRect, colorRect)
+			}
+		}
 	}
 }
