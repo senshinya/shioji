@@ -171,6 +171,12 @@ type view struct {
 	// laidLook is the look the layouts were made in.
 	laidLook   lookKey
 	padX, padY float32
+	// Cached shaped placeholder to avoid re-shaping on every paint frame.
+	placeholderLayout *ui.TextLayout
+	placeholderText   string
+	placeholderFont   ui.Font
+	placeholderWidth  float32
+	placeholderLineH  float32
 	// border and radius are those of the element's box, which the text
 	// is clipped inside of.
 	border, radius float32

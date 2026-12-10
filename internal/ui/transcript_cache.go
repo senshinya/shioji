@@ -371,12 +371,15 @@ func transcriptItemMatchesMeta(item domain.Item, s *transcriptItemSnap) bool {
 		len(item.Skills) != s.skillCount || unsafe.SliceData(item.Skills) != s.skillPtr {
 		return false
 	}
-	return slices.Equal(item.Parts, s.parts) &&
-		slices.Equal(item.Files, s.files) &&
-		slices.Equal(item.Agents, s.agents) &&
-		slices.Equal(item.CommandActions, s.actions) &&
-		slices.Equal(item.Locations, s.locations) &&
-		slices.Equal(item.SearchResults, s.searchResults)
+	if len(item.Parts) != len(s.parts) || (len(item.Parts) != 0 && !slices.Equal(item.Parts, s.parts)) ||
+		len(item.Files) != len(s.files) || (len(item.Files) != 0 && !slices.Equal(item.Files, s.files)) ||
+		len(item.Agents) != len(s.agents) || (len(item.Agents) != 0 && !slices.Equal(item.Agents, s.agents)) ||
+		len(item.CommandActions) != len(s.actions) || (len(item.CommandActions) != 0 && !slices.Equal(item.CommandActions, s.actions)) ||
+		len(item.Locations) != len(s.locations) || (len(item.Locations) != 0 && !slices.Equal(item.Locations, s.locations)) ||
+		len(item.SearchResults) != len(s.searchResults) || (len(item.SearchResults) != 0 && !slices.Equal(item.SearchResults, s.searchResults)) {
+		return false
+	}
+	return true
 }
 
 func transcriptItemMatches(item domain.Item, s *transcriptItemSnap) bool {
@@ -414,6 +417,16 @@ type toolGroupDisclosureSnap struct {
 	state app.ToolDisclosure
 }
 
+type toolGroupRowSpan struct {
+	key        string
+	headingRow int
+	firstChild int
+	endChild   int
+	statusRow  int
+	shown      bool
+	opacity    float32
+}
+
 type standaloneOpenSnap struct {
 	key  string
 	open bool
@@ -443,17 +456,19 @@ type transcriptProjectionStamp struct {
 }
 
 type transcriptProjection struct {
-	stamp         transcriptProjectionStamp
-	items         []transcriptItemSnap
-	turnsSlice    []domain.Turn
-	requests      []transcriptRequestSnap
-	historyGroups []domain.HistoryToolGroup
-	disclosures   []toolGroupDisclosureSnap
-	standalone    []standaloneOpenSnap
-	orderedItems  []domain.Item
-	rows          []transcriptRow
-	turns         map[string]domain.Turn
-	allOpaque     bool
+	stamp          transcriptProjectionStamp
+	items          []transcriptItemSnap
+	turnsSlice     []domain.Turn
+	requests       []transcriptRequestSnap
+	historyGroups  []domain.HistoryToolGroup
+	disclosures    []toolGroupDisclosureSnap
+	groupSpans     []toolGroupRowSpan
+	animatingSpans []int
+	standalone     []standaloneOpenSnap
+	orderedItems   []domain.Item
+	rows           []transcriptRow
+	turns          map[string]domain.Turn
+	allOpaque      bool
 
 	runningGroup     string
 	runningReasoning string
@@ -468,7 +483,69 @@ type transcriptProjection struct {
 	historyOutlinePrompts []domain.HistoryPrompt
 }
 
-func (p *transcriptProjection) matches(v *View, detail domain.SessionDetail, stamp transcriptProjectionStamp) bool {
+func (p *transcriptProjection) toolGroupOpacity(groupKey string) float32 {
+	if p == nil || len(p.animatingSpans) == 0 {
+		return 1
+	}
+	for _, idx := range p.animatingSpans {
+		if p.groupSpans[idx].key == groupKey {
+			return p.groupSpans[idx].opacity
+		}
+	}
+	return 1
+}
+
+func (p *transcriptProjection) appendReveals(v *View, c *n.Context, state *n.ListState) {
+	if p == nil || (p.allOpaque && len(p.animatingSpans) == 0) {
+		return
+	}
+	for _, idx := range p.animatingSpans {
+		span := p.groupSpans[idx]
+		if span.opacity >= 1 {
+			continue
+		}
+		var maxHeight float32
+		var fromEnd bool
+		if motion := v.toolMotions[span.key]; motion != nil {
+			maxHeight = motion.maxHeight
+			if maxHeight <= 0 {
+				maxHeight = v.toolRevealBudget(c, state, n.Rect{}, false)
+			}
+			fromEnd = motion.fromEnd
+		}
+		if span.endChild > span.firstChild {
+			state.Reveals = append(state.Reveals, n.ListReveal{
+				First:     span.firstChild + 1,
+				End:       span.endChild + 1,
+				Progress:  span.opacity,
+				MaxHeight: maxHeight,
+				FromEnd:   fromEnd,
+			})
+		}
+		if span.statusRow >= 0 {
+			if span.key == v.runningGroup {
+				state.Reveals = append(state.Reveals, n.ListReveal{
+					First:      span.statusRow + 1,
+					End:        span.statusRow + 2,
+					Progress:   span.opacity,
+					LayoutOnly: true,
+				})
+			} else if len(state.Reveals) > 0 && state.Reveals[len(state.Reveals)-1].End == span.statusRow+1 && !state.Reveals[len(state.Reveals)-1].LayoutOnly {
+				state.Reveals[len(state.Reveals)-1].End = span.statusRow + 2
+			} else {
+				state.Reveals = append(state.Reveals, n.ListReveal{
+					First:     span.statusRow + 1,
+					End:       span.statusRow + 2,
+					Progress:  span.opacity,
+					MaxHeight: maxHeight,
+					FromEnd:   fromEnd,
+				})
+			}
+		}
+	}
+}
+
+func (p *transcriptProjection) matchesBase(v *View, detail domain.SessionDetail, stamp transcriptProjectionStamp) bool {
 	if p == nil || p.stamp != stamp {
 		return false
 	}
@@ -483,11 +560,6 @@ func (p *transcriptProjection) matches(v *View, detail domain.SessionDetail, sta
 	}
 	for i := range detail.Requests {
 		if !transcriptRequestMatches(detail.Requests[i], &p.requests[i]) {
-			return false
-		}
-	}
-	for _, g := range p.disclosures {
-		if v.Model.ToolDisclosure(g.key) != g.state {
 			return false
 		}
 	}
@@ -512,6 +584,102 @@ func (p *transcriptProjection) matches(v *View, detail domain.SessionDetail, sta
 	} else if v.runningGroup != "" || v.runningReasoning != "" || v.activityTurn != "" || v.runningProgress != nil {
 		return false
 	}
+	return true
+}
+
+func (p *transcriptProjection) matches(v *View, detail domain.SessionDetail, stamp transcriptProjectionStamp) bool {
+	if !p.matchesBase(v, detail, stamp) {
+		return false
+	}
+	for _, g := range p.disclosures {
+		if v.Model.ToolDisclosure(g.key) != g.state {
+			return false
+		}
+	}
+	return true
+}
+
+// tryToolMotionUpdate updates an existing cached projection in-place during
+// tool group expand/collapse animations so frames 1..N (and collapse frame 0)
+// do not reallocate or rescan the full transcript row list.
+func (p *transcriptProjection) tryToolMotionUpdate(v *View, detail domain.SessionDetail, stamp transcriptProjectionStamp) bool {
+	if !p.matchesBase(v, detail, stamp) {
+		return false
+	}
+	if len(p.disclosures) != len(p.groupSpans) {
+		return false
+	}
+	matchedMotions := 0
+	for i := range p.groupSpans {
+		span := &p.groupSpans[i]
+		cur := v.Model.ToolDisclosure(span.key)
+		motion := v.toolMotions[span.key]
+		if motion != nil {
+			matchedMotions++
+			if !span.shown {
+				return false
+			}
+			// If a collapse motion just completed, fall back to a full rebuild
+			// without mutating v.toolMotions so transcriptRows removes the rows.
+			duration := motion.duration
+			if v.reduceMotion {
+				duration = min(duration, 60*time.Millisecond)
+			}
+			probe := *motion
+			probe.duration = duration
+			_, active := probe.sample(v.frameTime)
+			if !active && cur.Closed() {
+				return false
+			}
+		} else {
+			if cur.Closed() && span.shown {
+				return false
+			}
+			if !cur.Closed() && !span.shown {
+				return false
+			}
+		}
+	}
+	if matchedMotions != len(v.toolMotions) {
+		return false
+	}
+
+	v.toolsAnimating = false
+	p.animatingSpans = p.animatingSpans[:0]
+	for i := range p.groupSpans {
+		span := &p.groupSpans[i]
+		p.disclosures[i].state = v.Model.ToolDisclosure(span.key)
+		motion := v.toolMotions[span.key]
+		if motion != nil {
+			if v.reduceMotion {
+				motion.duration = min(motion.duration, 60*time.Millisecond)
+			}
+			opacity, active := motion.sample(v.frameTime)
+			if active {
+				v.toolsAnimating = true
+				span.opacity = opacity
+				p.rows[span.headingRow].toolReveal = opacity
+				if span.statusRow >= 0 {
+					p.rows[span.statusRow].opacity = opacity
+				}
+				p.animatingSpans = append(p.animatingSpans, i)
+			} else {
+				delete(v.toolMotions, span.key)
+				span.opacity = 1
+				p.rows[span.headingRow].toolReveal = 1
+				if span.statusRow >= 0 {
+					p.rows[span.statusRow].opacity = 1
+				}
+			}
+		} else if span.shown {
+			span.opacity = 1
+			p.rows[span.headingRow].toolReveal = 1
+			if span.statusRow >= 0 {
+				p.rows[span.statusRow].opacity = 1
+			}
+		}
+	}
+	p.allOpaque = len(p.animatingSpans) == 0
 	return true
 }
 
@@ -639,11 +807,11 @@ func (v *View) hasQueuedSendPreview() bool {
 	return false
 }
 
-func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.Item) bool {
+func (v *View) canCacheTranscriptProjectionForToolMotion(reopening bool, heldSteer *domain.Item) bool {
 	m := v.Model
 	if reopening || heldSteer != nil || v.historyBaseline || v.homeSend != nil || v.historyExit != nil ||
 		len(v.sessionStops) != 0 || v.toolStopTransition() != nil || v.steerFooterTransition() != nil ||
-		v.contextAction() != nil || len(v.toolMotions) != 0 || v.hasQueuedSendPreview() {
+		v.contextAction() != nil || v.hasQueuedSendPreview() {
 		return false
 	}
 	if a := v.toolArrivals; a == nil || a.session != m.SessionID || a.epoch != m.ConnectionEpoch ||
@@ -654,6 +822,10 @@ func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.It
 		return false
 	}
 	return true
+}
+
+func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.Item) bool {
+	return len(v.toolMotions) == 0 && v.canCacheTranscriptProjectionForToolMotion(reopening, heldSteer)
 }
 
 func (v *View) makeTranscriptProjectionStamp(detail domain.SessionDetail) transcriptProjectionStamp {
@@ -686,12 +858,18 @@ func (v *View) makeTranscriptProjectionStamp(detail domain.SessionDetail) transc
 }
 
 func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDetail, reopening bool, heldSteer *domain.Item) ([]domain.Item, []transcriptRow, map[string]domain.Turn, *transcriptProjection) {
-	canCache := v.canCacheTranscriptProjection(reopening, heldSteer)
+	canCacheForMotion := v.canCacheTranscriptProjectionForToolMotion(reopening, heldSteer)
 	stamp := v.makeTranscriptProjectionStamp(detail)
-	if canCache && (v.transcriptCache.matches(v, detail, stamp) || v.transcriptCache.tryTailStreamingUpdate(v, detail, stamp)) {
-		v.toolsAnimating = false
+	if canCacheForMotion && v.transcriptCache != nil {
 		p := v.transcriptCache
-		return p.orderedItems, p.rows, p.turns, p
+		if len(v.toolMotions) == 0 && len(p.animatingSpans) == 0 {
+			if p.matches(v, detail, stamp) || p.tryTailStreamingUpdate(v, detail, stamp) {
+				v.toolsAnimating = false
+				return p.orderedItems, p.rows, p.turns, p
+			}
+		} else if p.tryToolMotionUpdate(v, detail, stamp) {
+			return p.orderedItems, p.rows, p.turns, p
+		}
 	}
 
 	rawItems := detail.Items
@@ -737,7 +915,7 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 	rows = v.startingSessionStatusRows(rows, detail, turns)
 	rows = withToolUserGaps(rows)
 
-	if !v.toolsAnimating && v.canCacheTranscriptProjection(reopening, heldSteer) {
+	if v.canCacheTranscriptProjectionForToolMotion(reopening, heldSteer) && (!v.toolsAnimating || len(v.toolMotions) > 0) {
 		// Recompute stamp after contextRows/transcriptRows in case contextRowKeys changed.
 		postStamp := v.makeTranscriptProjectionStamp(domain.SessionDetail{
 			Session:  detail.Session,
@@ -748,27 +926,66 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 			Requests: detail.Requests,
 			Works:    detail.Works,
 		})
-		itemSnaps := make([]transcriptItemSnap, len(rawItems))
-		for i, item := range rawItems {
-			itemSnaps[i] = makeTranscriptItemSnap(item)
-		}
-		reqSnaps := make([]transcriptRequestSnap, len(detail.Requests))
-		for i, r := range detail.Requests {
-			reqSnaps[i] = makeTranscriptRequestSnap(r)
-		}
 		var disclosures []toolGroupDisclosureSnap
+		var groupSpans []toolGroupRowSpan
+		var animatingSpans []int
 		var standalone []standaloneOpenSnap
 		allOpaque := true
-		for _, row := range rows {
-			if row.opacity < 1 || row.restarting {
-				allOpaque = false
+		nonToolOpaque := true
+		for i := 0; i < len(rows); i++ {
+			row := rows[i]
+			if row.restarting {
+				nonToolOpaque = false
+				break
 			}
 			if row.toolTitle {
+				if row.opacity < 1 {
+					nonToolOpaque = false
+					break
+				}
 				disclosures = append(disclosures, toolGroupDisclosureSnap{
 					key:   row.group,
 					state: v.Model.ToolDisclosure(row.group),
 				})
-			} else if row.toolParent == "" && domain.ReasoningSummary(row.item) {
+				firstChild := i + 1
+				endChild := firstChild
+				for endChild < len(rows) && rows[endChild].toolParent == row.group && !rows[endChild].toolStatus {
+					endChild++
+				}
+				statusRow := -1
+				if endChild < len(rows) && rows[endChild].toolStatus && rows[endChild].toolParent == row.group {
+					statusRow = endChild
+				}
+				shown := endChild > firstChild || statusRow >= 0 || !v.Model.ToolDisclosure(row.group).Closed()
+				opacity := float32(1)
+				if v.toolMotions[row.group] != nil {
+					opacity = row.toolReveal
+					animatingSpans = append(animatingSpans, len(groupSpans))
+					if opacity < 1 {
+						allOpaque = false
+					}
+				}
+				groupSpans = append(groupSpans, toolGroupRowSpan{
+					key:        row.group,
+					headingRow: i,
+					firstChild: firstChild,
+					endChild:   endChild,
+					statusRow:  statusRow,
+					shown:      shown,
+					opacity:    opacity,
+				})
+				if statusRow >= 0 {
+					i = statusRow
+				} else {
+					i = endChild - 1
+				}
+				continue
+			}
+			if row.opacity < 1 {
+				nonToolOpaque = false
+				break
+			}
+			if row.toolParent == "" && domain.ReasoningSummary(row.item) {
 				actKey := "activity:" + v.Model.SessionID + "/" + row.item.ID
 				standalone = append(standalone, standaloneOpenSnap{
 					key:  actKey,
@@ -776,29 +993,82 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 				})
 			}
 		}
-		var historyGroups []domain.HistoryToolGroup
-		if detail.History != nil {
-			historyGroups = slices.Clone(detail.History.Groups)
+		if nonToolOpaque {
+			prev := v.transcriptCache
+			var itemSnaps []transcriptItemSnap
+			if prev != nil && len(prev.items) == len(rawItems) {
+				same := true
+				for i := len(rawItems) - 1; i >= 0; i-- {
+					if !transcriptItemMatches(rawItems[i], &prev.items[i]) {
+						same = false
+						break
+					}
+				}
+				if same {
+					itemSnaps = prev.items
+				}
+			}
+			if itemSnaps == nil {
+				itemSnaps = make([]transcriptItemSnap, len(rawItems))
+				for i, item := range rawItems {
+					itemSnaps[i] = makeTranscriptItemSnap(item)
+				}
+			}
+			var reqSnaps []transcriptRequestSnap
+			if prev != nil && len(prev.requests) == len(detail.Requests) {
+				same := true
+				for i := range detail.Requests {
+					if !transcriptRequestMatches(detail.Requests[i], &prev.requests[i]) {
+						same = false
+						break
+					}
+				}
+				if same {
+					reqSnaps = prev.requests
+				}
+			}
+			if reqSnaps == nil {
+				reqSnaps = make([]transcriptRequestSnap, len(detail.Requests))
+				for i, r := range detail.Requests {
+					reqSnaps[i] = makeTranscriptRequestSnap(r)
+				}
+			}
+			var turnsSlice []domain.Turn
+			if prev != nil && slices.Equal(detail.Turns, prev.turnsSlice) {
+				turnsSlice = prev.turnsSlice
+			} else {
+				turnsSlice = slices.Clone(detail.Turns)
+			}
+			var historyGroups []domain.HistoryToolGroup
+			if detail.History != nil {
+				if prev != nil && slices.Equal(detail.History.Groups, prev.historyGroups) {
+					historyGroups = prev.historyGroups
+				} else {
+					historyGroups = slices.Clone(detail.History.Groups)
+				}
+			}
+			p := &transcriptProjection{
+				stamp:            postStamp,
+				items:            itemSnaps,
+				turnsSlice:       turnsSlice,
+				requests:         reqSnaps,
+				historyGroups:    historyGroups,
+				disclosures:      disclosures,
+				groupSpans:       groupSpans,
+				animatingSpans:   animatingSpans,
+				standalone:       standalone,
+				orderedItems:     orderedItems,
+				rows:             rows,
+				turns:            turns,
+				allOpaque:        allOpaque,
+				runningGroup:     v.runningGroup,
+				runningReasoning: v.runningReasoning,
+				activityTurn:     v.activityTurn,
+				hasActiveTurn:    hasActiveTurn,
+			}
+			v.transcriptCache = p
+			return orderedItems, rows, turns, p
 		}
-		p := &transcriptProjection{
-			stamp:            postStamp,
-			items:            itemSnaps,
-			turnsSlice:       slices.Clone(detail.Turns),
-			requests:         reqSnaps,
-			historyGroups:    historyGroups,
-			disclosures:      disclosures,
-			standalone:       standalone,
-			orderedItems:     orderedItems,
-			rows:             rows,
-			turns:            turns,
-			allOpaque:        allOpaque,
-			runningGroup:     v.runningGroup,
-			runningReasoning: v.runningReasoning,
-			activityTurn:     v.activityTurn,
-			hasActiveTurn:    hasActiveTurn,
-		}
-		v.transcriptCache = p
-		return orderedItems, rows, turns, p
 	}
 	v.transcriptCache = nil
 	return orderedItems, rows, turns, nil

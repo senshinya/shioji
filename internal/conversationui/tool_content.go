@@ -212,28 +212,50 @@ func DisambiguateToolTitlesWith(items []domain.Item, parse func(domain.Item) Too
 		parse = ParseToolTitle
 	}
 	result := make(map[string]ToolTitleInfo, len(items))
-	byBase := map[string]map[string]struct{}{}
+	var byBase map[string]map[string]struct{}
+	var cleanByID map[string]string
 	for _, item := range items {
 		info := parse(item)
 		result[item.ID] = info
 		if info.InlinePath != "" && info.Target != "" {
 			clean := cleanSlashPath(info.InlinePath)
-			if byBase[info.Target] == nil {
-				byBase[info.Target] = map[string]struct{}{}
+			if byBase == nil {
+				byBase = map[string]map[string]struct{}{}
+				cleanByID = map[string]string{}
 			}
-			byBase[info.Target][clean] = struct{}{}
+			cleanByID[item.ID] = clean
+			paths := byBase[info.Target]
+			if paths == nil {
+				paths = map[string]struct{}{}
+				byBase[info.Target] = paths
+			}
+			paths[clean] = struct{}{}
 		}
 	}
-	for id, info := range result {
-		if info.InlinePath == "" || info.Target == "" {
-			continue
-		}
-		paths := byBase[info.Target]
+	if len(byBase) == 0 {
+		return result
+	}
+	var resolvedByBase map[string]map[string]string
+	for base, paths := range byBase {
 		if len(paths) < 2 {
 			continue
 		}
-		info.Target = shortestUniquePathSuffix(cleanSlashPath(info.InlinePath), paths)
-		result[id] = info
+		if resolvedByBase == nil {
+			resolvedByBase = map[string]map[string]string{}
+		}
+		resolvedByBase[base] = disambiguatePathSuffixes(paths)
+	}
+	if len(resolvedByBase) == 0 {
+		return result
+	}
+	for id, clean := range cleanByID {
+		info := result[id]
+		if resolved := resolvedByBase[info.Target]; resolved != nil {
+			if suffix, ok := resolved[clean]; ok {
+				info.Target = suffix
+				result[id] = info
+			}
+		}
 	}
 	return result
 }
@@ -1615,26 +1637,41 @@ func shortDir(dir string) string {
 	return strings.Join(parts[len(parts)-2:], "/")
 }
 
-func shortestUniquePathSuffix(target string, all map[string]struct{}) string {
-	parts := strings.Split(strings.TrimPrefix(target, "/"), "/")
-	for depth := 2; depth <= len(parts); depth++ {
-		candidate := strings.Join(parts[len(parts)-depth:], "/")
-		unique := true
-		for other := range all {
-			if other == target {
-				continue
+func disambiguatePathSuffixes(all map[string]struct{}) map[string]string {
+	type parsedPath struct {
+		raw     string
+		trimmed string
+		starts  []int
+	}
+	parsed := make([]parsedPath, 0, len(all))
+	counts := make(map[string]int, len(all)*2)
+	for raw := range all {
+		trimmed := strings.TrimPrefix(raw, "/")
+		starts := make([]int, 1, 8)
+		starts[0] = 0
+		for i := 0; i < len(trimmed); i++ {
+			if trimmed[i] == '/' {
+				starts = append(starts, i+1)
 			}
-			otherParts := strings.Split(strings.TrimPrefix(other, "/"), "/")
-			if len(otherParts) >= depth && strings.Join(otherParts[len(otherParts)-depth:], "/") == candidate {
-				unique = false
+		}
+		parsed = append(parsed, parsedPath{raw: raw, trimmed: trimmed, starts: starts})
+		for depth := 2; depth <= len(starts); depth++ {
+			counts[trimmed[starts[len(starts)-depth]:]]++
+		}
+	}
+	resolved := make(map[string]string, len(parsed))
+	for _, p := range parsed {
+		chosen := p.raw
+		for depth := 2; depth <= len(p.starts); depth++ {
+			candidate := p.trimmed[p.starts[len(p.starts)-depth]:]
+			if counts[candidate] == 1 {
+				chosen = candidate
 				break
 			}
 		}
-		if unique {
-			return candidate
-		}
+		resolved[p.raw] = chosen
 	}
-	return target
+	return resolved
 }
 
 func shortURL(raw string) string {

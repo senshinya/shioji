@@ -339,11 +339,19 @@ func (v *View) queueState() {
 }
 
 func (v *View) queueStateFrame(c *n.Context) {
-	if v.Saver != nil && v.Saver.Debounce() > 0 && !v.lastQueueEncode.IsZero() {
-		const minInterval = 200 * time.Millisecond
-		if elapsed := time.Since(v.lastQueueEncode); elapsed < minInterval {
-			c.After(minInterval - elapsed)
+	if v.Saver != nil && v.Saver.Debounce() > 0 {
+		if v.toolsAnimating || len(v.toolMotions) > 0 {
+			// Defer JSON state encoding until the short disclosure animation
+			// finishes so click/animation frames stay free of serialization stalls.
+			c.After(toolDisclosureDuration)
 			return
+		}
+		if !v.lastQueueEncode.IsZero() {
+			const minInterval = 200 * time.Millisecond
+			if elapsed := time.Since(v.lastQueueEncode); elapsed < minInterval {
+				c.After(minInterval - elapsed)
+				return
+			}
 		}
 	}
 	v.queueState()
@@ -1662,7 +1670,9 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		c.AnimationFrame()
 	}
 	state.Reveals = state.Reveals[:0]
-	if !v.reduceMotion && (projection == nil || !projection.allOpaque) {
+	if !v.reduceMotion && projection != nil {
+		projection.appendReveals(v, c, state)
+	} else if !v.reduceMotion {
 		for i, row := range rows {
 			if row.opacity >= 1 || row.restarting || v.historySuffixRow(row) {
 				continue
@@ -1958,8 +1968,12 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 						p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 20, W: 1, H: r.H - 20}, t.Border, 0)
 					}
 				})
-				if entry.opacity < 1 {
-					paintOpacity := entry.opacity
+				rowOpacity := entry.opacity
+				if projection != nil {
+					rowOpacity = projection.toolGroupOpacity(entry.toolParent)
+				}
+				if rowOpacity < 1 {
+					paintOpacity := rowOpacity
 					if closingReasoningBody {
 						// Keep full text contrast while height collapses, gently fading
 						// only over the final 20 DIP (last line) as it tucks away.
@@ -1969,7 +1983,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 					}
 					content.Opacity(paintOpacity)
 					if !v.reduceMotion && !closingReasoningBody {
-						content.Transform(n.Translation(0, -4*(1-entry.opacity)))
+						content.Transform(n.Translation(0, -4*(1-rowOpacity)))
 					}
 				}
 			}

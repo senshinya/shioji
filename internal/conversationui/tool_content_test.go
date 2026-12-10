@@ -892,6 +892,24 @@ func TestDisambiguateToolTitles(t *testing.T) {
 	if got["c"].Full() != "读取 content.go" {
 		t.Fatalf("item c = %q, want 读取 content.go", got["c"].Full())
 	}
+
+	// Verify multi-depth suffix disambiguation, 1-segment fallback, and duplicate reads.
+	deep := []domain.Item{
+		{ID: "d1", Kind: "tool", Presentation: "file-read", Name: "Read", Text: `{"file_path":"/repo/a/shared/handler.go"}`},
+		{ID: "d2", Kind: "tool", Presentation: "file-read", Name: "Read", Text: `{"file_path":"/repo/b/shared/handler.go"}`},
+		{ID: "d3", Kind: "tool", Presentation: "file-read", Name: "Read", Text: `{"file_path":"/repo/b/shared/handler.go"}`},
+		{ID: "d4", Kind: "tool", Presentation: "file-read", Name: "Read", Text: `{"file_path":"handler.go"}`},
+	}
+	gotDeep := DisambiguateToolTitles(deep)
+	if gotDeep["d1"].Target != "a/shared/handler.go" {
+		t.Fatalf("d1 = %q, want a/shared/handler.go", gotDeep["d1"].Target)
+	}
+	if gotDeep["d2"].Target != "b/shared/handler.go" || gotDeep["d3"].Target != "b/shared/handler.go" {
+		t.Fatalf("d2=%q d3=%q, want b/shared/handler.go", gotDeep["d2"].Target, gotDeep["d3"].Target)
+	}
+	if gotDeep["d4"].Target != "handler.go" {
+		t.Fatalf("d4 = %q, want handler.go", gotDeep["d4"].Target)
+	}
 }
 
 func TestToolCommandAndGitDetection(t *testing.T) {

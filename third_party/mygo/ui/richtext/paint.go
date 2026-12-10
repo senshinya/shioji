@@ -54,8 +54,14 @@ func (v *view) paintText(p *ui.Painter, r ui.Rect, w float32) {
 	if v.shown.Len() == 0 && v.compose == "" && v.opts.Placeholder != "" {
 		// where the text would start: past a list's marker, a task's box or a quote's bar, not under them
 		px, py := v.origin(0)
-		pl := ui.ShapeRichTextWith([]ui.Span{{Text: v.opts.Placeholder}}, v.paraFont(v.para(0).style), ui.TextShape{Width: max(w-px, 1), LineHeight: v.opts.LineHeight})
-		p.TextLayout(pl, ox+px, oy+float32(py-v.scroll), look.Muted)
+		pf := v.paraFont(v.para(0).style)
+		pw := max(w-px, 1)
+		if v.placeholderLayout == nil || v.placeholderText != v.opts.Placeholder ||
+			v.placeholderFont != pf || v.placeholderWidth != pw || v.placeholderLineH != v.opts.LineHeight {
+			v.placeholderLayout = ui.ShapeRichTextWith([]ui.Span{{Text: v.opts.Placeholder}}, pf, ui.TextShape{Width: pw, LineHeight: v.opts.LineHeight})
+			v.placeholderText, v.placeholderFont, v.placeholderWidth, v.placeholderLineH = v.opts.Placeholder, pf, pw, v.opts.LineHeight
+		}
+		p.TextLayout(v.placeholderLayout, ox+px, oy+float32(py-v.scroll), look.Muted)
 	}
 	a, z := v.selection()
 	focused := v.focused

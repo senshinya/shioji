@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -364,6 +365,108 @@ func TestTryTailStreamingUpdateGuardsMetadataAndInvalidatesOutline(t *testing.T)
 	ui.Frame()
 	if v.transcriptCache == proj {
 		t.Fatal("expected Phase metadata change to invalidate transcriptCache")
+	}
+}
+
+func TestToolDisclosureAnimationReusesTranscriptCacheAndDefersStateEncode(t *testing.T) {
+	m := app.NewModel()
+	m.Connected = true
+	m.WorkspaceID = "w"
+	m.SessionID = "s"
+	m.Snapshot.Workspaces = []domain.Workspace{{ID: "w", Name: "shioji"}}
+	detail := makeLargeToolGroupDetail("s", 160, 128)
+	m.Snapshot.Sessions = []domain.Session{detail.Session}
+	m.Details["s"] = detail
+
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	v := New(m, nil, statePath)
+	v.Saver.SetDebounce(350 * time.Millisecond)
+	defer v.Saver.Close()
+
+	ui := n.NewTester(v.View, 1200, 800)
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	// Simulate user sitting idle past the state-encode throttle before toggling.
+	idleStamp := time.Now().Add(-time.Second)
+
+	const heading = "160 次工具调用"
+	if err := ui.Click(heading); err != nil {
+		t.Fatalf("expand click failed: %v", err)
+	}
+	if !v.toolsAnimating {
+		t.Fatal("expected expand click to enter toolsAnimating state")
+	}
+	expandCache := v.transcriptCache
+	if expandCache == nil {
+		t.Fatal("expected transcriptCache to stay populated during expand animation")
+	}
+
+	// Reset encode timestamp mid-animation: every animation frame must defer
+	// debounced EncodeState until the animation settles, while reusing expandCache.
+	v.lastQueueEncode = idleStamp
+	for step := range 12 {
+		ui.Advance(16 * time.Millisecond)
+		if v.transcriptCache != expandCache {
+			t.Fatalf("expand frame %d rebuilt transcriptCache instead of updating in place", step)
+		}
+		if v.toolsAnimating && !v.lastQueueEncode.Equal(idleStamp) {
+			t.Fatalf("expand frame %d encoded debounced state while still animating", step)
+		}
+	}
+	if v.toolsAnimating {
+		t.Fatal("expected expand animation to settle")
+	}
+	if v.lastQueueEncode.Equal(idleStamp) {
+		t.Fatal("expected state encoding to resume once disclosure animation settled")
+	}
+
+	// Collapsing an open group reuses the open projection across frame 0 and all
+	// collapse frames, rebuilding once only on the final settle frame.
+	if err := ui.Click(heading); err != nil {
+		t.Fatalf("collapse click failed: %v", err)
+	}
+	if v.transcriptCache != expandCache {
+		t.Fatal("expected collapse frame 0 to reuse the open transcriptCache")
+	}
+	v.lastQueueEncode = idleStamp
+	for step := range 8 {
+		ui.Advance(16 * time.Millisecond)
+		if v.toolsAnimating && v.transcriptCache != expandCache {
+			t.Fatalf("collapse frame %d rebuilt transcriptCache mid-animation", step)
+		}
+		if v.toolsAnimating && !v.lastQueueEncode.Equal(idleStamp) {
+			t.Fatalf("collapse frame %d encoded debounced state while still animating", step)
+		}
+	}
+
+	// Mid-flight reversal back to open must keep reusing the same projection.
+	ui.Frame()
+	if err := ui.Click(heading); err != nil {
+		t.Fatalf("reversal click failed: %v", err)
+	}
+	if v.transcriptCache != expandCache {
+		t.Fatal("expected mid-flight reversal to reuse transcriptCache")
+	}
+	ui.Advance(300 * time.Millisecond)
+	if v.toolsAnimating || v.transcriptCache != expandCache {
+		t.Fatalf("expected reversal to settle on the same open transcriptCache: anim=%v cache=%p want=%p closed=%v motions=%d",
+			v.toolsAnimating, v.transcriptCache, expandCache, m.ToolDisclosure("tool-group:s/tool-0000").Closed(), len(v.toolMotions))
+	}
+
+	// Full collapse must settle and unmount child rows on the final frame.
+	if err := ui.Click(heading); err != nil {
+		t.Fatalf("final collapse click failed: %v", err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if v.toolsAnimating {
+		t.Fatal("expected final collapse to settle")
+	}
+	if v.transcriptCache == nil || v.transcriptCache == expandCache {
+		t.Fatal("expected collapse settle frame to produce a compact collapsed transcriptCache")
+	}
+	if len(v.transcriptCache.rows) >= 160 {
+		t.Fatalf("expected collapsed cache to unmount tool rows, got %d rows", len(v.transcriptCache.rows))
 	}
 }
 

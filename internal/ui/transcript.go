@@ -51,6 +51,9 @@ type toolArrivalState struct {
 	session           string
 	epoch             string
 	seen              map[string]bool
+	nextSeen          map[string]bool
+	nextContent       []int
+	inToolSpan        []bool
 	motions           map[string]*toolDisclosureMotion
 	keepStatus        map[string]bool   // Newly arriving expanded groups that directly inherit the live footer slot.
 	footerKeys        map[string]string // Restart waiting rows retain their native animation state.
@@ -455,7 +458,12 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 			delete(arrivals.footerKeys, turn)
 		}
 	}
-	seen := make(map[string]bool, len(items)+len(v.Model.Details[v.Model.SessionID].Turns))
+	seen := arrivals.nextSeen
+	if seen == nil {
+		seen = make(map[string]bool, len(items)+len(v.Model.Details[v.Model.SessionID].Turns))
+	} else {
+		clear(seen)
+	}
 	var nextStandalone map[string]standaloneReasoningSnapshot
 	arrival := func(key string) float32 {
 		seen[key] = true
@@ -475,6 +483,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		return 1
 	}
 	defer func() {
+		arrivals.nextSeen = arrivals.seen
 		arrivals.seen = seen
 		arrivals.standalone = nextStandalone
 		for key := range arrivals.motions {
@@ -507,11 +516,18 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 			}
 		}
 	}()
-	nextContent := make([]int, len(items)+1)
+	if cap(arrivals.nextContent) < len(items)+1 {
+		arrivals.nextContent = make([]int, len(items)+1)
+	}
+	nextContent := arrivals.nextContent[:len(items)+1]
 	nextContent[len(items)] = len(items)
 	latestTool := -1
 	spans := app.ToolSpans(items, v.Model.Details[v.Model.SessionID].History, domain.HistorySpacer)
-	inToolSpan := make([]bool, len(items))
+	if cap(arrivals.inToolSpan) < len(items) {
+		arrivals.inToolSpan = make([]bool, len(items))
+	}
+	inToolSpan := arrivals.inToolSpan[:len(items)]
+	clear(inToolSpan)
 	for start, span := range spans {
 		for j := start; j < span.End; j++ {
 			inToolSpan[j] = true
@@ -623,8 +639,29 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		v.toolsAnimating = true
 	}
 	// Each tool run adds a title, optional trailing summary and gap.
-	// Without these slots a large run reallocates as its last row is appended.
-	rows := make([]transcriptRow, 0, len(items)+3*len(spans)+len(v.Model.Details[v.Model.SessionID].Turns))
+	// Subtract collapsed spans so collapsing a long tool group does not allocate
+	// a huge backing slice for a handful of visible rows.
+	rowCap := len(items) + 3*len(spans) + len(v.Model.Details[v.Model.SessionID].Turns)
+	if !collapseHistory {
+		for start, span := range spans {
+			groupKey := "tool-group:" + v.Model.SessionID + "/" + span.ID
+			if !v.Model.ToolDisclosure(groupKey).Closed() {
+				continue
+			}
+			motionActive := false
+			if motion := v.toolMotions[groupKey]; motion != nil {
+				probe := *motion
+				if v.reduceMotion {
+					probe.duration = min(probe.duration, 60*time.Millisecond)
+				}
+				_, motionActive = probe.sample(v.frameTime)
+			}
+			if !motionActive {
+				rowCap -= span.End - start
+			}
+		}
+	}
+	rows := make([]transcriptRow, 0, max(16, rowCap))
 	for i := 0; i < len(items); {
 		item := items[i]
 		outgoingReasoning := v.outgoingSteerReasoning(item.ID) != nil
