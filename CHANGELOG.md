@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-10
+
+[源码](https://github.com/senshinya/shioji/tree/v0.20.0) · [与上一正式版 v0.19.3 比较](https://github.com/senshinya/shioji/compare/v0.19.3...v0.20.0)
+
+### Added
+
+- macOS、iPhone 和 iPad 可在设备设置安装和管理 Artideck，并从会话预览本机或远程执行设备上的产物。Mac 检查器新增工作区产物库，并可打开转发端口的实时预览。
+- Artideck 产物收到评论时，可唤醒关联的 Claude Code 或 Antigravity 会话继续处理。
+- 设备设置提供独立的 Team Skills 入口，可直接创建和管理团队 Skill，也支持删除自定义 Agent Profile。
+
+### Fixed
+
+- 修复已有标题的会话无法重新生成标题的问题，并在 macOS、iPhone 和 iPad 显示生成进度和结果。
+- 改善 macOS 长工具组的展开与折叠流畅度，收起或展开侧栏时保持返回、前进按钮的位置。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。Artideck 与新的设备管理功能需要更新客户端和所属设备的执行服务。协议升级至 2.73，数据库沿用 schema 19。
+
 ## [0.19.3] - 2026-12-10
 
 [源码](https://github.com/senshinya/shioji/tree/v0.19.3) · [与上一正式版 v0.19.2 比较](https://github.com/senshinya/shioji/compare/v0.19.2...v0.19.3)
@@ -1298,7 +1315,7 @@ GitHub Release 提供适用于 Apple Silicon 的 macOS 安装包。已安装支�
 - 新增独立执行 worker 和 Tailnet 网络服务；退出 App 不停止设备端执行或网络连接，运行中状态不明时保留人工核对入口。
 - 提供 Developer ID 签名、经 Apple 公证并附带公证票据的 DMG，以及 SHA-256 校验文件。
 
-[Unreleased]: https://github.com/senshinya/shioji/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/senshinya/shioji/compare/v0.20.0...HEAD
 [0.3.2]: https://github.com/senshinya/shioji/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/senshinya/shioji/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/senshinya/shioji/compare/v0.1.2...v0.2.0
