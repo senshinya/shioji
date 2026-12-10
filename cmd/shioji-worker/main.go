@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"shioji/internal/devicehealth"
 	"shioji/internal/domain"
+	"shioji/internal/harness"
 	"shioji/internal/managedexec"
 	"shioji/internal/protocol"
 	"shioji/internal/runtimebuild"
@@ -42,6 +43,12 @@ func main() {
 func run() error {
 	if handled, err := managedexec.ChildMain(os.Args[1:]); handled {
 		return err
+	}
+	if handled, code, err := harness.CallbackDeliverMain(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(code)
 	}
 	dir, err := worker.DefaultDirectory()
 	if err != nil {

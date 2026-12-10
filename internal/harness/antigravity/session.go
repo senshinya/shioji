@@ -206,7 +206,9 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 		if err != nil {
 			return nil, errors.New("无法启动会话回调入口")
 		}
-		env = append(env, "SHIOJI_CALLBACK_URL="+r.callback.url, "SHIOJI_CALLBACK_TOKEN="+r.callback.token)
+		env = harness.AppendHostCallbackEnv(env, r.callback.HostCallback)
+	} else {
+		env = harness.AppendHostCallbackEnv(env, nil)
 	}
 	hooks := options
 	hooks.OnLost = r.transportLost

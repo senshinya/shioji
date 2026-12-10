@@ -68,6 +68,7 @@ type runtime struct {
 	goalServer            *goalServer
 	historyServer         *localmcp.HistoryServer
 	orchServer            *localmcp.OrchestrationServer
+	callback              *harness.HostCallback
 	work                  map[string]domain.WorkActivity
 	workRunIDs            map[string]string
 	foregroundWork        map[string]foregroundWorkInfo
@@ -472,6 +473,32 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		})
 		export = append(export, "CLAUDE_CODE_MAX_CONTEXT_TOKENS="+strconv.FormatInt(ctxWindow, 10))
 	}
+	var callback *harness.HostCallback
+	if !r.title && r.opts.OnMessage != nil {
+		sessionKey := r.opts.CallerSessionID
+		if sessionKey == "" {
+			sessionKey = s.ID
+		}
+		callback, err = harness.StartHostCallback(harness.HostCallbackConfig{
+			AgentName:  "Claude Code",
+			SessionKey: sessionKey,
+			OpPrefix:   "claude-callback:",
+			Identity: func() (string, string) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				return r.session.ID, r.session.ThreadID
+			},
+			OnMessage: r.opts.OnMessage,
+		})
+		if err != nil {
+			if stopProxy != nil {
+				stopProxy()
+			}
+			r.mu.Unlock()
+			return errors.New("无法启动 Claude Code 会话回调入口")
+		}
+	}
+	export = harness.AppendHostCallbackEnv(export, callback)
 	allowed := append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)
 	readable := slices.Clone(allowed)
 	additional := slices.Clone(s.Context.AdditionalDirectories)
@@ -492,6 +519,9 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 	if !r.title {
 		attachments := r.attachmentDirectory(s)
 		if err := os.MkdirAll(attachments, 0700); err != nil {
+			if callback != nil {
+				_ = callback.Close()
+			}
 			if stopProxy != nil {
 				stopProxy()
 			}
@@ -557,13 +587,16 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		}
 	}
 	if err != nil {
+		if callback != nil {
+			_ = callback.Close()
+		}
 		if stopProxy != nil {
 			stopProxy()
 		}
 		r.mu.Unlock()
 		return errors.New("无法启动 Claude Code")
 	}
-	r.process, r.input, r.session, r.launchedPermission, r.launchedContextWindow, r.stopProxy = process, input, s, permission, ctxWindow, stopProxy
+	r.process, r.input, r.session, r.launchedPermission, r.launchedContextWindow, r.stopProxy, r.callback = process, input, s, permission, ctxWindow, stopProxy, callback
 	tools = r.withHistoryMCPLocked(tools)
 	r.mu.Unlock()
 
@@ -910,11 +943,14 @@ func (r *runtime) Close(ctx context.Context) error {
 	process, input := r.process, r.input
 	var historyServer *localmcp.HistoryServer
 	var orchServer *localmcp.OrchestrationServer
+	var callback *harness.HostCallback
 	if process == nil {
 		historyServer = r.historyServer
 		r.historyServer = nil
 		orchServer = r.orchServer
 		r.orchServer = nil
+		callback = r.callback
+		r.callback = nil
 	}
 	r.mu.Unlock()
 	if process == nil {
@@ -923,6 +959,9 @@ func (r *runtime) Close(ctx context.Context) error {
 		}
 		if orchServer != nil {
 			_ = orchServer.Close()
+		}
+		if callback != nil {
+			_ = callback.Close()
 		}
 		r.stopOnce.Do(func() { close(r.done) })
 		return nil
@@ -1114,6 +1153,10 @@ func (r *runtime) receive(output io.Reader, ready chan<- error) {
 	if r.orchServer != nil {
 		_ = r.orchServer.Close()
 		r.orchServer = nil
+	}
+	if r.callback != nil {
+		_ = r.callback.Close()
+		r.callback = nil
 	}
 
 	unexpected, bound := !r.closing || eventErr != nil || r.workOutputFailed, r.session.ID != ""

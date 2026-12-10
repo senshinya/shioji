@@ -214,7 +214,8 @@ func desktopEnvironment(env []string, b *desktopBridge, node string) []string {
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_APP_TOOLS_CALLER_HOST_ID", "CODEX_MCP_NODE_PATH":
+		case "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_APP_TOOLS_CALLER_HOST_ID", "CODEX_MCP_NODE_PATH",
+			"RYUGI_HOSTS_CONFIG", "SHIOJI_CALLBACK_URL", "SHIOJI_CALLBACK_TOKEN", "SHIOJI_CALLBACK_SESSION":
 			continue
 		}
 		out = append(out, entry)
