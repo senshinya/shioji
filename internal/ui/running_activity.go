@@ -8,6 +8,7 @@ import (
 
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -151,52 +152,22 @@ type runningProgress struct {
 	label                string
 	started              time.Time
 	handoff              *progressHandoff
-	caption              string
-	pendingCaption       string
-	captionSince         time.Time
-	captionUntil         time.Time
+	caption              conversationui.IndicatorCaptionFilter
 }
 
 const (
 	progressFadeDuration    = 140 * time.Millisecond
 	progressReclaimDuration = 180 * time.Millisecond
-	activityCaptionDelay    = 180 * time.Millisecond
-	activityCaptionRest     = 500 * time.Millisecond
 )
 
 // Filter short phases in both motion modes so brief activity cannot flash a
 // caption. Once shown, give it time to finish entering before changing phases.
 // Keep the timing on the turn so all progress surfaces share it.
 func (p *runningProgress) activityCaption(c *n.Context, label string) string {
-	transient := label == "正在执行命令" || label == "正在执行工具" || label == "正在思考"
-	if p.caption == "" {
-		p.caption = "进行中"
+	if p.caption.Current == "" {
+		p.caption.Current = "进行中"
 	}
-	if p.caption == label {
-		p.pendingCaption = ""
-		return label
-	}
-	now := c.Now()
-	if !transient {
-		p.pendingCaption = ""
-	} else if p.pendingCaption != label {
-		p.pendingCaption, p.captionSince = label, now
-	}
-	wait := p.captionUntil
-	if transient {
-		if until := p.captionSince.Add(activityCaptionDelay); until.After(wait) {
-			wait = until
-		}
-	}
-	if now.Before(wait) {
-		c.After(wait.Sub(now))
-		return p.caption
-	}
-	p.caption, p.pendingCaption = label, ""
-	if transient {
-		p.captionUntil = now.Add(motionAnimation(c, progressReclaimDuration).Duration + activityCaptionRest)
-	}
-	return label
+	return p.caption.Update(c, label)
 }
 
 type progressHandoff struct {
@@ -320,7 +291,7 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 	}
 	if group != previousGroup || row.item.Kind == "assistant" && row.item.ID == activity.item {
 		// Visible prose and changes of progress owner use their own handoff.
-		p.captionUntil = time.Time{}
+		p.caption.HoldUntil = time.Time{}
 	}
 	if group != "" {
 		p.handoff = nil
@@ -345,10 +316,10 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 		}
 		// The outgoing group keeps the words it actually presented. The new
 		// footer can resolve its own phase without retargeting that snapshot.
-		if p.caption != "" {
-			p.label = p.caption
+		if p.caption.Current != "" {
+			p.label = p.caption.Current
 		}
-		p.pendingCaption = ""
+		p.caption.Candidate = ""
 		fromFold := v.toolMotions[previousGroup] == nil
 		var originY, originX float32
 		if fromFold {
@@ -379,57 +350,25 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 }
 
 func elapsedActivityLabel(started, now time.Time) string {
-	seconds := int64(max(time.Duration(0), now.Sub(started)) / time.Second)
-	if seconds < 60 {
-		return fmt.Sprintf("%d 秒", seconds)
-	}
-	return fmt.Sprintf("%d 分 %d 秒", seconds/60, seconds%60)
+	return conversationui.IndicatorElapsedLabel(now.Sub(started))
 }
 
-// Same-width ticks only repaint the clock on the next worker-relative second.
-// A compact clock refreshes layout only when its text width actually changes
-// (for example when seconds become minutes); shaping is cached between ticks.
-// Compact tool titles expose the natural width to their owning handoff, so
-// width removal has a single animation owner instead of another local clock.
 func runningElapsed(c *n.Context, started *time.Time, color n.Color, compact bool) (n.Element, float32) {
 	if started == nil || started.IsZero() {
 		return n.Element{}, 0
 	}
-	since := *started
 	font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 	m := inlineFontMetrics("秒", font)
-	width, _ := n.ShapeText("9999 分 59 秒", font, 0).Size()
-	inset := float32(0)
-	if compact {
-		width, _ = n.ShapeText(elapsedActivityLabel(since, c.Now()), font, 0).Size()
-		inset = 6
-		width += inset
+	style := conversationui.IndicatorClockStyle{
+		Font: font, Metrics: conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
+		Ink: color, Label: "运行时长",
 	}
-	clock := n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: width, ObjectHeight: m.ascent, ObjectDescent: m.descent}).Font(font.Family).FontSize(transcriptCaptionSize).FontFeatures("tnum").FixedLineHeight(20).TextColor(color).Label("运行时长")
 	if compact {
-		clock.Height(20).Shrink(0).SingleLine().Clip()
+		style.Inset = 6
+	} else {
+		style.ReservedText = "9999 分 59 秒"
 	}
-	invalidate := c.Services().Invalidate
-	var text string
-	var layout *n.TextLayout
-	clock.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		now := p.Now()
-		value := elapsedActivityLabel(since, now)
-		if value != text {
-			layout = n.ShapeText(value, font, 0)
-			text = value
-			if compact {
-				actual, _ := layout.Size()
-				if math.Abs(float64(actual+inset-width)) > .5 {
-					invalidate()
-				}
-			}
-		}
-		p.TextLayout(layout, r.X+inset, r.Y+m.ascent-layout.Lines()[0].Ascent, color)
-		elapsed := max(time.Duration(0), now.Sub(since))
-		p.After(time.Second - elapsed%time.Second)
-	})
-	return clock, width
+	return conversationui.IndicatorClock(c, *started, nil, style)
 }
 
 func (v *View) runningStatus(c *n.Context, t *n.Theme, turn domain.Turn, immediate ...bool) {
@@ -448,11 +387,6 @@ func (v *View) runningStatusGlide(c *n.Context, t *n.Theme, turn domain.Turn, u,
 	}
 	p := v.progressFor(c, turn)
 	v.progressStatusWithGlide(c, t, a, p, true, u, deltaX, deltaY, fromLabel)
-}
-
-type progressLabelExtent struct {
-	target, shown float32
-	release       time.Time
 }
 
 func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, immediate ...bool) {
@@ -491,34 +425,30 @@ func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivi
 	color = row.AnimateColor("status-color", color, motionAnimation(c, 180*time.Millisecond))
 	gliding := glideU < 1 && (glideDeltaY > 0 || glideDeltaX > 0) && !c.Preferences().ReduceMotion
 	row.Children(func() {
-		e := n.EaseOut(glideU)
+		offset := conversationui.IndicatorGlideOffset(n.Point{X: glideDeltaX, Y: -glideDeltaY}, n.Point{}, glideU)
 		dot := transcriptStatusDot(c.Key("dot"), a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, color, running, phase)
 		if gliding {
 			// Glide the single green dot smoothly from the outgoing indicator's
 			// icon slot into this footer row's icon slot.
-			dot.Transform(n.Translation(0, -glideDeltaY*(1-e)))
+			dot.Transform(n.Translation(0, offset.Y))
 		}
 		// One sweep crosses both the transitioning caption and the elapsed time.
 		metadata := n.Row(c.Key("activity-metadata")).Gap(6).AlignItems(n.Baseline)
 		if gliding {
 			// Move the entire indicator (caption + clock) together from its
 			// original position while crossfading the text during the glide.
-			metadata.Transform(n.Translation(glideDeltaX*(1-e), -glideDeltaY*(1-e)))
+			metadata.Transform(n.Translation(offset.X, offset.Y))
 		} else {
 			shimmer(c, metadata, t.TextMuted, t.Text, phase)
 		}
 		metadata.Children(func() {
 			var fh *indicatorHandoff
-			var fhU float32 = 1
-			handoffKey := ""
 			if gliding && glideFromLabel != "" && glideFromLabel != a.label {
-				fh = &indicatorHandoff{label: glideFromLabel}
-				fhU = glideU
+				fh = &indicatorHandoff{Label: glideFromLabel}
 			} else if p != nil && a.sending == "" {
-				handoffKey = "turn-footer:" + p.turn
-				fh, fhU = v.activeIndicatorHandoff(handoffKey)
+				fh, _ = v.activeIndicatorHandoff("turn-footer:" + p.turn)
 			}
-			settledWidth := v.animatedStatusLabelSlot(c, t, "activity-caption", "activity-label", a.label, t.TextMuted, 180*time.Millisecond, handoffKey, fh, fhU)
+			settledWidth := v.animatedStatusLabelSlot(c, t, "activity-caption", a.label, t.TextMuted, fh)
 			clock, _ := runningElapsed(c.Key("elapsed"), a.started, t.TextMuted, false)
 			if clock.Valid() {
 				// A newly available clock enters at the settled caption, rather

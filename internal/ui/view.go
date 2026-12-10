@@ -2246,8 +2246,8 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		var glideU, glideDeltaY float32
 		if glidingFromFold {
 			elapsed := c.Now().Sub(p.handoff.fadeAt)
-			if elapsed < 180*time.Millisecond {
-				glideU = max(0, min(1, float32(elapsed)/float32(180*time.Millisecond)))
+			if elapsed < conversationui.IndicatorGlideDuration {
+				glideU = conversationui.IndicatorFraction(c.Now(), p.handoff.fadeAt, conversationui.IndicatorGlideDuration, false)
 				if *handoffFooterY > p.handoff.originY {
 					glideDeltaY = *handoffFooterY - p.handoff.originY
 				} else {
@@ -2417,8 +2417,8 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	}
 	if !delegated && !waiting && state == "running" && !glideStart.IsZero() {
 		elapsed := c.Now().Sub(*glideStart)
-		if elapsed < 180*time.Millisecond && !v.reduceMotion {
-			u := max(0, min(1, float32(elapsed)/float32(180*time.Millisecond)))
+		if elapsed < conversationui.IndicatorGlideDuration && !v.reduceMotion {
+			u := conversationui.IndicatorFraction(c.Now(), *glideStart, conversationui.IndicatorGlideDuration, false)
 			height := 24 * n.EaseOut(u)
 			deltaY := float32(28)
 			if *glideOriginY > 0 && *glideFooterY > *glideOriginY {

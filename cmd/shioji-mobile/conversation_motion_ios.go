@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/conversationui"
+
 	"shioji/internal/mobileclient"
 )
 
@@ -83,54 +85,19 @@ func mobilePanelPresence(c *ui.Context, frame ui.Element, visible bool, duration
 }
 
 type mobileActivityCaption struct {
-	owner              string
-	current, candidate string
-	since, keepUntil   time.Time
+	owner  string
+	filter conversationui.IndicatorCaptionFilter
 }
 
 func (m *mobileActivityCaption) update(c *ui.Context, owner, label string) string {
 	if m.owner != owner {
 		m.owner = owner
-		m.keepUntil = time.Time{}
+		m.filter.HoldUntil = time.Time{}
 	}
-	if m.current == "" {
-		m.current = label
+	if m.filter.Current == "" {
+		m.filter.Current = label
 	}
-	if m.current == label {
-		m.candidate = ""
-		return label
-	}
-	now := c.Now()
-	transient := label == "正在思考" || label == "正在执行命令" || label == "正在执行工具"
-	if !transient {
-		m.candidate = ""
-	} else if m.candidate != label {
-		m.candidate, m.since = label, now
-	}
-	wait := m.keepUntil
-	if transient {
-		wait = maxTime(wait, m.since.Add(180*time.Millisecond))
-	}
-	if now.Before(wait) {
-		c.After(wait.Sub(now))
-		return m.current
-	}
-	m.current, m.candidate = label, ""
-	if transient {
-		hold := 500 * time.Millisecond
-		if !c.Preferences().ReduceMotion {
-			hold += mobileProgressReclaimDuration
-		}
-		m.keepUntil = now.Add(hold)
-	}
-	return label
-}
-
-func maxTime(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
+	return m.filter.Update(c, label)
 }
 
 type mobileDraftHeight struct {

@@ -501,11 +501,10 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 		heading := n.Row(hc.Key("activity-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start)
 		liveState := n.Local(heading, "compaction-live-state", func() reasoningLiveState { return reasoningLiveState{} })
 		var fh *indicatorHandoff
-		var fhU float32 = 1
 		if live {
-			fh, fhU = v.activeIndicatorHandoff(item.ID)
-			if fh != nil && !fh.phase.IsZero() {
-				liveState.phase = fh.phase
+			fh, _ = v.activeIndicatorHandoff(item.ID)
+			if fh != nil && !fh.Phase.IsZero() {
+				liveState.phase = fh.Phase
 			} else if liveState.phase.IsZero() {
 				liveState.phase = phase
 			}
@@ -586,7 +585,7 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 				line.Opacity(settledRowAlpha)
 			}
 			if liveProgress > 0 {
-				shimmerToolStatus(hc, line, liveState.phase, t.Text, liveProgress)
+				smoothedToolShimmer(hc, line, liveState.phase, t.Text, liveProgress, false)
 			}
 			line.Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
@@ -602,7 +601,7 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 						n.Text(hc.Key("heading-label"), displayLabel).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine()
 					})
 				} else {
-					v.animatedStatusLabelSlot(hc, t, "heading-label-box", "heading-label", displayLabel, t.TextMuted, 180*time.Millisecond, item.ID, fh, fhU)
+					v.animatedStatusLabelSlot(hc, t, "heading-label-box", displayLabel, t.TextMuted, fh)
 				}
 				clockStart := started
 				if !live {

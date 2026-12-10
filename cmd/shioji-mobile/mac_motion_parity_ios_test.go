@@ -525,7 +525,7 @@ func TestMobileLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t 
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			for x := b.Min.X; x < min(b.Max.X, b.Min.X+160); x++ {
 				c := img.RGBAAt(x, y)
-				if int(c.G) > int(c.R)+35 && int(c.G) > int(c.B)+25 && c.G > 100 {
+				if int(c.G)-max(int(c.R), int(c.B)) >= 15 {
 					sumY += float64(y)
 					cnt++
 				}

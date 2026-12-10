@@ -509,7 +509,7 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 			}
 		}
 		for key, fh := range arrivals.footerHandoffs {
-			if !seen[key] || fh.fraction(v.frameTime, v.reduceMotion) >= 1 {
+			if !seen[key] || fh.Fraction(v.frameTime, v.reduceMotion) >= 1 {
 				delete(arrivals.footerHandoffs, key)
 			} else {
 				v.toolsAnimating = true
@@ -578,11 +578,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		if v.runningProgress != nil && v.runningProgress.turn == activeTurn &&
 			v.runningGroup == "" && v.runningReasoning == "" && arrivals.seen["turn-footer:"+activeTurn] {
 			prevLiveSlot = &indicatorHandoff{
-				label:    v.runningProgress.shownToolCaption(),
-				started:  v.runningElapsedStart(liveTurn),
-				phase:    v.runningProgress.started,
-				at:       v.frameTime,
-				duration: indicatorHandoffDuration,
+				Label:    v.runningProgress.shownToolCaption(),
+				Started:  v.runningElapsedStart(liveTurn),
+				Phase:    v.runningProgress.started,
+				At:       v.frameTime,
+				Duration: indicatorHandoffDuration,
 			}
 		} else if v.runningReasoning != "" && v.activityTurn == activeTurn && liveReasoningID != v.runningReasoning && arrivals.standalone != nil {
 			if prevSnap, ok := arrivals.standalone[v.runningReasoning]; ok && prevSnap.wasLive {
@@ -595,11 +595,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				}
 				if vanished {
 					prevLiveSlot = &indicatorHandoff{
-						label:    prevSnap.label,
-						started:  prevSnap.started,
-						phase:    prevSnap.phase,
-						at:       v.frameTime,
-						duration: indicatorHandoffDuration,
+						Label:    prevSnap.label,
+						Started:  prevSnap.started,
+						Phase:    prevSnap.phase,
+						At:       v.frameTime,
+						Duration: indicatorHandoffDuration,
 					}
 				}
 			}
@@ -610,12 +610,12 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 					for _, it := range items {
 						if it.ID == id && domain.ContextCompaction(it) && it.Final {
 							prevSettledCompaction = &indicatorHandoff{
-								label:       prevSnap.label,
-								started:     prevSnap.started,
-								phase:       prevSnap.phase,
-								at:          v.frameTime,
-								duration:    180 * time.Millisecond,
-								glideDeltaY: 28,
+								Label:       prevSnap.label,
+								Started:     prevSnap.started,
+								Phase:       prevSnap.phase,
+								At:          v.frameTime,
+								Duration:    180 * time.Millisecond,
+								GlideDeltaY: 28,
 							}
 							break
 						}
@@ -1077,11 +1077,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 						arrivals.footerHandoffs = map[string]*indicatorHandoff{}
 					}
 					arrivals.footerHandoffs[key] = &indicatorHandoff{
-						label:    prevSnap.label,
-						started:  prevSnap.started,
-						phase:    prevSnap.phase,
-						at:       v.frameTime,
-						duration: indicatorHandoffDuration,
+						Label:    prevSnap.label,
+						Started:  prevSnap.started,
+						Phase:    prevSnap.phase,
+						At:       v.frameTime,
+						Duration: indicatorHandoffDuration,
 					}
 					v.toolsAnimating = true
 				}
@@ -1097,7 +1097,7 @@ const (
 	toolTimelineInset      = toolGlyphSlot
 	toolTimelineGap        = 8
 	toolSummaryGap         = 6
-	toolDisclosureDuration = 160 * time.Millisecond
+	toolDisclosureDuration = conversationui.ToolDisclosureDuration
 )
 
 func toolGlyph(c *n.Context, icon *n.SVG, label string, font n.Font, color n.Color) n.Element {
@@ -1200,8 +1200,8 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 		thinkingWeight = 0
 	}
 	titleShimmerAt := shimmerAt
-	if fh != nil && !fh.phase.IsZero() {
-		titleShimmerAt = fh.phase
+	if fh != nil && !fh.Phase.IsZero() {
+		titleShimmerAt = fh.Phase
 	}
 	if titleShimmerAt.IsZero() && originLive {
 		titleShimmerAt = morph.origin.phase
@@ -1238,16 +1238,8 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 		phase, elapsed, shimmerAt = lastLive.caption, lastLive.started, lastLive.phase
 		titleShimmerAt = lastLive.phase
 		handoffToProse := progress != nil && progress.handoff != nil && progress.handoff.group == row.group
-		if handoffToProse {
-			// The footer glides the single green dot smoothly down from this
-			// heading's icon slot; fade the settled cube icon in behind it.
-			u := max(0, min(1, 1-exitWeight))
-			dotWeight = 0
-			terminalWeight = n.EaseOut(max(0, min(1, (u-0.10)/0.45)))
-		} else {
-			dotWeight = exitWeight
-			terminalWeight = 1 - exitWeight
-		}
+		exit := conversationui.IndicatorExitAt(0, 0, exitWeight, handoffToProse)
+		dotWeight, terminalWeight = exit.MarkerOpacity, exit.SettledIconOpacity
 	}
 	color := textHoverColor(c, button, t.TextMuted)
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
@@ -1295,51 +1287,45 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 					n.Text(c.Key("phase"), phase).MarginStart(toolSummaryGap).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0)
 				})
 				runningElapsed(c.Key("elapsed"), elapsed, t.TextMuted, true)
-				chevronOpacity := n.EaseOut(max(0, min(1, (u-0.25)/0.75)))
+				_, chevronOpacity := conversationui.IndicatorToolTitleArrival(0, u)
 				inlineSymbolWithAnimation(c.Key("chevron"), transcriptChevron, label, font, 14, color, n.Animation{}, -90).MarginStart(toolSummaryGap).Opacity(chevronOpacity)
 				return
 			}
 			countAnimation := animationPointer(c, 180*time.Millisecond)
 			labelBox := n.Column(c.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(0)
 			naturalLabelW := float32(0)
+			var titlePose conversationui.IndicatorCaptionPose
+			chevronOpacity := float32(1)
 			if fh != nil {
 				targetW, _ := n.ShapeText(label, font, 0).Size()
 				naturalLabelW = targetW
-				labelBox.Width(targetW * n.EaseOut(fhU)).Clip()
+				titlePose, chevronOpacity = conversationui.IndicatorToolTitleArrival(targetW, fhU)
+				labelBox.Width(titlePose.Width).Clip()
 			} else if morphProgress > 0 && morph.origin.label != "" {
 				originW, _ := n.ShapeText(morph.origin.label, font, 0).Size()
 				targetW, _ := n.ShapeText(label, font, 0).Size()
 				naturalLabelW = max(originW, targetW)
-				widthProgress := 1 - morphProgress
+				width := originW + (targetW-originW)*(1-morphProgress)
 				if statusHandoff {
-					// Expand to targetW smoothly before the incoming label fades in
-					// at u=0.22 so "N 次工具调用" is never clipped mid-glyph.
-					u := morph.elapsedFraction(v.frameTime)
-					widthProgress = min(1, u/0.22)
+					titlePose = conversationui.IndicatorToolTitleClosing(originW, targetW, morph.elapsedFraction(v.frameTime))
+					width = titlePose.Width
 				}
-				labelBox.Width(originW + (targetW-originW)*widthProgress).Clip()
+				labelBox.Width(width).Clip()
 			}
 			labelBox.Children(func() {
 				if fh != nil {
-					inAlpha := n.EaseOut(max(0, min(1, (fhU-0.10)/0.75)))
-					headingText := n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().Opacity(inAlpha)
+					headingText := n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().Opacity(titlePose.IncomingOpacity)
 					if naturalLabelW > 0 {
 						headingText.MinWidth(naturalLabelW)
 					}
 				} else if morphProgress > 0 && morph.origin.label != "" && statusHandoff {
-					// Smooth cross-dissolve on the unified morph clock u in [0,1]:
-					// outgoing "思考摘要" fades out in [0.10, 0.28], incoming "N 次工具调用"
-					// fades in across [0.22, 0.40] with no empty blank frame and no mid-glyph clip.
-					u := morph.elapsedFraction(v.frameTime)
-					outAlpha := max(0, min(1, (0.28-u)/0.18))
-					inAlpha := max(0, min(1, (u-0.22)/0.18))
-					headingText := n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().Opacity(inAlpha)
+					headingText := n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().Opacity(titlePose.IncomingOpacity)
 					if naturalLabelW > 0 {
 						headingText.MinWidth(naturalLabelW)
 					}
-					if outAlpha > 0 {
+					if titlePose.OutgoingOpacity > 0 {
 						n.Text(c.Key("heading-origin"), morph.origin.label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().
-							Absolute().Left(0).Top(0).Opacity(outAlpha)
+							Absolute().Left(0).Top(0).Opacity(titlePose.OutgoingOpacity)
 					}
 				} else if morphProgress > 0 {
 					morphAnim := motionAnimation(c, morph.duration)
@@ -1370,7 +1356,6 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 				// settled outcome ("已完成") in the same trailing slot, then
 				// shrink width smoothly so the chevron glides left without
 				// side-by-side overlap or mid-character clipping.
-				u := max(0, min(1, 1-exitWeight))
 				outW, _ := n.ShapeText(phase, font, 0).Size()
 				outW += toolSummaryGap
 				if elapsed != nil && !elapsed.IsZero() {
@@ -1383,25 +1368,18 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 					ow, _ := n.ShapeText(outcome, font, 0).Size()
 					inW = toolSummaryGap + ow
 				}
-				slotW := indicatorCrossfadeWidth(outW, inW, u)
 				handoffToProse := progress != nil && progress.handoff != nil && progress.handoff.group == row.group
-				outAlpha := max(0, 1-u/0.45)
-				if handoffToProse {
-					// The prose footer carries the departing indicator (dot + phase + clock)
-					// smoothly downward, so keep out-phase invisible in flow for baseline only.
-					outAlpha = 0
-				}
-				inAlpha := n.EaseOut(max(0, min(1, (u-0.25)/0.75)))
-				box := n.Column(c.Key("exit-tail-box")).Height(20).Width(slotW).Shrink(0).Clip()
+				pose := conversationui.IndicatorExitAt(outW, inW, exitWeight, handoffToProse).Caption
+				box := n.Column(c.Key("exit-tail-box")).Height(20).Width(pose.Width).Shrink(0).Clip()
 				box.Children(func() {
 					// Keep out-phase in flow so line.AlignItems(n.Baseline) always
 					// receives the exact 20px caption baseline from frame 0 to 1.
-					n.Row(c.Key("exit-tail-out")).Height(20).MinWidth(outW + 1).AlignItems(n.Baseline).Opacity(outAlpha).Children(func() {
+					n.Row(c.Key("exit-tail-out")).Height(20).MinWidth(outW + 1).AlignItems(n.Baseline).Opacity(pose.OutgoingOpacity).Children(func() {
 						n.Text(c.Key("out-phase"), phase).MarginStart(toolSummaryGap).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0)
 						runningElapsed(c.Key("out-elapsed"), elapsed, t.TextMuted, true)
 					})
-					if outcome != "" && inAlpha > 0 {
-						n.Row(c.Key("exit-tail-in")).Absolute().Left(0).Top(0).Height(20).MinWidth(inW + 1).AlignItems(n.Baseline).Opacity(inAlpha).Children(func() {
+					if outcome != "" && pose.IncomingOpacity > 0 {
+						n.Row(c.Key("exit-tail-in")).Absolute().Left(0).Top(0).Height(20).MinWidth(inW + 1).AlignItems(n.Baseline).Opacity(pose.IncomingOpacity).Children(func() {
 							n.Text(c.Key("outcome"), outcome).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(toolSummaryGap).SingleLine().Shrink(0)
 						})
 					}
@@ -1440,10 +1418,7 @@ func (v *View) toolGroupTitle(c *n.Context, t *n.Theme, row transcriptRow, index
 			if originLive && inlineExtent == 0 && morphProgress > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
 				clockOpacity = max(0, (morphProgress-.45)/.55)
 			}
-			chevronOpacity := float32(1)
-			if fh != nil {
-				chevronOpacity = n.EaseOut(max(0, min(1, (fhU-0.25)/0.75)))
-			} else if originLive && morphProgress > 0 {
+			if fh == nil && originLive && morphProgress > 0 {
 				chevronOpacity = max(0, min(1, (.75-morphProgress)/.75))
 			}
 			angle := -90 * (1 - row.toolReveal)
@@ -1549,12 +1524,7 @@ func (v *View) toolGroupProgress(c *n.Context, t *n.Theme, row transcriptRow) {
 		if motion := v.toolMotions[row.toolParent]; motion != nil {
 			fromEnd = motion.fromEnd
 		}
-		var liftY float32
-		if fromEnd {
-			liftY = -24 * (1 - row.opacity)
-		} else {
-			liftY = -24 * max(0, 1-row.opacity/0.25)
-		}
+		liftY := conversationui.IndicatorDisclosureLift(24, row.opacity, fromEnd)
 		phase := progress.toolCaption(c)
 		elapsed := v.toolElapsed(row.item.TurnID)
 		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
@@ -1614,8 +1584,8 @@ func (v *View) toolProgressLineWithShimmer(c *n.Context, t *n.Theme, phase strin
 }
 
 func (p *runningProgress) shownToolCaption() string {
-	if p.caption != "" {
-		return p.caption
+	if p.caption.Current != "" {
+		return p.caption.Current
 	}
 	if p.label != "" {
 		return p.label
@@ -1637,30 +1607,21 @@ func (v *View) toolProgressCaptionHandoff(c *n.Context, t *n.Theme, phase string
 	leadGap := float32(6) * n.EaseOut(u)
 	line := n.Row(c).AlignItems(n.Baseline).Height(20).Padding(0, 0, 0, leadGap)
 	line.Children(func() {
-		if fh != nil && fh.label != "" && fh.label != phase {
-			v.renderIndicatorHandoffLabel(c, t, fh.label, u, phase, func() {
-				n.Text(c.Key("phase-text"), phase).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0)
-			})
-		} else {
-			n.Text(c.Key("phase-text"), phase).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0)
-		}
+		v.animatedStatusLabelSlot(c, t, "phase", phase, t.TextMuted, fh)
 		runningElapsed(c.Key("elapsed"), started, t.TextMuted, true)
 	})
 }
 
 func (v *View) toolProgressCaption(c *n.Context, t *n.Theme, phase string, started *time.Time, extent float32, clipped bool) {
-	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-	line := n.Row(c).AlignItems(n.Baseline).Height(20)
+	line := n.Row(c).AlignItems(n.Baseline).Height(20).Gap(toolSummaryGap)
 	line.Children(func() {
-		phaseWidth, _ := n.ShapeText(phase, font, 0).Size()
-		caption := n.Text(c.Key("phase"), phase).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0).Padding(0, 0, 0, 6).Clip().
-			ContentTransition(n.ContentTransition{Animation: animationPointer(c, progressReclaimDuration)})
-		width := caption.AnimateTo("phase-width", phaseWidth+6, motionAnimation(c, progressReclaimDuration))
-		caption.Width(width)
+		v.animatedStatusLabelSlot(c, t, "phase", phase, t.TextMuted, nil)
 		_, clockWidth := runningElapsed(c.Key("elapsed"), started, t.TextMuted, true)
 		if clipped && extent < 1 {
+			font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+			phaseWidth, _ := n.ShapeText(phase, font, 0).Size()
 			fade := max(0, (extent-.15)/.85)
-			line.Width((width + clockWidth) * extent).Clip().Opacity(fade)
+			line.Width((phaseWidth + toolSummaryGap + clockWidth) * extent).Clip().Opacity(fade)
 		}
 	})
 }

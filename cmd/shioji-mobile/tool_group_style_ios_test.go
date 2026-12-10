@@ -52,16 +52,18 @@ func hasInk(img *image.RGBA, x0, y0, x1, y1 int) bool {
 	return false
 }
 
-func TestMobileToolGroupHeadingOmitsSettledOutcome(t *testing.T) {
+func TestMobileFoldedToolGroupHeadingShowsSettledOutcome(t *testing.T) {
 	exit127 := 127
 	cases := []struct {
-		name  string
-		items []domain.Item
-		count string
+		name    string
+		items   []domain.Item
+		count   string
+		outcome string
 	}{
 		{
-			name:  "completed",
-			count: "2 次工具调用",
+			name:    "completed",
+			outcome: "已完成",
+			count:   "2 次工具调用",
 			items: []domain.Item{
 				{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "检查连接", Status: "sent", Final: true},
 				{ID: "c1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "ssh -V", Text: "OpenSSH_9.9", Status: "completed", Final: true},
@@ -70,8 +72,9 @@ func TestMobileToolGroupHeadingOmitsSettledOutcome(t *testing.T) {
 			},
 		},
 		{
-			name:  "ended-with-failure",
-			count: "2 次工具调用",
+			name:    "ended-with-failure",
+			outcome: "调用结束",
+			count:   "2 次工具调用",
 			items: []domain.Item{
 				{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "排查 SSH", Status: "sent", Final: true},
 				{ID: "c1", TurnID: "t1", Order: 2, Kind: "tool", Presentation: "command", Name: "ssh mbpatwork true", Text: "command not found", Status: "failed", ExitCode: &exit127, Final: true},
@@ -109,9 +112,9 @@ func TestMobileToolGroupHeadingOmitsSettledOutcome(t *testing.T) {
 				t.Fatalf("expected heading %q, got texts %v", tc.count, tester.Texts())
 			}
 			heading, ok := tester.AccessByRole(ui.RoleButton, tc.count)
-			completed, hasCompleted := tester.Find("已完成")
-			if !ok || !hasCompleted || completed.Y < heading.Bounds.Y+heading.Bounds.H || tester.HasText("调用结束") {
-				t.Fatalf("expected completion on the reply receipt, below the tool heading: %v", tester.Texts())
+			outcome, hasOutcome := tester.Find(tc.outcome)
+			if !ok || !hasOutcome || outcome.Y < heading.Bounds.Y-1 || outcome.Y+outcome.H > heading.Bounds.Y+heading.Bounds.H+1 {
+				t.Fatalf("expected %q inside the folded heading, got %v", tc.outcome, tester.Texts())
 			}
 			info, ok := tester.AccessByRole(ui.RoleButton, tc.count)
 			if !ok {

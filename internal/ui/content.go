@@ -450,8 +450,8 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 			caption = p.activityCaption(c, "正在思考")
 			phase = p.started
 		}
-		if fh != nil && !fh.phase.IsZero() {
-			phase = fh.phase
+		if fh != nil && !fh.Phase.IsZero() {
+			phase = fh.Phase
 		}
 		liveState.caption = caption
 		liveState.phase = phase
@@ -518,7 +518,7 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 	if !liveStatus && hasBody {
 		color = textHoverColor(c, button, t.TextMuted)
 	}
-	glidingDown := fh != nil && fh.glideDeltaY > 0 && liveStatus && !c.Preferences().ReduceMotion
+	glidingDown := fh != nil && fh.GlideDeltaY > 0 && liveStatus && !c.Preferences().ReduceMotion
 	button.Children(func() {
 		line := n.Row(c.Key("heading-line")).Height(20).AlignItems(n.Baseline)
 		if streaming && settledHeadingAlpha < 1 {
@@ -529,7 +529,7 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 			font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
 			dotOffsetY := float32(0)
 			if glidingDown {
-				dotOffsetY = -fh.glideDeltaY * (1 - n.EaseOut(fhU))
+				dotOffsetY = -fh.GlideDeltaY * (1 - n.EaseOut(fhU))
 			}
 			indicatorIconCrossfade(c, activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconAlpha, liveProgress, liveStatus, liveState.phase, dotOffsetY)
 			titleAnim := morphAnim
@@ -539,7 +539,7 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 					metaRow.Transform(n.Translation(0, dotOffsetY))
 				}
 				metaRow.Children(func() {
-					v.animatedStatusLabelSlot(c, t, "heading-label-box", "heading-label", displayLabel, color, 180*time.Millisecond, item.ID, fh, fhU)
+					v.animatedStatusLabelSlot(c, t, "heading-label-box", displayLabel, color, fh)
 					if liveState.started != nil && !liveState.started.IsZero() {
 						clockSlot := n.Row(c.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline)
 						clockSlot.Children(func() {

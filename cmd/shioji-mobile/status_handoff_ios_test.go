@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"image"
 	"math"
 	"strings"
 	"testing"
@@ -275,5 +277,379 @@ func TestMobileActivityCaptionResetsKeepUntilOnOwnerChange(t *testing.T) {
 	tester.Frame()
 	if out != "正在压缩上下文" {
 		t.Fatalf("expected owner switch to clear prior keepUntil and apply new non-transient caption immediately, got %q", out)
+	}
+}
+
+func TestMobileLiveIndicatorDisclosureNeverLosesTheDot(t *testing.T) {
+	for _, count := range []int{1, 3} {
+		t.Run(fmt.Sprintf("calls=%d", count), func(t *testing.T) {
+			testMobileLiveIndicatorDisclosure(t, count)
+		})
+	}
+}
+
+func testMobileLiveIndicatorDisclosure(t *testing.T, count int) {
+	const sid, turn = "live-disclosure", "turn"
+	started := time.Now().Add(-3 * time.Second)
+	detail := domain.SessionDetail{
+		Session:  domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "thread", Status: domain.ExecutionRunning},
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: 2},
+		Turns:    []domain.Turn{{ID: turn, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items: []domain.Item{
+			{ID: "user", TurnID: turn, Order: 1, Kind: "user", Text: "检查工作区状态", Final: true},
+			{ID: "tool", TurnID: turn, Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "files", Name: "读取配置", Status: "running"},
+		},
+	}
+	for i := 2; i <= count; i++ {
+		order := int64(i + 1)
+		detail.Items = append(detail.Items, domain.Item{ID: fmt.Sprintf("tool-%d", i), TurnID: turn, Order: order, ActivityOrder: order, Kind: "tool", Presentation: "files", Name: "读取配置", Status: "running"})
+	}
+	detail.History.Last = int64(len(detail.Items))
+	a, draft := newAuditMobileApp(sid, detail)
+	a.model.Preferences.CollapseLatestTools = true
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.SetScale(2)
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	check := func(stage string, frame int) {
+		img := tester.Image()
+		dots := mobileLiveDots(img)
+		if len(dots) != 1 {
+			t.Errorf("%s at frame %d: got %v visible green dots, want one", stage, frame, dots)
+			return
+		}
+		for _, label := range tester.Texts() {
+			if !strings.HasPrefix(label, "本轮计时，开始于 ") {
+				continue
+			}
+			clock, ok := tester.Find(label)
+			if !ok {
+				break
+			}
+			// The disclosure only translates the clock vertically. Its natural
+			// horizontal slot gives a clock-only sample at the marker's baseline.
+			ink := 0
+			for y := dots[0] - 6; y <= dots[0]+18; y++ {
+				for x := int(clock.X*2) + 2; x < int((clock.X+clock.W)*2)-2; x++ {
+					pixel := img.RGBAAt(x, y)
+					if pixel.A > 0 && pixel.R < 170 && pixel.G < 170 && pixel.B < 170 {
+						ink++
+					}
+				}
+			}
+			if ink < 8 {
+				t.Errorf("%s at frame %d: no clock ink at the moving dot's baseline (dot %d, clock %+v)", stage, frame, dots[0], clock)
+			}
+			return
+		}
+		t.Errorf("%s at frame %d: elapsed clock missing", stage, frame)
+	}
+	check("folded", 0)
+	for _, stage := range []string{"opening", "closing", "reverse opening", "reverse closing"} {
+		if err := tester.Click(fmt.Sprintf("%d 次工具调用", count)); err != nil {
+			t.Fatal(err)
+		}
+		frames := 20
+		if stage == "reverse opening" {
+			frames = 4
+		}
+		for frame := range frames {
+			check(stage, frame)
+			tester.Advance(time.Second / 60)
+		}
+	}
+}
+
+// Scan the painted marker column at 2x. The accessibility tree still contains
+// offscreen and clipped elements, so it cannot reveal a blank animation frame.
+func mobileLiveDots(im *image.RGBA) []int {
+	var dots []int
+	last := -100
+	for y := 0; y < im.Bounds().Dy(); y++ {
+		for x := 22; x < 115; x++ {
+			pixel := im.RGBAAt(x, y)
+			if int(pixel.G)-max(int(pixel.R), int(pixel.B)) >= 15 {
+				if y-last > 5 {
+					dots = append(dots, y)
+				}
+				last = y
+				break
+			}
+		}
+	}
+	return dots
+}
+
+func TestMobileLiveIndicatorTransfersAcrossTranscriptRows(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for _, reduced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dark=%v/reduced=%v", dark, reduced), func(t *testing.T) {
+				testMobileLiveIndicatorTransfers(t, dark, reduced)
+			})
+		}
+	}
+}
+
+func TestMobileFooterHandsOffToFoldedToolAtTheSamePosition(t *testing.T) {
+	for _, count := range []int{1, 3} {
+		for _, final := range []bool{false, true} {
+			t.Run(fmt.Sprintf("calls=%d/final=%v", count, final), func(t *testing.T) {
+				const sid, turn = "footer-to-folded", "turn"
+				started := time.Now().Add(-3 * time.Second)
+				d := domain.SessionDetail{
+					Session: domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "thread", Status: domain.ExecutionRunning},
+					History: &domain.HistoryWindow{First: 1, Last: 1},
+					Turns:   []domain.Turn{{ID: turn, Status: domain.ExecutionRunning, StartedAt: &started}},
+					Items:   []domain.Item{{ID: "user", TurnID: turn, Order: 1, Kind: "user", Text: "检查工作区状态", Final: true}},
+				}
+				a, draft := newAuditMobileApp(sid, d)
+				a.model.Preferences.CollapseLatestTools = true
+				tester := ui.NewTester(func(c *ui.Context) {
+					ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
+						a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+					})
+				}, 390, 640)
+				tester.SetScale(2)
+				tester.Frame()
+				tester.Advance(400 * time.Millisecond)
+				before := mobileLiveDots(tester.Image())
+				if len(before) != 1 {
+					t.Fatalf("before: want one dot, got %v", before)
+				}
+				status := "running"
+				if final {
+					status = "completed"
+				}
+				for i := range count {
+					order := int64(i + 2)
+					d.Items = append(d.Items, domain.Item{ID: fmt.Sprintf("tool-%d", i), TurnID: turn, Order: order, ActivityOrder: order, Kind: "tool", Presentation: "command", Name: "git status --short", Status: status, Final: final})
+				}
+				d.History = &domain.HistoryWindow{First: 1, Last: int64(count + 1)}
+				d.Sequence++
+				a.model.Details[sid] = d
+				tester.Frame()
+				for frame := range 22 {
+					dots := mobileLiveDots(tester.Image())
+					if len(dots) != 1 || math.Abs(float64(dots[0]-before[0])) > 2 {
+						t.Fatalf("frame %d: expected same-slot y=%v, got %v", frame, before, dots)
+					}
+					tester.Advance(time.Second / 60)
+				}
+				if final {
+					turns := append([]domain.Turn(nil), d.Turns...)
+					turns[0].Status = domain.ExecutionCompleted
+					d.Turns, d.Session.Status = turns, domain.ExecutionCompleted
+					d.Sequence++
+					a.model.Details[sid] = d
+				} else {
+					a.model.Connected = false
+				}
+				tester.Frame()
+				if len(mobileLiveDots(tester.Image())) != 1 {
+					t.Fatal("folded indicator vanished on the first exit frame")
+				}
+				tester.Advance(450 * time.Millisecond)
+				if dots := mobileLiveDots(tester.Image()); len(dots) != 0 {
+					t.Fatalf("exit settled with lingering dots: %v", dots)
+				}
+			})
+		}
+	}
+}
+
+func testMobileLiveIndicatorTransfers(t *testing.T, dark, reduced bool) {
+	const sid, turn = "indicator-owners", "turn"
+	started := time.Now().Add(-3 * time.Second)
+	detail := domain.SessionDetail{
+		Session: domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "thread", Status: domain.ExecutionRunning},
+		History: &domain.HistoryWindow{First: 1, Last: 1},
+		Turns:   []domain.Turn{{ID: turn, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items:   []domain.Item{{ID: "user", TurnID: turn, Order: 1, Kind: "user", Text: "检查工作区状态", Final: true}},
+	}
+	a, draft := newAuditMobileApp(sid, detail)
+	a.model.Preferences.CollapseLatestTools = true
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(palette(c).canvas).Children(func() {
+			a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.SetScale(2)
+	tester.SetDark(dark)
+	tester.SetPreferences(ui.Preferences{ReduceMotion: reduced})
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	add := func(item domain.Item) {
+		item.TurnID = turn
+		item.Order = int64(len(detail.Items) + 1)
+		item.ActivityOrder = item.Order
+		detail.Items = append(detail.Items, item)
+	}
+	settle := func() {
+		item := &detail.Items[len(detail.Items)-1]
+		item.Final, item.Status = true, "completed"
+	}
+	thinking := func(id string) {
+		add(domain.Item{ID: id, Kind: "activity", Presentation: "reasoning", Status: "running"})
+	}
+	compact := func(id string) {
+		add(domain.Item{ID: id, Kind: "activity", Presentation: "compaction", Status: "running"})
+	}
+	tool := func(id string, final bool) {
+		status := "running"
+		if final {
+			status = "completed"
+		}
+		add(domain.Item{ID: id, Kind: "tool", Presentation: "command", Name: "git status --short", Status: status, Final: final})
+	}
+	prose := func(id string) {
+		add(domain.Item{ID: id, Kind: "assistant", Text: "工作区干净。", Status: "running"})
+	}
+	for _, stage := range []struct {
+		name     string
+		sameSlot bool
+		update   func()
+	}{
+		{"footer to empty reasoning", true, func() { thinking("think1") }},
+		{"empty reasoning disappears and returns to footer", true, settle},
+		{"footer to a second empty reasoning", true, func() { thinking("think-expanded") }},
+		{"empty reasoning to an expanded tool group", false, func() {
+			a.model.Preferences.CollapseLatestTools = false
+			settle()
+			tool("tool-expanded", false)
+		}},
+		{"expanded tools to reply", false, func() {
+			settle()
+			prose("reply-expanded")
+			a.model.Preferences.CollapseLatestTools = true
+		}},
+		{"footer to standalone compaction", true, func() { compact("compact1") }},
+		{"compaction settles into empty reasoning", false, func() { settle(); thinking("think2") }},
+		{"reasoning gains a body", false, func() { detail.Items[len(detail.Items)-1].Text = "先核对当前分支。" }},
+		{"reasoning with body settles into tools", false, func() { settle(); tool("tool1", false) }},
+		{"folded tool to reply", false, func() { settle(); prose("reply1") }},
+		{"prose footer to standalone compaction", true, func() { settle(); compact("compact2") }},
+		{"compaction to prose and footer", false, func() { settle(); prose("reply-after-compaction") }},
+		{"footer to another compaction", true, func() { settle(); compact("compact-return") }},
+		{"compaction to footer", false, settle},
+		{"footer to folded tools after settled compaction", false, func() { tool("tool2", false) }},
+		{"folded tools to reply", false, func() { settle(); prose("reply2") }},
+		{"prose to empty reasoning", true, func() { settle(); thinking("think3") }},
+		{"empty reasoning to compaction", true, func() { settle(); compact("compact3") }},
+		{"compaction to folded completed tool", false, func() { settle(); tool("tool3", true) }},
+		{"folded tools yield to a new reply", false, func() { prose("reply3") }},
+		{"footer to empty reasoning after prose", true, func() { settle(); thinking("think-last") }},
+		{"empty reasoning to folded completed tool", true, func() { settle(); tool("tool-last", true) }},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			before := mobileLiveDots(tester.Image())
+			if len(before) != 1 {
+				t.Fatalf("before: expected one dot, got %v", before)
+			}
+			stage.update()
+			detail.Sequence++
+			detail.History = &domain.HistoryWindow{First: 1, Last: int64(len(detail.Items))}
+			a.model.Details[sid] = detail
+			tester.Frame()
+			var positions []int
+			for i := range 22 {
+				dots := mobileLiveDots(tester.Image())
+				clocks := 0
+				for _, text := range tester.Texts() {
+					if strings.HasPrefix(text, "本轮计时，开始于 ") {
+						clocks++
+					}
+				}
+				if clocks != 1 {
+					t.Errorf("frame %d: expected one elapsed clock, got %d", i, clocks)
+				}
+				if len(dots) != 1 {
+					t.Errorf("frame %d: expected one green dot, got %v", i, dots)
+				} else {
+					positions = append(positions, dots[0])
+				}
+				tester.Advance(time.Second / 60)
+			}
+			if !reduced && len(positions) == 22 {
+				if jump := math.Abs(float64(positions[0]-before[0])) / 2; jump > 1.5 {
+					t.Errorf("first frame jumped %.1f pt", jump)
+				}
+				if stage.sameSlot {
+					for _, y := range positions {
+						if move := math.Abs(float64(y-before[0])) / 2; move > 1.5 {
+							t.Errorf("same-slot indicator moved %.1f pt", move)
+							break
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMobileThinkingCaptionGlidesAfterDebounce(t *testing.T) {
+	const sid, turn = "thinking-caption", "turn"
+	started := time.Now().Add(-3 * time.Second)
+	detail := domain.SessionDetail{
+		Session:  domain.Session{ID: sid, WorkspaceID: "work", ThreadID: "thread", Status: domain.ExecutionRunning},
+		Sequence: 1,
+		History:  &domain.HistoryWindow{First: 1, Last: 1},
+		Turns:    []domain.Turn{{ID: turn, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items:    []domain.Item{{ID: "user", TurnID: turn, Kind: "user", Order: 1, Text: "检查当前分支", Final: true}},
+	}
+	a, draft := newAuditMobileApp(sid, detail)
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			a.renderTranscript(c, nil, a.session(), a.model.Details[sid], true, nil, nil, draft, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	clockX := func() float32 {
+		t.Helper()
+		for _, text := range tester.Texts() {
+			if strings.HasPrefix(text, "本轮计时，开始于 ") {
+				if box, ok := tester.Find(text); ok {
+					return box.X
+				}
+			}
+		}
+		t.Fatalf("missing elapsed clock: %v", tester.Texts())
+		return 0
+	}
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	before := clockX()
+	detail.Sequence++
+	detail.Items = append(detail.Items, domain.Item{ID: "reasoning", TurnID: turn, Order: 2, ActivityOrder: 2,
+		Kind: "activity", Presentation: "reasoning", Status: "running"})
+	detail.History = &domain.HistoryWindow{First: 1, Last: 2}
+	a.model.Details[sid] = detail
+	tester.Frame()
+	var positions []float32
+	for range 25 {
+		positions = append(positions, clockX())
+		tester.Advance(time.Second/60 + time.Microsecond)
+	}
+	after := clockX()
+	if !tester.HasText("正在思考") || after-before < 6 {
+		t.Fatalf("thinking caption never settled: before=%g after=%g, texts=%v", before, after, tester.Texts())
+	}
+	between := 0
+	previous := before
+	for _, x := range positions {
+		if x > before+1 && x < after-1 {
+			between++
+		}
+		if x < previous-1 || x-previous > (after-before)*.45 {
+			t.Errorf("clock jumped or reversed during thinking handoff: %v", positions)
+			break
+		}
+		previous = x
+	}
+	if between < 4 {
+		t.Errorf("only %d intermediate frames in thinking handoff: %v", between, positions)
 	}
 }

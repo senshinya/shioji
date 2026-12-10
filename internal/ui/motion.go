@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"math"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
@@ -22,42 +21,14 @@ type toolDisclosureMotion struct {
 	ease      func(float32) float32
 }
 
-func toolDisclosureEase(t float32) float32 {
-	u := 1 - max(0, min(1, t))
-	return 1 - u*u
-}
+var toolDisclosureEase = conversationui.ToolDisclosureEase
 
-func toolDisclosureEaseInverse(y float32) float32 {
-	clamped := max(0, min(1, y))
-	return 1 - float32(math.Sqrt(float64(1-clamped)))
-}
-
-// Move through the same uneased position in either direction so collapsing
-// retraces the opening curve, including when interrupted partway through.
 func (m *toolDisclosureMotion) position(now time.Time) (float32, bool) {
-	elapsed := now.Sub(m.start)
-	if elapsed >= m.duration {
-		return m.to, false
-	}
-	fraction := float32(max(0, elapsed)) / float32(m.duration)
-	if m.ease != nil {
-		sampled := m.from + (m.to-m.from)*m.ease(fraction)
-		return toolDisclosureEaseInverse(sampled), true
-	}
-	return m.from + (m.to-m.from)*fraction, true
+	return conversationui.ToolDisclosurePosition(m.from, m.to, m.start, m.duration, m.ease, now, false)
 }
 
 func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
-	if m.ease != nil {
-		elapsed := now.Sub(m.start)
-		if elapsed >= m.duration {
-			return m.to, false
-		}
-		fraction := float32(max(0, elapsed)) / float32(m.duration)
-		return m.from + (m.to-m.from)*m.ease(fraction), true
-	}
-	position, active := m.position(now)
-	return toolDisclosureEase(position), active
+	return conversationui.ToolDisclosurePosition(m.from, m.to, m.start, m.duration, m.ease, now, true)
 }
 
 // All custom native controls share one interruptible, neutral feedback layer.
@@ -224,36 +195,22 @@ func textField(c *n.Context, value *string) n.Element {
 	return fieldFeedback(c, n.TextInputBase(c, value).SelectionColor(editorSelection(t)).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border))
 }
 
-type activityPulseKey struct{}
-
 func statusDot(c *n.Context, label string, font n.Font, color n.Color, pulse bool, phase ...time.Time) n.Element {
 	return statusDotSize(c, label, font, color, 6, pulse, phase...)
 }
 func statusDotSize(c *n.Context, label string, font n.Font, color n.Color, size float32, pulse bool, phase ...time.Time) n.Element {
 	m := inlineFontMetrics(label, font)
-	dot := n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: size, ObjectHeight: m.ascent, ObjectDescent: m.descent}).
-		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).Role(n.RoleNone)
+	started := time.Time{}
+	if len(phase) > 0 {
+		started = phase[0]
+	}
+	dot := conversationui.IndicatorDot(c, font, conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
+		size, size, -m.center, color, pulse, started, nil, nil)
 	if pulse {
 		dot.Label("进行中状态")
 	} else {
 		dot.Label("任务待处理")
 	}
-	started := *n.Local(dot, activityPulseKey{}, func() time.Time { return c.Now() })
-	if len(phase) > 0 {
-		started = phase[0]
-	}
-	reduce := c.Preferences().ReduceMotion
-	dot.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		r.Y += m.ascent - (size/2 + m.center)
-		r.W, r.H = size, size
-		alpha := float32(1)
-		if pulse && !reduce {
-			phase := p.Now().Sub(started).Seconds() / 1.4
-			alpha = .4 + .6*float32((1-math.Cos(2*math.Pi*phase))/2)
-			p.AnimationFrameRate(30)
-		}
-		p.Fill(r, color.Alpha(alpha), size/2)
-	})
 	return dot
 }
 

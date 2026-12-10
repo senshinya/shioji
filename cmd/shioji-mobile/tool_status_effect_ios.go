@@ -12,6 +12,7 @@ type mobileToolSweep struct {
 	started          time.Time
 	highlight, green ui.Color
 	strength         float32
+	indicator        *mobileIndicatorFrame
 }
 
 var mobileSweepMask = ui.RGB(255, 255, 255)
@@ -136,6 +137,11 @@ func (s *mobileToolSweep) color(p *ui.Painter, r ui.Rect, ink ui.Color) ui.Color
 }
 
 func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline float32, ink ui.Color) {
+	if s != nil && s.indicator != nil {
+		f := s.indicator
+		x += f.delta.X + f.prefixShift()
+		baseline += f.delta.Y
+	}
 	if s == nil || s.strength <= 0 {
 		p.Glyphs(glyphs, x, baseline, ink)
 		return

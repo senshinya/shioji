@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
@@ -388,9 +389,7 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
 	heading := ui.Row(c.Key("activity-heading")).MinHeight(lineHeight).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-	if !c.Preferences().ReduceMotion {
-		heading.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Enter: &ui.Motion{Opacity: 0}})
-	}
+
 	liveState := ui.Local(heading, "compaction-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
 	if live {
 		if liveState.phase.IsZero() {
@@ -403,6 +402,16 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 		}
 		liveState.caption = title
 		liveState.started = turn.StartedAt
+	}
+	var indicator *mobileIndicatorFrame
+	settledAlpha := float32(1)
+	if live {
+		heading.Jump("compaction-settled", 0)
+		if timeline != nil {
+			indicator = timeline.indicator.frame(c, "compaction:"+item.ID, title, 0)
+		}
+	} else if !liveState.phase.IsZero() && !c.Preferences().ReduceMotion {
+		settledAlpha = heading.AnimateTo("compaction-settled", 1, ui.Animation{Duration: conversationui.IndicatorGlideDuration, Ease: ui.EaseOut})
 	}
 	if timeline != nil {
 		if timeline.standalone == nil {
@@ -427,26 +436,24 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 	heading.Children(func() {
 		lineKey := c.Key("heading-line")
 		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+		line.Opacity(settledAlpha)
 		var sweep *mobileToolSweep
 		if live {
-			sweep = newMobileToolSweep(lineKey, line, liveState.phase)
+			sweep = mobileIndicatorSweep(lineKey, line, liveState.phase, 1, indicator.suspended())
 		}
+		textSweep := mobileIndicatorTextSweep(sweep, indicator)
 		line.Children(func() {
 			iconKey := lineKey.Key("icon")
 			ui.Row(iconKey).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline).Children(func() {
 				if live {
-					mobileToolStatusDot(iconKey.Key("dot"), title, font, sweep)
+					mobileIndicatorDot(iconKey.Key("dot"), title, font, liveState.phase, sweep, indicator)
 				} else {
 					mobileToolGlyph(iconKey.Key("summary-icon"), glyph, title, font)
 				}
 			})
-			transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-			sweep.captionSized(lineKey.Key("heading-label"), title, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+			mobileIndicatorCaption(lineKey.Key("heading-label"), title, textSweep, indicator)
 			if live && turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-				clockKey := lineKey.Key("elapsed")
-				ui.Row(clockKey).AlignItems(ui.Baseline).Children(func() {
-					mobileClock(clockKey.Key("value"), *turn.StartedAt, nil, font, sweep)
-				})
+				mobileClock(lineKey.Key("elapsed"), *turn.StartedAt, nil, font, textSweep)
 			}
 		})
 		if !live && interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {

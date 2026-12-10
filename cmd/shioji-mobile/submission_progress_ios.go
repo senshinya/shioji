@@ -165,7 +165,11 @@ func (a *mobileApp) disconnectedReplyProgress(c *ui.Context) {
 // Sending, preparation and execution reuse the exact status typography, height,
 // dot slot and sweep phase as toolGroupStatus (matching macOS progressStatus)
 // so handoff into a live tool group has zero height, font or shimmer jump.
-func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool) {
+func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool, frames ...*mobileIndicatorFrame) {
+	var indicator *mobileIndicatorFrame
+	if len(frames) != 0 {
+		indicator = frames[0]
+	}
 	if caption == "" {
 		return
 	}
@@ -184,7 +188,7 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 		}
 		var sweep *mobileToolSweep
 		if sweeping {
-			sweep = newMobileToolSweep(line, row, phase)
+			sweep = mobileIndicatorSweep(line, row, phase, 1, indicator.suspended())
 		}
 		if live {
 			ink = p.active
@@ -195,16 +199,20 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 			ink = row.AnimateColor("progress-color", ink, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 		}
 		row.Children(func() {
-			transcriptGlyph(line.Key("status-dot"), caption, font, transcriptGlyphSlot, 6, func(p *ui.Painter, bounds ui.Rect) {
-				p.Fill(bounds, mobileBreathingInk(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion), 3)
-			})
-			transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
-			settled := sweep.captionSized(line.Key("status"), caption, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+			if live && indicator != nil {
+				mobileIndicatorDot(line.Key("status-dot"), caption, font, phase, sweep, indicator)
+			} else {
+				transcriptGlyph(line.Key("status-dot"), caption, font, transcriptGlyphSlot, 6, func(p *ui.Painter, bounds ui.Rect) {
+					p.Fill(bounds, mobileBreathingInk(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion), 3)
+				})
+			}
+			textSweep := mobileIndicatorTextSweep(sweep, indicator)
+			settled := mobileIndicatorCaption(line.Key("status"), caption, textSweep, indicator)
 			if started != nil && !started.IsZero() {
 				// Match macOS running_activity.go: wait for a shrinking preparation
 				// caption to settle before fading the newly available clock in over 120ms.
 				clockVisible := ui.Local(row, "clock-visible", func() bool { return false })
-				if settled || c.Preferences().ReduceMotion {
+				if settled || indicator.suspended() || c.Preferences().ReduceMotion {
 					*clockVisible = true
 				}
 				alpha := float32(0)
@@ -213,13 +221,13 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 				}
 				clockKey := line.Key("elapsed")
 				clockSlot := ui.Row(clockKey).AlignItems(ui.Baseline)
-				if c.Preferences().ReduceMotion {
+				if indicator.suspended() || c.Preferences().ReduceMotion {
 					clockSlot.Jump("entrance", alpha)
 				} else {
 					alpha = clockSlot.AnimateTo("entrance", alpha, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
 				}
 				clockSlot.Opacity(alpha).Children(func() {
-					mobileClock(clockKey.Key("value"), *started, nil, font, sweep)
+					mobileClock(clockKey.Key("value"), *started, nil, font, textSweep)
 				})
 			}
 		})

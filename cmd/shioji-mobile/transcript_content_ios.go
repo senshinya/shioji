@@ -468,15 +468,24 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		target = 1
 	}
 	morphAnim := ui.Animation{Duration: mobileReasoningMorph, Ease: ui.EaseInOut}
+	givingUp := timeline != nil && liveState.caption != "" && timeline.indicator.turn == item.TurnID && timeline.indicator.owner != "" && !liveStatus
 	liveProgress := target
-	if c.Preferences().ReduceMotion || streaming {
+	settledAlpha := float32(1)
+	if liveStatus || givingUp || c.Preferences().ReduceMotion || streaming {
 		heading.Jump("reasoning-live", target)
 	} else {
 		liveProgress = heading.AnimateTo("reasoning-live", target, morphAnim)
 	}
 	displayName := summaryName
+	var indicator *mobileIndicatorFrame
 	if liveStatus {
 		displayName = liveState.caption
+		heading.Jump("reasoning-settled", 0)
+		if timeline != nil {
+			indicator = timeline.indicator.frame(c, "reasoning:"+item.ID, displayName, 0)
+		}
+	} else if givingUp && !c.Preferences().ReduceMotion {
+		settledAlpha = heading.AnimateTo("reasoning-settled", 1, ui.Animation{Duration: conversationui.IndicatorGlideDuration, Ease: ui.EaseOut})
 	}
 	if timeline != nil {
 		if timeline.standalone == nil {
@@ -525,13 +534,9 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	heading.Children(func() {
 		lineKey := header.Key("line")
 		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()
-		var sweep *mobileToolSweep
-		if liveProgress > 0 {
-			sweep = newMobileToolSweep(lineKey, line, liveState.phase)
-			if sweep != nil {
-				sweep.strength = liveProgress
-			}
-		}
+		sweep := mobileIndicatorSweep(lineKey, line, liveState.phase, liveProgress, indicator.suspended())
+		textSweep := mobileIndicatorTextSweep(sweep, indicator)
+		line.Opacity(settledAlpha)
 		line.Children(func() {
 			glyph := lineKey.Key("glyph")
 			slot := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
@@ -543,19 +548,18 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 					}
 				}
 				if liveProgress > 0 {
-					mobileToolStatusDot(glyph.Key("live"), displayName, font, sweep).Opacity(liveProgress)
+					mobileIndicatorDot(glyph.Key("live"), summaryName, font, liveState.phase, sweep, indicator).Opacity(liveProgress)
 				}
-			})
-			ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
-				sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
 			})
 			if liveStatus {
+				mobileIndicatorCaption(lineKey.Key("title"), displayName, textSweep, indicator)
 				if liveState.started != nil && !liveState.started.IsZero() {
-					clockKey := lineKey.Key("elapsed")
-					slot := ui.Row(clockKey).AlignItems(ui.Baseline)
-					slot.Children(func() { mobileClock(clockKey, *liveState.started, nil, font, sweep) })
+					mobileClock(lineKey.Key("elapsed"), *liveState.started, nil, font, textSweep)
 				}
 			} else {
+				ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
+					sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
+				})
 				clockOpacity := float32(0)
 				if liveProgress > 0 && liveState.started != nil && !liveState.started.IsZero() {
 					clockOpacity = max(0, (liveProgress-.45)/.55)

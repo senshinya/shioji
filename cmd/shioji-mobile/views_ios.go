@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -468,7 +467,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		clear(timeline.bodies)
 		clear(timeline.motions)
 		clear(timeline.morphs)
-		clear(timeline.foldedHandoff)
+		timeline.indicator = mobileIndicatorMotion{}
 		clear(timeline.keepStatus)
 		timeline.projection = nil
 		timeline.displayValid = false
@@ -758,31 +757,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		(((prevActiveTurn == workTurn.ID || (prevActiveTurn == "" && prevShowingProgressRow)) && prevRunningGroup == "" && prevRunningReasoning == "") ||
 			(steer.active(c.Now()) && steer.toolOnly && steer.insertionTurn == workTurn.ID))
 	liveEmptyReasoning := liveReasoning != "" && hasHiddenLiveReasoning && liveReasoning == hiddenLiveReasoning.ID
-	var handoffKey any
-	switch {
-	case toolsShowProgress && liveToolGroupKey != "" && !groupOpen[liveToolGroupKey]:
-		handoffKey = liveToolGroupKey
-	case standaloneLiveCompaction:
-		handoffKey = compaction.rowKey(liveCompaction)
-	case liveEmptyReasoning:
-		handoffKey = liveReasoning
-	}
-	foldedHandoffFooter := -1
-	if c.Preferences().ReduceMotion || handoffKey == nil {
-		clear(timeline.foldedHandoff)
-	} else {
-		for key := range timeline.foldedHandoff {
-			if key != handoffKey {
-				delete(timeline.foldedHandoff, key)
-			}
-		}
-		if fromReplyFooter && canAnimate {
-			if timeline.foldedHandoff == nil {
-				timeline.foldedHandoff = make(map[any]bool)
-			}
-			timeline.foldedHandoff[handoffKey] = true
-		}
-	}
 	recoveringDelegated := false
 	recoveringToolGroupKey := ""
 	if !presentConnected && recovering && workTurn.ID != "" && !stop.pending() && submissionCaption == "" &&
@@ -820,16 +794,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				}
 				steer.observeDelegated(workTurn.ID, last.Receipt.AfterInput, toolStatus, reasoningStatus)
 			}
-			if handoffKey != nil && timeline.foldedHandoff[handoffKey] {
-				// Match macOS 4-way delegated replacement: keep the outgoing footer row
-				// mounted and collapse it in lockstep with the incoming folded tool group,
-				// standalone compaction, or empty reasoning row's arrival reveal.
-				foldedHandoffFooter = len(transcript) - 1
-			} else {
-				// The tool group, standalone compaction, or empty live reasoning row
-				// already owns live status. Strip the trailing footer to avoid duplicates.
-				transcript = transcript[:len(transcript)-1]
-			}
+			transcript = transcript[:len(transcript)-1]
 		}
 	} else if recoveringDelegated && len(transcript) > 0 {
 		// While reconnecting, the top banner owns recovery status and
@@ -869,6 +834,18 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 		}
 	}
 	timeline.showingProgressRow = progressRow >= 0
+	indicatorOwner := ""
+	switch {
+	case toolsShowProgress:
+		indicatorOwner = "group:" + liveToolGroupKey
+	case liveEmptyReasoning:
+		indicatorOwner = "reasoning:" + liveReasoning
+	case standaloneLiveCompaction:
+		indicatorOwner = "compaction:" + liveCompaction
+	case progressRow >= 0 && workLive:
+		indicatorOwner = "footer"
+	}
+	timeline.indicator.selectOwner(c, workTurn.ID, indicatorOwner, canAnimate && !reopening && !stop.pending() && !steer.active(c.Now()))
 	if submissionCaption != "" || historyVisual.showRunning(c.Now(), a.reduceConversationMotion) {
 		if timeline.prepSweepStart.IsZero() {
 			timeline.prepSweepStart = c.Now()
@@ -1134,16 +1111,13 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 	}, projection, steer.itemHeld, turns)
 	rowArrival := tail.revealEvents(c, state, transcript, items, displayRows, baseToDisplay, offset, func(row mobileclient.TranscriptRow) bool {
 		group, ok := groups[row.First]
-		return ok && (timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil)
-	})
-	foldedHandoffRemaining := float32(0)
-	if foldedHandoffFooter >= 0 && handoffKey != nil {
-		if p, arriving := rowArrival[handoffKey]; arriving {
-			foldedHandoffRemaining = max(0, 1-p)
-		} else {
-			delete(timeline.foldedHandoff, handoffKey)
+		if ok {
+			return toolsShowProgress && group.Key == liveToolGroupKey && !group.Open ||
+				timeline.groupKeys[group.Key] != "" || timeline.motions[group.Key] != nil
 		}
-	}
+		id := items[row.First].ID
+		return liveEmptyReasoning && id == liveReasoning || standaloneLiveCompaction && id == liveCompaction
+	})
 	timeline.observeLiveArrivals(c, transcript, items, groups, canAnimate && (tail.continuous || !interactive && preview == nil), target != "", func(key string) bool {
 		return !tail.arrivals[key].IsZero()
 	})
@@ -1322,7 +1296,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 				}
 				content := mobileContent(row, contentMaxWidth).Padding(topPad, pageInset, bottomPad)
 				if arrivalP, arriving := rowArrival[d.group.Key]; arriving {
-					if d.kind == mobileRowToolHeading || d.kind == mobileRowToolItem {
+					if d.kind == mobileRowToolItem || d.kind == mobileRowToolHeading && !(d.group.Live && toolsShowProgress && !d.group.Open) {
 						content.Opacity(arrivalP)
 						if d.kind == mobileRowToolItem && !c.Preferences().ReduceMotion {
 							content.Transform(ui.Translation(0, -4*(1-arrivalP)))
@@ -1352,34 +1326,13 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					case mobileRowToolItem:
 						a.toolGroupItem(row, parent, session, items[d.itemIndex], d, lastInGroup, timeline, state, index, topPad, liveCompaction, target, reveal, func(id string) bool { return tail.reasoningFresh[id] }, decorate)
 					case mobileRowToolStatus:
-						a.toolGroupStatus(row, d)
+						a.toolGroupStatus(row, d, timeline)
 					}
 				})
 				return
 			}
 			if entry.Footer != "" {
 				row := c.Key(state.Key(index))
-				if baseIdx == foldedHandoffFooter {
-					if foldedHandoffRemaining <= 0 {
-						ui.Column(row).FillWidth().Clip().Height(0).Hidden(true)
-						return
-					}
-					statusFont := mobileStatusFont(c, mobileToolTextSize)
-					baseHeight := mobileStatusLineHeight(statusFont) + transcriptItemGap
-					shell := ui.Column(row).FillWidth().Clip().Height(baseHeight * foldedHandoffRemaining).Opacity(foldedHandoffRemaining)
-					shell.Children(func() {
-						mobileContent(row.Key("running-footer"), contentMaxWidth).Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2).Children(func() {
-							turn := turns[entry.Footer]
-							_, start, live := a.liveTurnStatus(sid, turn, detail.Requests, items, presentConnected)
-							status := timeline.prevFooterCaption
-							if status == "" {
-								status = "进行中"
-							}
-							mobileReplyProgress(row.Key("handoff"), status, start, nil, live, liveSweepStart)
-						})
-					})
-					return
-				}
 				turn := turns[entry.Footer]
 				receipt := entry.Receipt
 				intermediate := receipt.BeforeInput != ""
@@ -1438,8 +1391,6 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						if steer.toolOnly && steer.active(c.Now()) {
 							statusFont := mobileStatusFont(c, mobileToolTextSize)
 							running.Clip().Height(mobileStatusLineHeight(statusFont) * steer.progress(c)).Opacity(steer.incomingOpacity(c))
-						} else if timeline.handoff != nil && timeline.handoff.turn == workTurn.ID {
-							running.Opacity(timeline.handoff.fraction(c.Now()))
 						}
 						running.Children(func() {
 							if !presentConnected && submissionCaption == "" {
@@ -1455,8 +1406,11 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 								status, live = submissionCaption, submissionCaption == "进行中"
 								sweeping = presentConnected
 							}
-							timeline.prevFooterCaption = status
-							mobileTranscriptProgress(body, status, start, liveSweepStart, live, sweeping)
+							var indicator *mobileIndicatorFrame
+							if live {
+								indicator = timeline.indicator.frame(body, "footer", status, 0)
+							}
+							mobileTranscriptProgress(body, status, start, liveSweepStart, live, sweeping, indicator)
 						})
 						return
 					}
@@ -2441,33 +2395,19 @@ func mobileProgressRowSized(c *ui.Context, status string, started *time.Time, sw
 }
 
 func mobileClock(c *ui.Context, start time.Time, finish *time.Time, font ui.Font, sweep *mobileToolSweep) {
-	elapsedAt := func(now time.Time) time.Duration {
-		if finish != nil && !finish.IsZero() {
-			return max(0, finish.Sub(start))
-		}
-		return max(0, now.Sub(start))
-	}
 	font.Features = "tnum"
-	value := mobileElapsed(elapsedAt(c.Now()).Milliseconds())
-	layout := ui.ShapeText(value, font, 0)
-	width, _ := layout.Size()
-	glyphs := ui.Shape(value, font)
-	invalidate := c.Services().Invalidate
-	mobileInlineText(c, "本轮计时，开始于 "+start.Local().Format("15:04:05"), font, width, func(p *ui.Painter, r ui.Rect, rowBaseline float32) {
-		elapsed := elapsedAt(p.Now())
-		if next := mobileElapsed(elapsed.Milliseconds()); next != value {
-			value = next
-			layout = ui.ShapeText(value, font, 0)
-			glyphs = ui.Shape(value, font)
-			if measured, _ := layout.Size(); math.Abs(float64(measured-width)) > .5 {
-				invalidate()
-			}
-		}
-		sweep.text(p, glyphs, r.X, rowBaseline, palette(c).secondary)
-		if finish == nil || finish.IsZero() {
-			p.After(time.Second - elapsed%time.Second)
-		}
-	}).Shrink(0)
+	m := inlineGlyphReference("国", font)
+	style := conversationui.IndicatorClockStyle{
+		Font: font, Metrics: conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: mobileStatusLineHeight(font)},
+		Ink: palette(c).secondary, Label: "本轮计时，开始于 " + start.Local().Format("15:04:05"),
+	}
+	if sweep != nil && sweep.indicator != nil {
+		f := sweep.indicator
+		style.Place = func() ui.Point { return ui.Point{X: f.delta.X + f.prefixShift(), Y: f.delta.Y} }
+	} else if sweep != nil {
+		style.Paint = sweep.text
+	}
+	conversationui.IndicatorClock(c, start, finish, style)
 }
 
 func liveEmptyReasoningItem(items []domain.Item, turnID string) (domain.Item, bool) {
