@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-10
+
+[源码](https://github.com/senshinya/shioji/tree/v0.19.3) · [与上一正式版 v0.19.2 比较](https://github.com/senshinya/shioji/compare/v0.19.2...v0.19.3)
+
+### Fixed
+
+- macOS 对话在底栏、工具组、思考与上下文压缩之间切换运行状态时，绿点连续过渡，计时保持可见。展开或折叠工具组时，状态随相应行平滑移动。
+- 会话启动时即可使用 Shioji 团队委派工具。内置团队 Skill 在委派不可用时会报告原因。Claude Code 自定义 API Profile 的子代理使用该配置指定的模型，避免请求网关未提供的默认模型。
+
+GitHub Release 分发适用于 Apple Silicon 的 macOS 安装包。可在 Shioji 菜单或「设置 → 关于」检查更新。团队委派和 Claude Code 模型映射修复随所属设备的执行服务更新。本版沿用协议 2.71 和 schema 19。
+
 ## [0.19.2] - 2026-12-09
 
 [源码](https://github.com/senshinya/shioji/tree/v0.19.2) · [与上一正式版 v0.19.1 比较](https://github.com/senshinya/shioji/compare/v0.19.1...v0.19.2)
