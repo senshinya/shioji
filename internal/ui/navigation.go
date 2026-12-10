@@ -655,6 +655,25 @@ func navigationSidebarWidth(width float32) float32 {
 	return 256
 }
 
+func (v *View) sidebarFixedControls(c *n.Context, t *n.Theme, viewportWidth float32) {
+	left, gap, _ := v.sidebarFixedControlsMetrics(viewportWidth)
+	toggleLabel := "收起侧栏"
+	if v.splitRoot().Model.SidebarCollapsed {
+		toggleLabel = "展开侧栏"
+	}
+	n.Row(c.Key("sidebar-fixed-controls")).Absolute().Left(left).Top(mainWindowTopInset).Height(sidebarTitlebarHeight).Gap(gap).AlignItems(n.Center).Children(func() {
+		if iconButton(c.Key("sidebar-toggle"), leftSidebarIcon, toggleLabel).Clicked() {
+			v.toggleSidebarCollapsed()
+		}
+		if iconButton(c.Key("nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
+			v.navigateHistory(-1)
+		}
+		if iconButton(c.Key("nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
+			v.navigateHistory(1)
+		}
+	})
+}
+
 func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
 	m := v.Model
 	color := t.Surface
@@ -668,30 +687,19 @@ func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
 	maxW := min(sidebarMaxWidth, max(sidebarMinWidth, viewportWidth-420))
 	n.Column(c.Key("sidebar-shell")).Width(width).FillHeight().Shrink(0).Clip().Background(color).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
 		// Inner container fills the exact space inside the 1px right border and keeps
-		// target content width stable during collapse slide.
-		contentW := max(width-1, sidebarMinWidth-1)
+		// the expanded layout width stable during collapse/expand so sidebar controls
+		// (e.g. search) never slide left into the stationary toggle/back/forward group.
+		contentW := max(width-1, v.resolvedExpandedSidebarWidth(viewportWidth)-1)
 		card := n.Column(c).Width(contentW).FillHeight()
 		card.Children(func() {
-			titleStart, titleGap := float32(68), float32(2)
-			if contentW < 235 {
-				titleStart, titleGap = 62, 0
-			}
+			_, titleGap, _ := v.sidebarFixedControlsMetrics(viewportWidth)
 			n.Column(c.Key("nav-top")).FillWidth().Padding(mainWindowTopInset, sidebarListTrailingInset, 4, sidebarLeadingInset).Gap(4).DragWindow().Children(func() {
 				// Compact macOS titlebar row: shares mainWindowTopInset (8 DIP, centerY=22) with
 				// WindowTrafficLightPosition ({X:16, Y:16}, right edge X=68), the conversation
 				// toolbar, and the right inspector header; right edge aligns with list rows.
-				n.Row(c).FillWidth().Height(sidebarTitlebarHeight).PaddingStart(titleStart).AlignItems(n.Center).DragWindow().Children(func() {
-					n.Row(c).Gap(titleGap).AlignItems(n.Center).Children(func() {
-						if iconButton(c.Key("sidebar-collapse"), leftSidebarIcon, "收起侧栏").Clicked() {
-							v.toggleSidebarCollapsed()
-						}
-						if iconButton(c.Key("nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
-							v.navigateHistory(-1)
-						}
-						if iconButton(c.Key("nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
-							v.navigateHistory(1)
-						}
-					})
+				// Toggle/back/forward live in sidebarFixedControls so they stay completely
+				// stationary across sidebar collapse and expand.
+				n.Row(c).FillWidth().Height(sidebarTitlebarHeight).AlignItems(n.Center).DragWindow().Children(func() {
 					n.Spacer(c).Grow(1)
 					n.Row(c).Gap(titleGap).AlignItems(n.Center).Children(func() {
 						v.searchControl(c, t)

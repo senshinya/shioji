@@ -124,17 +124,33 @@ func (v *View) toggleSidebarCollapsed() {
 	root.Model.SidebarCollapsed = !root.Model.SidebarCollapsed
 }
 
-func (v *View) resolvedSidebarWidth(viewportWidth float32) float32 {
+func (v *View) resolvedExpandedSidebarWidth(viewportWidth float32) float32 {
 	root := v.splitRoot()
-	if root.Model.SidebarCollapsed {
-		return 0
-	}
 	w := root.Model.SidebarWidth
 	if w <= 0 {
 		w = navigationSidebarWidth(viewportWidth)
 	}
 	maxW := min(sidebarMaxWidth, max(sidebarMinWidth, viewportWidth-420))
 	return min(max(w, sidebarMinWidth), maxW)
+}
+
+func (v *View) resolvedSidebarWidth(viewportWidth float32) float32 {
+	if v.splitRoot().Model.SidebarCollapsed {
+		return 0
+	}
+	return v.resolvedExpandedSidebarWidth(viewportWidth)
+}
+
+func (v *View) sidebarFixedControlsMetrics(viewportWidth float32) (left, gap, right float32) {
+	contentW := max(v.resolvedExpandedSidebarWidth(viewportWidth)-1, sidebarMinWidth-1)
+	titleStart, titleGap := float32(68), float32(2)
+	if contentW < 235 {
+		titleStart, titleGap = 62, 0
+	}
+	left = sidebarLeadingInset + titleStart
+	gap = titleGap
+	right = left + 3*toolbarActionSize + 2*gap
+	return left, gap, right
 }
 
 func (v *View) sessionElapsedStart(s domain.Session) (time.Time, bool) {

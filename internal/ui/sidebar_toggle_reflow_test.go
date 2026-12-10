@@ -220,6 +220,113 @@ func TestSidebarToggleKeepsLatestPillStableAcrossOutlineThreshold(t *testing.T) 
 	}
 }
 
+func TestSidebarCollapseExpandKeepsToggleAndHistoryButtonsStationary(t *testing.T) {
+	const frameStep = time.Second/60 + time.Microsecond
+	for _, sidebarW := range []float32{0, sidebarMinWidth} {
+		for _, dark := range []bool{false, true} {
+			for _, reduced := range []bool{false, true} {
+				name := fmt.Sprintf("w=%.0f/dark=%v/reduced=%v", sidebarW, dark, reduced)
+				t.Run(name, func(t *testing.T) {
+					m := sidebarToggleReflowModel()
+					m.SidebarWidth = sidebarW
+					v := New(m, nil, "")
+					ui := n.NewTester(v.View, 1280, 800)
+					ui.SetDark(dark)
+					ui.SetScale(2)
+					ui.SetPreferences(n.Preferences{ReduceMotion: reduced})
+					ui.Advance(500 * time.Millisecond)
+					ui.Frame()
+
+					mustFind := func(label string) n.Rect {
+						t.Helper()
+						r, ok := ui.Find(label)
+						if !ok {
+							t.Fatalf("missing %q", label)
+						}
+						return r
+					}
+					countLabel := func(label string) int {
+						n := 0
+						for _, txt := range ui.Texts() {
+							if txt == label {
+								n++
+							}
+						}
+						return n
+					}
+
+					initialToggle := mustFind("收起侧栏")
+					initialBack := mustFind("后退")
+					initialForward := mustFind("前进")
+
+					checkStationary := func(phase string, frame int, collapsed bool) {
+						t.Helper()
+						toggleLabel := "收起侧栏"
+						otherLabel := "展开侧栏"
+						if collapsed {
+							toggleLabel, otherLabel = "展开侧栏", "收起侧栏"
+						}
+						if got := countLabel(toggleLabel); got != 1 {
+							t.Fatalf("%s frame %d: expected 1 %q button, got %d", phase, frame, toggleLabel, got)
+						}
+						if got := countLabel(otherLabel); got != 0 {
+							t.Fatalf("%s frame %d: unexpected %q button count=%d", phase, frame, otherLabel, got)
+						}
+						if got := countLabel("后退"); got != 1 {
+							t.Fatalf("%s frame %d: expected 1 后退 button, got %d", phase, frame, got)
+						}
+						if got := countLabel("前进"); got != 1 {
+							t.Fatalf("%s frame %d: expected 1 前进 button, got %d", phase, frame, got)
+						}
+						toggle := mustFind(toggleLabel)
+						back := mustFind("后退")
+						forward := mustFind("前进")
+						if toggle != initialToggle {
+							t.Fatalf("%s frame %d: toggle button moved/resized: initial=%+v now=%+v", phase, frame, initialToggle, toggle)
+						}
+						if back != initialBack {
+							t.Fatalf("%s frame %d: back button moved/resized: initial=%+v now=%+v", phase, frame, initialBack, back)
+						}
+						if forward != initialForward {
+							t.Fatalf("%s frame %d: forward button moved/resized: initial=%+v now=%+v", phase, frame, initialForward, forward)
+						}
+						if heading, ok := ui.Find("会话名称"); ok {
+							if heading.X < forward.X+forward.W+11.5 {
+								t.Fatalf("%s frame %d: conversation heading collided with fixed forward button: forward=%+v heading=%+v", phase, frame, forward, heading)
+							}
+						}
+						if search, ok := ui.Find("搜索"); ok && search.W > 0 {
+							if search.X < forward.X+forward.W {
+								t.Fatalf("%s frame %d: sidebar search button slid into fixed forward button: forward=%+v search=%+v", phase, frame, forward, search)
+							}
+						}
+					}
+
+					if err := ui.Click("收起侧栏"); err != nil {
+						t.Fatal(err)
+					}
+					for frame := 0; frame <= 24; frame++ {
+						if frame > 0 {
+							ui.Advance(frameStep)
+						}
+						checkStationary("collapse", frame, true)
+					}
+
+					if err := ui.Click("展开侧栏"); err != nil {
+						t.Fatal(err)
+					}
+					for frame := 0; frame <= 24; frame++ {
+						if frame > 0 {
+							ui.Advance(frameStep)
+						}
+						checkStationary("expand", frame, false)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestSidebarToggleNativeRecording(t *testing.T) {
 	dir := os.Getenv("SHIOJI_SIDEBAR_RECORDING")
 	if dir == "" {

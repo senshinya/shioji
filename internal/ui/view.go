@@ -260,6 +260,7 @@ type View struct {
 	gitLoads                                                                                                        map[string]*gitLoadState
 	resizingInspector                                                                                               bool
 	resizingSidebar                                                                                                 bool
+	currentSidebarWidth                                                                                             float32
 	sidebarDragStartX                                                                                               float32
 	sidebarDragStartWidth                                                                                           float32
 	sidebarDeviceFilter                                                                                             string
@@ -586,7 +587,9 @@ func (v *View) View(c *n.Context) {
 		} else {
 			navigationWidth = main.AnimateTo("sidebar-w", targetSidebarW, motionAnimation(c, sidebarCollapseDuration))
 		}
+		v.currentSidebarWidth = navigationWidth
 		v.sidebar(c, &t, navigationWidth)
+		defer v.sidebarFixedControls(c, &t, width)
 		if v.schedulePageOpen() {
 			v.schedulePage(c, &t)
 			return
@@ -782,11 +785,14 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 	leftInset := float32(24)
 	topInset := float32(mainWindowTopInset)
 	bottomInset := float32(mainToolbarBottomInset)
-	sidebarCollapsed := v.parent == nil && v.splitRoot().Model.SidebarCollapsed
-	if sidebarCollapsed {
-		// Clear macOS traffic lights (WindowTrafficLightPosition {X:16, Y:16}, right edge X=68, centerY=22) cleanly
-		// while staying on the same mainWindowTopInset (8 DIP) line as the rest of the top bar.
-		leftInset = 78
+	if v.parent == nil {
+		viewportW, _ := c.Size()
+		_, _, fixedRight := v.sidebarFixedControlsMetrics(viewportW)
+		// Keep conversation toolbar content clear of the stationary top-left
+		// sidebar toggle + back/forward controls throughout collapse and expand.
+		if clear := fixedRight + 12 - v.splitRoot().currentSidebarWidth; clear > leftInset {
+			leftInset = clear
+		}
 	}
 	targetRightInset := float32(24)
 	if m.SessionID != "" && !v.devices {
@@ -801,17 +807,6 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 	bar := n.Row(c.Key("session-toolbar")).Height(mainToolbarHeight).FillWidth().Gap(6).AlignItems(n.Center).DragWindow().Label("会话工具栏")
 	rightInset := bar.AnimateTo("tb-right-inset", targetRightInset, motionAnimation(c, inspectorMorphDuration))
 	bar.Padding(topInset, rightInset, bottomInset, leftInset).Children(func() {
-		if sidebarCollapsed {
-			if iconButton(c.Key("sidebar-expand"), leftSidebarIcon, "展开侧栏").Clicked() {
-				v.toggleSidebarCollapsed()
-			}
-			if iconButton(c.Key("toolbar-nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
-				v.navigateHistory(-1)
-			}
-			if iconButton(c.Key("toolbar-nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
-				v.navigateHistory(1)
-			}
-		}
 		if schedules := v.splitRoot().schedules; schedules != nil && schedules.session != "" && schedules.session == m.SessionID {
 			if iconButton(c, conversationBackIcon, "返回定时任务").Clicked() {
 				v.splitRoot().openSchedulePage()
