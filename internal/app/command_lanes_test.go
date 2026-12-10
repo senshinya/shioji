@@ -20,6 +20,15 @@ func TestNativeRuntimeChecksAllowTheWorkerCatalogDeadline(t *testing.T) {
 	}
 }
 
+func TestArtideckInstallUsesDedicatedLaneAndAllowsWorkerDeadline(t *testing.T) {
+	if got := commandTimeout("artideck.install"); got <= 3*time.Minute {
+		t.Fatalf("Artideck install has only %s for a three-minute worker operation", got)
+	}
+	if commandLane(Job{Method: "artideck.install"}) == "" || readOnlyPathQuery("artideck.install") {
+		t.Fatal("Artideck install must use a dedicated lane without replay")
+	}
+}
+
 func TestGitStatusUsesDedicatedReadLaneAndAllowsWorkerBudget(t *testing.T) {
 	if got := commandTimeout("git.status"); got <= 15*time.Second {
 		t.Fatalf("git.status timeout %s does not exceed worker 15s read budget", got)

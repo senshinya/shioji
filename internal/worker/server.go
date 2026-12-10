@@ -66,6 +66,7 @@ type Server struct {
 	detachedRuntimes       map[string]*detachedRuntime
 	health                 *devicehealth.Monitor
 	storageMu              sync.Mutex
+	artideckInstallMu      sync.Mutex
 	storageReport          *domain.StorageReport
 	idleRuntimes           map[string]idleRuntimeObservation
 	toolConfigMu           sync.RWMutex

@@ -109,22 +109,30 @@ const DeviceTeamSkillsMinor = 72
 const ArtideckMinor = 73
 
 type ArtideckStatus struct {
-	Installed     bool     `json:"installed"`
-	CLIPath       string   `json:"cliPath,omitempty"`
-	CLIVersion    string   `json:"cliVersion,omitempty"`
-	NodeVersion   string   `json:"nodeVersion,omitempty"`
-	NodeOK        bool     `json:"nodeOk"`
-	HubRunning    bool     `json:"hubRunning"`
-	HubPort       int      `json:"hubPort,omitempty"`
-	HubPID        int      `json:"hubPid,omitempty"`
-	HubVersion    string   `json:"hubVersion,omitempty"`
-	HubHost       string   `json:"hubHost,omitempty"`
-	HubURLHost    string   `json:"hubUrlHost,omitempty"`
-	CloudOrigin   string   `json:"cloudOrigin,omitempty"`
-	AgentBrowser  bool     `json:"agentBrowser"`
-	AutoPublish   bool     `json:"autoPublish"`
-	HookHarnesses []string `json:"hookHarnesses,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	Installed        bool                    `json:"installed"`
+	CLIPath          string                  `json:"cliPath,omitempty"`
+	CLIVersion       string                  `json:"cliVersion,omitempty"`
+	NodeVersion      string                  `json:"nodeVersion,omitempty"`
+	NodeOK           bool                    `json:"nodeOk"`
+	HubRunning       bool                    `json:"hubRunning"`
+	HubPort          int                     `json:"hubPort,omitempty"`
+	HubPID           int                     `json:"hubPid,omitempty"`
+	HubVersion       string                  `json:"hubVersion,omitempty"`
+	HubHost          string                  `json:"hubHost,omitempty"`
+	HubURLHost       string                  `json:"hubUrlHost,omitempty"`
+	CloudOrigin      string                  `json:"cloudOrigin,omitempty"`
+	AgentBrowser     bool                    `json:"agentBrowser"`
+	AutoPublish      bool                    `json:"autoPublish"`
+	HookHarnesses    []string                `json:"hookHarnesses,omitempty"`
+	CallbacksChecked bool                    `json:"callbacksChecked,omitempty"`
+	CallbackPending  []string                `json:"callbackPending,omitempty"`
+	InstallTargets   []ArtideckInstallTarget `json:"installTargets"`
+	Error            string                  `json:"error,omitempty"`
+}
+
+type ArtideckInstallTarget struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type ArtideckHubInput struct {

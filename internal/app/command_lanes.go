@@ -14,6 +14,8 @@ func urgentLane(job Job) bool {
 
 func commandLane(job Job) string {
 	switch job.Method {
+	case "artideck.status", "artideck.install", "artideck.config":
+		return "artideck:configuration"
 	case "conversation.list", "conversation.preview":
 		return "conversation:read"
 	case "git.status":
@@ -68,6 +70,8 @@ func commandLane(job Job) string {
 
 func commandTimeout(method string) time.Duration {
 	switch method {
+	case "artideck.install":
+		return 3*time.Minute + 20*time.Second
 	case "conversation.list", "conversation.preview":
 		// Allow the worker's 20-second read plus probe cleanup and transport time.
 		return 35 * time.Second

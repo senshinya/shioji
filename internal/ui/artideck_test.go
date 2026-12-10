@@ -26,9 +26,10 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	// Drain initial artideck.status job and respond with uninstalled state.
 	stJob := welcomeJob(t, c, "artideck.status")
 	uninstalledBody, _ := json.Marshal(protocol.ArtideckStatus{
-		Installed:   false,
-		NodeVersion: "v22.14.0",
-		NodeOK:      true,
+		Installed:      false,
+		NodeVersion:    "v22.14.0",
+		NodeOK:         true,
+		InstallTargets: []protocol.ArtideckInstallTarget{{ID: "agy", Name: "Antigravity"}},
 	})
 	stJob.Apply(m, uninstalledBody, nil)
 	ui.Frame()
@@ -37,6 +38,12 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	if !ui.HasText("尚未安装 Artideck") || !ui.HasText("一键安装") || !ui.HasText("复制命令") {
 		t.Fatalf("expected uninstalled Artideck onboarding UI, got texts: %v", ui.Texts())
 	}
+	if !ui.HasText("Node.js v22.14.0 · 接入 Antigravity") {
+		t.Fatalf("expected Artideck installation targets from the device, got %v", ui.Texts())
+	}
+	if err := ui.Click("复制命令"); err != nil || ui.Clipboard() != "npx -y artideck install --mode artifacts --harness agy" {
+		t.Fatalf("unexpected copied install command %q, error %v", ui.Clipboard(), err)
+	}
 
 	// Click "一键安装" -> dispatches artideck.install RPC.
 	if err := ui.Click("一键安装"); err != nil {
@@ -44,16 +51,18 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	}
 	instJob := welcomeJob(t, c, "artideck.install")
 	installedStatus := protocol.ArtideckStatus{
-		Installed:     true,
-		CLIVersion:    "1.120.4",
-		CLIPath:       "/Users/test/.local/bin/adeck",
-		NodeVersion:   "v22.14.0",
-		NodeOK:        true,
-		HubRunning:    true,
-		HubPort:       27319,
-		HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
-		AgentBrowser:  false,
-		AutoPublish:   false,
+		Installed:        true,
+		CLIVersion:       "1.120.4",
+		CLIPath:          "/Users/test/.local/bin/adeck",
+		NodeVersion:      "v22.14.0",
+		NodeOK:           true,
+		HubRunning:       true,
+		HubPort:          27319,
+		HookHarnesses:    []string{"Antigravity"},
+		CallbacksChecked: true,
+		CallbackPending:  []string{"Codex"},
+		AgentBrowser:     false,
+		AutoPublish:      false,
 	}
 	instBody, _ := json.Marshal(protocol.ArtideckInstallResult{
 		Status:  installedStatus,
@@ -64,10 +73,25 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 
-	for _, want := range []string{"v1.120.4", "运行中", "Codex · Claude Code · Antigravity", "自动发布到 Cloud", "隧道与诊断"} {
+	for _, want := range []string{"v1.120.4", "运行中", "Antigravity（配置已核验，投递未验证） · Codex（接入待核验）", "自动发布到 Cloud", "隧道与诊断"} {
 		if !ui.HasText(want) {
 			t.Fatalf("missing installed Artideck row %q in texts: %v", want, ui.Texts())
 		}
+	}
+
+	if err := ui.Click("重新检测"); err != nil {
+		t.Fatal(err)
+	}
+	stJob = welcomeJob(t, c, "artideck.status")
+	legacyBody, _ := json.Marshal(protocol.ArtideckStatus{
+		Installed:     true,
+		HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+	})
+	stJob.Apply(m, legacyBody, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	if !ui.HasText("回调接入未核验") {
+		t.Fatalf("expected unchecked response from an older worker, got %v", ui.Texts())
 	}
 }
 

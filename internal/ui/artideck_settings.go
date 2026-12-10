@@ -99,11 +99,18 @@ func (v *View) refreshArtideckStatus(key string) {
 	}
 }
 
-func (v *View) artideckInstallCommand(mode string) string {
+func artideckInstallCommand(mode string, targets []protocol.ArtideckInstallTarget) string {
 	if mode != "full" {
 		mode = "artifacts"
 	}
-	return "npx -y artideck install --mode " + mode + " --harness codex,claude-code,agy"
+	ids := make([]string, 0, len(targets))
+	for _, target := range targets {
+		ids = append(ids, target.ID)
+	}
+	if len(ids) == 0 {
+		ids = append(ids, "none")
+	}
+	return "npx -y artideck install --mode " + mode + " --harness " + strings.Join(ids, ",")
 }
 
 func (v *View) installArtideck(key string, update bool, onDone func()) {
@@ -141,6 +148,7 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 				st.installLog = res.Log
 			}
 			if err != nil {
+				v.refreshArtideckStatus(key)
 				st.error = err.Error()
 				st.logOpen = st.installLog != ""
 				return
@@ -260,8 +268,8 @@ func (v *View) deviceArtideckTabAction(c *n.Context, key string, state *app.Devi
 		}
 		return
 	}
-	if deviceTabAction(c.Key("copy-artideck-cmd"), "复制命令").Clicked() {
-		c.WriteClipboard(v.artideckInstallCommand(ad.mode))
+	if deviceTabAction(c.Key("copy-artideck-cmd"), "复制命令").Disabled(ad.status.InstallTargets == nil).Clicked() {
+		c.WriteClipboard(artideckInstallCommand(ad.mode, ad.status.InstallTargets))
 		ad.notice = "已复制安装命令"
 	}
 }
@@ -270,7 +278,7 @@ func (v *View) deviceArtideckTabAction(c *n.Context, key string, state *app.Devi
 // flat 40-DIP row rhythm and minimal dividers used across sibling tabs.
 func (v *View) deviceArtideck(c *n.Context, t *n.Theme, key string, state *app.DeviceState) {
 	ad := v.ensureArtideckStatusLoaded(key)
-	n.Column(c.Key("device-artideck:"+key)).FillWidth().Gap(0).Label("设备 Artideck 设置").Children(func() {
+	n.Column(c.Key("device-artideck:" + key)).FillWidth().Gap(0).Label("设备 Artideck 设置").Children(func() {
 		if ad.error != "" {
 			n.Column(c).FillWidth().Padding(0, 0, 12).Children(func() {
 				configurationInlineError(c.Key("artideck-error"), "", ad.error, "", nil)
@@ -337,9 +345,9 @@ func (v *View) deviceArtideck(c *n.Context, t *n.Theme, key string, state *app.D
 			})
 		})
 
-		hooks := "未检测到 Hook"
-		if len(ad.status.HookHarnesses) > 0 {
-			hooks = strings.Join(ad.status.HookHarnesses, " · ")
+		hooks := app.ArtideckCallbackSummary(ad.status)
+		if !state.Connected {
+			hooks = "连接设备后核验"
 		}
 		deviceMeta(c, "回调接入", hooks)
 
@@ -420,16 +428,7 @@ func (v *View) deviceArtideckUninstalled(c *n.Context, t *n.Theme, key string, s
 		})
 	})
 
-	envSummary := "正在检测 Node.js…"
-	if ad.loaded {
-		if ad.status.NodeVersion == "" {
-			envSummary = "未检测到 Node.js（需要 ≥ 20.12）"
-		} else if !ad.status.NodeOK {
-			envSummary = "Node.js " + ad.status.NodeVersion + "（需升级至 ≥ 20.12）"
-		} else {
-			envSummary = "Node.js " + ad.status.NodeVersion + " · 自动接入 Codex, Claude Code, Antigravity"
-		}
-	}
+	envSummary := app.ArtideckInstallEnvironment(ad.status, ad.loaded)
 	configurationFormRow(c, "运行环境", configurationDeviceForm, func() {
 		n.Text(c, envSummary).FillWidth().PaddingY(4).FontSize(12).FixedLineHeight(20).TextAlign(n.End).Selectable()
 	}, true)
@@ -441,7 +440,7 @@ func (v *View) deviceArtideckUninstalled(c *n.Context, t *n.Theme, key string, s
 		if ad.installing {
 			n.Row(c).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Baseline).Gap(8).Children(func() {
 				statusDot(c, "正在目标设备上安装", n.Font{Family: t.Font, Size: 12, Weight: 400}, t.Success, true)
-				n.Text(c, "正在目标设备上安装 Artideck 并配置回调 Hook…").FontSize(12).TextColor(t.TextMuted)
+				n.Text(c, "正在目标设备上安装 Artideck…").FontSize(12).TextColor(t.TextMuted)
 			})
 		} else if ad.notice != "" {
 			n.Row(c).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Center).Children(func() {

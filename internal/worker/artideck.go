@@ -118,13 +118,18 @@ func lookPathExpanded(names ...string) string {
 }
 
 func runArtideckCmd(ctx context.Context, dir, bin string, args ...string) (string, error) {
+	cmd := artideckCommand(ctx, dir, bin, args...)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func artideckCommand(ctx context.Context, dir, bin string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	cmd.Env = artideckExpandedEnv()
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	return cmd
 }
 
 func parseNodeVersionOK(raw string) (string, bool) {
@@ -176,15 +181,6 @@ func readArtideckServerInfo() (artideckServerInfo, string, bool) {
 	return info, key, alive
 }
 
-func hasArtideckHookBinary() bool {
-	root := artideckHomeDir()
-	if root == "" {
-		return false
-	}
-	matches, _ := filepath.Glob(filepath.Join(root, "hook", "*", "adeck-hook"))
-	return len(matches) > 0
-}
-
 func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 	var st protocol.ArtideckStatus
 	ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
@@ -201,19 +197,28 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 		st.Installed = true
 		st.CLIPath = cli
 		if out, err := runArtideckCmd(ctx, "", cli, "--version"); err == nil {
-			st.CLIVersion = strings.TrimSpace(strings.TrimPrefix(strings.Fields(out)[len(strings.Fields(out))-1], "v"))
+			if fields := strings.Fields(out); len(fields) != 0 {
+				st.CLIVersion = strings.TrimPrefix(fields[len(fields)-1], "v")
+			}
 		}
 		if out, err := runArtideckCmd(ctx, "", cli, "config", "--json"); err == nil {
 			var cfg struct {
 				Data struct {
-					AutoPublish string `json:"autoPublish"`
-					Effective   string `json:"effective"`
+					AutoPublish json.RawMessage `json:"autoPublish"`
+					Effective   json.RawMessage `json:"effective"`
 				} `json:"data"`
 			}
 			if json.Unmarshal([]byte(out), &cfg) == nil {
-				st.AutoPublish = cfg.Data.Effective == "on" || cfg.Data.AutoPublish == "on"
+				value := cfg.Data.Effective
+				if len(value) == 0 || string(value) == "null" {
+					value = cfg.Data.AutoPublish
+				}
+				st.AutoPublish = string(value) == "true" || string(value) == `"on"`
 			}
 		}
+		inspectArtideckCallbacks(ctx, cli, &st)
+	} else if st.NodeOK {
+		st.InstallTargets = artideckInstallTargets(ctx)
 	}
 
 	if info, _, alive := readArtideckServerInfo(); alive {
@@ -227,15 +232,6 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 	}
 	st.AgentBrowser = lookPathExpanded("agent-browser") != ""
 
-	// Report which harnesses have active callback wakeups in Shioji.
-	// Codex uses built-in desktopBridge; Claude Code & Antigravity use HostCallback + adeck-hook.
-	hookReady := hasArtideckHookBinary()
-	if st.Installed {
-		st.HookHarnesses = append(st.HookHarnesses, "Codex")
-		if hookReady {
-			st.HookHarnesses = append(st.HookHarnesses, "Claude Code", "Antigravity")
-		}
-	}
 	return st, nil
 }
 
@@ -671,53 +667,65 @@ func encodeArtideckPreviewJPEG(path string, maxWidth int) string {
 }
 
 func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.ArtideckInstallResult, error) {
+	if !s.artideckInstallMu.TryLock() {
+		return protocol.ArtideckInstallResult{}, errors.New("此设备正在安装或更新 Artideck")
+	}
+	defer s.artideckInstallMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Minute)
 	defer cancel()
 
-	var cmdDesc string
-	var out string
-	var err error
+	var bin string
+	var args []string
+	var command string
 	if in.Update {
-		cli := lookPathExpanded("adeck", "ryugi")
-		if cli == "" {
+		bin = lookPathExpanded("adeck", "ryugi")
+		if bin == "" {
 			return protocol.ArtideckInstallResult{}, errors.New("未找到已安装的 adeck CLI")
 		}
-		cmdDesc = "adeck update"
-		out, err = runArtideckCmd(ctx, "", cli, "update")
+		args = []string{"update"}
+		command = "adeck"
 	} else {
-		npx := lookPathExpanded("npx")
-		if npx == "" {
+		bin = lookPathExpanded("npx")
+		if bin == "" {
 			return protocol.ArtideckInstallResult{}, errors.New("未找到 Node.js / npx（要求 Node.js ≥ 20.12），请先安装 Node.js")
 		}
 		mode := strings.TrimSpace(in.Mode)
 		if mode != "full" {
 			mode = "artifacts"
 		}
-		args := []string{"-y", "artideck", "install", "--mode", mode}
-		if len(in.Harnesses) > 0 {
-			args = append(args, "--harness", strings.Join(in.Harnesses, ","))
-		} else {
-			args = append(args, "--harness", "codex,claude-code,agy")
+		targets := in.Harnesses
+		if len(targets) == 0 {
+			for _, target := range artideckInstallTargets(ctx) {
+				targets = append(targets, target.ID)
+			}
 		}
-		cmdDesc = "npx " + strings.Join(args, " ")
-		out, err = runArtideckCmd(ctx, "", npx, args...)
+		if len(targets) == 0 {
+			targets = []string{"none"}
+		}
+		args = []string{"-y", "artideck", "install", "--mode", mode, "--harness", strings.Join(targets, ",")}
+		command = "npx"
 	}
 
-	// Enforce Shioji's local-first rule: keep auto-publish off after installation.
-	if err == nil {
-		if cli := lookPathExpanded("adeck", "ryugi"); cli != "" {
-			_, _ = runArtideckCmd(ctx, "", cli, "config", "--auto-publish", "off")
-		}
+	cmdDesc := command + " " + strings.Join(args, " ")
+	report, output, err := runArtideckReport(ctx, bin, append(args, "--json")...)
+	// Even a partial install may have written the CLI.
+	if cli := lookPathExpanded("adeck", "ryugi"); cli != "" {
+		_, _ = runArtideckCmd(ctx, "", cli, "config", "--auto-publish", "off")
 	}
 
 	st, _ := s.artideckStatus()
 	res := protocol.ArtideckInstallResult{
 		Status:  st,
 		Command: cmdDesc,
-		Log:     trimTail(out, 4000),
+		Log:     trimTail(output, 4000),
 	}
 	if err != nil {
-		return res, fmt.Errorf("Artideck 安装失败：%s", firstNonEmptyLine(out, err.Error()))
+		action := "安装"
+		if in.Update {
+			action = "更新"
+		}
+		return res, fmt.Errorf("Artideck %s失败：%s", action, report.failure(output, err))
 	}
 	return res, nil
 }

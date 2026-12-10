@@ -3,6 +3,7 @@ module shioji
 go 1.27.3
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v0.11.1
 	github.com/google/uuid v1.6.0

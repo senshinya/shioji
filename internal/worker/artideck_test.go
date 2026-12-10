@@ -29,6 +29,9 @@ case "$1" in
   config)
     echo '{"schema":"ryugi.cli/v1","data":{"autoPublish":"off","effective":"off"}}'
     ;;
+  doctor)
+    echo '{"schema":"ryugi.cli/v1","command":"doctor","data":{"checks":[{"component":"agy","status":"ok"},{"component":"agy hook","status":"ok"},{"component":"codex","status":"attention"},{"component":"codex hook","status":"ok"},{"component":"claude-code hook","status":"ok"}]}}'
+    ;;
   start)
     echo "Server: RUNNING · reused"
     echo "Open: http://127.0.0.1:27319/artboard/ABC123?key=secret-key-xyz"
@@ -102,8 +105,8 @@ esac
 	if !st.Installed || st.CLIVersion != "1.120.4" || !st.HubRunning || st.HubPort != 27319 || st.AutoPublish {
 		t.Fatalf("unexpected artideckStatus: %+v", st)
 	}
-	if len(st.HookHarnesses) != 3 {
-		t.Fatalf("expected 3 hook harnesses, got %v", st.HookHarnesses)
+	if strings.Join(st.HookHarnesses, ",") != "Antigravity" {
+		t.Fatalf("only verified native registration and hook should count, got %v", st.HookHarnesses)
 	}
 
 	// 2. List must discover the artboard, modules, pending choice count, and unread comment count.
@@ -137,6 +140,93 @@ esac
 	}
 	if prev.Port != 27319 || prev.Key != "secret-key-xyz" || prev.Path != "/preview/web" {
 		t.Fatalf("unexpected preview result: %+v", prev)
+	}
+}
+
+func TestArtideckInstallSelectsAvailableHarnessesAndPreservesExistingPlugin(t *testing.T) {
+	for _, tc := range []struct {
+		name, want                 string
+		codex, claude, agy, preset bool
+	}{
+		{name: "all present", want: "codex,claude-code,agy", codex: true, claude: true, agy: true},
+		{name: "no Codex", want: "claude-code,agy", claude: true, agy: true},
+		{name: "no Claude Code", want: "codex,agy", codex: true, agy: true},
+		{name: "no Antigravity", want: "codex,claude-code", codex: true, claude: true},
+		{name: "only Codex", want: "codex", codex: true},
+		{name: "only Claude Code", want: "claude-code", claude: true},
+		{name: "only Antigravity", want: "agy", agy: true},
+		{name: "no Agent", want: "none"},
+		{name: "existing Codex plugin", want: "agy", codex: true, agy: true, preset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("PATH", "/usr/bin:/bin")
+			bin := filepath.Join(home, ".local", "bin")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for name, available := range map[string]bool{"codex": tc.codex, "claude": tc.claude, "agy": tc.agy} {
+				script := "#!/bin/sh\nexit 127\n"
+				if available {
+					script = "#!/bin/sh\nexit 0\n"
+				}
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, script := range map[string]string{
+				"adeck": `if [ "$1" = "--version" ]; then echo 'artideck 1.139.1'; fi`,
+				"npx": `printf '%s\n' "$*" > "$HOME/install-args"
+echo '{"schema":"ryugi.cli/v1","command":"install","outcome":"success","data":{}}'`,
+			} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.preset {
+				if err := os.Mkdir(filepath.Join(home, ".codex"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[plugins.\"ryugi@ryugi-dev\"]\nenabled = true\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv := &Server{ctx: t.Context()}
+			if _, err := srv.artideckInstall(protocol.ArtideckInstallInput{Mode: "artifacts"}); err != nil {
+				t.Fatal(err)
+			}
+			args, err := os.ReadFile(filepath.Join(home, "install-args"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(args), "--harness "+tc.want+" ") {
+				t.Fatalf("wanted targets %q, got args: %s", tc.want, args)
+			}
+		})
+	}
+}
+
+func TestArtideckInstallReportsTargetFailureInsteadOfProgress(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	bin := filepath.Join(h, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo 'Detecting installed CLI integrations' >&2
+echo '{"schema":"ryugi.cli/v1","command":"install","outcome":"partial","data":{"targets":[{"harness":"agy","status":"failed","error":"Native registration rejected"}]}}'
+exit 5
+`
+	if err := os.WriteFile(filepath.Join(bin, "npx"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{ctx: t.Context()}
+	_, err := srv.artideckInstall(protocol.ArtideckInstallInput{Harnesses: []string{"agy"}})
+	if err == nil || !strings.Contains(err.Error(), "Native registration rejected") {
+		t.Fatalf("expected the actual target failure, got %v", err)
 	}
 }
 

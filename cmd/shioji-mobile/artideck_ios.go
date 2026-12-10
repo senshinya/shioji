@@ -256,13 +256,14 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 			mygo.RunOnMain(func() {
 				st.installing = false
 				st.status = protocol.ArtideckStatus{
-					Installed:     true,
-					CLIVersion:    "1.120.4",
-					NodeVersion:   "v22.14.0",
-					NodeOK:        true,
-					HubRunning:    true,
-					HubPort:       27319,
-					HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+					Installed:        true,
+					CLIVersion:       "1.120.4",
+					NodeVersion:      "v22.14.0",
+					NodeOK:           true,
+					HubRunning:       true,
+					HubPort:          27319,
+					HookHarnesses:    []string{"Codex", "Claude Code", "Antigravity"},
+					CallbacksChecked: true,
 				}
 				st.notice = "Artideck 安装完成"
 				if w != nil {
@@ -301,6 +302,7 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 				st.status = res.Status
 			}
 			if err != nil {
+				a.refreshMobileArtideckStatus(w)
 				st.error = err.Error()
 			} else if update {
 				st.notice = "Artideck 已更新"
@@ -419,10 +421,7 @@ func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 						w.Invalidate()
 					}
 				})
-				envText := "未检测到 Node.js（需要 ≥ 20.12）"
-				if st.status.NodeVersion != "" {
-					envText = "Node.js " + st.status.NodeVersion
-				}
+				envText := app.ArtideckInstallEnvironment(st.status, st.loaded)
 				mobileMetadataField(c, "运行环境", envText, "")
 				return
 			}
@@ -437,9 +436,9 @@ func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 			if st.status.HubRunning {
 				hubText = "运行中"
 			}
-			hooks := "未检测到 Hook"
-			if len(st.status.HookHarnesses) > 0 {
-				hooks = strings.Join(st.status.HookHarnesses, " · ")
+			hooks := app.ArtideckCallbackSummary(st.status)
+			if !a.model.Connected && !st.previewMode {
+				hooks = "连接设备后核验"
 			}
 			mobileMetadataField(c, "版本", ver, "")
 			mobileMetadataField(c, "本地服务", hubText, "")
@@ -856,25 +855,27 @@ func (a *mobileApp) openArtideckPreviewBoard(board string) bool {
 		a.openDeviceArtideck(a.home)
 	case "artideck-device-installed":
 		st.status = protocol.ArtideckStatus{
-			Installed:     true,
-			CLIVersion:    "1.120.4",
-			NodeVersion:   "v22.14.0",
-			NodeOK:        true,
-			HubRunning:    true,
-			HubPort:       27319,
-			HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+			Installed:        true,
+			CLIVersion:       "1.120.4",
+			NodeVersion:      "v22.14.0",
+			NodeOK:           true,
+			HubRunning:       true,
+			HubPort:          27319,
+			HookHarnesses:    []string{"Codex", "Claude Code", "Antigravity"},
+			CallbacksChecked: true,
 		}
 		a.openDeviceArtideck(a.home)
 	default: // "artideck-chat"
 		st.status = protocol.ArtideckStatus{
-			Installed:     true,
-			CLIVersion:    "1.120.4",
-			NodeVersion:   "v22.14.0",
-			NodeOK:        true,
-			HubRunning:    true,
-			HubPort:       27319,
-			HubURLHost:    "10.75.224.28",
-			HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+			Installed:        true,
+			CLIVersion:       "1.120.4",
+			NodeVersion:      "v22.14.0",
+			NodeOK:           true,
+			HubRunning:       true,
+			HubPort:          27319,
+			HubURLHost:       "10.75.224.28",
+			HookHarnesses:    []string{"Codex", "Claude Code", "Antigravity"},
+			CallbacksChecked: true,
 		}
 		now := time.Now().UTC()
 		started := now.Add(-18 * time.Second)

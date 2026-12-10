@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,6 +16,88 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
+
+func TestCommandReconnectPublishesNewWorkerProtocolWithoutDroppingDevice(t *testing.T) {
+	for _, versions := range [][2]int{{70, 73}, {72, 73}, {73, 74}, {74, 73}} {
+		t.Run(fmt.Sprintf("%d-to-%d", versions[0], versions[1]), func(t *testing.T) {
+			checkCommandReconnectWorkerProtocol(t, versions[0], versions[1])
+		})
+	}
+}
+
+func checkCommandReconnectWorkerProtocol(t *testing.T, before, after int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	var upgraded atomic.Bool
+	c := NewController("")
+	c.Dial = func(context.Context) (net.Conn, error) {
+		client, worker := net.Pipe()
+		minor := before
+		if upgraded.Load() {
+			minor = after
+		}
+		go func() {
+			defer worker.Close()
+			stop := context.AfterFunc(ctx, func() { worker.Close() })
+			defer stop()
+			codec := protocol.NewCodec(worker, worker)
+			var hello protocol.Frame
+			if codec.Read(&hello) != nil ||
+				codec.Write(protocol.Frame{Type: "welcome", Major: protocol.Major, Minor: minor, Nonce: hello.Nonce,
+					DeviceID: "device", Epoch: domain.NewID(), Generation: "persisted"}) != nil {
+				return
+			}
+			for {
+				var f protocol.Frame
+				if codec.Read(&f) != nil {
+					return
+				}
+				switch f.Method {
+				case "snapshot":
+					result(codec, f, domain.Snapshot{DeviceID: "device", Generation: "persisted"})
+				case "readiness":
+					result(codec, f, domain.Readiness{State: "ready"})
+				case "events":
+					result(codec, f, protocol.EventPage{Generation: "persisted"})
+				case "events.watch":
+					<-ctx.Done()
+					return
+				case "probe":
+					if minor == before {
+						upgraded.Store(true)
+						return
+					}
+					result(codec, f, true)
+				}
+			}
+		}()
+		return client, nil
+	}
+	go c.Run(ctx)
+	m := NewModel()
+	wait := func(ready func() bool) {
+		t.Helper()
+		for !ready() {
+			select {
+			case u := <-c.Updates:
+				u(m)
+			case <-ctx.Done():
+				t.Fatal("controller did not reach the expected state")
+			}
+		}
+	}
+	wait(func() bool { return m.Connected && m.ConnectionEpoch != "" && m.Readiness.State == "ready" })
+	epoch := m.ConnectionEpoch
+	var repaired bool
+	if !c.Do(Job{Method: "probe", ConnectionEpoch: epoch, Apply: func(*Model, json.RawMessage, error) { repaired = true }}) {
+		t.Fatal("command was not accepted")
+	}
+	wait(func() bool { return repaired })
+	if m.WorkerMinor != after || !m.Connected || m.ConnectionEpoch != epoch {
+		t.Fatalf("repaired device reported minor=%d, connected=%v, same epoch=%v", m.WorkerMinor, m.Connected, m.ConnectionEpoch == epoch)
+	}
+}
 
 func TestControllerReconnectPreservesStandaloneOperationError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

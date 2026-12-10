@@ -1383,12 +1383,17 @@ func (c *Controller) Run(ctx context.Context) {
 		if err != nil {
 			return false
 		}
+		previousMinor := client.Minor
 		client.Close()
 		if clientCancel != nil {
 			clientCancel()
 			clientCancel = nil
 		}
 		client = next
+		if minor := next.Minor; minor != previousMinor {
+			c.lanePool.closeAll()
+			c.post(func(m *Model) { m.WorkerMinor = minor })
+		}
 		return true
 	}
 	checkReceipts := func() {
