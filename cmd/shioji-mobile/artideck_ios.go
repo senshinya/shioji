@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -23,6 +26,12 @@ import (
 	uiassets "shioji/internal/ui/assets"
 )
 
+const (
+	maxMobileArtideckPreviews  = 32
+	maxMobileArtideckThumbs    = 48
+	maxMobileArtideckSnapshots = 32
+)
+
 type mobileArtideckThumb struct {
 	loading   bool
 	loaded    bool
@@ -31,6 +40,7 @@ type mobileArtideckThumb struct {
 }
 
 type mobileArtideckState struct {
+	connKey       string
 	epoch         string
 	loaded        bool
 	loading       bool
@@ -43,6 +53,8 @@ type mobileArtideckState struct {
 	listLoaded    bool
 	listLoading   bool
 	listWorkspace string
+	listSession   string
+	listSeq       uint64
 	items         []protocol.ArtideckArtifact
 	previews      map[string]ui.ImageSource
 	thumbs        map[string]*mobileArtideckThumb
@@ -52,16 +64,70 @@ type mobileArtideckState struct {
 	previewURL    string
 }
 
+func (a *mobileApp) artideckConnKey() string {
+	if a.model.ActiveConnection != "" {
+		return a.model.ActiveConnection
+	}
+	if a.model.Snapshot.DeviceID != "" {
+		return a.model.Snapshot.DeviceID
+	}
+	if a.controller != nil && a.controller.ExpectedDeviceID != "" {
+		return a.controller.ExpectedDeviceID
+	}
+	return "default"
+}
+
+func (a *mobileApp) artideckDeviceID() string {
+	if a.model.Snapshot.DeviceID != "" {
+		return a.model.Snapshot.DeviceID
+	}
+	if a.controller != nil {
+		return a.controller.ExpectedDeviceID
+	}
+	return ""
+}
+
 func (a *mobileApp) artideckState() *mobileArtideckState {
 	if a.artideck == nil {
 		a.artideck = &mobileArtideckState{mode: "仅 Artifacts"}
 	}
-	if !a.artideck.previewMode && a.model.ConnectionEpoch != "" && a.artideck.epoch != a.model.ConnectionEpoch {
+	if a.artideck.previewMode {
+		return a.artideck
+	}
+	connKey := a.artideckConnKey()
+	if a.artideck.connKey != "" && a.artideck.connKey != connKey {
+		a.artideck.connKey = connKey
 		a.artideck.epoch = a.model.ConnectionEpoch
 		a.artideck.loaded = false
 		a.artideck.loading = false
+		a.artideck.installing = false
+		a.artideck.busy = false
+		a.artideck.status = protocol.ArtideckStatus{}
 		a.artideck.listLoaded = false
 		a.artideck.listLoading = false
+		a.artideck.listWorkspace = ""
+		a.artideck.listSession = ""
+		a.artideck.listSeq++
+		a.artideck.items = nil
+		a.artideck.previews = nil
+		a.artideck.thumbs = nil
+		a.artideck.snapMu.Lock()
+		a.artideck.snapshots = nil
+		a.artideck.snapMu.Unlock()
+		a.artideck.error = ""
+		a.artideck.notice = ""
+		return a.artideck
+	}
+	a.artideck.connKey = connKey
+	if a.model.ConnectionEpoch != "" && a.artideck.epoch != a.model.ConnectionEpoch {
+		a.artideck.epoch = a.model.ConnectionEpoch
+		a.artideck.loaded = false
+		a.artideck.loading = false
+		a.artideck.installing = false
+		a.artideck.busy = false
+		a.artideck.listLoaded = false
+		a.artideck.listLoading = false
+		a.artideck.listSeq++
 		a.artideck.error = ""
 	}
 	return a.artideck
@@ -77,8 +143,16 @@ func (st *mobileArtideckState) decodeBase64(key, b64 string) ui.ImageSource {
 	if cached, ok := st.previews[key]; ok {
 		return cached
 	}
+	if len(st.previews) >= maxMobileArtideckPreviews {
+		clear(st.previews)
+	}
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
+		st.previews[key] = nil
+		return nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
 		st.previews[key] = nil
 		return nil
 	}
@@ -95,7 +169,7 @@ func (st *mobileArtideckState) decodeBase64(key, b64 string) ui.ImageSource {
 	return src
 }
 
-func (a *mobileApp) resolveMobileArtideckThumb(workspaceID string, lk app.ArtideckLinkMatch, meta *protocol.ArtideckArtifact, dark bool) ui.ImageSource {
+func (a *mobileApp) resolveMobileArtideckThumb(session domain.Session, lk app.ArtideckLinkMatch, meta *protocol.ArtideckArtifact, dark bool) ui.ImageSource {
 	st := a.artideckState()
 	if st.previewMode && lk.Kind == "artboard" {
 		return uiassets.ArtideckShowcaseImage("artboard", dark)
@@ -104,7 +178,8 @@ func (a *mobileApp) resolveMobileArtideckThumb(workspaceID string, lk app.Artide
 	if dark {
 		mode = "dark"
 	}
-	snapKey := lk.Path + "|" + mode
+	scope := st.connKey + "|" + session.WorkspaceID + "|" + session.ID
+	snapKey := scope + "|" + lk.Path + "|" + lk.Page + "|" + mode
 	st.snapMu.Lock()
 	if img := st.snapshots[snapKey]; img != nil {
 		st.snapMu.Unlock()
@@ -116,14 +191,19 @@ func (a *mobileApp) resolveMobileArtideckThumb(workspaceID string, lk app.Artide
 		if st.thumbs == nil {
 			st.thumbs = map[string]*mobileArtideckThumb{}
 		}
-		ts := st.thumbs[lk.Path]
+		if len(st.thumbs) >= maxMobileArtideckThumbs {
+			clear(st.thumbs)
+		}
+		tKey := scope + "|" + lk.Path
+		ts := st.thumbs[tKey]
 		if ts == nil {
 			ts = &mobileArtideckThumb{}
-			st.thumbs[lk.Path] = ts
+			st.thumbs[tKey] = ts
 		}
 		if !ts.loaded && !ts.loading && !st.previewMode && a.controller != nil && a.model.Connected && a.model.WorkerMinor >= protocol.ArtideckMinor {
 			ts.loading = true
 			epoch := a.model.ConnectionEpoch
+			connKey := st.connKey
 			artifact := ""
 			if meta != nil {
 				artifact = meta.Artifact
@@ -132,12 +212,14 @@ func (a *mobileApp) resolveMobileArtideckThumb(workspaceID string, lk app.Artide
 				ConnectionID: a.model.ActiveConnection,
 				Method:       "artideck.thumbnail",
 				Input: protocol.ArtideckThumbQuery{
-					WorkspaceID: workspaceID,
+					WorkspaceID: session.WorkspaceID,
+					SessionID:   session.ID,
 					Artifact:    artifact,
 					Path:        lk.Path,
 				},
 				Apply: func(_ *app.Model, body json.RawMessage, err error) {
-					if a.model.ConnectionEpoch != epoch {
+					if a.model.ConnectionEpoch != epoch || a.artideckConnKey() != connKey {
+						ts.loading = false
 						return
 					}
 					ts.loading = false
@@ -160,13 +242,13 @@ func (a *mobileApp) resolveMobileArtideckThumb(workspaceID string, lk app.Artide
 			b64 = ts.darkJPEG
 		}
 		if b64 != "" {
-			if bmp := st.decodeBase64("hub|"+lk.Path+"|"+mode, b64); bmp != nil {
+			if bmp := st.decodeBase64("hub|"+tKey+"|"+mode, b64); bmp != nil {
 				return bmp
 			}
 		}
 	}
 	if meta != nil && meta.PreviewJPEG != "" {
-		return st.decodeBase64(meta.Artifact+"|"+meta.ModifiedAt, meta.PreviewJPEG)
+		return st.decodeBase64(scope+"|"+meta.Artifact+"|"+meta.ModifiedAt, meta.PreviewJPEG)
 	}
 	return nil
 }
@@ -177,13 +259,14 @@ func (a *mobileApp) refreshMobileArtideckStatus(w *mygo.Window) {
 		return
 	}
 	epoch := a.model.ConnectionEpoch
+	connKey := st.connKey
 	st.loading = true
 	st.error = ""
 	if !a.controller.Do(app.Job{
 		ConnectionID: a.model.ActiveConnection,
 		Method:       "artideck.status",
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if a.model.ConnectionEpoch != epoch {
+			if a.model.ConnectionEpoch != epoch || a.artideckConnKey() != connKey {
 				return
 			}
 			st.loading = false
@@ -205,23 +288,35 @@ func (a *mobileApp) refreshMobileArtideckStatus(w *mygo.Window) {
 	}
 }
 
-func (a *mobileApp) ensureMobileArtideckList(workspaceID string) {
+func (a *mobileApp) ensureMobileArtideckList(session domain.Session) {
 	st := a.artideckState()
-	if st.previewMode || st.listLoading || a.controller == nil || !a.model.Connected || a.model.WorkerMinor < protocol.ArtideckMinor {
+	if st.previewMode || a.controller == nil || !a.model.Connected || a.model.WorkerMinor < protocol.ArtideckMinor {
 		return
 	}
-	if st.listLoaded && st.listWorkspace == workspaceID {
+	scopeChanged := st.listWorkspace != session.WorkspaceID || st.listSession != session.ID
+	if !scopeChanged && (st.listLoaded || st.listLoading) {
 		return
+	}
+	if scopeChanged {
+		st.items = nil
+		st.listLoaded = false
 	}
 	epoch := a.model.ConnectionEpoch
+	connKey := st.connKey
+	st.listSeq++
+	reqSeq := st.listSeq
 	st.listLoading = true
-	st.listWorkspace = workspaceID
+	st.listWorkspace = session.WorkspaceID
+	st.listSession = session.ID
 	if !a.controller.Do(app.Job{
 		ConnectionID: a.model.ActiveConnection,
 		Method:       "artideck.list",
-		Input:        protocol.ArtideckListQuery{WorkspaceID: workspaceID},
+		Input: protocol.ArtideckListQuery{
+			WorkspaceID: session.WorkspaceID,
+			SessionID:   session.ID,
+		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if a.model.ConnectionEpoch != epoch {
+			if st.listSeq != reqSeq || a.model.ConnectionEpoch != epoch || a.artideckConnKey() != connKey {
 				return
 			}
 			st.listLoading = false
@@ -277,6 +372,7 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 		return
 	}
 	epoch := a.model.ConnectionEpoch
+	connKey := st.connKey
 	st.installing = true
 	st.error = ""
 	st.notice = ""
@@ -292,7 +388,7 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 			Update: update,
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if a.model.ConnectionEpoch != epoch {
+			if a.model.ConnectionEpoch != epoch || a.artideckConnKey() != connKey {
 				return
 			}
 			st.installing = false
@@ -301,13 +397,23 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 			if len(body) > 0 && json.Unmarshal(body, &res) == nil {
 				st.status = res.Status
 			}
-			if err != nil {
-				a.refreshMobileArtideckStatus(w)
-				st.error = err.Error()
+			if err != nil || res.Error != "" {
+				if err != nil {
+					a.refreshMobileArtideckStatus(w)
+					st.error = err.Error()
+				} else {
+					st.error = res.Error
+				}
 			} else if update {
 				st.notice = "Artideck 已更新"
+				if res.Warning != "" {
+					st.notice += "（" + res.Warning + "）"
+				}
 			} else {
 				st.notice = "Artideck 安装完成"
+				if res.Warning != "" {
+					st.notice += "（" + res.Warning + "）"
+				}
 			}
 			if w != nil {
 				w.Invalidate()
@@ -332,6 +438,7 @@ func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
 		return
 	}
 	epoch := a.model.ConnectionEpoch
+	connKey := st.connKey
 	st.busy = true
 	st.error = ""
 	if !a.controller.Do(app.Job{
@@ -339,7 +446,7 @@ func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
 		Method:       "artideck.config",
 		Input:        protocol.ArtideckConfigInput{AutoPublish: &on},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if a.model.ConnectionEpoch != epoch {
+			if a.model.ConnectionEpoch != epoch || a.artideckConnKey() != connKey {
 				return
 			}
 			st.busy = false
@@ -507,16 +614,18 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 		return
 	}
 	st := a.artideckState()
-	a.ensureMobileArtideckList(session.WorkspaceID)
+	a.ensureMobileArtideckList(session)
 	p := palette(c)
 	dark := c.Theme().Dark
 
 	var meta *protocol.ArtideckArtifact
-	for i := range st.items {
-		it := &st.items[i]
-		if it.ArtifactID == lk.ArtifactID || it.Path == lk.Path {
-			meta = it
-			break
+	if st.listWorkspace == session.WorkspaceID && (st.previewMode || st.listSession == session.ID) {
+		for i := range st.items {
+			it := &st.items[i]
+			if it.ArtifactID == lk.ArtifactID || it.Path == lk.Path {
+				meta = it
+				break
+			}
 		}
 	}
 	title := lk.Kind + "/" + lk.ArtifactID
@@ -538,6 +647,8 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 		summary = meta.Summary
 		if meta.CheckState == "clean" {
 			checkLabel = "CLEAN"
+		} else if meta.CheckState == "issues" {
+			checkLabel = "有告警"
 		}
 		if meta.PendingChoices > 0 {
 			badgeParts = append(badgeParts, fmt.Sprintf("%d 待选", meta.PendingChoices))
@@ -549,19 +660,19 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 			badgeParts = append(badgeParts, fmt.Sprintf("%d 评论", meta.UnreadComments))
 		}
 	}
-	thumb = a.resolveMobileArtideckThumb(session.WorkspaceID, lk, meta, dark)
+	thumb = a.resolveMobileArtideckThumb(session, lk, meta, dark)
 	badge := strings.Join(badgeParts, " · ")
 
 	openCard := func() {
 		if st.previewMode && st.previewURL != "" {
-			a.openMobileArtideckWebPage(parent, title, st.previewURL, session.WorkspaceID, lk.Path, lk.Page)
+			a.openMobileArtideckWebPage(parent, title, st.previewURL, session, lk.Path, lk.Page)
 			return
 		}
 		if lk.Cloud {
-			a.openMobileArtideckWebPage(parent, title, lk.DisplayURL, "", "", "")
+			a.openMobileArtideckWebPage(parent, title, lk.DisplayURL, domain.Session{}, "", "")
 			return
 		}
-		a.openMobileArtideckWebPage(parent, title, "", session.WorkspaceID, lk.Path, lk.Page)
+		a.openMobileArtideckWebPage(parent, title, "", session, lk.Path, lk.Page)
 	}
 
 	btn := ui.ButtonBase(c.Key("m-art-card:"+slotKey)).FillWidth().MaxWidth(440).Radius(12).
@@ -582,7 +693,11 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Children(func() {
 						ui.Text(c, subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine()
 						if checkLabel != "" {
-							ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(p.active).SingleLine()
+							checkColor := p.active
+							if checkLabel != "CLEAN" {
+								checkColor = p.warning
+							}
+							ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).SingleLine()
 						}
 						if badge != "" {
 							ui.Text(c, badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).SingleLine()
@@ -603,7 +718,11 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Children(func() {
 					ui.Text(c, subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 					if checkLabel != "" {
-						ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(p.active).Shrink(0)
+						checkColor := p.active
+						if checkLabel != "CLEAN" {
+							checkColor = p.warning
+						}
+						ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).Shrink(0)
 					}
 					if badge != "" {
 						ui.Text(c, badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).Shrink(0)
@@ -641,18 +760,26 @@ func (a *mobileApp) tryOpenMobileArtideckLink(parent *mygo.Window, source domain
 		return false
 	}
 	if st.previewMode && st.previewURL != "" {
-		a.openMobileArtideckWebPage(parent, "Shioji × Artideck 深度整合方案", st.previewURL, source.WorkspaceID, match.Path, match.Page)
+		a.openMobileArtideckWebPage(parent, "Shioji × Artideck 深度整合方案", st.previewURL, source, match.Path, match.Page)
 		return true
 	}
 	if match.Cloud {
-		a.openMobileArtideckWebPage(parent, "Artideck", match.DisplayURL, "", "", "")
+		a.openMobileArtideckWebPage(parent, "Artideck", match.DisplayURL, domain.Session{}, "", "")
 		return true
 	}
-	a.openMobileArtideckWebPage(parent, match.Kind+"/"+match.ArtifactID, "", source.WorkspaceID, match.Path, match.Page)
+	a.openMobileArtideckWebPage(parent, match.Kind+"/"+match.ArtifactID, "", source, match.Path, match.Page)
 	return true
 }
 
-func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, directURL, workspaceID, path, page string) {
+func mobileArtideckOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
+func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, directURL string, session domain.Session, path, page string) {
 	proxyURL := directURL
 	loading := directURL == ""
 	errText := ""
@@ -661,6 +788,11 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 
 	var w *mygo.Window
 	snapTaken := false
+	var closed atomic.Bool
+	snapCtx, snapCancel := context.WithCancel(context.Background())
+	connKey := a.artideckConnKey()
+	st := a.artideckState()
+
 	w = a.page(title, func(c *ui.Context) {
 		dark := c.Theme().Dark
 		ui.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
@@ -677,33 +809,47 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 				return
 			}
 			if w != nil && wv == nil {
+				wvSession := mygo.NewEphemeralSession()
 				created, err := w.NewWebView(mygo.WebViewOptions{
 					URL: proxyURL,
 					Page: mygo.PageOptions{
 						Untrusted: true,
+						Session:   wvSession,
 					},
 				})
 				if err != nil {
 					errText = "无法创建内嵌视图：" + err.Error()
 					return
 				}
+				allowedOrigin := mobileArtideckOrigin(proxyURL)
+				created.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+					if allowedOrigin != "" && mobileArtideckOrigin(e.URL) != allowedOrigin {
+						e.PreventDefault()
+					}
+				})
 				wv = created
 				loadedURL = proxyURL
 				if !snapTaken && path != "" {
 					snapTaken = true
 					capturedWV := created
-					st := a.artideckState()
 					mode := "light"
 					if dark {
 						mode = "dark"
 					}
+					snapKey := connKey + "|" + session.WorkspaceID + "|" + session.ID + "|" + path + "|" + page + "|" + mode
 					go func() {
-						time.Sleep(1800 * time.Millisecond)
-						if wv != capturedWV {
+						timer := time.NewTimer(1800 * time.Millisecond)
+						defer timer.Stop()
+						select {
+						case <-snapCtx.Done():
+							return
+						case <-timer.C:
+						}
+						if closed.Load() || snapCtx.Err() != nil {
 							return
 						}
 						pngBytes, err := capturedWV.CapturePage()
-						if err != nil || len(pngBytes) == 0 {
+						if err != nil || len(pngBytes) == 0 || closed.Load() || snapCtx.Err() != nil {
 							return
 						}
 						src, _, err := image.Decode(bytes.NewReader(pngBytes))
@@ -722,11 +868,17 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 						dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
 						xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 						bmp := ui.NewBitmap(dst)
+						if closed.Load() || snapCtx.Err() != nil {
+							return
+						}
 						st.snapMu.Lock()
 						if st.snapshots == nil {
 							st.snapshots = map[string]ui.ImageSource{}
 						}
-						st.snapshots[path+"|"+mode] = bmp
+						if len(st.snapshots) >= maxMobileArtideckSnapshots {
+							clear(st.snapshots)
+						}
+						st.snapshots[snapKey] = bmp
 						st.snapMu.Unlock()
 						mygo.RunOnMain(a.refresh)
 					}()
@@ -741,6 +893,8 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 		})
 	})
 	w.OnClosed(func() {
+		closed.Store(true)
+		snapCancel()
 		if wv != nil {
 			wv.Destroy()
 			wv = nil
@@ -750,18 +904,20 @@ func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, direct
 
 	if directURL == "" && a.controller != nil {
 		epoch := a.model.ConnectionEpoch
+		ownerController := a.controller
 		a.controller.Do(app.Job{
 			ConnectionID: a.model.ActiveConnection,
 			Method:       "$artideck.open",
 			Input: app.ArtideckOpenInput{
 				ConnectionID: a.model.ActiveConnection,
-				DeviceID:     a.model.Snapshot.DeviceID,
-				WorkspaceID:  workspaceID,
+				DeviceID:     a.artideckDeviceID(),
+				WorkspaceID:  session.WorkspaceID,
+				SessionID:    session.ID,
 				Path:         path,
 				Page:         page,
 			},
 			Apply: func(_ *app.Model, body json.RawMessage, err error) {
-				if a.model.ConnectionEpoch != epoch {
+				if closed.Load() || a.controller != ownerController || a.model.ConnectionEpoch != epoch {
 					return
 				}
 				loading = false

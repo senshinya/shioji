@@ -101,11 +101,16 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
         let url = action.request.url
         let main = action.targetFrame?.isMainFrame ?? true
         // Links of schemes no web view loads (mailto:, tel:, other apps')
-        // go to the app the system has for them.
+        // go to the app the system has for them only if Go's navigation policy allows it.
         if let url, let scheme = url.scheme?.lowercased(), !WKWebView.handlesURLScheme(scheme),
            webView.configuration.urlSchemeHandler(forURLScheme: scheme) == nil, scheme != "about", scheme != "blob", scheme != "data" {
+            let user = action.navigationType == .linkActivated || action.navigationType == .formSubmitted
+            let allow = Go.answer(Event.willNavigate(id: id, url: url.absoluteString, mainFrame: main, userInitiated: user,
+                                                     unasked: false, reload: false)) { WillNavigateReply(&$0).allow } ?? false
             decisionHandler(.cancel)
-            UIApplication.shared.open(url)
+            if allow {
+                UIApplication.shared.open(url)
+            }
             return
         }
         let kind = action.navigationType

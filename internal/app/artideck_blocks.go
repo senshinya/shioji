@@ -70,24 +70,36 @@ func SplitArtideckReply(text string, final bool, status protocol.ArtideckStatus)
 	}
 	flushMD()
 
-	// Collect any mid-sentence Artideck links not already shown as in-place blocks.
+	// Collect any mid-sentence Artideck links not already shown as in-place blocks,
+	// skipping fenced code blocks so code examples never become clickable cards.
 	if final {
 		for _, blk := range blocks {
 			if blk.Markdown == "" {
 				continue
 			}
-			for _, raw := range inlineURLScanPattern.FindAllString(blk.Markdown, 8) {
-				raw = strings.TrimRight(raw, ".,;:!?。，；：")
-				m, ok := MatchArtideckLink(raw, status)
-				if !ok {
+			fence := false
+			for _, line := range strings.Split(blk.Markdown, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+					fence = !fence
 					continue
 				}
-				dedupeKey := m.Kind + ":" + m.ArtifactID
-				if seen[dedupeKey] {
+				if fence {
 					continue
 				}
-				seen[dedupeKey] = true
-				trailingInline = append(trailingInline, m)
+				for _, raw := range inlineURLScanPattern.FindAllString(line, 8) {
+					raw = strings.TrimRight(raw, ".,;:!?。，；：")
+					m, ok := MatchArtideckLink(raw, status)
+					if !ok {
+						continue
+					}
+					dedupeKey := m.Kind + ":" + m.ArtifactID
+					if seen[dedupeKey] {
+						continue
+					}
+					seen[dedupeKey] = true
+					trailingInline = append(trailingInline, m)
+				}
 			}
 		}
 	}

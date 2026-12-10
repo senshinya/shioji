@@ -415,3 +415,75 @@ func TestCmdScrollInsideArtideckStageDoesNotZoomApp(t *testing.T) {
 		t.Fatalf("expected Cmd+Scroll outside Artideck stage to zoom Shioji app, got %v", m.Preferences.InterfaceZoom)
 	}
 }
+
+func TestArtideckEpochReconnectUnlocksInstallAndStaleCallbacksDoNotPollute(t *testing.T) {
+	m := deviceUIModel()
+	m.DeviceStates["local"].WorkerMinor = protocol.ArtideckMinor
+	m.DeviceStates["local"].ConnectionEpoch = "epoch-1"
+	c := app.NewController("")
+	v := New(m, c, "")
+
+	// 1. Start install, then simulate reconnect changing ConnectionEpoch before install finishes.
+	v.installArtideck("local", false, nil)
+	instJob := welcomeJob(t, c, "artideck.install")
+	ad := v.artideckDeviceFor("local")
+	if !ad.installing {
+		t.Fatal("expected installing=true")
+	}
+	m.DeviceStates["local"].ConnectionEpoch = "epoch-2"
+	v.ensureArtideckStatusLoaded("local")
+	if ad.installing || ad.busy {
+		t.Fatalf("expected Epoch change to unlock installing/busy, got installing=%v busy=%v", ad.installing, ad.busy)
+	}
+	// Late callback from epoch-1 must not clobber epoch-2 state.
+	instJob.Apply(m, nil, nil)
+	if ad.notice != "" {
+		t.Fatalf("stale epoch-1 install callback polluted notice: %q", ad.notice)
+	}
+
+	// 2. Structured install failure (res.Error + res.Log) must surface error and open log.
+	v.installArtideck("local", false, nil)
+	instJob2 := welcomeJob(t, c, "artideck.install")
+	failBody, _ := json.Marshal(protocol.ArtideckInstallResult{
+		Command: "npx -y artideck install --mode artifacts --harness agy",
+		Log:     "stderr detail line",
+		Error:   "Artideck 安装失败：Native registration rejected",
+	})
+	instJob2.Apply(m, failBody, nil)
+	if ad.installing || ad.error != "Artideck 安装失败：Native registration rejected" || !ad.logOpen || ad.installLog != "stderr detail line" {
+		t.Fatalf("structured install failure not surfaced: err=%q logOpen=%v log=%q", ad.error, ad.logOpen, ad.installLog)
+	}
+
+	// 3. Stale $artideck.open callback must not overwrite a newer open target.
+	v.openArtideckTarget("s", "artboard/first", "artboard", "First", "/artboard/FIRST", "", true)
+	open1 := welcomeJob(t, c, "$artideck.open")
+	v.openArtideckTarget("s", "document/second", "document", "Second", "/document/SECOND", "", false)
+	open2 := welcomeJob(t, c, "$artideck.open")
+	body2, _ := json.Marshal(app.ArtideckOpenResult{ConnectionID: "local", ProxyURL: "http://127.0.0.1:41002/_shioji_auth?t=tok2&next=%2Fdocument%2FSECOND", ProxyPort: 41002, HubPort: 27319, Path: "/document/SECOND"})
+	open2.Apply(m, body2, nil)
+	body1, _ := json.Marshal(app.ArtideckOpenResult{ConnectionID: "local", ProxyURL: "http://127.0.0.1:41001/_shioji_auth?t=tok1&next=%2Fartboard%2FFIRST", ProxyPort: 41001, HubPort: 27319, Path: "/artboard/FIRST"})
+	open1.Apply(m, body1, nil)
+	stage := v.artideckStageFor()
+	if stage.path != "/document/SECOND" || stage.proxyPort != 41002 {
+		t.Fatalf("stale $artideck.open callback overwrote newer target: path=%q port=%d", stage.path, stage.proxyPort)
+	}
+
+	// 4. Old worker (Minor < ArtideckMinor) must NOT intercept Markdown Artideck links.
+	m.DeviceStates["local"].WorkerMinor = protocol.ArtideckMinor - 1
+	if v.tryOpenArtideckLink("http://127.0.0.1:27319/artboard/ABC123?key=k") {
+		t.Fatal("tryOpenArtideckLink must not intercept links when worker minor < ArtideckMinor")
+	}
+
+	// 5. Cloud card click opens DisplayURL directly without issuing $artideck.open.
+	m.DeviceStates["local"].WorkerMinor = protocol.ArtideckMinor
+	v.openArtideckCloudTarget("s", app.ArtideckLinkMatch{
+		Kind:       "cloud",
+		ArtifactID: "pub-42",
+		Path:       "/a/pub-42",
+		Cloud:      true,
+		DisplayURL: "https://artideck.dev/a/pub-42",
+	}, "Cloud Board")
+	if stage.kind != "cloud" || stage.proxyURL != "https://artideck.dev/a/pub-42" || stage.loading {
+		t.Fatalf("unexpected cloud stage state: %+v", stage)
+	}
+}

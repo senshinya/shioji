@@ -16,6 +16,10 @@ func commandLane(job Job) string {
 	switch job.Method {
 	case "artideck.status", "artideck.install", "artideck.config":
 		return "artideck:configuration"
+	case "artideck.hub.ensure", "artideck.preview.open":
+		return "artideck:runtime"
+	case "artideck.list", "artideck.thumbnail":
+		return "artideck:read"
 	case "conversation.list", "conversation.preview":
 		return "conversation:read"
 	case "git.status":
@@ -72,6 +76,16 @@ func commandTimeout(method string) time.Duration {
 	switch method {
 	case "artideck.install":
 		return 3*time.Minute + 20*time.Second
+	case "artideck.preview.open":
+		// Allow worker's 25s hub ensure + 15s preview open plus remote transport headroom.
+		return 50 * time.Second
+	case "artideck.hub.ensure":
+		// Allow worker's 25s hub startup plus remote transport headroom.
+		return 35 * time.Second
+	case "artideck.list":
+		return 20 * time.Second
+	case "artideck.thumbnail":
+		return 15 * time.Second
 	case "conversation.list", "conversation.preview":
 		// Allow the worker's 20-second read plus probe cleanup and transport time.
 		return 35 * time.Second

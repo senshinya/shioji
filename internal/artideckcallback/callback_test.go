@@ -1,4 +1,4 @@
-package harness
+package artideckcallback
 
 import (
 	"bytes"
@@ -10,17 +10,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"shioji/internal/harness"
 )
 
-func TestHostCallbackConfigDeliveryAndRetirement(t *testing.T) {
-	var received []IncomingMessage
+func TestCallbackConfigDeliveryScopeAndRetirement(t *testing.T) {
+	var received []harness.IncomingMessage
 	var replyErr error
-	b, err := StartHostCallback(HostCallbackConfig{
+	b, err := Start(Config{
 		AgentName:  "Claude Code",
 		SessionKey: "sess-1234",
 		OpPrefix:   "claude-callback:",
 		Identity:   func() (string, string) { return "sess-1234", "thread-abcd" },
-		OnMessage: func(_ context.Context, msg IncomingMessage) error {
+		OnMessage: func(_ context.Context, msg harness.IncomingMessage) error {
 			if replyErr != nil {
 				return replyErr
 			}
@@ -57,12 +59,12 @@ func TestHostCallbackConfigDeliveryAndRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry, ok := hostsDoc.Hosts["shioji"]
-	if !ok || entry.Env != callbackEnvSession || entry.Agent != "Claude Code" || len(entry.Command) < 2 || entry.Command[1] != "callback-deliver" {
+	if !ok || entry.Env != envSession || entry.Agent != "Claude Code" || len(entry.Command) < 2 || entry.Command[1] != "callback-deliver" {
 		t.Fatalf("unexpected hosts.json entry: %+v", entry)
 	}
 
-	// AppendHostCallbackEnv strips stale parent values and appends owned ones.
-	env := AppendHostCallbackEnv([]string{
+	// Default ExportBearerEnv=false strips stale bearer env and does NOT export raw token/URL.
+	env := AppendEnv([]string{
 		"PATH=/usr/bin",
 		"RYUGI_HOSTS_CONFIG=/tmp/stale.json",
 		"SHIOJI_CALLBACK_SESSION=stale",
@@ -75,20 +77,46 @@ func TestHostCallbackConfigDeliveryAndRetirement(t *testing.T) {
 			gotEnv[k] = v
 		}
 	}
-	if gotEnv[callbackEnvHosts] != b.HostsFile() || gotEnv[callbackEnvSession] != "sess-1234" || gotEnv[callbackEnvURL] != b.URL() || gotEnv[callbackEnvToken] != b.Token() {
-		t.Fatalf("AppendHostCallbackEnv mismatch: %+v", gotEnv)
+	if gotEnv[envHosts] != b.HostsFile() || gotEnv[envSession] != "sess-1234" {
+		t.Fatalf("AppendEnv mismatch: %+v", gotEnv)
+	}
+	if gotEnv[envURL] != "" || gotEnv[envToken] != "" {
+		t.Fatalf("ExportBearerEnv=false must not export SHIOJI_CALLBACK_URL/TOKEN: %+v", gotEnv)
 	}
 
-	// Simulate Artideck cmd.rs delivery payload via runCallbackDeliver.
-	payload := `{"protocol":1,"host":"shioji","session":"sess-1234","project":"/tmp/repo","artifact":"artboard/demo","type":"comments","wakeMessage":"Review comments changed on artboard/demo.","event":{"id":"evt-42"}}`
+	// Mismatched host or session must be rejected with UnsubscribeExitCode.
+	badHostPayload := `{"protocol":1,"host":"other","session":"sess-1234","wakeMessage":"hi"}`
 	var out bytes.Buffer
-	code, err := runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile()}, strings.NewReader(payload), &out)
+	code, _ := runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(badHostPayload), &out)
+	if code != UnsubscribeExitCode {
+		t.Fatalf("expected unsubscribe on mismatched host, got code=%d out=%q", code, out.String())
+	}
+
+	badSessionPayload := `{"protocol":1,"host":"shioji","session":"other-sess","wakeMessage":"hi"}`
+	out.Reset()
+	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(badSessionPayload), &out)
+	if code != UnsubscribeExitCode {
+		t.Fatalf("expected unsubscribe on mismatched session, got code=%d out=%q", code, out.String())
+	}
+
+	// Oversized token file must be rejected cleanly.
+	bigToken := filepath.Join(t.TempDir(), "big-token")
+	_ = os.WriteFile(bigToken, bytes.Repeat([]byte("a"), maxTokenFileBytes+50), 0o600)
+	out.Reset()
+	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", bigToken}, strings.NewReader(`{"host":"shioji","session":"sess-1234","wakeMessage":"hi"}`), &out)
+	if code == 0 {
+		t.Fatalf("expected oversized token file to fail, got code=%d out=%q", code, out.String())
+	}
+
+	// Valid delivery payload succeeds and redelivery keeps deterministic OperationID.
+	payload := `{"protocol":1,"host":"shioji","session":"sess-1234","project":"/tmp/repo","artifact":"artboard/demo","type":"comments","wakeMessage":"Review comments changed on artboard/demo.","event":{"id":"evt-42"}}`
+	out.Reset()
+	code, err = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(payload), &out)
 	if err != nil || code != 0 || !strings.Contains(out.String(), `"queued"`) {
 		t.Fatalf("delivery failed: code=%d err=%v out=%q", code, err, out.String())
 	}
-	// Redelivering the same event produces the same OperationID for idempotent queueing.
 	out.Reset()
-	code, err = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile()}, strings.NewReader(payload), &out)
+	code, err = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(payload), &out)
 	if err != nil || code != 0 {
 		t.Fatalf("redelivery failed: code=%d err=%v", code, err)
 	}
@@ -99,17 +127,17 @@ func TestHostCallbackConfigDeliveryAndRetirement(t *testing.T) {
 	// Transient error -> HTTP 409 -> exit 1 + status "retry".
 	replyErr = errors.New("queue temporarily busy")
 	out.Reset()
-	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile()}, strings.NewReader(payload), &out)
+	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(payload), &out)
 	if code != 1 || !strings.Contains(out.String(), `"retry"`) {
 		t.Fatalf("expected retry on transient error, got code=%d out=%q", code, out.String())
 	}
 
-	// Retired session error -> HTTP 410 -> exit 10 + status "unsubscribe".
-	replyErr = errors.New("callback execution owner has retired")
+	// Typed ErrCallbackRetired -> HTTP 410 -> exit 10 + status "unsubscribe".
+	replyErr = harness.ErrCallbackRetired
 	out.Reset()
-	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile()}, strings.NewReader(payload), &out)
-	if code != CallbackUnsubscribeExitCode || !strings.Contains(out.String(), `"unsubscribe"`) {
-		t.Fatalf("expected unsubscribe on retired error, got code=%d out=%q", code, out.String())
+	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(payload), &out)
+	if code != UnsubscribeExitCode || !strings.Contains(out.String(), `"unsubscribe"`) {
+		t.Fatalf("expected unsubscribe on ErrCallbackRetired, got code=%d out=%q", code, out.String())
 	}
 
 	// Closing the bridge removes temp files and subsequent delivery unsubscribes cleanly.
@@ -120,13 +148,13 @@ func TestHostCallbackConfigDeliveryAndRetirement(t *testing.T) {
 		t.Fatalf("expected hosts.json removed after Close, err=%v", err)
 	}
 	out.Reset()
-	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile()}, strings.NewReader(payload), &out)
-	if code != CallbackUnsubscribeExitCode || !strings.Contains(out.String(), `"unsubscribe"`) {
+	code, _ = runCallbackDeliver([]string{"--url", b.URL(), "--token-file", b.TokenFile(), "--session", "sess-1234"}, strings.NewReader(payload), &out)
+	if code != UnsubscribeExitCode || !strings.Contains(out.String(), `"unsubscribe"`) {
 		t.Fatalf("expected unsubscribe after Close, got code=%d out=%q", code, out.String())
 	}
 }
 
-func TestHostCallbackRecognizedByInstalledArtideckHook(t *testing.T) {
+func TestCallbackRecognizedByInstalledArtideckHook(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no home dir")
@@ -144,12 +172,12 @@ func TestHostCallbackRecognizedByInstalledArtideckHook(t *testing.T) {
 	for _, agentName := range []string{"Claude Code", "Antigravity"} {
 		t.Run(agentName, func(t *testing.T) {
 			sessionID := "11111111-2222-4333-8444-555555555555"
-			b, err := StartHostCallback(HostCallbackConfig{
+			b, err := Start(Config{
 				AgentName:  agentName,
 				SessionKey: sessionID,
 				OpPrefix:   "test-callback:",
 				Identity:   func() (string, string) { return sessionID, "thread-1" },
-				OnMessage:  func(context.Context, IncomingMessage) error { return nil },
+				OnMessage:  func(context.Context, harness.IncomingMessage) error { return nil },
 				Command:    []string{"/usr/bin/true"},
 			})
 			if err != nil {
@@ -159,8 +187,7 @@ func TestHostCallbackRecognizedByInstalledArtideckHook(t *testing.T) {
 
 			cmd := exec.Command(hookBin, "launch-prepare", "--", "comment", "reply", "--project-dir", projectDir, "--artifact", "artboard/demo")
 			cmd.Dir = projectDir
-			cmd.Env = AppendHostCallbackEnv(os.Environ(), b)
-			// Strip any outer session markers so only our custom host matches.
+			cmd.Env = AppendEnv(os.Environ(), b)
 			clean := make([]string, 0, len(cmd.Env))
 			for _, e := range cmd.Env {
 				k, _, _ := strings.Cut(e, "=")

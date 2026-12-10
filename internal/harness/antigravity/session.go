@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"shioji/internal/artideckcallback"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/localmcp"
@@ -206,9 +207,9 @@ func (a Adapter) Start(ctx context.Context, options harness.StartOptions) (harne
 		if err != nil {
 			return nil, errors.New("无法启动会话回调入口")
 		}
-		env = harness.AppendHostCallbackEnv(env, r.callback.HostCallback)
+		env = artideckcallback.AppendEnv(env, r.callback.Bridge)
 	} else {
-		env = harness.AppendHostCallbackEnv(env, nil)
+		env = artideckcallback.AppendEnv(env, nil)
 	}
 	hooks := options
 	hooks.OnLost = r.transportLost

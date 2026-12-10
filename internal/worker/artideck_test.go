@@ -1,8 +1,13 @@
 package worker
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,17 +16,65 @@ import (
 	"strings"
 	"testing"
 
+	"shioji/internal/domain"
 	"shioji/internal/protocol"
+	"shioji/internal/store"
 )
+
+func newArtideckTestServer(t *testing.T, folders ...string) (*Server, domain.Workspace) {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	srv := &Server{ctx: t.Context(), store: db}
+	if len(folders) == 0 {
+		return srv, domain.Workspace{}
+	}
+	resolved := make([]string, len(folders))
+	for i, f := range folders {
+		if r, err := filepath.EvalSymlinks(f); err == nil {
+			resolved[i] = r
+		} else {
+			resolved[i] = filepath.Clean(f)
+		}
+	}
+	ws, err := db.CreateWorkspace("ArtideckTest", resolved)
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	return srv, ws
+}
+
+func startFakeArtideckListener(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
 
 func TestArtideckStatusListAndHubEnsure(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
 	binDir := t.TempDir()
+	hubPort := startFakeArtideckListener(t)
 
 	// Create fake adeck CLI that responds to --version, config --json, start, and preview open.
 	fakeAdeck := filepath.Join(binDir, "adeck")
-	script := `#!/bin/sh
+	script := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   --version)
     echo "1.120.4"
@@ -34,7 +87,7 @@ case "$1" in
     ;;
   start)
     echo "Server: RUNNING · reused"
-    echo "Open: http://127.0.0.1:27319/artboard/ABC123?key=secret-key-xyz"
+    echo "Open: http://127.0.0.1:%d/artboard/ABC123?key=secret-key-xyz"
     ;;
   preview)
     echo "Preview: dev"
@@ -46,20 +99,19 @@ case "$1" in
     echo "ok"
     ;;
 esac
-`
+`, hubPort)
 	if err := os.WriteFile(fakeAdeck, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	// Populate fake ~/.artideck/server/server-info with our own PID so liveness check succeeds.
 	serverDir := filepath.Join(home, "server")
 	if err := os.MkdirAll(serverDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	infoBytes, _ := json.Marshal(artideckServerInfo{
 		Type:        "server-started",
-		URL:         "http://127.0.0.1:27319/?key=secret-key-xyz",
-		Port:        27319,
+		URL:         fmt.Sprintf("http://127.0.0.1:%d/?key=secret-key-xyz", hubPort),
+		Port:        hubPort,
 		Version:     "1.120.4",
 		PID:         os.Getpid(),
 		Host:        "127.0.0.1",
@@ -72,16 +124,7 @@ esac
 	if err := os.WriteFile(filepath.Join(serverDir, "key"), []byte("secret-key-xyz\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Populate fake hook binary.
-	hookDir := filepath.Join(home, "hook", "1.120.4")
-	if err := os.MkdirAll(hookDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(hookDir, "adeck-hook"), []byte("#!/bin/sh\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 
-	// Populate fake project .artideck/modules.json and artifacts.
 	artDir := filepath.Join(project, ".artideck", "artifacts", "artboard", "demo-board")
 	if err := os.MkdirAll(artDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -95,14 +138,14 @@ esac
 	t.Setenv("SHIOJI_ARTIDECK_HOME", home)
 	t.Setenv("SHIOJI_ARTIDECK_BIN", fakeAdeck)
 
-	srv := &Server{ctx: t.Context()}
+	srv, ws := newArtideckTestServer(t, project)
 
 	// 1. Status must report installed, running hub, hook harnesses, and never leak key.
 	st, err := srv.artideckStatus()
 	if err != nil {
 		t.Fatalf("artideckStatus failed: %v", err)
 	}
-	if !st.Installed || st.CLIVersion != "1.120.4" || !st.HubRunning || st.HubPort != 27319 || st.AutoPublish {
+	if !st.Installed || st.CLIVersion != "1.120.4" || !st.HubRunning || st.HubPort != hubPort || st.AutoPublish {
 		t.Fatalf("unexpected artideckStatus: %+v", st)
 	}
 	if strings.Join(st.HookHarnesses, ",") != "Antigravity" {
@@ -110,7 +153,7 @@ esac
 	}
 
 	// 2. List must discover the artboard, modules, pending choice count, and unread comment count.
-	listed, err := srv.artideckList(protocol.ArtideckListQuery{ProjectDir: project})
+	listed, err := srv.artideckList(protocol.ArtideckListQuery{WorkspaceID: ws.ID})
 	if err != nil {
 		t.Fatalf("artideckList failed: %v", err)
 	}
@@ -122,24 +165,149 @@ esac
 	}
 
 	// 3. EnsureHub returns port, key, and artifact path.
-	hub, err := srv.artideckEnsureHub(protocol.ArtideckHubInput{ProjectDir: project, Artifact: "artboard/demo-board"})
+	hub, err := srv.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID, Artifact: "artboard/demo-board"})
 	if err != nil {
 		t.Fatalf("artideckEnsureHub failed: %v", err)
 	}
-	if hub.Port != 27319 || hub.Key != "secret-key-xyz" || hub.Path != "/artboard/ABC123" || hub.ArtifactID != "ABC123" {
+	if hub.Port != hubPort || hub.Key != "secret-key-xyz" || hub.Path != "/artboard/ABC123" || hub.ArtifactID != "ABC123" {
 		t.Fatalf("unexpected hub result: %+v", hub)
 	}
 
-	// 4. PreviewOpen rejects non-loopback URLs and accepts localhost.
-	if _, err := srv.artideckPreviewOpen(protocol.ArtideckPreviewInput{ProjectDir: project, URL: "http://example.com:3000"}); err == nil {
+	// 4. PreviewOpen rejects non-loopback URLs and invalid IDs, and accepts localhost.
+	if _, err := srv.artideckPreviewOpen(protocol.ArtideckPreviewInput{WorkspaceID: ws.ID, URL: "http://example.com:3000"}); err == nil {
 		t.Fatal("expected non-loopback preview URL to be rejected")
 	}
-	prev, err := srv.artideckPreviewOpen(protocol.ArtideckPreviewInput{ProjectDir: project, URL: "http://127.0.0.1:3000", ID: "web"})
+	if _, err := srv.artideckPreviewOpen(protocol.ArtideckPreviewInput{WorkspaceID: ws.ID, URL: "http://127.0.0.1:3000", ID: "--evil"}); err == nil {
+		t.Fatal("expected flag-like preview ID to be rejected")
+	}
+	prev, err := srv.artideckPreviewOpen(protocol.ArtideckPreviewInput{WorkspaceID: ws.ID, URL: "http://127.0.0.1:3000", ID: "web"})
 	if err != nil {
 		t.Fatalf("artideckPreviewOpen failed: %v", err)
 	}
-	if prev.Port != 27319 || prev.Key != "secret-key-xyz" || prev.Path != "/preview/web" {
+	if prev.Port != hubPort || prev.Key != "secret-key-xyz" || prev.Path != "/preview/web" {
 		t.Fatalf("unexpected preview result: %+v", prev)
+	}
+}
+
+func TestArtideckSecurityBoundariesAndWorktreeScope(t *testing.T) {
+	mainDir := t.TempDir()
+	worktreeDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	// Write a secret file and secret PNG outside the workspace.
+	secretText := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(secretText, []byte("TOP-SECRET-KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPNG := filepath.Join(outsideDir, "secret.png")
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretPNG, pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Malicious artifact inside workspace with symlinked .artifact-id and traversal src in canvas.json.
+	artDir := filepath.Join(mainDir, ".artideck", "artifacts", "artboard", "malicious")
+	if err := os.MkdirAll(artDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretText, filepath.Join(artDir, ".artifact-id")); err != nil {
+		t.Fatal(err)
+	}
+	relToSecret, err := filepath.Rel(artDir, secretPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvasJSON := fmt.Sprintf(`{"title":"Evil","boards":{"b1":{"type":"image","src":%q}}}`, filepath.ToSlash(relToSecret))
+	if err := os.WriteFile(filepath.Join(artDir, "canvas.json"), []byte(canvasJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Worktree artifact in worktreeDir.
+	wtArtDir := filepath.Join(worktreeDir, ".artideck", "artifacts", "document", "wt-doc")
+	if err := os.MkdirAll(wtArtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wtArtDir, ".artifact-id"), []byte("WTID99"), 0o644)
+	_ = os.WriteFile(filepath.Join(wtArtDir, "doc.xml"), []byte("<doc><title>Worktree Spec</title></doc>"), 0o644)
+
+	srv, ws := newArtideckTestServer(t, mainDir)
+	resolvedWT := worktreeDir
+	if r, err := filepath.EvalSymlinks(worktreeDir); err == nil {
+		resolvedWT = r
+	}
+	op, err := srv.store.Accept(domain.Submission{
+		OperationID: "wt-session-op",
+		WorkspaceID: ws.ID,
+		HarnessID:   "codex",
+		Text:        "Worktree session",
+	}, domain.LaunchContext{
+		CWD: resolvedWT,
+	})
+	if err != nil {
+		t.Fatalf("accept worktree session: %v", err)
+	}
+
+	// 1. Out-of-workspace ProjectDir must be rejected.
+	if _, err := srv.artideckList(protocol.ArtideckListQuery{ProjectDir: outsideDir}); err == nil {
+		t.Fatal("expected unregistered ProjectDir to be rejected")
+	}
+	if _, err := srv.artideckList(protocol.ArtideckListQuery{WorkspaceID: ws.ID, ProjectDir: outsideDir}); err == nil {
+		t.Fatal("expected mismatched WorkspaceID+ProjectDir to be rejected")
+	}
+
+	// 2. Symlink .artifact-id and traversal image src must not leak outside data.
+	listed, err := srv.artideckList(protocol.ArtideckListQuery{WorkspaceID: ws.ID})
+	if err != nil {
+		t.Fatalf("artideckList: %v", err)
+	}
+	if len(listed.Items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(listed.Items))
+	}
+	if listed.Items[0].ArtifactID != "" || strings.Contains(listed.Items[0].Path, "TOP-SECRET") {
+		t.Fatalf("symlinked .artifact-id leaked content: %+v", listed.Items[0])
+	}
+	if listed.Items[0].PreviewJPEG != "" {
+		t.Fatalf("traversal canvas.json src leaked external image: len=%d", len(listed.Items[0].PreviewJPEG))
+	}
+
+	// 3. Worktree SessionID resolves worktreeDir rather than ws.Folders[0].
+	wtList, err := srv.artideckList(protocol.ArtideckListQuery{WorkspaceID: ws.ID, SessionID: op.SessionID})
+	if err != nil {
+		t.Fatalf("worktree artideckList: %v", err)
+	}
+	if len(wtList.Items) != 1 || wtList.Items[0].Title != "Worktree Spec" || wtList.Items[0].Path != "/document/WTID99" {
+		t.Fatalf("expected worktree artifact, got %+v", wtList.Items)
+	}
+
+	// 4. Thumbnail q.Path injection and invalid Artifact refs must be rejected.
+	for _, badPath := range []string{"/../../api/secret?x=1#", "/unknown/ABC", "/artboard/a/b", "/artboard/.."} {
+		if _, err := srv.artideckThumbnail(protocol.ArtideckThumbQuery{WorkspaceID: ws.ID, Path: badPath}); err == nil {
+			t.Fatalf("expected bad thumbnail path %q to be rejected", badPath)
+		}
+	}
+	for _, badArt := range []string{"../etc/passwd", "unknown/foo", "artboard/--flag", "artboard/a/b"} {
+		if _, err := srv.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID, Artifact: badArt}); err == nil {
+			t.Fatalf("expected bad artifact ref %q to be rejected", badArt)
+		}
+	}
+
+	// 5. Dead port with live PID must not be treated as alive.
+	home := t.TempDir()
+	serverDir := filepath.Join(home, "server")
+	_ = os.MkdirAll(serverDir, 0o700)
+	deadLn, _ := net.Listen("tcp", "127.0.0.1:0")
+	deadPort := deadLn.Addr().(*net.TCPAddr).Port
+	_ = deadLn.Close()
+	infoBytes, _ := json.Marshal(artideckServerInfo{Port: deadPort, PID: os.Getpid()})
+	_ = os.WriteFile(filepath.Join(serverDir, "server-info"), infoBytes, 0o600)
+	t.Setenv("SHIOJI_ARTIDECK_HOME", home)
+	if _, _, alive := readArtideckServerInfo(); alive {
+		t.Fatal("expected dead port with live PID not to be reported alive")
 	}
 }
 
@@ -194,8 +362,9 @@ echo '{"schema":"ryugi.cli/v1","command":"install","outcome":"success","data":{}
 				}
 			}
 			srv := &Server{ctx: t.Context()}
-			if _, err := srv.artideckInstall(protocol.ArtideckInstallInput{Mode: "artifacts"}); err != nil {
-				t.Fatal(err)
+			res, err := srv.artideckInstall(protocol.ArtideckInstallInput{Mode: "artifacts"})
+			if err != nil || res.Error != "" {
+				t.Fatalf("install failed: err=%v res.Error=%q", err, res.Error)
 			}
 			args, err := os.ReadFile(filepath.Join(home, "install-args"))
 			if err != nil {
@@ -208,9 +377,10 @@ echo '{"schema":"ryugi.cli/v1","command":"install","outcome":"success","data":{}
 	}
 }
 
-func TestArtideckInstallReportsTargetFailureInsteadOfProgress(t *testing.T) {
+func TestArtideckInstallReportsTargetFailureWithLogOverWireAndRejectsInvalidHarnesses(t *testing.T) {
 	h := t.TempDir()
 	t.Setenv("HOME", h)
+	t.Setenv("PATH", "/usr/bin:/bin")
 	bin := filepath.Join(h, ".local", "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -224,9 +394,28 @@ exit 5
 		t.Fatal(err)
 	}
 	srv := &Server{ctx: t.Context()}
-	_, err := srv.artideckInstall(protocol.ArtideckInstallInput{Harnesses: []string{"agy"}})
-	if err == nil || !strings.Contains(err.Error(), "Native registration rejected") {
-		t.Fatalf("expected the actual target failure, got %v", err)
+
+	// Invalid harness / mode must be rejected before running npx.
+	if _, err := srv.artideckInstall(protocol.ArtideckInstallInput{Harnesses: []string{"--evil"}}); err == nil {
+		t.Fatal("expected invalid harness to be rejected")
+	}
+	if _, err := srv.artideckInstall(protocol.ArtideckInstallInput{Mode: "bogus"}); err == nil {
+		t.Fatal("expected invalid mode to be rejected")
+	}
+
+	// Failure returns structured ArtideckInstallResult with Error + Log + Command so wire serialization keeps it.
+	res, err := srv.artideckInstall(protocol.ArtideckInstallInput{Harnesses: []string{"agy"}})
+	if err != nil {
+		t.Fatalf("expected structured failure result, got transport error: %v", err)
+	}
+	if !strings.Contains(res.Error, "Native registration rejected") {
+		t.Fatalf("expected target failure in res.Error, got %+v", res)
+	}
+	if !strings.Contains(res.Log, "Detecting installed CLI integrations") {
+		t.Fatalf("expected install log preserved in res.Log, got %q", res.Log)
+	}
+	if res.Command == "" {
+		t.Fatal("expected command preserved in res.Command")
 	}
 }
 
@@ -275,11 +464,6 @@ func TestArtideckThumbnailFetchesAndRasterizesLightAndDarkSVG(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(serverDir, "server-info"), infoBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(serverDir, "key"), []byte("thumb-secret"), 0o600)
 	t.Setenv("SHIOJI_ARTIDECK_HOME", home)
-
-	// Clear cache before testing.
-	artideckThumbCacheMu.Lock()
-	clear(artideckThumbCache)
-	artideckThumbCacheMu.Unlock()
 
 	srv := &Server{ctx: t.Context()}
 	res, err := srv.artideckThumbnail(protocol.ArtideckThumbQuery{Path: "/artboard/ABC123"})

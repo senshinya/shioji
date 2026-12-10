@@ -67,6 +67,12 @@ type Server struct {
 	health                 *devicehealth.Monitor
 	storageMu              sync.Mutex
 	artideckInstallMu      sync.Mutex
+	artideckHubMu          sync.Mutex
+	artideckHubPID         int
+	artideckHubPort        int
+	artideckRegisteredDirs map[string]bool
+	artideckThumbMu        sync.Mutex
+	artideckThumbCache     map[string]artideckCachedThumb
 	storageReport          *domain.StorageReport
 	idleRuntimes           map[string]idleRuntimeObservation
 	toolConfigMu           sync.RWMutex

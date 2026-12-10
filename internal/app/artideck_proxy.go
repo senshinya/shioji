@@ -1,8 +1,10 @@
 package app
 
 import (
-	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,13 @@ import (
 	"shioji/internal/protocol"
 )
 
+const (
+	artideckProxyCookieName = "shioji_artideck_auth"
+	artideckProxyHeaderName = "X-Shioji-Proxy-Token"
+	artideckProxyAuthPath   = "/_shioji_auth"
+	maxArtideckWSConns      = 16
+)
+
 // ArtideckOpenInput asks the controller to ensure the owning device's Artideck
 // Hub (or Live Preview) is running, bind a local 127.0.0.1 reverse proxy tunnel
 // over the active transport (local, SSH, or embedded Tailnet), and return a
@@ -27,6 +36,7 @@ type ArtideckOpenInput struct {
 	ConnectionID string `json:"connectionId,omitempty"`
 	DeviceID     string `json:"deviceId,omitempty"`
 	WorkspaceID  string `json:"workspaceId,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"`
 	ProjectDir   string `json:"projectDir,omitempty"`
 	Artifact     string `json:"artifact,omitempty"`
 	Path         string `json:"path,omitempty"`
@@ -37,7 +47,8 @@ type ArtideckOpenInput struct {
 }
 
 // ArtideckOpenResult intentionally omits the upstream Artideck secret key.
-// The loopback proxy attaches key/at transparently on upstream requests.
+// The loopback proxy attaches key/at transparently on upstream requests after
+// authenticating the local viewer.
 type ArtideckOpenResult struct {
 	ConnectionID string `json:"connectionId"`
 	ProxyURL     string `json:"proxyUrl"`
@@ -72,17 +83,27 @@ var artideckPathKinds = map[string]bool{
 	"preview":    true,
 }
 
-// SanitizeArtideckDisplayURL removes the secret ?key= / ?at= query parameters
-// before rendering any Artideck link in the UI or logs.
+// SanitizeArtideckDisplayURL removes secret ?key= / ?at= / ?t= query parameters
+// before rendering or copying any Artideck link in the UI or logs.
 func SanitizeArtideckDisplayURL(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return raw
 	}
+	if u.Path == artideckProxyAuthPath {
+		if next := u.Query().Get("next"); strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
+			if nextURL, err := url.Parse(next); err == nil {
+				u.Path = nextURL.Path
+				u.RawQuery = nextURL.RawQuery
+				u.Fragment = nextURL.Fragment
+			}
+		}
+	}
 	q := u.Query()
-	if q.Has("key") || q.Has("at") {
+	if q.Has("key") || q.Has("at") || q.Has("t") {
 		q.Del("key")
 		q.Del("at")
+		q.Del("t")
 		u.RawQuery = q.Encode()
 	}
 	return u.String()
@@ -160,80 +181,259 @@ func MatchArtideckLink(raw string, status protocol.ArtideckStatus) (ArtideckLink
 type artideckDialFunc func(context.Context) (net.Conn, error)
 
 type artideckProxyEntry struct {
-	key        string
-	hubPort    int
-	mu         sync.RWMutex
-	hubKey     string
-	dial       artideckDialFunc
-	listener   net.Listener
-	server     *http.Server
-	proxyPort  int
-	ctx        context.Context
-	cancel     context.CancelFunc
+	key          string
+	connKey      string
+	deviceID     string
+	hubPort      int
+	authToken    string
+	proxyPort    int
+	expectedHost string
+	expectedOrig string
+
+	mu        sync.RWMutex
+	hubKey    string
+	dial      artideckDialFunc
+	listener  net.Listener
+	server    *http.Server
+	transport *http.Transport
+	proxy     *httputil.ReverseProxy
+
+	wsMu    sync.Mutex
+	wsConns map[net.Conn]struct{}
+
+	life      context.Context
+	ctx       context.Context
+	cancel    context.CancelFunc
+	stopWatch func() bool
+	closeOnce sync.Once
 }
 
 // ArtideckProxyManager owns loopback HTTP+WebSocket reverse proxies mapping
-// local 127.0.0.1:<ephemeral> to each device's 127.0.0.1:<hubPort>.
+// authenticated local 127.0.0.1:<ephemeral> viewers to each device's
+// 127.0.0.1:<hubPort>.
 type ArtideckProxyManager struct {
 	mu      sync.Mutex
 	entries map[string]*artideckProxyEntry
 	closed  bool
 }
 
-func (m *ArtideckProxyManager) Ensure(parent context.Context, connKey string, hubPort int, hubKey string, dial artideckDialFunc) (int, error) {
-	if hubPort <= 0 {
-		return 0, errors.New("Artideck Hub 端口无效")
+func randomArtideckProxyToken() (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+// Ensure creates or reuses an authenticated loopback proxy bound to the given
+// device connection lifetime and Hub port, returning (proxyPort, authToken).
+// If the Hub port or parent lifetime changed for the same connection/device,
+// the previous listener and active connections are closed cleanly.
+func (m *ArtideckProxyManager) Ensure(parent context.Context, connKey, deviceID string, hubPort int, hubKey string, dial artideckDialFunc) (int, string, error) {
+	if hubPort <= 0 || hubPort > 65535 {
+		return 0, "", errors.New("Artideck Hub 端口无效")
 	}
 	if dial == nil {
-		return 0, errors.New("Artideck 隧道拨号器未就绪")
+		return 0, "", errors.New("Artideck 隧道拨号器未就绪")
 	}
-	mapKey := fmt.Sprintf("%s:%d", connKey, hubPort)
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return 0, "", parent.Err()
+	}
+	entryKey := connKey + "|" + deviceID
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return 0, errors.New("Artideck 代理服务已关闭")
+		return 0, "", errors.New("Artideck 代理服务已关闭")
 	}
 	if m.entries == nil {
 		m.entries = map[string]*artideckProxyEntry{}
 	}
-	if existing := m.entries[mapKey]; existing != nil {
-		existing.mu.Lock()
-		if hubKey != "" {
-			existing.hubKey = hubKey
+	var stale *artideckProxyEntry
+	if existing := m.entries[entryKey]; existing != nil {
+		if existing.hubPort == hubPort && existing.life == parent && existing.ctx.Err() == nil {
+			existing.mu.Lock()
+			if hubKey != "" {
+				existing.hubKey = hubKey
+			}
+			existing.dial = dial
+			existing.mu.Unlock()
+			existing.transport.CloseIdleConnections()
+			port, token := existing.proxyPort, existing.authToken
+			m.mu.Unlock()
+			return port, token, nil
 		}
-		existing.dial = dial
-		existing.mu.Unlock()
-		port := existing.proxyPort
+		stale = existing
+		delete(m.entries, entryKey)
+	}
+
+	token, err := randomArtideckProxyToken()
+	if err != nil {
 		m.mu.Unlock()
-		return port, nil
+		if stale != nil {
+			go stale.close()
+		}
+		return 0, "", fmt.Errorf("无法生成 Artideck 代理令牌：%w", err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		m.mu.Unlock()
-		return 0, fmt.Errorf("无法创建本机 Artideck 环回代理：%w", err)
+		if stale != nil {
+			go stale.close()
+		}
+		return 0, "", fmt.Errorf("无法创建本机 Artideck 环回代理：%w", err)
 	}
+
+	proxyPort := ln.Addr().(*net.TCPAddr).Port
 	ctx, cancel := context.WithCancel(parent)
 	entry := &artideckProxyEntry{
-		key:       mapKey,
-		hubPort:   hubPort,
-		hubKey:    hubKey,
-		dial:      dial,
-		listener:  ln,
-		proxyPort: ln.Addr().(*net.TCPAddr).Port,
-		ctx:       ctx,
-		cancel:    cancel,
+		key:          entryKey,
+		connKey:      connKey,
+		deviceID:     deviceID,
+		hubPort:      hubPort,
+		authToken:    token,
+		proxyPort:    proxyPort,
+		expectedHost: fmt.Sprintf("127.0.0.1:%d", proxyPort),
+		expectedOrig: fmt.Sprintf("http://127.0.0.1:%d", proxyPort),
+		hubKey:       hubKey,
+		dial:         dial,
+		listener:     ln,
+		wsConns:      map[net.Conn]struct{}{},
+		life:         parent,
+		ctx:          ctx,
+		cancel:       cancel,
+	}
+	entry.transport = &http.Transport{
+		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			_, dialFn := entry.snapshot()
+			return dialFn(dialCtx)
+		},
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
+		MaxConnsPerHost:       8,
+		IdleConnTimeout:       30 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	upstreamHost := fmt.Sprintf("127.0.0.1:%d", hubPort)
+	entry.proxy = &httputil.ReverseProxy{
+		Director: func(req *http.Request) {
+			curKey, _ := entry.snapshot()
+			req.URL.Scheme = "http"
+			req.URL.Host = upstreamHost
+			req.Host = upstreamHost
+			stripProxyAuthHeaders(req)
+			if curKey != "" {
+				q := req.URL.Query()
+				if q.Get("key") == "" {
+					q.Set("key", curKey)
+				}
+				if strings.HasPrefix(req.URL.Path, "/ws") && q.Get("at") == "" {
+					q.Set("at", curKey)
+				}
+				req.URL.RawQuery = q.Encode()
+			}
+		},
+		Transport: entry.transport,
+		ModifyResponse: func(resp *http.Response) error {
+			if loc := resp.Header.Get("Location"); loc != "" {
+				resp.Header.Set("Location", sanitizeProxyLocation(loc))
+			}
+			// Never expose wildcard or cross-origin CORS from upstream Hub through the loopback proxy.
+			if acao := strings.TrimSpace(resp.Header.Get("Access-Control-Allow-Origin")); acao != "" && acao != entry.expectedOrig {
+				resp.Header.Del("Access-Control-Allow-Origin")
+				resp.Header.Del("Access-Control-Allow-Credentials")
+			}
+			return nil
+		},
+		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
+			http.Error(rw, "Artideck tunnel unavailable: "+err.Error(), http.StatusBadGateway)
+		},
 	}
 	entry.server = &http.Server{
 		Handler:           entry,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
-	m.entries[mapKey] = entry
+	entry.stopWatch = context.AfterFunc(parent, func() {
+		m.removeAndClose(entryKey, entry)
+	})
+	m.entries[entryKey] = entry
 	m.mu.Unlock()
 
+	if stale != nil {
+		go stale.close()
+	}
 	go func() {
 		_ = entry.server.Serve(ln)
 	}()
-	return entry.proxyPort, nil
+	return proxyPort, token, nil
+}
+
+// BuildArtideckProxyURL constructs the initial loopback bootstrap URL that
+// exchanges the per-entry token for an HttpOnly SameSite=Strict cookie and
+// redirects cleanly to targetPath (keeping credentials out of the address bar).
+func BuildArtideckProxyURL(proxyPort int, authToken, targetPath, page string) string {
+	if targetPath == "" || !strings.HasPrefix(targetPath, "/") || strings.HasPrefix(targetPath, "//") {
+		targetPath = "/"
+	}
+	next := targetPath
+	if page != "" {
+		sep := "?"
+		if strings.Contains(next, "?") {
+			sep = "&"
+		}
+		next += sep + "page=" + url.QueryEscape(page)
+	}
+	q := url.Values{}
+	q.Set("t", authToken)
+	q.Set("next", next)
+	return fmt.Sprintf("http://127.0.0.1:%d%s?%s", proxyPort, artideckProxyAuthPath, q.Encode())
+}
+
+func (m *ArtideckProxyManager) removeAndClose(entryKey string, target *artideckProxyEntry) {
+	m.mu.Lock()
+	if m.entries != nil && m.entries[entryKey] == target {
+		delete(m.entries, entryKey)
+	}
+	m.mu.Unlock()
+	target.close()
+}
+
+// CloseConnection tears down any Artideck proxy listeners belonging to connKey.
+func (m *ArtideckProxyManager) CloseConnection(connKey string) {
+	m.mu.Lock()
+	var victims []*artideckProxyEntry
+	for k, e := range m.entries {
+		if e.connKey == connKey {
+			victims = append(victims, e)
+			delete(m.entries, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range victims {
+		e.close()
+	}
+}
+
+// CloseDevice tears down any Artideck proxy listeners belonging to deviceID.
+func (m *ArtideckProxyManager) CloseDevice(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	m.mu.Lock()
+	var victims []*artideckProxyEntry
+	for k, e := range m.entries {
+		if e.deviceID == deviceID {
+			victims = append(victims, e)
+			delete(m.entries, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range victims {
+		e.close()
+	}
 }
 
 func (m *ArtideckProxyManager) Close() {
@@ -248,12 +448,30 @@ func (m *ArtideckProxyManager) Close() {
 	m.mu.Unlock()
 
 	for _, e := range entries {
+		e.close()
+	}
+}
+
+func (e *artideckProxyEntry) close() {
+	e.closeOnce.Do(func() {
+		if e.stopWatch != nil {
+			e.stopWatch()
+		}
 		e.cancel()
 		_ = e.listener.Close()
+		if e.transport != nil {
+			e.transport.CloseIdleConnections()
+		}
+		e.wsMu.Lock()
+		for conn := range e.wsConns {
+			_ = conn.Close()
+		}
+		clear(e.wsConns)
+		e.wsMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		_ = e.server.Shutdown(ctx)
 		cancel()
-	}
+	})
 }
 
 func (e *artideckProxyEntry) snapshot() (string, artideckDialFunc) {
@@ -262,45 +480,148 @@ func (e *artideckProxyEntry) snapshot() (string, artideckDialFunc) {
 	return e.hubKey, e.dial
 }
 
+func (e *artideckProxyEntry) tokenMatches(candidate string) bool {
+	if candidate == "" || e.authToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(e.authToken)) == 1
+}
+
+func (e *artideckProxyEntry) hasValidCookie(r *http.Request) bool {
+	c, err := r.Cookie(artideckProxyCookieName)
+	return err == nil && e.tokenMatches(c.Value)
+}
+
+func (e *artideckProxyEntry) hasValidHeaderToken(r *http.Request) bool {
+	return e.tokenMatches(r.Header.Get(artideckProxyHeaderName))
+}
+
+func (e *artideckProxyEntry) isAuthorized(r *http.Request) bool {
+	return e.hasValidCookie(r) || e.hasValidHeaderToken(r)
+}
+
 func (e *artideckProxyEntry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	hubKey, dialFn := e.snapshot()
+	// 1. Strict Host validation prevents DNS rebinding attacks.
+	if r.Host != e.expectedHost {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+
+	// 2. Bootstrap route exchanges per-entry token for an HttpOnly SameSite=Strict cookie.
+	if r.URL.Path == artideckProxyAuthPath {
+		e.serveAuthBootstrap(w, r)
+		return
+	}
+
+	// 3. Reject cross-origin / cross-site requests before touching upstream credentials.
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if secFetchSite == "cross-site" || secFetchSite == "same-site" {
+		http.Error(w, "forbidden cross-site request", http.StatusForbidden)
+		return
+	}
+
 	if isWebSocketUpgrade(r) {
+		// WebSocket upgrades MUST come from our exact loopback origin (or carry explicit
+		// proxy token header with no Origin for non-browser programmatic clients).
+		if origin != "" {
+			if origin != e.expectedOrig {
+				http.Error(w, "forbidden websocket origin", http.StatusForbidden)
+				return
+			}
+		} else if !e.hasValidHeaderToken(r) {
+			http.Error(w, "missing websocket origin", http.StatusForbidden)
+			return
+		}
+		if !e.isAuthorized(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		hubKey, dialFn := e.snapshot()
 		e.serveWebSocket(w, r, hubKey, dialFn)
 		return
 	}
-	upstream := &url.URL{
-		Scheme: "http",
-		Host:   fmt.Sprintf("127.0.0.1:%d", e.hubPort),
+
+	if origin != "" && origin != e.expectedOrig {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
 	}
-	proxy := &httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			req.URL.Scheme = upstream.Scheme
-			req.URL.Host = upstream.Host
-			req.Host = upstream.Host
-			if hubKey != "" {
-				q := req.URL.Query()
-				if q.Get("key") == "" {
-					q.Set("key", hubKey)
-				}
-				if strings.HasPrefix(req.URL.Path, "/ws") && q.Get("at") == "" {
-					q.Set("at", hubKey)
-				}
-				req.URL.RawQuery = q.Encode()
-			}
-		},
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialFn(ctx)
-			},
-			MaxIdleConns:          16,
-			IdleConnTimeout:       30 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second,
-		},
-		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
-			http.Error(rw, "Artideck tunnel unavailable: "+err.Error(), http.StatusBadGateway)
-		},
+	if !e.isAuthorized(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
-	proxy.ServeHTTP(w, r)
+
+	e.proxy.ServeHTTP(w, r)
+}
+
+func (e *artideckProxyEntry) serveAuthBootstrap(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" || sfs == "same-site" {
+		http.Error(w, "forbidden cross-site bootstrap", http.StatusForbidden)
+		return
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && origin != e.expectedOrig {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	if !e.tokenMatches(r.URL.Query().Get("t")) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	next := r.URL.Query().Get("next")
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") {
+		next = "/"
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     artideckProxyCookieName,
+		Value:    e.authToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, next, http.StatusFound)
+}
+
+func stripProxyAuthHeaders(req *http.Request) {
+	req.Header.Del(artideckProxyHeaderName)
+	cookies := req.Cookies()
+	if len(cookies) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(cookies))
+	removed := false
+	for _, c := range cookies {
+		if c.Name == artideckProxyCookieName {
+			removed = true
+			continue
+		}
+		kept = append(kept, c.String())
+	}
+	if removed {
+		if len(kept) == 0 {
+			req.Header.Del("Cookie")
+		} else {
+			req.Header.Set("Cookie", strings.Join(kept, "; "))
+		}
+	}
+}
+
+func sanitizeProxyLocation(loc string) string {
+	u, err := url.Parse(loc)
+	if err != nil {
+		return loc
+	}
+	q := u.Query()
+	if q.Has("key") || q.Has("at") {
+		q.Del("key")
+		q.Del("at")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
@@ -313,6 +634,24 @@ func isWebSocketUpgrade(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+func (e *artideckProxyEntry) trackWS(c1, c2 net.Conn) bool {
+	e.wsMu.Lock()
+	defer e.wsMu.Unlock()
+	if e.ctx.Err() != nil || len(e.wsConns)/2 >= maxArtideckWSConns {
+		return false
+	}
+	e.wsConns[c1] = struct{}{}
+	e.wsConns[c2] = struct{}{}
+	return true
+}
+
+func (e *artideckProxyEntry) untrackWS(c1, c2 net.Conn) {
+	e.wsMu.Lock()
+	delete(e.wsConns, c1)
+	delete(e.wsConns, c2)
+	e.wsMu.Unlock()
 }
 
 func (e *artideckProxyEntry) serveWebSocket(w http.ResponseWriter, r *http.Request, hubKey string, dialFn artideckDialFunc) {
@@ -336,8 +675,15 @@ func (e *artideckProxyEntry) serveWebSocket(w http.ResponseWriter, r *http.Reque
 	}
 	defer clientConn.Close()
 
-	// Rewrite request URI with hub auth token and upstream loopback host.
+	if !e.trackWS(clientConn, upstream) {
+		return
+	}
+	defer e.untrackWS(clientConn, upstream)
+
+	// Rewrite request URI with hub auth token and upstream loopback host only after
+	// inbound Host, Origin, and viewer auth checks have passed.
 	reqCopy := r.Clone(r.Context())
+	stripProxyAuthHeaders(reqCopy)
 	q := reqCopy.URL.Query()
 	if hubKey != "" {
 		if q.Get("at") == "" {
@@ -350,16 +696,16 @@ func (e *artideckProxyEntry) serveWebSocket(w http.ResponseWriter, r *http.Reque
 	reqCopy.URL.RawQuery = q.Encode()
 	reqCopy.Host = fmt.Sprintf("127.0.0.1:%d", e.hubPort)
 	reqCopy.Header.Set("Origin", fmt.Sprintf("http://127.0.0.1:%d", e.hubPort))
+	_ = upstream.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := reqCopy.Write(upstream); err != nil {
 		return
 	}
-
-	// Flush any buffered bytes from the client before relaying raw TCP.
 	if clientBuf != nil && clientBuf.Reader.Buffered() > 0 {
 		if _, err := io.CopyN(upstream, clientBuf.Reader, int64(clientBuf.Reader.Buffered())); err != nil {
 			return
 		}
 	}
+	_ = upstream.SetWriteDeadline(time.Time{})
 	_ = portforward.Relay(e.ctx, clientConn, upstream)
 }
 
@@ -393,7 +739,9 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 
 	source := &deviceSource{ctx: ctx, controller: c}
 	if c.fleet != nil {
+		c.fleet.mu.Lock()
 		source = c.fleet.sources[connKey]
+		c.fleet.mu.Unlock()
 	}
 	if source == nil || source.controller == nil {
 		c.finishArtideckJob(ctx, job, nil, errors.New("目标设备尚未连接，无法打开 Artideck"))
@@ -405,13 +753,17 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 		deviceID = owner.ExpectedDeviceID
 	}
 
+	// Determine whether owner talks to a remote device rather than assuming connKey == "local"
+	// (iOS/iPadOS runs standalone non-fleet Controllers whose ActiveConnection is empty).
+	isRemote := owner.paths != nil || owner.Dial != nil || owner.configuredSSH() != nil || (c.fleet != nil && connKey != "local")
+
 	callCtx := ctx
 	if job.Context != nil {
 		callCtx = job.Context
 	}
 
 	go func() {
-		rpcCtx, cancel := context.WithTimeout(callCtx, 30*time.Second)
+		rpcCtx, cancel := context.WithTimeout(callCtx, 55*time.Second)
 		defer cancel()
 
 		var hubPort int
@@ -420,6 +772,7 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 		if strings.TrimSpace(in.PreviewURL) != "" {
 			prevRes, err := callOwnerRPC[protocol.ArtideckPreviewResult](rpcCtx, owner, connKey, "artideck.preview.open", protocol.ArtideckPreviewInput{
 				WorkspaceID: in.WorkspaceID,
+				SessionID:   in.SessionID,
 				ProjectDir:  in.ProjectDir,
 				URL:         in.PreviewURL,
 				ID:          in.PreviewID,
@@ -432,6 +785,7 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 		} else {
 			hubRes, err := callOwnerRPC[protocol.ArtideckHubResult](rpcCtx, owner, connKey, "artideck.hub.ensure", protocol.ArtideckHubInput{
 				WorkspaceID: in.WorkspaceID,
+				SessionID:   in.SessionID,
 				ProjectDir:  in.ProjectDir,
 				Artifact:    in.Artifact,
 				Restart:     in.Restart,
@@ -454,7 +808,7 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 		}
 
 		var dial artideckDialFunc
-		if connKey == "local" {
+		if !isRemote {
 			var nd net.Dialer
 			dial = func(call context.Context) (net.Conn, error) {
 				return nd.DialContext(call, "tcp", fmt.Sprintf("127.0.0.1:%d", hubPort))
@@ -466,19 +820,12 @@ func (c *Controller) runArtideckJob(ctx context.Context, job Job) {
 			}
 		}
 
-		proxyPort, err := c.artideckProxies.Ensure(ctx, connKey, hubPort, hubKey, dial)
+		proxyPort, authToken, err := c.artideckProxies.Ensure(life, connKey, deviceID, hubPort, hubKey, dial)
 		if err != nil {
 			c.finishArtideckJob(ctx, job, nil, err)
 			return
 		}
-		proxyURL := fmt.Sprintf("http://127.0.0.1:%d%s", proxyPort, hubPath)
-		if in.Page != "" {
-			sep := "?"
-			if strings.Contains(proxyURL, "?") {
-				sep = "&"
-			}
-			proxyURL += sep + "page=" + url.QueryEscape(in.Page)
-		}
+		proxyURL := BuildArtideckProxyURL(proxyPort, authToken, hubPath, in.Page)
 		res := ArtideckOpenResult{
 			ConnectionID: connKey,
 			ProxyURL:     proxyURL,
@@ -527,6 +874,3 @@ func callOwnerRPC[T any](ctx context.Context, owner *Controller, connKey, method
 		return zero, ctx.Err()
 	}
 }
-
-// Keep bufio imported check happy if unused elsewhere.
-var _ = bufio.NewReader

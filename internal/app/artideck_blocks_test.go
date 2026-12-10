@@ -29,11 +29,11 @@ func TestSplitArtideckReplyInPlaceAndStreamingSafety(t *testing.T) {
 		t.Fatalf("unexpected trailing links while streaming: %+v", trailing)
 	}
 
-	// 3. Fenced code block URL must NOT be replaced.
-	fenced := "示例：\n```\nhttp://127.0.0.1:27319/artboard/ABC123?key=k\n```"
-	blocks, _ = SplitArtideckReply(fenced, true, st)
-	if len(blocks) != 1 || blocks[0].Link != nil {
-		t.Fatalf("fenced code URL must not be promoted to card: %+v", blocks)
+	// 3. Fenced code block URL must NOT be replaced or leaked into trailingInline.
+	fenced := "示例：\n```\nhttp://127.0.0.1:27319/artboard/ABC123?key=k\n```\n以及：\n~~~\nhttp://127.0.0.1:27319/document/XYZ999?key=k\n~~~"
+	blocks, trailing = SplitArtideckReply(fenced, true, st)
+	if len(blocks) != 1 || blocks[0].Link != nil || len(trailing) != 0 {
+		t.Fatalf("fenced code URL must not be promoted to card or trailingInline: blocks=%+v trailing=%+v", blocks, trailing)
 	}
 
 	// 4. Standalone markdown link `[查看画板](url)` promotes in-place; mid-sentence link goes to trailingInline.

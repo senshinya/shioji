@@ -27,6 +27,27 @@ func TestArtideckInstallUsesDedicatedLaneAndAllowsWorkerDeadline(t *testing.T) {
 	if commandLane(Job{Method: "artideck.install"}) == "" || readOnlyPathQuery("artideck.install") {
 		t.Fatal("Artideck install must use a dedicated lane without replay")
 	}
+	if got := commandTimeout("artideck.hub.ensure"); got < 35*time.Second {
+		t.Fatalf("artideck.hub.ensure timeout %s too short for worker 25s startup budget", got)
+	}
+	if got := commandTimeout("artideck.preview.open"); got < 50*time.Second {
+		t.Fatalf("artideck.preview.open timeout %s too short for worker 40s budget", got)
+	}
+	for _, m := range []string{"artideck.list", "artideck.thumbnail"} {
+		if commandLane(Job{Method: m}) == "" || !readOnlyPathQuery(m) {
+			t.Fatalf("%s must use a dedicated read lane and be marked read-only", m)
+		}
+	}
+	if commandLane(Job{Method: "artideck.hub.ensure"}) == "" || readOnlyPathQuery("artideck.hub.ensure") {
+		t.Fatal("artideck.hub.ensure must use a dedicated non-readonly runtime lane")
+	}
+	// executeJob must gate artideck.* calls on protocol.ArtideckMinor.
+	oldClient := &protocol.Client{Epoch: "e1", Minor: protocol.ArtideckMinor - 1}
+	_, err := executeJob(context.Background(), oldClient, Job{Method: "artideck.status", epoch: "e1"})
+	var remote *protocol.RemoteError
+	if !errors.As(err, &remote) || remote.Code != "notSent" {
+		t.Fatalf("expected notSent error for artideck.* on old worker minor, got %v", err)
+	}
 }
 
 func TestGitStatusUsesDedicatedReadLaneAndAllowsWorkerBudget(t *testing.T) {

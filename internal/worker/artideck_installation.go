@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -22,17 +23,41 @@ var artideckHarnesses = []struct {
 	{"agy", "Antigravity", "agy"},
 }
 
-func artideckInstallTargets(ctx context.Context) []protocol.ArtideckInstallTarget {
-	targets := make([]protocol.ArtideckInstallTarget, 0, len(artideckHarnesses))
+func isValidArtideckInstallHarness(id string) bool {
+	if id == "none" {
+		return true
+	}
 	for _, target := range artideckHarnesses {
+		if target.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+func artideckInstallTargets(ctx context.Context) []protocol.ArtideckInstallTarget {
+	found := make([]bool, len(artideckHarnesses))
+	var wg sync.WaitGroup
+	for i, target := range artideckHarnesses {
 		bin := lookPathExpanded(target.binary)
 		if bin == "" || (target.id == "codex" && codexArtideckConfigured()) {
 			continue
 		}
-		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, err := runArtideckCmd(probe, "", bin, "--version")
-		cancel()
-		if err == nil {
+		wg.Add(1)
+		go func(idx int, binPath string) {
+			defer wg.Done()
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, err := runArtideckCmd(probe, "", binPath, "--version")
+			cancel()
+			if err == nil {
+				found[idx] = true
+			}
+		}(i, bin)
+	}
+	wg.Wait()
+	targets := make([]protocol.ArtideckInstallTarget, 0, len(artideckHarnesses))
+	for i, target := range artideckHarnesses {
+		if found[i] {
 			targets = append(targets, protocol.ArtideckInstallTarget{ID: target.id, Name: target.name})
 		}
 	}

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,12 +12,15 @@ import (
 	"image/draw"
 	"image/jpeg"
 	_ "image/png"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -28,26 +32,51 @@ import (
 	"shioji/internal/protocol"
 )
 
+const (
+	maxArtideckMemoryPreviews  = 48
+	maxArtideckMemoryThumbs    = 64
+	maxArtideckMemorySnapshots = 48
+	maxArtideckDiskSnapshots   = 64
+)
+
 type artideckStageUI struct {
-	connKey      string
-	workspaceID  string
-	artifact     string
-	kind         string
-	title        string
-	path         string
-	proxyURL     string
-	proxyPort    int
-	hubPort      int
-	loading      bool
-	error        string
-	showingList  bool
-	webView      *mygo.WebView
-	loadedURL    string
-	appliedDark  bool
-	themeApplied bool
-	stageActive  bool
-	stageBounds  n.Rect
-	snapSeq      uint64
+	connKey        string
+	workspaceID    string
+	sessionID      string
+	artifact       string
+	kind           string
+	title          string
+	path           string
+	page           string
+	proxyURL       string
+	proxyPort      int
+	hubPort        int
+	loading        bool
+	error          string
+	showingList    bool
+	openSeq        uint64
+	webView        *mygo.WebView
+	webViewScope   string
+	webViewSession *mygo.Session
+	loadedURL      string
+	pageLoaded     bool
+	appliedDark    bool
+	themeApplied   bool
+	stageActive    bool
+	stageBounds    n.Rect
+	snapSeq        atomic.Uint64
+	snapCancel     context.CancelFunc
+}
+
+func (stage *artideckStageUI) cancelPendingSnapshot() {
+	if stage == nil {
+		return
+	}
+	stage.snapSeq.Add(1)
+	if stage.snapCancel != nil {
+		stage.snapCancel()
+		stage.snapCancel = nil
+	}
 }
 
 type artideckThumbState struct {
@@ -60,7 +89,9 @@ type artideckThumbState struct {
 type artideckLibraryUI struct {
 	connKey      string
 	workspaceID  string
+	sessionID    string
 	epoch        string
+	listSeq      uint64
 	loaded       bool
 	loading      bool
 	error        string
@@ -76,11 +107,11 @@ type artideckLibraryUI struct {
 	snapLoaded   map[string]bool
 }
 
-func (lib *artideckLibraryUI) previewImage(it protocol.ArtideckArtifact) n.ImageSource {
+func (lib *artideckLibraryUI) previewImage(scope string, it protocol.ArtideckArtifact) n.ImageSource {
 	if it.PreviewJPEG == "" {
 		return nil
 	}
-	return lib.decodeBase64Preview(it.Artifact+"|"+it.ModifiedAt, it.PreviewJPEG)
+	return lib.decodeBase64Preview(scope+"|"+it.Artifact+"|"+it.ModifiedAt, it.PreviewJPEG)
 }
 
 func (lib *artideckLibraryUI) decodeBase64Preview(cacheKey, b64 string) n.ImageSource {
@@ -93,6 +124,9 @@ func (lib *artideckLibraryUI) decodeBase64Preview(cacheKey, b64 string) n.ImageS
 	if cached, ok := lib.previews[cacheKey]; ok {
 		return cached
 	}
+	if len(lib.previews) >= maxArtideckMemoryPreviews {
+		clear(lib.previews)
+	}
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		lib.previews[cacheKey] = nil
@@ -104,6 +138,10 @@ func (lib *artideckLibraryUI) decodeBase64Preview(cacheKey, b64 string) n.ImageS
 }
 
 func decodeBytesToBitmap(raw []byte) n.ImageSource {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 4096 || cfg.Height > 4096 {
+		return nil
+	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil
@@ -114,7 +152,7 @@ func decodeBytesToBitmap(raw []byte) n.ImageSource {
 	return n.NewBitmap(nrgba)
 }
 
-func (v *View) artideckSnapshotFile(connKey, artPath string, dark bool) string {
+func (v *View) artideckSnapshotFile(connKey, workspaceID, sessionID, artPath, page string, dark bool) string {
 	if v.StatePath == "" || artPath == "" {
 		return ""
 	}
@@ -122,12 +160,47 @@ func (v *View) artideckSnapshotFile(connKey, artPath string, dark bool) string {
 	if dark {
 		mode = "dark"
 	}
-	sum := sha256.Sum256([]byte(connKey + "|" + artPath + "|" + mode))
+	sum := sha256.Sum256([]byte(connKey + "|" + workspaceID + "|" + sessionID + "|" + artPath + "|" + page + "|" + mode))
 	return filepath.Join(filepath.Dir(v.StatePath), "cache", "artideck-snapshots", hex.EncodeToString(sum[:12])+".jpg")
 }
 
+func pruneArtideckDiskCache(dir string, maxFiles int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) <= maxFiles {
+		return
+	}
+	type fileInfo struct {
+		name string
+		mod  time.Time
+	}
+	files := make([]fileInfo, 0, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		if fi, err := ent.Info(); err == nil {
+			files = append(files, fileInfo{name: ent.Name(), mod: fi.ModTime()})
+		}
+	}
+	if len(files) <= maxFiles {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	for i := 0; i < len(files)-maxFiles; i++ {
+		_ = os.Remove(filepath.Join(dir, files[i].name))
+	}
+}
+
+func artideckURLOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+}
+
 // resolveArtideckCardThumb picks the highest-fidelity real preview available:
-//  1. Cached real WKWebView.CapturePage() pixel snapshot (memory or disk)
+//  1. Cached real WKWebView.CapturePage() pixel snapshot (memory, hydrated asynchronously from disk)
 //  2. Real Artideck Hub /api/thumbnail<path>.svg (light/dark) fetched via Worker
 //  3. Real on-disk raster thumbnail (meta.PreviewJPEG)
 func (v *View) resolveArtideckCardThumb(sessionID string, lk app.ArtideckLinkMatch, meta *protocol.ArtideckArtifact, dark bool) n.ImageSource {
@@ -139,9 +212,10 @@ func (v *View) resolveArtideckCardThumb(sessionID string, lk app.ArtideckLinkMat
 	if dark {
 		mode = "dark"
 	}
-	snapKey := key + "|" + lk.Path + "|" + mode
+	scope := key + "|" + wsID + "|" + sessionID
+	snapKey := scope + "|" + lk.Path + "|" + lk.Page + "|" + mode
 
-	// Tier 1: Real WKWebView pixel snapshot (memory -> disk cache).
+	// Tier 1: Real WKWebView pixel snapshot (memory; disk reads happen off the UI thread).
 	lib.snapMu.Lock()
 	if lib.snapshots == nil {
 		lib.snapshots = map[string]n.ImageSource{}
@@ -155,20 +229,38 @@ func (v *View) resolveArtideckCardThumb(sessionID string, lk app.ArtideckLinkMat
 	}
 	alreadyCheckedDisk := lib.snapLoaded[snapKey]
 	if !alreadyCheckedDisk {
+		if len(lib.snapLoaded) >= maxArtideckMemorySnapshots*3 {
+			clear(lib.snapLoaded)
+		}
 		lib.snapLoaded[snapKey] = true
 	}
 	lib.snapMu.Unlock()
 
 	if !alreadyCheckedDisk {
-		if diskPath := v.artideckSnapshotFile(key, lk.Path, dark); diskPath != "" {
-			if raw, err := os.ReadFile(diskPath); err == nil && len(raw) > 0 {
-				if bmp := decodeBytesToBitmap(raw); bmp != nil {
-					lib.snapMu.Lock()
-					lib.snapshots[snapKey] = bmp
-					lib.snapMu.Unlock()
-					return bmp
+		if diskPath := v.artideckSnapshotFile(key, wsID, sessionID, lk.Path, lk.Page, dark); diskPath != "" {
+			win := v.splitRoot().nativeWindow
+			go func() {
+				raw, err := os.ReadFile(diskPath)
+				if err != nil || len(raw) == 0 {
+					return
 				}
-			}
+				bmp := decodeBytesToBitmap(raw)
+				if bmp == nil {
+					return
+				}
+				lib.snapMu.Lock()
+				if lib.snapshots == nil {
+					lib.snapshots = map[string]n.ImageSource{}
+				}
+				if len(lib.snapshots) >= maxArtideckMemorySnapshots {
+					clear(lib.snapshots)
+				}
+				lib.snapshots[snapKey] = bmp
+				lib.snapMu.Unlock()
+				if win != nil && !win.IsDestroyed() {
+					win.Invalidate()
+				}
+			}()
 		}
 	}
 
@@ -177,7 +269,10 @@ func (v *View) resolveArtideckCardThumb(sessionID string, lk app.ArtideckLinkMat
 		if lib.thumbs == nil {
 			lib.thumbs = map[string]*artideckThumbState{}
 		}
-		tKey := key + "|" + lk.Path
+		if len(lib.thumbs) >= maxArtideckMemoryThumbs {
+			clear(lib.thumbs)
+		}
+		tKey := scope + "|" + lk.Path
 		ts := lib.thumbs[tKey]
 		if ts == nil {
 			ts = &artideckThumbState{}
@@ -197,11 +292,13 @@ func (v *View) resolveArtideckCardThumb(sessionID string, lk app.ArtideckLinkMat
 					Method:       "artideck.thumbnail",
 					Input: protocol.ArtideckThumbQuery{
 						WorkspaceID: wsID,
+						SessionID:   sessionID,
 						Artifact:    artifact,
 						Path:        lk.Path,
 					},
 					Apply: func(_ *app.Model, body json.RawMessage, err error) {
 						if v.deviceState(key).ConnectionEpoch != epoch {
+							ts.loading = false
 							return
 						}
 						ts.loading = false
@@ -232,7 +329,7 @@ func (v *View) resolveArtideckCardThumb(sessionID string, lk app.ArtideckLinkMat
 
 	// Tier 3: Real on-disk raster thumbnail (e.g. Verify PNG or Whiteboard render.png).
 	if meta != nil && meta.PreviewJPEG != "" {
-		return lib.previewImage(*meta)
+		return lib.previewImage(scope, *meta)
 	}
 	return nil
 }
@@ -241,27 +338,39 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 	if stage == nil || stage.webView == nil || stage.path == "" {
 		return
 	}
-	stage.snapSeq++
-	seq := stage.snapSeq
+	stage.cancelPendingSnapshot()
+	seq := stage.snapSeq.Add(1)
+	snapCtx, snapCancel := context.WithCancel(context.Background())
+	stage.snapCancel = snapCancel
+
 	wv := stage.webView
 	connKey := stage.connKey
+	wsID := stage.workspaceID
+	sessID := stage.sessionID
 	artPath := stage.path
+	page := stage.page
 	win := v.splitRoot().nativeWindow
 	lib := v.artideckLibraryFor()
-	diskPath := v.artideckSnapshotFile(connKey, artPath, dark)
+	diskPath := v.artideckSnapshotFile(connKey, wsID, sessID, artPath, page, dark)
 	mode := "light"
 	if dark {
 		mode = "dark"
 	}
-	snapKey := connKey + "|" + artPath + "|" + mode
+	snapKey := connKey + "|" + wsID + "|" + sessID + "|" + artPath + "|" + page + "|" + mode
 
 	go func() {
-		time.Sleep(1800 * time.Millisecond)
-		if stage.snapSeq != seq || stage.webView != wv || stage.showingList {
+		timer := time.NewTimer(1800 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-snapCtx.Done():
+			return
+		case <-timer.C:
+		}
+		if snapCtx.Err() != nil || stage.snapSeq.Load() != seq {
 			return
 		}
 		pngBytes, err := wv.CapturePage()
-		if err != nil || len(pngBytes) == 0 {
+		if err != nil || len(pngBytes) == 0 || snapCtx.Err() != nil || stage.snapSeq.Load() != seq {
 			return
 		}
 		src, _, err := image.Decode(bytes.NewReader(pngBytes))
@@ -282,18 +391,26 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 		xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 		bmp := n.NewBitmap(dst)
 
+		if snapCtx.Err() != nil || stage.snapSeq.Load() != seq {
+			return
+		}
 		lib.snapMu.Lock()
 		if lib.snapshots == nil {
 			lib.snapshots = map[string]n.ImageSource{}
+		}
+		if len(lib.snapshots) >= maxArtideckMemorySnapshots {
+			clear(lib.snapshots)
 		}
 		lib.snapshots[snapKey] = bmp
 		lib.snapMu.Unlock()
 
 		if diskPath != "" {
-			if err := os.MkdirAll(filepath.Dir(diskPath), 0o700); err == nil {
+			dir := filepath.Dir(diskPath)
+			if err := os.MkdirAll(dir, 0o700); err == nil {
 				var buf bytes.Buffer
 				if jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}) == nil {
 					_ = os.WriteFile(diskPath, buf.Bytes(), 0o600)
+					pruneArtideckDiskCache(dir, maxArtideckDiskSnapshots)
 				}
 			}
 		}
@@ -375,14 +492,18 @@ func (v *View) hasArtideckCapability(sessionID string) bool {
 }
 
 func (v *View) hasArtideckPendingBadge(sessionID string) (n.Color, bool) {
+	key := v.sessionConnectionKey(sessionID)
+	wsID := v.sessionWorkspaceID(sessionID)
 	lib := v.artideckLibraryFor()
-	for _, it := range lib.result.Items {
-		if it.UnreadComments > 0 || it.PendingChoices > 0 || it.PendingAsks > 0 || it.PendingVerify > 0 {
-			return n.Hex("#ff9f0a"), true
+	if lib.connKey == key && lib.workspaceID == wsID {
+		for _, it := range lib.result.Items {
+			if it.UnreadComments > 0 || it.PendingChoices > 0 || it.PendingAsks > 0 || it.PendingVerify > 0 {
+				return n.Hex("#ff9f0a"), true
+			}
 		}
 	}
 	stage := v.artideckStageFor()
-	if stage.proxyURL != "" && !stage.showingList {
+	if stage.connKey == key && stage.proxyURL != "" && !stage.showingList {
 		return n.Hex("#32d769"), true
 	}
 	return n.Color{}, false
@@ -396,21 +517,32 @@ func (v *View) refreshArtideckLibrary(sessionID string) {
 	if ds == nil || !ds.Connected || ds.WorkerMinor < protocol.ArtideckMinor || v.Controller == nil {
 		return
 	}
-	if lib.loading && lib.connKey == key && lib.workspaceID == wsID {
+	epoch := ds.ConnectionEpoch
+	scopeChanged := lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || lib.epoch != epoch
+	if !scopeChanged && lib.loading {
 		return
 	}
-	epoch := ds.ConnectionEpoch
+	if scopeChanged {
+		lib.result = protocol.ArtideckListResult{}
+		lib.loaded = false
+	}
+	lib.listSeq++
+	reqSeq := lib.listSeq
 	lib.connKey = key
 	lib.workspaceID = wsID
+	lib.sessionID = sessionID
 	lib.epoch = epoch
 	lib.loading = true
 	lib.error = ""
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "artideck.list",
-		Input:        protocol.ArtideckListQuery{WorkspaceID: wsID},
+		Input: protocol.ArtideckListQuery{
+			WorkspaceID: wsID,
+			SessionID:   sessionID,
+		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if v.deviceState(key).ConnectionEpoch != epoch {
+			if lib.listSeq != reqSeq || lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || v.deviceState(key).ConnectionEpoch != epoch {
 				return
 			}
 			lib.loading = false
@@ -437,12 +569,46 @@ func artideckPrefersWideStage(kind string) bool {
 	return false
 }
 
+func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkMatch, title string) {
+	key := v.sessionConnectionKey(sessionID)
+	stage := v.artideckStageFor()
+	stage.cancelPendingSnapshot()
+	stage.openSeq++
+	stage.connKey = key
+	stage.workspaceID = v.sessionWorkspaceID(sessionID)
+	stage.sessionID = sessionID
+	stage.artifact = "cloud/" + match.ArtifactID
+	stage.kind = "cloud"
+	if title != "" {
+		stage.title = title
+	} else {
+		stage.title = "Artideck Cloud · " + match.ArtifactID
+	}
+	stage.path = match.Path
+	stage.page = match.Page
+	stage.proxyURL = match.DisplayURL
+	stage.proxyPort = 0
+	stage.hubPort = 0
+	stage.showingList = false
+	stage.loading = false
+	stage.error = ""
+	if sessionID != "" {
+		v.selectUnifiedInspectorTab(sessionID, "artideck")
+		v.Model.Inspectors[sessionID] = true
+		v.splitRoot().inspectorWide = true
+	}
+}
+
 func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page string, widen bool) {
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
 	stage := v.artideckStageFor()
+	stage.cancelPendingSnapshot()
+	stage.openSeq++
+	reqSeq := stage.openSeq
 	stage.connKey = key
 	stage.workspaceID = wsID
+	stage.sessionID = sessionID
 	stage.artifact = artifact
 	stage.kind = kind
 	if title != "" {
@@ -453,6 +619,8 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 		stage.title = "Artideck"
 	}
 	stage.path = path
+	stage.page = page
+	stage.proxyURL = ""
 	stage.showingList = false
 	stage.loading = true
 	stage.error = ""
@@ -477,12 +645,13 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 			ConnectionID: key,
 			DeviceID:     v.connectionDeviceID(key),
 			WorkspaceID:  wsID,
+			SessionID:    sessionID,
 			Artifact:     artifact,
 			Path:         path,
 			Page:         page,
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if v.deviceState(key).ConnectionEpoch != epoch {
+			if stage.openSeq != reqSeq || stage.connKey != key || v.deviceState(key).ConnectionEpoch != epoch {
 				return
 			}
 			stage.loading = false
@@ -518,11 +687,17 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 	}
 	wsID := v.sessionWorkspaceID(sessionID)
 	stage := v.artideckStageFor()
+	stage.cancelPendingSnapshot()
+	stage.openSeq++
+	reqSeq := stage.openSeq
 	stage.connKey = key
 	stage.workspaceID = wsID
+	stage.sessionID = sessionID
 	stage.artifact = "preview/dev"
 	stage.kind = "preview"
 	stage.title = fmt.Sprintf("Live Preview · %s", item.Target.Address())
+	stage.page = ""
+	stage.proxyURL = ""
 	stage.showingList = false
 	stage.loading = true
 	stage.error = ""
@@ -547,11 +722,12 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 			ConnectionID: key,
 			DeviceID:     item.DeviceID,
 			WorkspaceID:  wsID,
+			SessionID:    sessionID,
 			PreviewURL:   targetURL,
 			PreviewID:    previewID,
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
-			if v.deviceState(key).ConnectionEpoch != epoch {
+			if stage.openSeq != reqSeq || stage.connKey != key || v.deviceState(key).ConnectionEpoch != epoch {
 				return
 			}
 			stage.loading = false
@@ -578,32 +754,32 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 func (v *View) tryOpenArtideckLink(dest string) bool {
 	sessionID := v.Model.SessionID
 	key := v.sessionConnectionKey(sessionID)
+	ds := v.deviceState(key)
+	if ds == nil || ds.WorkerMinor < protocol.ArtideckMinor {
+		return false
+	}
 	ad := v.artideckDeviceFor(key)
 	match, ok := app.MatchArtideckLink(dest, ad.status)
 	if !ok {
 		return false
 	}
 	if match.Cloud {
-		stage := v.artideckStageFor()
-		stage.connKey = key
-		stage.workspaceID = v.sessionWorkspaceID(sessionID)
-		stage.artifact = "cloud/" + match.ArtifactID
-		stage.kind = "cloud"
-		stage.title = "Artideck Cloud · " + match.ArtifactID
-		stage.path = match.Path
-		stage.proxyURL = match.DisplayURL
-		stage.showingList = false
-		stage.loading = false
-		stage.error = ""
-		if sessionID != "" {
-			v.selectUnifiedInspectorTab(sessionID, "artideck")
-			v.Model.Inspectors[sessionID] = true
-			v.splitRoot().inspectorWide = true
-		}
+		v.openArtideckCloudTarget(sessionID, match, "")
 		return true
 	}
 	v.openArtideckTarget(sessionID, match.Kind+"/"+match.ArtifactID, match.Kind, match.Kind+"/"+match.ArtifactID, match.Path, match.Page, artideckPrefersWideStage(match.Kind))
 	return true
+}
+
+func applyArtideckWebViewTheme(wv *mygo.WebView, dark bool) {
+	if wv == nil {
+		return
+	}
+	mode := "light"
+	if dark {
+		mode = "dark"
+	}
+	wv.Page().Eval(fmt.Sprintf(`try{document.documentElement.dataset.theme=%q;document.documentElement.dataset.appearance=%q;}catch(_){}`, mode, mode))
 }
 
 func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
@@ -614,37 +790,74 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 	if win == nil {
 		return
 	}
+	origin := artideckURLOrigin(stage.proxyURL)
+	modeBucket := "hub"
+	if stage.kind == "cloud" || stage.kind == "preview" {
+		modeBucket = stage.kind
+	}
+	desiredScope := stage.connKey + "|" + modeBucket + "|" + origin
+
+	// Never reuse a WKWebView across devices, trust domains, or proxy origins.
+	if stage.webView != nil && stage.webViewScope != desiredScope {
+		v.closeArtideckWebView()
+	}
+
 	needsSnap := false
 	if stage.webView == nil {
+		session := mygo.NewEphemeralSession()
 		wv, err := win.NewWebView(mygo.WebViewOptions{
 			URL: stage.proxyURL,
 			Page: mygo.PageOptions{
 				Untrusted: true,
+				Session:   session,
 			},
 		})
 		if err != nil {
 			stage.error = "无法创建内嵌视图：" + err.Error()
 			return
 		}
+		allowedOrigin := origin
+		wv.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+			if allowedOrigin != "" && artideckURLOrigin(e.URL) != allowedOrigin {
+				e.PreventDefault()
+			}
+		})
+		capturedWV := wv
+		applyLoadedTheme := func() {
+			if stage.webView != capturedWV {
+				return
+			}
+			stage.pageLoaded = true
+			applyArtideckWebViewTheme(capturedWV, stage.appliedDark)
+			stage.themeApplied = true
+		}
+		wv.Page().OnDOMReady(applyLoadedTheme)
+		wv.Page().OnDidFinishLoad(applyLoadedTheme)
+
 		stage.webView = wv
+		stage.webViewScope = desiredScope
+		stage.webViewSession = session
 		stage.loadedURL = stage.proxyURL
+		stage.pageLoaded = false
+		stage.appliedDark = t.Dark
 		stage.themeApplied = false
 		needsSnap = true
 	} else if stage.loadedURL != stage.proxyURL {
 		stage.webView.Page().LoadURL(stage.proxyURL)
 		stage.loadedURL = stage.proxyURL
+		stage.pageLoaded = false
+		stage.appliedDark = t.Dark
 		stage.themeApplied = false
 		needsSnap = true
 	}
-	if stage.webView != nil && (!stage.themeApplied || stage.appliedDark != t.Dark) {
-		mode := "light"
-		if t.Dark {
-			mode = "dark"
-		}
-		stage.webView.Page().Eval(fmt.Sprintf(`try{document.documentElement.dataset.theme=%q;document.documentElement.dataset.appearance=%q;}catch(_){}`, mode, mode))
+	if stage.webView != nil && stage.appliedDark != t.Dark {
 		stage.appliedDark = t.Dark
-		stage.themeApplied = true
-		needsSnap = true
+		stage.themeApplied = false
+		if stage.pageLoaded {
+			applyArtideckWebViewTheme(stage.webView, t.Dark)
+			stage.themeApplied = true
+			needsSnap = true
+		}
 	}
 	if needsSnap {
 		v.scheduleArtideckSnapshot(stage, t.Dark)
@@ -667,12 +880,19 @@ func (v *View) artideckOwnsScroll(ev n.InputEvent) bool {
 }
 
 func (v *View) closeArtideckWebView() {
-	if v == nil || v.artideckStage == nil || v.artideckStage.webView == nil {
+	if v == nil || v.artideckStage == nil {
+		return
+	}
+	v.artideckStage.cancelPendingSnapshot()
+	if v.artideckStage.webView == nil {
 		return
 	}
 	v.artideckStage.webView.Destroy()
 	v.artideckStage.webView = nil
+	v.artideckStage.webViewScope = ""
+	v.artideckStage.webViewSession = nil
 	v.artideckStage.loadedURL = ""
+	v.artideckStage.pageLoaded = false
 	v.artideckStage.themeApplied = false
 }
 
@@ -684,10 +904,15 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 	stage.stageActive = false
 	lib := v.artideckLibraryFor()
 
-	if lib.connKey != key || lib.workspaceID != wsID || lib.epoch != v.deviceState(key).ConnectionEpoch {
-		if !lib.loading {
-			v.refreshArtideckLibrary(sessionID)
-		}
+	if lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || lib.epoch != v.deviceState(key).ConnectionEpoch {
+		v.refreshArtideckLibrary(sessionID)
+	}
+
+	// If the user switched to another device/workspace, return the stage to the new workspace library
+	// instead of showing an unrelated device's cached stage.
+	if !stage.showingList && stage.connKey != "" && (stage.connKey != key || (wsID != "" && stage.workspaceID != "" && stage.workspaceID != wsID)) {
+		stage.cancelPendingSnapshot()
+		stage.showingList = true
 	}
 
 	n.Column(c.Key("artideck-inspector-body")).FillWidth().FillHeight().Grow(1).MinHeight(0).Children(func() {
@@ -707,12 +932,15 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 		n.Row(c.Key("artideck-subbar")).FillWidth().Height(34).Shrink(0).Padding(0, 10).Gap(6).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 			if !stage.showingList {
 				if configurationAction(c.Key("artideck-back-list"), "‹ 产物库").MarginStart(-4).Clicked() {
+					stage.cancelPendingSnapshot()
 					stage.showingList = true
 					v.refreshArtideckLibrary(sessionID)
 				}
 				n.Text(c, stage.title).FontSize(12).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(stage.title)
 				if stage.proxyURL != "" {
 					if iconButton(c.Key("artideck-reload"), refreshIcon, "刷新当前视图").Clicked() && stage.webView != nil {
+						stage.pageLoaded = false
+						stage.themeApplied = false
 						stage.webView.Page().Reload()
 					}
 					if iconButton(c.Key("artideck-open-ext"), quickExternalIcon, "在浏览器中打开").Clicked() {
@@ -721,7 +949,7 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 				}
 			} else {
 				n.Text(c, "工作区产物库").FontSize(12).FontWeight(500).Grow(1)
-				if stage.proxyURL != "" {
+				if stage.proxyURL != "" && stage.connKey == key && (wsID == "" || stage.workspaceID == wsID) {
 					if configurationAction(c.Key("artideck-return-stage"), "返回画布").Clicked() {
 						stage.showingList = false
 					}
@@ -752,7 +980,7 @@ func (v *View) artideckStageContent(c *n.Context, t *n.Theme, stage *artideckSta
 		n.Column(c).FillWidth().Padding(14).Gap(8).Children(func() {
 			configurationInlineError(c.Key("artideck-stage-err"), "", stage.error, "", nil)
 			if configurationAction(c.Key("artideck-stage-retry"), "重试打开").AlignSelf(n.Start).Clicked() {
-				v.openArtideckTarget(v.Model.SessionID, stage.artifact, stage.kind, stage.title, stage.path, "", false)
+				v.openArtideckTarget(v.Model.SessionID, stage.artifact, stage.kind, stage.title, stage.path, stage.page, false)
 			}
 		})
 		return
@@ -780,7 +1008,7 @@ func (v *View) artideckStageContent(c *n.Context, t *n.Theme, stage *artideckSta
 		// Headless / non-native-window fallback (used by ui.Tester unit tests).
 		n.Column(c.Key("artideck-headless-preview")).FillWidth().Grow(1).Padding(16).Gap(8).Children(func() {
 			n.Text(c, stage.title).FontSize(13).FontWeight(500)
-			n.Text(c, stage.proxyURL).FontSize(11).Font(v.Model.Preferences.CodeFont).TextColor(t.TextMuted).Selectable()
+			n.Text(c, app.SanitizeArtideckDisplayURL(stage.proxyURL)).FontSize(11).Font(v.Model.Preferences.CodeFont).TextColor(t.TextMuted).Selectable()
 			n.Text(c, "内嵌视图已就绪（通过 127.0.0.1 安全隧道连接）").FontSize(12).TextColor(t.TextMuted)
 		})
 	})
@@ -1020,16 +1248,18 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
 	lib := v.artideckLibraryFor()
-	if (!lib.loaded || lib.connKey != key || lib.workspaceID != wsID) && !lib.loading {
+	if (!lib.loaded || lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID) && !lib.loading {
 		v.refreshArtideckLibrary(sessionID)
 	}
 
 	var meta *protocol.ArtideckArtifact
-	for i := range lib.result.Items {
-		it := &lib.result.Items[i]
-		if it.ArtifactID == lk.ArtifactID || it.Path == lk.Path {
-			meta = it
-			break
+	if lib.connKey == key && lib.workspaceID == wsID && lib.sessionID == sessionID {
+		for i := range lib.result.Items {
+			it := &lib.result.Items[i]
+			if it.ArtifactID == lk.ArtifactID || it.Path == lk.Path {
+				meta = it
+				break
+			}
 		}
 	}
 	title := lk.Kind + "/" + lk.ArtifactID
@@ -1080,11 +1310,18 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 	if t.Dark {
 		cardSurface = t.Surface
 	}
+	openCard := func() {
+		if lk.Cloud {
+			v.openArtideckCloudTarget(sessionID, lk, title)
+			return
+		}
+		v.openArtideckTarget(sessionID, lk.Kind+"/"+lk.ArtifactID, lk.Kind, title, lk.Path, lk.Page, defaultWide)
+	}
 
 	// On first live frame of replacing a standalone URL line, seed height from the
-	// 1-line link height (22 DIP) so the link smoothly morphs open into the card.
+	// 1-line link height (22 DIP) using AnimatedContentHeight's tracked height key.
 	if firstAppear && replacedLink {
-		host.Jump("content-height", 22)
+		conversationui.SyncAnimatedContentHeight(host, 22, 22)
 	}
 
 	return conversationui.AnimatedContentHeightWith(c, host, true, st.animate, anim, func() float32 {
@@ -1146,7 +1383,7 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 						})
 					})
 					if heroTrigger.Clicked() {
-						v.openArtideckTarget(sessionID, lk.Kind+"/"+lk.ArtifactID, lk.Kind, title, lk.Path, lk.Page, defaultWide)
+						openCard()
 					}
 					return
 				}
@@ -1181,7 +1418,7 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 					})
 				})
 				if docTrigger.Clicked() {
-					v.openArtideckTarget(sessionID, lk.Kind+"/"+lk.ArtifactID, lk.Kind, title, lk.Path, lk.Page, defaultWide)
+					openCard()
 				}
 			})
 		})

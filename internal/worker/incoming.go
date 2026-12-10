@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 )
@@ -20,11 +21,11 @@ func (s *Server) receiveHarnessMessage(ctx context.Context, harnessID, session, 
 		return err
 	}
 	if s.ctx.Err() != nil || input.SessionID != session {
-		return errors.New("callback session is unavailable")
+		return fmt.Errorf("callback session is unavailable: %w", harness.ErrCallbackRetired)
 	}
 	scope, err := s.executions.Existing(session)
 	if err != nil || scope == nil || scope.Generation != generation || !scope.Admitting() {
-		return errors.New("callback execution owner has retired")
+		return harness.ErrCallbackRetired
 	}
 	runtime := s.currentRuntime(session)
 	if runtime == nil || !runtime.ExecutionReady() {
@@ -35,7 +36,7 @@ func (s *Server) receiveHarnessMessage(ctx context.Context, harnessID, session, 
 		return err
 	}
 	if d.Session.HarnessID != harnessID || input.SourceRef == "" || d.Session.ThreadID != input.SourceRef {
-		return errors.New("callback history is no longer current")
+		return fmt.Errorf("callback history is no longer current: %w", harness.ErrCallbackRetired)
 	}
 	_, err = s.enqueueLocked(domain.Submission{OperationID: input.OperationID, SessionID: session, WorkspaceID: d.Session.WorkspaceID, HarnessID: harnessID, Text: input.Text, Config: d.Session.Config})
 	return err

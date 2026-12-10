@@ -92,24 +92,30 @@ while read line; do :; done
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if raw, readErr := os.ReadFile(envOut); readErr == nil && len(raw) > 0 {
-			if json.Unmarshal(raw, &captured) == nil && captured.URL != "" {
+			if json.Unmarshal(raw, &captured) == nil && captured.Hosts != "" {
 				break
 			}
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if captured.URL == "" || captured.Token == "" || captured.Session != "sess-claude-1" || captured.Hosts == "" {
+	if captured.Session != "sess-claude-1" || captured.Hosts == "" {
 		t.Fatalf("missing callback environment in Claude runtime: %+v", captured)
+	}
+	if captured.URL != "" || captured.Token != "" {
+		t.Fatalf("Claude runtime must not export raw SHIOJI_CALLBACK_URL/TOKEN in subprocess env: %+v", captured)
 	}
 	if _, err := os.Stat(captured.Hosts); err != nil {
 		t.Fatalf("RYUGI_HOSTS_CONFIG missing on disk: %v", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, captured.URL, bytes.NewReader([]byte(`{"id":"evt-1","text":"Artideck comment wakeup"}`)))
+	// Read callback URL and token from the runtime's owned bridge (same as callback-deliver does via --url/--token-file).
+	cbURL := r.callback.URL()
+	cbToken := r.callback.Token()
+	req, err := http.NewRequest(http.MethodPost, cbURL, bytes.NewReader([]byte(`{"id":"evt-1","text":"Artideck comment wakeup","session":"sess-claude-1"}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+captured.Token)
+	req.Header.Set("Authorization", "Bearer "+cbToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

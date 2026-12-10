@@ -343,16 +343,18 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	v.md.DecorateRange = v.findDecorationFor(item, text, t.Dark)
 	var childDelta float32
 	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
-		childDelta = v.markdownHeightDelta(func() {
+		var extraDelta float32
+		mdDelta := v.markdownHeightDelta(func() {
 			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(v.Model.SessionID, text, item.Final)
 			liveArrival := stream != nil
 			if hasInPlaceArtideck {
 				n.Column(c.Key("reply-blocks")).FillWidth().Gap(artideckReplyCardGap).Children(func() {
 					for bi, blk := range blocks {
 						if blk.Link != nil {
-							childDelta += v.artideckCardSlot(c, t, v.Model.SessionID, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link, liveArrival, true)
+							extraDelta += v.artideckCardSlot(c, t, v.Model.SessionID, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link, liveArrival, true)
 							continue
 						}
+						v.md.DecorateRange = v.findDecorationFor(item, blk.Markdown, t.Dark)
 						isLastBlock := bi == len(blocks)-1
 						if streaming && isLastBlock {
 							markdown.Stream(c.Key(fmt.Sprintf("body:%d", bi)), blk.Markdown, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
@@ -373,7 +375,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			if len(item.Parts) > 0 {
 				n.Column(c.Key("assistant-parts")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
 					for i, part := range item.Parts {
-						childDelta += v.richContentPart(c.Key(resultPartKey(part, i)), t, part, item, i, false, false, false)
+						extraDelta += v.richContentPart(c.Key(resultPartKey(part, i)), t, part, item, i, false, false, false)
 					}
 				})
 			}
@@ -381,7 +383,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 				n.Column(c.Key("assistant-attachments")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
 					for _, att := range item.Attachments {
 						if strings.HasPrefix(att.MIME, "image/") {
-							childDelta += v.outputImage(c.Key("att:"+att.ID), t, att)
+							extraDelta += v.outputImage(c.Key("att:"+att.ID), t, att)
 						} else {
 							v.outputFile(c.Key("att:"+att.ID), t, att)
 						}
@@ -397,9 +399,10 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 				})
 			}
 			if len(trailingLinks) > 0 {
-				childDelta += v.artideckTrailingCards(c, t, v.Model.SessionID, item.ID, trailingLinks, liveArrival)
+				extraDelta += v.artideckTrailingCards(c, t, v.Model.SessionID, item.ID, trailingLinks, liveArrival)
 			}
 		})
+		childDelta = mdDelta + extraDelta
 		return childDelta
 	})
 	// Only embedded media (images/Mermaid) or a still-converging post-overflow

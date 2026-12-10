@@ -76,7 +76,13 @@ func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, sou
 		}
 	}
 	if menu.Item("复制链接").Chosen() {
-		mygo.Clipboard.WriteText(dest)
+		copyText := dest
+		if st := a.artideckState(); st != nil {
+			if match, ok := app.MatchArtideckLink(dest, st.status); ok {
+				copyText = match.DisplayURL
+			}
+		}
+		mygo.Clipboard.WriteText(copyText)
 		mygo.Haptics.Light()
 	}
 	menu.EditItems()

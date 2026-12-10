@@ -59,6 +59,8 @@ func (v *View) ensureArtideckStatusLoaded(key string) *artideckDeviceState {
 		st.epoch = ds.ConnectionEpoch
 		st.loaded = false
 		st.loading = false
+		st.installing = false
+		st.busy = false
 		st.error = ""
 	}
 	if !st.loaded && !st.loading && ds.Connected && ds.WorkerMinor >= protocol.ArtideckMinor && v.Controller != nil {
@@ -147,9 +149,13 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 				st.installCmd = res.Command
 				st.installLog = res.Log
 			}
-			if err != nil {
-				v.refreshArtideckStatus(key)
-				st.error = err.Error()
+			if err != nil || res.Error != "" {
+				if err != nil {
+					v.refreshArtideckStatus(key)
+					st.error = err.Error()
+				} else {
+					st.error = res.Error
+				}
 				st.logOpen = st.installLog != ""
 				return
 			}
@@ -157,6 +163,9 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 				st.notice = "Artideck 已更新"
 			} else {
 				st.notice = "Artideck 安装完成"
+			}
+			if res.Warning != "" {
+				st.notice += "（" + res.Warning + "）"
 			}
 			if onDone != nil {
 				onDone()

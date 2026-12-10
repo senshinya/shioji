@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"shioji/internal/artideckcallback"
 	"shioji/internal/domain"
 	"shioji/internal/harness"
 	"shioji/internal/harness/localmcp"
@@ -68,7 +69,7 @@ type runtime struct {
 	goalServer            *goalServer
 	historyServer         *localmcp.HistoryServer
 	orchServer            *localmcp.OrchestrationServer
-	callback              *harness.HostCallback
+	callback              *artideckcallback.Bridge
 	work                  map[string]domain.WorkActivity
 	workRunIDs            map[string]string
 	foregroundWork        map[string]foregroundWorkInfo
@@ -473,13 +474,13 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 		})
 		export = append(export, "CLAUDE_CODE_MAX_CONTEXT_TOKENS="+strconv.FormatInt(ctxWindow, 10))
 	}
-	var callback *harness.HostCallback
+	var callback *artideckcallback.Bridge
 	if !r.title && r.opts.OnMessage != nil {
 		sessionKey := r.opts.CallerSessionID
 		if sessionKey == "" {
 			sessionKey = s.ID
 		}
-		callback, err = harness.StartHostCallback(harness.HostCallbackConfig{
+		callback, err = artideckcallback.Start(artideckcallback.Config{
 			AgentName:  "Claude Code",
 			SessionKey: sessionKey,
 			OpPrefix:   "claude-callback:",
@@ -498,7 +499,7 @@ func (r *runtime) start(ctx context.Context, s domain.Session, resume bool) erro
 			return errors.New("无法启动 Claude Code 会话回调入口")
 		}
 	}
-	export = harness.AppendHostCallbackEnv(export, callback)
+	export = artideckcallback.AppendEnv(export, callback)
 	allowed := append([]string{s.Context.CWD}, s.Context.AdditionalDirectories...)
 	readable := slices.Clone(allowed)
 	additional := slices.Clone(s.Context.AdditionalDirectories)
@@ -943,7 +944,7 @@ func (r *runtime) Close(ctx context.Context) error {
 	process, input := r.process, r.input
 	var historyServer *localmcp.HistoryServer
 	var orchServer *localmcp.OrchestrationServer
-	var callback *harness.HostCallback
+	var callback *artideckcallback.Bridge
 	if process == nil {
 		historyServer = r.historyServer
 		r.historyServer = nil

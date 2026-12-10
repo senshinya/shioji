@@ -137,6 +137,7 @@ type ArtideckInstallTarget struct {
 
 type ArtideckHubInput struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
 	ProjectDir  string `json:"projectDir,omitempty"`
 	Artifact    string `json:"artifact,omitempty"`
 	Restart     bool   `json:"restart,omitempty"`
@@ -155,7 +156,9 @@ type ArtideckHubResult struct {
 
 type ArtideckListQuery struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
 	ProjectDir  string `json:"projectDir,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
 }
 
 type ArtideckModule struct {
@@ -196,6 +199,7 @@ type ArtideckListResult struct {
 	HubPort    int                `json:"hubPort,omitempty"`
 	Items      []ArtideckArtifact `json:"items"`
 	Modules    []ArtideckModule   `json:"modules,omitempty"`
+	Truncated  bool               `json:"truncated,omitempty"`
 }
 
 type ArtideckInstallInput struct {
@@ -208,6 +212,8 @@ type ArtideckInstallResult struct {
 	Status  ArtideckStatus `json:"status"`
 	Command string         `json:"command,omitempty"`
 	Log     string         `json:"log,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Warning string         `json:"warning,omitempty"`
 }
 
 type ArtideckConfigInput struct {
@@ -216,6 +222,7 @@ type ArtideckConfigInput struct {
 
 type ArtideckPreviewInput struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
 	ProjectDir  string `json:"projectDir,omitempty"`
 	URL         string `json:"url"`
 	ID          string `json:"id,omitempty"`
@@ -231,6 +238,7 @@ type ArtideckPreviewResult struct {
 
 type ArtideckThumbQuery struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
 	ProjectDir  string `json:"projectDir,omitempty"`
 	Artifact    string `json:"artifact,omitempty"`
 	Path        string `json:"path,omitempty"`

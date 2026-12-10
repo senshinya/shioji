@@ -295,6 +295,9 @@ func executeJob(ctx context.Context, client *protocol.Client, job Job) (json.Raw
 	if (job.Method == "device.health" || job.Method == "device.keepAwake") && client.Minor < 38 {
 		return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能查看负载和保持唤醒"}
 	}
+	if strings.HasPrefix(job.Method, "artideck.") && client.Minor < protocol.ArtideckMinor {
+		return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能使用 Artideck"}
+	}
 	if job.Prepare != nil {
 		if err := job.Prepare(); err != nil {
 			return nil, &protocol.RemoteError{Code: "notSent", Message: "无法保存草稿，操作未发送：" + err.Error()}
@@ -516,6 +519,7 @@ func (c *Controller) Run(ctx context.Context) {
 	type laneReply struct {
 		key   string
 		route string
+		minor int
 		reply commandReply
 	}
 	laneResults := make(chan laneReply, 32)
@@ -1384,15 +1388,26 @@ func (c *Controller) Run(ctx context.Context) {
 			return false
 		}
 		previousMinor := client.Minor
+		previousBuild := ""
+		if client.Worker != nil {
+			previousBuild = client.Worker.BuildID
+		}
 		client.Close()
 		if clientCancel != nil {
 			clientCancel()
 			clientCancel = nil
 		}
 		client = next
-		if minor := next.Minor; minor != previousMinor {
-			c.lanePool.closeAll()
-			c.post(func(m *Model) { m.WorkerMinor = minor })
+		nextBuild := ""
+		if next.Worker != nil {
+			nextBuild = next.Worker.BuildID
+		}
+		if minor := next.Minor; minor != previousMinor || (nextBuild != "" && nextBuild != previousBuild) {
+			if minor != previousMinor {
+				c.lanePool.closeAll()
+				c.post(func(m *Model) { m.WorkerMinor = minor })
+			}
+			observeWorkerBuild()
 		}
 		return true
 	}
@@ -1639,8 +1654,12 @@ func (c *Controller) Run(ctx context.Context) {
 					}
 				}
 			}
+			laneMinor := 0
+			if pooled != nil && pooled.client != nil {
+				laneMinor = pooled.client.Minor
+			}
 			select {
-			case laneResults <- laneReply{key: key, route: route, reply: commandReply{job: job, generation: current.Generation, out: out, err: err}}:
+			case laneResults <- laneReply{key: key, route: route, minor: laneMinor, reply: commandReply{job: job, generation: current.Generation, out: out, err: err}}:
 			case <-ctx.Done():
 			}
 		}()
@@ -2365,6 +2384,14 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 		case received := <-laneResults:
 			delete(activeLanes, received.key)
+			if client != nil && received.minor > 0 && received.minor != client.Minor {
+				if !repairCommand(errors.New("worker protocol changed")) {
+					c.lanePool.closeAll()
+					minor := received.minor
+					c.post(func(m *Model) { m.WorkerMinor = minor })
+					observeWorkerBuild()
+				}
+			}
 			var remote *protocol.RemoteError
 			var timeout net.Error
 			if received.route != "" && c.paths.active() == received.route && received.reply.err != nil &&

@@ -419,6 +419,7 @@ func (c *Controller) runDevices(ctx context.Context) {
 				if previous != nil {
 					previous.cancel()
 					go c.forwards.CloseDevice(previous.connection.DeviceID)
+					go c.artideckProxies.CloseConnection(key)
 				}
 				c.startDevice(ctx, key, source)
 				apply(job, nil, nil)

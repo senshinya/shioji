@@ -1,4 +1,4 @@
-package harness
+package artideckcallback
 
 import (
 	"bytes"
@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,45 +25,51 @@ import (
 	"time"
 
 	"shioji/internal/domain"
+	"shioji/internal/harness"
 )
 
 const (
-	// CallbackUnsubscribeExitCode matches Artideck/Ryugi custom-host
+	// UnsubscribeExitCode matches Artideck/Ryugi custom-host
 	// UNSUBSCRIBE_EXIT_CODE so retired sessions cleanly tear down watchers.
-	CallbackUnsubscribeExitCode = 10
+	UnsubscribeExitCode = 10
 
-	callbackEnvURL     = "SHIOJI_CALLBACK_URL"
-	callbackEnvToken   = "SHIOJI_CALLBACK_TOKEN"
-	callbackEnvSession = "SHIOJI_CALLBACK_SESSION"
-	callbackEnvHosts   = "RYUGI_HOSTS_CONFIG"
+	envURL     = "SHIOJI_CALLBACK_URL"
+	envToken   = "SHIOJI_CALLBACK_TOKEN"
+	envSession = "SHIOJI_CALLBACK_SESSION"
+	envHosts   = "RYUGI_HOSTS_CONFIG"
+
+	maxTokenFileBytes = 1024
 )
 
-// HostCallbackConfig configures a loopback HTTP callback bridge plus a private
+// Config configures a loopback HTTP callback bridge plus a private
 // Artideck/Ryugi custom-host config file for a single owned session runtime.
-type HostCallbackConfig struct {
-	AgentName  string
-	SessionKey string
-	OpPrefix   string
-	Identity   func() (sessionID, sourceRef string)
-	OnMessage  func(context.Context, IncomingMessage) error
-	Command    []string
+type Config struct {
+	AgentName       string
+	SessionKey      string
+	OpPrefix        string
+	Identity        func() (sessionID, sourceRef string)
+	OnMessage       func(context.Context, harness.IncomingMessage) error
+	Command         []string
+	ExportBearerEnv bool // Only enable for harnesses whose documented contract requires SHIOJI_CALLBACK_URL/TOKEN in env.
 }
 
-// HostCallback owns a per-runtime loopback HTTP endpoint and its private
-// temporary directory holding the bearer token and custom-host config.
-type HostCallback struct {
-	server     *http.Server
-	url        string
-	token      string
-	sessionKey string
-	dir        string
-	tokenFile  string
-	hostsFile  string
-	closed     atomic.Bool
-	closeOnce  sync.Once
+// Bridge owns a per-runtime loopback HTTP endpoint and its private temporary
+// directory holding the bearer token and Artideck custom-host config.
+type Bridge struct {
+	server          *http.Server
+	expectedHost    string
+	url             string
+	token           string
+	sessionKey      string
+	dir             string
+	tokenFile       string
+	hostsFile       string
+	exportBearerEnv bool
+	closed          atomic.Bool
+	closeOnce       sync.Once
 }
 
-func validCallbackSessionKey(s string) bool {
+func validSessionKey(s string) bool {
 	if len(s) == 0 || len(s) > 128 || s == "." || s == ".." || strings.Contains(s, "..") {
 		return false
 	}
@@ -76,7 +83,38 @@ func validCallbackSessionKey(s string) bool {
 	return true
 }
 
-func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
+// SweepStaleDirs removes orphaned /tmp/shioji-callback-* directories left
+// behind by previously crashed worker processes owned by the current UID.
+func SweepStaleDirs() {
+	entries, err := filepath.Glob("/tmp/shioji-callback-*")
+	if err != nil {
+		return
+	}
+	uid := uint32(os.Getuid())
+	now := time.Now()
+	for _, dir := range entries {
+		fi, err := os.Lstat(dir)
+		if err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < 10*time.Second {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid != uid {
+			continue
+		}
+		pidBytes, err := readBoundedRegularFile(filepath.Join(dir, "pid"), 32)
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+		if err != nil || pid <= 1 || pid == os.Getpid() {
+			continue
+		}
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			_ = os.RemoveAll(dir)
+		}
+	}
+}
+
+func Start(cfg Config) (*Bridge, error) {
 	if cfg.Identity == nil || cfg.OnMessage == nil {
 		return nil, errors.New("host callback requires identity and message handler")
 	}
@@ -89,7 +127,7 @@ func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
 		agentName = "Shioji"
 	}
 	sessionKey := strings.TrimSpace(cfg.SessionKey)
-	if !validCallbackSessionKey(sessionKey) {
+	if !validSessionKey(sessionKey) {
 		sessionKey = domain.NewID()
 	}
 
@@ -103,13 +141,15 @@ func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
+	_ = os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	endpointURL := "http://" + listener.Addr().String() + "/message"
+	expectedHost := listener.Addr().String()
+	endpointURL := "http://" + expectedHost + "/message"
 	token := domain.NewID() + domain.NewID()
 	tokenFile := filepath.Join(dir, "token")
 	if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
@@ -121,7 +161,7 @@ func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
 	command := slices.Clone(cfg.Command)
 	if len(command) == 0 {
 		if exe, exeErr := os.Executable(); exeErr == nil && filepath.IsAbs(exe) {
-			command = []string{exe, "callback-deliver", "--url", endpointURL, "--token-file", tokenFile}
+			command = []string{exe, "callback-deliver", "--url", endpointURL, "--token-file", tokenFile, "--session", sessionKey}
 		}
 	}
 	hostsFile := ""
@@ -129,7 +169,7 @@ func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
 		hostsDoc := map[string]any{
 			"hosts": map[string]any{
 				"shioji": map[string]any{
-					"env":       callbackEnvSession,
+					"env":       envSession,
 					"agent":     agentName,
 					"command":   command,
 					"timeoutMs": 15000,
@@ -150,13 +190,15 @@ func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
 		}
 	}
 
-	b := &HostCallback{
-		url:        endpointURL,
-		token:      token,
-		sessionKey: sessionKey,
-		dir:        dir,
-		tokenFile:  tokenFile,
-		hostsFile:  hostsFile,
+	b := &Bridge{
+		expectedHost:    expectedHost,
+		url:             endpointURL,
+		token:           token,
+		sessionKey:      sessionKey,
+		dir:             dir,
+		tokenFile:       tokenFile,
+		hostsFile:       hostsFile,
+		exportBearerEnv: cfg.ExportBearerEnv,
 	}
 	b.server = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -170,35 +212,39 @@ func StartHostCallback(cfg HostCallbackConfig) (*HostCallback, error) {
 	return b, nil
 }
 
-func (b *HostCallback) URL() string        { return b.url }
-func (b *HostCallback) Token() string      { return b.token }
-func (b *HostCallback) SessionKey() string { return b.sessionKey }
-func (b *HostCallback) HostsFile() string  { return b.hostsFile }
-func (b *HostCallback) TokenFile() string  { return b.tokenFile }
+func (b *Bridge) URL() string        { return b.url }
+func (b *Bridge) Token() string      { return b.token }
+func (b *Bridge) SessionKey() string { return b.sessionKey }
+func (b *Bridge) HostsFile() string  { return b.hostsFile }
+func (b *Bridge) TokenFile() string  { return b.tokenFile }
 
-func (b *HostCallback) Env() []string {
+func (b *Bridge) Env() []string {
 	if b == nil {
 		return nil
 	}
 	out := []string{
-		callbackEnvURL + "=" + b.url,
-		callbackEnvToken + "=" + b.token,
-		callbackEnvSession + "=" + b.sessionKey,
+		envSession + "=" + b.sessionKey,
+	}
+	if b.exportBearerEnv {
+		out = append(out,
+			envURL+"="+b.url,
+			envToken+"="+b.token,
+		)
 	}
 	if b.hostsFile != "" {
-		out = append(out, callbackEnvHosts+"="+b.hostsFile)
+		out = append(out, envHosts+"="+b.hostsFile)
 	}
 	return out
 }
 
-// AppendHostCallbackEnv strips any inherited callback markers from env and
-// appends this runtime's owned callback environment variables when b != nil.
-func AppendHostCallbackEnv(env []string, b *HostCallback) []string {
+// AppendEnv strips any inherited callback markers from env and appends this
+// runtime's owned callback environment variables when b != nil.
+func AppendEnv(env []string, b *Bridge) []string {
 	out := make([]string, 0, len(env)+4)
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case callbackEnvURL, callbackEnvToken, callbackEnvSession, callbackEnvHosts:
+		case envURL, envToken, envSession, envHosts:
 			continue
 		}
 		out = append(out, entry)
@@ -209,7 +255,7 @@ func AppendHostCallbackEnv(env []string, b *HostCallback) []string {
 	return out
 }
 
-func (b *HostCallback) Close() error {
+func (b *Bridge) Close() error {
 	if b == nil {
 		return nil
 	}
@@ -226,7 +272,11 @@ func (b *HostCallback) Close() error {
 	return err
 }
 
-func (b *HostCallback) serve(w http.ResponseWriter, req *http.Request, opPrefix string, identity func() (string, string), onMessage func(context.Context, IncomingMessage) error) {
+func (b *Bridge) serve(w http.ResponseWriter, req *http.Request, opPrefix string, identity func() (string, string), onMessage func(context.Context, harness.IncomingMessage) error) {
+	if req.Host != b.expectedHost {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	if req.URL.Path != "/message" || subtle.ConstantTimeCompare([]byte(req.Header.Get("Authorization")), []byte("Bearer "+b.token)) != 1 {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -240,8 +290,9 @@ func (b *HostCallback) serve(w http.ResponseWriter, req *http.Request, opPrefix 
 		return
 	}
 	var input struct {
-		ID   string `json:"id"`
-		Text string `json:"text"`
+		ID      string `json:"id"`
+		Text    string `json:"text"`
+		Session string `json:"session,omitempty"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, req.Body, 64<<10))
 	decoder.DisallowUnknownFields()
@@ -250,20 +301,24 @@ func (b *HostCallback) serve(w http.ResponseWriter, req *http.Request, opPrefix 
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if input.Session != "" && input.Session != b.sessionKey {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	owned, source := identity()
 	if owned == "" || source == "" {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	digest := sha256.Sum256([]byte(owned + "\x00" + source + "\x00" + input.ID))
-	message := IncomingMessage{
+	message := harness.IncomingMessage{
 		OperationID: opPrefix + hex.EncodeToString(digest[:]),
 		SessionID:   owned,
 		SourceRef:   source,
 		Text:        input.Text,
 	}
 	if err := onMessage(req.Context(), message); err != nil {
-		if isRetiredCallbackError(err) {
+		if errors.Is(err, harness.ErrCallbackRetired) {
 			w.WriteHeader(http.StatusGone)
 			return
 		}
@@ -273,20 +328,35 @@ func (b *HostCallback) serve(w http.ResponseWriter, req *http.Request, opPrefix 
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func isRetiredCallbackError(err error) bool {
-	if err == nil {
-		return false
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, err
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "retired") ||
-		strings.Contains(msg, "已退休") ||
-		strings.Contains(msg, "no longer current") ||
-		strings.Contains(msg, "session is unavailable")
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("callback token file must be a regular file")
+	}
+	if info.Size() > maxBytes {
+		return nil, errors.New("callback token file exceeds maximum size")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, errors.New("callback token file exceeds maximum size")
+	}
+	return data, nil
 }
 
-// CallbackDeliverMain implements the `shioji-worker callback-deliver` command
-// invoked by Artideck/Ryugi custom-host watchers (hook/src/cmd.rs).
-func CallbackDeliverMain(args []string) (handled bool, exitCode int, err error) {
+// DeliverMain implements the `shioji-worker callback-deliver` command invoked
+// by Artideck/Ryugi custom-host watchers (hook/src/cmd.rs).
+func DeliverMain(args []string) (handled bool, exitCode int, err error) {
 	if len(args) == 0 || args[0] != "callback-deliver" {
 		return false, 0, nil
 	}
@@ -299,32 +369,33 @@ func runCallbackDeliver(args []string, stdin io.Reader, stdout io.Writer) (int, 
 	fs.SetOutput(io.Discard)
 	rawURL := fs.String("url", "", "loopback callback URL")
 	tokenFile := fs.String("token-file", "", "private bearer token file")
+	expectedSession := fs.String("session", "", "expected subscription session key")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	targetURL := strings.TrimSpace(*rawURL)
 	if targetURL == "" {
-		targetURL = strings.TrimSpace(os.Getenv(callbackEnvURL))
+		targetURL = strings.TrimSpace(os.Getenv(envURL))
 	}
 	parsed, err := url.Parse(targetURL)
-	if err != nil || parsed.Scheme != "http" || (parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "localhost") || parsed.Path != "/message" {
-		return CallbackUnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "invalid loopback callback URL")
+	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.Port() == "" || parsed.Path != "/message" {
+		return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "invalid loopback callback URL")
 	}
 	token := ""
 	if path := strings.TrimSpace(*tokenFile); path != "" {
-		rawToken, readErr := os.ReadFile(path)
+		rawToken, readErr := readBoundedRegularFile(path, maxTokenFileBytes)
 		if readErr != nil {
 			if os.IsNotExist(readErr) {
-				return CallbackUnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "callback session closed")
+				return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "callback session closed")
 			}
 			return 1, writeDeliverStatus(stdout, "retry", readErr.Error())
 		}
 		token = strings.TrimSpace(string(rawToken))
 	} else {
-		token = strings.TrimSpace(os.Getenv(callbackEnvToken))
+		token = strings.TrimSpace(os.Getenv(envToken))
 	}
 	if token == "" {
-		return CallbackUnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "missing callback token")
+		return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "missing callback token")
 	}
 
 	rawBody, err := io.ReadAll(io.LimitReader(stdin, 128<<10))
@@ -342,6 +413,13 @@ func runCallbackDeliver(args []string, stdin io.Reader, stdout io.Writer) (int, 
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		return 1, writeDeliverStatus(stdout, "retry", "invalid callback payload")
 	}
+	if payload.Host != "" && payload.Host != "shioji" {
+		return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "mismatched callback host")
+	}
+	wantSess := strings.TrimSpace(*expectedSession)
+	if wantSess != "" && payload.Session != "" && payload.Session != wantSess {
+		return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "mismatched callback session")
+	}
 	text := strings.TrimSpace(payload.WakeMessage)
 	if text == "" {
 		return 0, writeDeliverStatus(stdout, "ignored", "")
@@ -349,7 +427,7 @@ func runCallbackDeliver(args []string, stdin io.Reader, stdout io.Writer) (int, 
 	if len(text) > 32<<10 {
 		text = string([]rune(text)[:8000])
 	}
-	deliveryID := extractCallbackEventID(payload.Event)
+	deliveryID := extractEventID(payload.Event)
 	if deliveryID == "" {
 		sum := sha256.Sum256([]byte(payload.Host + "\x00" + payload.Session + "\x00" + payload.Artifact + "\x00" + payload.Type + "\x00" + text))
 		deliveryID = hex.EncodeToString(sum[:])
@@ -360,9 +438,10 @@ func runCallbackDeliver(args []string, stdin io.Reader, stdout io.Writer) (int, 
 	}
 
 	reqBody, _ := json.Marshal(struct {
-		ID   string `json:"id"`
-		Text string `json:"text"`
-	}{ID: deliveryID, Text: text})
+		ID      string `json:"id"`
+		Text    string `json:"text"`
+		Session string `json:"session,omitempty"`
+	}{ID: deliveryID, Text: text, Session: strings.TrimSpace(payload.Session)})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -373,11 +452,16 @@ func runCallbackDeliver(args []string, stdin io.Reader, stdout io.Writer) (int, 
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
-			return CallbackUnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "callback bridge closed")
+			return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", "callback bridge closed")
 		}
 		return 1, writeDeliverStatus(stdout, "retry", err.Error())
 	}
@@ -387,14 +471,14 @@ func runCallbackDeliver(args []string, stdin io.Reader, stdout io.Writer) (int, 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusAccepted:
 		return 0, writeDeliverStatus(stdout, "queued", "")
-	case http.StatusUnauthorized, http.StatusGone:
-		return CallbackUnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", fmt.Sprintf("HTTP %d", resp.StatusCode))
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusGone:
+		return UnsubscribeExitCode, writeDeliverStatus(stdout, "unsubscribe", fmt.Sprintf("HTTP %d", resp.StatusCode))
 	default:
 		return 1, writeDeliverStatus(stdout, "retry", fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
 }
 
-func extractCallbackEventID(raw json.RawMessage) string {
+func extractEventID(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}

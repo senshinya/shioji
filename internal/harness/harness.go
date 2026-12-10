@@ -160,6 +160,10 @@ type SideChatInput struct {
 	Scope           *managedexec.Scope
 }
 
+// ErrCallbackRetired indicates that a session callback target is no longer
+// owned by the active runtime/generation and watchers should unsubscribe.
+var ErrCallbackRetired = errors.New("callback execution owner has retired")
+
 // IncomingMessage is a host callback translated by an adapter. SourceRef is an
 // opaque reference to the bound history, not a protocol payload.
 type IncomingMessage struct {

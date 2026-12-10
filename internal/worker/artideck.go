@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,23 @@ import (
 
 	"golang.org/x/image/draw"
 	"shioji/internal/protocol"
+)
+
+const (
+	maxArtideckMetaFileBytes    = 2 << 20 // 2 MiB max for JSON/XML metadata files
+	maxArtideckIDFileBytes      = 256
+	maxArtideckSourceImageBytes = 4 << 20 // 4 MiB max source raster image
+	maxArtideckImageDimension   = 8192
+	maxArtideckImagePixels      = 25_000_000
+	defaultArtideckListLimit    = 120
+	maxArtideckListLimit        = 200
+	maxArtideckListPreviewBytes = 512 * 1024
+	maxArtideckThumbCacheItems  = 64
+)
+
+var (
+	artideckSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	artideckIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 )
 
 type artideckServerInfo struct {
@@ -150,6 +168,18 @@ func parseNodeVersionOK(raw string) (string, bool) {
 	return "v" + v, ok
 }
 
+func isArtideckPortReachable(port int) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 250*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 func readArtideckServerInfo() (artideckServerInfo, string, bool) {
 	root := artideckHomeDir()
 	if root == "" {
@@ -160,15 +190,16 @@ func readArtideckServerInfo() (artideckServerInfo, string, bool) {
 		return artideckServerInfo{}, "", false
 	}
 	var info artideckServerInfo
-	if err := json.Unmarshal(raw, &info); err != nil || info.Port <= 0 {
+	if err := json.Unmarshal(raw, &info); err != nil || info.Port <= 0 || info.Port > 65535 {
 		return artideckServerInfo{}, "", false
 	}
-	alive := false
+	pidAlive := false
 	if info.PID > 0 {
 		if err := syscall.Kill(info.PID, 0); err == nil || errors.Is(err, syscall.EPERM) {
-			alive = true
+			pidAlive = true
 		}
 	}
+	alive := pidAlive && isArtideckPortReachable(info.Port)
 	key := ""
 	if keyRaw, err := os.ReadFile(filepath.Join(root, "server", "key")); err == nil {
 		key = strings.TrimSpace(string(keyRaw))
@@ -181,44 +212,194 @@ func readArtideckServerInfo() (artideckServerInfo, string, bool) {
 	return info, key, alive
 }
 
+func isValidArtideckType(typ string) bool {
+	return slices.Contains(knownArtideckTypes, typ)
+}
+
+func isValidArtideckSlug(slug string) bool {
+	if !artideckSlugPattern.MatchString(slug) {
+		return false
+	}
+	return slug != "." && slug != ".." && !strings.Contains(slug, "..")
+}
+
+func parseArtideckArtifactRef(raw string) (string, string, bool) {
+	raw = strings.TrimSpace(raw)
+	typ, slug, ok := strings.Cut(raw, "/")
+	if !ok || strings.Contains(slug, "/") {
+		return "", "", false
+	}
+	if !isValidArtideckType(typ) || !isValidArtideckSlug(slug) {
+		return "", "", false
+	}
+	return typ, slug, true
+}
+
+func parseArtideckPath(raw string) (string, string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, "?#\\") {
+		return "", "", false
+	}
+	trimmed := strings.TrimPrefix(raw, "/")
+	typ, id, ok := strings.Cut(trimmed, "/")
+	if !ok || strings.Contains(id, "/") {
+		return "", "", false
+	}
+	if !isValidArtideckType(typ) || !artideckIDPattern.MatchString(id) {
+		return "", "", false
+	}
+	return typ, id, true
+}
+
+func readRegularFileUnderRoot(root *os.Root, rel string, maxBytes int64) ([]byte, time.Time, error) {
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if !filepath.IsLocal(clean) || clean == "." {
+		return nil, time.Time{}, errors.New("文件路径超出允许范围")
+	}
+	f, err := root.OpenFile(clean, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, time.Time{}, errors.New("仅允许读取普通文件")
+	}
+	if info.Size() > maxBytes {
+		return nil, time.Time{}, errors.New("文件超出允许大小")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, time.Time{}, errors.New("文件超出允许大小")
+	}
+	return data, info.ModTime(), nil
+}
+
+func readArtideckArtifactID(artifactsRoot *os.Root, typ, slug string) string {
+	if artifactsRoot == nil || !isValidArtideckType(typ) || !isValidArtideckSlug(slug) {
+		return ""
+	}
+	raw, _, err := readRegularFileUnderRoot(artifactsRoot, filepath.Join(typ, slug, ".artifact-id"), maxArtideckIDFileBytes)
+	if err != nil {
+		return ""
+	}
+	aid := strings.TrimSpace(string(raw))
+	if !artideckIDPattern.MatchString(aid) {
+		return ""
+	}
+	return aid
+}
+
+func sameCleanPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(ca)
+	rb, errB := filepath.EvalSymlinks(cb)
+	return errA == nil && errB == nil && ra == rb
+}
+
 func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 	var st protocol.ArtideckStatus
-	ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 
+	var (
+		mu         sync.Mutex
+		wg         sync.WaitGroup
+		nodeVer    string
+		nodeOK     bool
+		cliVer     string
+		autoPub    bool
+		cbStatus   protocol.ArtideckStatus
+		installTgt []protocol.ArtideckInstallTarget
+	)
+
 	if nodeBin := lookPathExpanded("node"); nodeBin != "" {
-		if out, err := runArtideckCmd(ctx, "", nodeBin, "--version"); err == nil {
-			st.NodeVersion, st.NodeOK = parseNodeVersionOK(out)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if out, err := runArtideckCmd(ctx, "", nodeBin, "--version"); err == nil {
+				v, ok := parseNodeVersionOK(out)
+				mu.Lock()
+				nodeVer, nodeOK = v, ok
+				mu.Unlock()
+			}
+		}()
 	}
 
 	cli := lookPathExpanded("adeck", "ryugi")
 	if cli != "" {
 		st.Installed = true
 		st.CLIPath = cli
-		if out, err := runArtideckCmd(ctx, "", cli, "--version"); err == nil {
-			if fields := strings.Fields(out); len(fields) != 0 {
-				st.CLIVersion = strings.TrimPrefix(fields[len(fields)-1], "v")
-			}
-		}
-		if out, err := runArtideckCmd(ctx, "", cli, "config", "--json"); err == nil {
-			var cfg struct {
-				Data struct {
-					AutoPublish json.RawMessage `json:"autoPublish"`
-					Effective   json.RawMessage `json:"effective"`
-				} `json:"data"`
-			}
-			if json.Unmarshal([]byte(out), &cfg) == nil {
-				value := cfg.Data.Effective
-				if len(value) == 0 || string(value) == "null" {
-					value = cfg.Data.AutoPublish
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			if out, err := runArtideckCmd(ctx, "", cli, "--version"); err == nil {
+				if fields := strings.Fields(out); len(fields) != 0 {
+					mu.Lock()
+					cliVer = strings.TrimPrefix(fields[len(fields)-1], "v")
+					mu.Unlock()
 				}
-				st.AutoPublish = string(value) == "true" || string(value) == `"on"`
 			}
-		}
-		inspectArtideckCallbacks(ctx, cli, &st)
+		}()
+		go func() {
+			defer wg.Done()
+			if out, err := runArtideckCmd(ctx, "", cli, "config", "--json"); err == nil {
+				var cfg struct {
+					Data struct {
+						AutoPublish json.RawMessage `json:"autoPublish"`
+						Effective   json.RawMessage `json:"effective"`
+					} `json:"data"`
+				}
+				if json.Unmarshal([]byte(out), &cfg) == nil {
+					value := cfg.Data.Effective
+					if len(value) == 0 || string(value) == "null" {
+						value = cfg.Data.AutoPublish
+					}
+					mu.Lock()
+					autoPub = string(value) == "true" || string(value) == `"on"`
+					mu.Unlock()
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			var local protocol.ArtideckStatus
+			inspectArtideckCallbacks(ctx, cli, &local)
+			mu.Lock()
+			cbStatus = local
+			mu.Unlock()
+		}()
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			targets := artideckInstallTargets(ctx)
+			mu.Lock()
+			installTgt = targets
+			mu.Unlock()
+		}()
+	}
+
+	wg.Wait()
+	st.NodeVersion = nodeVer
+	st.NodeOK = nodeOK
+	if cli != "" {
+		st.CLIVersion = cliVer
+		st.AutoPublish = autoPub
+		st.CallbacksChecked = cbStatus.CallbacksChecked
+		st.HookHarnesses = cbStatus.HookHarnesses
+		st.CallbackPending = cbStatus.CallbackPending
 	} else if st.NodeOK {
-		st.InstallTargets = artideckInstallTargets(ctx)
+		st.InstallTargets = installTgt
 	}
 
 	if info, _, alive := readArtideckServerInfo(); alive {
@@ -235,23 +416,74 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 	return st, nil
 }
 
-func (s *Server) resolveArtideckProjectDir(workspaceID, projectDir string) string {
-	if strings.TrimSpace(projectDir) != "" {
-		return filepath.Clean(projectDir)
+func (s *Server) resolveArtideckProjectDir(workspaceID, sessionID, projectDir string) (string, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	sessionID = strings.TrimSpace(sessionID)
+	projectDir = strings.TrimSpace(projectDir)
+
+	if workspaceID == "" && sessionID == "" && projectDir == "" {
+		return "", nil
 	}
-	if strings.TrimSpace(workspaceID) == "" {
-		return ""
+	if s.store == nil {
+		return "", errors.New("工作区存储不可用")
 	}
+
+	if workspaceID == "" && sessionID != "" {
+		rec, err := s.store.SessionRecord(sessionID)
+		if err != nil {
+			return "", err
+		}
+		workspaceID = rec.WorkspaceID
+	}
+
+	if workspaceID != "" {
+		roots, _, err := s.referenceScope(protocol.GitQuery{WorkspaceID: workspaceID, SessionID: sessionID})
+		if err != nil {
+			return "", err
+		}
+		if len(roots) == 0 {
+			return "", errors.New("工作区没有可用目录")
+		}
+		if projectDir != "" {
+			for _, r := range roots {
+				if sameCleanPath(projectDir, r) {
+					return filepath.Clean(r), nil
+				}
+			}
+			return "", errors.New("项目目录不属于当前工作区或会话")
+		}
+		return filepath.Clean(roots[0]), nil
+	}
+
+	// Only ProjectDir was provided: require exact match against a registered non-archived workspace or session directory.
 	snap, err := s.store.Snapshot()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for _, ws := range snap.Workspaces {
-		if ws.ID == workspaceID && len(ws.Folders) > 0 {
-			return filepath.Clean(ws.Folders[0])
+		if ws.Archived {
+			continue
+		}
+		for _, folder := range ws.Folders {
+			if sameCleanPath(projectDir, folder) {
+				return filepath.Clean(folder), nil
+			}
 		}
 	}
-	return ""
+	for _, sess := range snap.Sessions {
+		if sess.Archived {
+			continue
+		}
+		if sess.Context.CWD != "" && sameCleanPath(projectDir, sess.Context.CWD) {
+			return filepath.Clean(sess.Context.CWD), nil
+		}
+		for _, extra := range sess.Context.AdditionalDirectories {
+			if sameCleanPath(projectDir, extra) {
+				return filepath.Clean(extra), nil
+			}
+		}
+	}
+	return "", errors.New("项目目录未在已注册工作区中")
 }
 
 func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.ArtideckHubResult, error) {
@@ -259,26 +491,58 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 	if cli == "" {
 		return protocol.ArtideckHubResult{}, errors.New("当前设备尚未安装 Artideck CLI（adeck）")
 	}
-	projectDir := s.resolveArtideckProjectDir(in.WorkspaceID, in.ProjectDir)
+	projectDir, err := s.resolveArtideckProjectDir(in.WorkspaceID, in.SessionID, in.ProjectDir)
+	if err != nil {
+		return protocol.ArtideckHubResult{}, err
+	}
+	artifactRef := strings.TrimSpace(in.Artifact)
+	var artifactTyp, artifactSlug string
+	if artifactRef != "" {
+		var ok bool
+		artifactTyp, artifactSlug, ok = parseArtideckArtifactRef(artifactRef)
+		if !ok {
+			return protocol.ArtideckHubResult{}, errors.New("产物标识格式无效")
+		}
+		artifactRef = artifactTyp + "/" + artifactSlug
+	}
+
+	s.artideckHubMu.Lock()
+	defer s.artideckHubMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(s.ctx, 25*time.Second)
 	defer cancel()
 
 	if in.Restart {
-		_, _ = runArtideckCmd(ctx, projectDir, cli, "stop")
-		time.Sleep(150 * time.Millisecond)
+		prevInfo, _, prevAlive := readArtideckServerInfo()
+		stopOut, stopErr := runArtideckCmd(ctx, projectDir, cli, "stop")
+		s.artideckRegisteredDirs = nil
+		s.artideckHubPID = 0
+		s.artideckHubPort = 0
+		if prevAlive {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if !isArtideckPortReachable(prevInfo.Port) {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if stopErr != nil && isArtideckPortReachable(prevInfo.Port) {
+				return protocol.ArtideckHubResult{}, fmt.Errorf("停止 Artideck Hub 失败：%s", firstNonEmptyLine(stopOut, stopErr.Error()))
+			}
+		}
 	}
 
 	info, key, alive := readArtideckServerInfo()
-	needStart := !alive || info.Port <= 0 || in.Artifact != "" || projectDir != ""
+	alreadyRegistered := projectDir == "" || (alive && info.PID == s.artideckHubPID && info.Port == s.artideckHubPort && s.artideckRegisteredDirs[projectDir])
+	needStart := !alive || info.Port <= 0 || in.Restart || artifactRef != "" || !alreadyRegistered
 	var openURL string
 	if needStart {
 		args := []string{"start", "--background", "--no-open", "--host", "127.0.0.1"}
 		if projectDir != "" {
 			args = append(args, "--project-dir", projectDir)
 		}
-		if strings.TrimSpace(in.Artifact) != "" {
-			args = append(args, "--artifact", strings.TrimSpace(in.Artifact))
+		if artifactRef != "" {
+			args = append(args, "--artifact", artifactRef)
 		}
 		out, err := runArtideckCmd(ctx, projectDir, cli, args...)
 		if err != nil {
@@ -292,10 +556,31 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 			}
 		}
 		info, key, alive = readArtideckServerInfo()
+		if !alive && info.Port > 0 {
+			deadline := time.Now().Add(1500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				info, key, alive = readArtideckServerInfo()
+				if alive {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
 	}
 
 	if !alive || info.Port <= 0 {
 		return protocol.ArtideckHubResult{}, errors.New("Artideck Hub 未能进入运行状态")
+	}
+	if s.artideckHubPID != info.PID || s.artideckHubPort != info.Port {
+		s.artideckHubPID = info.PID
+		s.artideckHubPort = info.Port
+		s.artideckRegisteredDirs = map[string]bool{}
+	}
+	if projectDir != "" {
+		if s.artideckRegisteredDirs == nil {
+			s.artideckRegisteredDirs = map[string]bool{}
+		}
+		s.artideckRegisteredDirs[projectDir] = true
 	}
 
 	res := protocol.ArtideckHubResult{
@@ -308,26 +593,24 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 	}
 	if openURL != "" {
 		if u, err := url.Parse(openURL); err == nil {
-			res.Path = u.Path
+			if pTyp, pID, ok := parseArtideckPath(u.Path); ok {
+				res.Path = "/" + pTyp + "/" + pID
+				res.ArtifactID = pID
+			} else if strings.HasPrefix(u.Path, "/preview/") {
+				res.Path = u.Path
+			}
 			if qk := u.Query().Get("key"); qk != "" && res.Key == "" {
 				res.Key = qk
 			}
-			segs := strings.Split(strings.Trim(u.Path, "/"), "/")
-			if len(segs) >= 2 {
-				res.ArtifactID = segs[1]
-			}
 		}
 	}
-	if res.Path == "" && strings.TrimSpace(in.Artifact) != "" && projectDir != "" {
-		typ, slug, ok := strings.Cut(strings.TrimSpace(in.Artifact), "/")
-		if ok {
-			if idBytes, err := os.ReadFile(filepath.Join(projectDir, ".artideck", "artifacts", typ, slug, ".artifact-id")); err == nil {
-				aid := strings.TrimSpace(string(idBytes))
-				if aid != "" {
-					res.ArtifactID = aid
-					res.Path = "/" + typ + "/" + aid
-				}
+	if res.Path == "" && artifactRef != "" && projectDir != "" {
+		if root, err := os.OpenRoot(filepath.Join(projectDir, ".artideck", "artifacts")); err == nil {
+			if aid := readArtideckArtifactID(root, artifactTyp, artifactSlug); aid != "" {
+				res.ArtifactID = aid
+				res.Path = "/" + artifactTyp + "/" + aid
 			}
+			_ = root.Close()
 		}
 	}
 	return res, nil
@@ -337,8 +620,16 @@ var knownArtideckTypes = []string{
 	"artboard", "document", "verify", "whiteboard", "html", "slides", "report", "storyboard",
 }
 
+type scannedArtideckArtifact struct {
+	item             protocol.ArtideckArtifact
+	previewRelInRoot string
+}
+
 func (s *Server) artideckList(q protocol.ArtideckListQuery) (protocol.ArtideckListResult, error) {
-	projectDir := s.resolveArtideckProjectDir(q.WorkspaceID, q.ProjectDir)
+	projectDir, err := s.resolveArtideckProjectDir(q.WorkspaceID, q.SessionID, q.ProjectDir)
+	if err != nil {
+		return protocol.ArtideckListResult{}, err
+	}
 	res := protocol.ArtideckListResult{
 		ProjectDir: projectDir,
 		Items:      []protocol.ArtideckArtifact{},
@@ -351,43 +642,82 @@ func (s *Server) artideckList(q protocol.ArtideckListQuery) (protocol.ArtideckLi
 		return res, nil
 	}
 
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultArtideckListLimit
+	}
+	if limit > maxArtideckListLimit {
+		limit = maxArtideckListLimit
+	}
+
+	artideckDirRoot, err := os.OpenRoot(filepath.Join(projectDir, ".artideck"))
+	if err != nil {
+		return res, nil
+	}
+	defer artideckDirRoot.Close()
+
 	// Read optional business module vocabulary from <projectDir>/.artideck/modules.json.
 	moduleCounts := map[string]int{}
 	var vocab struct {
 		Modules []protocol.ArtideckModule `json:"modules"`
 	}
-	if raw, err := os.ReadFile(filepath.Join(projectDir, ".artideck", "modules.json")); err == nil {
+	if raw, _, err := readRegularFileUnderRoot(artideckDirRoot, "modules.json", maxArtideckMetaFileBytes); err == nil {
 		_ = json.Unmarshal(raw, &vocab)
 	}
 
-	// Scan <projectDir>/.artideck/artifacts/<type>/<slug>/ directly on disk.
-	artifactsRoot := filepath.Join(projectDir, ".artideck", "artifacts")
+	artifactsRoot, err := artideckDirRoot.OpenRoot("artifacts")
+	if err != nil {
+		res.Modules = vocab.Modules
+		return res, nil
+	}
+	defer artifactsRoot.Close()
+
+	var scanned []scannedArtideckArtifact
 	for _, typ := range knownArtideckTypes {
-		typeDir := filepath.Join(artifactsRoot, typ)
-		entries, err := os.ReadDir(typeDir)
+		typeDirFile, err := artifactsRoot.Open(typ)
+		if err != nil {
+			continue
+		}
+		entries, err := typeDirFile.ReadDir(maxArtideckListLimit + 1)
+		_ = typeDirFile.Close()
 		if err != nil {
 			continue
 		}
 		for _, ent := range entries {
-			if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") || !isValidArtideckSlug(ent.Name()) {
 				continue
 			}
 			slug := ent.Name()
-			itemDir := filepath.Join(typeDir, slug)
-			item := scanArtideckArtifactDir(artifactsRoot, typ, slug, itemDir)
-			for _, m := range item.Modules {
+			sItem := scanArtideckArtifactUnderRoot(artifactsRoot, typ, slug)
+			for _, m := range sItem.item.Modules {
 				moduleCounts[m]++
 			}
-			res.Items = append(res.Items, item)
+			scanned = append(scanned, sItem)
 		}
 	}
 
-	sort.Slice(res.Items, func(i, j int) bool {
-		if res.Items[i].ModifiedAt != res.Items[j].ModifiedAt {
-			return res.Items[i].ModifiedAt > res.Items[j].ModifiedAt
+	sort.Slice(scanned, func(i, j int) bool {
+		if scanned[i].item.ModifiedAt != scanned[j].item.ModifiedAt {
+			return scanned[i].item.ModifiedAt > scanned[j].item.ModifiedAt
 		}
-		return res.Items[i].Artifact < res.Items[j].Artifact
+		return scanned[i].item.Artifact < scanned[j].item.Artifact
 	})
+
+	if len(scanned) > limit {
+		res.Truncated = true
+		scanned = scanned[:limit]
+	}
+
+	previewBudget := maxArtideckListPreviewBytes
+	for i := range scanned {
+		if previewBudget > 0 && scanned[i].previewRelInRoot != "" {
+			if b64 := encodeArtideckPreviewJPEGFromRoot(artifactsRoot, scanned[i].previewRelInRoot, 280); b64 != "" && len(b64) <= previewBudget {
+				scanned[i].item.PreviewJPEG = b64
+				previewBudget -= len(b64)
+			}
+		}
+		res.Items = append(res.Items, scanned[i].item)
+	}
 
 	for i := range vocab.Modules {
 		vocab.Modules[i].Count = moduleCounts[vocab.Modules[i].ID]
@@ -402,36 +732,35 @@ var (
 	xmlTagStrip     = regexp.MustCompile(`<[^>]+>`)
 )
 
-func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.ArtideckArtifact {
+func scanArtideckArtifactUnderRoot(artifactsRoot *os.Root, typ, slug string) scannedArtideckArtifact {
 	item := protocol.ArtideckArtifact{
 		Artifact: typ + "/" + slug,
 		Type:     typ,
 		Slug:     slug,
 		Title:    slug,
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, ".artifact-id")); err == nil {
-		item.ArtifactID = strings.TrimSpace(string(raw))
-		if item.ArtifactID != "" {
-			item.Path = "/" + typ + "/" + item.ArtifactID
-		}
+	if aid := readArtideckArtifactID(artifactsRoot, typ, slug); aid != "" {
+		item.ArtifactID = aid
+		item.Path = "/" + typ + "/" + aid
 	}
 
+	relDir := filepath.Join(typ, slug)
 	var latest time.Time
-	updateMod := func(p string) {
-		if info, err := os.Stat(p); err == nil && info.ModTime().After(latest) {
-			latest = info.ModTime()
+	recordMod := func(t time.Time) {
+		if t.After(latest) {
+			latest = t
 		}
 	}
-	updateMod(dir)
+	if fi, err := artifactsRoot.Lstat(relDir); err == nil {
+		recordMod(fi.ModTime())
+	}
 
-	var previewCandidate string
+	var previewRel string
 
-	// Read title, summary, pages, board count, and preview image candidate per artifact type.
 	switch typ {
 	case "artboard":
-		p := filepath.Join(dir, "canvas.json")
-		updateMod(p)
-		if raw, err := os.ReadFile(p); err == nil {
+		if raw, mod, err := readRegularFileUnderRoot(artifactsRoot, filepath.Join(relDir, "canvas.json"), maxArtideckMetaFileBytes); err == nil {
+			recordMod(mod)
 			var doc struct {
 				Title string `json:"title"`
 				Pages []struct {
@@ -481,26 +810,28 @@ func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.Arti
 						break
 					}
 				}
-				// Prefer a deterministic raster image board (e.g. verify PNG) as preview thumbnail.
 				var imgSrcs []string
 				for _, b := range doc.Boards {
 					if b.Type == "image" && b.Src != "" {
-						ext := strings.ToLower(filepath.Ext(b.Src))
+						cleanSrc := filepath.Clean(filepath.FromSlash(b.Src))
+						if !filepath.IsLocal(cleanSrc) || cleanSrc == "." {
+							continue
+						}
+						ext := strings.ToLower(filepath.Ext(cleanSrc))
 						if ext == ".png" || ext == ".jpg" || ext == ".jpeg" {
-							imgSrcs = append(imgSrcs, b.Src)
+							imgSrcs = append(imgSrcs, cleanSrc)
 						}
 					}
 				}
 				sort.Strings(imgSrcs)
 				if len(imgSrcs) > 0 {
-					previewCandidate = filepath.Join(dir, filepath.FromSlash(imgSrcs[0]))
+					previewRel = filepath.Join(relDir, imgSrcs[0])
 				}
 			}
 		}
 	case "document":
-		p := filepath.Join(dir, "doc.xml")
-		updateMod(p)
-		if raw, err := os.ReadFile(p); err == nil {
+		if raw, mod, err := readRegularFileUnderRoot(artifactsRoot, filepath.Join(relDir, "doc.xml"), maxArtideckMetaFileBytes); err == nil {
+			recordMod(mod)
 			if m := xmlTitlePattern.FindSubmatch(raw); len(m) > 0 {
 				t := strings.TrimSpace(string(m[1]))
 				if t == "" && len(m) > 2 {
@@ -518,16 +849,15 @@ func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.Arti
 			}
 		}
 	case "whiteboard":
-		cand := filepath.Join(artifactsRoot, ".state", "whiteboard", slug, "render.png")
-		if _, err := os.Stat(cand); err == nil {
-			previewCandidate = cand
+		cand := filepath.Join(".state", "whiteboard", slug, "render.png")
+		if fi, err := artifactsRoot.Lstat(cand); err == nil && fi.Mode().IsRegular() {
+			previewRel = cand
 		}
 		fallthrough
 	default:
 		for _, cand := range []string{"meta.json", "properties.json", "index.json", "verify.json", "report.json", "slides.json", "storyboard.json", "scene.json"} {
-			p := filepath.Join(dir, cand)
-			updateMod(p)
-			if raw, err := os.ReadFile(p); err == nil {
+			if raw, mod, err := readRegularFileUnderRoot(artifactsRoot, filepath.Join(relDir, cand), maxArtideckMetaFileBytes); err == nil {
+				recordMod(mod)
 				var meta struct {
 					Title       string   `json:"title"`
 					Description string   `json:"description"`
@@ -553,7 +883,7 @@ func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.Arti
 		}
 	}
 
-	if raw, err := os.ReadFile(filepath.Join(dir, "properties.json")); err == nil {
+	if raw, _, err := readRegularFileUnderRoot(artifactsRoot, filepath.Join(relDir, "properties.json"), maxArtideckMetaFileBytes); err == nil {
 		var props struct {
 			Title   string   `json:"title"`
 			Modules []string `json:"modules"`
@@ -569,8 +899,8 @@ func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.Arti
 	}
 
 	// Read server-owned Check warnings state if available.
-	warnPath := filepath.Join(artifactsRoot, ".state", typ, slug, "warnings.json")
-	if raw, err := os.ReadFile(warnPath); err == nil {
+	warnRel := filepath.Join(".state", typ, slug, "warnings.json")
+	if raw, _, err := readRegularFileUnderRoot(artifactsRoot, warnRel, maxArtideckMetaFileBytes); err == nil {
 		var w struct {
 			Warnings []any `json:"warnings"`
 			Pending  []any `json:"pending"`
@@ -588,27 +918,20 @@ func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.Arti
 	}
 
 	// Check server-owned rendered preview images if no media board thumbnail was found.
-	if previewCandidate == "" {
-		stateDir := filepath.Join(artifactsRoot, ".state", typ, slug)
+	if previewRel == "" {
+		stateRel := filepath.Join(".state", typ, slug)
 		for _, fname := range []string{"render.png", "preview.png", "thumbnail.png", "preview.jpg", "thumbnail.jpg"} {
-			cand := filepath.Join(stateDir, fname)
-			if _, err := os.Stat(cand); err == nil {
-				previewCandidate = cand
+			cand := filepath.Join(stateRel, fname)
+			if fi, err := artifactsRoot.Lstat(cand); err == nil && fi.Mode().IsRegular() {
+				previewRel = cand
 				break
 			}
 		}
 	}
 
-	// Encode a small JPEG preview thumbnail when a real raster exists.
-	if previewCandidate != "" {
-		if b64 := encodeArtideckPreviewJPEG(previewCandidate, 280); b64 != "" {
-			item.PreviewJPEG = b64
-		}
-	}
-
 	// Count open/unread comment threads if comments.json exists.
-	if raw, err := os.ReadFile(filepath.Join(dir, "comments.json")); err == nil {
-		updateMod(filepath.Join(dir, "comments.json"))
+	if raw, mod, err := readRegularFileUnderRoot(artifactsRoot, filepath.Join(relDir, "comments.json"), maxArtideckMetaFileBytes); err == nil {
+		recordMod(mod)
 		var doc struct {
 			Threads []struct {
 				Status string `json:"status"`
@@ -626,7 +949,10 @@ func scanArtideckArtifactDir(artifactsRoot, typ, slug, dir string) protocol.Arti
 	if !latest.IsZero() {
 		item.ModifiedAt = latest.UTC().Format(time.RFC3339)
 	}
-	return item
+	return scannedArtideckArtifact{
+		item:             item,
+		previewRelInRoot: previewRel,
+	}
 }
 
 func truncateSummary(s string, maxRunes int) string {
@@ -638,12 +964,32 @@ func truncateSummary(s string, maxRunes int) string {
 	return string(r[:maxRunes-1]) + "…"
 }
 
-func encodeArtideckPreviewJPEG(path string, maxWidth int) string {
-	f, err := os.Open(path)
+func encodeArtideckPreviewJPEGFromRoot(root *os.Root, rel string, maxWidth int) string {
+	if root == nil {
+		return ""
+	}
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if !filepath.IsLocal(clean) || clean == "." {
+		return ""
+	}
+	f, err := root.OpenFile(clean, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxArtideckSourceImageBytes {
+		return ""
+	}
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxArtideckImageDimension || cfg.Height > maxArtideckImageDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxArtideckImagePixels {
+		return ""
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ""
+	}
 	img, _, err := image.Decode(f)
 	if err != nil {
 		return ""
@@ -691,13 +1037,32 @@ func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.Art
 			return protocol.ArtideckInstallResult{}, errors.New("未找到 Node.js / npx（要求 Node.js ≥ 20.12），请先安装 Node.js")
 		}
 		mode := strings.TrimSpace(in.Mode)
-		if mode != "full" {
+		if mode == "" {
 			mode = "artifacts"
 		}
-		targets := in.Harnesses
-		if len(targets) == 0 {
+		if mode != "artifacts" && mode != "full" {
+			return protocol.ArtideckInstallResult{}, fmt.Errorf("不支持的 Artideck 安装模式：%s", mode)
+		}
+		var targets []string
+		if len(in.Harnesses) == 0 {
 			for _, target := range artideckInstallTargets(ctx) {
 				targets = append(targets, target.ID)
+			}
+		} else {
+			codexConfigured := codexArtideckConfigured()
+			seen := map[string]bool{}
+			for _, raw := range in.Harnesses {
+				id := strings.TrimSpace(raw)
+				if !isValidArtideckInstallHarness(id) {
+					return protocol.ArtideckInstallResult{}, fmt.Errorf("不支持的 Artideck 安装目标：%s", id)
+				}
+				if id == "codex" && codexConfigured {
+					continue
+				}
+				if !seen[id] {
+					seen[id] = true
+					targets = append(targets, id)
+				}
 			}
 		}
 		if len(targets) == 0 {
@@ -709,9 +1074,12 @@ func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.Art
 
 	cmdDesc := command + " " + strings.Join(args, " ")
 	report, output, err := runArtideckReport(ctx, bin, append(args, "--json")...)
-	// Even a partial install may have written the CLI.
+	// Even a partial install may have written the CLI; enforce default local-only mode and report failure explicitly.
+	var warning string
 	if cli := lookPathExpanded("adeck", "ryugi"); cli != "" {
-		_, _ = runArtideckCmd(ctx, "", cli, "config", "--auto-publish", "off")
+		if cfgOut, cfgErr := runArtideckCmd(ctx, "", cli, "config", "--auto-publish", "off"); cfgErr != nil {
+			warning = fmt.Sprintf("未能确认关闭默认自动发布：%s", firstNonEmptyLine(cfgOut, cfgErr.Error()))
+		}
 	}
 
 	st, _ := s.artideckStatus()
@@ -719,13 +1087,16 @@ func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.Art
 		Status:  st,
 		Command: cmdDesc,
 		Log:     trimTail(output, 4000),
+		Warning: warning,
 	}
 	if err != nil {
 		action := "安装"
 		if in.Update {
 			action = "更新"
 		}
-		return res, fmt.Errorf("Artideck %s失败：%s", action, report.failure(output, err))
+		// Return structured result with res.Error so Command, Log, and partial Status reach the client over the wire.
+		res.Error = fmt.Sprintf("Artideck %s失败：%s", action, report.failure(output, err))
+		return res, nil
 	}
 	return res, nil
 }
@@ -752,25 +1123,40 @@ func (s *Server) artideckConfig(in protocol.ArtideckConfigInput) (protocol.Artid
 func (s *Server) artideckPreviewOpen(in protocol.ArtideckPreviewInput) (protocol.ArtideckPreviewResult, error) {
 	rawURL := strings.TrimSpace(in.URL)
 	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return protocol.ArtideckPreviewResult{}, errors.New("预览地址必须是有效的本地 HTTP(S) URL")
 	}
 	host := strings.ToLower(u.Hostname())
 	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
 		return protocol.ArtideckPreviewResult{}, errors.New("Live Preview 仅允许代理目标设备本机环回地址")
 	}
-	cli := lookPathExpanded("adeck", "ryugi")
-	if cli == "" {
-		return protocol.ArtideckPreviewResult{}, errors.New("当前设备尚未安装 Artideck CLI（adeck）")
-	}
-	projectDir := s.resolveArtideckProjectDir(in.WorkspaceID, in.ProjectDir)
-	hub, err := s.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: in.WorkspaceID, ProjectDir: projectDir})
-	if err != nil {
-		return protocol.ArtideckPreviewResult{}, err
+	if portStr := u.Port(); portStr != "" {
+		if p, pErr := strconv.Atoi(portStr); pErr != nil || p <= 0 || p > 65535 {
+			return protocol.ArtideckPreviewResult{}, errors.New("预览端口无效")
+		}
 	}
 	previewID := strings.TrimSpace(in.ID)
 	if previewID == "" {
 		previewID = "dev"
+	}
+	if !artideckIDPattern.MatchString(previewID) {
+		return protocol.ArtideckPreviewResult{}, errors.New("预览标识仅允许字母、数字、下划线和连字符")
+	}
+	cli := lookPathExpanded("adeck", "ryugi")
+	if cli == "" {
+		return protocol.ArtideckPreviewResult{}, errors.New("当前设备尚未安装 Artideck CLI（adeck）")
+	}
+	projectDir, err := s.resolveArtideckProjectDir(in.WorkspaceID, in.SessionID, in.ProjectDir)
+	if err != nil {
+		return protocol.ArtideckPreviewResult{}, err
+	}
+	hub, err := s.artideckEnsureHub(protocol.ArtideckHubInput{
+		WorkspaceID: in.WorkspaceID,
+		SessionID:   in.SessionID,
+		ProjectDir:  projectDir,
+	})
+	if err != nil {
+		return protocol.ArtideckPreviewResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 	defer cancel()
@@ -811,9 +1197,6 @@ var (
 	svgStyleBlockPattern = regexp.MustCompile(`(?s)<style[^>]*>(.*?)</style>`)
 	svgCSSVarDeclPattern = regexp.MustCompile(`(--[a-zA-Z0-9_-]+)\s*:\s*([^;}\s]+)`)
 	svgCSSVarUsePattern  = regexp.MustCompile(`var\((--[a-zA-Z0-9_-]+)\)`)
-
-	artideckThumbCacheMu sync.Mutex
-	artideckThumbCache   = map[string]artideckCachedThumb{}
 )
 
 type artideckCachedThumb struct {
@@ -867,48 +1250,84 @@ func rasterizeSVGToJPEG(ctx context.Context, svgText string, maxWidth int) strin
 	if _, err := cmd.CombinedOutput(); err != nil {
 		return ""
 	}
-	return encodeArtideckPreviewJPEG(outPNG, maxWidth)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	return encodeArtideckPreviewJPEGFromRoot(root, "thumb.png", maxWidth)
 }
 
 func (s *Server) artideckThumbnail(q protocol.ArtideckThumbQuery) (protocol.ArtideckThumbResult, error) {
-	path := strings.TrimSpace(q.Path)
-	projectDir := s.resolveArtideckProjectDir(q.WorkspaceID, q.ProjectDir)
-	if path == "" && strings.TrimSpace(q.Artifact) != "" && projectDir != "" {
-		if typ, slug, ok := strings.Cut(strings.TrimSpace(q.Artifact), "/"); ok {
-			if idBytes, err := os.ReadFile(filepath.Join(projectDir, ".artideck", "artifacts", typ, slug, ".artifact-id")); err == nil {
-				if aid := strings.TrimSpace(string(idBytes)); aid != "" {
-					path = "/" + typ + "/" + aid
-				}
-			}
+	projectDir, err := s.resolveArtideckProjectDir(q.WorkspaceID, q.SessionID, q.ProjectDir)
+	if err != nil {
+		return protocol.ArtideckThumbResult{}, err
+	}
+
+	var typ, id string
+	if rawPath := strings.TrimSpace(q.Path); rawPath != "" {
+		var ok bool
+		typ, id, ok = parseArtideckPath(rawPath)
+		if !ok {
+			return protocol.ArtideckThumbResult{}, errors.New("缩略图路径无效")
 		}
 	}
-	if path == "" {
+
+	var artTyp, artSlug string
+	if rawArt := strings.TrimSpace(q.Artifact); rawArt != "" {
+		var ok bool
+		artTyp, artSlug, ok = parseArtideckArtifactRef(rawArt)
+		if !ok {
+			return protocol.ArtideckThumbResult{}, errors.New("产物标识格式无效")
+		}
+	}
+
+	if typ == "" && artTyp != "" && projectDir != "" {
+		if root, err := os.OpenRoot(filepath.Join(projectDir, ".artideck", "artifacts")); err == nil {
+			if aid := readArtideckArtifactID(root, artTyp, artSlug); aid != "" {
+				typ, id = artTyp, aid
+			}
+			_ = root.Close()
+		}
+	}
+	if typ == "" || id == "" {
 		return protocol.ArtideckThumbResult{}, nil
 	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
+	canonicalPath := "/" + typ + "/" + id
+	cacheKey := projectDir + "|" + canonicalPath
 
-	artideckThumbCacheMu.Lock()
-	if cached, ok := artideckThumbCache[path]; ok && time.Since(cached.at) < 30*time.Second {
-		artideckThumbCacheMu.Unlock()
+	s.artideckThumbMu.Lock()
+	if cached, ok := s.artideckThumbCache[cacheKey]; ok && time.Since(cached.at) < 30*time.Second {
+		s.artideckThumbMu.Unlock()
 		return cached.res, nil
 	}
-	artideckThumbCacheMu.Unlock()
+	s.artideckThumbMu.Unlock()
 
-	res := protocol.ArtideckThumbResult{Path: path}
+	res := protocol.ArtideckThumbResult{Path: canonicalPath}
 
-	// Tier 1: Fetch real live SVG thumbnail directly from Artideck Local Hub (/api/thumbnail<path>.svg).
+	// Tier 1: Fetch real live SVG thumbnail directly from Artideck Local Hub (/api/thumbnail/<type>/<id>.svg).
 	if info, key, alive := readArtideckServerInfo(); alive && info.Port > 0 {
 		ctx, cancel := context.WithTimeout(s.ctx, 8*time.Second)
 		defer cancel()
-		thumbURL := fmt.Sprintf("http://127.0.0.1:%d/api/thumbnail%s.svg", info.Port, path)
-		if key != "" {
-			thumbURL += "?key=" + url.QueryEscape(key)
+		u := &url.URL{
+			Scheme: "http",
+			Host:   fmt.Sprintf("127.0.0.1:%d", info.Port),
+			Path:   "/api/thumbnail/" + typ + "/" + id + ".svg",
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, thumbURL, nil)
+		if key != "" {
+			qv := url.Values{}
+			qv.Set("key", key)
+			u.RawQuery = qv.Encode()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err == nil {
-			resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
+			client := &http.Client{
+				Timeout: 6 * time.Second,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+			resp, err := client.Do(req)
 			if err == nil {
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
@@ -923,25 +1342,30 @@ func (s *Server) artideckThumbnail(q protocol.ArtideckThumbQuery) (protocol.Arti
 		}
 	}
 
-	// Tier 2: Fall back to real on-disk raster if Hub wasn't reachable.
-	if res.LightJPEG == "" && projectDir != "" && strings.TrimSpace(q.Artifact) != "" {
-		if typ, slug, ok := strings.Cut(strings.TrimSpace(q.Artifact), "/"); ok {
-			dir := filepath.Join(projectDir, ".artideck", "artifacts", typ, slug)
-			scanned := scanArtideckArtifactDir(filepath.Join(projectDir, ".artideck", "artifacts"), typ, slug, dir)
-			if scanned.PreviewJPEG != "" {
-				res.LightJPEG = scanned.PreviewJPEG
-				res.DarkJPEG = scanned.PreviewJPEG
+	// Tier 2: Fall back to real on-disk raster inside the validated workspace artifact root if Hub wasn't reachable.
+	if res.LightJPEG == "" && projectDir != "" && artTyp != "" {
+		if root, err := os.OpenRoot(filepath.Join(projectDir, ".artideck", "artifacts")); err == nil {
+			scanned := scanArtideckArtifactUnderRoot(root, artTyp, artSlug)
+			if scanned.previewRelInRoot != "" {
+				if b64 := encodeArtideckPreviewJPEGFromRoot(root, scanned.previewRelInRoot, 280); b64 != "" {
+					res.LightJPEG = b64
+					res.DarkJPEG = b64
+				}
 			}
+			_ = root.Close()
 		}
 	}
 
 	if res.LightJPEG != "" || res.DarkJPEG != "" {
-		artideckThumbCacheMu.Lock()
-		if len(artideckThumbCache) > 64 {
-			clear(artideckThumbCache)
+		s.artideckThumbMu.Lock()
+		if s.artideckThumbCache == nil {
+			s.artideckThumbCache = map[string]artideckCachedThumb{}
 		}
-		artideckThumbCache[path] = artideckCachedThumb{at: time.Now(), res: res}
-		artideckThumbCacheMu.Unlock()
+		if len(s.artideckThumbCache) >= maxArtideckThumbCacheItems {
+			clear(s.artideckThumbCache)
+		}
+		s.artideckThumbCache[cacheKey] = artideckCachedThumb{at: time.Now(), res: res}
+		s.artideckThumbMu.Unlock()
 	}
 	return res, nil
 }

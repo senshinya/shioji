@@ -2511,7 +2511,18 @@ func (h *windowHandler) WillNavigate(nav platform.Navigation) bool {
 		})
 		return false
 	}
-	if !nav.IsMainFrame || nav.Unasked {
+	if !nav.IsMainFrame {
+		if !h.w.untrusted || strings.HasPrefix(nav.URL, "about:") || strings.HasPrefix(nav.URL, "data:") {
+			return true
+		}
+		if h.w.onWillNavigate.len() == 0 {
+			return h.w.origin != "" && pageOrigin(nav.URL) == h.w.origin
+		}
+		e := &NavigateEvent{URL: nav.URL, UserInitiated: nav.UserInitiated}
+		fire1(&h.w.onWillNavigate, e)
+		return !e.prevented
+	}
+	if nav.Unasked {
 		return true
 	}
 	if h.w.untrusted && h.w.onWillNavigate.len() == 0 {
