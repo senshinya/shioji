@@ -1659,24 +1659,22 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			}
 			// When the status already has its full height, reveal the heading
 			// and tool body together so the heading cannot consume the whole reveal.
-			// During a closing morph, collapse the reasoning body and status slot
-			// in parallel on the same clock instead of sequentially clipping status
-			// before the body starts shrinking.
+			// During live tool expand/collapse or a closing morph, keep the riding
+			// status row in its own LayoutOnly reveal so the single green dot glides
+			// unclipped between the heading icon slot and bottom status row.
+			liveRidingStatus := row.toolStatus && owner == v.runningGroup && (v.closingStatusMorph(owner) || !v.toolArrivals.keepStatus[owner])
 			if len(state.Reveals) > 0 && owner == previousOwner && rows[i-1].opacity == row.opacity &&
 				(!rows[i-1].toolTitle || !v.toolArrivals.keepStatus[owner]) &&
-				!(row.toolStatus && v.closingStatusMorph(owner)) {
+				!liveRidingStatus {
 				state.Reveals[len(state.Reveals)-1].End = i + 2
 			} else {
 				reveal := n.ListReveal{First: i + 1, End: i + 2, Progress: row.opacity}
 				if row.toolParent != "" {
-					if v.closingStatusMorph(owner) {
+					if liveRidingStatus {
+						reveal.LayoutOnly = true
+					} else if v.closingStatusMorph(owner) {
 						// During a unified closing morph, keep natural heights uncapped so
-						// r1 + status sum identically to Y(t). For the status row, use
-						// LayoutOnly so the green dot glides unclipped all the way up into
-						// the heading icon slot with zero jump.
-						if row.toolStatus {
-							reveal.LayoutOnly = true
-						}
+						// r1 + status sum identically to Y(t).
 					} else if motion := v.toolMotions[owner]; motion != nil {
 						// Animate the visible prefix below the heading rather than
 						// racing through offscreen rows behind the composer.
@@ -2151,7 +2149,11 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	if turn.Retry != nil && turn.Status.Active() {
 		v.turnRetryBanner(c, t, turn)
 	}
-	frame := n.Column(c.Key(frameKey)).Label("回复信息").FillWidth().MinHeight(24).Clip()
+	frame := n.Column(c.Key(frameKey)).Label("回复信息").FillWidth().MinHeight(24)
+	glideStart := n.Local(frame, "glide-start", func() time.Time { return time.Time{} })
+	glideOriginY := n.Local(frame, "glide-origin-y", func() float32 { return 0 })
+	glideFooterY := n.Local(frame, "glide-footer-y", func() float32 { return 0 })
+	glideFromLabel := n.Local(frame, "glide-from-label", func() string { return "" })
 	replySummary := turn.ID != "" && (turn.Status == domain.ExecutionCompleted || turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionAbandoned)
 	state := string(turn.Status)
 	connected := v.currentPresentationConnected(c)
@@ -2187,13 +2189,48 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	// entrance/height animation would clip the new dot and move it on screen.
 	if p := v.runningProgress; !delegated && !standaloneCompaction && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
 		conversationui.SyncAnimatedContentHeight(frame, 24, 24)
+		handoffFooterY := n.Local(frame, "handoff-footer-y", func() float32 { return 0 })
+		handoffGroup := n.Local(frame, "handoff-group", func() string { return "" })
+		if *handoffGroup != p.handoff.group {
+			*handoffGroup = p.handoff.group
+			*handoffFooterY = 0
+		}
+		glidingFromFold := p.handoff.fromFold && p.handoff.originY > 0 && !v.reduceMotion
+		var glideU, glideDeltaY float32
+		if glidingFromFold {
+			elapsed := c.Now().Sub(p.handoff.fadeAt)
+			if elapsed < 180*time.Millisecond {
+				glideU = max(0, min(1, float32(elapsed)/float32(180*time.Millisecond)))
+				if *handoffFooterY > p.handoff.originY {
+					glideDeltaY = *handoffFooterY - p.handoff.originY
+				} else {
+					glideDeltaY = 28 + float32(v.Model.Preferences.ReplySize)*1.55 + v.bodyMetadataGap()
+				}
+				glideDeltaY = max(20, min(160, glideDeltaY))
+				frame.DrawOver(func(_ *n.Painter, r n.Rect) {
+					*handoffFooterY = r.Y
+				})
+				c.AnimationFrame()
+			} else {
+				glidingFromFold = false
+			}
+		}
+		if !glidingFromFold {
+			frame.Clip()
+		}
 		frame.Height(24).Children(func() {
 			n.Column(c.Key("natural-content")).FillWidth().Children(func() {
 				// Retain the running row's exit for a later insertion, with no
 				// second entrance during the tool-to-prose handoff.
 				replyFooterRow(c, "running").Transition(n.ElementTransition{
 					Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
-				}).Children(func() { v.runningStatus(c, t, turn) })
+				}).Children(func() {
+					if glidingFromFold {
+						v.runningStatusGlide(c, t, turn, glideU, p.handoff.originX, glideDeltaY, p.handoff.fromLabel)
+					} else {
+						v.runningStatus(c, t, turn)
+					}
+				})
 			})
 		})
 		return
@@ -2231,16 +2268,30 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		}
 	}
 	wasDelegated := n.Local(frame, "was-delegated", func() bool { return false })
-	outgoingActivity := n.Local(frame, "outgoing-activity", func() runningActivity { return runningActivity{} })
-	if !delegated && !waiting {
-		if preparing != "" {
-			*outgoingActivity = runningActivity{label: preparing}
-		} else if state == "running" {
-			*outgoingActivity = activity
+	delegatedOwner := n.Local(frame, "delegated-owner", func() string { return "" })
+	currentDelegatedOwner := func() string {
+		if !delegated || waiting {
+			return ""
 		}
+		if liveEmptyReasoning {
+			return "reasoning:" + v.runningReasoning
+		}
+		if standaloneCompaction {
+			key := activity.compaction
+			if mapped := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, key)]; mapped != "" {
+				key = mapped
+			}
+			return "compaction:" + key
+		}
+		return ""
 	}
 	if replacement != "" {
 		*wasDelegated = true
+		*delegatedOwner = currentDelegatedOwner()
+		*glideStart = time.Time{}
+		*glideOriginY = 0
+		*glideFooterY = 0
+		frame.Clip()
 		// The replacement summary already reveals its actual height. Give up
 		// the old slot on that same clock, so status ownership alone cannot
 		// change the transcript height or trigger bottom-follow scrolling.
@@ -2256,28 +2307,114 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 			base *= h.fraction(c.Now())
 		}
 		frame.Height(frame.Jump("height", base*remaining))
-		if remaining > 0 && outgoingActivity.label != "" {
-			frame.Children(func() {
-				n.Column(c.Key("outgoing-content")).Absolute().Top(0).Left(0).Right(0).Opacity(remaining).Children(func() {
-					replyFooterRow(c, "running").Children(func() {
-						v.progressStatus(c, t, *outgoingActivity, v.runningProgress)
-					})
-				})
-			})
-		}
 		return
+	}
+	if delegated || waiting {
+		*wasDelegated = true
+		*delegatedOwner = currentDelegatedOwner()
+		*glideStart = time.Time{}
+		*glideOriginY = 0
+		*glideFooterY = 0
 	}
 	duration := 180 * time.Millisecond
 	if interrupted {
 		duration = 0
 	}
-	initiallyVisible := !*wasDelegated && !delegated && !waiting
+	sameSlotTakeover := false
+	if !delegated && !waiting && *delegatedOwner != "" {
+		prevOwner := *delegatedOwner
+		*delegatedOwner = ""
+		if state == "running" {
+			if rowKey, ok := strings.CutPrefix(prevOwner, "compaction:"); ok {
+				// Settled compaction stays above; glide the entire indicator
+				// smoothly down from the compaction row into this footer.
+				if !v.reduceMotion {
+					*glideStart = c.Now()
+					*glideOriginY = v.historyRowBounds[rowKey].Y
+					*glideFooterY = 0
+					*glideFromLabel = "正在压缩上下文"
+				} else {
+					sameSlotTakeover = true
+				}
+			} else if id, ok := strings.CutPrefix(prevOwner, "reasoning:"); ok {
+				vanished := true
+				streamingBody := false
+				for _, item := range v.Model.Details[v.Model.SessionID].Items {
+					if item.ID == id {
+						if !domain.HistorySpacer(item) {
+							vanished = false
+							streamingBody = !item.Final
+						}
+						break
+					}
+				}
+				if vanished {
+					sameSlotTakeover = true
+				} else if streamingBody {
+					if !v.reduceMotion {
+						*glideStart = c.Now()
+						*glideOriginY = v.historyRowBounds[id].Y
+						*glideFooterY = 0
+						*glideFromLabel = "正在思考"
+						if v.toolArrivals != nil && v.toolArrivals.standalone != nil {
+							if snap, ok := v.toolArrivals.standalone[id]; ok && snap.label != "" && snap.wasLive {
+								*glideFromLabel = snap.label
+							}
+						}
+					} else {
+						sameSlotTakeover = true
+					}
+				}
+			}
+		}
+	}
+	if !delegated && !waiting && state == "running" && !glideStart.IsZero() {
+		elapsed := c.Now().Sub(*glideStart)
+		if elapsed < 180*time.Millisecond && !v.reduceMotion {
+			u := max(0, min(1, float32(elapsed)/float32(180*time.Millisecond)))
+			height := 24 * n.EaseOut(u)
+			deltaY := float32(28)
+			if *glideOriginY > 0 && *glideFooterY > *glideOriginY {
+				deltaY = *glideFooterY - *glideOriginY
+			} else if activity.label == "正在回复" {
+				deltaY = 28 + float32(v.Model.Preferences.ReplySize)*1.55 + v.bodyMetadataGap()
+			}
+			deltaY = max(20, min(160, deltaY))
+			conversationui.SyncAnimatedContentHeight(frame, height, 24)
+			frame.DrawOver(func(_ *n.Painter, r n.Rect) {
+				*glideFooterY = r.Y
+			})
+			frame.MinHeight(0).Height(frame.Jump("height", height)).Children(func() {
+				n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Children(func() {
+					replyFooterRow(c, "running").Transition(n.ElementTransition{
+						Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
+					}).Children(func() { v.runningStatusGlide(c, t, turn, u, 0, deltaY, *glideFromLabel) })
+				})
+			})
+			c.AnimationFrame()
+			return
+		}
+		*glideStart = time.Time{}
+		*glideOriginY = 0
+		*glideFooterY = 0
+		*glideFromLabel = ""
+		sameSlotTakeover = true
+	}
+	frame.Clip()
+	if sameSlotTakeover {
+		conversationui.SyncAnimatedContentHeight(frame, 24, 24)
+	}
+	initiallyVisible := (!*wasDelegated || sameSlotTakeover) && !delegated && !waiting
 	if turn.Failure != nil && turn.Status == domain.ExecutionFailed {
 		v.turnFailureCard(c, t, turn)
 	}
 	v.transcriptContentHeight(c, frame, !delegated && !waiting, initiallyVisible, duration, func() float32 {
 		row := replyFooterRow(c, state)
-		if !interrupted {
+		if sameSlotTakeover {
+			row.Transition(n.ElementTransition{
+				Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
+			})
+		} else if !interrupted {
 			row.Transition(fadeMotion(c, 180*time.Millisecond))
 		}
 
@@ -2312,7 +2449,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 			if replySummary {
 				v.replyFooterSummary(c, t, turn, nil, label)
 			} else if turn.Status == "running" || turn.Status == "starting" {
-				v.runningStatus(c, t, turn)
+				v.runningStatus(c, t, turn, sameSlotTakeover)
 			} else {
 				animation := motionAnimation(c, 160*time.Millisecond)
 				ink := t.TextMuted

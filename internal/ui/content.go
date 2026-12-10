@@ -441,11 +441,17 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 	}
 	button := n.ButtonBase(c.Key("activity-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start)
 	liveState := n.Local(button, "reasoning-live-state", func() reasoningLiveState { return reasoningLiveState{} })
+	var fh *indicatorHandoff
+	var fhU float32 = 1
 	if liveStatus {
+		fh, fhU = v.activeIndicatorHandoff(item.ID)
 		caption, phase := "正在思考", c.Now()
 		if p := v.runningProgress; p != nil && p.turn == item.TurnID {
 			caption = p.activityCaption(c, "正在思考")
 			phase = p.started
+		}
+		if fh != nil && !fh.phase.IsZero() {
+			phase = fh.phase
 		}
 		liveState.caption = caption
 		liveState.phase = phase
@@ -460,10 +466,30 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 		morphAnim.Ease = n.EaseInOut
 	}
 	liveProgress := target
-	if c.Preferences().ReduceMotion || (streaming && target > 0) {
+	settledIconAlpha := float32(1)
+	settledHeadingAlpha := float32(1)
+	if liveStatus {
+		settledIconAlpha = 0
+		settledHeadingAlpha = 0
+	}
+	if c.Preferences().ReduceMotion {
 		button.Jump("reasoning-live", target)
+		button.Jump("reasoning-settled-icon", settledIconAlpha)
+		button.Jump("reasoning-settled-heading", settledHeadingAlpha)
+	} else if liveStatus {
+		liveProgress = button.AnimateTo("reasoning-live", 1, morphAnim)
+		settledIconAlpha = button.Jump("reasoning-settled-icon", 0)
+		settledHeadingAlpha = button.Jump("reasoning-settled-heading", 0)
+	} else if streaming {
+		// The entire live indicator glides down into the footer below; fade
+		// "💡 思考摘要 ∨" in cleanly behind the departing indicator.
+		button.Jump("reasoning-live", 0)
+		settledIconAlpha = button.Jump("reasoning-settled-icon", 1)
+		settledHeadingAlpha = button.AnimateTo("reasoning-settled-heading", 1, motionAnimation(c, 180*time.Millisecond))
 	} else {
-		liveProgress = button.AnimateTo("reasoning-live", target, morphAnim)
+		liveProgress = button.AnimateTo("reasoning-live", 0, morphAnim)
+		settledIconAlpha = button.Jump("reasoning-settled-icon", 1-liveProgress)
+		settledHeadingAlpha = button.Jump("reasoning-settled-heading", 1)
 	}
 	displayLabel := summaryLabel
 	if liveStatus {
@@ -492,36 +518,44 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 	if !liveStatus && hasBody {
 		color = textHoverColor(c, button, t.TextMuted)
 	}
+	glidingDown := fh != nil && fh.glideDeltaY > 0 && liveStatus && !c.Preferences().ReduceMotion
 	button.Children(func() {
 		line := n.Row(c.Key("heading-line")).Height(20).AlignItems(n.Baseline)
-		if liveProgress > 0 {
-			shimmerToolStatus(c, line, liveState.phase, t.Text, liveProgress)
+		if streaming && settledHeadingAlpha < 1 {
+			line.Opacity(settledHeadingAlpha)
 		}
+		smoothedToolShimmer(c, line, liveState.phase, t.Text, liveProgress, glidingDown)
 		line.Children(func() {
 			font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
-			transcriptMarkerSlot(c.Key("icon")).MarginEnd(6).Children(func() {
-				transcriptSymbol(c.Key("summary-icon"), activityIcon("reasoning"), summaryLabel, font, color).Opacity(1 - liveProgress)
-				if liveProgress > 0 {
-					transcriptStatusDot(c.Key("dot"), displayLabel, font, t.Success, liveStatus, liveState.phase).Absolute().Left(0).Top(0).Opacity(liveProgress)
-				}
-			})
+			dotOffsetY := float32(0)
+			if glidingDown {
+				dotOffsetY = -fh.glideDeltaY * (1 - n.EaseOut(fhU))
+			}
+			indicatorIconCrossfade(c, activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconAlpha, liveProgress, liveStatus, liveState.phase, dotOffsetY)
 			titleAnim := morphAnim
-			n.Column(c.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(1).Children(func() {
-				title := n.Text(c.Key("heading-label"), displayLabel).
-					ContentTransition(n.ContentTransition{Animation: &titleAnim}).
-					FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).MinWidth(0).MaxLines(2).Ellipsis("…")
-				if !liveStatus {
-					title.TooltipWhenTruncated(summaryLabel)
-				}
-			})
 			if liveStatus {
-				if liveState.started != nil && !liveState.started.IsZero() {
-					clockSlot := n.Row(c.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline)
-					clockSlot.Children(func() {
-						runningElapsed(c.Key("elapsed"), liveState.started, t.TextMuted, true)
-					})
+				metaRow := n.Row(c.Key("reasoning-live-meta")).Height(20).AlignItems(n.Baseline)
+				if glidingDown {
+					metaRow.Transform(n.Translation(0, dotOffsetY))
 				}
+				metaRow.Children(func() {
+					v.animatedStatusLabelSlot(c, t, "heading-label-box", "heading-label", displayLabel, color, 180*time.Millisecond, item.ID, fh, fhU)
+					if liveState.started != nil && !liveState.started.IsZero() {
+						clockSlot := n.Row(c.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline)
+						clockSlot.Children(func() {
+							runningElapsed(c.Key("elapsed"), liveState.started, t.TextMuted, true)
+						})
+					}
+				})
 			} else {
+				n.Column(c.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(1).Children(func() {
+					n.Text(c.Key("heading-label"), displayLabel).
+						ContentTransition(n.ContentTransition{Animation: &titleAnim}).
+						FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).
+						MinWidth(0).MaxLines(2).Ellipsis("…").TooltipWhenTruncated(summaryLabel)
+				})
+			}
+			if !liveStatus {
 				status := ""
 				if !streaming && item.Status != "" && item.Status != "completed" && !(item.Status == "running" && !item.Final) {
 					status = activityStatus(item.Status)

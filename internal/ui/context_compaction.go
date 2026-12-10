@@ -500,8 +500,13 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 	renderHeading := func(hc *n.Context) {
 		heading := n.Row(hc.Key("activity-heading")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start)
 		liveState := n.Local(heading, "compaction-live-state", func() reasoningLiveState { return reasoningLiveState{} })
+		var fh *indicatorHandoff
+		var fhU float32 = 1
 		if live {
-			if liveState.phase.IsZero() {
+			fh, fhU = v.activeIndicatorHandoff(item.ID)
+			if fh != nil && !fh.phase.IsZero() {
+				liveState.phase = fh.phase
+			} else if liveState.phase.IsZero() {
 				liveState.phase = phase
 			}
 			if p := v.runningProgress; p != nil && p.turn == item.TurnID {
@@ -509,6 +514,55 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 			}
 			liveState.caption = label
 			liveState.started = started
+		}
+		target := float32(0)
+		if live {
+			target = 1
+		}
+		// If the turn is still active when compaction settles, another live
+		// indicator (footer/reasoning/tool) immediately owns the single green
+		// dot below; jump the dot off so there is never a duplicate dot while
+		// still fading the outgoing elapsed clock cleanly.
+		turnStillActive := false
+		if !live && item.TurnID != "" && v.Model.Connected {
+			for _, turn := range v.Model.Details[v.Model.SessionID].Turns {
+				if turn.ID == item.TurnID && turn.Status.Active() && !v.stoppingTurn(turn.ID) {
+					turnStillActive = true
+					break
+				}
+			}
+		}
+		liveProgress := target
+		clockFade := target
+		settledRowAlpha := float32(1)
+		settledIconAlpha := float32(1)
+		if live {
+			settledIconAlpha = 0
+			settledRowAlpha = 0
+		}
+		if hc.Preferences().ReduceMotion {
+			heading.Jump("compaction-live", target)
+			heading.Jump("compaction-clock", target)
+			heading.Jump("compaction-settled-icon", settledIconAlpha)
+			heading.Jump("compaction-settled-row", settledRowAlpha)
+		} else if live {
+			liveProgress = heading.AnimateTo("compaction-live", 1, motionAnimation(hc, 180*time.Millisecond))
+			clockFade = heading.AnimateTo("compaction-clock", 1, motionAnimation(hc, 80*time.Millisecond))
+			settledIconAlpha = heading.Jump("compaction-settled-icon", 0)
+			settledRowAlpha = heading.Jump("compaction-settled-row", 0)
+		} else if turnStillActive {
+			// The entire live indicator glides down into the next row below;
+			// vacate this row's live dot/clock immediately and fade the
+			// settled "✓ 上下文已压缩" in cleanly behind it.
+			liveProgress = heading.Jump("compaction-live", 0)
+			clockFade = heading.Jump("compaction-clock", 0)
+			settledIconAlpha = heading.Jump("compaction-settled-icon", 1)
+			settledRowAlpha = heading.AnimateTo("compaction-settled-row", 1, motionAnimation(hc, 180*time.Millisecond))
+		} else {
+			liveProgress = heading.AnimateTo("compaction-live", 0, motionAnimation(hc, 180*time.Millisecond))
+			clockFade = heading.AnimateTo("compaction-clock", 0, motionAnimation(hc, 80*time.Millisecond))
+			settledIconAlpha = heading.Jump("compaction-settled-icon", 1-liveProgress)
+			settledRowAlpha = heading.Jump("compaction-settled-row", 1)
 		}
 		if (len(transcriptAnchor) == 0 || transcriptAnchor[0]) && v.toolArrivals != nil {
 			if v.toolArrivals.standalone == nil {
@@ -528,32 +582,36 @@ func (v *View) contextCompactionItem(c *n.Context, t *n.Theme, item domain.Item,
 		}
 		heading.Children(func() {
 			line := n.Row(hc.Key("heading-line")).Height(20).AlignItems(n.Baseline)
-			if live {
-				shimmerToolStatus(hc, line, liveState.phase, t.Text, 1)
+			if !live && turnStillActive && settledRowAlpha < 1 {
+				line.Opacity(settledRowAlpha)
+			}
+			if liveProgress > 0 {
+				shimmerToolStatus(hc, line, liveState.phase, t.Text, liveProgress)
 			}
 			line.Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-				transcriptMarkerSlot(hc.Key("icon")).MarginEnd(6).Children(func() {
-					if live {
-						transcriptStatusDot(hc.Key("dot"), label, font, t.Success, true, liveState.phase)
-					} else {
-						transcriptSymbol(hc.Key("summary-icon"), settledIcon, label, font, t.TextMuted)
+				indicatorIconCrossfade(hc, settledIcon, label, font, t.TextMuted, t.Success, settledIconAlpha, liveProgress, live, liveState.phase)
+				displayLabel := label
+				if !live && item.SystemNotice != nil {
+					if delta := formatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
+						displayLabel += " · " + delta
 					}
-				})
-				n.Column(hc.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(1).Children(func() {
-					displayLabel := label
-					if !live && item.SystemNotice != nil {
-						if delta := formatTokenDelta(item.SystemNotice.BeforeTokens, item.SystemNotice.AfterTokens); delta != "" {
-							displayLabel += " · " + delta
-						}
-					}
-					n.Text(hc.Key("heading-label"), displayLabel).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().
-						ContentTransition(n.ContentTransition{Animation: animationPointer(hc, 180*time.Millisecond)})
-				})
-				if live && started != nil && !started.IsZero() {
-					clockSlot := n.Row(hc.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline)
+				}
+				if !live && turnStillActive {
+					n.Column(hc.Key("heading-label-box")).MinHeight(20).MinWidth(0).Shrink(1).Children(func() {
+						n.Text(hc.Key("heading-label"), displayLabel).FontSize(font.Size).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine()
+					})
+				} else {
+					v.animatedStatusLabelSlot(hc, t, "heading-label-box", "heading-label", displayLabel, t.TextMuted, 180*time.Millisecond, item.ID, fh, fhU)
+				}
+				clockStart := started
+				if !live {
+					clockStart = liveState.started
+				}
+				if clockFade > 0 && clockStart != nil && !clockStart.IsZero() {
+					clockSlot := n.Row(hc.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline).Opacity(clockFade)
 					clockSlot.Children(func() {
-						runningElapsed(hc.Key("elapsed"), started, t.TextMuted, true)
+						runningElapsed(hc.Key("elapsed"), clockStart, t.TextMuted, true)
 					})
 				}
 			})

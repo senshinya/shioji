@@ -200,8 +200,12 @@ func (p *runningProgress) activityCaption(c *n.Context, label string) string {
 }
 
 type progressHandoff struct {
-	group  string
-	fadeAt time.Time
+	group     string
+	fadeAt    time.Time
+	originY   float32
+	originX   float32
+	fromLabel string
+	fromFold  bool
 }
 
 func (p *runningProgress) handoffFraction(now time.Time) float32 {
@@ -345,7 +349,22 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 			p.label = p.caption
 		}
 		p.pendingCaption = ""
-		p.handoff = &progressHandoff{group: previousGroup, fadeAt: fadeAt}
+		fromFold := v.toolMotions[previousGroup] == nil
+		var originY, originX float32
+		if fromFold {
+			if r, ok := v.historyRowBounds[previousGroup]; ok {
+				originY = r.Y
+			}
+			for _, r := range rows {
+				if r.toolTitle && r.group == previousGroup {
+					font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
+					w, _ := n.ShapeText(fmt.Sprintf("%d 次工具调用", r.count), font, 0).Size()
+					originX = w + toolSummaryGap
+					break
+				}
+			}
+		}
+		p.handoff = &progressHandoff{group: previousGroup, fadeAt: fadeAt, originY: originY, originX: originX, fromLabel: p.label, fromFold: fromFold}
 	}
 	if p.handoff != nil {
 		if c.Preferences().ReduceMotion {
@@ -413,13 +432,22 @@ func runningElapsed(c *n.Context, started *time.Time, color n.Color, compact boo
 	return clock, width
 }
 
-func (v *View) runningStatus(c *n.Context, t *n.Theme, turn domain.Turn) {
+func (v *View) runningStatus(c *n.Context, t *n.Theme, turn domain.Turn, immediate ...bool) {
 	a := v.runningActivity(turn)
 	if a.waiting && a.sending == "" {
 		return
 	}
 	p := v.progressFor(c, turn)
-	v.progressStatus(c, t, a, p)
+	v.progressStatus(c, t, a, p, immediate...)
+}
+
+func (v *View) runningStatusGlide(c *n.Context, t *n.Theme, turn domain.Turn, u, deltaX, deltaY float32, fromLabel string) {
+	a := v.runningActivity(turn)
+	if a.waiting && a.sending == "" {
+		return
+	}
+	p := v.progressFor(c, turn)
+	v.progressStatusWithGlide(c, t, a, p, true, u, deltaX, deltaY, fromLabel)
 }
 
 type progressLabelExtent struct {
@@ -427,14 +455,19 @@ type progressLabelExtent struct {
 	release       time.Time
 }
 
-func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress) {
+func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, immediate ...bool) {
+	skipEntrance := len(immediate) > 0 && immediate[0]
+	v.progressStatusWithGlide(c, t, a, p, skipEntrance, 1, 0, 0, "")
+}
+
+func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, skipEntrance bool, glideU, glideDeltaX, glideDeltaY float32, glideFromLabel string) {
 	if a.sending != "" {
 		a.label = a.sending
 	} else if p != nil {
 		a.label = p.activityCaption(c, a.label)
 	}
 	row := n.Row(c.Key("running-status")).Gap(6).AlignItems(n.Baseline)
-	if p == nil || p.handoff == nil {
+	if !skipEntrance && (p == nil || p.handoff == nil) {
 		row.Transition(fadeMotion(c, 120*time.Millisecond))
 	}
 	// Keep shimmer phase through the local receipt → authoritative turn
@@ -456,55 +489,54 @@ func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *ru
 		color = t.Success
 	}
 	color = row.AnimateColor("status-color", color, motionAnimation(c, 180*time.Millisecond))
+	gliding := glideU < 1 && (glideDeltaY > 0 || glideDeltaX > 0) && !c.Preferences().ReduceMotion
 	row.Children(func() {
-		transcriptStatusDot(c.Key("dot"), a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, color, running, phase)
+		e := n.EaseOut(glideU)
+		dot := transcriptStatusDot(c.Key("dot"), a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, color, running, phase)
+		if gliding {
+			// Glide the single green dot smoothly from the outgoing indicator's
+			// icon slot into this footer row's icon slot.
+			dot.Transform(n.Translation(0, -glideDeltaY*(1-e)))
+		}
 		// One sweep crosses both the transitioning caption and the elapsed time.
 		metadata := n.Row(c.Key("activity-metadata")).Gap(6).AlignItems(n.Baseline)
-		shimmer(c, metadata, t.TextMuted, t.Text, phase)
+		if gliding {
+			// Move the entire indicator (caption + clock) together from its
+			// original position while crossfading the text during the glide.
+			metadata.Transform(n.Translation(glideDeltaX*(1-e), -glideDeltaY*(1-e)))
+		} else {
+			shimmer(c, metadata, t.TextMuted, t.Text, phase)
+		}
 		metadata.Children(func() {
-			width, _ := n.ShapeText(a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, 0).Size()
-			caption := n.Column(c.Key("activity-caption")).Height(20).Shrink(0).Clip()
-			extent := n.Local(caption, "label-extent", func() progressLabelExtent {
-				return progressLabelExtent{target: width, shown: width}
-			})
-			if extent.target != width {
-				extent.target = width
-				extent.release = time.Time{}
-				if width < extent.shown {
-					// Retain the outgoing words' raster until they have faded, then
-					// reclaim the slot. Growth can move the clock immediately.
-					extent.release = c.Now().Add(180 * time.Millisecond)
-				}
+			var fh *indicatorHandoff
+			var fhU float32 = 1
+			handoffKey := ""
+			if gliding && glideFromLabel != "" && glideFromLabel != a.label {
+				fh = &indicatorHandoff{label: glideFromLabel}
+				fhU = glideU
+			} else if p != nil && a.sending == "" {
+				handoffKey = "turn-footer:" + p.turn
+				fh, fhU = v.activeIndicatorHandoff(handoffKey)
 			}
-			shown := width
-			if c.Preferences().ReduceMotion {
-				caption.Jump("label-width", width)
-			} else {
-				if c.Now().Before(extent.release) {
-					width = max(width, extent.shown)
-					c.AnimationFrame()
-				}
-				shown = caption.AnimateTo("label-width", width, motionAnimation(c, 180*time.Millisecond))
-			}
-			extent.shown = shown
-			caption.Width(shown).Children(func() {
-				n.Text(c.Key("activity-label"), a.label).FontSize(transcriptCaptionSize).FixedLineHeight(20).SingleLine().Shrink(0).TextColor(t.TextMuted).
-					ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
-			})
+			settledWidth := v.animatedStatusLabelSlot(c, t, "activity-caption", "activity-label", a.label, t.TextMuted, 180*time.Millisecond, handoffKey, fh, fhU)
 			clock, _ := runningElapsed(c.Key("elapsed"), a.started, t.TextMuted, false)
 			if clock.Valid() {
 				// A newly available clock enters at the settled caption, rather
 				// than flashing beside the outgoing long preparation label first.
 				// Once visible, phase changes keep moving the existing clock.
 				visible := n.Local(row, "clock-visible", func() bool { return false })
-				if math.Abs(float64(shown-extent.target)) < .5 {
+				if settledWidth || fh != nil || skipEntrance || gliding {
 					*visible = true
 				}
 				alpha := float32(0)
 				if *visible {
 					alpha = 1
 				}
-				clock.Opacity(clock.AnimateTo("entrance", alpha, motionAnimation(c, 120*time.Millisecond)))
+				if fh != nil || skipEntrance || gliding {
+					clock.Opacity(clock.Jump("entrance", alpha))
+				} else {
+					clock.Opacity(clock.AnimateTo("entrance", alpha, motionAnimation(c, 120*time.Millisecond)))
+				}
 			}
 		})
 	})

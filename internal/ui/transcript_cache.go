@@ -647,7 +647,7 @@ func (v *View) canCacheTranscriptProjection(reopening bool, heldSteer *domain.It
 		return false
 	}
 	if a := v.toolArrivals; a == nil || a.session != m.SessionID || a.epoch != m.ConnectionEpoch ||
-		len(a.motions) != 0 || len(a.morphs) != 0 || len(a.keepStatus) != 0 || a.heldSteerTurn != "" || a.startingStatusKey != "" {
+		len(a.motions) != 0 || len(a.morphs) != 0 || len(a.keepStatus) != 0 || len(a.footerHandoffs) != 0 || a.heldSteerTurn != "" || a.startingStatusKey != "" {
 		return false
 	}
 	if rp := v.runningProgress; rp != nil && rp.handoff != nil {

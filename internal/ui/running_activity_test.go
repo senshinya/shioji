@@ -400,7 +400,7 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 				d.Items = append(d.Items, domain.Item{ID: "reply", TurnID: "t", Kind: "assistant", Text: "三个检查均已通过。"})
 				v.Model.Details["s"] = d
 				began := ui.Now()
-				ready := time.Duration(0)
+				ready := 180 * time.Millisecond
 				if expanded {
 					ready = 160 * time.Millisecond
 				}
@@ -411,16 +411,23 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 					ui.Advance(time.Second / 60)
 					header, _ = ui.Find("2 次工具调用")
 					footer, _ := ui.Find("回复信息")
+					elapsed := ui.Now().Sub(began)
 					hasOld := activityGreenIn(ui, header)
 					hasNew := activityGreenIn(ui, footer)
-					if !hasOld && !hasNew {
-						t.Fatalf("no visible progress at frame %d", frame)
-					}
-					if hasOld {
-						t.Fatalf("tool progress remains above the new reply at frame %d", frame)
+					if !expanded && elapsed < ready {
+						corridor := n.Rect{X: header.X, Y: header.Y, W: toolGlyphSlot + 8, H: max(header.H, footer.Y+footer.H-header.Y)}
+						if !activityGreenIn(ui, corridor) {
+							t.Fatalf("no visible gliding progress at frame %d", frame)
+						}
+					} else {
+						if !hasOld && !hasNew {
+							t.Fatalf("no visible progress at frame %d", frame)
+						}
+						if hasOld {
+							t.Fatalf("tool progress remains above the new reply at frame %d", frame)
+						}
 					}
 					x := countX(header)
-					elapsed := ui.Now().Sub(began)
 					if math.Abs(float64(x-titleX)) > 1 {
 						t.Fatalf("count moved as the group handed off progress at frame %d: %v -> %v", frame, titleX, x)
 					}
