@@ -1605,6 +1605,9 @@ func (s *Store) Recover() error {
 	// Pending requests remain safe to start; a running one retains its fallback.
 	s.mu.Lock()
 	_, titleErr := s.db.Exec("UPDATE title_jobs SET state=? WHERE state=?", titleFailed, titleRunning)
+	if titleErr == nil {
+		_, titleErr = s.db.Exec(`UPDATE sessions SET body=json_remove(body,'$.titleGenerating') WHERE json_extract(body,'$.titleGenerating')=1 AND id NOT IN (SELECT session_id FROM title_jobs WHERE state=?)`, titlePending)
+	}
 	s.mu.Unlock()
 	if titleErr != nil {
 		return titleErr

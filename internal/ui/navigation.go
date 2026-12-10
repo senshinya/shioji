@@ -1079,9 +1079,16 @@ func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
 			if selected || (s.Status == domain.ExecutionCompleted && unread) || pending > 0 || active {
 				color = t.Text
 			}
+			titleGenerating := v.sessionTitleGenerating(s)
 			animation := motionAnimation(c, 160*time.Millisecond)
 			title := n.Text(c, s.Title).SingleLine().Grow(1).MinWidth(0).FontSize(13).FixedLineHeight(20).ContentTransition(n.ContentTransition{Animation: &animation}).TextColor(color)
-			title.TooltipWhenTruncated(s.Title)
+			if titleGenerating {
+				title.Tooltip("正在重新生成标题…")
+				shimmer(c, title, t.TextMuted, t.Text, v.sessionTitleRegenStarted(s.ID))
+				serviceSpinner(c.Key("title-regen"), s.Title, font, t.TextMuted).Label("正在重新生成标题").Tooltip("正在重新生成标题…")
+			} else {
+				title.TooltipWhenTruncated(s.Title)
+			}
 			if archiving {
 				n.Text(c.Key("archive-pending"), "正在归档").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine()
 			}

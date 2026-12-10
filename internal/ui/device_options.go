@@ -4,6 +4,7 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +70,7 @@ func (e *deviceAgentEditor) edit(info domain.HarnessInfo) {
 	e.effortDrafts, e.effortModel, e.effortError = nil, "", ""
 	e.contextWindowDrafts, e.contextWindowError = nil, ""
 	e.draft.login = info.Profile != nil && info.Profile.Mode == domain.AgentProfileAPI || info.CanRepairRuntime()
+	e.deletingProfileID = ""
 	e.error = ""
 }
 func (v *View) agentConfigurationContent(c *n.Context, t *n.Theme, key string, connected bool, e *deviceAgentEditor, info domain.HarnessInfo, onboarding bool, save func()) {
@@ -216,6 +218,27 @@ func (v *View) agentConfigurationContent(c *n.Context, t *n.Theme, key string, c
 								v.agentGuidance(c, key, previous)
 							})
 							return 0
+						})
+					}
+					if info.Profile != nil && !e.setup && minor >= protocol.ProfileDeleteMinor {
+						n.Column(c.Key("profile-delete-section")).FillWidth().Margin(16, 0, 0).Padding(12, 0, 0).BorderWidth(.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
+							n.Row(c).FillWidth().MinHeight(configurationControlHeight).Gap(8).AlignItems(n.Center).Children(func() {
+								if e.deletingProfileID == info.ID {
+									label := "确认删除「" + info.Name + "」？"
+									n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
+										Transform(n.Translation(0, inlineCenterOffset(label, n.Font{Family: t.Font, Size: configurationLabelSize, Weight: 400})))
+									if configurationAction(c.Key("cancel-delete-profile"), "取消").Disabled(e.busy).Clicked() {
+										e.deletingProfileID = ""
+									}
+									if configurationAction(c.Key("confirm-delete-profile"), "确认删除").MarginEnd(-configurationHoverInset).Label("确认删除 Profile").TextColor(t.Danger).Disabled(disabled).Clicked() {
+										v.deleteDeviceProfile(key, v.deviceState(key), e, info, nil)
+									}
+								} else {
+									if configurationAction(c.Key("delete-profile"), "删除此 Profile").MarginStart(-configurationHoverInset).TextColor(t.Danger).Disabled(disabled).Clicked() {
+										e.deletingProfileID = info.ID
+									}
+								}
+							})
 						})
 					}
 				})

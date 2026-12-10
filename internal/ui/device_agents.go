@@ -25,6 +25,7 @@ type deviceAgentEditor struct {
 	contextWindowDrafts     map[string]*app.ProfileContextWindowDraft
 	contextWindowError      string
 	profileAnchor           string
+	deletingProfileID       string
 	revealProfile           bool
 	focusProfileEntry       bool
 	epoch                   string
@@ -147,6 +148,27 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 		if e.profileAnchor == info.ID && e.revealProfile {
 			e.revealProfile = false
 			button.Focus().ScrollIntoView()
+		}
+		if info.Profile != nil && v.deviceState(key).WorkerMinor >= protocol.ProfileDeleteMinor {
+			profileInfo := info
+			button.ContextMenu(func(menu *n.Menu) {
+				if menu.Item("删除 Profile").Disabled(!connected || e.busy).Chosen() {
+					e.profileAnchor = ""
+					if v.canContinueDeviceProfile(key, profileInfo) {
+						v.openDeviceProfile(key, &profileInfo)
+						if v.deviceProfile != nil {
+							v.deviceProfile.confirmDelete = true
+						}
+					} else {
+						if e.openID != profileInfo.ID {
+							e.edit(profileInfo)
+						}
+						e.tab = "常规"
+						e.pageID = profileInfo.ID
+						e.deletingProfileID = profileInfo.ID
+					}
+				}
+			})
 		}
 		if button.Clicked() {
 			e.profileAnchor = ""

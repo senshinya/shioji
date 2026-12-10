@@ -91,8 +91,8 @@ func (s *Server) titleLoop() {
 				continue
 			}
 		}
-		title := s.generateTitle(manager, job)
-		if err = s.store.FinishTitleGeneration(job, title); err != nil {
+		title, titleErr := s.generateTitleWithError(manager, job)
+		if err = s.store.FinishTitleGeneration(job, title, titleErr); err != nil {
 			// An archive may remove the job while its independent generator runs.
 			// Its late result must not retire the queue for other sessions.
 			if errors.Is(err, sql.ErrNoRows) {
@@ -112,9 +112,14 @@ func (s *Server) titleLoop() {
 }
 
 func (s *Server) generateTitle(manager *managedexec.Manager, job store.TitleJob) string {
+	title, _ := s.generateTitleWithError(manager, job)
+	return title
+}
+
+func (s *Server) generateTitleWithError(manager *managedexec.Manager, job store.TitleJob) (string, string) {
 	current, err := s.store.SessionRecord(job.Session.ID)
-	if err != nil || current.TitleOverride || current.SourceTitle != "" || current.TitleRevision != job.Session.TitleRevision {
-		return ""
+	if err != nil || current.TitleRevision != job.Session.TitleRevision || (!job.Regenerate && (current.TitleOverride || current.SourceTitle != "")) {
+		return "", ""
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
 	defer cancel()
@@ -129,20 +134,24 @@ func (s *Server) generateTitle(manager *managedexec.Manager, job store.TitleJob)
 		refreshing := s.catalogStates[job.Session.HarnessID].phase == domain.RuntimeRefreshing
 		s.runtimeMu.RUnlock()
 		if !refreshing {
-			return ""
+			log.Printf("automatic title skipped for %s: catalog unavailable: %v", job.Session.ID, err)
+			return "", "当前 Agent 未就绪，无法生成标题"
 		}
 		timer := time.NewTimer(50 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ""
+			return "", "生成标题超时，请稍后重试"
 		case <-timer.C:
 		}
 	}
 	defer release()
 	generator, ok := runtime.(harness.TitleGenerator)
-	if !ok || job.Session.TitleOverride || job.Session.SourceTitle != "" {
-		return ""
+	if !ok {
+		return "", "当前 Agent 不支持自动生成标题"
+	}
+	if !job.Regenerate && (job.Session.TitleOverride || job.Session.SourceTitle != "") {
+		return "", ""
 	}
 	prompt := job.Prompt
 	if prompt == "" {
@@ -152,12 +161,13 @@ func (s *Server) generateTitle(manager *managedexec.Manager, job store.TitleJob)
 	deleted, e := s.store.SessionDeleted(job.Session.ID)
 	if e != nil || deleted {
 		s.titleMu.Unlock()
-		return ""
+		return "", ""
 	}
 	scope, err := manager.Begin(job.Session.ID)
 	if err != nil {
 		s.titleMu.Unlock()
-		return ""
+		log.Printf("automatic title scope begin failed for %s: %v", job.Session.ID, err)
+		return "", "无法启动标题生成任务"
 	}
 	if s.titleExecutions == nil {
 		s.titleExecutions = manager
@@ -184,13 +194,17 @@ func (s *Server) generateTitle(manager *managedexec.Manager, job store.TitleJob)
 		}
 	}()
 	if err = scope.Bind("worker", os.Getpid()); err != nil {
-		return ""
+		return "", "无法绑定标题生成执行范围"
 	}
 	title, err := generator.GenerateTitle(ctx, harness.TitleInput{Prompt: prompt, Scope: scope})
 	if err != nil {
-		return ""
+		log.Printf("automatic title generation failed for %s: %v", job.Session.ID, err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", "生成标题超时，请稍后重试"
+		}
+		return "", err.Error()
 	}
-	return title
+	return title, ""
 }
 
 // Caller holds dispatchMu. A title owns a separate short-lived scope; deleting

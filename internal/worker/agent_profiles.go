@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"shioji/internal/domain"
@@ -141,6 +143,90 @@ func (s *Server) writeAgentProfile(in domain.AgentProfile) error {
 		return errors.New("Agent 配置过大")
 	}
 	return writeDeviceFile(s.config.Directory, agentProfilesFile, data)
+}
+
+func (s *Server) writeAgentProfilesWithout(removeID string) error {
+	s.runtimeMu.RLock()
+	saved := make([]domain.AgentProfile, 0, len(s.agentProfiles))
+	for _, id := range s.adapterOrder {
+		if id == removeID {
+			continue
+		}
+		if profile, ok := s.agentProfiles[id]; ok {
+			saved = append(saved, profile)
+		}
+	}
+	s.runtimeMu.RUnlock()
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	return writeDeviceFile(s.config.Directory, agentProfilesFile, data)
+}
+
+func (s *Server) deleteAgentProfile(in protocol.ProfileDeleteInput) (protocol.AgentSetupResult, error) {
+	id := strings.TrimSpace(in.ID)
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if err := s.updateAdmission(); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	if _, ok := s.agentProfile(id); !ok {
+		return protocol.AgentSetupResult{}, errors.New("未找到指定的 Agent Profile")
+	}
+	s.signInMu.Lock()
+	if signIn := s.signIns[id]; signIn != nil && signIn.status.Phase.Active() {
+		s.signInMu.Unlock()
+		return protocol.AgentSetupResult{}, errors.New("此 Profile 正在进行授权或安装，请先取消后再删除")
+	}
+	s.signInMu.Unlock()
+	if s.store != nil {
+		snap, err := s.store.Snapshot()
+		if err != nil {
+			return protocol.AgentSetupResult{}, err
+		}
+		for _, sess := range snap.Sessions {
+			if sess.HarnessID == id && sess.Status.Active() {
+				return protocol.AgentSetupResult{}, errors.New("此 Profile 仍有运行中的会话，请先停止相关会话后再删除")
+			}
+		}
+	}
+	if gate := s.catalogGate(id); gate != nil {
+		gate.Lock()
+		defer gate.Unlock()
+	}
+	if err := s.writeAgentProfilesWithout(id); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	s.runtimeMu.Lock()
+	oldCatalog := s.catalogs[id]
+	delete(s.agentProfiles, id)
+	delete(s.adapters, id)
+	s.adapterOrder = slices.DeleteFunc(s.adapterOrder, func(candidate string) bool { return candidate == id })
+	delete(s.catalogGates, id)
+	delete(s.catalogs, id)
+	delete(s.catalogStates, id)
+	delete(s.catalogErrors, id)
+	delete(s.installations, id)
+	delete(s.runtimeSettingErrors, id)
+	delete(s.runtimeSettings, id)
+	delete(s.runtimeOptions, id)
+	s.runtimeMu.Unlock()
+	s.signInMu.Lock()
+	delete(s.signIns, id)
+	s.signInMu.Unlock()
+	s.quotaMu.Lock()
+	delete(s.quotaEntries, id)
+	s.quotaMu.Unlock()
+	if oldCatalog != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = oldCatalog.Close(ctx)
+		cancel()
+	}
+	if agentProfileID.MatchString(id) {
+		_ = os.RemoveAll(s.agentProfileHome(id))
+	}
+	return s.agentSetupResult(), nil
 }
 
 func (s *Server) createAgentProfile(in domain.AgentProfile) (protocol.AgentSetupResult, error) {

@@ -10,8 +10,19 @@ import (
 )
 
 func (s *Server) manageSkills(method string, in protocol.SkillManagementInput) (any, error) {
-	if in.HarnessID == "" || len(in.ID) > 4096 || len(in.Revision) > 512 {
+	if len(in.ID) > 4096 || len(in.Revision) > 512 {
 		return nil, errors.New("Skill 管理请求无效")
+	}
+	var roots []string
+	if in.WorkspaceID != "" {
+		var e error
+		roots, e = s.referenceRoots(protocol.GitQuery{WorkspaceID: in.WorkspaceID})
+		if e != nil {
+			return nil, e
+		}
+	}
+	if in.HarnessID == "" {
+		return s.manageTeamSkillsOnly(method, in, roots)
 	}
 	if method == "runtime.skills.change" {
 		s.toolConfigMu.Lock()
@@ -27,13 +38,7 @@ func (s *Server) manageSkills(method string, in protocol.SkillManagementInput) (
 		return nil, harness.Unsupported("skill-management")
 	}
 	launch := domain.LaunchContext{}
-	var roots []string
-	if in.WorkspaceID != "" {
-		var e error
-		roots, e = s.referenceRoots(protocol.GitQuery{WorkspaceID: in.WorkspaceID})
-		if e != nil {
-			return nil, e
-		}
+	if len(roots) > 0 {
 		launch.CWD, launch.AdditionalDirectories = roots[0], roots[1:]
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
@@ -82,4 +87,33 @@ func (s *Server) manageSkills(method string, in protocol.SkillManagementInput) (
 		return manager.ChangeSkill(ctx, launch, change)
 	}
 	return nil, errors.New("Skill 已不在当前目录中，请刷新")
+}
+
+func (s *Server) manageTeamSkillsOnly(method string, in protocol.SkillManagementInput, roots []string) (any, error) {
+	switch method {
+	case "runtime.skills.list":
+		return domain.SkillInventory{
+			Revision: s.combineSkillRevision("team"),
+			Entries:  s.managedTeamSkills(roots),
+		}, nil
+	case "runtime.skills.read":
+		if len(in.ID) <= len(teamSkillIDPrefix) || in.ID[:len(teamSkillIDPrefix)] != teamSkillIDPrefix {
+			return nil, errors.New("Skill 管理请求无效")
+		}
+		name := in.ID[len(teamSkillIDPrefix):]
+		text := s.readTeamSkillMarkdown(name, roots)
+		if text == "" {
+			return nil, errors.New("团队 Skill 已不在当前目录中，请刷新")
+		}
+		return domain.SkillDocument{ID: in.ID, Text: text}, nil
+	case "runtime.skills.change":
+		if len(in.ID) <= len(teamSkillIDPrefix) || in.ID[:len(teamSkillIDPrefix)] != teamSkillIDPrefix {
+			return nil, errors.New("Skill 管理请求无效")
+		}
+		s.toolConfigMu.Lock()
+		defer s.toolConfigMu.Unlock()
+		return s.changeTeamSkillEnabled(in, roots, s.combineSkillRevision("team"))
+	default:
+		return nil, errors.New("Skill 管理请求无效")
+	}
 }

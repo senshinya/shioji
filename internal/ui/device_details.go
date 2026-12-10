@@ -255,6 +255,12 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 			if state.WorkerMinor >= protocol.AgentProfileMinor {
 				tabs[1].Label = "Profile"
 			}
+			if state.WorkerMinor >= protocol.OrchestrationMinor {
+				tabs = append(tabs, configurationTabItem{ID: "team-skills", Label: "Team Skills"})
+			}
+			if v.deviceTab == "team-skills" && state.WorkerMinor < protocol.OrchestrationMinor {
+				v.deviceTab = "settings"
+			}
 			n.Column(c).FillWidth().PaddingX(configurationInset).Children(func() {
 				n.Row(c).FillWidth().Height(configurationTabHeight).Gap(8).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 					n.Column(c).MinWidth(0).Grow(1).Shrink(1).Children(func() {
@@ -267,12 +273,22 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 						if deviceTabAction(c.Key("new-workspace"), "新建工作区").Disabled(!state.Connected || v.Controller == nil).Clicked() {
 							v.beginWorkspace(key)
 						}
+					case "team-skills":
+						if deviceTabAction(c.Key("new-team-skill"), "新建剧本").Disabled(!state.Connected || v.Controller == nil).Clicked() {
+							v.beginNewDeviceTeamSkill(key)
+						}
 					case "settings":
 						v.deviceRecheckAction(c.Key("recheck-device"), key, state, scene)
 					}
 				})
 			})
 			configurationTabPanel(c.Key("device-tab-panel"), v.deviceTab, configurationTabIndex(tabs, v.deviceTab), configurationPanelFill, func() {
+				if v.deviceTab == "team-skills" {
+					n.Column(c.Key("device-body:team-skills")).FillWidth().FillHeight().Grow(1).Padding(deviceTabContentInset+8, configurationInset, configurationSectionGap).Children(func() {
+						v.deviceTeamSkills(c.Key("team-skills:"+key), t, key)
+					})
+					return
+				}
 				n.Scroll(c.Key("device-body:" + v.deviceTab)).FillWidth().Grow(1).Children(func() {
 					n.Column(c).FillWidth().Padding(deviceTabContentInset, configurationInset, configurationSectionGap).AlignItems(n.Start).Children(func() {
 						modelErrOpen := m.Error != "" && m.Error != state.Error && !strings.HasPrefix(m.Error, "无法保存草稿：")

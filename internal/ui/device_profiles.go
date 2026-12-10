@@ -30,6 +30,7 @@ type deviceProfileEditor struct {
 	modelError, modelEndpoint, modelCredential string
 	apiDrafts                                  map[string]runtimeOptionDraft
 	installRequested                           bool
+	confirmDelete                              bool
 	seenSignIn                                 string
 	error                                      string
 }
@@ -149,6 +150,82 @@ func (v *View) returnFromDeviceProfile(e *deviceAgentEditor, p *deviceProfileEdi
 		e.focusProfileEntry = true
 	}
 	v.closeDeviceProfile(p)
+}
+
+func (v *View) deleteDeviceProfile(key string, state *app.DeviceState, e *deviceAgentEditor, info domain.HarnessInfo, p *deviceProfileEditor) {
+	if e.busy || (p != nil && p.working) {
+		return
+	}
+	e.busy = true
+	e.error = ""
+	if p != nil {
+		p.working = true
+		p.error = ""
+	}
+	if !v.do(app.Job{
+		ConnectionID: key,
+		Method:       "runtime.profile.delete",
+		Input:        protocol.ProfileDeleteInput{ID: info.ID},
+		Apply: func(m *app.Model, b json.RawMessage, err error) {
+			e.busy = false
+			if p != nil {
+				p.working = false
+			}
+			current := m.DeviceStates[key]
+			if current == nil || current.ConnectionEpoch != e.epoch {
+				return
+			}
+			if err != nil {
+				if p != nil {
+					p.error = err.Error()
+					p.confirmDelete = false
+				} else {
+					e.error = err.Error()
+					e.deletingProfileID = ""
+				}
+				return
+			}
+			var result protocol.AgentSetupResult
+			if err = json.Unmarshal(b, &result); err != nil {
+				msg := "设备返回的删除结果无效"
+				if p != nil {
+					p.error = msg
+				} else {
+					e.error = msg
+				}
+				return
+			}
+			next := agentEditor(result.Catalog)
+			e.catalog, e.paths, e.options, e.optionSupport = next.catalog, next.paths, next.options, next.optionSupport
+			e.deletingProfileID = ""
+			if e.pageID == info.ID {
+				e.pageID = ""
+			}
+			if e.openID == info.ID {
+				e.openID = ""
+			}
+			if p != nil {
+				v.closeDeviceProfile(p)
+			}
+			current.Readiness = result.Readiness
+			m.RefreshDevices()
+			v.reportFeedback(app.Feedback{
+				ID:           "profile-delete:" + info.ID,
+				ConnectionID: key,
+				Kind:         app.FeedbackSuccess,
+				Title:        "已删除 Profile",
+				Body:         info.Name,
+			})
+		},
+	}) {
+		e.busy = false
+		if p != nil {
+			p.working = false
+			p.error = "设备操作繁忙，请重试"
+		} else {
+			e.error = "设备操作繁忙，请重试"
+		}
+	}
 }
 
 func (v *View) deviceProfileEntry(c *n.Context, key string, state *app.DeviceState, e *deviceAgentEditor) {

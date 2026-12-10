@@ -2,8 +2,12 @@ package ui
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 	"testing"
 	"time"
 )
@@ -51,5 +55,73 @@ func TestAutomaticTitleCrossfadesInPlaceWithoutLosingComposerFocus(t *testing.T)
 		if heading != after || editor != lastEditor || !ui.Focused("消息输入") || model.Drafts[model.DraftKey()] != "保留草稿" {
 			t.Fatal("title update moved layout or lost typing", heading, after, editor, lastEditor)
 		}
+	}
+}
+
+func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
+	model := layoutModel()
+	model.WorkerMinor = protocol.TitleRegenerateMinor
+	ctrl := app.NewController("")
+	v := New(model, ctrl, "")
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(200 * time.Millisecond)
+
+	sess := model.Snapshot.Sessions[0]
+	v.regenerateSessionTitle(sess)
+	ui.Frame()
+
+	// Immediate in-place loading indicator on both sidebar & toolbar before RPC returns.
+	if !v.sessionTitleGenerating(sess) {
+		t.Fatal("expected sessionTitleGenerating=true immediately after clicking regenerate")
+	}
+	if _, ok := ui.Find("正在重新生成标题"); !ok {
+		t.Fatalf("missing visible generating spinner while regenerating title: texts=%v", ui.Texts())
+	}
+	job := historyJob(t, v, "session.regenerate-title")
+
+	// Worker accepts job and sets TitleGenerating=true.
+	accepted := sess
+	accepted.TitleGenerating = true
+	accepted.TitleRevision++
+	raw, _ := json.Marshal(accepted)
+	job.Apply(model, raw, nil)
+	if err := model.ApplyEvent(domain.Event{Sequence: 1, Type: "session.updated", SessionID: accepted.ID, Session: &accepted}); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	if _, ok := ui.Find("正在重新生成标题"); !ok {
+		t.Fatal("spinner disappeared while worker is still generating title")
+	}
+
+	// Worker completes with new title -> spinner clears and success toast appears.
+	done := accepted
+	done.Title = "指示器交接与侧栏按钮优化"
+	done.SourceTitle = done.Title
+	done.TitleGenerating = false
+	done.TitleRevision++
+	if err := model.ApplyEvent(domain.Event{Sequence: 2, Type: "session.title", SessionID: done.ID, Session: &done, Text: done.Title}); err != nil {
+		t.Fatal(err)
+	}
+	ui.Frame()
+	ui.Advance(50 * time.Millisecond)
+	if v.sessionTitleGenerating(done) {
+		t.Fatal("expected titleGenerating cleared after session.title event")
+	}
+	if !ui.HasText("已更新会话标题") || !ui.HasText("指示器交接与侧栏按钮优化") {
+		t.Fatalf("missing completion feedback toast after title regeneration: texts=%v", ui.Texts())
+	}
+
+	// Worker failure reports explicit warning toast.
+	v.regenerateSessionTitle(done)
+	ui.Frame()
+	job2 := historyJob(t, v, "session.regenerate-title")
+	job2.Apply(model, nil, errors.New("当前 Agent 未就绪"))
+	ui.Frame()
+	ui.Advance(50 * time.Millisecond)
+	if v.sessionTitleGenerating(done) {
+		t.Fatal("expected titleGenerating cleared after RPC failure")
+	}
+	if !ui.HasText("重新生成标题失败") || !ui.HasText("当前 Agent 未就绪") {
+		t.Fatalf("missing error feedback toast on regeneration failure: texts=%v", ui.Texts())
 	}
 }

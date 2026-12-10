@@ -26,6 +26,7 @@ const (
 type skillManagementUI struct {
 	slot, key, device, harness, workspace, epoch, configuration string
 	workspaceRevision                                           int64
+	teamOnly                                                    bool
 	phase                                                       skillLoad
 	catalog                                                     domain.SkillInventory
 	query, message, pending, detailID, detailError              string
@@ -36,11 +37,11 @@ type skillManagementUI struct {
 	listScroll, detailScroll                                    n.ScrollState
 	copiedUntil                                                 time.Time
 	markdown                                                    markdown.Options
-	editingTeam, editCreating, editSaving bool
-	editName, editBody, editError         string
-	editScope                             domain.SkillScope
-	editEditor                            *editor.State
-	editEditorSeed                        string
+	editingTeam, editCreating, editSaving                       bool
+	editName, editBody, editError                               string
+	editScope                                                   domain.SkillScope
+	editEditor                                                  *editor.State
+	editEditorSeed                                              string
 }
 type skillManagementReturn struct {
 	tab       string
@@ -48,7 +49,20 @@ type skillManagementReturn struct {
 	editor    *deviceAgentEditor
 	harness   string
 	key       string
+	teamOnly  bool
 }
+
+const defaultNewTeamSkillTemplate = `---
+name: my-team
+description: 描述这个团队剧本的适用场景与分工方式
+---
+
+先调用 ` + "`orch_devices`" + ` 与 ` + "`orch_runtimes`" + ` 读取可用 Agent Profile，再按以下分工通过 ` + "`orch_delegate`" + ` 派发受管子会话：
+
+1. **分工一**：指定目标与隔离方式（` + "`isolation=\"worktree\"`" + ` 或 ` + "`isolation=\"shared\"`" + `）。
+2. **分工二**：指定独立审查或并行验证角色。
+3. **汇总**：整理结果与取舍交由用户确认。
+`
 
 func (r *skillManagementReturn) backLabel() string {
 	if r.workspace.HookSession.ID != "" {
@@ -88,11 +102,63 @@ func (v *View) skillManagementFor(key, harness, workspace string) *skillManageme
 	}
 	return u
 }
+func (v *View) deviceTeamSkillManagementFor(key string) *skillManagementUI {
+	if v.skillManagement == nil {
+		v.skillManagement = map[string]*skillManagementUI{}
+	}
+	device := v.signInDevice(key)
+	state := v.deviceState(key)
+	harness := ""
+	if state.WorkerMinor < protocol.DeviceTeamSkillsMinor {
+		for _, h := range state.Readiness.Harnesses {
+			if h.Configured && h.Capabilities.SkillManagement {
+				harness = h.ID
+				break
+			}
+		}
+		if harness == "" {
+			for _, h := range state.Readiness.Harnesses {
+				if h.Capabilities.SkillManagement {
+					harness = h.ID
+					break
+				}
+			}
+		}
+	}
+	slot := device + "/team-skills"
+	u := v.skillManagement[slot]
+	if u == nil || u.epoch != state.ConnectionEpoch || u.key != key || u.harness != harness || !u.teamOnly {
+		next := &skillManagementUI{
+			slot:     slot,
+			key:      key,
+			device:   device,
+			harness:  harness,
+			teamOnly: true,
+			epoch:    state.ConnectionEpoch,
+			markdown: markdown.Options{ShareSelection: true, WrapCode: true},
+		}
+		if u != nil {
+			next.catalog, next.query, next.listScroll, next.detailScroll, next.detailID, next.document = u.catalog, u.query, u.listScroll, u.detailScroll, u.detailID, u.document
+		}
+		v.skillManagement[slot] = next
+		u = next
+	}
+	return u
+}
+
 func (v *View) skillManagementCurrent(u *skillManagementUI) bool {
+	if u.teamOnly {
+		return v.skillManagement[u.slot] == u && v.deviceState(u.key).ConnectionEpoch == u.epoch && v.signInDevice(u.key) == u.device && v.deviceTeamSkillManagementFor(u.key) == u
+	}
 	return v.skillManagement[u.slot] == u && v.deviceState(u.key).ConnectionEpoch == u.epoch && v.signInDevice(u.key) == u.device && v.skillManagementFor(u.key, u.harness, u.workspace) == u
 }
 func (v *View) querySkillInventory(u *skillManagementUI) {
 	if u.phase == skillLoading || u.pending != "" || v.Controller == nil || !v.deviceState(u.key).Connected {
+		return
+	}
+	if u.teamOnly && v.deviceState(u.key).WorkerMinor < protocol.DeviceTeamSkillsMinor && u.harness == "" {
+		u.phase = skillFailed
+		u.message = "更新执行服务或配置支持 Skills 的 Profile 后可管理 Team Skills"
 		return
 	}
 	u.phase = skillLoading
@@ -113,7 +179,11 @@ func (v *View) querySkillInventory(u *skillManagementUI) {
 		}
 		if err != nil {
 			u.phase = skillFailed
-			u.message = "无法读取 Skills，显示上次结果。请刷新重试"
+			if u.teamOnly {
+				u.message = "无法读取 Team Skills，显示上次结果。请刷新重试"
+			} else {
+				u.message = "无法读取 Skills，显示上次结果。请刷新重试"
+			}
 			return
 		}
 		u.phase = skillLoaded
@@ -242,23 +312,52 @@ func (v *View) agentSkills(c *n.Context, t *n.Theme, key string, e *deviceAgentE
 	}
 	v.managedSkillsView(c, t, v.skillManagementFor(key, info.ID, ""))
 }
+
+func (v *View) deviceTeamSkills(c *n.Context, t *n.Theme, key string) {
+	v.managedSkillsView(c, t, v.deviceTeamSkillManagementFor(key))
+}
+
+func (v *View) beginNewDeviceTeamSkill(key string) {
+	u := v.deviceTeamSkillManagementFor(key)
+	u.detailID = ""
+	u.detailError = ""
+	u.detailLoading = false
+	u.detailScroll = n.ScrollState{}
+	u.editingTeam = true
+	u.editCreating = true
+	u.editName = ""
+	u.editScope = domain.SkillUser
+	u.editBody = defaultNewTeamSkillTemplate
+	u.editEditor, u.editEditorSeed = nil, ""
+	u.editError = ""
+}
+
 func (v *View) managedSkillsView(c *n.Context, t *n.Theme, u *skillManagementUI) {
 	connected := v.deviceState(u.key).Connected
 	if u.phase == skillIdle && connected {
 		v.querySkillInventory(u)
 	}
+	showDetail := u.detailID != "" || (u.editingTeam && u.editCreating)
 	page, index := "list", 0
-	if u.detailID != "" {
+	if showDetail {
 		page, index = "detail", 1
 	}
+	searchLabel := "搜索 Skills"
+	refreshLabel := "刷新 Skills"
+	listLabel := "Skills 列表"
+	if u.teamOnly {
+		searchLabel = "搜索 Team Skills"
+		refreshLabel = "刷新 Team Skills"
+		listLabel = "Team Skills 列表"
+	}
 	configurationTabPanel(c.Key("skills-navigation:"+u.slot), page, index, configurationPanelFill, func() {
-		if u.detailID != "" {
+		if showDetail {
 			v.managedSkillDetail(c, t, u)
 			return
 		}
 		n.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
 			n.Row(c).FillWidth().Height(36).Padding(0, 0, 8).Gap(8).AlignItems(n.Center).Children(func() {
-				textField(c.Key("search"), &u.query).Height(28).MaxWidth(300).Grow(1).FontSize(12).Placeholder("搜索 Skills").Label("搜索 Skills").Background(t.Background)
+				textField(c.Key("search"), &u.query).Height(28).MaxWidth(300).Grow(1).FontSize(12).Placeholder(searchLabel).Label(searchLabel).Background(t.Background)
 				n.Spacer(c).Grow(1)
 				if u.workspace != "" {
 					for _, info := range v.deviceState(u.key).Readiness.Harnesses {
@@ -268,12 +367,12 @@ func (v *View) managedSkillsView(c *n.Context, t *n.Theme, u *skillManagementUI)
 						}
 					}
 				}
-				if iconButton(c, refreshIcon, "刷新 Skills").Disabled(!connected || u.phase == skillLoading || u.pending != "").Clicked() {
+				if iconButton(c, refreshIcon, refreshLabel).Disabled(!connected || u.phase == skillLoading || u.pending != "").Clicked() {
 					v.querySkillInventory(u)
 				}
 			})
 			v.skillManagementFeedback(c, t, u, false)
-			n.Scroll(c.Key("list:" + u.slot)).FillWidth().FillHeight().Grow(1).TrackScroll(&u.listScroll).Label("Skills 列表").Children(func() { v.managedSkillRows(c, t, u) })
+			n.Scroll(c.Key("list:" + u.slot)).FillWidth().FillHeight().Grow(1).TrackScroll(&u.listScroll).Label(listLabel).Children(func() { v.managedSkillRows(c, t, u) })
 		})
 	}, false)
 }
@@ -286,6 +385,9 @@ func (v *View) skillManagementFeedback(c *n.Context, t *n.Theme, u *skillManagem
 		message = "设备未连接，显示上次结果"
 	} else if u.phase == skillLoading && u.confirming == "" {
 		message = "正在读取 Skills"
+		if u.teamOnly {
+			message = "正在读取 Team Skills"
+		}
 	} else if detail && u.detailLoading {
 		message = "正在读取内容"
 		if u.document.ID == u.detailID {
@@ -325,8 +427,16 @@ func (v *View) managedSkillRows(c *n.Context, t *n.Theme, u *skillManagementUI) 
 	query := strings.ToLower(strings.TrimSpace(u.query))
 	count := 0
 	group := ""
-	managementShown := false
+	teamManagementShown := false
+	profileManagementShown := false
+	hideTeamInProfile := !u.teamOnly && u.workspace == "" && v.deviceState(u.key).WorkerMinor >= protocol.OrchestrationMinor
 	for _, entry := range entries {
+		if u.teamOnly && !entry.Team {
+			continue
+		}
+		if hideTeamInProfile && entry.Team {
+			continue
+		}
 		if u.workspace == "" && entry.Scope == domain.SkillProject {
 			continue
 		}
@@ -347,11 +457,16 @@ func (v *View) managedSkillRows(c *n.Context, t *n.Theme, u *skillManagementUI) 
 				}
 				n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).PaddingX(5).Radius(4).Background(t.Text.Alpha(.06))
 				n.Spacer(c).Grow(1)
-				if inherited && !managementShown {
+				if inherited && entry.Team && !teamManagementShown {
+					if ghost(c, "管理").Label("在设备设置中管理 Team Skills").Height(24).FontSize(11).Clicked() {
+						v.openTeamSkillDeviceManagement(u, "")
+					}
+					teamManagementShown = true
+				} else if inherited && !entry.Team && !profileManagementShown {
 					if ghost(c, "管理").Label("在设备设置中管理 Skills").Height(24).FontSize(11).Clicked() {
 						v.openSkillDeviceManagement(u, "")
 					}
-					managementShown = true
+					profileManagementShown = true
 				}
 			})
 		}
@@ -365,7 +480,7 @@ func (v *View) managedSkillRows(c *n.Context, t *n.Theme, u *skillManagementUI) 
 					}
 					n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
 						inlineIconText(c, rowIcon, entry.Name, n.Font{Family: t.Font, Size: 13}, 16, 8, t.Text).Shrink(1).MinWidth(0).Ellipsis("…")
-						if entry.Team {
+						if entry.Team && !u.teamOnly {
 							n.Text(c, "团队").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).PaddingX(5).Radius(4).Background(t.Text.Alpha(.06)).Shrink(0)
 						}
 					})
@@ -391,8 +506,14 @@ func (v *View) managedSkillRows(c *n.Context, t *n.Theme, u *skillManagementUI) 
 	}
 	if count == 0 && u.phase != skillLoading {
 		label := "未发现 Skills"
+		if u.teamOnly {
+			label = "未发现 Team Skills"
+		}
 		if query != "" {
 			label = "没有匹配的 Skills"
+			if u.teamOnly {
+				label = "没有匹配的 Team Skills"
+			}
 		}
 		n.Text(c, label).FontSize(12).TextColor(t.TextMuted).PaddingY(24)
 	}
@@ -408,9 +529,16 @@ func (v *View) managedSkillDetail(c *n.Context, t *n.Theme, u *skillManagementUI
 			break
 		}
 	}
+	creatingNew := entry == nil && u.editingTeam && u.editCreating
+	backTitle, backLabel := "Skills", "返回 Skills 列表"
+	refreshLabel := "刷新 Skills"
+	if u.teamOnly {
+		backTitle, backLabel = "Team Skills", "返回 Team Skills 列表"
+		refreshLabel = "刷新 Team Skills"
+	}
 	n.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
 		n.Row(c).FillWidth().Height(configurationControlHeight).Margin(0, 0, configurationSubpageHeaderGap, 0).Gap(8).AlignItems(n.Center).Children(func() {
-			if configurationBackAction(c.Key("back"), "Skills", "返回 Skills 列表").Clicked() {
+			if configurationBackAction(c.Key("back"), backTitle, backLabel).Clicked() {
 				u.detailID = ""
 				u.editingTeam, u.editCreating, u.editError = false, false, ""
 				u.documentRequest++
@@ -446,21 +574,32 @@ func (v *View) managedSkillDetail(c *n.Context, t *n.Theme, u *skillManagementUI
 					}
 				}
 			}
-			if iconButton(c, refreshIcon, "刷新 Skills").Disabled(!v.deviceState(u.key).Connected || u.phase == skillLoading || u.pending != "").Clicked() {
-				v.querySkillInventory(u)
-			}
-			copyIcon := copyReplyIcon
-			if c.Now().Before(u.copiedUntil) {
-				copyIcon = check
-				c.After(u.copiedUntil.Sub(c.Now()))
-			}
-			if iconButton(c, copyIcon, "复制 Skill 说明").Disabled(u.document.ID != u.detailID).Clicked() {
-				c.WriteClipboard(u.document.Text)
-				u.copiedUntil = c.Now().Add(2500 * time.Millisecond)
+			if !creatingNew {
+				if iconButton(c, refreshIcon, refreshLabel).Disabled(!v.deviceState(u.key).Connected || u.phase == skillLoading || u.pending != "").Clicked() {
+					v.querySkillInventory(u)
+				}
+				copyIcon := copyReplyIcon
+				if c.Now().Before(u.copiedUntil) {
+					copyIcon = check
+					c.After(u.copiedUntil.Sub(c.Now()))
+				}
+				if iconButton(c, copyIcon, "复制 Skill 说明").Disabled(u.document.ID != u.detailID).Clicked() {
+					c.WriteClipboard(u.document.Text)
+					u.copiedUntil = c.Now().Add(2500 * time.Millisecond)
+				}
 			}
 		})
-		v.skillManagementFeedback(c, t, u, true)
+		if !creatingNew {
+			v.skillManagementFeedback(c, t, u, true)
+		}
 		n.Scroll(c.Key("document:" + u.slot)).FillWidth().FillHeight().Grow(1).TrackScroll(&u.detailScroll).Label("Skill 说明").Children(func() {
+			if creatingNew {
+				n.Row(c).FillWidth().MinHeight(28).Gap(12).AlignItems(n.Baseline).Children(func() {
+					inlineIconText(c, agentActivityIcon, "新建团队剧本", n.Font{Family: t.Font, Size: 16, Weight: 500}, 16, 8, t.Text).Grow(1).MinWidth(0)
+				})
+				v.teamSkillEditor(c, t, u, domain.ManagedSkill{})
+				return
+			}
 			if entry != nil {
 				titleIcon := skillIcon
 				if entry.Team {
@@ -470,7 +609,11 @@ func (v *View) managedSkillDetail(c *n.Context, t *n.Theme, u *skillManagementUI
 					inlineIconText(c, titleIcon, entry.Name, n.Font{Family: t.Font, Size: 16, Weight: 500}, 16, 8, t.Text).Grow(1).MinWidth(0)
 					if u.workspace != "" && entry.Scope != domain.SkillProject && !u.editingTeam {
 						if ghost(c, "在设备设置中管理").Height(28).FontSize(12).Clicked() {
-							v.openSkillDeviceManagement(u, entry.ID)
+							if entry.Team {
+								v.openTeamSkillDeviceManagement(u, entry.ID)
+							} else {
+								v.openSkillDeviceManagement(u, entry.ID)
+							}
 						}
 					} else if entry.CanEnable && !u.editingTeam {
 						v.managedSkillSwitch(c, t, u, *entry)
@@ -510,6 +653,27 @@ func (v *View) openSkillDeviceManagement(u *skillManagementUI, id string) {
 	}
 	target := v.skillManagementFor(u.key, u.harness, "")
 	target.detailID = id
+	target.phase = skillIdle
+	v.querySkillInventory(target)
+}
+
+func (v *View) openTeamSkillDeviceManagement(u *skillManagementUI, id string) {
+	if v.workspaceEditor == nil {
+		return
+	}
+	v.skillReturn = &skillManagementReturn{
+		workspace: v.workspaceEditor,
+		harness:   u.harness,
+		key:       u.key,
+		tab:       "Skills",
+		teamOnly:  true,
+	}
+	v.devices = true
+	v.deviceSelected = u.key
+	v.deviceTab = "team-skills"
+	target := v.deviceTeamSkillManagementFor(u.key)
+	target.detailID = id
+	target.editingTeam, target.editCreating, target.editError = false, false, ""
 	target.phase = skillIdle
 	v.querySkillInventory(target)
 }
@@ -848,6 +1012,41 @@ func (v *View) workspaceSettingsHeader(c *n.Context, t *n.Theme) {
 // navigation record is not an authoritative snapshot of Agent configuration.
 func (v *View) skillDeviceManagementPage(c *n.Context, t *n.Theme, r *skillManagementReturn) {
 	state := v.deviceState(r.key)
+	if r.teamOnly {
+		deviceName := v.Model.DeviceName(r.workspace.Workspace.DeviceID)
+		width, _ := c.Size()
+		top := float32(mainPageTopInset)
+		if width < 900 {
+			top = mainWindowTopInset
+		}
+		n.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
+			n.Column(c.Key("device-team-skills-heading")).FillWidth().Padding(top, configurationInset, 0).DragWindow().Children(func() {
+				back := configurationBackAction(c.Key("back"), r.workspace.Workspace.Name, r.backLabel())
+				if width < 900 {
+					back.MarginStart(60)
+				}
+				if back.Clicked() {
+					v.returnSkillWorkspace()
+					c.Services().Invalidate()
+				}
+				n.Row(c).FillWidth().Padding(8, 0, 0).Gap(12).AlignItems(n.Center).Children(func() {
+					n.Column(c).Grow(1).MinWidth(0).Children(func() {
+						n.Text(c, "Team Skills").FontSize(configurationTitleSize).FontWeight(500).
+							FixedLineHeight(configurationTitleLine).SingleLine()
+						n.Text(c, deviceName).FontSize(configurationValueSize).TextColor(t.TextMuted).
+							FixedLineHeight(configurationTextLine).SingleLine().TooltipWhenTruncated(deviceName)
+					})
+					if deviceTabAction(c.Key("new-team-skill"), "新建剧本").Disabled(!state.Connected || v.Controller == nil).Clicked() {
+						v.beginNewDeviceTeamSkill(r.key)
+					}
+				})
+			})
+			n.Column(c.Key("device-team-skills-body")).FillWidth().FillHeight().Grow(1).Padding(configurationSubpageHeaderGap, configurationInset, configurationSectionGap).Children(func() {
+				v.deviceTeamSkills(c.Key("team-skills:"+r.key), t, r.key)
+			})
+		})
+		return
+	}
 	tab := r.editor.tab
 	v.syncDeviceAgents(r.key, state, &r.editor)
 	for _, info := range r.editor.catalog {

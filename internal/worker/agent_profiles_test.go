@@ -438,3 +438,58 @@ func TestProfileEffortChangesPersistAndRejectStaleEdits(t *testing.T) {
 		t.Fatalf("automatic settings must restore without stopping the runtime: %v, %v", stored, err)
 	}
 }
+
+func TestDeleteAgentProfileRemovesConfigDirectoryAndBlocksActiveSessions(t *testing.T) {
+	adapter := profileTestHarness{memoryHarness{id: "codex"}}
+	server, w := memoryWorker(t, adapter)
+
+	profileID := "11111111-2222-4333-8444-555555555555"
+	createBody, _ := json.Marshal(domain.AgentProfile{ID: profileID, Name: "Work Codex", HarnessID: "codex", Mode: domain.AgentProfileAccount})
+	if _, err := server.handle("runtime.profile.create", createBody); err != nil {
+		t.Fatal(err)
+	}
+	profileHome := server.agentProfileHome(profileID)
+	if _, err := os.Stat(profileHome); err != nil {
+		t.Fatalf("expected profile home created: %v", err)
+	}
+
+	// Built-in agent cannot be deleted via runtime.profile.delete.
+	builtInBody, _ := json.Marshal(protocol.ProfileDeleteInput{ID: "codex"})
+	if _, err := server.handle("runtime.profile.delete", builtInBody); err == nil {
+		t.Fatal("expected deleting built-in agent to fail")
+	}
+
+	// Active session using this Profile blocks deletion.
+	op, err := server.store.AcceptForHarness(domain.Submission{OperationID: "sub-1", WorkspaceID: w.ID, Text: "hi"}, profileID, domain.LaunchContext{CWD: w.Folders[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delBody, _ := json.Marshal(protocol.ProfileDeleteInput{ID: profileID})
+	if _, err := server.handle("runtime.profile.delete", delBody); err == nil {
+		t.Fatal("expected active session to block profile delete")
+	}
+
+	// Once the session completes, deletion succeeds and removes config + isolated home.
+	if _, err := server.store.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "t1", Status: domain.ExecutionCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	resAny, err := server.handle("runtime.profile.delete", delBody)
+	if err != nil {
+		t.Fatalf("deleteAgentProfile failed after session completed: %v", err)
+	}
+	res, ok := resAny.(protocol.AgentSetupResult)
+	if !ok {
+		t.Fatalf("unexpected result type %T", resAny)
+	}
+	for _, h := range res.Catalog {
+		if h.ID == profileID {
+			t.Fatalf("deleted profile %s still present in returned catalog", profileID)
+		}
+	}
+	if _, err := os.Stat(profileHome); !os.IsNotExist(err) {
+		t.Fatalf("expected profile home directory removed, stat err=%v", err)
+	}
+	if _, exists := server.agentProfile(profileID); exists {
+		t.Fatal("deleted profile still registered in server.agentProfiles")
+	}
+}

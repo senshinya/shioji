@@ -147,6 +147,7 @@ type View struct {
 	navVisibility                                                                                                   map[string]*navVisibility
 	workspaceEditor                                                                                                 *workspaceEditor
 	rename                                                                                                          *sessionRename
+	titleRegen                                                                                                      map[string]*titleRegenState
 	archive                                                                                                         *archiveUI
 	archivePolicyPending                                                                                            map[string]string
 	archiveChanges                                                                                                  map[archiveChangeKey]*archiveChange
@@ -485,6 +486,7 @@ func (v *View) View(c *n.Context) {
 	}
 	if !m.FirstRun {
 		v.syncConversationFeedback(c)
+		v.syncTitleRegenFeedback()
 	}
 
 	if m.FirstRun {
@@ -864,11 +866,23 @@ func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {
 					if isDelegated {
 						weight = 500
 					}
+					titleGenerating := v.sessionTitleGenerating(currentSess)
+					titleTip := currentSess.Title
+					if titleGenerating {
+						titleTip = "正在重新生成标题…"
+					}
 					titleTrigger := control(c.Key("session-title-menu:"+currentSess.ID), 6).Height(26).PaddingX(6).MinWidth(0).Shrink(1).Label(currentSess.Title).
 						Transition(n.ElementTransition{Size: true, Duration: titleAnimation.Duration, Ease: n.EaseOut}).Children(func() {
 						n.Row(c).Gap(4).AlignItems(n.Center).MinWidth(0).Children(func() {
-							n.Text(c, currentSess.Title).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…").TooltipWhenTruncated(currentSess.Title).FontSize(13).FontWeight(weight).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
-							n.Icon(c, disclosureDown).Size(10, 10).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+							titleText := n.Text(c, currentSess.Title).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…").FontSize(13).FontWeight(weight).ContentTransition(n.ContentTransition{Animation: &titleAnimation})
+							if titleGenerating {
+								titleText.Tooltip(titleTip)
+								shimmer(c, titleText, t.TextMuted, t.Text, v.sessionTitleRegenStarted(currentSess.ID))
+								serviceSpinner(c.Key("title-regen-spinner"), currentSess.Title, n.Font{Family: t.Font, Size: 12}, t.TextMuted).Label("正在重新生成标题")
+							} else {
+								titleText.TooltipWhenTruncated(currentSess.Title)
+								n.Icon(c, disclosureDown).Size(10, 10).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
+							}
 						})
 					})
 					deviceID := ""
@@ -1358,24 +1372,34 @@ func (v *View) composer(c *n.Context, t *n.Theme, home bool) (goalShown bool) {
 func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunConfig) {
 	ready := v.Model.RunReadiness()
 	descriptor := ready.Descriptor()
+	missingHarness := v.Model.SessionHarnessMissing(v.Model.SessionID)
 	agent := runAgentCaption(ready)
+	if missingHarness {
+		agent = "Profile 已删除"
+	}
 	summary := cfg.Model
 	if summary == "" {
 		summary = "未选择模型"
 	}
-	if cfg.Effort != "" {
+	if missingHarness {
+		summary = "Profile 已删除"
+	}
+	if cfg.Effort != "" && !missingHarness {
 		summary += " · " + cfg.Effort
 	}
-	if cfg.Plan {
+	if cfg.Plan && !missingHarness {
 		summary += " · Plan"
 	}
-	if cfg.Fast {
+	if cfg.Fast && !missingHarness {
 		summary += " · Fast"
 	}
 	missing := v.Model.ModelUnavailable()
 	tip := agent + " · " + summary
 	description := tip
-	if missing {
+	if missingHarness {
+		tip = "此会话关联的 Profile 已删除，请切换其他 Agent"
+		description = tip
+	} else if missing {
 		tip = cfg.Model + " 已不可用，请更换模型"
 		description += "，模型已不可用，请更换模型"
 	} else if !v.Model.Connected {
@@ -1391,7 +1415,7 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 	}
 	trigger := control(c.Key("run-trigger:" + key)).Height(28).MaxWidth(390).MinWidth(0).Shrink(1).PaddingX(6).Radius(6).Label("运行配置").Description(description).Tooltip(tip)
 	modelColor := t.TextMuted
-	if missing {
+	if missing || missingHarness {
 		modelColor = t.Danger
 	}
 	modelColor = trigger.AnimateColor("model-availability", modelColor, motionAnimation(c, 180*time.Millisecond))
@@ -1401,8 +1425,11 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 		if model == "" {
 			model = "选择模型"
 		}
+		if missingHarness {
+			model = "Profile 已删除"
+		}
 		text := model
-		if cfg.Effort != "" {
+		if cfg.Effort != "" && !missingHarness {
 			text += " · " + cfg.Effort
 		}
 		n.Row(c).MinWidth(0).Gap(6).AlignItems(n.Center).Children(func() {
@@ -1410,25 +1437,27 @@ func (v *View) runControl(c *n.Context, t *n.Theme, key string, cfg domain.RunCo
 			n.RichText(c, n.Span{Text: model, Color: modelColor}, n.Span{Text: strings.TrimPrefix(text, model)}).
 				MinWidth(0).Shrink(1).Font(font.Family).FontSize(font.Size).FixedLineHeight(20).SingleLine().
 				Ellipsis("…").TextColor(t.TextMuted).Label(summary)
-			if cfg.Plan {
+			if cfg.Plan && !missingHarness {
 				inlineSymbol(c, planModeIcon, text, font, 14, t.TextMuted).Shrink(0)
 			}
-			if cfg.Fast {
+			if cfg.Fast && !missingHarness {
 				inlineSymbol(c, fastModeIcon, text, font, 14, t.TextMuted).Shrink(0)
 			}
 		})
 	})
+	canChooseAgent := v.Model.CanSwitchHarness()
 	if trigger.Clicked() {
 		if v.runMenu == runMenuClosed {
 			v.runMenu = runMenuMain
-			if missing {
+			if missingHarness && canChooseAgent {
+				v.runMenu = runMenuHarnesses
+			} else if missing {
 				v.runMenu = runMenuModels
 			}
 		} else {
 			v.runMenu = runMenuClosed
 		}
 	}
-	canChooseAgent := v.Model.CanSwitchHarness()
 	if v.runMenu == runMenuHarnesses && !canChooseAgent {
 		v.runMenu = runMenuMain
 	}

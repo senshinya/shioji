@@ -19,6 +19,7 @@ import (
 type mobileSkillScope struct {
 	device, epoch, harness, installation, directory string
 	revision                                        int64
+	teamOnly                                        bool
 }
 
 type mobileSkillRequests struct {
@@ -28,6 +29,7 @@ type mobileSkillRequests struct {
 
 type mobileManagedSkills struct {
 	workspace, harness string
+	teamOnly           bool
 	scope              mobileSkillScope
 	requests           *mobileSkillRequests
 	catalog            domain.SkillInventory
@@ -43,7 +45,42 @@ type mobileManagedSkills struct {
 	detailScroll       ui.ScrollState
 }
 
+func (a *mobileApp) openDeviceTeamSkills(parent *mygo.Window) {
+	skills := mobileManagedSkills{teamOnly: true}
+	var w *mygo.Window
+	w = a.page("Team Skills", func(c *ui.Context) {
+		var agent domain.HarnessInfo
+		if a.model.WorkerMinor < protocol.DeviceTeamSkillsMinor {
+			for _, entry := range a.model.Readiness.Harnesses {
+				if entry.Configured && entry.Capabilities.SkillManagement {
+					agent = entry
+					break
+				}
+			}
+			if agent.ID == "" {
+				for _, entry := range a.model.Readiness.Harnesses {
+					if entry.Capabilities.SkillManagement {
+						agent = entry
+						break
+					}
+				}
+			}
+		}
+		skills.harness = agent.ID
+		skills.view(a, c, w, agent, nil, false)
+	})
+	a.push(parent, w)
+}
+
 func (s *mobileManagedSkills) currentScope(a *mobileApp, agent domain.HarnessInfo) mobileSkillScope {
+	if s.teamOnly {
+		if a.model.WorkerMinor < protocol.OrchestrationMinor {
+			return mobileSkillScope{}
+		}
+		if a.model.WorkerMinor >= protocol.DeviceTeamSkillsMinor {
+			return mobileSkillScope{device: a.model.Snapshot.DeviceID, epoch: a.model.ConnectionEpoch, teamOnly: true}
+		}
+	}
 	for _, entry := range a.model.Readiness.Harnesses {
 		if entry.ID == agent.ID {
 			agent = entry
@@ -54,7 +91,7 @@ func (s *mobileManagedSkills) currentScope(a *mobileApp, agent domain.HarnessInf
 		return mobileSkillScope{}
 	}
 	raw, _ := json.Marshal(agent.Installation)
-	scope := mobileSkillScope{device: a.model.Snapshot.DeviceID, epoch: a.model.ConnectionEpoch, harness: agent.ID, installation: string(raw)}
+	scope := mobileSkillScope{device: a.model.Snapshot.DeviceID, epoch: a.model.ConnectionEpoch, harness: agent.ID, installation: string(raw), teamOnly: s.teamOnly}
 	if s.workspace != "" {
 		ws := a.workspace(s.workspace)
 		if ws.ID == "" || ws.Archived || ws.DeviceID != scope.device || len(ws.Folders) == 0 {
@@ -66,6 +103,11 @@ func (s *mobileManagedSkills) currentScope(a *mobileApp, agent domain.HarnessInf
 }
 
 func (s *mobileManagedSkills) ready(a *mobileApp, w *mygo.Window, agent domain.HarnessInfo) bool {
+	if s.teamOnly {
+		return a.pageCurrent(w) && a.model.Connected && a.model.WorkerMinor >= protocol.OrchestrationMinor &&
+			s.scope.teamOnly && s.currentScope(a, agent) == s.scope &&
+			(a.model.WorkerMinor >= protocol.DeviceTeamSkillsMinor || s.scope.harness != "")
+	}
 	return a.pageCurrent(w) && a.model.Connected && a.model.WorkerMinor >= 25 &&
 		s.harness == agent.ID && s.scope.harness != "" && s.currentScope(a, agent) == s.scope
 }
@@ -209,12 +251,14 @@ func (s *mobileManagedSkills) view(a *mobileApp, c *ui.Context, w *mygo.Window, 
 			mobileMessage(c, "连接执行设备后查看 Skills")
 		case a.model.Connected && a.model.WorkerMinor < 25:
 			mobileMessage(c, "更新设备执行服务后才能管理 Skills")
-		case scope.harness == "":
+		case !s.teamOnly && scope.harness == "":
 			message := "此 Agent 不支持 Skills 管理"
 			if s.workspace != "" {
 				message = "此工作区没有可检查的 Skills 来源"
 			}
 			mobileMessage(c, message)
+		case s.teamOnly && !scope.teamOnly:
+			mobileMessage(c, "更新设备执行服务后可管理 Team Skills")
 		default:
 			if !s.loaded && s.requests.list.err == "" && s.requests.change.err == "" {
 				s.load(a, w, agent)
@@ -297,7 +341,14 @@ func (s *mobileManagedSkills) list(a *mobileApp, c *ui.Context, w *mygo.Window, 
 		query := strings.ToLower(strings.TrimSpace(s.search))
 		group := [2]string{}
 		count := 0
+		hideTeamInProfile := !s.teamOnly && s.workspace == "" && a.model.WorkerMinor >= protocol.OrchestrationMinor
 		for _, entry := range s.catalog.Entries {
+			if s.teamOnly && !entry.Team {
+				continue
+			}
+			if hideTeamInProfile && entry.Team {
+				continue
+			}
 			if s.workspace == "" && entry.Scope == domain.SkillProject ||
 				!strings.Contains(strings.ToLower(entry.Name+" "+entry.Description+" "+entry.Directory+" "+mobileSkillScopeTitle(entry.Scope)), query) {
 				continue

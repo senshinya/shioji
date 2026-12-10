@@ -70,10 +70,12 @@ type Session struct {
 	ForkedTurn     string              `json:"forkedTurn,omitempty"`
 	ExecutionGuard string              `json:"executionGuard,omitempty"`
 	Recovery       *SessionRecovery    `json:"recovery,omitempty"`
-	Archived       bool                `json:"archived,omitempty"`
-	TitleOverride  bool                `json:"titleOverride,omitempty"`
-	TitleRevision  int64               `json:"titleRevision"`
-	SourceTitle    string              `json:"sourceTitle,omitempty"`
+	Archived        bool                `json:"archived,omitempty"`
+	TitleOverride   bool                `json:"titleOverride,omitempty"`
+	TitleRevision   int64               `json:"titleRevision"`
+	TitleGenerating bool                `json:"titleGenerating,omitempty"`
+	TitleError      string              `json:"titleError,omitempty"`
+	SourceTitle     string              `json:"sourceTitle,omitempty"`
 	ID             string              `json:"id"`
 	WorkspaceID    string              `json:"workspaceId"`
 	Title          string              `json:"title"`

@@ -722,6 +722,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.createAgentProfile(in)
+	case "runtime.profile.delete":
+		in, err := decode[protocol.ProfileDeleteInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.deleteAgentProfile(in)
 	case "runtime.profile.metadata":
 		in, err := decode[protocol.ProfileMetadataInput](body)
 		if err != nil {

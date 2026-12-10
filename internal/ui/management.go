@@ -27,6 +27,14 @@ type sessionRename struct {
 	NaturalHeight            float32
 	attempt                  uint64
 }
+type titleRegenState struct {
+	connection      string
+	workspace       string
+	baseRevision    int64
+	started         time.Time
+	observedRunning bool
+	submitted       bool
+}
 
 var moreActionsIcon = svg("M4 10h.1M10 10h.1M16 10h.1")
 
@@ -218,9 +226,14 @@ func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocati
 	if menu.Item("重命名").Disabled(!ready).Chosen() {
 		v.rename = &sessionRename{Session: s, Title: s.Title, Connection: key, Open: true}
 	}
-	canRegen := ready && !s.Archived && v.deviceState(key).WorkerMinor >= protocol.TitleRegenerateMinor
-	if menu.Item("重新生成标题").Disabled(!canRegen).Chosen() {
-		v.sessionChange("session.regenerate-title", s, "")
+	titleGenerating := v.sessionTitleGenerating(s)
+	canRegen := ready && !s.Archived && !titleGenerating && v.deviceState(key).WorkerMinor >= protocol.TitleRegenerateMinor
+	regenLabel := "重新生成标题"
+	if titleGenerating {
+		regenLabel = "正在重新生成标题…"
+	}
+	if menu.Item(regenLabel).Disabled(!canRegen).Chosen() {
+		v.regenerateSessionTitle(s)
 	}
 	if s.TitleOverride && s.SourceTitle != "" {
 		if menu.Item("使用来源名称").Disabled(!ready).Chosen() {
@@ -277,6 +290,134 @@ func (v *View) editWorkspace(w domain.Workspace) {
 func (v *View) archiveWorkspace(w domain.Workspace, archived bool) {
 	v.changeArchive(w.ID, "", archived, w.Revision)
 }
+func (v *View) sessionTitleGenerating(s domain.Session) bool {
+	if s.ID == "" {
+		return false
+	}
+	if s.TitleGenerating {
+		return true
+	}
+	root := v.splitRoot()
+	if root.titleRegen == nil {
+		return false
+	}
+	_, ok := root.titleRegen[s.ID]
+	return ok
+}
+
+func (v *View) sessionTitleRegenStarted(sessionID string) time.Time {
+	root := v.splitRoot()
+	if st := root.titleRegen[sessionID]; st != nil && !st.started.IsZero() {
+		return st.started
+	}
+	return v.frameTime
+}
+
+func (v *View) regenerateSessionTitle(s domain.Session) {
+	root := v.splitRoot()
+	if root.titleRegen == nil {
+		root.titleRegen = map[string]*titleRegenState{}
+	}
+	conn := v.Model.WorkspaceConnection(s.WorkspaceID)
+	st := &titleRegenState{
+		connection:   conn,
+		workspace:    s.WorkspaceID,
+		baseRevision: s.TitleRevision,
+		started:      v.frameTime,
+	}
+	root.titleRegen[s.ID] = st
+	if !v.do(app.Job{
+		ConnectionID: conn,
+		Method:       "session.regenerate-title",
+		Input:        protocol.SessionChangeInput{SessionID: s.ID, Revision: s.Revision, TitleRevision: s.TitleRevision},
+		Apply: func(m *app.Model, raw json.RawMessage, err error) {
+			cur := root.titleRegen[s.ID]
+			if cur != st {
+				return
+			}
+			if err != nil {
+				delete(root.titleRegen, s.ID)
+				root.reportFeedback(app.Feedback{
+					ID:           "title-regen:" + s.ID,
+					ConnectionID: conn,
+					WorkspaceID:  s.WorkspaceID,
+					SessionID:    s.ID,
+					Kind:         app.FeedbackFailure,
+					Title:        "重新生成标题失败",
+					Body:         err.Error(),
+				})
+				return
+			}
+			st.submitted = true
+			var updated domain.Session
+			if len(raw) > 0 && json.Unmarshal(raw, &updated) == nil && updated.ID == s.ID {
+				st.baseRevision = updated.TitleRevision
+			}
+		},
+	}) {
+		delete(root.titleRegen, s.ID)
+	}
+}
+
+func (v *View) syncTitleRegenFeedback() {
+	root := v.splitRoot()
+	if len(root.titleRegen) == 0 {
+		return
+	}
+	sessions := make(map[string]domain.Session, len(v.Model.Snapshot.Sessions))
+	for _, s := range v.Model.Snapshot.Sessions {
+		sessions[s.ID] = s
+	}
+	for id, st := range root.titleRegen {
+		s, ok := sessions[id]
+		if !ok || s.Archived {
+			delete(root.titleRegen, id)
+			continue
+		}
+		if s.TitleGenerating {
+			st.observedRunning = true
+			continue
+		}
+		if st.submitted && (st.observedRunning || s.TitleRevision > st.baseRevision) {
+			delete(root.titleRegen, id)
+			if s.TitleError != "" {
+				root.reportFeedback(app.Feedback{
+					ID:           "title-regen:" + id,
+					ConnectionID: st.connection,
+					WorkspaceID:  st.workspace,
+					SessionID:    id,
+					Kind:         app.FeedbackFailure,
+					Title:        "重新生成标题失败",
+					Body:         s.TitleError,
+				})
+			} else {
+				root.reportFeedback(app.Feedback{
+					ID:           "title-regen:" + id,
+					ConnectionID: st.connection,
+					WorkspaceID:  st.workspace,
+					SessionID:    id,
+					Kind:         app.FeedbackSuccess,
+					Title:        "已更新会话标题",
+					Body:         s.Title,
+				})
+			}
+			continue
+		}
+		if st.submitted && !st.started.IsZero() && v.frameTime.Sub(st.started) >= 75*time.Second {
+			delete(root.titleRegen, id)
+			root.reportFeedback(app.Feedback{
+				ID:           "title-regen:" + id,
+				ConnectionID: st.connection,
+				WorkspaceID:  st.workspace,
+				SessionID:    id,
+				Kind:         app.FeedbackFailure,
+				Title:        "重新生成标题超时",
+				Body:         "未收到新的标题结果，请稍后重试",
+			})
+		}
+	}
+}
+
 func (v *View) sessionChange(method string, s domain.Session, title string) {
 	if method == "session.archive" {
 		v.changeArchive(s.WorkspaceID, s.ID, !s.Archived, s.Revision)

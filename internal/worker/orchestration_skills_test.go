@@ -332,3 +332,72 @@ func TestNewSessionMountsOrchestrationByDefaultAndReusesRuntimeForTeamSkills(t *
 		t.Fatalf("turn 2 unnecessarily restarted runtime: starts=%d, want 1", len(starts))
 	}
 }
+
+func TestManageSkillsEmptyHarnessListsReadsAndTogglesDeviceTeamSkills(t *testing.T) {
+	dir := t.TempDir()
+	srv := &Server{config: Config{Directory: dir}}
+	srv.ensureBuiltInTeamSkills()
+
+	rawInv, err := srv.manageSkills("runtime.skills.list", protocol.SkillManagementInput{})
+	if err != nil {
+		t.Fatalf("manageSkills list with empty harness failed: %v", err)
+	}
+	inv, ok := rawInv.(domain.SkillInventory)
+	if !ok || inv.Revision == "" || len(inv.Entries) < 3 {
+		t.Fatalf("unexpected team-only inventory: %+v", rawInv)
+	}
+	for _, entry := range inv.Entries {
+		if !entry.Team {
+			t.Fatalf("expected only team skills, got %+v", entry)
+		}
+	}
+
+	rawDoc, err := srv.manageSkills("runtime.skills.read", protocol.SkillManagementInput{
+		SkillChange: domain.SkillChange{ID: teamSkillIDPrefix + "advisor"},
+	})
+	if err != nil {
+		t.Fatalf("manageSkills read team skill failed: %v", err)
+	}
+	doc, ok := rawDoc.(domain.SkillDocument)
+	if !ok || doc.ID != teamSkillIDPrefix+"advisor" || !strings.Contains(doc.Text, "orch_delegate") {
+		t.Fatalf("unexpected team skill doc: %+v", rawDoc)
+	}
+	if _, err := srv.manageSkills("runtime.skills.read", protocol.SkillManagementInput{
+		SkillChange: domain.SkillChange{ID: "non-team-skill"},
+	}); err == nil {
+		t.Fatal("expected non-team skill read with empty harness to fail")
+	}
+
+	rawChange, err := srv.manageSkills("runtime.skills.change", protocol.SkillManagementInput{
+		SkillChange: domain.SkillChange{
+			ID:       teamSkillIDPrefix + "advisor",
+			Revision: inv.Revision,
+			Enabled:  false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("manageSkills disable team skill failed: %v", err)
+	}
+	res := rawChange.(domain.SkillChangeResult)
+	if !res.Saved || res.Enabled {
+		t.Fatalf("unexpected change result: %+v", res)
+	}
+	if _, err := srv.manageSkills("runtime.skills.change", protocol.SkillManagementInput{
+		SkillChange: domain.SkillChange{
+			ID:       teamSkillIDPrefix + "advisor",
+			Revision: inv.Revision,
+			Enabled:  true,
+		},
+	}); err == nil {
+		t.Fatal("expected stale revision to fail")
+	}
+	if _, err := srv.manageSkills("runtime.skills.change", protocol.SkillManagementInput{
+		SkillChange: domain.SkillChange{
+			ID:       "non-team-skill",
+			Revision: srv.combineSkillRevision("team"),
+			Enabled:  false,
+		},
+	}); err == nil {
+		t.Fatal("expected non-team skill change with empty harness to fail")
+	}
+}

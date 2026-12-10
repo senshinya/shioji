@@ -70,6 +70,75 @@ func TestTitleTasksRetireOwnedProcessRecords(t *testing.T) {
 	}
 }
 
+func TestWorkerRegenerateTitleRunsForSessionsWithExistingSourceOrManualTitle(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	w, err := db.CreateWorkspace("titles", []string{t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := db.AcceptForHarness(domain.Submission{OperationID: "op-regen", WorkspaceID: w.ID, Text: "pull origin"}, "other", domain.LaunchContext{CWD: w.Folders[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstJob, err := db.ClaimTitleGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishTitleGeneration(firstJob, "Pull changes from origin"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &processNamingRuntime{Runtime: &memoryRuntime{adapter: memoryHarness{id: "other"}, done: make(chan struct{})}}
+	s := &Server{ctx: ctx, store: db, runtime: r, config: Config{DefaultHarnessID: "other"}, catalogGates: map[string]*sync.RWMutex{"other": {}}}
+	manager, err := managedexec.New(t.TempDir(), os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Regenerating a session that already has SourceTitle != "" must actually invoke GenerateTitle.
+	d, _ := db.Session(op.SessionID, 0, 50)
+	if _, err := db.QueueTitleRegeneration(op.SessionID, d.Session.TitleRevision); err != nil {
+		t.Fatal(err)
+	}
+	regenJob, err := db.ClaimTitleGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, errMsg := s.generateTitleWithError(manager, regenJob)
+	if title != "短标题" || errMsg != "" {
+		t.Fatalf("regenerate failed on session with existing SourceTitle: title=%q err=%q", title, errMsg)
+	}
+	if err := db.FinishTitleGeneration(regenJob, title, errMsg); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = db.Session(op.SessionID, 0, 50)
+	if d.Session.Title != "短标题" || d.Session.TitleGenerating {
+		t.Fatalf("unexpected session after regenerate: %+v", d.Session)
+	}
+
+	// Case 2: Regenerating after manual rename (TitleOverride=true) must also invoke GenerateTitle.
+	if _, err := db.RenameSession(op.SessionID, "手动名", d.Session.TitleRevision, false); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = db.Session(op.SessionID, 0, 50)
+	if _, err := db.QueueTitleRegeneration(op.SessionID, d.Session.TitleRevision); err != nil {
+		t.Fatal(err)
+	}
+	regenJob2, err := db.ClaimTitleGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	title2, errMsg2 := s.generateTitleWithError(manager, regenJob2)
+	if title2 != "短标题" || errMsg2 != "" {
+		t.Fatalf("regenerate failed on manually renamed session: title=%q err=%q", title2, errMsg2)
+	}
+}
+
 func TestBrokenOldTitleScopeDoesNotDisableNamingOtherSessions(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "title-executions", "old-session")

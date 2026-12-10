@@ -120,6 +120,11 @@ func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
 		}
 		a.openRemoteAgents(parent)
 	})
+	if a.model.WorkerMinor >= protocol.OrchestrationMinor {
+		mobileRow(c, "Team Skills", "", "", layersSymbol, func() {
+			a.openDeviceTeamSkills(parent)
+		})
+	}
 	mobileGroupHeading(c, "工作区")
 	for _, workspace := range a.model.Snapshot.Workspaces {
 		if workspace.Archived {
@@ -903,6 +908,40 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				}
 				if current.Error != "" && !authBusy {
 					mobileMessage(c, current.Error)
+				}
+				if current.Profile != nil && a.model.WorkerMinor >= protocol.ProfileDeleteMinor {
+					confirmDelete := ui.Local(c.Root(), "delete-profile:"+current.ID, func() bool { return false })
+					mobileSection(c, "管理")
+					if *confirmDelete {
+						mobileMessage(c, "删除后将移除该 Profile 的隔离配置目录，不会删除历史会话记录。")
+						ui.Row(c.Key("confirm-delete-profile-row")).FillWidth().Gap(8).Children(func() {
+							action(c, "取消", func() { *confirmDelete = false }).Grow(1).Disabled(req.busy)
+							action(c, "确认删除", func() {
+								epoch := a.model.ConnectionEpoch
+								a.pageJob(w, &req, "runtime.profile.delete", protocol.ProfileDeleteInput{ID: current.ID}, decodePage(func(out protocol.AgentSetupResult) error {
+									if a.model.ConnectionEpoch != epoch {
+										return fmt.Errorf("连接已变化，请重新查看 Profile 列表")
+									}
+									*confirmDelete = false
+									out.Readiness.Sessions = a.model.Readiness.Sessions
+									a.model.Readiness = out.Readiness
+									a.model.RefreshDevices()
+									if onReturn != nil {
+										onReturn()
+									}
+									a.popPage(w)
+									return nil
+								}))
+							}).Grow(1).Disabled(blocked || authBusy)
+						})
+					} else {
+						row := ui.ButtonBase(c.Key("delete-profile")).Role(ui.RoleButton).Label("删除此 Profile").Disabled(blocked || authBusy).OnClick(func() {
+							mygo.Haptics.Selection()
+							*confirmDelete = true
+						})
+						applyRowPress(c, row)
+						mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), "删除此 Profile", "", nil, false, nil)
+					}
 				}
 			case "模型":
 				a.agentModels(c, w, draftKey[0], current, req.busy || authBusy, refetch)

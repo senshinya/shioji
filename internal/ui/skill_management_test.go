@@ -324,3 +324,151 @@ func TestSkillManagementDeviceEntrySynchronizesCurrentAgentCatalog(t *testing.T)
 	ui.Frame()
 	welcomeJob(t, v.Controller, "runtime.catalog")
 }
+
+func TestDeviceTeamSkillsTabAccessibleWithoutProfileAndSupportsCreate(t *testing.T) {
+	m := deviceUIModel()
+	state := m.DeviceStates["local"]
+	state.WorkerMinor = protocol.DeviceTeamSkillsMinor
+	state.Readiness.Harnesses = nil // zero Profiles configured
+	v := New(m, app.NewController(""), "")
+	v.devices = true
+	v.deviceSelected = "local"
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+
+	if err := ui.Click("Team Skills"); err != nil {
+		t.Fatalf("device Team Skills tab missing: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(time.Second)
+	if v.deviceTab != "team-skills" {
+		t.Fatalf("expected deviceTab=team-skills, got %q", v.deviceTab)
+	}
+	listJob := welcomeJob(t, v.Controller, "runtime.skills.list")
+	in := listJob.Input.(protocol.SkillManagementInput)
+	if in.HarnessID != "" || in.WorkspaceID != "" || listJob.ConnectionID != "local" {
+		t.Fatalf("expected harness-independent device team skills list, got %+v conn=%s", in, listJob.ConnectionID)
+	}
+	body, _ := json.Marshal(domain.SkillInventory{
+		Revision: "team:team-1",
+		Entries: []domain.ManagedSkill{{
+			SkillReference: domain.SkillReference{ID: "shioji:team:feature-team", Name: "feature-team"},
+			Description:    "并行开发与独立审查",
+			Scope:          domain.SkillUser,
+			Directory:      "Shioji 团队剧本",
+			Enabled:        true,
+			CanEnable:      true,
+			Team:           true,
+			Editable:       true,
+			BuiltIn:        true,
+		}},
+	})
+	listJob.Apply(m, body, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	if !ui.HasText("feature-team") {
+		t.Fatalf("expected device team skill row, got texts=%v", ui.Texts())
+	}
+
+	// Open detail reads with empty HarnessID.
+	if err := ui.Click("查看 Skill：feature-team"); err != nil {
+		t.Fatal(err)
+	}
+	readJob := welcomeJob(t, v.Controller, "runtime.skills.read")
+	readIn := readJob.Input.(protocol.SkillManagementInput)
+	if readIn.HarnessID != "" || readIn.ID != "shioji:team:feature-team" {
+		t.Fatalf("expected harness-independent team skill read, got %+v", readIn)
+	}
+	docBody, _ := json.Marshal(domain.SkillDocument{ID: "shioji:team:feature-team", Text: "# Team\n\nPlaybook body"})
+	readJob.Apply(m, docBody, nil)
+	ui.Frame()
+	ui.Advance(time.Second)
+	if !ui.HasText("Playbook body") {
+		t.Fatalf("expected team skill markdown body, got %v", ui.Texts())
+	}
+
+	// Click "新建剧本" from tab bar to create a new device-level Team Skill.
+	if err := ui.Click("新建剧本"); err != nil {
+		t.Fatalf("new team skill button missing: %v", err)
+	}
+	ui.Advance(time.Second)
+	if !ui.HasText("新建团队剧本") {
+		t.Fatalf("expected new team skill editor, got %v", ui.Texts())
+	}
+	u := v.deviceTeamSkillManagementFor("local")
+	u.editName = "my-release"
+	ui.Frame()
+	if err := ui.Click("保存剧本"); err != nil {
+		t.Fatalf("save team skill button missing: %v", err)
+	}
+	saveJob := welcomeJob(t, v.Controller, "orchestration.team_skills.save")
+	saveIn := saveJob.Input.(domain.TeamSkillSaveInput)
+	if saveIn.Name != "my-release" || saveIn.Scope != domain.SkillUser || saveIn.WorkspaceID != "" {
+		t.Fatalf("unexpected team skill save input: %+v", saveIn)
+	}
+}
+
+func TestProfileSkillsHidesTeamSkillsAndWorkspaceTeamJumpOpensDeviceTeamSkills(t *testing.T) {
+	m := deviceUIModel()
+	state := m.DeviceStates["local"]
+	state.WorkerMinor = protocol.DeviceTeamSkillsMinor
+	info := setupCatalog()[0]
+	info.Capabilities.SkillManagement = true
+	state.Readiness.Harnesses = []domain.HarnessInfo{info}
+	v := New(m, app.NewController(""), "")
+
+	// 1. Profile -> Skills hides device-level Team Skills when WorkerMinor >= OrchestrationMinor.
+	e := agentEditor([]domain.HarnessInfo{info})
+	e.edit(info)
+	e.tab = "Skills"
+	uProf := v.skillManagementFor("local", info.ID, "")
+	uProf.phase = skillLoaded
+	uProf.catalog = domain.SkillInventory{
+		Revision: "r1",
+		Entries: []domain.ManagedSkill{
+			{SkillReference: domain.SkillReference{ID: "shioji:team:committee", Name: "committee"}, Scope: domain.SkillUser, Directory: "Shioji 团队剧本", Team: true, Enabled: true, CanEnable: true},
+			{SkillReference: domain.SkillReference{ID: "native-check", Name: "native-check"}, Scope: domain.SkillUser, Directory: "/device/skills", Enabled: true, CanEnable: true},
+		},
+	}
+	profUI := n.NewTester(func(c *n.Context) {
+		n.Column(c).Width(700).Height(650).Children(func() { v.agentConfiguration(c, c.Theme(), "local", true, e, info, false, func() {}) })
+	}, 850, 700)
+	profUI.Advance(time.Second)
+	if profUI.HasText("committee") || !profUI.HasText("native-check") {
+		t.Fatalf("expected Profile->Skills to show native-check and hide device-level team skill committee, got %v", profUI.Texts())
+	}
+
+	// 2. Workspace -> Skills inherited Team Skill "管理" jumps to Device Team Skills and returns cleanly.
+	var w domain.Workspace
+	for _, candidate := range m.Snapshot.Workspaces {
+		if candidate.ID == "w" {
+			w = candidate
+		}
+	}
+	v.editWorkspace(w)
+	v.workspaceEditor.Tab = "Skills"
+	v.workspaceEditor.Harness = info.ID
+	uWs := v.skillManagementFor("local", info.ID, w.ID)
+	uWs.phase = skillLoaded
+	uWs.catalog = domain.SkillInventory{
+		Revision: "r2",
+		Entries: []domain.ManagedSkill{
+			{SkillReference: domain.SkillReference{ID: "shioji:team:committee", Name: "committee"}, Scope: domain.SkillUser, Directory: "Shioji 团队剧本", Team: true, Enabled: true, CanEnable: true},
+		},
+	}
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+	if err := ui.Click("在设备设置中管理 Team Skills"); err != nil {
+		t.Fatalf("missing team skill manage button in workspace: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(time.Second)
+	if !v.devices || v.deviceTab != "team-skills" || v.skillReturn == nil || !v.skillReturn.teamOnly {
+		t.Fatalf("expected jump to device team skills, devices=%v tab=%q ret=%+v", v.devices, v.deviceTab, v.skillReturn)
+	}
+	if err := ui.Click("返回工作区 Skills"); err != nil {
+		t.Fatalf("expected return button to workspace Skills: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(time.Second)
+	if v.devices || v.workspaceEditor == nil {
+		t.Fatalf("expected return to workspace editor, devices=%v ws=%v", v.devices, v.workspaceEditor)
+	}
+}

@@ -453,10 +453,17 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 		out = append(out, conversationStatus{id: "connection", title: title, body: body, details: m.ConnectionError, icon: recoveryIcon, compact: compact, priority: 5, actions: actions})
 	}
 	if title, details := v.agentBlocker(); title != "" {
-		out = append(out, conversationStatus{id: "runtime", title: title, details: details, icon: feedbackInfo, priority: 5, actions: []statusAction{{label: "打开 Agent 设置", run: func(*n.Context) {
+		var actions []statusAction
+		if m.SessionHarnessMissing(m.SessionID) && m.CanSwitchHarness() {
+			actions = append(actions, statusAction{label: "切换 Agent", run: func(*n.Context) {
+				v.runMenu = runMenuHarnesses
+			}})
+		}
+		actions = append(actions, statusAction{label: "打开 Agent 设置", run: func(*n.Context) {
 			v.showFeedbackDevice()
 			v.deviceTab = "agents"
-		}}}})
+		}})
+		out = append(out, conversationStatus{id: "runtime", title: title, details: details, icon: feedbackInfo, priority: 5, actions: actions})
 	}
 	if kind := m.ArchivedContext(); kind != "" {
 		session := m.SessionID

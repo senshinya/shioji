@@ -70,6 +70,8 @@ func (s *Store) RenameSession(id, title string, revision int64, useSource bool) 
 		return session, errors.New("请输入有效的会话名称（最多 4096 字节）")
 	}
 	session.Title, session.TitleOverride = title, !useSource
+	session.TitleGenerating = false
+	session.TitleError = ""
 	session.TitleRevision++
 	session.Revision++
 	return s.saveSessionMetadataLocked(session)

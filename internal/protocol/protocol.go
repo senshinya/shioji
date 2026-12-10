@@ -72,7 +72,9 @@ const Major = 2
 // Minor 70 adds model context window discovery and per-(Profile, Model) context window overrides.
 // Minor 71 adds multi-agent orchestration (session lineage, delegation watches, built-in team Skills,
 // Agent Profile system prompt & usage notes, peer orchestration policy, and same-repo worktree merge/discard).
-const Minor = 71
+// Minor 72 adds device Agent Profile deletion (runtime.profile.delete) and
+// harness-independent device Team Skills management (runtime.skills.* with empty harnessId).
+const Minor = 72
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -100,6 +102,12 @@ const TerminalStreamMinor = 66
 const SessionHarnessSwitchMinor = 67
 const ProfileContextWindowMinor = 70
 const OrchestrationMinor = 71
+const ProfileDeleteMinor = 72
+const DeviceTeamSkillsMinor = 72
+
+type ProfileDeleteInput struct {
+	ID string `json:"id"`
+}
 
 type QuotaQuery struct {
 	HarnessID string `json:"harnessId"`

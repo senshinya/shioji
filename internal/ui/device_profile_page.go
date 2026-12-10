@@ -8,6 +8,7 @@ import (
 
 	"shioji/internal/app"
 	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 func deviceProfileRow(c *n.Context, label string, build func()) {
@@ -216,7 +217,22 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 				if keyOnly && label == "创建并连接" {
 					label = "连接"
 				}
-				n.Row(c.Key("actions")).FillWidth().Padding(16, 0, 0).Gap(8).Justify(n.End).AlignItems(n.Center).Children(func() {
+				n.Row(c.Key("actions")).FillWidth().Padding(16, 0, 0).Gap(8).AlignItems(n.Center).Children(func() {
+					if p.info.ID != "" && p.info.Profile != nil && state.WorkerMinor >= protocol.ProfileDeleteMinor {
+						if p.confirmDelete {
+							if configurationAction(c.Key("confirm-delete-profile"), "确认删除").MarginStart(-configurationHoverInset).Label("确认删除 Profile").TextColor(t.Danger).Disabled(disabled || busy).Clicked() {
+								v.deleteDeviceProfile(key, state, e, p.info, p)
+							}
+							if configurationAction(c.Key("cancel-delete-profile"), "保留").Disabled(busy).Clicked() {
+								p.confirmDelete = false
+							}
+						} else {
+							if configurationAction(c.Key("delete-profile"), "删除此 Profile").MarginStart(-configurationHoverInset).TextColor(t.Danger).Disabled(disabled || busy).Clicked() {
+								p.confirmDelete = true
+							}
+						}
+					}
+					n.Spacer(c).Grow(1)
 					if p.info.ID == "" && p.request.ID != "" && !busy {
 						if configurationAction(c.Key("reset-draft"), "重新填写").Clicked() {
 							p.request = domain.AgentProfile{}

@@ -731,3 +731,148 @@ func TestAnthropicProviderOnlyAppearsInCustomProfileSetup(t *testing.T) {
 		t.Fatalf("device setup submitted a custom provider as an Agent: %+v", in)
 	}
 }
+
+func TestDeviceProfilePageAllowsDeletingManagedProfileOnly(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.ProfileDeleteMinor
+	const profileID = "11111111-2222-4333-8444-555555555555"
+	managed := domain.HarnessInfo{
+		ID:         profileID,
+		Name:       "Codex Work",
+		Icon:       "codex",
+		State:      domain.RuntimeReady,
+		Configured: true,
+		Profile:    &domain.AgentProfile{ID: profileID, Name: "Codex Work", HarnessID: "codex", Mode: domain.AgentProfileAPI, Authorized: true},
+		Installation: &domain.RuntimeInstallation{
+			Executable: "/usr/local/bin/codex",
+		},
+	}
+	builtIn := domain.HarnessInfo{
+		ID:         "codex",
+		Name:       "Codex",
+		Icon:       "codex",
+		State:      domain.RuntimeReady,
+		Configured: true,
+		Installation: &domain.RuntimeInstallation{
+			Executable: "/usr/local/bin/codex",
+		},
+	}
+	state := &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "e1",
+		WorkerMinor:     protocol.ProfileDeleteMinor,
+		Readiness:       domain.Readiness{Harnesses: []domain.HarnessInfo{builtIn, managed}},
+	}
+	m.DeviceStates["local"] = state
+	ctrl := app.NewController("")
+	v := New(m, ctrl, "")
+	e := agentEditor([]domain.HarnessInfo{builtIn, managed})
+	e.epoch = "e1"
+
+	// Built-in agent page must not show delete Profile action.
+	e.edit(builtIn)
+	uiBuiltIn := n.NewTester(func(c *n.Context) { v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, builtIn) }, 960, 720)
+	uiBuiltIn.Advance(300 * time.Millisecond)
+	if uiBuiltIn.HasText("删除此 Profile") {
+		t.Fatal("built-in agent should not offer 删除此 Profile")
+	}
+
+	// Left-clicking a managed Profile row must enter its configuration page (context menu is right-click only).
+	uiList := n.NewTester(func(c *n.Context) { v.deviceProfileRows(c, c.Theme(), "local", true, e) }, 760, 480)
+	uiList.Advance(200 * time.Millisecond)
+	if err := uiList.Click("打开 Codex Work 配置"); err != nil {
+		t.Fatalf("missing profile row button: %v (texts=%v)", err, uiList.Texts())
+	}
+	uiList.Frame()
+	if e.pageID != managed.ID {
+		t.Fatalf("left-clicking managed profile row did not enter config page: pageID=%q", e.pageID)
+	}
+
+	// Managed profile page offers inline 2-step delete confirmation aligned with form rows and dispatches runtime.profile.delete.
+	e.edit(managed)
+	ui := n.NewTester(func(c *n.Context) { v.deviceAgentPage(c, c.Theme(), "local", "本机", state, e, managed) }, 960, 720)
+	ui.Advance(300 * time.Millisecond)
+	execLabel, okExec := ui.Find("可执行文件")
+	delBtn, okDel := ui.Find("删除此 Profile")
+	if !okExec || !okDel {
+		t.Fatalf("missing 可执行文件 or 删除此 Profile: exec=%v del=%v", okExec, okDel)
+	}
+	// Button uses negative start margin (-configurationHoverInset) so its visible text aligns with form labels above.
+	if diff := delBtn.X - execLabel.X; diff < -1 || diff > 1 {
+		t.Fatalf("删除此 Profile text left edge misaligned with 可执行文件: delTextX=%.2f execX=%.2f", delBtn.X, execLabel.X)
+	}
+	if err := ui.Click("删除此 Profile"); err != nil {
+		t.Fatalf("missing 删除此 Profile button: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Frame()
+	if err := ui.Click("确认删除 Profile"); err != nil {
+		t.Fatalf("missing 确认删除 Profile button: %v (texts=%v)", err, ui.Texts())
+	}
+	job := historyJob(t, v, "runtime.profile.delete")
+	raw, _ := json.Marshal(protocol.AgentSetupResult{
+		Ready:     true,
+		Catalog:   []domain.HarnessInfo{builtIn},
+		Readiness: domain.Readiness{Harnesses: []domain.HarnessInfo{builtIn}},
+	})
+	job.Apply(m, raw, nil)
+	ui.Frame()
+	if e.pageID != "" || len(e.catalog) != 1 || e.catalog[0].ID != "codex" {
+		t.Fatalf("profile deletion did not clear page or update catalog: pageID=%q catalog=%+v", e.pageID, e.catalog)
+	}
+}
+
+func TestSessionBoundToDeletedProfileShowsDeletedStateAndAllowsSwitchingToSingleRemainingAgent(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.ProfileDeleteMinor
+	const deletedProfileID = "11111111-2222-4333-8444-555555555555"
+	remaining := domain.HarnessInfo{
+		ID:           "codex",
+		Name:         "Codex",
+		Icon:         "openai",
+		State:        domain.RuntimeReady,
+		Configured:   true,
+		Models:       []domain.Model{{ID: "gpt-5.4", Name: "GPT-5.4", Default: true}},
+		Permissions:  []string{"read-only", "default"},
+		Capabilities: domain.HarnessCapabilities{AcceptsHandoff: true},
+	}
+	m.Readiness = domain.Readiness{
+		State:     domain.RuntimeReady,
+		HarnessID: "codex",
+		Models:    remaining.Models,
+		Harnesses: []domain.HarnessInfo{remaining},
+	}
+	s := m.Snapshot.Sessions[0]
+	s.HarnessID = deletedProfileID
+	s.Config = domain.RunConfig{Model: "gpt-5.4", Permission: "read-only"}
+	m.Snapshot.Sessions[0] = s
+	d := m.Details[s.ID]
+	d.Session = s
+	m.Details[s.ID] = d
+
+	if !m.SessionHarnessMissing(s.ID) {
+		t.Fatal("expected SessionHarnessMissing=true for session bound to deleted profile")
+	}
+	if !m.CanSwitchSessionHarness(s.ID) {
+		t.Fatal("expected CanSwitchSessionHarness=true even when only 1 handoff-capable harness remains")
+	}
+
+	ctrl := app.NewController("")
+	v := New(m, ctrl, "")
+	ui := n.NewTester(v.View, 1200, 740)
+	ui.Advance(400 * time.Millisecond)
+
+	if !ui.HasText("此会话关联的 Profile 已删除") || !ui.HasText("Profile 已删除") || !ui.HasText("切换 Agent") {
+		t.Fatalf("missing deleted-profile conversation guidance/action: texts=%v", ui.Texts())
+	}
+	if err := ui.Click("切换 Agent"); err != nil {
+		t.Fatalf("clicking 切换 Agent failed: %v", err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if err := ui.Click("Codex"); err != nil {
+		t.Fatalf("selecting remaining Codex harness failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(300 * time.Millisecond)
+	if m.PendingSessionHarness(s.ID) != "codex" || m.SessionHarnessMissing(s.ID) {
+		t.Fatalf("expected session switched to codex draft, pending=%q missing=%v", m.PendingSessionHarness(s.ID), m.SessionHarnessMissing(s.ID))
+	}
+}

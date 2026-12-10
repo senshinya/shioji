@@ -93,11 +93,15 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 			}
 			if a.preview || a.model.WorkerMinor >= protocol.TitleRegenerateMinor {
 				const regenTitle = "重新生成标题"
+				regenDetail := ""
+				if s.TitleGenerating {
+					regenDetail = "正在生成…"
+				}
 				row := ui.ButtonBase(c.Key("regenerate-title")).Role(ui.RoleButton).Label(regenTitle).
-					Disabled(!canEditTitle(s)).OnClick(func() {
+					Disabled(!canEditTitle(s) || s.TitleGenerating).OnClick(func() {
 					mygo.Haptics.Selection()
 					cur := a.sessionByID(sid)
-					if !a.pageCurrent(w) || !canEditTitle(cur) {
+					if !a.pageCurrent(w) || !canEditTitle(cur) || cur.TitleGenerating {
 						return
 					}
 					a.pageJob(w, &req, "session.regenerate-title", protocol.SessionChangeInput{SessionID: sid, TitleRevision: cur.TitleRevision}, decodePage(func(updated domain.Session) error {
@@ -108,7 +112,7 @@ func (a *mobileApp) openSessionActions(parent *mygo.Window, sid string) {
 					}))
 				})
 				applyRowPress(c, row)
-				mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), regenTitle, "", nil, false, nil)
+				mobileRowContent(c, row.MinHeight(max(contentRowHeight, mobileTapSize(c))), regenTitle, regenDetail, nil, false, nil)
 			}
 			req.status(c)
 			ref := app.SessionLocation{SessionID: s.ID, WorkspaceID: s.WorkspaceID, DeviceID: a.model.Snapshot.DeviceID}

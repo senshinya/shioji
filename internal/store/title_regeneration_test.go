@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"shioji/internal/domain"
+	"strings"
 	"testing"
 )
 
@@ -20,14 +21,14 @@ func TestQueueTitleRegenerationReplacesExistingTitleAndPreservesOnFailure(t *tes
 		t.Fatal(err)
 	}
 
-	// Failure preserves old title.
+	// Failure preserves old title, clears TitleGenerating, and records TitleError.
 	d, _ := s.Session(op.SessionID, 0, 50)
 	updated, err := s.QueueTitleRegeneration(op.SessionID, d.Session.TitleRevision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Title != "初始标题" {
-		t.Fatalf("expected existing title preserved while regenerating, got %q", updated.Title)
+	if updated.Title != "初始标题" || !updated.TitleGenerating || updated.TitleError != "" {
+		t.Fatalf("expected existing title preserved with TitleGenerating=true, got %+v", updated)
 	}
 	regenJob, err := s.ClaimTitleGeneration()
 	if err != nil {
@@ -36,19 +37,25 @@ func TestQueueTitleRegenerationReplacesExistingTitleAndPreservesOnFailure(t *tes
 	if !regenJob.Regenerate {
 		t.Fatal("expected Regenerate=true on claimed title job")
 	}
-	if err := s.FinishTitleGeneration(regenJob, ""); err != nil {
+	if err := s.FinishTitleGeneration(regenJob, "", "模型响应超时"); err != nil {
 		t.Fatal(err)
 	}
 	d, _ = s.Session(op.SessionID, 0, 50)
-	if d.Session.Title != "初始标题" {
-		t.Fatalf("expected old title kept on failure, got %q", d.Session.Title)
+	if d.Session.Title != "初始标题" || d.Session.TitleGenerating || d.Session.TitleError != "模型响应超时" {
+		t.Fatalf("expected old title kept with TitleError on failure, got %+v", d.Session)
 	}
 
-	// Success replaces existing title (even after manual rename).
+	// Multi-turn regeneration includes later user prompts and replaces manual rename.
+	if _, err := s.Apply(op.SessionID, domain.Event{Type: "item.upsert", Item: &domain.Item{ID: "u-later", Kind: "user", Text: "修复 macOS 指示器交接动画并抽离公共组件", Status: "sent", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.RenameSession(op.SessionID, "手动标题", d.Session.TitleRevision, false); err != nil {
 		t.Fatal(err)
 	}
 	d, _ = s.Session(op.SessionID, 0, 50)
+	if d.Session.TitleError != "" {
+		t.Fatalf("manual rename should clear TitleError, got %q", d.Session.TitleError)
+	}
 	if _, err := s.QueueTitleRegeneration(op.SessionID, d.Session.TitleRevision); err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +63,14 @@ func TestQueueTitleRegenerationReplacesExistingTitleAndPreservesOnFailure(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(regenJob2.Prompt, "修复 macOS 指示器交接动画") {
+		t.Fatalf("multi-turn regeneration prompt omitted later user turn: %q", regenJob2.Prompt)
+	}
 	if err := s.FinishTitleGeneration(regenJob2, "LSM-Tree 键值引擎实现"); err != nil {
 		t.Fatal(err)
 	}
 	d, _ = s.Session(op.SessionID, 0, 50)
-	if d.Session.Title != "LSM-Tree 键值引擎实现" || d.Session.TitleOverride {
-		t.Fatalf("expected regenerated title applied and override cleared, got %+v", d.Session)
+	if d.Session.Title != "LSM-Tree 键值引擎实现" || d.Session.TitleOverride || d.Session.TitleGenerating || d.Session.TitleError != "" {
+		t.Fatalf("expected regenerated title applied and state cleared, got %+v", d.Session)
 	}
 }

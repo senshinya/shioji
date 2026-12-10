@@ -135,11 +135,40 @@ func (m *Model) SwitchableHarnesses(sessionID string) []domain.HarnessInfo {
 	return out
 }
 
+func (m *Model) SessionHarnessMissing(sessionID string) bool {
+	if sessionID == "" || !m.Connected {
+		return false
+	}
+	s, ok := m.sessionByID(sessionID)
+	if !ok {
+		return false
+	}
+	harnessID := m.sessionDraftHarness(s)
+	if harnessID == "" {
+		return false
+	}
+	ready, _ := m.deviceReadinessAndMinor(s.WorkspaceID)
+	if len(ready.Harnesses) == 0 || ready.State == domain.RuntimeRefreshing {
+		return false
+	}
+	_, exists := ready.ForHarness(harnessID)
+	return !exists
+}
+
 func (m *Model) CanSwitchSessionHarness(sessionID string) bool {
 	if sessionID == "" {
 		return len(m.Readiness.Harnesses) > 1
 	}
-	return len(m.SwitchableHarnesses(sessionID)) > 1
+	s, ok := m.sessionByID(sessionID)
+	if !ok {
+		return false
+	}
+	for _, h := range m.SwitchableHarnesses(sessionID) {
+		if h.ID != s.HarnessID {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) CanSwitchHarness() bool {

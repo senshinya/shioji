@@ -194,6 +194,12 @@ func (v *View) agentBlocker() (title, details string) {
 			return info.Name + " 版本不兼容", ready.Error
 		}
 	}
+	if m.SessionHarnessMissing(m.SessionID) {
+		if m.CanSwitchHarness() {
+			return "此会话关联的 Profile 已删除", "历史记录已保留，可切换其他可用 Agent 继续对话。"
+		}
+		return "此会话关联的 Profile 已删除", "历史记录已保留，请在设备设置中新增或启用可用 Profile。"
+	}
 	if m.Readiness.State == "" && m.Readiness.Error != "" {
 		return "无法读取 Agent 状态", m.Readiness.Error
 	}
