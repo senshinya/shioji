@@ -498,9 +498,10 @@ func (a *mobileApp) splitMobileArtideckBlocks(text string, final bool) ([]app.Ar
 	return blocks, trailing, hasInPlace
 }
 
-// mobileArtideckCard renders one Plan A Artideck card (Hero Preview Card or
-// compact Document summary card) with zero extra outer margins so the parent
-// transcript container owns the uniform transcriptItemGap rhythm.
+// Give preview cards more separation than surrounding transcript text.
+const mobileArtideckReplyCardGap = transcriptItemGap + 4
+
+// mobileArtideckCard renders one Artideck preview or document summary card.
 func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, session domain.Session, slotKey string, lk app.ArtideckLinkMatch) {
 	if parent == nil {
 		return
@@ -620,7 +621,7 @@ func (a *mobileApp) mobileArtideckTrailingCards(c *ui.Context, parent *mygo.Wind
 	if parent == nil || len(links) == 0 {
 		return
 	}
-	ui.Column(c.Key("mobile-artideck-trailing:"+itemID)).FillWidth().Gap(transcriptItemGap).Margin(transcriptItemGap, 0, 0).Children(func() {
+	ui.Column(c.Key("mobile-artideck-trailing:"+itemID)).FillWidth().Gap(mobileArtideckReplyCardGap).Margin(mobileArtideckReplyCardGap, 0, 0).Children(func() {
 		for _, lk := range links {
 			a.mobileArtideckCard(c, parent, session, itemID+":trail:"+lk.Kind+":"+lk.ArtifactID, lk)
 		}

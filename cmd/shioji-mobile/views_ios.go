@@ -1625,7 +1625,7 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 						var trailingArtideck []app.ArtideckLinkMatch
 						if blocks, trailing, hasInPlace := a.splitMobileArtideckBlocks(reply.Text, item.Final); hasInPlace {
 							trailingArtideck = trailing
-							ui.Column(row.Key("artideck-reply-blocks")).FillWidth().Gap(transcriptItemGap).Children(func() {
+							ui.Column(row.Key("artideck-reply-blocks")).FillWidth().Gap(mobileArtideckReplyCardGap).Children(func() {
 								for bi, blk := range blocks {
 									if blk.Link != nil {
 										a.mobileArtideckCard(row, parent, session, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link)

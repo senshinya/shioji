@@ -347,8 +347,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(v.Model.SessionID, text, item.Final)
 			liveArrival := stream != nil
 			if hasInPlaceArtideck {
-				// Uniform 8 DIP spacing rhythm owned by the container (matches Shioji transcriptItemGap).
-				n.Column(c.Key("reply-blocks")).FillWidth().Gap(8).Children(func() {
+				n.Column(c.Key("reply-blocks")).FillWidth().Gap(artideckReplyCardGap).Children(func() {
 					for bi, blk := range blocks {
 						if blk.Link != nil {
 							childDelta += v.artideckCardSlot(c, t, v.Model.SessionID, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link, liveArrival, true)

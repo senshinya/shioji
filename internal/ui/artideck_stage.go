@@ -1008,11 +1008,14 @@ func (v *View) splitArtideckReplyBlocks(sessionID, text string, final bool) ([]a
 	return blocks, trailing, hasInPlace
 }
 
+// Give preview cards 4 DIP more separation than reply paragraphs.
+const artideckReplyCardGap = 12
+
 // artideckCardSlot renders one Plan A Artideck inline card with:
 //   - automatic asynchronous metadata/thumbnail hydration (never blocks prose),
 //   - smooth single-line link -> card morph transition when replacing a standalone
 //     URL line live (22px link fades out as real card height springs open),
-//   - zero margin stacking (parent container owns the uniform 8 DIP rhythm).
+//   - outer spacing owned by the reply container.
 func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey string, lk app.ArtideckLinkMatch, liveArrival, replacedLink bool) float32 {
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
@@ -1186,14 +1189,13 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 	})
 }
 
-// artideckTrailingCards renders cards for mid-sentence Artideck links using the
-// standard 8 DIP transcript rhythm (no stacked margins).
+// artideckTrailingCards groups previews for mid-sentence Artideck links.
 func (v *View) artideckTrailingCards(c *n.Context, t *n.Theme, sessionID, itemID string, links []app.ArtideckLinkMatch, liveArrival bool) float32 {
 	if len(links) == 0 {
 		return 0
 	}
 	var delta float32
-	n.Column(c.Key("artideck-trailing:"+itemID)).FillWidth().Gap(8).Padding(8, 0, 0).Children(func() {
+	n.Column(c.Key("artideck-trailing:"+itemID)).FillWidth().Gap(artideckReplyCardGap).Padding(artideckReplyCardGap, 0, 0).Children(func() {
 		for _, lk := range links {
 			delta += v.artideckCardSlot(c, t, sessionID, itemID+":trail:"+lk.Kind+":"+lk.ArtifactID, lk, liveArrival, false)
 		}

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -10,6 +11,58 @@ import (
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 )
+
+func TestArtideckReplyCardsHaveMoreRoomThanParagraphs(t *testing.T) {
+	m := layoutModel()
+	m.DeviceStates["local"] = &app.DeviceState{WorkerMinor: protocol.ArtideckMinor}
+	d := m.Details["s"]
+	d.Items = []domain.Item{{
+		ID: "reply", Kind: "assistant", Final: true,
+		Text: "第一段正文\n\n第二段正文\n\n[画板](http://127.0.0.1:27319/artboard/BOARD1?key=test)\n\n请看[文档](http://127.0.0.1:27319/document/DOC1?key=test)。\n\n最后一段正文",
+	}}
+	m.Details["s"] = d
+	v := New(m, nil, "")
+	ad := v.artideckDeviceFor("local")
+	ad.loaded = true
+	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+	tester := n.NewTester(v.View, 1160, 810)
+	tester.SetDark(true)
+	tester.SetScale(2)
+	tester.Advance(time.Second)
+	if dir := os.Getenv("SHIOJI_CAPTURE_VERIFY_DIR"); dir != "" {
+		saveVerifyPNG(t, dir, "artideck-spacing.png", tester)
+	}
+	bounds := func(label string) n.Rect {
+		t.Helper()
+		r, ok := tester.Find(label)
+		if !ok {
+			t.Fatalf("missing %q in %v", label, tester.Texts())
+		}
+		return r
+	}
+	first := bounds("第一段正文")
+	second := bounds("第二段正文")
+	inline := bounds("打开 artboard/BOARD1")
+	resumed := bounds("请看文档。")
+	last := bounds("最后一段正文")
+	trailing := bounds("打开 document/DOC1")
+
+	paragraphGap := second.Y - first.Y - first.H
+	for _, edge := range []struct {
+		name         string
+		above, below n.Rect
+	}{
+		{"before in-place card", second, inline},
+		{"after in-place card", inline, resumed},
+		{"before trailing card", last, trailing},
+	} {
+		gap := edge.below.Y - edge.above.Y - edge.above.H
+		if gap < paragraphGap+3 {
+			t.Errorf("%s: %.1f DIP, want at least 3 DIP more than the %.1f DIP paragraph gap", edge.name, gap, paragraphGap)
+		}
+	}
+}
 
 func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	m := deviceUIModel()
