@@ -6,7 +6,7 @@ var InspectorViews = []string{"changes", "tasks", "agents", "background"}
 
 // AllInspectorViews includes extended optional views such as the read-only workspace file browser
 // and the embedded workspace terminal.
-var AllInspectorViews = []string{"changes", "files", "tasks", "agents", "background", "terminal"}
+var AllInspectorViews = []string{"changes", "files", "tasks", "agents", "background", "terminal", "artideck"}
 
 func IsValidInspectorView(kind string) bool {
 	return slices.Contains(AllInspectorViews, kind)

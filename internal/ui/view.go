@@ -42,6 +42,9 @@ type View struct {
 	globalSidebar                    *quickSidebar
 	portForward                      *portForwardDraft
 	devicePower                      map[string]*devicePowerUI
+	artideckDevices                  map[string]*artideckDeviceState
+	artideckStage                    *artideckStageUI
+	artideckLibrary                  *artideckLibraryUI
 	backgroundChanges                map[string]backgroundChange
 	feedback                         *conversationFeedback
 	feedbackScope                    feedbackSource
@@ -626,7 +629,13 @@ func (v *View) View(c *n.Context) {
 		}
 		targetPanelW := min(max(basePanelW, inspectorMinWidth), min(limit, inspectorMaxWidth))
 		if v.inspectorWide {
-			targetPanelW = min(max(targetPanelW+180, 560), min(limit, inspectorMaxWidth))
+			wideCap := min(limit, inspectorMaxWidth)
+			if _, sel := v.unifiedInspectorViews(m.SessionID); sel == "artideck" {
+				wideCap = max(wideCap, available-inspectorMinConversationWidth)
+				targetPanelW = min(max(available*0.66, 680), min(limit, wideCap))
+			} else {
+				targetPanelW = min(max(targetPanelW+180, 560), wideCap)
+			}
 		}
 		var panelWidth float32
 		if v.resizingInspector {

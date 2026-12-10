@@ -83,6 +83,9 @@ func (a *mobileApp) conversationLinkMenu(menu *ui.Menu, parent *mygo.Window, sou
 }
 
 func (a *mobileApp) activateConversationLink(parent *mygo.Window, source domain.Session, sourcePath, dest string) {
+	if a.tryOpenMobileArtideckLink(parent, source, dest) {
+		return
+	}
 	if target, err := portforward.URLTarget(dest); err == nil && (target.Host == "localhost" || loopbackAddress(target.Host)) {
 		a.openForwardedConversationLink(parent, source, dest, target)
 		return

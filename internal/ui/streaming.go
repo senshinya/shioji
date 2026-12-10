@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -343,7 +344,25 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 	var childDelta float32
 	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
 		childDelta = v.markdownHeightDelta(func() {
-			if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
+			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(v.Model.SessionID, text, item.Final)
+			liveArrival := stream != nil
+			if hasInPlaceArtideck {
+				// Uniform 8 DIP spacing rhythm owned by the container (matches Shioji transcriptItemGap).
+				n.Column(c.Key("reply-blocks")).FillWidth().Gap(8).Children(func() {
+					for bi, blk := range blocks {
+						if blk.Link != nil {
+							childDelta += v.artideckCardSlot(c, t, v.Model.SessionID, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link, liveArrival, true)
+							continue
+						}
+						isLastBlock := bi == len(blocks)-1
+						if streaming && isLastBlock {
+							markdown.Stream(c.Key(fmt.Sprintf("body:%d", bi)), blk.Markdown, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+						} else {
+							markdown.View(c.Key(fmt.Sprintf("body:%d", bi)), blk.Markdown, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
+						}
+					}
+				})
+			} else if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
 				if streaming {
 					markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
 				} else {
@@ -377,6 +396,9 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 				n.Column(c.Key("assistant-questions")).FillWidth().Padding(8, 0, 0, 0).Children(func() {
 					v.asyncQuestionMessage(c, t, item)
 				})
+			}
+			if len(trailingLinks) > 0 {
+				childDelta += v.artideckTrailingCards(c, t, v.Model.SessionID, item.ID, trailingLinks, liveArrival)
 			}
 		})
 		return childDelta

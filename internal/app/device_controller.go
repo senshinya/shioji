@@ -265,6 +265,10 @@ func (c *Controller) runDevices(ctx context.Context) {
 				c.runForwardJob(ctx, job)
 				continue
 			}
+			if isArtideckProxyJob(job.Method) {
+				c.runArtideckJob(ctx, job)
+				continue
+			}
 			if job.Method == "$tailnet" {
 				if a, ok := job.Input.(tailnet.Action); ok && c.Tailnet != nil {
 					c.Tailnet.Do(a)

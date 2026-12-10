@@ -64,6 +64,10 @@ func (v *View) bindMarkdownLinks(c *n.Context, options *markdown.Options) {
 	v.bindMarkdownImages(options, source)
 	options.LinkContextMenu = v.forwardLinkMenu(c, source)
 	options.OnLink = func(dest string) {
+		if v.tryOpenArtideckLink(dest) {
+			services.Invalidate()
+			return
+		}
 		if n.SafeToOpen(dest) {
 			services.OpenURL(dest)
 			return

@@ -38,6 +38,7 @@ type Controller struct {
 	forwardSnapshot              []portforward.Mapping
 	forwardsStarted              bool
 	forwards                     *portforward.Manager
+	artideckProxies              ArtideckProxyManager
 	paths                        *devicePaths
 	resolveSSH                   func(transport.SSH) (transport.SSH, error)
 	Tailnet                      tailnet.Connection
@@ -439,6 +440,7 @@ func (c *Controller) Run(ctx context.Context) {
 		if c.forwards != nil {
 			c.forwards.Close()
 		}
+		c.artideckProxies.Close()
 	}()
 	if c.fleet != nil {
 		c.runDevices(ctx)
@@ -2513,6 +2515,10 @@ func (c *Controller) Run(ctx context.Context) {
 			}
 			if isForwardJob(job.Method) {
 				c.runForwardJob(ctx, job)
+				continue
+			}
+			if isArtideckProxyJob(job.Method) {
+				c.runArtideckJob(ctx, job)
 				continue
 			}
 			if client != nil && job.epoch == logicalEpoch {

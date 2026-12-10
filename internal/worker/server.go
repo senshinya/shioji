@@ -794,6 +794,44 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.listWorkspaceFiles(q)
+	case "artideck.status":
+		return s.artideckStatus()
+	case "artideck.list":
+		q, err := decode[protocol.ArtideckListQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckList(q)
+	case "artideck.hub.ensure":
+		in, err := decode[protocol.ArtideckHubInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckEnsureHub(in)
+	case "artideck.install":
+		in, err := decode[protocol.ArtideckInstallInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckInstall(in)
+	case "artideck.config":
+		in, err := decode[protocol.ArtideckConfigInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckConfig(in)
+	case "artideck.preview.open":
+		in, err := decode[protocol.ArtideckPreviewInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckPreviewOpen(in)
+	case "artideck.thumbnail":
+		q, err := decode[protocol.ArtideckThumbQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckThumbnail(q)
 	case "workspace.files.read":
 		q, err := decode[protocol.WorkspaceFileReadQuery](body)
 		if err != nil {

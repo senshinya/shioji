@@ -74,7 +74,9 @@ const Major = 2
 // Agent Profile system prompt & usage notes, peer orchestration policy, and same-repo worktree merge/discard).
 // Minor 72 adds device Agent Profile deletion (runtime.profile.delete) and
 // harness-independent device Team Skills management (runtime.skills.* with empty harnessId).
-const Minor = 72
+// Minor 73 adds owning-device Artideck integration (artideck.status, artideck.list,
+// artideck.hub.ensure, artideck.install, artideck.config, artideck.preview.open).
+const Minor = 73
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -104,6 +106,133 @@ const ProfileContextWindowMinor = 70
 const OrchestrationMinor = 71
 const ProfileDeleteMinor = 72
 const DeviceTeamSkillsMinor = 72
+const ArtideckMinor = 73
+
+type ArtideckStatus struct {
+	Installed     bool     `json:"installed"`
+	CLIPath       string   `json:"cliPath,omitempty"`
+	CLIVersion    string   `json:"cliVersion,omitempty"`
+	NodeVersion   string   `json:"nodeVersion,omitempty"`
+	NodeOK        bool     `json:"nodeOk"`
+	HubRunning    bool     `json:"hubRunning"`
+	HubPort       int      `json:"hubPort,omitempty"`
+	HubPID        int      `json:"hubPid,omitempty"`
+	HubVersion    string   `json:"hubVersion,omitempty"`
+	HubHost       string   `json:"hubHost,omitempty"`
+	HubURLHost    string   `json:"hubUrlHost,omitempty"`
+	CloudOrigin   string   `json:"cloudOrigin,omitempty"`
+	AgentBrowser  bool     `json:"agentBrowser"`
+	AutoPublish   bool     `json:"autoPublish"`
+	HookHarnesses []string `json:"hookHarnesses,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
+type ArtideckHubInput struct {
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	ProjectDir  string `json:"projectDir,omitempty"`
+	Artifact    string `json:"artifact,omitempty"`
+	Restart     bool   `json:"restart,omitempty"`
+}
+
+type ArtideckHubResult struct {
+	Port        int    `json:"port"`
+	Key         string `json:"key"`
+	Version     string `json:"version,omitempty"`
+	Path        string `json:"path,omitempty"`
+	ArtifactID  string `json:"artifactId,omitempty"`
+	HubHost     string `json:"hubHost,omitempty"`
+	HubURLHost  string `json:"hubUrlHost,omitempty"`
+	CloudOrigin string `json:"cloudOrigin,omitempty"`
+}
+
+type ArtideckListQuery struct {
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	ProjectDir  string `json:"projectDir,omitempty"`
+}
+
+type ArtideckModule struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Count       int    `json:"count"`
+}
+
+type ArtideckPageRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type ArtideckArtifact struct {
+	Artifact       string            `json:"artifact"`
+	Type           string            `json:"type"`
+	Slug           string            `json:"slug"`
+	ArtifactID     string            `json:"artifactId,omitempty"`
+	Title          string            `json:"title"`
+	Summary        string            `json:"summary,omitempty"`
+	Path           string            `json:"path,omitempty"`
+	Modules        []string          `json:"modules,omitempty"`
+	Pages          []ArtideckPageRef `json:"pages,omitempty"`
+	BoardCount     int               `json:"boardCount,omitempty"`
+	PreviewJPEG    string            `json:"previewJpeg,omitempty"`
+	ModifiedAt     string            `json:"modifiedAt,omitempty"`
+	UnreadComments int               `json:"unreadComments,omitempty"`
+	PendingChoices int               `json:"pendingChoices,omitempty"`
+	PendingAsks    int               `json:"pendingAsks,omitempty"`
+	PendingVerify  int               `json:"pendingVerify,omitempty"`
+	CheckState     string            `json:"checkState,omitempty"`
+}
+
+type ArtideckListResult struct {
+	ProjectDir string             `json:"projectDir,omitempty"`
+	HubRunning bool               `json:"hubRunning"`
+	HubPort    int                `json:"hubPort,omitempty"`
+	Items      []ArtideckArtifact `json:"items"`
+	Modules    []ArtideckModule   `json:"modules,omitempty"`
+}
+
+type ArtideckInstallInput struct {
+	Mode      string   `json:"mode,omitempty"`
+	Harnesses []string `json:"harnesses,omitempty"`
+	Update    bool     `json:"update,omitempty"`
+}
+
+type ArtideckInstallResult struct {
+	Status  ArtideckStatus `json:"status"`
+	Command string         `json:"command,omitempty"`
+	Log     string         `json:"log,omitempty"`
+}
+
+type ArtideckConfigInput struct {
+	AutoPublish *bool `json:"autoPublish,omitempty"`
+}
+
+type ArtideckPreviewInput struct {
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	ProjectDir  string `json:"projectDir,omitempty"`
+	URL         string `json:"url"`
+	ID          string `json:"id,omitempty"`
+}
+
+type ArtideckPreviewResult struct {
+	ID   string `json:"id"`
+	Port int    `json:"port"`
+	Key  string `json:"key"`
+	Path string `json:"path"`
+	URL  string `json:"url,omitempty"`
+}
+
+type ArtideckThumbQuery struct {
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	ProjectDir  string `json:"projectDir,omitempty"`
+	Artifact    string `json:"artifact,omitempty"`
+	Path        string `json:"path,omitempty"`
+}
+
+type ArtideckThumbResult struct {
+	Path      string `json:"path,omitempty"`
+	LightJPEG string `json:"lightJpeg,omitempty"`
+	DarkJPEG  string `json:"darkJpeg,omitempty"`
+}
 
 type ProfileDeleteInput struct {
 	ID string `json:"id"`

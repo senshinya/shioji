@@ -23,15 +23,21 @@ var (
 )
 
 func unifiedInspectorIcon(kind string) *n.SVG {
-	if kind == "terminal" {
+	switch kind {
+	case "terminal":
 		return embeddedTerminalTabIcon
+	case "artideck":
+		return artideckTabIcon
 	}
 	return inspectorWorkIcon(kind)
 }
 
 func unifiedInspectorName(kind string) string {
-	if kind == "terminal" {
+	switch kind {
+	case "terminal":
 		return "终端"
+	case "artideck":
+		return "Artideck"
 	}
 	return inspectorWorkName(kind)
 }
@@ -42,6 +48,7 @@ func (v *View) unifiedInspectorViews(id string) ([]string, string) {
 	hasTasks := plan != nil && (len(plan.Steps) > 0 || plan.Narrative != "")
 	hasFiles := v.Model.WorkerMinor >= protocol.WorkspaceFilesMinor && v.Model.WorkspaceID != ""
 	hasWork := len(domain.SessionWorks(detail)) > 0 || len(v.Model.DelegatedChildren(id)) > 0
+	hasArtideck := v.hasArtideckCapability(id)
 
 	var defaults []string
 	if hasWork && len(v.Model.InspectorLayout.Groups) == 0 && v.Model.InspectorLayout.Selected == "" {
@@ -53,6 +60,9 @@ func (v *View) unifiedInspectorViews(id string) ([]string, string) {
 			defaults = append(defaults, "tasks")
 		}
 		defaults = append(defaults, "terminal")
+		if hasArtideck {
+			defaults = append(defaults, "artideck")
+		}
 	} else {
 		defaults = []string{"changes"}
 		if hasFiles {
@@ -62,6 +72,9 @@ func (v *View) unifiedInspectorViews(id string) ([]string, string) {
 			defaults = append(defaults, "tasks")
 		}
 		defaults = append(defaults, "agents", "background", "terminal")
+		if hasArtideck {
+			defaults = append(defaults, "artideck")
+		}
 	}
 
 	ordered, selected := app.FlattenInspectorOrder(v.Model.InspectorLayout, defaults)
@@ -72,6 +85,9 @@ func (v *View) unifiedInspectorViews(id string) ([]string, string) {
 			continue
 		}
 		if k == "tasks" && !hasTasks && k != selected {
+			continue
+		}
+		if k == "artideck" && !hasArtideck && k != selected {
 			continue
 		}
 		visible = append(visible, k)
@@ -117,6 +133,10 @@ func (v *View) inspectorTabDot(t *n.Theme, id, kind string) (n.Color, bool, bool
 	case "terminal":
 		if v.hasRunningEmbeddedTerminal(id) {
 			return t.Success, true, true
+		}
+	case "artideck":
+		if c, ok := v.hasArtideckPendingBadge(id); ok {
+			return c, true, false
 		}
 	}
 	return n.Color{}, false, false
@@ -225,6 +245,8 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 					v.Model.Inspectors[id] = true
 					if kind == "terminal" {
 						v.ensureEmbeddedTerminalOpen(id)
+					} else if kind == "artideck" {
+						v.refreshArtideckLibrary(id)
 					}
 				}
 			}
@@ -504,6 +526,8 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 					v.sessionWorkBody(c, t, selectedKind, works, width)
 				case "terminal":
 					v.embeddedTerminalBody(c, t, id)
+				case "artideck":
+					v.artideckInspectorBody(c, t, id)
 				default:
 					var unused *app.InspectorLayout
 					v.inspectorPane(c, t, state, plan, "body-unified", selectedKind, nil, false, 0, width, &unused)

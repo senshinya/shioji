@@ -18,6 +18,7 @@ const (
 	welcomeSSH
 	welcomeAgents
 	welcomeAgentOptions
+	welcomeArtideck
 	welcomeWorkspace
 	welcomeImport
 	welcomeDone
@@ -144,15 +145,32 @@ func (v *View) welcomeSteps(c *n.Context, t *n.Theme, f *welcomeFlow, add bool) 
 	if f.step == welcomeAgents || f.step == welcomeAgentOptions {
 		index = 1
 	}
-	if f.step == welcomeWorkspace {
-		index = 2
-	}
-	if f.step == welcomeImport {
-		index = 3
-	}
+	hasArtideckStep := !add && f.key != "" && v.deviceState(f.key).WorkerMinor >= protocol.ArtideckMinor
 	labels := []string{"设备", "Agent", "工作区", "导入"}
-	if !add && f.step != welcomeImport && index >= 1 && f.key != "" && !v.welcomeSupportsImport(f.key) {
-		labels = labels[:3]
+	if hasArtideckStep {
+		labels = []string{"设备", "Agent", "Artideck", "工作区", "导入"}
+		if f.step == welcomeArtideck {
+			index = 2
+		}
+		if f.step == welcomeWorkspace {
+			index = 3
+		}
+		if f.step == welcomeImport {
+			index = 4
+		}
+		if f.step != welcomeImport && index >= 1 && !v.welcomeSupportsImport(f.key) {
+			labels = labels[:4]
+		}
+	} else {
+		if f.step == welcomeWorkspace {
+			index = 2
+		}
+		if f.step == welcomeImport {
+			index = 3
+		}
+		if !add && f.step != welcomeImport && index >= 1 && f.key != "" && !v.welcomeSupportsImport(f.key) {
+			labels = labels[:3]
+		}
 	}
 	if add {
 		labels = []string{"连接", "Agent"}
@@ -336,6 +354,8 @@ func (v *View) welcomePage(c *n.Context, t *n.Theme, f *welcomeFlow, step welcom
 		v.welcomeAgents(c, t, f, add)
 	case welcomeAgentOptions:
 		v.welcomeAgentOptions(c, t, f, add)
+	case welcomeArtideck:
+		v.welcomeArtideck(c, t, f)
 	case welcomeWorkspace:
 		v.welcomeWorkspace(c, t, f)
 	case welcomeImport:
@@ -725,7 +745,12 @@ func (v *View) admitWelcomeAgents(f *welcomeFlow) {
 		state := v.deviceState(key)
 		state.Readiness = result.Readiness
 		m.RefreshDevices()
-		v.welcomeStep(welcomeWorkspace, 1)
+		if state.WorkerMinor >= protocol.ArtideckMinor {
+			v.ensureArtideckStatusLoaded(key)
+			v.welcomeStep(welcomeArtideck, 1)
+		} else {
+			v.welcomeStep(welcomeWorkspace, 1)
+		}
 	}}) {
 		e.busy = false
 		e.error = "设备操作繁忙，请重试"
@@ -748,10 +773,12 @@ func (v *View) welcomeStage(c *n.Context, t *n.Theme, f *welcomeFlow, add bool) 
 			depth = 3
 		case welcomeAgents:
 			depth = 4
-		case welcomeAgentOptions, welcomeWorkspace:
+		case welcomeAgentOptions, welcomeArtideck:
 			depth = 5
-		case welcomeImport:
+		case welcomeWorkspace:
 			depth = 6
+		case welcomeImport:
+			depth = 7
 		}
 		configurationTabPanel(c.Key("welcome-page"), strconv.Itoa(int(f.step)), depth, configurationPanelFit, func() {
 			n.Column(c).FillWidth().PaddingX(8).Children(func() {

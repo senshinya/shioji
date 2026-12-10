@@ -1622,9 +1622,35 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 							}
 						}
 						var embedDelta float32
-						a.drawTranscriptMarkdown(row, parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
-							tail.draw(body, reply, options, state, &embedDelta)
-						}, &embedDelta)
+						var trailingArtideck []app.ArtideckLinkMatch
+						if blocks, trailing, hasInPlace := a.splitMobileArtideckBlocks(reply.Text, item.Final); hasInPlace {
+							trailingArtideck = trailing
+							ui.Column(row.Key("artideck-reply-blocks")).FillWidth().Gap(transcriptItemGap).Children(func() {
+								for bi, blk := range blocks {
+									if blk.Link != nil {
+										a.mobileArtideckCard(row, parent, session, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link)
+										continue
+									}
+									if bi == len(blocks)-1 {
+										seg := reply
+										seg.Text = blk.Markdown
+										a.drawTranscriptMarkdown(row.Key(fmt.Sprintf("md:%d", bi)), parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
+											tail.draw(body, seg, options, state, &embedDelta)
+										}, &embedDelta)
+									} else {
+										a.transcriptMarkdown(row.Key(fmt.Sprintf("md:%d", bi)), parent, session, blk.Markdown, float32(a.model.Preferences.ReplySize), mark)
+									}
+								}
+							})
+						} else {
+							trailingArtideck = trailing
+							a.drawTranscriptMarkdown(row, parent, session, float32(a.model.Preferences.ReplySize), mark, func(body *ui.Context, options *markdown.Options) {
+								tail.draw(body, reply, options, state, &embedDelta)
+							}, &embedDelta)
+						}
+						if len(trailingArtideck) > 0 {
+							a.mobileArtideckTrailingCards(row, parent, session, item.ID, trailingArtideck)
+						}
 					}
 					a.contentParts(row, parent, session, item.Parts)
 					for _, attachment := range item.Attachments {

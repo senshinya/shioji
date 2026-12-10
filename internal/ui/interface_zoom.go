@@ -43,6 +43,9 @@ func (v *View) syncInterfaceZoom(c *n.Context) {
 	zoom := v.Model.Preferences.InterfaceZoom
 	c.SetZoom(zoom)
 	v.imagePreviewScroll = nil
+	if root := v.splitRoot(); root.artideckStage != nil {
+		root.artideckStage.stageActive = false
+	}
 	c.OnScroll(func(ev n.InputEvent) bool {
 		if ev.Precise {
 			// Events use the last drawn frame's coordinates, even when
@@ -50,6 +53,9 @@ func (v *View) syncInterfaceZoom(c *n.Context) {
 			ev.DY *= zoom
 		}
 		if v.imagePreviewScroll != nil && v.imagePreviewScroll(ev) {
+			return true
+		}
+		if v.artideckOwnsScroll(ev) {
 			return true
 		}
 		return v.interfaceScroll(ev)

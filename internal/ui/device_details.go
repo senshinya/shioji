@@ -258,7 +258,13 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 			if state.WorkerMinor >= protocol.OrchestrationMinor {
 				tabs = append(tabs, configurationTabItem{ID: "team-skills", Label: "Team Skills"})
 			}
+			if state.WorkerMinor >= protocol.ArtideckMinor {
+				tabs = append(tabs, configurationTabItem{ID: "artideck", Label: "Artideck"})
+			}
 			if v.deviceTab == "team-skills" && state.WorkerMinor < protocol.OrchestrationMinor {
+				v.deviceTab = "settings"
+			}
+			if v.deviceTab == "artideck" && state.WorkerMinor < protocol.ArtideckMinor {
 				v.deviceTab = "settings"
 			}
 			n.Column(c).FillWidth().PaddingX(configurationInset).Children(func() {
@@ -277,6 +283,8 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 						if deviceTabAction(c.Key("new-team-skill"), "新建剧本").Disabled(!state.Connected || v.Controller == nil).Clicked() {
 							v.beginNewDeviceTeamSkill(key)
 						}
+					case "artideck":
+						v.deviceArtideckTabAction(c, key, state)
 					case "settings":
 						v.deviceRecheckAction(c.Key("recheck-device"), key, state, scene)
 					}
@@ -322,6 +330,10 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 						n.Column(c).FillWidth().Gap(configurationSectionGap).Children(func() {
 							if v.deviceTab == "agents" {
 								v.deviceAgents(c.Key("agents:"+key), t, key, state, agentState)
+								return
+							}
+							if v.deviceTab == "artideck" {
+								v.deviceArtideck(c.Key("artideck:"+key), t, key, state)
 								return
 							}
 

@@ -69,7 +69,7 @@ func (a *mobileApp) openDeviceTeamSkills(parent *mygo.Window) {
 		skills.harness = agent.ID
 		skills.view(a, c, w, agent, nil, false)
 	})
-	a.push(parent, w)
+	a.pushNativePage(parent, w, nativePageOptions{})
 }
 
 func (s *mobileManagedSkills) currentScope(a *mobileApp, agent domain.HarnessInfo) mobileSkillScope {

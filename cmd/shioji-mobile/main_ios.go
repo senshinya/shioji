@@ -171,6 +171,7 @@ type mobileApp struct {
 	agentSignIns            map[string]*mobileAgentSignIn
 	agentSettingsDrafts     map[[2]string]*mobileAgentSettingsDraft
 	mcpDrafts               map[[2]string]*mobileToolEditor
+	artideck                *mobileArtideckState
 	hookReceipts            map[mobileHookSlot]*mobileHookReceipts
 	compactions             map[app.WorkKey]*mobileCompaction
 	sessionStops            map[app.WorkKey]*mobileSessionStop

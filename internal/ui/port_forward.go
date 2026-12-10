@@ -235,6 +235,9 @@ func (v *View) quickPorts(c *n.Context, t *n.Theme) {
 				if menu.Item("打开").Disabled(item.State != "available").Chosen() {
 					v.forwardAction("open", item, openForwardURL)
 				}
+				if menu.Item("以 Artideck 标注预览").Disabled(item.State != "available").Chosen() {
+					v.openArtideckPreviewForPort(item)
+				}
 				if menu.Item("复制本机地址").Chosen() {
 					c.WriteClipboard(item.LocalAddress())
 				}

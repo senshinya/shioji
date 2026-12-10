@@ -125,6 +125,11 @@ func (a *mobileApp) drawDeviceDetailBody(c *ui.Context, parent *mygo.Window) {
 			a.openDeviceTeamSkills(parent)
 		})
 	}
+	if a.model.WorkerMinor >= protocol.ArtideckMinor {
+		mobileRow(c, "Artideck", "", "", layersSymbol, func() {
+			a.openDeviceArtideck(parent)
+		})
+	}
 	mobileGroupHeading(c, "工作区")
 	for _, workspace := range a.model.Snapshot.Workspaces {
 		if workspace.Archived {
@@ -929,7 +934,7 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 									if onReturn != nil {
 										onReturn()
 									}
-									a.popPage(w)
+									w.Pop()
 									return nil
 								}))
 							}).Grow(1).Disabled(blocked || authBusy)

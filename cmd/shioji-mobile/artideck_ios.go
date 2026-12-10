@@ -1,0 +1,907 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/jpeg"
+	_ "image/png"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	xdraw "golang.org/x/image/draw"
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/protocol"
+	uiassets "shioji/internal/ui/assets"
+)
+
+type mobileArtideckThumb struct {
+	loading   bool
+	loaded    bool
+	lightJPEG string
+	darkJPEG  string
+}
+
+type mobileArtideckState struct {
+	epoch         string
+	loaded        bool
+	loading       bool
+	installing    bool
+	busy          bool
+	status        protocol.ArtideckStatus
+	mode          string // "仅 Artifacts" or "完整工作流"
+	error         string
+	notice        string
+	listLoaded    bool
+	listLoading   bool
+	listWorkspace string
+	items         []protocol.ArtideckArtifact
+	previews      map[string]ui.ImageSource
+	thumbs        map[string]*mobileArtideckThumb
+	snapMu        sync.Mutex
+	snapshots     map[string]ui.ImageSource
+	previewMode   bool
+	previewURL    string
+}
+
+func (a *mobileApp) artideckState() *mobileArtideckState {
+	if a.artideck == nil {
+		a.artideck = &mobileArtideckState{mode: "仅 Artifacts"}
+	}
+	if !a.artideck.previewMode && a.model.ConnectionEpoch != "" && a.artideck.epoch != a.model.ConnectionEpoch {
+		a.artideck.epoch = a.model.ConnectionEpoch
+		a.artideck.loaded = false
+		a.artideck.loading = false
+		a.artideck.listLoaded = false
+		a.artideck.listLoading = false
+		a.artideck.error = ""
+	}
+	return a.artideck
+}
+
+func (st *mobileArtideckState) decodeBase64(key, b64 string) ui.ImageSource {
+	if b64 == "" {
+		return nil
+	}
+	if st.previews == nil {
+		st.previews = map[string]ui.ImageSource{}
+	}
+	if cached, ok := st.previews[key]; ok {
+		return cached
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		st.previews[key] = nil
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		st.previews[key] = nil
+		return nil
+	}
+	b := img.Bounds()
+	nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(nrgba, nrgba.Bounds(), img, b.Min, draw.Src)
+	src := ui.NewBitmap(nrgba)
+	st.previews[key] = src
+	return src
+}
+
+func (a *mobileApp) resolveMobileArtideckThumb(workspaceID string, lk app.ArtideckLinkMatch, meta *protocol.ArtideckArtifact, dark bool) ui.ImageSource {
+	st := a.artideckState()
+	if st.previewMode && lk.Kind == "artboard" {
+		return uiassets.ArtideckShowcaseImage("artboard", dark)
+	}
+	mode := "light"
+	if dark {
+		mode = "dark"
+	}
+	snapKey := lk.Path + "|" + mode
+	st.snapMu.Lock()
+	if img := st.snapshots[snapKey]; img != nil {
+		st.snapMu.Unlock()
+		return img
+	}
+	st.snapMu.Unlock()
+
+	if !lk.Cloud && lk.Path != "" {
+		if st.thumbs == nil {
+			st.thumbs = map[string]*mobileArtideckThumb{}
+		}
+		ts := st.thumbs[lk.Path]
+		if ts == nil {
+			ts = &mobileArtideckThumb{}
+			st.thumbs[lk.Path] = ts
+		}
+		if !ts.loaded && !ts.loading && !st.previewMode && a.controller != nil && a.model.Connected && a.model.WorkerMinor >= protocol.ArtideckMinor {
+			ts.loading = true
+			epoch := a.model.ConnectionEpoch
+			artifact := ""
+			if meta != nil {
+				artifact = meta.Artifact
+			}
+			if !a.controller.Do(app.Job{
+				ConnectionID: a.model.ActiveConnection,
+				Method:       "artideck.thumbnail",
+				Input: protocol.ArtideckThumbQuery{
+					WorkspaceID: workspaceID,
+					Artifact:    artifact,
+					Path:        lk.Path,
+				},
+				Apply: func(_ *app.Model, body json.RawMessage, err error) {
+					if a.model.ConnectionEpoch != epoch {
+						return
+					}
+					ts.loading = false
+					ts.loaded = true
+					if err == nil {
+						var res protocol.ArtideckThumbResult
+						if json.Unmarshal(body, &res) == nil {
+							ts.lightJPEG = res.LightJPEG
+							ts.darkJPEG = res.DarkJPEG
+						}
+					}
+					a.refresh()
+				},
+			}) {
+				ts.loading = false
+			}
+		}
+		b64 := ts.lightJPEG
+		if dark && ts.darkJPEG != "" {
+			b64 = ts.darkJPEG
+		}
+		if b64 != "" {
+			if bmp := st.decodeBase64("hub|"+lk.Path+"|"+mode, b64); bmp != nil {
+				return bmp
+			}
+		}
+	}
+	if meta != nil && meta.PreviewJPEG != "" {
+		return st.decodeBase64(meta.Artifact+"|"+meta.ModifiedAt, meta.PreviewJPEG)
+	}
+	return nil
+}
+
+func (a *mobileApp) refreshMobileArtideckStatus(w *mygo.Window) {
+	st := a.artideckState()
+	if st.previewMode || st.loading || a.controller == nil || !a.model.Connected || a.model.WorkerMinor < protocol.ArtideckMinor {
+		return
+	}
+	epoch := a.model.ConnectionEpoch
+	st.loading = true
+	st.error = ""
+	if !a.controller.Do(app.Job{
+		ConnectionID: a.model.ActiveConnection,
+		Method:       "artideck.status",
+		Apply: func(_ *app.Model, body json.RawMessage, err error) {
+			if a.model.ConnectionEpoch != epoch {
+				return
+			}
+			st.loading = false
+			st.loaded = true
+			if err != nil {
+				st.error = err.Error()
+			} else {
+				var res protocol.ArtideckStatus
+				if json.Unmarshal(body, &res) == nil {
+					st.status = res
+				}
+			}
+			if w != nil {
+				w.Invalidate()
+			}
+		},
+	}) {
+		st.loading = false
+	}
+}
+
+func (a *mobileApp) ensureMobileArtideckList(workspaceID string) {
+	st := a.artideckState()
+	if st.previewMode || st.listLoading || a.controller == nil || !a.model.Connected || a.model.WorkerMinor < protocol.ArtideckMinor {
+		return
+	}
+	if st.listLoaded && st.listWorkspace == workspaceID {
+		return
+	}
+	epoch := a.model.ConnectionEpoch
+	st.listLoading = true
+	st.listWorkspace = workspaceID
+	if !a.controller.Do(app.Job{
+		ConnectionID: a.model.ActiveConnection,
+		Method:       "artideck.list",
+		Input:        protocol.ArtideckListQuery{WorkspaceID: workspaceID},
+		Apply: func(_ *app.Model, body json.RawMessage, err error) {
+			if a.model.ConnectionEpoch != epoch {
+				return
+			}
+			st.listLoading = false
+			st.listLoaded = true
+			if err == nil {
+				var res protocol.ArtideckListResult
+				if json.Unmarshal(body, &res) == nil {
+					st.items = res.Items
+				}
+			}
+			a.refresh()
+		},
+	}) {
+		st.listLoading = false
+	}
+}
+
+func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
+	st := a.artideckState()
+	if st.previewMode {
+		if st.installing {
+			return
+		}
+		st.installing = true
+		st.error = ""
+		st.notice = ""
+		if w != nil {
+			w.Invalidate()
+		}
+		go func() {
+			time.Sleep(1100 * time.Millisecond)
+			mygo.RunOnMain(func() {
+				st.installing = false
+				st.status = protocol.ArtideckStatus{
+					Installed:     true,
+					CLIVersion:    "1.120.4",
+					NodeVersion:   "v22.14.0",
+					NodeOK:        true,
+					HubRunning:    true,
+					HubPort:       27319,
+					HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+				}
+				st.notice = "Artideck 安装完成"
+				if w != nil {
+					w.Invalidate()
+				}
+			})
+		}()
+		return
+	}
+	if st.installing || st.busy || a.controller == nil || !a.model.Connected {
+		return
+	}
+	epoch := a.model.ConnectionEpoch
+	st.installing = true
+	st.error = ""
+	st.notice = ""
+	mode := "artifacts"
+	if st.mode == "完整工作流" {
+		mode = "full"
+	}
+	if !a.controller.Do(app.Job{
+		ConnectionID: a.model.ActiveConnection,
+		Method:       "artideck.install",
+		Input: protocol.ArtideckInstallInput{
+			Mode:   mode,
+			Update: update,
+		},
+		Apply: func(_ *app.Model, body json.RawMessage, err error) {
+			if a.model.ConnectionEpoch != epoch {
+				return
+			}
+			st.installing = false
+			st.loaded = true
+			var res protocol.ArtideckInstallResult
+			if len(body) > 0 && json.Unmarshal(body, &res) == nil {
+				st.status = res.Status
+			}
+			if err != nil {
+				st.error = err.Error()
+			} else if update {
+				st.notice = "Artideck 已更新"
+			} else {
+				st.notice = "Artideck 安装完成"
+			}
+			if w != nil {
+				w.Invalidate()
+			}
+		},
+	}) {
+		st.installing = false
+		st.error = "设备操作繁忙，请重试"
+	}
+}
+
+func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
+	st := a.artideckState()
+	if st.previewMode {
+		st.status.AutoPublish = on
+		if w != nil {
+			w.Invalidate()
+		}
+		return
+	}
+	if st.busy || a.controller == nil || !a.model.Connected {
+		return
+	}
+	epoch := a.model.ConnectionEpoch
+	st.busy = true
+	st.error = ""
+	if !a.controller.Do(app.Job{
+		ConnectionID: a.model.ActiveConnection,
+		Method:       "artideck.config",
+		Input:        protocol.ArtideckConfigInput{AutoPublish: &on},
+		Apply: func(_ *app.Model, body json.RawMessage, err error) {
+			if a.model.ConnectionEpoch != epoch {
+				return
+			}
+			st.busy = false
+			if err != nil {
+				st.error = err.Error()
+			} else {
+				var res protocol.ArtideckStatus
+				if json.Unmarshal(body, &res) == nil {
+					st.status = res
+				}
+			}
+			if w != nil {
+				w.Invalidate()
+			}
+		},
+	}) {
+		st.busy = false
+	}
+}
+
+func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
+	var w *mygo.Window
+	w = a.page("Artideck", func(c *ui.Context) {
+		st := a.artideckState()
+		if !st.loaded && !st.loading {
+			a.refreshMobileArtideckStatus(w)
+		}
+		var footer func()
+		if !(st.loading && !st.loaded) {
+			if !st.status.Installed {
+				label := "一键安装 Artideck"
+				if st.installing {
+					label = "正在安装…"
+				}
+				footer = func() {
+					primaryAction(c, label, func() {
+						a.installMobileArtideck(w, false)
+					}).Disabled((!a.model.Connected && !st.previewMode) || st.installing || (st.loaded && !st.status.NodeOK))
+				}
+			} else {
+				updateLabel := "检查更新"
+				if st.installing {
+					updateLabel = "更新中…"
+				}
+				recheckLabel := "重新检测"
+				if st.loading {
+					recheckLabel = "检测中…"
+				}
+				footer = func() {
+					ui.Row(c).FillWidth().Gap(8).Children(func() {
+						secondaryAction(c, recheckLabel, func() {
+							a.refreshMobileArtideckStatus(w)
+						}).Grow(1).Disabled(st.loading || st.installing)
+						primaryAction(c, updateLabel, func() {
+							a.installMobileArtideck(w, true)
+						}).Grow(1).Disabled(st.installing || (!a.model.Connected && !st.previewMode))
+					})
+				}
+			}
+		}
+		mobilePageWithFooter(c, func() {
+			mobilePageContext(c, a.deviceName())
+			if st.error != "" {
+				mobileMessage(c, st.error)
+			}
+			if st.notice != "" {
+				mobileMessage(c, st.notice)
+			}
+			if st.loading && !st.loaded {
+				mobileMessage(c, "正在检测 Artideck 状态…")
+				return
+			}
+			if !st.status.Installed {
+				mobileGroupHeading(c, "尚未安装 Artideck")
+				mobileMessage(c, "建议安装以开启端内画板、设计文档与验收能力，所有产物保留在目标设备本地。")
+				mobileSegments(c, []mobileSegment{{title: "仅 Artifacts"}, {title: "完整工作流"}}, st.mode, func(next string) {
+					st.mode = next
+					if w != nil {
+						w.Invalidate()
+					}
+				})
+				envText := "未检测到 Node.js（需要 ≥ 20.12）"
+				if st.status.NodeVersion != "" {
+					envText = "Node.js " + st.status.NodeVersion
+				}
+				mobileMetadataField(c, "运行环境", envText, "")
+				return
+			}
+
+			ver := st.status.CLIVersion
+			if ver == "" {
+				ver = "已安装"
+			} else if !strings.HasPrefix(ver, "v") {
+				ver = "v" + ver
+			}
+			hubText := "未启动"
+			if st.status.HubRunning {
+				hubText = "运行中"
+			}
+			hooks := "未检测到 Hook"
+			if len(st.status.HookHarnesses) > 0 {
+				hooks = strings.Join(st.status.HookHarnesses, " · ")
+			}
+			mobileMetadataField(c, "版本", ver, "")
+			mobileMetadataField(c, "本地服务", hubText, "")
+			mobileMetadataField(c, "回调接入", hooks, "")
+			autoPub := st.status.AutoPublish
+			mobileToggle(c, "自动发布到 Cloud", &autoPub, func() {
+				a.setMobileArtideckAutoPublish(w, autoPub)
+			})
+		}, footer)
+	})
+	a.pushNativePage(parent, w, nativePageOptions{})
+}
+
+func mobileArtideckKindLabel(kind string) string {
+	switch kind {
+	case "artboard":
+		return "画板"
+	case "document":
+		return "文档"
+	case "verify":
+		return "验收"
+	case "whiteboard":
+		return "白板"
+	case "html":
+		return "HTML"
+	case "slides":
+		return "演示"
+	case "report":
+		return "报告"
+	case "storyboard":
+		return "分镜"
+	case "preview":
+		return "预览"
+	default:
+		return kind
+	}
+}
+
+// splitMobileArtideckBlocks splits a reply into ordered Markdown segments and
+// standalone Artideck link blocks (in-place card replacement, O(N) non-blocking).
+func (a *mobileApp) splitMobileArtideckBlocks(text string, final bool) ([]app.ArtideckReplyBlock, []app.ArtideckLinkMatch, bool) {
+	if text == "" || a.model.WorkerMinor < protocol.ArtideckMinor {
+		return nil, nil, false
+	}
+	st := a.artideckState()
+	if st.loaded && !st.status.Installed {
+		return nil, nil, false
+	}
+	blocks, trailing := app.SplitArtideckReply(text, final, st.status)
+	hasInPlace := false
+	for _, blk := range blocks {
+		if blk.Link != nil {
+			hasInPlace = true
+			break
+		}
+	}
+	return blocks, trailing, hasInPlace
+}
+
+// mobileArtideckCard renders one Plan A Artideck card (Hero Preview Card or
+// compact Document summary card) with zero extra outer margins so the parent
+// transcript container owns the uniform transcriptItemGap rhythm.
+func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, session domain.Session, slotKey string, lk app.ArtideckLinkMatch) {
+	if parent == nil {
+		return
+	}
+	st := a.artideckState()
+	a.ensureMobileArtideckList(session.WorkspaceID)
+	p := palette(c)
+	dark := c.Theme().Dark
+
+	var meta *protocol.ArtideckArtifact
+	for i := range st.items {
+		it := &st.items[i]
+		if it.ArtifactID == lk.ArtifactID || it.Path == lk.Path {
+			meta = it
+			break
+		}
+	}
+	title := lk.Kind + "/" + lk.ArtifactID
+	subtitle := lk.DisplayURL
+	summary := ""
+	checkLabel := ""
+	var badgeParts []string
+	var thumb ui.ImageSource
+	if meta != nil {
+		if meta.Title != "" {
+			title = meta.Title
+		}
+		subtitle = meta.Artifact
+		if len(meta.Pages) > 0 && meta.BoardCount > 0 {
+			subtitle = fmt.Sprintf("%s · %d 页 · %d 项", mobileArtideckKindLabel(lk.Kind), len(meta.Pages), meta.BoardCount)
+		} else if meta.BoardCount > 0 {
+			subtitle = fmt.Sprintf("%s · %d 项", mobileArtideckKindLabel(lk.Kind), meta.BoardCount)
+		}
+		summary = meta.Summary
+		if meta.CheckState == "clean" {
+			checkLabel = "CLEAN"
+		}
+		if meta.PendingChoices > 0 {
+			badgeParts = append(badgeParts, fmt.Sprintf("%d 待选", meta.PendingChoices))
+		}
+		if meta.PendingVerify > 0 {
+			badgeParts = append(badgeParts, fmt.Sprintf("%d 待验", meta.PendingVerify))
+		}
+		if meta.UnreadComments > 0 {
+			badgeParts = append(badgeParts, fmt.Sprintf("%d 评论", meta.UnreadComments))
+		}
+	}
+	thumb = a.resolveMobileArtideckThumb(session.WorkspaceID, lk, meta, dark)
+	badge := strings.Join(badgeParts, " · ")
+
+	openCard := func() {
+		if st.previewMode && st.previewURL != "" {
+			a.openMobileArtideckWebPage(parent, title, st.previewURL, session.WorkspaceID, lk.Path, lk.Page)
+			return
+		}
+		if lk.Cloud {
+			a.openMobileArtideckWebPage(parent, title, lk.DisplayURL, "", "", "")
+			return
+		}
+		a.openMobileArtideckWebPage(parent, title, "", session.WorkspaceID, lk.Path, lk.Page)
+	}
+
+	btn := ui.ButtonBase(c.Key("m-art-card:"+slotKey)).FillWidth().MaxWidth(440).Radius(12).
+		Background(p.panel).Border(1, p.line).Clip().Label("打开 " + title)
+	applyButtonPress(btn)
+	btn.Children(func() {
+		ui.Column(c).FillWidth().Children(func() {
+			if thumb != nil {
+				ui.Box(c.Key("m-hero")).FillWidth().Height(156).Background(p.inset).
+					BorderWidth(0, 0, 1, 0).BorderColor(p.line).Clip().Children(func() {
+					ui.Image(c.Key("m-hero-img"), thumb).Fill().Fit(ui.Cover)
+				})
+				ui.Column(c.Key("m-hero-foot")).FillWidth().Padding(12, 14).Gap(4).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+						ui.Text(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+						ui.Text(c, "›").FontSize(15).TextColor(p.secondary).Shrink(0)
+					})
+					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Children(func() {
+						ui.Text(c, subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine()
+						if checkLabel != "" {
+							ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(p.active).SingleLine()
+						}
+						if badge != "" {
+							ui.Text(c, badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).SingleLine()
+						}
+					})
+				})
+				return
+			}
+
+			ui.Column(c.Key("m-doc-card")).FillWidth().Padding(12, 14).Gap(5).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+					ui.Text(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+					ui.Text(c, mobileArtideckKindLabel(lk.Kind)+" ›").FontSize(12).TextColor(p.secondary).Shrink(0)
+				})
+				if summary != "" {
+					ui.Text(c, summary).FillWidth().FontSize(12.5).FixedLineHeight(18).TextColor(p.secondary)
+				}
+				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Children(func() {
+					ui.Text(c, subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+					if checkLabel != "" {
+						ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(p.active).Shrink(0)
+					}
+					if badge != "" {
+						ui.Text(c, badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).Shrink(0)
+					}
+				})
+			})
+		})
+	})
+	if btn.Clicked() {
+		openCard()
+	}
+}
+
+func (a *mobileApp) mobileArtideckTrailingCards(c *ui.Context, parent *mygo.Window, session domain.Session, itemID string, links []app.ArtideckLinkMatch) {
+	if parent == nil || len(links) == 0 {
+		return
+	}
+	ui.Column(c.Key("mobile-artideck-trailing:"+itemID)).FillWidth().Gap(transcriptItemGap).Margin(transcriptItemGap, 0, 0).Children(func() {
+		for _, lk := range links {
+			a.mobileArtideckCard(c, parent, session, itemID+":trail:"+lk.Kind+":"+lk.ArtifactID, lk)
+		}
+	})
+}
+
+// tryOpenMobileArtideckLink intercepts recognized Artideck URLs in mobile
+// conversations and opens them inside a native WKWebView routed through the
+// owning Mac's encrypted loopback tunnel (no Artideck Cloud required).
+func (a *mobileApp) tryOpenMobileArtideckLink(parent *mygo.Window, source domain.Session, dest string) bool {
+	if a.model.WorkerMinor < protocol.ArtideckMinor {
+		return false
+	}
+	st := a.artideckState()
+	match, ok := app.MatchArtideckLink(dest, st.status)
+	if !ok {
+		return false
+	}
+	if st.previewMode && st.previewURL != "" {
+		a.openMobileArtideckWebPage(parent, "Shioji × Artideck 深度整合方案", st.previewURL, source.WorkspaceID, match.Path, match.Page)
+		return true
+	}
+	if match.Cloud {
+		a.openMobileArtideckWebPage(parent, "Artideck", match.DisplayURL, "", "", "")
+		return true
+	}
+	a.openMobileArtideckWebPage(parent, match.Kind+"/"+match.ArtifactID, "", source.WorkspaceID, match.Path, match.Page)
+	return true
+}
+
+func (a *mobileApp) openMobileArtideckWebPage(parent *mygo.Window, title, directURL, workspaceID, path, page string) {
+	proxyURL := directURL
+	loading := directURL == ""
+	errText := ""
+	var wv *mygo.WebView
+	var loadedURL string
+
+	var w *mygo.Window
+	snapTaken := false
+	w = a.page(title, func(c *ui.Context) {
+		dark := c.Theme().Dark
+		ui.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
+			if errText != "" {
+				mobileMessage(c, errText)
+				return
+			}
+			if loading {
+				mobileMessage(c, "正在通过安全隧道连接目标 Mac 的 Artideck…")
+				return
+			}
+			if proxyURL == "" {
+				mobileMessage(c, "无法解析 Artideck 地址")
+				return
+			}
+			if w != nil && wv == nil {
+				created, err := w.NewWebView(mygo.WebViewOptions{
+					URL: proxyURL,
+					Page: mygo.PageOptions{
+						Untrusted: true,
+					},
+				})
+				if err != nil {
+					errText = "无法创建内嵌视图：" + err.Error()
+					return
+				}
+				wv = created
+				loadedURL = proxyURL
+				if !snapTaken && path != "" {
+					snapTaken = true
+					capturedWV := created
+					st := a.artideckState()
+					mode := "light"
+					if dark {
+						mode = "dark"
+					}
+					go func() {
+						time.Sleep(1800 * time.Millisecond)
+						if wv != capturedWV {
+							return
+						}
+						pngBytes, err := capturedWV.CapturePage()
+						if err != nil || len(pngBytes) == 0 {
+							return
+						}
+						src, _, err := image.Decode(bytes.NewReader(pngBytes))
+						if err != nil {
+							return
+						}
+						b := src.Bounds()
+						if b.Dx() <= 0 || b.Dy() <= 0 {
+							return
+						}
+						tw, th := b.Dx(), b.Dy()
+						if tw > 560 {
+							th = max(1, th*560/tw)
+							tw = 560
+						}
+						dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
+						xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+						bmp := ui.NewBitmap(dst)
+						st.snapMu.Lock()
+						if st.snapshots == nil {
+							st.snapshots = map[string]ui.ImageSource{}
+						}
+						st.snapshots[path+"|"+mode] = bmp
+						st.snapMu.Unlock()
+						mygo.RunOnMain(a.refresh)
+					}()
+				}
+			} else if wv != nil && loadedURL != proxyURL {
+				wv.Page().LoadURL(proxyURL)
+				loadedURL = proxyURL
+			}
+			if wv != nil {
+				ui.WebView(c.Key("mobile-artideck-wv"), wv).FillWidth().FillHeight().Grow(1).MinHeight(0)
+			}
+		})
+	})
+	w.OnClosed(func() {
+		if wv != nil {
+			wv.Destroy()
+			wv = nil
+		}
+	})
+	a.pushNativePage(parent, w, nativePageOptions{})
+
+	if directURL == "" && a.controller != nil {
+		epoch := a.model.ConnectionEpoch
+		a.controller.Do(app.Job{
+			ConnectionID: a.model.ActiveConnection,
+			Method:       "$artideck.open",
+			Input: app.ArtideckOpenInput{
+				ConnectionID: a.model.ActiveConnection,
+				DeviceID:     a.model.Snapshot.DeviceID,
+				WorkspaceID:  workspaceID,
+				Path:         path,
+				Page:         page,
+			},
+			Apply: func(_ *app.Model, body json.RawMessage, err error) {
+				if a.model.ConnectionEpoch != epoch {
+					return
+				}
+				loading = false
+				if err != nil {
+					errText = err.Error()
+				} else {
+					var res app.ArtideckOpenResult
+					if json.Unmarshal(body, &res) == nil {
+						proxyURL = res.ProxyURL
+					}
+				}
+				if w != nil {
+					w.Invalidate()
+				}
+			},
+		})
+	}
+}
+
+func (a *mobileApp) openArtideckPreviewBoard(board string) bool {
+	if !strings.HasPrefix(board, "artideck-") {
+		return false
+	}
+	a.previewDeviceName = "Mac Studio"
+	m := a.model
+	m.Connected = true
+	m.WorkerMinor = protocol.ArtideckMinor
+	m.Snapshot.DeviceID = "mac-studio"
+	ws := domain.Workspace{
+		ID:       "ws-artideck",
+		DeviceID: "mac-studio",
+		Name:     "shioji",
+		Folders:  []string{"/Users/developer/shioji"},
+		Revision: 1,
+	}
+	m.Snapshot.Workspaces = []domain.Workspace{ws}
+	m.WorkspaceID = ws.ID
+	m.Readiness = domain.Readiness{
+		State:       domain.RuntimeReady,
+		HarnessID:   "claude",
+		Models:      []domain.Model{{ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5", Default: true}},
+		Permissions: []string{"read-only", "default", "auto-approve", "yolo"},
+	}
+
+	st := a.artideckState()
+	st.previewMode = true
+	st.loaded = true
+	st.listLoaded = true
+	st.listWorkspace = ws.ID
+	st.previewURL = strings.TrimSpace(os.Getenv("SHIOJI_ARTIDECK_PREVIEW_URL"))
+	if st.previewURL == "" {
+		st.previewURL = "data:text/html;charset=utf-8," + strings.ReplaceAll(mobileArtideckDemoHTML, " ", "%20")
+	}
+
+	st.items = []protocol.ArtideckArtifact{
+		{
+			Artifact:       "artboard/shioji-artideck-integration",
+			Type:           "artboard",
+			Slug:           "shioji-artideck-integration",
+			ArtifactID:     "3VZr10mi5ZVmvEYYT4ABC",
+			Title:          "Shioji × Artideck 深度整合方案",
+			Summary:        "覆盖 8 类产物嵌入矩阵、跨设备环回隧道、端内 WKWebView 与分期路线图。",
+			Path:           "/artboard/3VZr10mi5ZVmvEYYT4ABC",
+			BoardCount:     38,
+			CheckState:     "clean",
+			PendingChoices: 2,
+			UnreadComments: 3,
+			Pages: []protocol.ArtideckPageRef{
+				{ID: "overview", Name: "总览与架构"},
+				{ID: "desktop", Name: "macOS 嵌入方案"},
+				{ID: "mobile", Name: "iOS / iPadOS"},
+				{ID: "roadmap", Name: "分期计划与边界"},
+				{ID: "verify", Name: "Verify"},
+			},
+		},
+		{
+			Artifact:       "document/tunnel-callback-spec",
+			Type:           "document",
+			Slug:           "tunnel-callback-spec",
+			ArtifactID:     "DOC99",
+			Title:          "远端环回隧道与回调规格",
+			Summary:        "控制端在 127.0.0.1 分配随机环回端口并经 SSH / Tailnet 透明转发，自动注入鉴权密钥。",
+			Path:           "/document/DOC99",
+			CheckState:     "clean",
+			UnreadComments: 2,
+		},
+	}
+
+	switch board {
+	case "artideck-device-uninstalled":
+		st.status = protocol.ArtideckStatus{Installed: false, NodeVersion: "v22.14.0", NodeOK: true}
+		a.openDeviceArtideck(a.home)
+	case "artideck-device-installed":
+		st.status = protocol.ArtideckStatus{
+			Installed:     true,
+			CLIVersion:    "1.120.4",
+			NodeVersion:   "v22.14.0",
+			NodeOK:        true,
+			HubRunning:    true,
+			HubPort:       27319,
+			HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+		}
+		a.openDeviceArtideck(a.home)
+	default: // "artideck-chat"
+		st.status = protocol.ArtideckStatus{
+			Installed:     true,
+			CLIVersion:    "1.120.4",
+			NodeVersion:   "v22.14.0",
+			NodeOK:        true,
+			HubRunning:    true,
+			HubPort:       27319,
+			HubURLHost:    "10.75.224.28",
+			HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
+		}
+		now := time.Now().UTC()
+		started := now.Add(-18 * time.Second)
+		sess := domain.Session{
+			ID:          "ses-artideck-ios",
+			WorkspaceID: ws.ID,
+			Title:       "深度整合 Artideck 方案",
+			HarnessID:   "claude",
+			Status:      domain.ExecutionCompleted,
+			GitBranch:   "main",
+			Context:     domain.LaunchContext{DeviceID: "mac-studio", CWD: ws.Folders[0], Branch: "main"},
+			Config:      domain.RunConfig{Model: "claude-sonnet-5-5", Permission: "default"},
+		}
+		m.Snapshot.Sessions = []domain.Session{sess}
+		m.SessionID = sess.ID
+		m.Details[sess.ID] = domain.SessionDetail{
+			Session:       sess,
+			HistoryLoaded: true,
+			Turns:         []domain.Turn{{ID: "t-1", Order: 1, Status: "completed", StartedAt: &started, CompletedAt: &now}},
+			Items: []domain.Item{
+				{ID: "u-1", TurnID: "t-1", Order: 1, Kind: "user", Final: true, Text: "把画板和隧道规格文档发我，我在手机上点选确认。"},
+				{ID: "a-1", TurnID: "t-1", Order: 2, Kind: "assistant", Final: true, Text: "画板与文档均已就绪，点击卡片即可经 Tailnet 隧道免上云直连审阅：\n\nhttp://10.75.224.28:27319/artboard/3VZr10mi5ZVmvEYYT4ABC?key=secret\nhttp://10.75.224.28:27319/document/DOC99?key=secret"},
+			},
+		}
+		a.openSession(sess.ID)
+	}
+	return true
+}
+
+const mobileArtideckDemoHTML = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:20px;font-family:-apple-system,sans-serif;background:#fff;color:#1c1c1c}@media(prefers-color-scheme:dark){body{background:#111113;color:#e9e9e9}.card{background:#1c1c1f;border-color:#2e2e32}}.card{border:1px solid #e3e3e3;border-radius:12px;padding:16px;margin-bottom:12px;background:#f7f7f8}.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:#eef7f1;color:#166534;margin-bottom:8px}h2{margin:0 0 8px;font-size:17px}p{margin:0;font-size:14px;line-height:1.5;opacity:.8}</style></head><body><div class="tag">127.0.0.1 安全隧道 · 免上云</div><div class="card"><h2>方案 A · 画廊封面卡（已选定）</h2><p>顶部全宽 16:7 封面图 + 极简 2 行底栏，评论与提交直接经目标 Mac Worker 唤醒会话。</p></div><div class="card"><h2>方案 B · 极简横条名片</h2><p>单行低占位预览，适合超长对话流。</p></div></body></html>`
