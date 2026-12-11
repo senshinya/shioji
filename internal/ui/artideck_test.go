@@ -3,7 +3,11 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -276,13 +280,13 @@ func TestArtideckInlineCardAndInspectorStageMode(t *testing.T) {
 		t.Fatalf("expected inline Artideck card to omit bottom page tab row, got texts: %v", ui.Texts())
 	}
 
-	// Clicking the main card surface opens the Artboard in wide Stage Mode via $artideck.open.
+	// Clicking the main card surface opens the Artboard in Stage Mode via $artideck.open.
 	if err := ui.Click("打开 Shioji × Artideck 深度整合方案"); err != nil {
 		t.Fatalf("click main Artideck card failed: %v", err)
 	}
 	ui.Frame()
-	if !m.Inspectors[m.SessionID] || !v.inspectorWide {
-		t.Fatalf("expected inspector open + wide Stage Mode, got open=%v wide=%v", m.Inspectors[m.SessionID], v.inspectorWide)
+	if !m.Inspectors[m.SessionID] || !v.artideckStageOpen(m.SessionID) || v.inspectorWide {
+		t.Fatalf("expected inspector open in default Stage Mode (not full-cover maximized), got open=%v stageOpen=%v wide=%v", m.Inspectors[m.SessionID], v.artideckStageOpen(m.SessionID), v.inspectorWide)
 	}
 	openJob := welcomeJob(t, c, "$artideck.open")
 	resBody, _ := json.Marshal(app.ArtideckOpenResult{
@@ -351,13 +355,13 @@ func TestArtideckLibraryFiltersByTypeModuleAndOpensArtifact(t *testing.T) {
 		t.Fatalf("expected pending filter to keep only Alpha Artboard, got texts: %v", ui.Texts())
 	}
 
-	// Click Alpha Artboard -> opens in wide Stage Mode via $artideck.open.
+	// Click Alpha Artboard -> opens in Stage Mode via $artideck.open.
 	if err := ui.Click("打开产物：Alpha Artboard"); err != nil {
 		t.Fatalf("click Alpha Artboard failed: %v", err)
 	}
 	ui.Frame()
-	if !v.inspectorWide {
-		t.Fatal("expected wide Stage Mode when opening an Artboard")
+	if !v.artideckStageOpen(m.SessionID) || v.inspectorWide {
+		t.Fatalf("expected default Stage Mode when opening an Artboard, got stageOpen=%v wide=%v", v.artideckStageOpen(m.SessionID), v.inspectorWide)
 	}
 	_ = welcomeJob(t, c, "$artideck.open")
 }
@@ -943,5 +947,347 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	ui3.Frame()
 	if ui3.HasText("此设备尚未安装 Artideck") || !v3.hasArtideckCapability("s") {
 		t.Fatalf("failed lazy status check must not hide inspector or claim uninstalled: %v", ui3.Texts())
+	}
+}
+
+func TestArtideckStageDefaultMinWidthMaximizeAndRestore(t *testing.T) {
+	m := layoutModel()
+	m.InspectorWidth = inspectorMinWidth
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates = map[string]*app.DeviceState{
+		"local": {Connected: true, ConnectionEpoch: "ep-1", WorkerMinor: protocol.ArtideckCardMinor},
+	}
+	d := m.Details["s"]
+	d.Items = []domain.Item{{
+		ID:     "a1",
+		Kind:   "assistant",
+		Status: "completed",
+		Final:  true,
+		Text:   "设计文档：\n\n[方案文档](http://127.0.0.1:27319/document/DOC1)",
+	}}
+	m.Details["s"] = d
+	c := app.NewController("")
+	v := New(m, c, "")
+	ad := v.artideckDeviceFor("local")
+	ad.loaded = true
+	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+	const winW = 1440
+	ui := n.NewTester(v.View, winW, 860)
+	ui.Advance(time.Second)
+
+	// 1. Opening the Artideck library (no artifact open) uses the normal inspectorMinWidth.
+	v.selectUnifiedInspectorTab("s", "artideck")
+	m.Inspectors["s"] = true
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	panel, ok := ui.Find("更改侧栏")
+	if !ok {
+		t.Fatal("expected inspector panel to be rendered")
+	}
+	if panel.W != inspectorMinWidth {
+		t.Fatalf("Artideck library width = %.1f, want normal inspectorMinWidth %d", panel.W, inspectorMinWidth)
+	}
+
+	// 2. Opening a Document artifact from the conversation card uses the wide stage minimum width by default.
+	available := float32(winW) - v.currentSidebarWidth
+	limit := available - inspectorMinConversationWidth
+	wantStageMin := artideckStageMinWidth(available, limit)
+
+	if err := ui.Click("打开 方案文档"); err != nil {
+		t.Fatalf("click document card failed: %v", err)
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	panel, ok = ui.Find("更改侧栏")
+	if !ok {
+		t.Fatal("expected Artideck stage panel")
+	}
+	if panel.W < wantStageMin-1 || panel.W > wantStageMin+1 {
+		t.Fatalf("default Artideck artifact width = %.1f, want stage minimum %.1f", panel.W, wantStageMin)
+	}
+	if !ui.HasText("设计文档：") {
+		t.Fatal("expected conversation pane to remain visible alongside default Artideck stage width")
+	}
+
+	// 3. Clicking the maximize button ("占满会话区") expands the stage to cover the entire conversation area.
+	if err := ui.Click("占满会话区"); err != nil {
+		t.Fatalf("click 占满会话区 failed: %v", err)
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	panel, ok = ui.Find("更改侧栏")
+	if !ok {
+		t.Fatal("expected maximized Artideck stage panel")
+	}
+	if panel.W < available-1 || panel.W > available+1 {
+		t.Fatalf("maximized Artideck stage width = %.1f, want full conversation area %.1f", panel.W, available)
+	}
+	if ui.HasText("设计文档：") {
+		t.Fatal("expected conversation pane to be completely covered when Artideck stage is maximized")
+	}
+
+	// 4. Clicking "恢复默认宽度" returns to the stage minimum width and reveals the conversation again.
+	if err := ui.Click("恢复默认宽度"); err != nil {
+		t.Fatalf("click 恢复默认宽度 failed: %v", err)
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	panel, _ = ui.Find("更改侧栏")
+	if panel.W < wantStageMin-1 || panel.W > wantStageMin+1 {
+		t.Fatalf("restored Artideck stage width = %.1f, want stage minimum %.1f", panel.W, wantStageMin)
+	}
+	if !ui.HasText("设计文档：") {
+		t.Fatal("expected conversation pane visible again after restoring stage width")
+	}
+
+	// 5. Maximizing again and clicking "‹ 产物库" restores normal inspectorMinWidth.
+	if err := ui.Click("占满会话区"); err != nil {
+		t.Fatalf("click 占满会话区 failed: %v", err)
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+	if err := ui.Click("‹ 产物库"); err != nil {
+		t.Fatalf("click ‹ 产物库 failed: %v", err)
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	panel, _ = ui.Find("更改侧栏")
+	if panel.W != inspectorMinWidth {
+		t.Fatalf("returning to Artideck library width = %.1f, want normal inspectorMinWidth %d", panel.W, inspectorMinWidth)
+	}
+
+	// 6. Opening an artifact from the library ALSO starts at wantStageMin, and switching to Changes restores inspectorMinWidth.
+	v.openArtideckTarget("s", "document/spec", "document", "Spec Doc", "/document/SPEC", "", false)
+	ui.Frame()
+	ui.Advance(time.Second)
+	panel, _ = ui.Find("更改侧栏")
+	if panel.W < wantStageMin-1 || panel.W > wantStageMin+1 {
+		t.Fatalf("library-opened artifact width = %.1f, want stage minimum %.1f", panel.W, wantStageMin)
+	}
+	if err := ui.Click("更改"); err != nil {
+		t.Fatalf("switch to 更改 tab failed: %v", err)
+	}
+	ui.Frame()
+	ui.Advance(time.Second)
+	panel, _ = ui.Find("更改侧栏")
+	if panel.W != inspectorMinWidth {
+		t.Fatalf("switching to Changes tab width = %.1f, want normal inspectorMinWidth %d", panel.W, inspectorMinWidth)
+	}
+}
+
+func TestArtideckStageAcceptanceCapture(t *testing.T) {
+	outDir := os.Getenv("SHIOJI_ARTIDECK_ACCEPTANCE_DIR")
+	if outDir == "" {
+		t.Skip("set SHIOJI_ARTIDECK_ACCEPTANCE_DIR to render native Artideck acceptance screenshots and motion frames")
+	}
+
+	writePNG := func(path string, img image.Image) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, img); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+
+	drainArtideckJobs := func(c *app.Controller, m *app.Model) {
+		for len(c.Jobs) > 0 {
+			j := <-c.Jobs
+			switch j.Method {
+			case "artideck.list":
+				body, _ := json.Marshal(protocol.ArtideckListResult{
+					ProjectDir: "/Users/bytedance/Downloads/shioji",
+					HubRunning: true,
+					HubPort:    27319,
+					Items: []protocol.ArtideckArtifact{
+						{Artifact: "artboard/alpha", Type: "artboard", Slug: "alpha", ArtifactID: "ALPHA1", Title: "Alpha Artboard", Summary: "核心画板布局与交互稿", Path: "/artboard/ALPHA1", BoardCount: 6, PendingChoices: 2, CheckState: "clean"},
+						{Artifact: "document/spec", Type: "document", Slug: "spec", ArtifactID: "DOC1", Title: "方案文档", Summary: "Artideck 侧栏宽度与图标对齐说明", Path: "/document/DOC1"},
+					},
+				})
+				if j.Apply != nil {
+					j.Apply(m, body, nil)
+				}
+			case "$artideck.open":
+				in, _ := j.Input.(app.ArtideckOpenInput)
+				path := in.Path
+				if path == "" {
+					path = "/document/DOC1"
+				}
+				body, _ := json.Marshal(app.ArtideckOpenResult{
+					ConnectionID: "local",
+					ProxyURL:     "http://127.0.0.1:54312" + path,
+					ProxyPort:    54312,
+					HubPort:      27319,
+					Artifact:     in.Artifact,
+					Path:         path,
+					Version:      "1.144.0",
+				})
+				if j.Apply != nil {
+					j.Apply(m, body, nil)
+				}
+			}
+		}
+	}
+
+	buildFixture := func(dark bool) (*app.Model, *app.Controller, *View) {
+		m := layoutModel()
+		m.InspectorWidth = inspectorMinWidth
+		m.WorkerMinor = protocol.ArtideckCardMinor
+		if dark {
+			m.Preferences.Appearance = "dark"
+		} else {
+			m.Preferences.Appearance = "light"
+		}
+		m.DeviceStates = map[string]*app.DeviceState{
+			"local": {Connected: true, ConnectionEpoch: "ep-acc", WorkerMinor: protocol.ArtideckCardMinor},
+		}
+		d := m.Details["s"]
+		d.Items = []domain.Item{
+			{ID: "u1", Kind: "user", Final: true, Text: "整理一下 Artideck 侧栏宽度和图标对齐方案"},
+			{
+				ID:     "a1",
+				Kind:   "assistant",
+				Status: "completed",
+				Final:  true,
+				Text:   "已整理好文档与画板：\n\n[方案文档](http://127.0.0.1:27319/document/DOC1)\n\n[Alpha Artboard](http://127.0.0.1:27319/artboard/ALPHA1)",
+			},
+		}
+		m.Details["s"] = d
+		c := app.NewController("")
+		v := New(m, c, "")
+		ad := v.artideckDeviceFor("local")
+		ad.loaded = true
+		ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+		return m, c, v
+	}
+
+	for _, dark := range []bool{false, true} {
+		theme := "light"
+		if dark {
+			theme = "dark"
+		}
+
+		// 1. High-DPI (2x Retina) static acceptance screenshots.
+		t.Run("screenshots-"+theme, func(t *testing.T) {
+			m, c, v := buildFixture(dark)
+			ui := n.NewTester(macViewWithTrafficLights(v), 1440, 860)
+			ui.SetDark(dark)
+			ui.SetScale(2)
+			ui.Frame()
+			drainArtideckJobs(c, m)
+			ui.Advance(time.Second)
+
+			// 01: Artideck library at normal 312 DIP width
+			v.selectUnifiedInspectorTab("s", "artideck")
+			m.Inspectors["s"] = true
+			ui.Frame()
+			ui.Advance(time.Second)
+			drainArtideckJobs(c, m)
+			ui.Frame()
+			ui.Advance(200 * time.Millisecond)
+			writePNG(filepath.Join(outDir, "screenshots", fmt.Sprintf("01-library-312-%s.png", theme)), ui.Image())
+
+			// 02: Opened artifact from conversation card -> default wide stage minimum width (~792 DIP) + aligned toolbar icons
+			if err := ui.Click("打开 方案文档"); err != nil {
+				t.Fatalf("click document card: %v", err)
+			}
+			ui.Frame()
+			drainArtideckJobs(c, m)
+			ui.Advance(time.Second)
+			stageImg := ui.Image()
+			writePNG(filepath.Join(outDir, "screenshots", fmt.Sprintf("02-stage-default-wide-%s.png", theme)), stageImg)
+
+			// Crop 2x close-up of the aligned refresh + open-in-browser icons in the Artideck stage sub-toolbar.
+			if rReload, ok1 := ui.Find("刷新当前视图"); ok1 {
+				if rExt, ok2 := ui.Find("在浏览器中打开"); ok2 {
+					pad := float32(14)
+					rect := image.Rect(
+						int((rReload.X-pad)*2),
+						int((rReload.Y-pad)*2),
+						int((rExt.X+rExt.W+pad)*2),
+						int((rExt.Y+rExt.H+pad)*2),
+					).Intersect(stageImg.Bounds())
+					writePNG(filepath.Join(outDir, "screenshots", fmt.Sprintf("05-toolbar-icons-closeup-%s.png", theme)), stageImg.SubImage(rect))
+				}
+			}
+
+			// 03: Click "占满会话区" -> covers entire conversation area (1200 DIP)
+			if err := ui.Click("占满会话区"); err != nil {
+				t.Fatalf("click 占满会话区: %v", err)
+			}
+			ui.Frame()
+			ui.Advance(time.Second)
+			writePNG(filepath.Join(outDir, "screenshots", fmt.Sprintf("03-stage-maximized-%s.png", theme)), ui.Image())
+
+			// 04: Switch to Changes tab -> restores normal 312 DIP width & conversation visible
+			if err := ui.Click("更改"); err != nil {
+				t.Fatalf("click 更改: %v", err)
+			}
+			ui.Frame()
+			ui.Advance(time.Second)
+			writePNG(filepath.Join(outDir, "screenshots", fmt.Sprintf("04-changes-restored-312-%s.png", theme)), ui.Image())
+		})
+
+		// 2. Real-time 30fps native interaction video frames (1440x860 @ 1x -> H.264 MP4).
+		t.Run("video-"+theme, func(t *testing.T) {
+			frameDir := filepath.Join(outDir, "frames-"+theme)
+			if err := os.MkdirAll(frameDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			m, c, v := buildFixture(dark)
+			v.selectUnifiedInspectorTab("s", "artideck")
+			m.Inspectors["s"] = true
+			ui := n.NewTester(macViewWithTrafficLights(v), 1440, 860)
+			ui.SetDark(dark)
+			ui.SetScale(1)
+			ui.Frame()
+			drainArtideckJobs(c, m)
+			ui.Advance(500 * time.Millisecond)
+
+			const fps = 30
+			step := time.Second / fps
+			totalFrames := 270 // 9.0 seconds @ 30fps
+			for frame := 0; frame < totalFrames; frame++ {
+				switch frame {
+				case 25: // 0.83s: Open Document artifact from conversation card -> default stage min width
+					_ = ui.Click("打开 方案文档")
+					ui.Frame()
+					drainArtideckJobs(c, m)
+				case 75: // 2.50s: Click "占满会话区" -> completely covers conversation pane
+					_ = ui.Click("占满会话区")
+					ui.Frame()
+				case 125: // 4.17s: Click "恢复默认宽度" -> returns to default stage min width
+					_ = ui.Click("恢复默认宽度")
+					ui.Frame()
+				case 165: // 5.50s: Click "‹ 产物库" -> returns to normal 312 DIP library width
+					_ = ui.Click("‹ 产物库")
+					ui.Frame()
+					drainArtideckJobs(c, m)
+				case 205: // 6.83s: Open Alpha Artboard from library -> expands to default stage min width
+					_ = ui.Click("打开产物：Alpha Artboard")
+					ui.Frame()
+					drainArtideckJobs(c, m)
+				case 240: // 8.00s: Switch to "更改" tab -> restores normal 312 DIP width
+					_ = ui.Click("更改")
+					ui.Frame()
+				}
+				ui.Advance(step)
+				drainArtideckJobs(c, m)
+				writePNG(filepath.Join(frameDir, fmt.Sprintf("frame-%04d.png", frame)), ui.Image())
+			}
+		})
 	}
 }

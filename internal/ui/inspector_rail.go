@@ -365,7 +365,7 @@ func (v *View) selectUnifiedInspectorTab(id, kind string) {
 // unifiedInspector renders the single-group right sidebar (no upper/lower split),
 // preserving smooth drag-to-reorder icon tabs, active dots, temporary widen toggle,
 // and embedded workspace/remote terminal.
-func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, limit float32, openProgress float32) {
+func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, limit, available float32, openProgress float32) {
 	id := v.Model.SessionID
 	state := v.changesFor(id)
 	detail := v.Model.Details[id]
@@ -374,6 +374,7 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 	state.DockSeen = true
 
 	views, selectedKind := v.unifiedInspectorViews(id)
+	stageOpen := v.artideckStageOpen(id)
 	if selectedKind == "changes" || len(state.Files) == 0 {
 		v.requestChanges(false)
 		c.After(3 * time.Second)
@@ -381,7 +382,10 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 
 	panel := n.Column(c.Key("unified-inspector:" + id)).Width(width).Shrink(0).FillHeight().Clip().Background(t.Background).Label("更改侧栏")
 	if drawer {
-		panel.Width(width).Absolute().Right(0).Top(0).Bottom(0).Shadow(-4, 0, 14, 0, n.RGBA(0, 0, 0, .12))
+		panel.Width(width).Absolute().Right(0).Top(0).Bottom(0)
+		if width < available-1 {
+			panel.Shadow(-4, 0, 14, 0, n.RGBA(0, 0, 0, .12))
+		}
 		if !v.splitRoot().resizingInspector {
 			panel.Transition(drawerMotion(c))
 		}
@@ -499,6 +503,9 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 					Selected: displayViews[selectedIdx],
 				}
 				nextLayout = &layout
+				if stageOpen && displayViews[selectedIdx] != "artideck" {
+					v.splitRoot().inspectorWide = false
+				}
 				if displayViews[selectedIdx] == "terminal" {
 					v.ensureEmbeddedTerminalOpen(id)
 				}
@@ -520,6 +527,9 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 					}
 				}
 				widenLabel := "临时放大宽度"
+				if stageOpen {
+					widenLabel = "占满会话区"
+				}
 				if v.splitRoot().inspectorWide {
 					widenLabel = "恢复默认宽度"
 				}
@@ -576,7 +586,12 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 		}
 		if change != 0 {
 			v.splitRoot().inspectorWide = false
-			v.Model.InspectorWidth = min(max(width+change, inspectorMinWidth), min(limit, inspectorMaxWidth))
+			if stageOpen {
+				stageMinW := artideckStageMinWidth(available, limit)
+				v.artideckStageFor().stageWidth = min(max(width+change, stageMinW), limit)
+			} else {
+				v.Model.InspectorWidth = min(max(width+change, inspectorMinWidth), min(limit, inspectorMaxWidth))
+			}
 			c.AnimationFrame()
 		}
 	})

@@ -14,9 +14,10 @@ import (
 
 var (
 	artideckTabIcon        = svg("M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z")
-	artideckDocIcon        = svg("M5 3h7l4 4v10H5zM12 3v4h4M8 10h6M8 13.5h4")
-	artideckWhiteboardIcon = svg("M3 4h14v10H3zM7 18l3-4 3 4M6.5 8.5h3v2.5h-3zM11.5 9.5h2.5")
-	artideckVerifyIcon     = svg("M10 2.5l6 2.5v4.5c0 3.7-2.6 6.8-6 8-3.4-1.2-6-4.3-6-8V5zM7.5 10l1.8 1.8 3.5-3.6")
+	artideckDocIcon          = svg("M5 3h7l4 4v10H5zM12 3v4h4M8 10h6M8 13.5h4")
+	artideckWhiteboardIcon   = svg("M3 4h14v10H3zM7 18l3-4 3 4M6.5 8.5h3v2.5h-3zM11.5 9.5h2.5")
+	artideckVerifyIcon       = svg("M10 2.5l6 2.5v4.5c0 3.7-2.6 6.8-6 8-3.4-1.2-6-4.3-6-8V5zM7.5 10l1.8 1.8 3.5-3.6")
+	artideckOpenExternalIcon = svg("M11 3h5.75v6M16.75 3 9 10.75M8.25 4.25h-4a1 1 0 0 0-1 1V16a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-4")
 )
 
 type artideckDeviceState struct {

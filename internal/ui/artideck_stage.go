@@ -65,6 +65,7 @@ type artideckStageUI struct {
 	themeApplied   bool
 	stageActive    bool
 	stageBounds    n.Rect
+	stageWidth     float32
 	snapSeq        atomic.Uint64
 	snapCancel     context.CancelFunc
 }
@@ -848,6 +849,37 @@ func artideckPrefersWideStage(kind string) bool {
 	return false
 }
 
+// artideckStageOpen reports whether the inspector for sessionID is currently
+// displaying an opened Artideck artifact (as opposed to the artifact library
+// or any other inspector tab).
+func (v *View) artideckStageOpen(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	if _, sel := v.unifiedInspectorViews(sessionID); sel != "artideck" {
+		return false
+	}
+	stage := v.splitRoot().artideckStage
+	if stage == nil || stage.showingList {
+		return false
+	}
+	key := v.sessionConnectionKey(sessionID)
+	wsID := v.sessionWorkspaceID(sessionID)
+	if stage.connKey != "" && (stage.connKey != key || (wsID != "" && stage.workspaceID != "" && stage.workspaceID != wsID)) {
+		return false
+	}
+	return true
+}
+
+// artideckStageMinWidth returns the default minimum width for an opened
+// Artideck artifact stage (matching the previous temporary-widen stage width).
+func artideckStageMinWidth(available, limit float32) float32 {
+	if limit <= 0 {
+		return 0
+	}
+	return min(max(available*0.66, 680), limit)
+}
+
 func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkMatch, title string) {
 	key := v.sessionConnectionKey(sessionID)
 	stage := v.artideckStageFor()
@@ -874,11 +906,10 @@ func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkM
 	if sessionID != "" {
 		v.selectUnifiedInspectorTab(sessionID, "artideck")
 		v.Model.Inspectors[sessionID] = true
-		v.splitRoot().inspectorWide = true
 	}
 }
 
-func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page string, widen bool) {
+func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page string, _ bool) {
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
 	stage := v.artideckStageFor()
@@ -907,9 +938,6 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 	if sessionID != "" {
 		v.selectUnifiedInspectorTab(sessionID, "artideck")
 		v.Model.Inspectors[sessionID] = true
-		if widen || artideckPrefersWideStage(kind) {
-			v.splitRoot().inspectorWide = true
-		}
 	}
 
 	if v.Controller == nil {
@@ -1066,7 +1094,6 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 	if sessionID != "" {
 		v.selectUnifiedInspectorTab(sessionID, "artideck")
 		v.Model.Inspectors[sessionID] = true
-		v.splitRoot().inspectorWide = true
 	}
 
 	if v.Controller == nil {
@@ -1301,6 +1328,7 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 				if configurationAction(c.Key("artideck-back-list"), "‹ 产物库").MarginStart(-4).Clicked() {
 					stage.cancelPendingSnapshot()
 					stage.showingList = true
+					v.splitRoot().inspectorWide = false
 					v.refreshArtideckLibrary(sessionID)
 				}
 				n.Text(c, stage.title).FontSize(12).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(stage.title)
@@ -1310,7 +1338,7 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 						stage.themeApplied = false
 						stage.webView.Page().Reload()
 					}
-					if iconButton(c.Key("artideck-open-ext"), quickExternalIcon, "在浏览器中打开").Clicked() {
+					if iconButton(c.Key("artideck-open-ext"), artideckOpenExternalIcon, "在浏览器中打开").Clicked() {
 						c.Services().OpenURL(stage.proxyURL)
 					}
 				}

@@ -626,17 +626,27 @@ func (v *View) View(c *n.Context) {
 		if !inline {
 			limit = available - 16
 		}
+		stageOpen := owner.artideckStageOpen(owner.Model.SessionID)
+		stageMinW := artideckStageMinWidth(available, limit)
 		basePanelW := m.InspectorWidth
 		if basePanelW <= 0 {
 			basePanelW = 340
 		}
-		targetPanelW := min(max(basePanelW, inspectorMinWidth), min(limit, inspectorMaxWidth))
-		if v.inspectorWide {
-			wideCap := min(limit, inspectorMaxWidth)
-			if _, sel := v.unifiedInspectorViews(m.SessionID); sel == "artideck" {
-				wideCap = max(wideCap, available-inspectorMinConversationWidth)
-				targetPanelW = min(max(available*0.66, 680), min(limit, wideCap))
+		var targetPanelW float32
+		if stageOpen {
+			if v.inspectorWide {
+				targetPanelW = available
 			} else {
+				stageW := basePanelW
+				if st := v.artideckStage; st != nil && st.stageWidth > 0 {
+					stageW = st.stageWidth
+				}
+				targetPanelW = min(max(stageW, stageMinW), limit)
+			}
+		} else {
+			targetPanelW = min(max(basePanelW, inspectorMinWidth), min(limit, inspectorMaxWidth))
+			if v.inspectorWide {
+				wideCap := min(limit, inspectorMaxWidth)
 				targetPanelW = min(max(targetPanelW+180, 560), wideCap)
 			}
 		}
@@ -658,39 +668,46 @@ func (v *View) View(c *n.Context) {
 		if inline {
 			animatedColumnW = panelWidth * openProgress
 		}
-		conversationWidth := available - animatedColumnW
-		conversation := n.Column(c.Key("conversation-pane")).FillHeight().Grow(1)
-		conversation.Children(func() {
-			if v.workspaceEditor != nil || v.skillReturn != nil {
-				page, depth := "workspace", 0
-				if v.devices && v.skillReturn != nil {
-					page, depth = "device-skills", 1
-				}
-				configurationTabPanel(c.Key("workspace-navigation"), page, depth, configurationPanelFill, func() {
-					if v.devices && v.skillReturn != nil {
-						r := v.skillReturn
-						v.skillDeviceManagementPage(c, &t, r)
-					} else {
-						v.toolbar(c, &t, false)
-						v.workspaceSettingsView(c, &t)
-					}
-				}, false)
-			} else if m.SessionID == "" && v.homeSend == nil {
-				v.toolbar(c, &t, false)
-				v.homeView(c, &t)
+		conversationWidth := max(float32(0), available-animatedColumnW)
+		if !inline || conversationWidth >= 1 {
+			conversation := n.Column(c.Key("conversation-pane")).FillHeight().MinWidth(0).Clip()
+			if inline && animatedColumnW > 1 {
+				conversation.Width(conversationWidth).Shrink(0)
 			} else {
-				v.parallelConversation(c, &t, conversationWidth)
+				conversation.Grow(1)
 			}
-			if canInspect {
-				owner.floatingInspectorRail(c, &t, openProgress, panelWidth, conversationWidth)
-			}
-		})
+			conversation.Children(func() {
+				if v.workspaceEditor != nil || v.skillReturn != nil {
+					page, depth := "workspace", 0
+					if v.devices && v.skillReturn != nil {
+						page, depth = "device-skills", 1
+					}
+					configurationTabPanel(c.Key("workspace-navigation"), page, depth, configurationPanelFill, func() {
+						if v.devices && v.skillReturn != nil {
+							r := v.skillReturn
+							v.skillDeviceManagementPage(c, &t, r)
+						} else {
+							v.toolbar(c, &t, false)
+							v.workspaceSettingsView(c, &t)
+						}
+					}, false)
+				} else if m.SessionID == "" && v.homeSend == nil {
+					v.toolbar(c, &t, false)
+					v.homeView(c, &t)
+				} else {
+					v.parallelConversation(c, &t, conversationWidth)
+				}
+				if canInspect {
+					owner.floatingInspectorRail(c, &t, openProgress, panelWidth, conversationWidth)
+				}
+			})
+		}
 		if canInspect {
 			if inline && animatedColumnW > 1 {
 				column := n.Column(c.Key("review-column")).Width(animatedColumnW).FillHeight().Shrink(0).Clip()
-				column.Children(func() { owner.unifiedInspector(c, &t, false, panelWidth, limit, openProgress) })
+				column.Children(func() { owner.unifiedInspector(c, &t, false, panelWidth, limit, available, openProgress) })
 			} else if !inline && open {
-				owner.unifiedInspector(c, &t, true, panelWidth, limit, 1)
+				owner.unifiedInspector(c, &t, true, panelWidth, limit, available, 1)
 			}
 			if inline {
 				owner.inspectorMorphOverlay(c, &t, openProgress, width, panelWidth)
