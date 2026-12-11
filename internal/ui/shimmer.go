@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -19,13 +20,16 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 	return vec4(ink * color.a, color.a)
 }`)
 
+var colorToolSweepGreen = s.LightDark(s.RGB(1, 107, 59), s.RGB(114, 255, 165))
+
 type shimmerEffect struct {
 	started         time.Time
-	rest, highlight n.Color
+	rest, highlight s.Color
 	uniforms        map[string]any
 }
 
 func (shimmerEffect) EffectMargin() n.Point { return n.Point{} }
+
 func (fx shimmerEffect) PaintEffect(p *n.Painter, box n.Rect, content *n.Bitmap, inset n.Point) {
 	u := fx.uniforms
 	if u == nil {
@@ -38,16 +42,27 @@ func (fx shimmerEffect) PaintEffect(p *n.Painter, box n.Rect, content *n.Bitmap,
 	p.AnimationFrameRate(60)
 }
 
-func shimmer(c *n.Context, text n.Element, rest, highlight n.Color, phase ...time.Time) {
+func newShimmerEffect(rest, highlight s.Color, phase ...time.Time) n.ElementEffect {
+	c := n.Current()
 	if c.Preferences().ReduceMotion {
-		return
+		return nil
 	}
-	started := *n.Local(text, "shimmer-start", func() time.Time { return c.Now() })
-	uniforms := *n.Local(text, "shimmer-uniforms", func() map[string]any { return make(map[string]any, 3) })
-	if len(phase) > 0 {
+	started := c.Now()
+	if len(phase) > 0 && !phase[0].IsZero() {
 		started = phase[0]
 	}
-	text.Effect(shimmerEffect{started: started, rest: rest, highlight: highlight, uniforms: uniforms})
+	return shimmerEffect{
+		started:   started,
+		rest:      rest,
+		highlight: highlight,
+		uniforms:  make(map[string]any, 3),
+	}
+}
+
+func shimmer(text n.Element, rest, highlight s.Color, phase ...time.Time) n.ElementEffect {
+	fx := newShimmerEffect(rest, highlight, phase...)
+	text.Effect(fx)
+	return fx
 }
 
 // Apply one running-clock sweep to all of the row's painted ink, including
@@ -70,7 +85,7 @@ func ColorEffect(pos vec2, color vec4) vec4 {
 
 type toolStatusSweepEffect struct {
 	started          time.Time
-	highlight, green n.Color
+	highlight, green s.Color
 	extent           float32
 	uniforms         map[string]any
 }
@@ -90,14 +105,22 @@ func (fx toolStatusSweepEffect) PaintEffect(p *n.Painter, box n.Rect, content *n
 	p.AnimationFrameRate(60)
 }
 
-func shimmerToolStatus(c *n.Context, line n.Element, started time.Time, highlight n.Color, extent float32) {
+func newToolStatusSweepEffect(started time.Time, highlight s.Color, extent float32) n.ElementEffect {
+	c := n.Current()
 	if c.Preferences().ReduceMotion || extent <= 0 {
-		return
+		return nil
 	}
-	green := n.RGB(1, 107, 59)
-	if c.Theme().Background.R < 115 {
-		green = n.RGB(114, 255, 165)
+	return toolStatusSweepEffect{
+		started:   started,
+		highlight: highlight,
+		green:     colorToolSweepGreen,
+		extent:    extent,
+		uniforms:  make(map[string]any, 4),
 	}
-	uniforms := *n.Local(line, "tool-sweep-uniforms", func() map[string]any { return make(map[string]any, 4) })
-	line.Effect(toolStatusSweepEffect{started: started, highlight: highlight, green: green, extent: extent, uniforms: uniforms})
+}
+
+func shimmerToolStatus(line n.Element, started time.Time, highlight s.Color, extent float32) n.ElementEffect {
+	fx := newToolStatusSweepEffect(started, highlight, extent)
+	line.Effect(fx)
+	return fx
 }

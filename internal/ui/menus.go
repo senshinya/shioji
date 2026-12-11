@@ -1,8 +1,7 @@
 package ui
 
 import (
-	"time"
-
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -18,16 +17,39 @@ const (
 	compactChoiceWidth   = 264
 )
 
-func compactMenuSurface(panel n.Element, t *n.Theme) n.Element {
-	return panel.Padding(compactMenuInset).Radius(compactMenuRadius).Background(raised(t)).
-		Border(1, t.Border).Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14))
+var (
+	compactMenuSurfaceStyle = s.Of(
+		s.Padding(compactMenuInset),
+		s.Radius(compactMenuRadius),
+		s.Background(colorRaised),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Shadow(s.BoxShadow{X: 0, Y: 5, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .14)}),
+	)
+	menuChoiceRowStyle = s.Of(
+		s.Width(s.Fill),
+		s.MinHeight(compactMenuRowHeight),
+		s.Padding(0, compactMenuRowInset),
+		s.Radius(compactMenuRowRadius),
+		s.Background(colorRaised),
+		s.Hover(s.Background(colorMenuSelection)),
+		s.FocusVisible(s.Background(colorMenuSelection)),
+		controlTransition,
+	)
+)
+
+func compactMenuSurface(panel n.Element, _ *n.Theme) n.Element {
+	return panel.Style(compactMenuSurfaceStyle)
 }
 
-func menuSelectionSurface(t *n.Theme) n.Color {
-	if t.Dark {
+func menuSelectionSurface(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
 		return raised(t).Mix(t.Text, .12)
 	}
-	return t.SurfaceHover
+	if t != nil {
+		return t.SurfaceHover
+	}
+	return s.Hex("#eeeeee")
 }
 
 type runMenuPhase uint8
@@ -47,67 +69,90 @@ type menuChoice struct {
 	choose            func()
 }
 
-func compactMenuChoiceText(c *n.Context, t *n.Theme, name, detail string) {
-	n.Text(c, name).FontSize(compactMenuFontSize).FixedLineHeight(18).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+func compactMenuChoiceText(_ *n.Theme, name, detail string) {
+	n.Text(name).Style(
+		s.FontSize(compactMenuFontSize),
+		s.FixedLineHeight(18),
+		s.Grow(1),
+		s.MinWidth(0),
+		s.SingleLine(true),
+		s.Ellipsis("…"),
+	)
 	if detail != "" {
-		n.Text(c, detail).FontSize(11).TextColor(t.TextMuted).MaxWidth(120).Shrink(0).
-			SingleLine().Ellipsis("…").TextAlign(n.End).TooltipWhenTruncated(detail)
+		n.Text(detail).Style(
+			s.FontSize(11),
+			s.TextColor(s.Palette.TextMuted),
+			s.MaxWidth(120),
+			s.NoShrink(true),
+			s.SingleLine(true),
+			s.Ellipsis("…"),
+			s.TextAlign(s.End),
+		).TooltipTruncated()
 	}
 }
 
 // Shared native popup density and neutral keyboard focus match menus.css.
-func (v *View) choiceMenu(c *n.Context, t *n.Theme, key string, trigger n.Element, choices []menuChoice) {
-	if v.menuOpen == nil {
-		v.menuOpen = map[string]bool{}
-	}
-	open := v.menuOpen[key]
-	if trigger.Clicked() {
-		open = !open
-	}
-	popover(c.Key("choices:"+key), trigger, &open, func(panel n.Element) {
-		_, height := c.Size()
-		compactMenuSurface(panel, t).Role(n.RoleMenu).Width(compactChoiceWidth).Children(func() {
-			n.Scroll(c).FillWidth().MaxHeight(min(360, height-32)).Label("菜单选项").Children(func() {
-				n.Column(c).FillWidth().FocusGroup(n.Vertical).Children(func() {
+func (v *View) choiceMenu(t *n.Theme, key string, trigger n.Element, choices []menuChoice) {
+	v.choiceMenuDyn(t, key, trigger, func() []menuChoice { return choices })
+}
+
+// choiceMenuDyn evaluates choices each time the popup opens so menus always show
+// current options without rebuilding their enclosing view.
+func (v *View) choiceMenuDyn(t *n.Theme, key string, trigger n.Element, choices func() []menuChoice) {
+	c := n.Current()
+	open := v.menuOpenSignal(key)
+	n.Watch(open.Get, func(on, _ bool) {
+		if v.menuOpen == nil {
+			v.menuOpen = map[string]bool{}
+		}
+		v.menuOpen[key] = on
+	})
+	trigger.OnClick(func() {
+		open.Set(!open.Peek())
+	})
+	popover(trigger, open, func(panel n.Element) {
+		size := c.Size()
+		items := choices()
+		compactMenuSurface(panel, t).Key(key).Role(n.RoleMenu).Style(s.Width(compactChoiceWidth)).Children(func() {
+			n.ScrollView().Style(
+				s.Width(s.Fill),
+				s.MaxHeight(func() s.Length { return s.Px(min(360, max(0, size.Get().Height-32))) }),
+			).Label("菜单选项").Children(func() {
+				n.Column().Style(s.Width(s.Fill)).FocusGroup(n.Vertical).Children(func() {
 					first := true
-					for _, choice := range choices {
-						row := n.ButtonBase(c.Key(choice.id)).Role(n.RoleMenuItemRadio).Checked(choice.checked).FillWidth().
-							MinHeight(compactMenuRowHeight).PaddingX(compactMenuRowInset).Radius(compactMenuRowRadius).
-							Label(choice.name).Disabled(choice.disabled)
-						background := raised(t)
-						if !choice.disabled && (row.FocusVisible() || row.Hovered()) {
-							background = menuSelectionSurface(t)
-						}
-						row.Background(row.AnimateColor("menu-selection", background, motionAnimation(c, 120*time.Millisecond)))
-						if first && !choice.disabled {
+					font := n.Font{Family: c.Theme().Font, Size: compactMenuFontSize, Weight: 400}
+					for _, choice := range items {
+						ch := choice
+						row := n.ButtonBase().Key(ch.id).Role(n.RoleMenuItemRadio).Checked(ch.checked).
+							Style(menuChoiceRowStyle).
+							Label(ch.name).Disabled(ch.disabled)
+						if first && !ch.disabled {
 							row.AutoFocus()
 							first = false
 						}
 						row.Children(func() {
-							n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-								if choice.icon != nil {
-									inlineSymbol(c, choice.icon, choice.name, n.Font{Family: t.Font, Size: compactMenuFontSize, Weight: 400}, compactMenuIconSize, t.TextMuted)
+							n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+								if ch.icon != nil {
+									inlineSymbol(ch.icon, ch.name, font, compactMenuIconSize, s.Palette.TextMuted)
 								}
-								compactMenuChoiceText(c, t, choice.name, choice.detail)
-								inlineSymbol(c, check, choice.name, n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 12, t.Text).Opacity(func() float32 {
-									if choice.checked {
-										return 1
-									}
-									return 0
-								}())
+								compactMenuChoiceText(t, ch.name, ch.detail)
+								op := float32(0)
+								if ch.checked {
+									op = 1
+								}
+								inlineSymbol(check, ch.name, font, 12, s.Palette.Text).Style(s.Opacity(op))
 							})
 						})
-						if row.Clicked() {
-							if choice.choose != nil {
-								choice.choose()
+						row.OnClick(func() {
+							if ch.choose != nil {
+								ch.choose()
 							}
-							open = false
+							open.Set(false)
 							trigger.Focus()
-						}
+						})
 					}
 				})
 			})
 		})
 	})
-	v.menuOpen[key] = open
 }

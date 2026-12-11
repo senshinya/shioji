@@ -1,62 +1,138 @@
 package ui
 
 import (
+	"time"
+
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
-	"time"
 )
 
-// Frozen semantic colors; keep each appearance independent.
-func subtle(t *n.Theme) n.Color {
-	if t.Dark {
-		return n.Hex("#969696")
+// Zero-binding adaptive semantic color tokens (follow theme light/dark automatically).
+var (
+	colorSubtle           = s.LightDark(s.Hex("#707070"), s.Hex("#969696"))
+	colorToolVerb         = colorSubtle
+	colorToolTarget       = s.LightDark(s.Hex("#2e2e2e"), s.Hex("#d4d4d4"))
+	colorCodeSurface      = s.LightDark(s.Hex("#f5f5f5"), s.Hex("#1b1b1b"))
+	colorEditorSelection  = s.LightDark(s.Hex("#e7e7e7"), s.Hex("#505050"))
+	colorUserBubble       = s.LightDark(s.Hex("#f4f4f4"), s.Hex("#1b1b1b"))
+	colorRaised           = s.LightDark(s.Hex("#ffffff"), s.Hex("#2d2d2d"))
+	colorMenuSelection    = s.LightDark(s.Hex("#eeeeee"), s.Hex("#2d2d2d").Mix(s.Hex("#e9e9e9"), .12))
+	colorGitAdded         = s.LightDark(s.Hex("#45634f"), s.Hex("#99ada0"))
+	colorGitDeleted       = s.LightDark(s.Hex("#90564f"), s.Hex("#c39b94"))
+	colorGitAddedFill     = s.LightDark(s.Hex("#f0f5f1"), s.Hex("#252e28"))
+	colorGitDeletedFill   = s.LightDark(s.Hex("#faf1ef"), s.Hex("#332928"))
+	colorControlHover     = s.LightDark(s.RGBA(0, 0, 0, .055), s.RGBA(255, 255, 255, .055))
+	colorControlPress     = s.LightDark(s.RGBA(0, 0, 0, .11), s.RGBA(255, 255, 255, .11))
+	colorPrimaryHover     = s.LightDark(s.Hex("#262626").Mix(s.Hex("#ffffff"), .055), s.Hex("#e5e5e5").Mix(s.Hex("#181818"), .055))
+	colorPrimaryPress     = s.LightDark(s.Hex("#262626").Mix(s.Hex("#ffffff"), .11), s.Hex("#e5e5e5").Mix(s.Hex("#181818"), .11))
+	colorFieldHoverBorder = s.LightDark(s.Hex("#e3e3e3").Mix(s.Hex("#666666"), .3), s.Hex("#343434").Mix(s.Hex("#ababab"), .3))
+	colorFieldFocusBorder = s.LightDark(s.Hex("#e3e3e3").Mix(s.Hex("#666666"), .55), s.Hex("#343434").Mix(s.Hex("#ababab"), .55))
+	colorCheckboxBorder   = s.LightDark(s.Hex("#e3e3e3").Mix(s.Hex("#1c1c1c"), .25), s.Hex("#343434").Mix(s.Hex("#e9e9e9"), .25))
+
+	colorSwitchTrackOff      = s.LightDark(s.Hex("#d1d1d1"), s.Hex("#393939"))
+	colorSwitchTrackOffHover = s.LightDark(s.Hex("#d1d1d1").Mix(s.Hex("#1c1c1c"), .08), s.Hex("#393939").Mix(s.Hex("#e9e9e9"), .08))
+	colorSwitchTrackOffPress = s.LightDark(s.Hex("#d1d1d1").Mix(s.Hex("#1c1c1c"), .14), s.Hex("#393939").Mix(s.Hex("#e9e9e9"), .14))
+	colorSwitchTrackOn       = s.LightDark(s.Hex("#333333"), s.Hex("#d0d0d0"))
+	colorSwitchTrackOnHover  = s.LightDark(s.Hex("#333333").Mix(s.Hex("#1c1c1c"), .08), s.Hex("#d0d0d0").Mix(s.Hex("#e9e9e9"), .08))
+	colorSwitchTrackOnPress  = s.LightDark(s.Hex("#333333").Mix(s.Hex("#1c1c1c"), .14), s.Hex("#d0d0d0").Mix(s.Hex("#e9e9e9"), .14))
+	colorSwitchThumbOff      = s.LightDark(s.Hex("#ffffff"), s.Hex("#b0b0b0"))
+	colorSwitchThumbOn       = s.LightDark(s.Hex("#ffffff"), s.Hex("#202020"))
+
+	colorUndoTrack = s.LightDark(s.RGBA(0, 0, 0, .06), s.RGBA(255, 255, 255, .08))
+	colorUndoFill  = s.LightDark(s.RGBA(0, 0, 0, .34), s.RGBA(255, 255, 255, .42))
+)
+
+var (
+	windowMenuStyle = n.MenuStyle{
+		Panel: s.Of(
+			s.Background(colorRaised),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.Padding(compactMenuInset),
+			s.Radius(compactMenuRadius),
+			s.Shadow(s.BoxShadow{X: 0, Y: 5, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .14)}),
+		),
+		Item: s.Of(
+			s.MinHeight(compactMenuRowHeight),
+			s.Padding(0, compactMenuRowInset),
+			s.Radius(compactMenuRowRadius),
+			s.FontSize(compactMenuFontSize),
+		),
+		Highlight: s.Of(
+			s.Background(colorMenuSelection),
+			s.TextColor(s.Palette.Text),
+		),
+		SubmenuDelay: 200 * time.Millisecond,
 	}
-	return n.Hex("#707070")
+	windowTooltipStyle = s.Of(
+		s.Background(colorRaised),
+		s.TextColor(s.Palette.Text),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Radius(6),
+		s.Padding(6, 10),
+		s.FontSize(12),
+		s.FixedLineHeight(18),
+		s.MaxWidth(320),
+	)
+)
+
+// Concrete resolved semantic colors for callers needing fixed colors (e.g. editor.Theme, Painter).
+func subtle(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
+		return s.Hex("#969696")
+	}
+	return s.Hex("#707070")
 }
 
 // Two-tone neutral gray hierarchy for single-line tool call headings:
 // verb and secondary metadata stay muted while the primary target steps up.
-func toolVerbColor(t *n.Theme) n.Color {
+func toolVerbColor(t *n.Theme) s.Color {
 	return subtle(t)
 }
-func toolTargetColor(t *n.Theme) n.Color {
-	if t.Dark {
-		return n.Hex("#d4d4d4")
+
+func toolTargetColor(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
+		return s.Hex("#d4d4d4")
 	}
-	return n.Hex("#2e2e2e")
+	return s.Hex("#2e2e2e")
 }
-func codeSurface(t *n.Theme) n.Color {
-	if t.Dark {
-		return n.Hex("#1b1b1b")
+
+func codeSurface(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
+		return s.Hex("#1b1b1b")
 	}
-	return n.Hex("#f5f5f5")
+	return s.Hex("#f5f5f5")
 }
 
 // Text selections need more separation from raised editing surfaces than
 // the subdued background used for selected navigation rows.
-func editorSelection(t *n.Theme) n.Color {
-	if t.Dark {
-		return n.Hex("#505050")
+func editorSelection(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
+		return s.Hex("#505050")
 	}
-	return n.Hex("#e7e7e7")
+	return s.Hex("#e7e7e7")
 }
 
-func userBubble(t *n.Theme) n.Color {
-	if t.Dark {
-		return n.Hex("#1b1b1b")
+func userBubble(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
+		return s.Hex("#1b1b1b")
 	}
-	return n.Hex("#f4f4f4")
-}
-func gitColors(t *n.Theme) (added, deleted, addedFill, deletedFill n.Color) {
-	if t.Dark {
-		return n.Hex("#99ada0"), n.Hex("#c39b94"), n.Hex("#252e28"), n.Hex("#332928")
-	}
-	return n.Hex("#45634f"), n.Hex("#90564f"), n.Hex("#f0f5f1"), n.Hex("#faf1ef")
+	return s.Hex("#f4f4f4")
 }
 
-func applyAppearance(c *n.Context, prefs app.ClientPreferences) *n.Theme {
+func gitColors(t *n.Theme) (added, deleted, addedFill, deletedFill s.Color) {
+	if t != nil && t.Dark {
+		return s.Hex("#99ada0"), s.Hex("#c39b94"), s.Hex("#252e28"), s.Hex("#332928")
+	}
+	return s.Hex("#45634f"), s.Hex("#90564f"), s.Hex("#f0f5f1"), s.Hex("#faf1ef")
+}
+
+func applyAppearance(prefs app.ClientPreferences) *n.Theme {
+	c := n.Current()
 	t := *c.Theme()
-	if prefs.Appearance != "system" {
+	if prefs.Appearance != "system" && prefs.Appearance != "" {
 		t.Dark = prefs.Appearance == "dark"
 	}
 	t.FontSize = 13
@@ -65,41 +141,54 @@ func applyAppearance(c *n.Context, prefs app.ClientPreferences) *n.Theme {
 	t.Spacing = 3
 	t.Radius = 6
 	if t.Dark {
-		t.Background = n.Hex("#101010")
-		t.Surface = n.Hex("#202020")
-		t.SurfaceHover = n.Hex("#252525")
-		t.SurfacePressed = n.Hex("#363636")
-		t.Border = n.Hex("#343434")
-		t.Text = n.Hex("#e9e9e9")
-		t.TextMuted = n.Hex("#ababab")
-		t.Accent = n.Hex("#e5e5e5")
-		t.AccentText = n.Hex("#181818")
-		t.Selection = n.Hex("#303030")
-		t.Focus = n.Hex("#8c8c90")
-		t.Success = n.Hex("#32d769")
-		t.Warning = n.Hex("#ff9f0a")
-		t.Danger = n.Hex("#ff6257")
+		t.Background = s.Hex("#101010")
+		t.Surface = s.Hex("#202020")
+		t.SurfaceHover = s.Hex("#252525")
+		t.SurfacePressed = s.Hex("#363636")
+		t.Border = s.Hex("#343434")
+		t.Text = s.Hex("#e9e9e9")
+		t.TextMuted = s.Hex("#ababab")
+		t.Accent = s.Hex("#e5e5e5")
+		t.AccentText = s.Hex("#181818")
+		t.Selection = s.Hex("#303030")
+		t.Focus = s.Hex("#8c8c90")
+		t.Success = s.Hex("#32d769")
+		t.Warning = s.Hex("#ff9f0a")
+		t.Danger = s.Hex("#ff6257")
 	} else {
-		t.Background = n.Hex("#ffffff")
-		t.Surface = n.Hex("#f4f4f4")
-		t.SurfaceHover = n.Hex("#eeeeee")
-		t.SurfacePressed = n.Hex("#e7e7e7")
-		t.Border = n.Hex("#e3e3e3")
-		t.Text = n.Hex("#1c1c1c")
-		t.TextMuted = n.Hex("#666666")
-		t.Accent = n.Hex("#262626")
-		t.AccentText = n.Hex("#ffffff")
-		t.Selection = n.Hex("#dfdfdf")
-		t.Focus = n.Hex("#858589")
-		t.Success = n.Hex("#138a43")
-		t.Warning = n.Hex("#8f4c00")
-		t.Danger = n.Hex("#d92d20")
+		t.Background = s.Hex("#ffffff")
+		t.Surface = s.Hex("#f4f4f4")
+		t.SurfaceHover = s.Hex("#eeeeee")
+		t.SurfacePressed = s.Hex("#e7e7e7")
+		t.Border = s.Hex("#e3e3e3")
+		t.Text = s.Hex("#1c1c1c")
+		t.TextMuted = s.Hex("#666666")
+		t.Accent = s.Hex("#262626")
+		t.AccentText = s.Hex("#ffffff")
+		t.Selection = s.Hex("#dfdfdf")
+		t.Focus = s.Hex("#858589")
+		t.Success = s.Hex("#138a43")
+		t.Warning = s.Hex("#8f4c00")
+		t.Danger = s.Hex("#d92d20")
 	}
 	t.AccentHover = t.Accent
 	t.AccentPressed = t.Accent
-	t.MenuStyle = &n.MenuStyle{Surface: raised(&t), Selection: menuSelectionSurface(&t), RowHeight: compactMenuRowHeight, Inset: compactMenuInset, Radius: compactMenuRadius, FontSize: compactMenuFontSize, SubmenuDelay: 200 * time.Millisecond}
-	t.TooltipStyle = &n.TooltipStyle{Surface: raised(&t), Text: t.Text, Border: t.Border, Radius: 6, PaddingY: 6, PaddingX: 10, FontSize: 12, LineHeight: 18, MaxWidth: 320, Gap: 6, DisabledHints: true}
 	c.SetTheme(&t)
-	c.UsePopoverMenus()
+	c.SetMenuPresentation(n.PopoverMenus)
+	c.SetMenuStyle(windowMenuStyle)
+	c.SetTooltipStyle(windowTooltipStyle)
+	if prefs.ReduceMotion {
+		c.SetMotion(n.MotionReduced)
+	} else {
+		c.SetMotion(n.MotionSystem)
+	}
 	return &t
+}
+
+func (v *View) applyAppearance(prefs app.ClientPreferences) *n.Theme {
+	t := applyAppearance(prefs)
+	if v != nil && v.reduceMotion {
+		n.Current().SetMotion(n.MotionReduced)
+	}
+	return t
 }

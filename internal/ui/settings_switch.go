@@ -1,45 +1,71 @@
 package ui
 
 import (
-	n "github.com/egoist/mygo/ui"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	n "github.com/egoist/mygo/ui"
+)
+
+var (
+	switchHitStyle = s.Of(
+		s.Width(40),
+		s.Height(28),
+		s.Justify(s.End),
+		s.Align(s.Center),
+	)
+	switchTrackOffStyle = s.Of(
+		s.Width(34),
+		s.Height(20),
+		s.Radius(10),
+		s.Padding(3),
+		s.Align(s.Center),
+		s.Background(colorSwitchTrackOff),
+		s.GroupHover(s.Background(colorSwitchTrackOffHover)),
+		s.GroupFocusWithin(s.Background(colorSwitchTrackOffHover)),
+		s.GroupPressed(s.Background(colorSwitchTrackOffPress)),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: 140 * time.Millisecond, Ease: n.EaseOut},
+			Colors:    true,
+		}),
+	)
+	switchTrackOnStyle = s.Of(
+		s.Background(colorSwitchTrackOn),
+		s.GroupHover(s.Background(colorSwitchTrackOnHover)),
+		s.GroupFocusWithin(s.Background(colorSwitchTrackOnHover)),
+		s.GroupPressed(s.Background(colorSwitchTrackOnPress)),
+	)
+	switchThumbOffStyle = s.Of(
+		s.Width(14),
+		s.Height(14),
+		s.Radius(7),
+		s.X(0),
+		s.Background(colorSwitchThumbOff),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: 160 * time.Millisecond, Ease: n.EaseOut},
+			Pose:      true,
+			Colors:    true,
+		}),
+	)
+	switchThumbOnStyle = s.Of(
+		s.X(14),
+		s.Background(colorSwitchThumbOn),
+	)
 )
 
 // Settings switches use a flat neutral capsule, with a generous hit area.
-func configurationSwitch(c *n.Context, value *bool) n.Element {
-	return configurationSwitchIndicator(c, n.SwitchBase(c, value).Size(40, 28), *value)
+func configurationSwitch(value *n.Signal[bool]) n.Element {
+	return configurationSwitchIndicator(n.SwitchBase(value).Style(switchHitStyle), value.Get)
 }
 
-func confirmedConfigurationSwitch(c *n.Context, value *bool, confirmed bool) n.Element {
-	return configurationSwitchIndicator(c, n.SwitchBase(c, value).Size(40, 28), confirmed)
+func confirmedConfigurationSwitch(value *n.Signal[bool], confirmed func() bool) n.Element {
+	return configurationSwitchIndicator(n.SwitchBase(value).Style(switchHitStyle), confirmed)
 }
 
-func configurationSwitchIndicator(c *n.Context, e n.Element, on bool) n.Element {
-	t := c.Theme()
-	track, thumb := n.Hex("#d1d1d1"), n.Hex("#ffffff")
-	if t.Dark {
-		track, thumb = n.Hex("#393939"), n.Hex("#b0b0b0")
-	}
-	target := float32(0)
-	if on {
-		target = 14
-		track, thumb = n.Hex("#333333"), n.Hex("#ffffff")
-		if t.Dark {
-			track, thumb = n.Hex("#d0d0d0"), n.Hex("#202020")
-		}
-	}
-	if e.Hovered() || e.FocusVisible() {
-		track = track.Mix(t.Text, .08)
-	}
-	if e.Pressed() {
-		track = track.Mix(t.Text, .14)
-	}
-	position := e.AnimateTo("switch-thumb", target, motionAnimation(c, 160*time.Millisecond))
-	fill := e.AnimateColor("switch-track", track, motionAnimation(c, 140*time.Millisecond))
-	ink := e.AnimateColor("switch-knob", thumb, motionAnimation(c, 140*time.Millisecond))
-	return e.Draw(func(p *n.Painter, r n.Rect) {
-		box := n.Rect{X: r.X + r.W - 34, Y: r.Y + (r.H-20)/2, W: 34, H: 20}
-		p.Fill(box, fill, 10)
-		p.Fill(n.Rect{X: box.X + 3 + position, Y: box.Y + 3, W: 14, H: 14}, ink, 7)
+func configurationSwitchIndicator(e n.Element, on func() bool) n.Element {
+	return e.Group().Children(func() {
+		n.Row().Style(switchTrackOffStyle, s.When(on, switchTrackOnStyle)).Children(func() {
+			n.Box().Style(switchThumbOffStyle, s.When(on, switchThumbOnStyle))
+		})
 	})
 }

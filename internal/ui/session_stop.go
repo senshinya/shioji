@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	n "github.com/egoist/mygo/ui"
 	"slices"
 
 	"shioji/internal/app"
@@ -87,7 +86,7 @@ func (v *View) interrupt() {
 		root.sessionStops = make(map[string]*sessionStop)
 	}
 	root.sessionStops[id] = stop
-	root.services.Invalidate()
+	root.Sync()
 }
 
 func (stop *sessionStop) observedEnd(detail domain.SessionDetail) bool {
@@ -221,7 +220,7 @@ func (v *View) stopConversationStatus() *conversationStatus {
 			status.body = "连接恢复后会同步这一轮的状态。"
 		}
 	} else {
-		status.actions = []statusAction{{label: "重试停止", disabled: !m.Connected || !m.RunReadiness().Capabilities.Interrupt, run: func(*n.Context) { v.interrupt() }}}
+		status.actions = []statusAction{{label: "重试停止", disabled: !m.Connected || !m.RunReadiness().Capabilities.Interrupt, run: func() { v.interrupt() }}}
 	}
 	return status
 }

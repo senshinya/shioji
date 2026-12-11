@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -24,6 +25,7 @@ type conversationHistory struct {
 	indexCancel                        context.CancelFunc
 	indexError                         string
 	summaryCancel                      context.CancelFunc
+	summaryTimerCancel                 func()
 	summaryIDs                         []string
 	summaryBusy                        bool
 	summaryAt                          time.Time
@@ -32,6 +34,9 @@ type conversationHistory struct {
 func (v *View) cancelPagedHistory() {
 	if p := v.historyPage; p != nil {
 		if s := v.finds[p.session]; s != nil && s.remote != nil {
+			if s.remote.debounceCancel != nil {
+				s.remote.debounceCancel()
+			}
 			if s.remote.cancel != nil {
 				s.remote.cancel()
 			}
@@ -45,6 +50,9 @@ func (v *View) cancelPagedHistory() {
 		}
 		if p.summaryCancel != nil {
 			p.summaryCancel()
+		}
+		if p.summaryTimerCancel != nil {
+			p.summaryTimerCancel()
 		}
 		if v.Model.HistoryReads[p.session] == p.read {
 			delete(v.Model.HistoryReads, p.session)
@@ -66,7 +74,8 @@ func historySessionSource(m *app.Model, id string, d domain.SessionDetail) strin
 	return ""
 }
 
-func (v *View) syncPagedHistory(c *n.Context) {
+func (v *View) syncPagedHistory() {
+	c := n.Current()
 	m := v.Model
 	d := m.Details[m.SessionID]
 	source := historySessionSource(m, m.SessionID, d)
@@ -121,8 +130,19 @@ func (v *View) syncPagedHistory(c *n.Context) {
 	if !p.summaryBusy && p.read == nil && p.error == "" && !d.History.Invalidated && (len(p.summaryIDs) > 0 || d.History.SummaryDirty > 0) {
 		remaining := 500*time.Millisecond - v.frameTime.Sub(p.summaryAt)
 		if remaining > 0 {
-			c.After(remaining)
+			if p.summaryTimerCancel == nil {
+				p.summaryTimerCancel = c.After(remaining, func() {
+					p.summaryTimerCancel = nil
+					if v.historyPage == p && !p.summaryBusy && p.read == nil && p.error == "" {
+						v.readHistorySummary()
+					}
+				})
+			}
 		} else {
+			if p.summaryTimerCancel != nil {
+				p.summaryTimerCancel()
+				p.summaryTimerCancel = nil
+			}
 			v.readHistorySummary()
 		}
 	}
@@ -280,7 +300,7 @@ func (v *View) readHistoryOutline() {
 	}
 }
 
-func (v *View) historyPageControl(c *n.Context, t *n.Theme, newer bool) {
+func (v *View) historyPageControl(t *n.Theme, newer bool) {
 	d := v.Model.Details[v.Model.SessionID]
 	p := v.historyPage
 	if d.History == nil || p == nil {
@@ -302,25 +322,31 @@ func (v *View) historyPageControl(c *n.Context, t *n.Theme, newer bool) {
 		q = domain.HistoryQuery{After: d.History.Last}
 	}
 	if !newer && p.indexError != "" {
-		if control(c).KeepFocus().Height(20).Label("重试加载提问目录").Tooltip(p.indexError).Children(func() { n.Text(c, "重试加载提问目录").FontSize(11).TextColor(t.TextMuted) }).Clicked() {
+		control().KeepFocus().Style(style.Height(20)).Label("重试加载提问目录").Tooltip(p.indexError).Children(func() {
+			n.Text("重试加载提问目录").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+		}).OnClick(func() {
 			p.indexError = ""
 			v.readHistoryOutline()
-		}
+			v.bump(v.transcriptRev(v.Model.SessionID))
+		})
 		return
 	}
 	if !newer && !d.History.Older && p.error == "" {
 		return
 	}
-	if control(c).KeepFocus().Height(20).Label(label).Tooltip(p.error).Children(func() { n.Text(c, label).FontSize(11).TextColor(t.TextMuted) }).Clicked() {
+	control().KeepFocus().Style(style.Height(20)).Label(label).Tooltip(p.error).Children(func() {
+		n.Text(label).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+	}).OnClick(func() {
 		if d.History.Invalidated {
 			v.requestHistory(domain.HistoryQuery{}, true)
 		} else {
 			v.requestHistory(q, false)
 		}
-	}
+		v.bump(v.transcriptRev(v.Model.SessionID))
+	})
 }
 
-func (v *View) positionHistoryTarget(state *n.ListState, rows []transcriptRow) {
+func (v *View) positionHistoryTarget(state *transcriptList, rows []transcriptRow) {
 	if v.historyTarget == "" {
 		return
 	}
@@ -333,14 +359,14 @@ func (v *View) positionHistoryTarget(state *n.ListState, rows []transcriptRow) {
 	}
 }
 
-func (v *View) prefetchHistory(c *n.Context, state *n.ListState, rows []transcriptRow) {
+func (v *View) prefetchHistory(state *transcriptList, rows []transcriptRow) {
 	d := v.Model.Details[v.Model.SessionID]
 	p := v.historyPage
 	if d.History != nil {
 		if state.FollowingEnd() && !d.History.Newer {
 			delete(v.Model.HistoryAnchors, v.Model.SessionID)
-		} else {
-			first, _ := state.Visible()
+		} else if state != nil && state.el != nil {
+			first, _ := state.el.Visible()
 			at := min(max(0, first-1), len(rows)-1)
 			for ; at >= 0; at-- {
 				if rows[at].item.ID != "" {
@@ -355,7 +381,10 @@ func (v *View) prefetchHistory(c *n.Context, state *n.ListState, rows []transcri
 		return
 	}
 	before, after := state.ScrollEdges()
-	height := state.Bounds(c).H
+	var height float32
+	if state != nil && state.el != nil {
+		height = state.el.Bounds().H
+	}
 	// Give earlier pages time to arrive during a fast upward scroll. A page
 	// can take several worker round trips when it contains long tool output.
 	if p.direction < 0 && d.History.Older && before <= max(240, 2*height) {
@@ -365,15 +394,19 @@ func (v *View) prefetchHistory(c *n.Context, state *n.ListState, rows []transcri
 	}
 }
 
-func (v *View) historyInput(ev n.InputEvent) bool {
+func (v *View) historyInput(ev n.ScrollEvent) bool {
 	p := v.historyPage
 	if p == nil {
 		return false
 	}
-	if ev.Kind == n.InputScroll && ev.DY != 0 {
+	if ev.DY != 0 {
 		p.direction = ev.DY
-		p.directionAt = ev.Time
-		v.services.Invalidate()
+		if c := n.Current(); c != nil {
+			p.directionAt = c.Now()
+		} else {
+			p.directionAt = time.Now()
+		}
+		v.bump(v.transcriptRev(v.Model.SessionID))
 	}
 	return false
 }

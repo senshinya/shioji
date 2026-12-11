@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 	"shioji/internal/app"
@@ -106,7 +107,7 @@ func (k composerKey) Selection() (int, int) {
 	return min(a, b), max(a, b)
 }
 
-func (v *View) composerDocument(c *n.Context, key string) *composerDocument {
+func (v *View) composerDocument(key string) *composerDocument {
 	if v.composerDocuments == nil {
 		v.composerDocuments = map[string]*composerDocument{}
 	}
@@ -124,7 +125,7 @@ func (v *View) composerDocument(c *n.Context, key string) *composerDocument {
 	b := v.composerDocuments[identity]
 	content := v.composerContent(key)
 	if b == nil {
-		b = &composerDocument{doc: richtext.NewDocument(richtext.NewText("")), goalTag: goalTagAttributes(c), key: key, editToken: editToken}
+		b = &composerDocument{doc: richtext.NewDocument(richtext.NewText("")), goalTag: goalTagAttributes(), key: key, editToken: editToken}
 		v.composerDocuments[identity] = b
 	}
 	restore := false
@@ -136,11 +137,11 @@ func (v *View) composerDocument(c *n.Context, key string) *composerDocument {
 		}
 	}
 	if b.version != 0 && !restore {
-		v.insertUploadedReferences(c, b, content)
+		v.insertUploadedReferences(b, content)
 		content = v.composerContent(key)
 	}
 	if restore || b.version == 0 || !content.equal(b.last) {
-		b.doc.SetText(v.referenceText(c, content))
+		b.doc.SetText(v.referenceText(content))
 		b.last, b.version = content, b.doc.Version()
 		if b.departed != "" {
 			b.departedEdited = true
@@ -251,7 +252,7 @@ func formatTypedGoal(b *composerDocument) {
 }
 
 // Transfer completion joins the mounted native document as one undo step.
-func (v *View) insertUploadedReferences(c *n.Context, b *composerDocument, content composerContent) {
+func (v *View) insertUploadedReferences(b *composerDocument, content composerContent) {
 	base := content
 	base.files = slices.Clone(content.files)
 	var added []app.DraftAttachment
@@ -277,7 +278,7 @@ func (v *View) insertUploadedReferences(c *n.Context, b *composerDocument, conte
 				e.ReplaceString(end, end, " ", richtext.Attributes{})
 				end++
 			}
-			e.ReplaceString(end, end, string(richtext.ObjectReplacement), richtext.Attributes{Attachment: v.referenceAttachment(c, composerReference{file: file})})
+			e.ReplaceString(end, end, string(richtext.ObjectReplacement), richtext.Attributes{Attachment: v.referenceAttachment(composerReference{file: file})})
 			end++
 			space = true
 		}
@@ -285,7 +286,7 @@ func (v *View) insertUploadedReferences(c *n.Context, b *composerDocument, conte
 	v.publishComposer(b.key, b)
 }
 
-func (v *View) insertReference(c *n.Context, b *composerDocument, state *fileMention, ref composerReference) bool {
+func (v *View) insertReference(b *composerDocument, state *fileMention, ref composerReference) bool {
 	text := b.doc.Text().String()
 	current, original := []rune(text), []rune(state.text)
 	if state.end > len(current) || state.end > len(original) || string(current[state.start:state.end]) != string(original[state.start:state.end]) {
@@ -307,7 +308,7 @@ func (v *View) insertReference(c *n.Context, b *composerDocument, state *fileMen
 		return p - (state.end - state.start) + inserted
 	}
 	b.doc.Edit(func(e *richtext.Edit) {
-		e.ReplaceString(state.start, state.end, string(richtext.ObjectReplacement), richtext.Attributes{Attachment: v.referenceAttachment(c, ref)})
+		e.ReplaceString(state.start, state.end, string(richtext.ObjectReplacement), richtext.Attributes{Attachment: v.referenceAttachment(ref)})
 		if addSpace {
 			e.ReplaceString(state.start+1, state.start+1, " ", richtext.Attributes{})
 		}
@@ -315,10 +316,12 @@ func (v *View) insertReference(c *n.Context, b *composerDocument, state *fileMen
 	})
 
 	v.publishComposer(b.key, b)
+	v.bump(v.signals().composerRev, v.signals().mentionRev)
 	return true
 }
 
-func (v *View) referenceAttachment(c *n.Context, ref composerReference) *richtext.Attachment {
+func (v *View) referenceAttachment(ref composerReference) *richtext.Attachment {
+	c := n.Current()
 	const iconSize = float32(14)
 	entry := []time.Time{}
 	if born, ok := v.commentTagEntries[ref.file.Attachment.ID]; ok {
@@ -328,7 +331,7 @@ func (v *View) referenceAttachment(c *n.Context, ref composerReference) *richtex
 	if ref.file.Attachment.Kind == domain.DiffCommentResource {
 		display = compactDiffCommentTag(display, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})
 	}
-	a := inlineTagAttachmentDisplay(c, ref.name(), display, fileOrSkillIcon(ref), iconSize, entry...)
+	a := inlineTagAttachmentDisplay(ref.name(), display, fileOrSkillIcon(ref), iconSize, entry...)
 	a.Data = ref
 	if ref.file.Attachment.Kind == domain.DiffCommentResource {
 		draw := a.Draw
@@ -357,21 +360,21 @@ func (v *View) referenceAttachment(c *n.Context, ref composerReference) *richtex
 		a.OnClick = func(r n.Rect) {
 			if ref.file.Ready && ref.file.DeviceID == v.referenceDeviceID() && ref.file.WorkspaceID == v.Model.WorkspaceID {
 				paint := a.Draw
-				v.openAttachment(ref.file.Attachment, ref.file.WorkspaceID, r, attachmentPreviewOrigin{Surface: surface, Radius: 5, Content: func(c *n.Context) { n.Column(c).Fill().Draw(paint) }})
+				v.openAttachment(ref.file.Attachment, ref.file.WorkspaceID, r, attachmentPreviewOrigin{Surface: surface, Radius: 5, Content: func() { n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(paint) }})
 			}
 		}
 	}
 	return a
 }
 
-func inlineTagAttachment(c *n.Context, name string, icon *n.SVG, iconSize float32, entry ...time.Time) *richtext.Attachment {
-	return inlineTagAttachmentDisplay(c, name, name, icon, iconSize, entry...)
+func inlineTagAttachment(name string, icon *n.SVG, iconSize float32, entry ...time.Time) *richtext.Attachment {
+	return inlineTagAttachmentDisplay(name, name, icon, iconSize, entry...)
 }
-func inlineTagAttachmentDisplay(c *n.Context, name, display string, icon *n.SVG, iconSize float32, entry ...time.Time) *richtext.Attachment {
+func inlineTagAttachmentDisplay(name, display string, icon *n.SVG, iconSize float32, entry ...time.Time) *richtext.Attachment {
+	c := n.Current()
 	font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
-	layout := n.ShapeText(display, font, 0)
-	width, _ := layout.Size()
-	width = min(width, 180)
+	layout := n.ShapeText(display, fontStyleAttr(font), 0)
+	width := min(layout.Width, 180)
 	height := float32(20)
 	// Reserve the same cap-to-descender body for every Latin name. Centering
 	// each word's ink would move its baseline whenever a g/p/y appears.
@@ -383,7 +386,11 @@ func inlineTagAttachmentDisplay(c *n.Context, name, display string, icon *n.SVG,
 		}
 	}
 	body := font.InkBounds(reference)
-	textTop := height/2 - (body.Y + body.H/2) - layout.Lines()[0].Ascent
+	var ascent float32
+	if len(layout.Lines) > 0 {
+		ascent = layout.Lines[0].Ascent
+	}
+	textTop := height/2 - (body.Y + body.H/2) - ascent
 	outer := inlineFontMetrics(name, n.Font{Family: c.Theme().Font, Size: 14, Weight: 400})
 	a := &richtext.Attachment{Name: name, Width: width + 33, Height: height, Descent: height/2 - outer.center}
 
@@ -398,10 +405,10 @@ func inlineTagAttachmentDisplay(c *n.Context, name, display string, icon *n.SVG,
 		}
 		t := p.Theme()
 		p.Fill(r, codeSurface(t).Alpha(progress), 5)
-		p.Stroke(r, t.Border.Alpha(progress), 5, 1)
+		p.Border(r, t.Border.Alpha(progress), 1, 5)
 
 		p.Icon(icon, n.Rect{X: r.X + 6 + (14-iconSize)/2, Y: r.Y + (r.H-iconSize)/2, W: iconSize, H: iconSize}, t.TextMuted.Alpha(progress))
-		p.Clip(n.Rect{X: r.X + 25, Y: r.Y, W: max(0, r.W-30), H: r.H}, 0, func() { p.TextLayout(layout, r.X+25, r.Y+textTop, t.Text.Alpha(progress)) })
+		p.Clip(n.Rect{X: r.X + 25, Y: r.Y, W: max(0, r.W-30), H: r.H}, 0, func() { p.Text(layout, r.X+25, r.Y+textTop, t.Text.Alpha(progress)) })
 	}
 	return a
 }
@@ -444,18 +451,18 @@ func referenceDocumentText(content composerContent) richtext.Text {
 	}
 	return text
 }
-func (v *View) referenceText(c *n.Context, content composerContent) richtext.Text {
+func (v *View) referenceText(content composerContent) richtext.Text {
 	text := referenceDocumentText(content)
 	out := richtext.NewText("")
 	for _, run := range text.Runs(0, text.Len()) {
 		attrs := run.Attributes
 		if a := attrs.Attachment; a != nil {
-			attrs.Attachment = v.referenceAttachment(c, a.Data.(composerReference))
+			attrs.Attachment = v.referenceAttachment(a.Data.(composerReference))
 		}
 		out = out.Append(run.Text, attrs)
 	}
 	if start, end, ok := goalTagRange(out.String()); ok {
-		out = out.ReplaceString(start, end, string(richtext.ObjectReplacement), goalTagAttributes(c))
+		out = out.ReplaceString(start, end, string(richtext.ObjectReplacement), goalTagAttributes())
 	}
 	return out
 }

@@ -3,6 +3,7 @@ package ui
 import (
 	_ "embed"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"math"
 	"net/url"
@@ -78,16 +79,19 @@ func (v *View) tailnetAction(kind string) {
 		return
 	}
 	u.toggleError = ""
+	now := migrationNow()
 	switch kind {
 	case "pause", "resume":
 		timeout := 20 * time.Second
 		if kind == "resume" {
 			timeout = 45 * time.Second
 		}
-		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.State != "Stopped", until: v.frameTime.Add(timeout)}
+		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.State != "Stopped", until: now.Add(timeout)}
 	case "incoming-on", "incoming-off":
-		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.InboundEnabled, until: v.frameTime.Add(20 * time.Second)}
+		u.toggle = &tailnetToggle{id: id, kind: kind, on: v.Model.Tailnet.InboundEnabled, until: now.Add(20 * time.Second)}
 	}
+	v.bump(v.signals().tailnetRev, v.signals().devicesRev, v.signals().welcomeRev)
+	v.Sync()
 }
 func (v *View) beginTailnet() {
 	v.saveWelcomeSSHInput()
@@ -119,7 +123,7 @@ func (v *View) syncTailnet() {
 		switch {
 		case s.OperationID == p.id && (p.kind != "resume" || s.State != "Starting" || s.Error != ""):
 			u.toggle = nil
-		case !v.frameTime.Before(p.until):
+		case !migrationNow().Before(p.until):
 			u.toggle = nil
 			u.toggleError = "网络操作结果待核对"
 		}
@@ -153,26 +157,35 @@ func (v *View) setupSSH(port int) transport.SSH {
 	}
 	return s
 }
-func tailnetValue(c *n.Context, label, text string) {
-	setupRow(c, label, func() {
-		n.Row(c).FillWidth().Height(28).AlignItems(n.Center).Children(func() {
-			n.Text(c, text).FontSize(12).FixedLineHeight(20).Transform(n.Translation(0, inlineCenterOffset(text, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}))).SingleLine().Ellipsis("…").TooltipWhenTruncated(text)
+func tailnetValue(label, text string) {
+	c := n.Current()
+	setupRow(label, func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(28), style.Align(style.Center)).Children(func() {
+			n.Text(text).Style(
+				style.FontSize(12),
+				style.FixedLineHeight(20),
+				style.SingleLine(true),
+				style.Ellipsis("…"),
+				style.Y(inlineCenterOffset(text, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})),
+			).TooltipTruncated()
 		})
 	})
 }
-func (v *View) tailnetJoinBody(c *n.Context, t *n.Theme) {
+func (v *View) tailnetJoinBody(t *n.Theme) {
 	u := v.networkUI()
 	s := v.Model.Tailnet
 	pending := u.pending(s)
-	tailnetValue(c, "网络服务", "Tailscale")
-	setupRow(c, "Tailnet 名称", func() {
-		if setupField(c, "Tailnet 节点名称", &u.hostname, "shioji-mac", pending).Changed() {
+	hostSig := v.stringSignal("tailnet-hostname", &u.hostname)
+	tailnetValue("网络服务", "Tailscale")
+	setupRow("Tailnet 名称", func() {
+		setupField("Tailnet 节点名称", hostSig, "shioji-mac", pending).OnChange(func() {
 			v.sshError = ""
-		}
+			v.bump(v.signals().tailnetRev, v.signals().welcomeRev)
+		})
 	})
-	n.Row(c.Key("授权方式")).FillWidth().MinHeight(configurationRowHeight).PaddingY(6).Gap(configurationSectionGap).AlignItems(n.Baseline).Children(func() {
-		n.Text(c, "授权方式").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).MinWidth(104).Grow(1)
-		n.Row(c.Key("authorization-status")).Width(320).MinWidth(0).Shrink(1).Height(configurationControlHeight).PaddingY(4).Gap(8).AlignItems(n.Baseline).Children(func() {
+	n.Row().Key("授权方式").Style(style.Width(style.Fill), style.MinHeight(configurationRowHeight), style.Padding(6, 0, 6, 0), style.Gap(configurationSectionGap), style.Align(style.Baseline)).Children(func() {
+		n.Text("授权方式").Style(style.FontSize(configurationLabelSize), style.FixedLineHeight(configurationTextLine), style.MinWidth(104), style.Grow(1))
+		n.Row().Key("authorization-status").Style(style.Width(320), style.MinWidth(0), style.Shrink(1), style.Height(configurationControlHeight), style.Padding(4, 0, 4, 0), style.Gap(8), style.Align(style.Baseline)).Children(func() {
 			label := "浏览器授权"
 			if pending {
 				label = "正在连接网络"
@@ -182,20 +195,20 @@ func (v *View) tailnetJoinBody(c *n.Context, t *n.Theme) {
 				if s.State == "NeedsMachineAuth" {
 					label = "等待网络管理员批准"
 				}
-				serviceSpinner(c.Key("spinner"), label, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
+				serviceSpinner(label, n.Font{Family: t.Font, Size: 12, Weight: 400}, style.Palette.TextMuted)
 			}
-			n.Text(c.Key("caption"), label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			n.Text(label).Key("caption").Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 		})
 	})
 	errText := s.Error
 	if errText == "" {
 		errText = v.sshError
 	}
-	v.welcomeError(c, errText)
+	v.welcomeError(errText)
 }
-func (v *View) tailnetJoinPage(c *n.Context, t *n.Theme) {
-	v.tailnetHeading(c, t, "连接 Tailnet", !v.Model.FirstRun)
-	v.tailnetJoinBody(c, t)
+func (v *View) tailnetJoinPage(t *n.Theme) {
+	v.tailnetHeading(t, "连接 Tailnet", !v.Model.FirstRun)
+	v.tailnetJoinBody(t)
 	u := v.networkUI()
 	waiting := u.pending(v.Model.Tailnet)
 	label := "加入网络"
@@ -209,7 +222,7 @@ func (v *View) tailnetJoinPage(c *n.Context, t *n.Theme) {
 	} else if !v.Model.FirstRun && !canReturnToPeers {
 		back = "取消"
 	}
-	v.welcomeFooter(c, back, label, v.Controller == nil || strings.TrimSpace(u.hostname) == "" || waiting && u.authorizationURL(v.Model.Tailnet) == "", func() {
+	v.welcomeFooter(back, label, v.Controller == nil || strings.TrimSpace(u.hostname) == "" || waiting && u.authorizationURL(v.Model.Tailnet) == "", func() {
 		if waiting {
 			v.tailnetAction("cancel")
 		} else if v.Model.FirstRun {
@@ -218,18 +231,21 @@ func (v *View) tailnetJoinPage(c *n.Context, t *n.Theme) {
 			v.welcomeStep(welcomeTailnetPeers, -1)
 		} else {
 			v.dismissDeviceSetup()
+			v.Sync()
 		}
 	}, func() {
 		if waiting {
 			if err := openAuthorizationURL(u.authorizationURL(v.Model.Tailnet)); err != nil {
 				v.sshError = "无法打开授权页面"
+				v.bump(v.signals().tailnetRev, v.signals().welcomeRev)
 			}
 		} else {
 			v.tailnetAction("join")
 		}
 	})
 }
-func (v *View) tailnetPeerPage(c *n.Context, t *n.Theme) {
+func (v *View) tailnetPeerPage(t *n.Theme) {
+	c := n.Current()
 	u := v.networkUI()
 	s := v.Model.Tailnet
 	if u.refreshID == s.OperationID || s.State != "Running" || s.Error != "" || !c.Now().Before(u.refreshUntil) {
@@ -237,94 +253,118 @@ func (v *View) tailnetPeerPage(c *n.Context, t *n.Theme) {
 	}
 	refreshing := u.refreshID != "" && u.refreshID != s.OperationID && c.Now().Before(u.refreshUntil) && s.State == "Running" && s.Error == ""
 	if refreshing {
-		c.After(u.refreshUntil.Sub(c.Now()))
+		cancel := c.After(u.refreshUntil.Sub(c.Now()), func() {
+			v.bump(v.signals().tailnetRev, v.signals().welcomeRev)
+		})
+		n.OnCleanup(cancel)
 	}
-	v.tailnetHeading(c, t, "选择网络设备", !v.Model.FirstRun)
-	n.Row(c).FillWidth().Height(28).Gap(6).AlignItems(n.Center).Margin(0, 0, 12).Children(func() {
-		inlineIconText(c, tailscaleMark, s.Network, n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 8, t.TextMuted)
-		n.Spacer(c).Grow(1)
-		refreshBtn := control(c.Key("peer-refresh")).Size(28, 28).Label("刷新 Tailnet 设备").Tooltip("刷新设备列表").Disabled(v.Controller == nil || s.State != "Running" || refreshing)
+	querySig := v.stringSignal("tailnet-peer-query", &u.query)
+	selectedSig := v.stringSignal("tailnet-peer-selected", &u.selected)
+
+	v.tailnetHeading(t, "选择网络设备", !v.Model.FirstRun)
+	n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(6), style.Align(style.Center), style.Margin(0, 0, 12, 0)).Children(func() {
+		inlineIconText(tailscaleMark, s.Network, n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 8, style.Palette.TextMuted)
+		n.Spacer().Style(style.Grow(1))
+		refreshBtn := control().Style(style.Width(28), style.Height(28)).Label("刷新 Tailnet 设备").Tooltip("刷新设备列表").Disabled(v.Controller == nil || s.State != "Running" || refreshing)
 		refreshBtn.Children(func() {
 			if refreshing {
-				serviceSpinner(c.Key("spinner"), "刷新", n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
+				serviceSpinner("刷新", n.Font{Family: t.Font, Size: 12, Weight: 400}, style.Palette.TextMuted)
 			} else {
-				n.Icon(c, refreshIcon).Size(15, 15).TextColor(t.TextMuted)
+				n.Icon(refreshIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.TextMuted))
 			}
 		})
-		if refreshBtn.Clicked() {
+		refreshBtn.OnClick(func() {
 			id := domain.NewID()
 			if v.Controller.Do(app.Job{Method: "$tailnet", Input: tailnet.Action{Kind: "refresh", ID: id}}) {
 				u.refreshID, u.refreshUntil = id, c.Now().Add(10*time.Second)
+				v.bump(v.signals().tailnetRev, v.signals().welcomeRev)
 			}
-		}
-		if configurationAction(c, "更换网络").MarginEnd(-8).Clicked() {
+		})
+		configurationAction("更换网络").Style(style.MarginEnd(-8)).OnClick(func() {
 			v.welcomeStep(welcomeTailnetJoin, -1)
-		}
+		})
 	})
-	n.Row(c).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
-		textField(c.Key("peer-search"), &u.query).Grow(1).MinWidth(0).Height(32).Padding(6, 10).FontSize(12).Label("搜索 Tailnet 设备").Placeholder("搜索设备名称或地址")
-		if strings.TrimSpace(u.query) != "" {
-			if iconButton(c, closeIcon, "清除搜索").Tooltip("清除搜索").Clicked() {
+	n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+		ed := textField(querySig).Placeholder("搜索设备名称或地址")
+		ed.Style(style.Grow(1), style.MinWidth(0), style.Height(32), style.Padding(6, 10), style.FontSize(12)).Label("搜索 Tailnet 设备")
+		n.Show(func() bool { return strings.TrimSpace(querySig.Get()) != "" }, func() {
+			iconButton(closeIcon, "清除搜索").Tooltip("清除搜索").OnClick(func() {
 				u.query = ""
-			}
-		}
-	})
-	n.Scroll(c.Key("peers")).Width(v.setupFlow().width+16).MarginX(-8).PaddingX(8).MaxHeight(240).Margin(12, 0, 0).Label("Tailnet 设备列表").Children(func() {
-		count := 0
-		for _, p := range s.Peers {
-			name := v.tailnetPeerName(p)
-			if q := strings.ToLower(strings.TrimSpace(u.query)); q != "" && !strings.Contains(strings.ToLower(name+" "+p.Name+" "+p.DNSName+" "+p.Address), q) {
-				continue
-			}
-			count++
-			supported := p.OS == "macOS"
-			row := control(c.Key(p.ID), 6).Width(v.setupFlow().width + 16).MarginX(-8).Height(56).Padding(8).Label("选择 Tailnet 设备：" + name).Disabled(!p.Online || !supported)
-			if u.selected == p.ID {
-				row.Background(t.SurfacePressed)
-			}
-			row.Children(func() {
-				n.Row(c).FillWidth().Gap(10).AlignItems(n.Baseline).Children(func() {
-					inlineSymbol(c, v.tailnetPeerGlyph(p), name, n.Font{Family: t.Font, Size: 13, Weight: 400}, 16, t.TextMuted)
-					n.Column(c).Grow(1).MinWidth(0).Children(func() {
-						n.Text(c, name).FontSize(13).FixedLineHeight(20).SingleLine()
-						n.Text(c, p.Address).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine()
-					})
-					status := "在线"
-					if !p.Online {
-						status = "离线"
-					}
-					if !supported {
-						status = "不支持的系统"
-					}
-					n.Text(c, status).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
-					inlineSymbol(c, check, status, n.Font{Family: t.Font, Size: 11, Weight: 400}, 14, t.TextMuted).Opacity(func() float32 {
-						if u.selected == p.ID {
-							return 1
-						}
-						return 0
-					}())
-				})
+				querySig.Set("")
 			})
-			if row.Clicked() {
-				u.selected = p.ID
-			}
-		}
-		if count == 0 {
-			n.Text(c, "没有匹配的设备").PaddingY(20).FontSize(12).TextColor(t.TextMuted)
-		}
+		})
 	})
-	var chosen *tailnet.Peer
-	for _, p := range s.Peers {
-		if p.ID == u.selected && p.Online && p.OS == "macOS" {
-			copy := p
-			chosen = &copy
-		}
-	}
+	n.ScrollView().Key("peers").Style(style.Width(v.setupFlow().width+16), style.Margin(12, -8, 0, -8), style.Padding(0, 8, 0, 8), style.MaxHeight(240)).Label("Tailnet 设备列表").Children(func() {
+		n.DynamicOn(func() struct {
+			q   string
+			sel string
+			rev uint64
+		} {
+			return struct {
+				q   string
+				sel string
+				rev uint64
+			}{q: querySig.Get(), sel: selectedSig.Get(), rev: v.signals().tailnetRev.Get()}
+		}, func(snap struct {
+			q   string
+			sel string
+			rev uint64
+		}) {
+			theme := c.Theme()
+			curS := v.Model.Tailnet
+			q := strings.ToLower(strings.TrimSpace(snap.q))
+			count := 0
+			for _, p := range curS.Peers {
+				p := p
+				name := v.tailnetPeerName(p)
+				if q != "" && !strings.Contains(strings.ToLower(name+" "+p.Name+" "+p.DNSName+" "+p.Address), q) {
+					continue
+				}
+				count++
+				supported := p.OS == "macOS"
+				isSelected := snap.sel == p.ID
+				rowAttrs := []style.Attr{style.Width(v.setupFlow().width + 16), style.Margin(0, -8, 0, -8), style.Height(56), style.Padding(8)}
+				if isSelected {
+					rowAttrs = append(rowAttrs, style.Background(style.Palette.SurfacePressed))
+				}
+				row := control(6).Key(p.ID).Style(rowAttrs...).Label("选择 Tailnet 设备：" + name).Disabled(!p.Online || !supported)
+				row.Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Baseline)).Children(func() {
+						inlineSymbol(v.tailnetPeerGlyph(p), name, n.Font{Family: theme.Font, Size: 13, Weight: 400}, 16, style.Palette.TextMuted)
+						n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							n.Text(name).Style(style.FontSize(13), style.FixedLineHeight(20), style.SingleLine(true))
+							n.Text(p.Address).Style(style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+						})
+						status := "在线"
+						if !p.Online {
+							status = "离线"
+						}
+						if !supported {
+							status = "不支持的系统"
+						}
+						n.Text(status).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+						checkOp := float32(0)
+						if isSelected {
+							checkOp = 1
+						}
+						inlineSymbol(check, status, n.Font{Family: theme.Font, Size: 11, Weight: 400}, 14, style.Palette.TextMuted).Style(style.Opacity(checkOp))
+					})
+				})
+				row.OnClick(func() {
+					u.selected = p.ID
+					selectedSig.Set(p.ID)
+				})
+			}
+			if count == 0 {
+				n.Text("没有匹配的设备").Style(style.Padding(20, 0, 20, 0), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			}
+		})
+	})
 	errText := s.Error
 	if errText == "" {
 		errText = v.sshError
 	}
-	v.welcomeError(c, errText)
+	v.welcomeError(errText)
 	back := "返回"
 	next := "连接设备"
 	if v.Model.FirstRun {
@@ -332,185 +372,284 @@ func (v *View) tailnetPeerPage(c *n.Context, t *n.Theme) {
 	} else {
 		back = "取消"
 	}
-	v.welcomeFooter(c, back, next, chosen == nil || s.State != "Running", func() {
-		if v.Model.FirstRun {
-			v.welcomeStep(welcomeDevice, -1)
-		} else {
-			v.dismissDeviceSetup()
-		}
-	}, func() {
-		v.saveWelcomeSSHInput()
-		v.sshTailnetPeer = chosen.ID
-		f := v.setupFlow()
-		draft, ok := f.tailnetSSH[chosen.ID]
-		if !ok {
-			draft = welcomeSSHInput{target: chosen.Address, name: v.tailnetPeerName(*chosen)}
-		}
-		f.icon = draft.icon
-		v.sshTarget, v.sshName, v.sshPort, f.sshOptions = draft.target, draft.name, draft.port, draft.options
-		v.sshError = ""
-		v.sshCheck = sshEditing
-		v.welcomeStep(welcomeSSH, 1)
-	})
-}
-func (v *View) tailnetPage(c *n.Context, t *n.Theme) {
-	s := v.Model.Tailnet
-	u := v.networkUI()
-	joining := s.State == "NotStarted" || s.State == "NeedsLogin" || s.State == "" || u.joining
-	if p := u.toggle; p != nil {
-		c.After(p.until.Sub(c.Now()))
-	}
-	n.Column(c).Fill().Children(func() {
-		width, _ := c.Size()
-		header := n.Column(c).FillWidth().MinHeight(64).Padding(mainPageTopInset, configurationInset, 8).DragWindow()
-		if width < 900 {
-			header.Height(88).Padding(mainWindowTopInset, configurationInset, 6)
-		}
-		header.Children(func() {
-			if width < 900 {
-				if configurationAction(c, "返回设备列表").AlignSelf(n.Start).MarginStart(64).Clicked() {
-					v.deviceList = true
-				}
+	n.DynamicOn(func() struct {
+		sel string
+		rev uint64
+	} {
+		return struct {
+			sel string
+			rev uint64
+		}{sel: selectedSig.Get(), rev: v.signals().tailnetRev.Get()}
+	}, func(snap struct {
+		sel string
+		rev uint64
+	}) {
+		curS := v.Model.Tailnet
+		var chosen *tailnet.Peer
+		for _, p := range curS.Peers {
+			if p.ID == snap.sel && p.Online && p.OS == "macOS" {
+				cp := p
+				chosen = &cp
 			}
-			n.Row(c).FillWidth().Height(28).Gap(8).AlignItems(n.Baseline).Children(func() {
-				n.Text(c, "Tailnet").FontSize(configurationTitleSize).FixedLineHeight(configurationTitleLine).Grow(1)
-				if !joining {
-					trigger := iconButton(c, moreActionsIcon, "Tailnet 网络操作")
-					v.choiceMenu(c, t, "tailnet-actions", trigger.Disabled(u.toggle != nil), []menuChoice{{id: "logout", name: "退出网络…", choose: func() { u.logout = true }}})
-				}
-			})
+		}
+		v.welcomeFooter(back, next, chosen == nil || curS.State != "Running", func() {
+			if v.Model.FirstRun {
+				v.welcomeStep(welcomeDevice, -1)
+			} else {
+				v.dismissDeviceSetup()
+				v.Sync()
+			}
+		}, func() {
+			if chosen == nil {
+				return
+			}
+			v.saveWelcomeSSHInput()
+			v.sshTailnetPeer = chosen.ID
+			f := v.setupFlow()
+			draft, ok := f.tailnetSSH[chosen.ID]
+			if !ok {
+				draft = welcomeSSHInput{target: chosen.Address, name: v.tailnetPeerName(*chosen)}
+			}
+			f.icon = draft.icon
+			v.sshTarget, v.sshName, v.sshPort, f.sshOptions = draft.target, draft.name, draft.port, draft.options
+			v.sshError = ""
+			v.sshCheck = sshEditing
+			v.welcomeStep(welcomeSSH, 1)
 		})
-		n.Scroll(c).FillWidth().Grow(1).Padding(12, configurationInset, 24).Children(func() {
-			content := n.Column(c).FillWidth().Label("Tailnet 管理内容")
-			content.Children(func() {
-				if joining {
-					n.Column(c).Width(560).MaxWidth(560).AlignSelf(n.Center).Label("Tailnet 连接表单").Children(func() {
-						n.Row(c).FillWidth().MinHeight(28).Margin(0, 0, 28).Gap(12).AlignItems(n.Baseline).Children(func() {
-							inlineSymbol(c, tailscaleMark, "连接 Tailnet", n.Font{Family: t.Font, Size: 16, Weight: 500}, 28, t.TextMuted)
-							n.Text(c, "连接 Tailnet").FontSize(16).FontWeight(500).FixedLineHeight(24)
-						})
-						v.tailnetJoinBody(c, t)
-						label := "加入网络"
-						waiting := u.pending(s)
-						if waiting {
-							label = "重新打开浏览器"
-						}
-						n.Row(c).FillWidth().Gap(8).Justify(n.End).Margin(configurationSectionGap, 0, 0).Children(func() {
-							if waiting && configurationAction(c, "取消授权").Clicked() {
-								v.tailnetAction("cancel")
-							}
-							if n.PrimaryButton(c, label).Height(configurationControlHeight).PaddingX(12).Radius(6).FontSize(configurationValueSize).Disabled(v.Controller == nil || strings.TrimSpace(u.hostname) == "" || waiting && u.authorizationURL(s) == "").Clicked() {
-								if waiting {
-									if err := openAuthorizationURL(u.authorizationURL(s)); err != nil {
-										v.sshError = "无法打开授权页面"
-									}
-								} else {
-									v.tailnetAction("join")
-								}
-							}
-						})
-					})
-					return
+	})
+}
+func (v *View) tailnetPage(t *n.Theme) {
+	c := n.Current()
+	size := c.Size()
+	u := v.networkUI()
+	n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		header := n.Column().Style(
+			style.Width(style.Fill),
+			style.MinHeight(func() style.Length {
+				if size.Get().Width < 900 {
+					return style.Px(88)
 				}
-				n.Row(c.Key("node")).FillWidth().MinHeight(48).Gap(14).AlignItems(n.Start).Children(func() {
-					n.Icon(c, tailscaleMark).Size(28, 28).TextColor(t.TextMuted)
-					n.Column(c).Grow(1).MinWidth(0).Children(func() {
-						n.Row(c).FillWidth().Height(28).Gap(14).AlignItems(n.Center).Children(func() {
-							font := n.Font{Family: t.Font, Size: 16, Weight: 500}
-							name := v.Model.LocalName()
-							n.Text(c, name).Grow(1).MinWidth(0).FontSize(16).FontWeight(500).FixedLineHeight(24).SingleLine().Ellipsis("…").TooltipWhenTruncated(name).Transform(n.Translation(0, inlineCenterOffset(name, font)))
-							v.tailnetConnectionStatus(c.Key("status"), t, s)
-							on := s.State != "Stopped"
-							if p := u.toggle; p != nil && (p.kind == "resume" || p.kind == "pause") {
-								on = p.on
-							}
-							if confirmedConfigurationSwitch(c, &on, on).Label("Tailnet 连接开关").Disabled(v.Controller == nil || u.toggle != nil).Changed() {
-								if on {
-									v.tailnetAction("resume")
-								} else {
-									v.tailnetAction("pause")
-								}
-							}
-						})
-						n.Text(c, s.Network).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Ellipsis("…").TooltipWhenTruncated(s.Network)
-					})
+				return style.Px(64)
+			}),
+			style.PaddingTop(func() float32 {
+				if size.Get().Width < 900 {
+					return mainWindowTopInset
+				}
+				return mainPageTopInset
+			}),
+			style.PaddingRight(configurationInset),
+			style.PaddingBottom(func() float32 {
+				if size.Get().Width < 900 {
+					return 6
+				}
+				return 8
+			}),
+			style.PaddingLeft(configurationInset),
+		).DragWindow()
+		header.Children(func() {
+			n.Show(func() bool { return size.Get().Width < 900 }, func() {
+				configurationAction("返回设备列表").Style(style.AlignSelf(style.Start), style.MarginStart(64)).OnClick(func() {
+					v.deviceList = true
+					v.boolSignal("device-list", &v.deviceList).Set(true)
+					v.bump(v.signals().devicesRev)
 				})
-				n.Column(c).FillWidth().Margin(22, 0, 0).Children(func() {
-					deviceMeta(c, "Tailnet 名称", s.Hostname)
-					deviceConfigRow(c, "Tailnet 地址", func() {
-						n.Row(c).FillWidth().Gap(7).Justify(n.End).AlignItems(n.Center).Children(func() {
-							address := s.Address
-							if address == "" {
-								address = "尚未分配"
-							}
-							n.Text(c, address).FontSize(12).FixedLineHeight(20).Selectable().Transform(n.Translation(0, inlineCenterOffset(address, n.Font{Family: t.Font, Size: 12, Weight: 400})))
-							tailnetCopyButton(c, s.Address, "复制本机 Tailnet 地址")
-						})
-					})
-					deviceConfigRow(c, "入站转发", func() {
-						on := s.InboundEnabled
-						n.Row(c).FillWidth().Justify(n.End).Children(func() {
-							if p := u.toggle; p != nil && (p.kind == "incoming-on" || p.kind == "incoming-off") {
-								on = p.on
-								label := "正在开启入站转发"
-								if p.kind == "incoming-off" {
-									label = "正在关闭入站转发"
-								}
-								n.Text(c.Key("inbound-pending"), label).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
-							}
-							if confirmedConfigurationSwitch(c, &on, on).Label("入站转发开关").Tooltip("转发到本机相同 TCP 端口").Disabled(v.Controller == nil || u.toggle != nil).Changed() {
-								if on {
-									v.tailnetAction("incoming-on")
-								} else {
-									v.tailnetAction("incoming-off")
-								}
-							}
-						})
-					})
-				})
-				message := s.Error
-				if u.toggleError != "" {
-					message = u.toggleError
-				}
-				v.welcomeError(c, message)
-				if s.HostMigrationRequired {
-					n.Column(c.Key("host-migration")).FillWidth().Margin(12, 0, 0).Gap(6).Children(func() {
-						n.Text(c, "网络服务仍在旧版宿主中运行，请完成一次性迁移以统一应用权限，迁移后后续升级不再重复弹窗。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
-						if configurationAction(c, "迁移网络服务").MarginStart(-8).Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(v.Controller == nil || s.State == "Starting" || u.toggle != nil).Clicked() {
-							v.tailnetAction("resume")
-						}
-					})
-				}
-				if s.State != "Running" && s.State != "Stopped" {
-					if configurationAction(c, "重新连接").MarginStart(-8).Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(v.Controller == nil || s.State == "Starting" || u.toggle != nil).Clicked() {
-						v.tailnetAction("resume")
+			})
+			n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+				n.Text("Tailnet").Style(style.FontSize(configurationTitleSize), style.FixedLineHeight(configurationTitleLine), style.Grow(1))
+				n.DynamicOn(func() uint64 {
+					return v.signals().tailnetRev.Get() + v.signals().devicesRev.Get()
+				}, func(uint64) {
+					s := v.Model.Tailnet
+					joining := s.State == "NotStarted" || s.State == "NeedsLogin" || s.State == "" || u.joining
+					if !joining {
+						trigger := iconButton(moreActionsIcon, "Tailnet 网络操作")
+						v.choiceMenu(c.Theme(), "tailnet-actions", trigger.Disabled(u.toggle != nil), []menuChoice{{id: "logout", name: "退出网络…", choose: func() {
+							u.logout = true
+							v.boolSignal("tailnet-logout", &u.logout).Set(true)
+							v.bump(v.signals().tailnetRev)
+						}}})
 					}
-				}
-				v.tailnetNetworkPeers(c.Key("network-peers"), t, s)
+				})
+			})
+		})
+		n.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.Padding(12, configurationInset, 24, configurationInset)).Children(func() {
+			content := n.Column().Style(style.Width(style.Fill)).Label("Tailnet 管理内容")
+			content.Children(func() {
+				n.DynamicOn(func() uint64 {
+					return v.signals().tailnetRev.Get() + v.signals().devicesRev.Get()
+				}, func(uint64) {
+					theme := c.Theme()
+					s := v.Model.Tailnet
+					joining := s.State == "NotStarted" || s.State == "NeedsLogin" || s.State == "" || u.joining
+					if p := u.toggle; p != nil {
+						if delay := p.until.Sub(c.Now()); delay > 0 {
+							cancel := c.After(delay, func() {
+								v.syncTailnet()
+								v.bump(v.signals().tailnetRev)
+							})
+							n.OnCleanup(cancel)
+						}
+					}
+					if joining {
+						n.Column().Style(style.Width(560), style.MaxWidth(560), style.AlignSelf(style.Center)).Label("Tailnet 连接表单").Children(func() {
+							n.Row().Style(style.Width(style.Fill), style.MinHeight(28), style.Gap(12), style.Align(style.Baseline), style.Margin(0, 0, 28, 0)).Children(func() {
+								inlineSymbol(tailscaleMark, "连接 Tailnet", n.Font{Family: theme.Font, Size: 16, Weight: 500}, 28, style.Palette.TextMuted)
+								n.Text("连接 Tailnet").Style(style.FontSize(16), style.FontWeight(500), style.FixedLineHeight(24))
+							})
+							v.tailnetJoinBody(theme)
+							label := "加入网络"
+							waiting := u.pending(s)
+							if waiting {
+								label = "重新打开浏览器"
+							}
+							hostSig := v.stringSignal("tailnet-hostname", &u.hostname)
+							n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
+								if waiting {
+									configurationAction("取消授权").OnClick(func() {
+										v.tailnetAction("cancel")
+									})
+								}
+								n.PrimaryButton(label).Style(style.Height(configurationControlHeight), style.Padding(0, 12, 0, 12), style.Radius(6), style.FontSize(configurationValueSize)).Disabled(func() bool {
+									return v.Controller == nil || strings.TrimSpace(hostSig.Get()) == "" || waiting && u.authorizationURL(s) == ""
+								}).OnClick(func() {
+									if waiting {
+										if err := openAuthorizationURL(u.authorizationURL(s)); err != nil {
+											v.sshError = "无法打开授权页面"
+											v.bump(v.signals().tailnetRev)
+										}
+									} else {
+										v.tailnetAction("join")
+									}
+								})
+							})
+						})
+						return
+					}
+					n.Row().Key("node").Style(style.Width(style.Fill), style.MinHeight(48), style.Gap(14), style.Align(style.Start)).Children(func() {
+						n.Icon(tailscaleMark).Style(style.Width(28), style.Height(28), style.TextColor(style.Palette.TextMuted))
+						n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(14), style.Align(style.Center)).Children(func() {
+								font := n.Font{Family: theme.Font, Size: 16, Weight: 500}
+								name := v.Model.LocalName()
+								n.Text(name).Style(style.Grow(1), style.MinWidth(0), style.FontSize(16), style.FontWeight(500), style.FixedLineHeight(24), style.SingleLine(true), style.Ellipsis("…"), style.Y(inlineCenterOffset(name, font))).TooltipTruncated()
+								v.tailnetConnectionStatus(theme, s)
+								on := s.State != "Stopped"
+								if p := u.toggle; p != nil && (p.kind == "resume" || p.kind == "pause") {
+									on = p.on
+								}
+								swSig := n.NewSignal(on)
+								confirmedConfigurationSwitch(swSig, func() bool { return on }).Label("Tailnet 连接开关").Disabled(v.Controller == nil || u.toggle != nil).OnChange(func() {
+									if swSig.Peek() {
+										v.tailnetAction("resume")
+									} else {
+										v.tailnetAction("pause")
+									}
+								})
+							})
+							n.Text(s.Network).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
+						})
+					})
+					n.Column().Style(style.Width(style.Fill), style.Margin(22, 0, 0, 0)).Children(func() {
+						deviceMeta("Tailnet 名称", s.Hostname)
+						deviceConfigRow("Tailnet 地址", func() {
+							n.Row().Style(style.Width(style.Fill), style.Gap(7), style.Justify(style.End), style.Align(style.Center)).Children(func() {
+								address := s.Address
+								if address == "" {
+									address = "尚未分配"
+								}
+								n.Text(address).Style(style.FontSize(12), style.FixedLineHeight(20), style.Y(inlineCenterOffset(address, n.Font{Family: theme.Font, Size: 12, Weight: 400}))).Selectable()
+								tailnetCopyButton(s.Address, "复制本机 Tailnet 地址")
+							})
+						})
+						deviceConfigRow("入站转发", func() {
+							on := s.InboundEnabled
+							n.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+								if p := u.toggle; p != nil && (p.kind == "incoming-on" || p.kind == "incoming-off") {
+									on = p.on
+									label := "正在开启入站转发"
+									if p.kind == "incoming-off" {
+										label = "正在关闭入站转发"
+									}
+									n.Text(label).Key("inbound-pending").Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+								}
+								inSig := n.NewSignal(on)
+								confirmedConfigurationSwitch(inSig, func() bool { return on }).Label("入站转发开关").Tooltip("转发到本机相同 TCP 端口").Disabled(v.Controller == nil || u.toggle != nil).OnChange(func() {
+									if inSig.Peek() {
+										v.tailnetAction("incoming-on")
+									} else {
+										v.tailnetAction("incoming-off")
+									}
+								})
+							})
+						})
+					})
+					message := s.Error
+					if u.toggleError != "" {
+						message = u.toggleError
+					}
+					v.welcomeError(message)
+					if s.HostMigrationRequired {
+						n.Column().Key("host-migration").Style(style.Width(style.Fill), style.Gap(6), style.Margin(12, 0, 0, 0)).Children(func() {
+							n.Text("网络服务仍在旧版宿主中运行，请完成一次性迁移以统一应用权限，迁移后后续升级不再重复弹窗。").Style(style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
+							configurationAction("迁移网络服务").Style(style.MarginStart(-8), fadeStyle(160*time.Millisecond)).Disabled(v.Controller == nil || s.State == "Starting" || u.toggle != nil).OnClick(func() {
+								v.tailnetAction("resume")
+							})
+						})
+					}
+					if s.State != "Running" && s.State != "Stopped" {
+						configurationAction("重新连接").Style(style.MarginStart(-8), fadeStyle(160*time.Millisecond)).Disabled(v.Controller == nil || s.State == "Starting" || u.toggle != nil).OnClick(func() {
+							v.tailnetAction("resume")
+						})
+					}
+					v.tailnetNetworkPeers(theme, s)
+				})
 			})
 		})
 	})
-	v.tailnetLogoutDialog(c.Key("tailnet-logout"), t)
+	v.tailnetLogoutDialog(t)
 }
 
-func tailnetCopyButton(c *n.Context, value, label string) {
-	button := control(c.Key(label)).Size(28, 28).Label(label).Disabled(value == "")
-	until := n.Local(button, "copied-until", func() time.Time { return time.Time{} })
-	if button.Clicked() {
+func tailnetCopyButton(value, label string) {
+	c := n.Current()
+	copied := n.NewSignal(false)
+	var cancel func()
+	n.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	button := control().Style(style.Width(28), style.Height(28)).Label(label).Disabled(value == "").Tooltip(func() string {
+		if copied.Get() {
+			return "已复制"
+		}
+		return label
+	})
+	button.OnClick(func() {
 		c.WriteClipboard(value)
-		*until = c.Now().Add(2 * time.Second)
-	}
-	icon, tip := copyReplyIcon, label
-	if c.Now().Before(*until) {
-		icon, tip = check, "已复制"
-		c.After(until.Sub(c.Now()))
-	}
-	button.Tooltip(tip).Children(func() {
-		n.Icon(c.Key(tip), icon).Size(16, 16).TextColor(c.Theme().TextMuted).Label(tip).Transition(fadeMotion(c, 120*time.Millisecond))
+		copied.Set(true)
+		if cancel != nil {
+			cancel()
+		}
+		cancel = c.After(2*time.Second, func() {
+			copied.Set(false)
+		})
+	})
+	button.Children(func() {
+		n.Icon(func() *n.SVG {
+			if copied.Get() {
+				return check
+			}
+			return copyReplyIcon
+		}).Style(style.Width(16), style.Height(16), style.TextColor(style.Palette.TextMuted), fadeStyle(120*time.Millisecond)).Label(func() string {
+			if copied.Get() {
+				return "已复制"
+			}
+			return label
+		})
 	})
 }
 
-func (v *View) tailnetConnectionStatus(c *n.Context, t *n.Theme, s tailnet.Snapshot) {
+func (v *View) tailnetConnectionStatus(t *n.Theme, s tailnet.Snapshot) {
 	label := tailnetStatus(s)
 	spinning := s.State == "Starting" || s.State == "NeedsMachineAuth"
 	if p := v.networkUI().toggle; p != nil {
@@ -522,81 +661,87 @@ func (v *View) tailnetConnectionStatus(c *n.Context, t *n.Theme, s tailnet.Snaps
 		}
 	}
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-	n.Row(c).Gap(7).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset(label, font))).Children(func() {
+	n.Row().Style(style.Gap(7), style.Align(style.Baseline), style.Y(inlineCenterOffset(label, font))).Children(func() {
 		if spinning {
-			serviceSpinner(c.Key("spinner"), label, font, t.TextMuted)
+			serviceSpinner(label, font, style.Palette.TextMuted)
 		} else {
-			statusDot(c, label, font, tailnetStatusColor(t, s), false)
+			statusDot(label, font, tailnetStatusColor(t, s), false)
 		}
-		n.Text(c.Key("caption"), label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+		n.Text(label).Key("caption").Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 	})
 }
 
-func tailnetStatusColor(t *n.Theme, s tailnet.Snapshot) n.Color {
+func tailnetStatusColor(_ *n.Theme, s tailnet.Snapshot) style.Color {
 	if s.State == "Running" {
-		return t.Success
+		return style.Palette.Success
 	}
 	if s.Error != "" {
-		return t.Danger
+		return style.Palette.Danger
 	}
-	return t.TextMuted
+	return style.Palette.TextMuted
 }
 
-func (v *View) tailnetLogoutDialog(c *n.Context, t *n.Theme) {
+func (v *View) tailnetLogoutDialog(t *n.Theme) {
 	u := v.networkUI()
-	dialog := compactDialog(c, t, &u.logout, 360, func(panel n.Element) {
+	openSig := v.boolSignal("tailnet-logout", &u.logout)
+	compactDialog(t, openSig, 360, func(panel n.Element) {
 		panel.Children(func() {
-			compactDialogContent(c, "退出 Tailnet？", func() {
-				n.Text(c, "退出后，这台 Mac 将断开 Tailnet。直连 SSH 不受影响。").FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+			compactDialogContent("退出 Tailnet？", func() {
+				n.Text("退出后，这台 Mac 将断开 Tailnet。直连 SSH 不受影响。").Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 			}, func() {
-				n.Spacer(c).Grow(1)
-				if configurationAction(c, "取消").Label("取消退出网络").Clicked() {
+				n.Spacer().Style(style.Grow(1))
+				configurationAction("取消").Label("取消退出网络").OnClick(func() {
 					u.logout = false
-				}
-				if compactDialogPrimary(c, "退出网络").Label("确认退出网络").Disabled(v.Controller == nil).Clicked() {
+					openSig.Set(false)
+				})
+				compactDialogPrimary("退出网络").Label("确认退出网络").Disabled(v.Controller == nil).OnClick(func() {
 					u.logout = false
+					openSig.Set(false)
 					v.tailnetAction("logout")
-				}
+				})
 			})
 		})
 	})
-	if dialog.Dismissed() {
-		u.logout = false
-	}
 }
 
-func (v *View) tailnetNetworkPeers(c *n.Context, t *n.Theme, s tailnet.Snapshot) {
+func (v *View) tailnetNetworkPeers(t *n.Theme, s tailnet.Snapshot) {
+	c := n.Current()
 	u := v.networkUI()
 	if u.refreshID == s.OperationID || s.State != "Running" || s.Error != "" || !c.Now().Before(u.refreshUntil) {
 		u.refreshID = ""
 	}
 	refreshing := u.refreshID != "" && u.refreshID != s.OperationID && c.Now().Before(u.refreshUntil) && s.State == "Running" && s.Error == ""
 	if refreshing {
-		c.After(u.refreshUntil.Sub(c.Now()))
+		cancel := c.After(u.refreshUntil.Sub(c.Now()), func() {
+			v.bump(v.signals().tailnetRev)
+		})
+		n.OnCleanup(cancel)
 	}
-	n.Column(c).FillWidth().Margin(24, 0, 0).Children(func() {
-		deviceDivider(c)
-		n.Row(c).FillWidth().Height(32).Margin(12, 0, 8).Gap(8).AlignItems(n.Center).Children(func() {
-			n.Row(c).Grow(1).Gap(6).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset("网络设备", n.Font{Family: t.Font, Size: 14, Weight: 500}))).Children(func() {
-				n.Text(c, "网络设备").FontSize(14).FontWeight(500).FixedLineHeight(20)
+	expandedPeer := v.stringSignal("tailnet-expanded-peer", &u.peer)
+	n.Column().Style(style.Width(style.Fill), style.Margin(24, 0, 0, 0)).Children(func() {
+		deviceDivider()
+		n.Row().Style(style.Width(style.Fill), style.Height(32), style.Gap(8), style.Align(style.Center), style.Margin(12, 0, 8, 0)).Children(func() {
+			n.Row().Style(style.Grow(1), style.Gap(6), style.Align(style.Baseline), style.Y(inlineCenterOffset("网络设备", n.Font{Family: t.Font, Size: 14, Weight: 500}))).Children(func() {
+				n.Text("网络设备").Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(20))
 				if s.State == "Running" || len(s.Peers) > 0 {
-					n.Text(c, fmt.Sprint(len(s.Peers))).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+					n.Text(fmt.Sprint(len(s.Peers))).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 				}
 			})
-			button := control(c.Key("refresh")).Size(28, 28).Label("刷新网络设备").Tooltip("刷新网络设备").Disabled(v.Controller == nil || s.State != "Running" || refreshing || u.toggle != nil)
+			button := control().Style(style.Width(28), style.Height(28)).Label("刷新网络设备").Tooltip("刷新网络设备").Disabled(v.Controller == nil || s.State != "Running" || refreshing || u.toggle != nil)
 			button.Children(func() {
 				if refreshing {
-					serviceSpinner(c.Key("spinner"), "刷新", n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
+					serviceSpinner("刷新", n.Font{Family: t.Font, Size: 12, Weight: 400}, style.Palette.TextMuted)
 				} else {
-					n.Icon(c, refreshIcon).Size(16, 16).TextColor(t.TextMuted)
+					n.Icon(refreshIcon).Style(style.Width(16), style.Height(16), style.TextColor(style.Palette.TextMuted))
 				}
 			})
-			if button.Clicked() {
+			button.OnClick(func() {
 				id := domain.NewID()
 				if v.Controller.Do(app.Job{Method: "$tailnet", Input: tailnet.Action{Kind: "refresh", ID: id}}) {
 					u.refreshID, u.refreshUntil = id, c.Now().Add(10*time.Second)
+					v.bump(v.signals().tailnetRev)
 				}
-			}
+			})
 		})
 		if s.State == "Stopped" || s.State == "Starting" || len(s.Peers) == 0 {
 			label := "没有可见的网络设备"
@@ -605,84 +750,90 @@ func (v *View) tailnetNetworkPeers(c *n.Context, t *n.Theme, s tailnet.Snapshot)
 			} else if s.State == "Starting" {
 				label = "正在获取网络设备"
 			}
-			n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).PaddingY(18).Transition(fadeMotion(c, 160*time.Millisecond))
+			n.Text(label).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Padding(18, 0, 18, 0), fadeStyle(160*time.Millisecond))
 			return
 		}
 		for _, p := range s.Peers {
+			p := p
 			name := v.tailnetPeerName(p)
 			if s.State != "Running" {
 				p.Online = false
 			}
-			n.Column(c.Key(p.ID)).FillWidth().Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
-				row := configurationRowControl(c.Key("peer"), 6).MinHeight(52).PaddingY(6).Label("查看 Tailnet 设备：" + name)
+			n.Column().Key(p.ID).Style(style.Width(style.Fill), fadeStyle(160*time.Millisecond)).Children(func() {
+				row := configurationRowControl(6).Style(style.MinHeight(52), style.Padding(6, 0, 6, 0)).Label("查看 Tailnet 设备：" + name)
 				row.Children(func() {
-					n.Row(c).FillWidth().Gap(10).AlignItems(n.Baseline).Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Baseline)).Children(func() {
 						font := n.Font{Family: t.Font, Size: 13, Weight: 400}
-						inlineSymbol(c, v.tailnetPeerGlyph(p), name, font, 16, t.TextMuted)
-						n.Column(c).Grow(1).MinWidth(0).Children(func() {
-							n.Text(c, name).FontSize(13).FixedLineHeight(20).SingleLine().Ellipsis("…").TooltipWhenTruncated(name)
-							n.Text(c, p.Address).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine()
+						inlineSymbol(v.tailnetPeerGlyph(p), name, font, 16, style.Palette.TextMuted)
+						n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							n.Text(name).Style(style.FontSize(13), style.FixedLineHeight(20), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
+							n.Text(p.Address).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 						})
-						label, color := "离线", t.TextMuted
+						label, color := "离线", style.Palette.TextMuted
 						if p.Online {
-							label, color = "在线", t.Success
+							label, color = "在线", style.Palette.Success
 						}
 						if s.State != "Running" {
 							label = "状态未知"
 						}
-						n.Row(c).Gap(7).AlignItems(n.Baseline).Children(func() {
-							statusDot(c, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, color, false)
-							n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-							n.Text(c, "· "+tailnetLatency(p, c.Now())).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+						n.Row().Style(style.Gap(7), style.Align(style.Baseline)).Children(func() {
+							statusDot(label, n.Font{Family: t.Font, Size: 12, Weight: 400}, color, false)
+							n.Text(label).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+							n.Text("· "+tailnetLatency(p, c.Now())).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 						})
-						angle := float32(-90)
-						if u.peer == p.ID {
-							angle = 0
-						}
-						animation := motionAnimation(c, 260*time.Millisecond)
+						animation := motionAnimation(260 * time.Millisecond)
 						if c.Preferences().ReduceMotion {
 							animation.Duration = 0
 						}
-						inlineSymbolWithAnimation(c, chevron, name, font, 14, t.TextMuted, animation, angle).MarginStart(12)
+						inlineSymbolRotated(chevron, name, font, 14, style.Palette.TextMuted, animation, func() float32 {
+							if expandedPeer.Get() == p.ID {
+								return 0
+							}
+							return -90
+						}).Style(style.MarginStart(12))
 					})
 				})
-				if row.Clicked() {
-					if u.peer == p.ID {
+				row.OnClick(func() {
+					if expandedPeer.Peek() == p.ID {
 						u.peer = ""
+						expandedPeer.Set("")
 					} else {
 						u.peer = p.ID
+						expandedPeer.Set(p.ID)
 					}
-				}
-				frame := n.Column(c.Key("detail")).FillWidth().Clip()
-				animatedContentHeight(c, frame, u.peer == p.ID, 260*time.Millisecond, func() float32 {
-					n.Column(c).FillWidth().Padding(0, 0, 12, 26).Children(func() {
-						tailnetPeerDetail(c, "Tailnet 地址", func() {
-							n.Row(c).Gap(7).AlignItems(n.Center).Children(func() {
-								n.Text(c, p.Address).FontSize(12).FixedLineHeight(20).Selectable().Transform(n.Translation(0, inlineCenterOffset(p.Address, n.Font{Family: t.Font, Size: 12, Weight: 400})))
-								tailnetCopyButton(c, p.Address, "复制 Tailnet 设备地址："+p.Name)
+				})
+				frame := n.Column().Key("detail").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+				animatedContentHeight(frame, func() bool { return expandedPeer.Get() == p.ID }, 260*time.Millisecond, func() {
+					n.Column().Style(style.Width(style.Fill), style.Padding(0, 0, 12, 26)).Children(func() {
+						tailnetPeerDetail("Tailnet 地址", func() {
+							n.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+								n.Text(p.Address).Style(style.FontSize(12), style.FixedLineHeight(20), style.Y(inlineCenterOffset(p.Address, n.Font{Family: t.Font, Size: 12, Weight: 400}))).Selectable()
+								tailnetCopyButton(p.Address, "复制 Tailnet 设备地址："+p.Name)
 							})
 						})
 						for _, meta := range [][2]string{{"Tailnet 名称", p.Name}, {"连接路径", tailnetPathLabel(p, c.Now())}, {"往返延迟", tailnetLatency(p, c.Now())}, {"系统", p.OS}} {
-							tailnetPeerDetail(c, meta[0], func() {
-								n.Text(c, meta[1]).FontSize(12).FixedLineHeight(20).Selectable().Transform(n.Translation(0, inlineCenterOffset(meta[1], n.Font{Family: t.Font, Size: 12, Weight: 400})))
+							meta := meta
+							tailnetPeerDetail(meta[0], func() {
+								n.Text(meta[1]).Style(style.FontSize(12), style.FixedLineHeight(20), style.Y(inlineCenterOffset(meta[1], n.Font{Family: t.Font, Size: 12, Weight: 400}))).Selectable()
 							})
 						}
 						if s.State == "Running" && p.Online && strings.EqualFold(p.OS, "macOS") && !v.tailnetPeerManaged(p.ID) {
-							n.Row(c).FillWidth().Padding(6, 0, 0).Children(func() {
-								if configurationAction(c.Key("add:"+p.ID), "添加到设备").Label("将 " + name + " 添加到设备").MarginStart(-8).Clicked() {
+							n.Row().Style(style.Width(style.Fill), style.Padding(6, 0, 0, 0)).Children(func() {
+								configurationAction("添加到设备").Label("将 " + name + " 添加到设备").Style(style.MarginStart(-8)).OnClick(func() {
 									v.dismissDeviceSetup()
 									v.sshTarget = p.Address
 									v.sshName = name
 									v.sshTailnetPeer = p.ID
 									v.sshCheck = sshEditing
 									v.welcome = &welcomeFlow{step: welcomeSSH}
-								}
+									v.bump(v.signals().devicesRev, v.signals().welcomeRev, v.signals().overlayRev)
+									v.Sync()
+								})
 							})
 						}
 					})
-					return 0
 				})
-				deviceDivider(c)
+				deviceDivider()
 			})
 		}
 	})
@@ -702,9 +853,10 @@ func (v *View) tailnetPeerManaged(peerID string) bool {
 	return false
 }
 
-func tailnetPeerDetail(c *n.Context, label string, value func()) {
-	n.Row(c.Key(label)).FillWidth().MinHeight(28).Gap(16).AlignItems(n.Center).Children(func() {
-		n.Text(c, label).Width(94).FontSize(12).FixedLineHeight(20).TextColor(c.Theme().TextMuted).Transform(n.Translation(0, inlineCenterOffset(label, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})))
+func tailnetPeerDetail(label string, value func()) {
+	c := n.Current()
+	n.Row().Key(label).Style(style.Width(style.Fill), style.MinHeight(28), style.Gap(16), style.Align(style.Center)).Children(func() {
+		n.Text(label).Style(style.Width(94), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Y(inlineCenterOffset(label, n.Font{Family: c.Theme().Font, Size: 12, Weight: 400})))
 		value()
 	})
 }
@@ -821,14 +973,15 @@ func (v *View) setupWorkerSSH(port int, info transport.WorkerInfo) transport.SSH
 }
 func setupWorkerSSHPointer(s transport.SSH) *transport.SSH { return &s }
 
-func (v *View) tailnetPathDetails(c *n.Context, peerID string) {
+func (v *View) tailnetPathDetails(peerID string) {
+	c := n.Current()
 	if peerID != "" {
 		p := v.tailnetPathPeer(peerID)
 		if p.Name != "" {
-			deviceMeta(c, "Tailnet 名称", p.Name)
+			deviceMeta("Tailnet 名称", p.Name)
 		}
-		deviceMeta(c, "往返延迟", tailnetLatency(p, c.Now()))
-		deviceMeta(c, "连接路径", tailnetPathLabel(p, c.Now()))
+		deviceMeta("往返延迟", tailnetLatency(p, c.Now()))
+		deviceMeta("连接路径", tailnetPathLabel(p, c.Now()))
 	}
 
 }
@@ -844,10 +997,12 @@ func (u *tailnetUI) pending(s tailnet.Snapshot) bool {
 	return u.joining && (s.OperationID != u.joinID || s.Error == "" || s.Authorizing) && !(s.OperationID == u.joinID && s.State == "Running" && !s.Authorizing)
 }
 
-func (v *View) tailnetHeading(c *n.Context, t *n.Theme, title string, compact bool) {
+func (v *View) tailnetHeading(t *n.Theme, title string, compact bool) {
 	size, line := float32(14), float32(20)
 	if !compact {
 		size, line = 20, 28
 	}
-	n.Row(c).FillWidth().MinHeight(line).Margin(0, 0, 12).AlignItems(n.Baseline).Children(func() { n.Text(c, title).FontSize(size).FontWeight(400).FixedLineHeight(line) })
+	n.Row().Style(style.Width(style.Fill), style.MinHeight(line), style.Align(style.Baseline), style.Margin(0, 0, 12, 0)).Children(func() {
+		n.Text(title).Style(style.FontSize(size), style.FontWeight(400), style.FixedLineHeight(line))
+	})
 }

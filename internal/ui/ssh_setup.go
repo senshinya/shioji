@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/transport"
@@ -36,12 +37,12 @@ type sshSetupTerminal struct {
 // both appearances. ANSI program colors retain the terminal's normal palette.
 var sshTerminalLight, sshTerminalDark = func() (*terminal.Theme, *terminal.Theme) {
 	light, dark := terminal.LightTheme(), terminal.DarkTheme()
-	light.Background, light.Foreground = n.Hex("#f5f5f5"), n.Hex("#252525")
+	light.Background, light.Foreground = style.Hex("#f5f5f5"), style.Hex("#252525")
 	light.Cursor, light.CursorText = light.Foreground, light.Background
-	light.Selection, light.SelectionText = n.Hex("#d8d8d8"), light.Foreground
-	dark.Background, dark.Foreground = n.Hex("#151515"), n.Hex("#dedede")
+	light.Selection, light.SelectionText = style.Hex("#d8d8d8"), light.Foreground
+	dark.Background, dark.Foreground = style.Hex("#151515"), style.Hex("#dedede")
 	dark.Cursor, dark.CursorText = dark.Foreground, dark.Background
-	dark.Selection, dark.SelectionText = n.Hex("#414141"), n.Hex("#ffffff")
+	dark.Selection, dark.SelectionText = style.Hex("#414141"), style.Hex("#ffffff")
 	return light, dark
 }()
 
@@ -153,6 +154,7 @@ func (v *View) startSSHKeySetup() {
 	command, err := ssh.KeySetupCommand()
 	if err != nil {
 		v.sshError = err.Error()
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 		return
 	}
 	if v.sshTerminal != nil {
@@ -161,7 +163,14 @@ func (v *View) startSSHKeySetup() {
 	v.sshError = ""
 	v.sshCheck = sshConfiguring
 	prefs := v.Model.Preferences.Normalized()
-	v.sshTerminal = newSSHSetupTerminalWithSize(command, prefs.EffectiveTerminalFont(), float32(prefs.TerminalFontSize), v.services.Invalidate)
+	v.sshTerminal = newSSHSetupTerminalWithSize(command, prefs.EffectiveTerminalFont(), float32(prefs.TerminalFontSize), func() {
+		v.post(func() {
+			v.syncSSHSetupTerminal()
+			v.bump(v.signals().devicesRev, v.signals().welcomeRev, v.signals().overlayRev)
+		})
+	})
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev, v.signals().overlayRev)
+	v.Sync()
 }
 func (v *View) syncSSHSetupTerminal() {
 	if v.sshTerminal == nil || v.sshCheck != sshConfiguring {
@@ -181,63 +190,129 @@ func (v *View) syncSSHSetupTerminal() {
 		v.sshError = "无法启动终端：" + err.Error()
 	}
 }
-func (v *View) sshSetupContent(c *n.Context, t *n.Theme) {
-	review := n.Column(c.Key("host-key-review")).FillWidth().Clip()
-	last := n.Local(review, "key", func() *transport.SSHHostKey { return v.sshHostKey })
-	if v.sshHostKey != nil {
-		*last = v.sshHostKey
-	}
-	animatedContentHeight(c, review, v.sshHostKey != nil, 240*time.Millisecond, func() float32 {
-		if *last == nil {
-			return 0
+func (v *View) sshSetupContent(t *n.Theme) {
+	c := n.Current()
+	size := c.Size()
+	review := n.Column().Key("host-key-review").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+	lastKey := n.NewSignal(v.sshHostKey)
+	n.Watch(func() *transport.SSHHostKey {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		return v.sshHostKey
+	}, func(k, _ *transport.SSHHostKey) {
+		if k != nil {
+			lastKey.Set(k)
 		}
-		n.Column(c).FillWidth().Padding(12).Margin(8, 0, 0).Gap(8).Radius(6).Background(t.Surface).Children(func() {
-			n.Row(c).FillWidth().AlignItems(n.Baseline).Children(func() {
-				n.Text(c, "核对主机指纹").FontSize(13).FixedLineHeight(20).Grow(1)
-				if configurationAction(c, "复制核对命令").Tooltip("在目标 Mac 上运行并比对指纹").Clicked() {
-					c.WriteClipboard(`for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`)
-				}
-			})
-			n.Text(c, (*last).Fingerprints).FillWidth().Font(v.Model.Preferences.CodeFont + ", monospace").FontSize(12).FixedLineHeight(20).Selectable()
-		})
-		return 0
 	})
-	keyNote := n.Column(c.Key("ssh-key-hint")).FillWidth().Clip()
-	animatedContentHeight(c, keyNote, v.sshCheck == sshNeedsKey || v.sshCheck == sshConfiguring, 180*time.Millisecond, func() float32 {
-		n.Text(c, "首次设置免密登录需在终端输入目标 Mac 的登录密码，完成后将自动继续。").FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).Padding(8, 0, 0)
-		return 0
-	})
-	panel := n.Column(c.Key("ssh-terminal-panel")).FillWidth().Clip()
-	retained := n.Local(panel, "terminal", func() *sshSetupTerminal { return v.sshTerminal })
-	if v.sshTerminal != nil {
-		*retained = v.sshTerminal
-	}
-	animatedContentHeight(c, panel, v.sshTerminal != nil, 240*time.Millisecond, func() float32 {
-		if *retained == nil {
-			return 0
-		}
-		active, phase, _, _ := (*retained).snapshot()
-		n.Column(c).FillWidth().Padding(12, 0, 0).Children(func() {
-			caption := "ssh-copy-id"
-			if phase == sshTerminalLoading {
-				caption = "正在准备终端"
+	animatedContentHeight(review, func() bool {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		return v.sshHostKey != nil
+	}, 240*time.Millisecond, func() {
+		n.DynamicOn(lastKey.Get, func(hostKey *transport.SSHHostKey) {
+			if hostKey == nil {
+				return
 			}
-			background, header, border := sshTerminalLight.Background, n.Hex("#ebebeb"), n.Hex("#d9d9d9")
-			if t.Dark {
-				background, header, border = sshTerminalDark.Background, n.Hex("#202020"), n.Hex("#363636")
-			}
-			_, height := c.Size()
-			box := n.Column(c).FillWidth().Height(min(240, max(160, height-420))).Radius(6).Clip().Background(background).Border(1, border)
-			box.Children(func() {
-				n.Row(c.Key("terminal-caption")).FillWidth().Height(30).Padding(0, 14).AlignItems(n.Center).Background(header).Children(func() {
-					inlineIconText(c, terminalIcon, caption, n.Font{Family: "monospace", Size: 11, Weight: 400}, 14, 8, t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			n.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), style.Radius(6), style.Background(style.Palette.Surface), style.Margin(8, 0, 0, 0)).Children(func() {
+				n.Row().Style(style.Width(style.Fill), style.Align(style.Baseline)).Children(func() {
+					n.Text("核对主机指纹").Style(style.FontSize(13), style.FixedLineHeight(20), style.Grow(1))
+					configurationAction("复制核对命令").Tooltip("在目标 Mac 上运行并比对指纹").OnClick(func() {
+						c.WriteClipboard(`for file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$file" -E sha256; done`)
+					})
 				})
-				n.Box(c).FillWidth().Height(1).Background(border)
-				if active != nil {
-					terminal.View(c, active).FillWidth().Grow(1).MinHeight(0).AutoFocus().Label("SSH 设置终端").Transition(fadeMotion(c, 160*time.Millisecond))
-				}
+				n.Text(hostKey.Fingerprints).Style(
+					style.Width(style.Fill),
+					style.Font(func() string { return v.signals().appearanceSig.Get().CodeFont + ", monospace" }),
+					style.FontSize(12),
+					style.FixedLineHeight(20),
+				).Selectable()
 			})
 		})
-		return 0
+	})
+	keyNote := n.Column().Key("ssh-key-hint").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+	animatedContentHeight(keyNote, func() bool {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		return v.sshCheck == sshNeedsKey || v.sshCheck == sshConfiguring
+	}, 180*time.Millisecond, func() {
+		n.Text("首次设置免密登录需在终端输入目标 Mac 的登录密码，完成后将自动继续。").Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(8, 0, 0, 0))
+	})
+	panel := n.Column().Key("ssh-terminal-panel").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+	retainedTerm := n.NewSignal(v.sshTerminal)
+	termBg := style.LightDark(sshTerminalLight.Background, sshTerminalDark.Background)
+	termHeader := style.LightDark(style.Hex("#ebebeb"), style.Hex("#202020"))
+	termBorder := style.LightDark(style.Hex("#d9d9d9"), style.Hex("#363636"))
+	n.Watch(func() *sshSetupTerminal {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		v.signals().overlayRev.Get()
+		return v.sshTerminal
+	}, func(term, _ *sshSetupTerminal) {
+		if term != nil {
+			retainedTerm.Set(term)
+		}
+	})
+	animatedContentHeight(panel, func() bool {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		v.signals().overlayRev.Get()
+		return v.sshTerminal != nil
+	}, 240*time.Millisecond, func() {
+		n.DynamicOn(func() struct {
+			term  *sshSetupTerminal
+			phase sshTerminalPhase
+			hasT  bool
+		} {
+			v.signals().devicesRev.Get()
+			v.signals().welcomeRev.Get()
+			v.signals().overlayRev.Get()
+			st := retainedTerm.Get()
+			if st == nil {
+				return struct {
+					term  *sshSetupTerminal
+					phase sshTerminalPhase
+					hasT  bool
+				}{}
+			}
+			active, phase, _, _ := st.snapshot()
+			return struct {
+				term  *sshSetupTerminal
+				phase sshTerminalPhase
+				hasT  bool
+			}{term: st, phase: phase, hasT: active != nil}
+		}, func(snap struct {
+			term  *sshSetupTerminal
+			phase sshTerminalPhase
+			hasT  bool
+		}) {
+			if snap.term == nil {
+				return
+			}
+			active, phase, _, _ := snap.term.snapshot()
+			n.Column().Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0)).Children(func() {
+				caption := "ssh-copy-id"
+				if phase == sshTerminalLoading {
+					caption = "正在准备终端"
+				}
+				box := n.Column().Style(
+					style.Width(style.Fill),
+					style.Height(func() style.Length { return style.Px(min(240, max(160, size.Get().Height-420))) }),
+					style.Radius(6),
+					style.Overflow(style.Clip),
+					style.Background(termBg),
+					style.BorderWidth(1),
+					style.BorderColor(termBorder),
+				)
+				box.Children(func() {
+					n.Row().Key("terminal-caption").Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 14), style.Align(style.Center), style.Background(termHeader)).Children(func() {
+						inlineIconText(terminalIcon, caption, n.Font{Family: "monospace", Size: 11, Weight: 400}, 14, 8, style.Palette.TextMuted).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+					})
+					n.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(termBorder))
+					if active != nil {
+						terminal.View(active).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), fadeStyle(160*time.Millisecond)).AutoFocus().Label("SSH 设置终端")
+					}
+				})
+			})
+		})
 	})
 }

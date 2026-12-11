@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 	"shioji/internal/domain"
@@ -17,11 +18,12 @@ func commandItem(item domain.Item) bool {
 
 func commandPreview(command string) string { return strings.Join(strings.Fields(command), " ") }
 
-func commandCopyMenu(c *n.Context, command string) func(*n.Menu) {
+func commandCopyMenu(command string) func(*n.Menu) {
+	c := n.Current()
 	return func(menu *n.Menu) {
-		if menu.Item("复制命令").Disabled(command == "").Chosen() {
+		menu.Item("复制命令").Disabled(command == "").OnClick(func() {
 			c.WriteClipboard(command)
-		}
+		})
 	}
 }
 
@@ -52,13 +54,42 @@ type commandOutputAppend struct {
 }
 
 type commandOutputState struct {
-	textHandle        n.Handle
-	scroll            n.ScrollState
+	textEl            n.Element
+	scroll            *n.ScrollState
 	text              string
 	open              bool
 	following, placed bool
 	target            float32
 	appends           []commandOutputAppend
+}
+
+type commandOutputStateKey struct {
+	view *View
+	key  string
+}
+
+var commandOutputStates = map[commandOutputStateKey]*commandOutputState{}
+
+func (v *View) commandOutputStateFor(key, display, itemID, workID string, hasBody bool) *commandOutputState {
+	sk := commandOutputStateKey{view: v, key: key}
+	if st := commandOutputStates[sk]; st != nil {
+		if st.scroll == nil {
+			st.scroll = n.NewScrollState()
+		}
+		return st
+	}
+	if len(commandOutputStates) > 256 {
+		clear(commandOutputStates)
+	}
+	arriving := workID == "" && v.toolArrivals != nil && v.toolArrivals.motions[itemID] != nil
+	st := &commandOutputState{
+		scroll:    n.NewScrollState(),
+		text:      display,
+		following: arriving,
+		open:      hasBody && !v.Model.Collapsed[key],
+	}
+	commandOutputStates[sk] = st
+	return st
 }
 
 func commandHasBody(item domain.Item) bool {
@@ -70,24 +101,22 @@ func commandHasBodyText(item domain.Item, display string) bool {
 		item.Cwd != "" || len(item.Locations) > 0 || item.UserFeedback != "" || item.Truncated
 }
 
-func (v *View) commandOutput(c *n.Context, t *n.Theme, item domain.Item, heading n.Element) {
+func (v *View) commandOutput(t *n.Theme, item domain.Item, heading n.Element) {
 	display := conversationui.CommandOutputText(item)
-	v.commandOutputWithText(c, t, item, heading, display, commandHasBodyText(item, display))
+	v.commandOutputWithText(t, item, heading, display, commandHasBodyText(item, display))
 }
 
-func (v *View) commandOutputWithText(c *n.Context, t *n.Theme, item domain.Item, heading n.Element, display string, hasBody bool) {
-	v.commandOutputForWork(c, t, item, heading, "", display, hasBody)
+func (v *View) commandOutputWithText(t *n.Theme, item domain.Item, heading n.Element, display string, hasBody bool) {
+	v.commandOutputForWork(t, item, heading, "", display, hasBody)
 }
 
-func (v *View) commandOutputForWork(c *n.Context, t *n.Theme, item domain.Item, heading n.Element, workID, display string, hasBody bool) {
+func (v *View) commandOutputForWork(t *n.Theme, item domain.Item, _ n.Element, workID, display string, hasBody bool) {
+	c := n.Current()
 	const height = 160
 	key := v.commandOutputKey(item.ID, workID)
 	// The heading exists before stdout does. Preserve the running state there,
 	// including a short command whose start/completion share one UI frame.
-	state := n.Local(heading, "command-output", func() commandOutputState {
-		arriving := workID == "" && v.toolArrivals != nil && v.toolArrivals.motions[item.ID] != nil
-		return commandOutputState{text: display, following: arriving, open: hasBody && !v.Model.Collapsed[key]}
-	})
+	state := v.commandOutputStateFor(key, display, item.ID, workID, hasBody)
 	live := !item.Final && (item.Status == "running" || item.Status == "starting")
 	if live {
 		state.following = true
@@ -103,15 +132,12 @@ func (v *View) commandOutputForWork(c *n.Context, t *n.Theme, item domain.Item, 
 		}
 		display = state.text
 	}
-	frame := n.Column(c.Key("command-output-frame:" + item.ID)).FillWidth().Clip()
-	retained := n.Local(frame, "command-details", func() domain.Item { return item })
-	if open {
-		*retained = item
-	}
-	build := func() float32 {
+	frame := n.Column().Key("command-output-frame:"+item.ID).Style(s.Width(s.Fill), s.Overflow(s.Clip))
+	retained := item
+	build := func() {
 		if display != "" {
-			n.Column(c).FillWidth().Padding(8, 0, 0, 0).Children(func() {
-				output := n.Scroll(c.Key("output:" + item.ID)).FillWidth().MaxHeight(height)
+			n.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 0, 0)).Children(func() {
+				output := n.ScrollView().Key("output:"+item.ID).Style(s.Width(s.Fill), s.MaxHeight(height))
 				if display != state.text {
 					if open && wasOpen && follow && strings.HasPrefix(display, state.text) && !c.Preferences().ReduceMotion {
 						state.appends = append(state.appends, commandOutputAppend{len(state.text), len(display), c.Now()})
@@ -122,55 +148,76 @@ func (v *View) commandOutputForWork(c *n.Context, t *n.Theme, item domain.Item, 
 				}
 				// Fade only bytes that actually arrived; earlier output keeps its ink and
 				// baseline. Completed fragments merge back into the ordinary prefix.
-				spans := []n.Span{}
-				from := 0
-				active := state.appends[:0]
-				for _, addition := range state.appends {
-					progress := min(1, float32(c.Now().Sub(addition.at))/float32(180*time.Millisecond))
-					if progress >= 1 || c.Preferences().ReduceMotion {
-						continue
+				buildSpans := func(now time.Time) []n.Span {
+					spans := make([]n.Span, 0, 1+len(state.appends)*2)
+					from := 0
+					active := state.appends[:0]
+					muted := c.Theme().TextMuted
+					reduce := c.Preferences().ReduceMotion
+					for _, addition := range state.appends {
+						progress := min(1, float32(now.Sub(addition.at))/float32(180*time.Millisecond))
+						if progress >= 1 || reduce {
+							continue
+						}
+						active = append(active, addition)
+						if from < addition.start && addition.start <= len(display) {
+							spans = append(spans, n.Span{Text: display[from:addition.start]})
+						}
+						end := min(addition.end, len(display))
+						if addition.start < end {
+							spans = append(spans, n.Span{Text: display[addition.start:end], Style: s.TextColor(muted.Alpha(n.EaseOut(max(0, progress))))})
+						}
+						from = end
 					}
-					active = append(active, addition)
-					if from < addition.start {
-						spans = append(spans, n.Span{Text: display[from:addition.start]})
+					state.appends = active
+					if from < len(display) {
+						spans = append(spans, n.Span{Text: display[from:]})
 					}
-					spans = append(spans, n.Span{Text: display[addition.start:addition.end], Color: t.TextMuted.Alpha(n.EaseOut(max(0, progress)))})
-					from = addition.end
-					c.AnimationFrame()
+					return spans
 				}
-				state.appends = active
-				if from < len(display) {
-					spans = append(spans, n.Span{Text: display[from:]})
+				spansSig := n.NewSignalFunc(buildSpans(c.Now()), nil)
+				if len(state.appends) > 0 {
+					n.OnFrame(func(f n.Frame) bool {
+						spansSig.Set(buildSpans(f.Now))
+						return len(state.appends) > 0
+					})
 				}
-				output.TrackScroll(&state.scroll).Children(func() {
-					text := n.RichText(c, spans...).Bind(&state.textHandle).FillWidth().Padding(8, 10).Background(codeSurface(t)).Radius(6).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
+				output.TrackScroll(state.scroll).Children(func() {
+					text := n.Spans(spansSig).Ref(&state.textEl).Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Background(colorCodeSurface),
+						s.Radius(6),
+						s.Font(func() string { return v.signals().appearanceSig.Get().CodeFont }),
+						s.FontSize(11),
+						s.FixedLineHeight(18),
+						s.TextColor(s.Palette.TextMuted),
+					).Selectable()
 					if workID == "" {
-						v.decoratePlainFindText(c, text, item, display, &state.scroll)
+						v.decoratePlainFindText(text, item, display, state.scroll)
 					}
 				})
-				animation := motionAnimation(c, 160*time.Millisecond)
-				invalidate := c.Services().Invalidate
+				animation := motionAnimation(160 * time.Millisecond)
 				output.DrawOver(func(p *n.Painter, r n.Rect) {
 					if !open || !follow {
 						return
 					}
-					text := c.Resolve(state.textHandle)
-					if !text.Valid() {
+					if !state.textEl.Valid() {
 						return
 					}
 					// The viewport is still opening. Target its eventual capped height,
 					// rather than scrolling old lines away to fit each smaller animation
 					// frame and then bringing them back as the panel grows.
-					contentHeight := text.LayoutBounds().H
+					contentHeight := state.textEl.LayoutBounds().H
 					target := max(0, contentHeight-height)
-					if !state.placed || math.Abs(float64(target-state.target)) > .5 || !state.scroll.Scrolling() && math.Abs(float64(target-state.scroll.Y)) > .5 {
+					if !state.placed || math.Abs(float64(target-state.target)) > .5 || !state.scroll.Scrolling() && math.Abs(float64(target-state.scroll.Y())) > .5 {
 						state.placed, state.target = true, target
 						if target == 0 {
-							state.scroll = n.ScrollState{Handle: state.scroll.Handle, X: state.scroll.X, Y: 0, MaxX: state.scroll.MaxX, MaxY: state.scroll.MaxY}
+							state.scroll.ScrollTo(state.scroll.X(), 0)
 						} else {
-							state.scroll.ScrollTo(state.scroll.X, target, animation)
+							state.scroll.ScrollTo(state.scroll.X(), target, animation)
 						}
-						invalidate()
+						p.RepaintNext()
 						return
 					}
 					if !live && !state.scroll.Scrolling() && r.H >= min(height, contentHeight)-.5 {
@@ -179,18 +226,17 @@ func (v *View) commandOutputForWork(c *n.Context, t *n.Theme, item domain.Item, 
 				})
 			})
 		}
-		details := *retained
+		details := retained
 		details.Text = ""
 		if commandHasBody(details) {
-			return v.activityResultContents(c.Key("command-details"), t, details, key, false, false)
+			v.activityResultContents(t, details, key, false, false)
 		}
-		return 0
 	}
 	// Own the spacing inside the animated frame too, so a closed command
 	// leaves just its heading without a last-frame gap jump.
 	if workID != "" {
-		animatedContentHeight(c, frame, open, 160*time.Millisecond, build)
+		animatedContentHeight(frame, func() bool { return open }, 160*time.Millisecond, build)
 		return
 	}
-	v.transcriptContentHeight(c, frame, open, open, 160*time.Millisecond, build)
+	v.transcriptContentHeight(frame, func() bool { return open }, open, 160*time.Millisecond, build)
 }

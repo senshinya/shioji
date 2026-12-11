@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"path"
 	"shioji/internal/app"
@@ -71,6 +72,8 @@ func (v *View) chooseRemoteWorkspaceDirectory(extra bool) {
 			if strings.TrimSpace(v.remoteWorkspaceName) == "" {
 				v.remoteWorkspaceName = path.Base(paths[0])
 			}
+			v.bump(v.signals().overlayRev, v.signals().devicesRev)
+			v.Sync()
 			return
 		}
 		current := strings.TrimSpace(v.remoteWorkspaceExtra)
@@ -90,7 +93,12 @@ func (v *View) chooseRemoteWorkspaceDirectory(extra bool) {
 			current += folder
 		}
 		v.remoteWorkspaceExtra = current
-	}, func(err error) { v.remoteWorkspaceError = err.Error() })
+		v.bump(v.signals().overlayRev, v.signals().devicesRev)
+		v.Sync()
+	}, func(err error) {
+		v.remoteWorkspaceError = err.Error()
+		v.bump(v.signals().overlayRev, v.signals().devicesRev)
+	})
 }
 
 func (v *View) chooseWorkspaceDirectory(key, title, current string, multiple bool, valid func() bool, apply func([]string), failed func(error)) {
@@ -115,6 +123,8 @@ func (v *View) chooseWorkspaceDirectory(key, title, current string, multiple boo
 		p.selected = current
 	}
 	v.readDirectory(p, start, 0, 0)
+	v.bump(v.signals().overlayRev)
+	v.Sync()
 }
 func (v *View) directoryCurrent(p *directoryPicker) bool {
 	return v.directoryPicker == p && p.phase != directoryClosing && p.valid() && v.Model.ConnectionDeviceID(p.key) == p.device && v.deviceState(p.key).ConnectionEpoch == p.epoch
@@ -134,12 +144,18 @@ func (v *View) readDirectory(p *directoryPicker, name string, offset, direction 
 	state := v.deviceState(p.key)
 	if !state.Connected {
 		p.phase, p.message = directoryFailed, "设备已断开"
+		v.bump(v.signals().overlayRev)
+		v.Sync()
 		return
 	}
 	if state.WorkerMinor < 23 {
 		p.phase, p.message = directoryFailed, "更新设备执行服务后才能浏览目录"
+		v.bump(v.signals().overlayRev)
+		v.Sync()
 		return
 	}
+	v.bump(v.signals().overlayRev)
+	v.Sync()
 	q := protocol.DirectoryQuery{Path: name, Offset: offset, Hidden: p.hidden}
 	if !v.do(app.Job{ConnectionID: p.key, Method: "device.directories", Input: q, Apply: func(_ *app.Model, body json.RawMessage, err error) {
 		if !v.directoryCurrent(p) || p.request != request {
@@ -154,11 +170,15 @@ func (v *View) readDirectory(p *directoryPicker, name string, offset, direction 
 		}
 		if err != nil {
 			p.phase, p.message = directoryFailed, err.Error()
+			v.bump(v.signals().overlayRev)
+			v.Sync()
 			return
 		}
 		if offset > 0 {
 			if page.Path != p.page.Path {
 				p.phase, p.message = directoryFailed, "目录已改变，请重新读取"
+				v.bump(v.signals().overlayRev)
+				v.Sync()
 				return
 			}
 			// Directory contents may change between offset-based pages. Keep
@@ -185,8 +205,12 @@ func (v *View) readDirectory(p *directoryPicker, name string, offset, direction 
 		}
 		p.page, p.input, p.phase = page, page.Path, directoryReady
 		p.loadedHidden = q.Hidden
+		v.bump(v.signals().overlayRev)
+		v.Sync()
 	}}) {
 		p.phase, p.message = directoryFailed, "设备操作繁忙，请重试"
+		v.bump(v.signals().overlayRev)
+		v.Sync()
 	}
 }
 func (v *View) navigateDirectory(p *directoryPicker, name string, direction int) {
@@ -201,187 +225,296 @@ func (v *View) closeDirectoryPicker(p *directoryPicker) {
 		return
 	}
 	p.closingFrom = p.phase
-	p.phase, p.closed = directoryClosing, v.frameTime
+	p.phase, p.closed = directoryClosing, migrationNow()
+	if c := n.Current(); c != nil {
+		if c.Preferences().ReduceMotion {
+			v.directoryPicker = nil
+		} else {
+			c.After(160*time.Millisecond, func() {
+				if v.directoryPicker == p {
+					v.directoryPicker = nil
+					v.bump(v.signals().overlayRev)
+					v.Sync()
+				}
+			})
+		}
+	} else {
+		v.directoryPicker = nil
+	}
+	v.bump(v.signals().overlayRev)
+	v.Sync()
 }
-func (v *View) directoryDialog(c *n.Context, t *n.Theme) {
-	p := v.directoryPicker
-	if p == nil {
-		return
-	}
-	if !p.valid() {
-		v.directoryPicker = nil
-		return
-	}
-	closing := p.phase == directoryClosing
-	if closing && (c.Preferences().ReduceMotion || c.Now().Sub(p.closed) >= 160*time.Millisecond) {
-		v.directoryPicker = nil
-		return
-	}
-	if !closing && (v.deviceState(p.key).ConnectionEpoch != p.epoch || !v.deviceState(p.key).Connected) {
-		p.phase, p.message = directoryFailed, "设备连接已改变，请重新打开目录选择器"
-	}
-	open := true
-	n.DialogBase(c.Key("directory-picker-dialog"), &open, func(backdrop, panel n.Element) {
-		backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity))
-		width, height := c.Size()
-		w, h := min(float32(640), width-48), min(float32(444), height-48)
-		dialogSurface(panel, t).Width(w).Height(h).Clip().Label("远程文件夹选择器")
-		n.Inert(panel, closing)
-		panel.Children(func() {
-			n.Row(c).FillWidth().Height(directoryHeaderHeight).Padding(0, directoryActionInset, 0, configurationDialogInset).Gap(12).AlignItems(n.Center).Children(func() {
-				n.Row(c).Grow(1).Gap(12).AlignItems(n.Baseline).Children(func() {
-					n.Text(c, p.title).FontSize(14).FontWeight(500).FixedLineHeight(20).Grow(1)
-					name := v.Model.DeviceName(p.device)
-					inlineIconText(c, monitor, name, n.Font{Family: t.Font, Size: 12, Weight: 400}, 16, 8, t.TextMuted)
+func (v *View) directoryDialog(t *n.Theme) {
+	n.DynamicOn(func() *directoryPicker {
+		_ = v.signals().overlayRev.Get()
+		_ = v.signals().devicesRev.Get()
+		_ = v.signals().welcomeRev.Get()
+		_ = v.signals().workspaceEditorRev.Get()
+		p := v.directoryPicker
+		if p == nil {
+			return nil
+		}
+		if !p.valid() {
+			return nil
+		}
+		return p
+	}, func(_ *directoryPicker) {
+		c := n.Current()
+		p := v.directoryPicker
+		if p == nil || !p.valid() {
+			return
+		}
+		size := c.Size()
+		openSig := n.NewSignal(true)
+		n.Watch(func() [2]uint64 {
+			return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
+		}, func(_, _ [2]uint64) {
+			if v.directoryPicker != p {
+				openSig.Set(false)
+				return
+			}
+			if !p.valid() {
+				v.directoryPicker = nil
+				openSig.Set(false)
+				v.bump(v.signals().overlayRev)
+				return
+			}
+			if p.phase == directoryClosing {
+				openSig.Set(false)
+				return
+			}
+			if v.deviceState(p.key).ConnectionEpoch != p.epoch || !v.deviceState(p.key).Connected {
+				if p.phase != directoryFailed || p.message != "设备连接已改变，请重新打开目录选择器" {
+					p.phase, p.message = directoryFailed, "设备连接已改变，请重新打开目录选择器"
+					v.bump(v.signals().overlayRev)
+				}
+			}
+		})
+		n.Watch(openSig.Get, func(on, was bool) {
+			if was && !on {
+				v.closeDirectoryPicker(p)
+			}
+		})
+		inputSig := v.stringSignal("directory-input:"+p.key+":"+p.epoch, &p.input)
+		closingFn := func() bool {
+			_ = v.signals().overlayRev.Get()
+			return p.phase == directoryClosing
+		}
+		n.DialogBase(openSig, func(backdrop, panel n.Element) {
+			backdrop.Style(
+				s.Background(s.RGBA(0, 0, 0, dialogBackdropOpacity)),
+				s.Enter(s.Opacity(0)),
+				s.Exit(s.Opacity(0)),
+				n.Animate(&n.Transition{Opacity: true, Animation: motionAnimation(180 * time.Millisecond)}),
+			)
+			dialogSurface(panel, t).Style(
+				s.Width(func() float32 { return min(float32(640), size.Get().Width-48) }),
+				s.Height(func() float32 { return min(float32(444), size.Get().Height-48) }),
+				s.Overflow(s.Clip),
+			).IgnoreInput(closingFn).AccessHidden(closingFn).Label("远程文件夹选择器")
+			panel.Children(func() {
+				// Header stays fixed while only the directory list slides.
+				n.Row().Style(s.Width(s.Fill), s.Height(directoryHeaderHeight), s.Padding(0, directoryActionInset, 0, configurationDialogInset), s.Gap(12), s.Align(s.Center)).Children(func() {
+					n.Row().Style(s.Grow(1), s.Gap(12), s.Align(s.Baseline)).Children(func() {
+						n.Text(p.title).Style(s.FontSize(14), s.FontWeight(500), s.FixedLineHeight(20), s.Grow(1))
+						name := v.Model.DeviceName(p.device)
+						inlineIconText(monitor, name, n.Font{Family: t.Font, Size: 12, Weight: 400}, 16, 8, s.Palette.TextMuted)
+					})
+					iconButton(closeIcon, "关闭目录选择器").OnClick(func() {
+						v.closeDirectoryPicker(p)
+					})
 				})
-				if iconButton(c, closeIcon, "关闭目录选择器").Clicked() {
-					v.closeDirectoryPicker(p)
-				}
-			})
-			v.directoryLocation(c, t, p)
-			n.Column(c).FillWidth().MinHeight(0).Grow(1).Children(func() {
-				configurationTabPanel(c.Key("directory-page"), strconv.Itoa(p.index), p.index, configurationPanelFill, func() { v.directoryContents(c, t, p) }, false)
-			})
-			n.Row(c).FillWidth().Height(52).Padding(8, configurationDialogInset).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Justify(n.SpaceBetween).AlignItems(n.Center).Children(func() {
-				if configurationAction(c, "取消").Label("取消选择目录").MarginStart(-8).Clicked() {
-					v.closeDirectoryPicker(p)
-				}
-				label := "选择文件夹"
-				if p.title == "选择附加目录" {
-					label = "添加文件夹"
-				}
-				canChoose := p.phase == directoryReady && v.directoryCurrent(p) && p.input == p.page.Path
-				if n.PrimaryButton(c, label).Height(32).PaddingX(14).Radius(6).FontSize(13).Disabled(!canChoose).Clicked() {
-					selected := p.selected
-					if selected == "" {
-						selected = p.page.Path
+				// Path bar stays fixed.
+				v.directoryLocation(t, p, inputSig)
+				// Only the directory list slides horizontally on navigation.
+				n.Column().Style(s.Width(s.Fill), s.MinHeight(0), s.Grow(1)).Children(func() {
+					configurationTabPanel(func() (string, int) {
+						_ = v.signals().overlayRev.Get()
+						return strconv.Itoa(p.index), p.index
+					}, configurationPanelFill, func(_ string) {
+						v.directoryContents(t, p)
+					}, false)
+				})
+				// Footer stays fixed.
+				n.Row().Style(s.Width(s.Fill), s.Height(52), s.Padding(8, configurationDialogInset), s.BorderColor(s.Palette.Border), s.Justify(s.SpaceBetween), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0)).Children(func() {
+					configurationAction("取消").Label("取消选择目录").Style(s.MarginStart(-8)).OnClick(func() {
+						v.closeDirectoryPicker(p)
+					})
+					label := "选择文件夹"
+					if p.title == "选择附加目录" {
+						label = "添加文件夹"
 					}
-					if p.valid() {
-						p.apply([]string{selected})
-					}
-					v.closeDirectoryPicker(p)
-				}
+					n.PrimaryButton(label).Style(s.Height(32), s.Padding(0, 14, 0, 14), s.Radius(6), s.FontSize(13)).Disabled(func() bool {
+						_ = v.signals().overlayRev.Get()
+						_ = v.signals().devicesRev.Get()
+						curInput := inputSig.Get()
+						return !(p.phase == directoryReady && v.directoryCurrent(p) && curInput == p.page.Path)
+					}).OnClick(func() {
+						selected := p.selected
+						if selected == "" {
+							selected = p.page.Path
+						}
+						if p.valid() {
+							p.apply([]string{selected})
+						}
+						v.closeDirectoryPicker(p)
+					})
+				})
 			})
 		})
-		instance := n.Local(panel, "directory-instance", func() *directoryPicker { return nil })
-		if *instance != p {
-			*instance = p
-			panel.Jump("visibility", 0)
-		}
-		target, duration := float32(1), 180*time.Millisecond
-		if p.phase == directoryClosing {
-			target, duration = 0, 160*time.Millisecond
-			c.After(duration - c.Now().Sub(p.closed))
-		}
-		alpha := panel.AnimateTo("visibility", target, motionAnimation(c, duration))
-		backdrop.Opacity(alpha)
 	})
-	if !open {
-		v.closeDirectoryPicker(p)
-	}
 }
-func (v *View) directoryLocation(c *n.Context, t *n.Theme, p *directoryPicker) {
-	n.Row(c).FillWidth().Height(40).Padding(0, directoryActionInset, 4, directoryNavigationInset).Gap(4).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		loading := p.visiblePhase() == directoryLoading
-		if iconButton(c, deviceBackIcon, "返回上一目录").Disabled(len(p.history) == 0 || loading).Clicked() {
+func (v *View) directoryLocation(t *n.Theme, p *directoryPicker, inputSig *n.Signal[string]) {
+	n.Row().Style(s.Width(s.Fill), s.Height(40), s.Padding(0, directoryActionInset, 4, directoryNavigationInset), s.Gap(4), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+		loadingFn := func() bool {
+			_ = v.signals().overlayRev.Get()
+			return p.visiblePhase() == directoryLoading
+		}
+		iconButton(deviceBackIcon, "返回上一目录").Disabled(func() bool {
+			return loadingFn() || len(p.history) == 0
+		}).OnClick(func() {
+			if len(p.history) == 0 {
+				return
+			}
 			previous := p.history[len(p.history)-1]
 			p.history = p.history[:len(p.history)-1]
 			p.selected = ""
 			v.readDirectory(p, previous, 0, -1)
-		}
-		if iconButton(c, directoryUpIcon, "上一级目录").Disabled(p.page.Path == "" || p.page.Path == "/" || loading).Clicked() {
+		})
+		iconButton(directoryUpIcon, "上一级目录").Disabled(func() bool {
+			return loadingFn() || p.page.Path == "" || p.page.Path == "/"
+		}).OnClick(func() {
 			v.navigateDirectory(p, p.page.Parent, -1)
-		}
-		if iconButton(c, directoryHomeIcon, "用户目录").Disabled(p.page.Home == "" || loading).Clicked() {
+		})
+		iconButton(directoryHomeIcon, "用户目录").Disabled(func() bool {
+			return loadingFn() || p.page.Home == ""
+		}).OnClick(func() {
 			v.navigateDirectory(p, p.page.Home, -1)
-		}
-		n.Row(c).MinWidth(0).Grow(1).Height(28).MarginStart(4).PaddingX(8).Gap(8).Radius(5).Background(t.Background).Border(1, t.Border).AlignItems(n.Baseline).Children(func() {
-			inlineSymbol(c, workspaceIcon, p.input, n.Font{Family: "monospace", Size: 12, Weight: 400}, 16, t.TextMuted)
-			field := n.TextInputBase(c, &p.input).MinWidth(0).Grow(1).Height(26).Font("monospace").FontSize(12).FixedLineHeight(20).Label("远程目录路径")
-			composing := field.Composing()
-			field.OnTextKey(func(k n.TextKey) bool {
-				if k.Key == n.KeyEnter && k.Mods == 0 && !composing {
-					p.input = k.Text()
-					v.navigateDirectory(p, strings.TrimSpace(p.input), 1)
+		})
+		n.Row().Style(s.MinWidth(0), s.Grow(1), s.Height(28), s.MarginStart(4), s.Padding(0, 8, 0, 8), s.Gap(8), s.Radius(5), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Align(s.Baseline)).Children(func() {
+			inlineSymbol(workspaceIcon, "/", n.Font{Family: "monospace", Size: 12, Weight: 400}, 16, s.Palette.TextMuted)
+			field := n.TextInputBase(inputSig).OnTextKey(func(k n.TextKey) bool {
+				if k.Key == n.KeyEnter && k.Mods == 0 {
+					text := k.Text()
+					p.input = text
+					inputSig.Set(text)
+					v.navigateDirectory(p, strings.TrimSpace(text), 1)
 					return true
 				}
 				return false
 			})
-			if field.OverlayShortcut(n.Cmd|n.Shift, n.KeyG) {
+			field.Style(s.MinWidth(0), s.Grow(1), s.Height(26), s.Font("monospace"), s.FontSize(12), s.FixedLineHeight(20)).Label("远程目录路径")
+			field.OverlayShortcut(n.Cmd|n.Shift, n.KeyG, func() {
 				field.Focus()
-			}
+			})
 		})
-		hiddenIcon := directoryHiddenIcon
-		if p.hidden {
-			hiddenIcon = directoryVisibleIcon
-		}
-		toggle := iconButton(c, hiddenIcon, "显示隐藏文件夹").Disabled(loading || p.page.Path == "")
-		if p.hidden {
-			toggle.Background(t.Selection).Tooltip("不显示隐藏文件夹")
-		}
-		if toggle.Clicked() {
-			p.hidden = !p.hidden
-			p.selected = ""
-			v.readDirectory(p, p.page.Path, 0, 0)
-		}
+		n.DynamicOn(func() bool {
+			_ = v.signals().overlayRev.Get()
+			return p.hidden
+		}, func(hidden bool) {
+			hiddenIcon := directoryHiddenIcon
+			if hidden {
+				hiddenIcon = directoryVisibleIcon
+			}
+			toggle := iconButton(hiddenIcon, "显示隐藏文件夹").Disabled(func() bool {
+				return loadingFn() || p.page.Path == ""
+			})
+			if hidden {
+				toggle.Style(s.Background(s.Palette.Selection)).Tooltip("不显示隐藏文件夹")
+			}
+			toggle.OnClick(func() {
+				p.hidden = !p.hidden
+				p.selected = ""
+				v.readDirectory(p, p.page.Path, 0, 0)
+			})
+		})
 	})
 }
-func (v *View) directoryContents(c *n.Context, t *n.Theme, p *directoryPicker) {
-	if p.visiblePhase() == directoryFailed || p.page.Path == "" || len(p.page.Entries) == 0 || (p.visiblePhase() == directoryLoading && p.requested != p.page.Path) {
-		n.Column(c).Fill().Center().Gap(12).Children(func() {
-			if p.visiblePhase() == directoryFailed {
-				n.Icon(c, workspaceIcon).Size(16, 16).TextColor(t.TextMuted)
-				n.Text(c, p.message).MaxWidth(400).FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted)
-				if configurationAction(c, "重试").Clicked() {
-					v.readDirectory(p, p.input, 0, 0)
-				}
-			} else if p.visiblePhase() == directoryLoading {
-				n.Row(c).Gap(8).AlignItems(n.Baseline).Children(func() {
-					serviceSpinner(c.Key("directory-spinner"), "正在读取", n.Font{Family: t.Font, Size: 13, Weight: 400}, t.TextMuted)
-					n.Text(c, "正在读取").FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted)
-				})
-			} else {
-				n.Text(c, "此文件夹为空").FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted)
-			}
-		})
-		return
-	}
-	key := p.page.Path + ":" + strconv.FormatBool(p.loadedHidden)
-	if p.scroll == nil {
-		p.scroll = make(map[string]*n.ScrollState)
-	}
-	scroll := p.scroll[key]
-	if scroll == nil {
-		scroll = &n.ScrollState{}
-		p.scroll[key] = scroll
-	}
-	n.Scroll(c.Key("folders:"+key)).TrackScroll(scroll).Fill().Padding(6, directoryListInset).Children(func() {
-		n.Column(c).FillWidth().FocusGroup(n.Vertical).Children(func() {
-			for _, entry := range p.page.Entries {
-				row := control(c.Key(entry.Path), 5).FillWidth().Height(32).Radius(5).PaddingX(configurationDialogInset - directoryListInset).AlignItems(n.Center).Label("文件夹：" + entry.Name).Disabled(p.visiblePhase() == directoryLoading)
-				if p.selected == entry.Path {
-					row.Background(t.Selection)
-				}
-				row.Children(func() {
-					n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-						font := n.Font{Family: t.Font, Size: 13, Weight: 400}
-						inlineSymbol(c, workspaceIcon, entry.Name, font, directoryRowIconSize, t.TextMuted)
-						n.Text(c, entry.Name).FontSize(13).FixedLineHeight(20).Grow(1).SingleLine().Ellipsis("…")
-						inlineSymbol(c, disclosureRight, entry.Name, font, directoryRowIconSize, t.TextMuted)
+func (v *View) directoryContents(t *n.Theme, p *directoryPicker) {
+	n.DynamicOn(func() any {
+		return [2]uint64{v.signals().overlayRev.Get(), v.signals().devicesRev.Get()}
+	}, func(_ any) {
+		if p.visiblePhase() == directoryFailed || p.page.Path == "" || len(p.page.Entries) == 0 || (p.visiblePhase() == directoryLoading && p.requested != p.page.Path) {
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+				if p.visiblePhase() == directoryFailed {
+					n.Icon(workspaceIcon).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
+					n.Text(p.message).Style(s.MaxWidth(400), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+					configurationAction("重试").OnClick(func() {
+						v.readDirectory(p, p.input, 0, 0)
 					})
-				})
-				if row.Clicked() || row.Focused() {
-					p.selected = entry.Path
+				} else if p.visiblePhase() == directoryLoading {
+					n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+						serviceSpinner("正在读取", n.Font{Family: t.Font, Size: 13, Weight: 400}, s.Palette.TextMuted)
+						n.Text("正在读取").Style(s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+					})
+				} else {
+					n.Text("此文件夹为空").Style(s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 				}
-				if row.DoubleClicked() || row.Shortcut(0, n.KeyEnter) || row.Shortcut(0, n.KeyRight) {
-					v.navigateDirectory(p, entry.Path, 1)
+			})
+			return
+		}
+		key := p.page.Path + ":" + strconv.FormatBool(p.loadedHidden)
+		if p.scroll == nil {
+			p.scroll = make(map[string]*n.ScrollState)
+		}
+		scroll := p.scroll[key]
+		if scroll == nil {
+			scroll = n.NewScrollState()
+			p.scroll[key] = scroll
+		}
+		n.ScrollView().Key("folders:"+key).TrackScroll(scroll).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, directoryListInset)).Children(func() {
+			n.Column().Style(s.Width(s.Fill)).FocusGroup(n.Vertical).Children(func() {
+				for _, entry := range p.page.Entries {
+					entry := entry
+					row := control(5).Key(entry.Path).Style(
+						s.Width(s.Fill),
+						s.Height(32),
+						s.Radius(5),
+						s.Padding(0, configurationDialogInset-directoryListInset, 0, configurationDialogInset-directoryListInset),
+						s.Align(s.Center),
+						s.When(func() bool {
+							_ = v.signals().overlayRev.Get()
+							return p.selected == entry.Path
+						}, s.Background(s.Palette.Selection)),
+					).Label("文件夹：" + entry.Name).Disabled(p.visiblePhase() == directoryLoading)
+					row.Children(func() {
+						n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+							font := n.Font{Family: t.Font, Size: 13, Weight: 400}
+							inlineSymbol(workspaceIcon, entry.Name, font, directoryRowIconSize, s.Palette.TextMuted)
+							n.Text(entry.Name).Style(s.FontSize(13), s.FixedLineHeight(20), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+							inlineSymbol(disclosureRight, entry.Name, font, directoryRowIconSize, s.Palette.TextMuted)
+						})
+					})
+					row.OnClick(func() {
+						if p.selected != entry.Path {
+							p.selected = entry.Path
+							v.bump(v.signals().overlayRev)
+						}
+					})
+					row.OnFocus(func(focused bool) {
+						if focused && p.selected != entry.Path {
+							p.selected = entry.Path
+							v.bump(v.signals().overlayRev)
+						}
+					})
+					row.OnPointer(func(ev n.PointerEvent) {
+						if ev.Kind == n.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
+							v.navigateDirectory(p, entry.Path, 1)
+						}
+					})
+					row.OnShortcut(0, n.KeyEnter, func() {
+						v.navigateDirectory(p, entry.Path, 1)
+					})
+					row.OnShortcut(0, n.KeyRight, func() {
+						v.navigateDirectory(p, entry.Path, 1)
+					})
 				}
-			}
-			if p.page.More {
-				if configurationAction(c, "载入更多").Disabled(p.visiblePhase() == directoryLoading).Clicked() {
-					v.readDirectory(p, p.page.Path, p.page.Next, 0)
+				if p.page.More {
+					configurationAction("载入更多").Disabled(p.visiblePhase() == directoryLoading).OnClick(func() {
+						v.readDirectory(p, p.page.Path, p.page.Next, 0)
+					})
 				}
-			}
+			})
 		})
 	})
 }

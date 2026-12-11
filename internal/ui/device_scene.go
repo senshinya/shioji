@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -29,10 +30,28 @@ type deviceSceneProjection struct {
 }
 type deviceSceneUI struct {
 	open         map[string]bool
+	openSigs     map[string]*n.Signal[bool]
 	identity     bool
 	pending      bool
 	epoch, error string
 	request      uint64
+}
+
+func (u *deviceSceneUI) routeOpen(id string) *n.Signal[bool] {
+	if u.open == nil {
+		u.open = map[string]bool{}
+	}
+	if u.openSigs == nil {
+		u.openSigs = map[string]*n.Signal[bool]{}
+	}
+	sig := u.openSigs[id]
+	if sig == nil {
+		sig = n.NewSignal(u.open[id]).OwnedWrite()
+		u.openSigs[id] = sig
+	} else if sig.Peek() != u.open[id] {
+		sig.Set(u.open[id])
+	}
+	return sig
 }
 
 func deviceSceneTiming(s app.DevicePathStatus, connected bool, now time.Time) string {
@@ -202,7 +221,7 @@ func deviceSceneGeometry(count int) (float32, []deviceSceneRouteGeometry) {
 	return height, out
 }
 
-func (v *View) deviceRecheckAction(c *n.Context, key string, state *app.DeviceState, ui *deviceSceneUI) {
+func (v *View) deviceRecheckAction(key string, state *app.DeviceState, ui *deviceSceneUI) {
 	action, label := "重新检测", "重新检测设备"
 	if !state.Connected {
 		action, label = "重新连接", "重新连接设备"
@@ -210,14 +229,15 @@ func (v *View) deviceRecheckAction(c *n.Context, key string, state *app.DeviceSt
 	if ui.pending {
 		action = "正在检测…"
 	}
-	if deviceTabAction(c, action).Label(label).Disabled(v.Controller == nil || ui.pending).Clicked() {
+	deviceTabAction(action).Label(label).Disabled(v.Controller == nil || ui.pending).OnClick(func() {
 		v.refreshDeviceScene(key, state, ui)
-	}
+	})
 }
 
-func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *app.DeviceState, ui *deviceSceneUI) {
+func (v *View) deviceStatusScene(t *n.Theme, key string, state *app.DeviceState, ui *deviceSceneUI) {
+	c := n.Current()
 	projection := v.deviceSceneProjection(key, state, c.Now())
-	root := n.Column(c).FillWidth().Label("设备状态区域")
+	root := n.Column().Style(style.Width(style.Fill)).Label("设备状态区域")
 	if ui.pending {
 		projection.Title = "正在检测设备"
 		projection.Busy = true
@@ -227,56 +247,81 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 		icon = v.deviceDefaultIcon(key)
 	}
 	root.Children(func() {
-		n.Row(c).FillWidth().Height(configurationRowHeight).Gap(8).AlignItems(n.Center).Children(func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(configurationRowHeight), style.Gap(8), style.Align(style.Center)).Children(func() {
 			font := n.Font{Family: t.Font, Size: 14, Weight: 500}
-			color := t.TextMuted
+			color := style.Palette.TextMuted
 			if projection.WorkerReady && projection.AgentReady && !projection.Busy {
-				color = t.Success
+				color = style.Palette.Success
 			} else if projection.WorkerUnavailable && !projection.Busy {
-				color = t.Warning
+				color = style.Palette.Warning
 			}
-			statusDot(c, projection.Title, font, color, projection.Busy)
-			n.Text(c, projection.Title).FontSize(14).FontWeight(500).FixedLineHeight(configurationTextLine).Grow(1).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			statusDot(projection.Title, font, color, projection.Busy)
+			n.Text(projection.Title).Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(configurationTextLine), style.Grow(1)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 			if key != "local" {
-				v.deviceAddPath(c, t, projection.Connection)
+				v.deviceAddPath(t, projection.Connection)
 			}
 		})
 		height, lanes := deviceSceneGeometry(len(projection.Routes))
-		frame := n.Column(c.Key("diagram")).FillWidth().MaxWidth(deviceSceneMaxWidth).AlignSelf(n.Center).AspectRatio(600/height).Margin(8, 0, 0).Label("设备连接图")
+		frame := n.Column().Key("diagram").Style(
+			style.Width(style.Fill),
+			style.MaxWidth(deviceSceneMaxWidth),
+			style.AlignSelf(style.Center),
+			style.AspectRatio(600/height),
+			style.Margin(8, 0, 0, 0),
+		).Label("设备连接图")
 		local := key == "local"
 		reduced := c.Preferences().ReduceMotion
 		frame.Draw(func(p *n.Painter, box n.Rect) {
-			v.drawDeviceScene(p, box, t, icon, projection, height, lanes, local, reduced)
+			v.drawDeviceScene(p, box, p.Theme(), icon, projection, height, lanes, local, reduced)
 		})
 		frame.Children(func() {
-			target := n.Column(c).Absolute().LeftPercent(56).TopPercent(0).WidthPercent(44).HeightPercent(100).IgnoreInput(true).Role(n.RoleImage).Label("目标设备:" + string(icon)).Description("执行服务：" + projection.WorkerStatus + "；Agent：" + projection.AgentStatus)
+			leftPct := float32(56)
 			if local {
-				target.LeftPercent(27)
+				leftPct = 27
 			}
+			n.Column().Style(
+				style.Position(style.Absolute),
+				style.Left(style.Percent(leftPct)),
+				style.Top(style.Percent(0)),
+				style.Width(style.Percent(44)),
+				style.Height(style.Percent(100)),
+			).IgnoreInput(true).Role(n.RoleImage).Label("目标设备:" + string(icon)).Description("执行服务：" + projection.WorkerStatus + "；Agent：" + projection.AgentStatus)
 			extra := (height - 210) / 2
 			if !local {
-				deviceSceneText(c, "当前 Mac", 0, 154+extra, 100, height, 11, t.TextMuted, "", n.Center)
+				deviceSceneText("当前 Mac", 0, 154+extra, 100, height, 11, style.Palette.TextMuted, "", style.Center)
 				for index, item := range projection.Routes {
 					r, g := item, lanes[index]
-					row := n.Column(c.Key("route:" + r.Route.ID)).Absolute().LeftPercent(18).TopPercent(g.HitTop / height * 100).WidthPercent(38).HeightPercent(g.HitHeight / height * 100).Label("连接路径:" + r.Route.ID)
+					openSig := ui.routeOpen(r.Route.ID)
+					row := n.Column().Key("route:"+r.Route.ID).Style(
+						style.Position(style.Absolute),
+						style.Left(style.Percent(18)),
+						style.Top(style.Percent(g.HitTop/height*100)),
+						style.Width(style.Percent(38)),
+						style.Height(style.Percent(g.HitHeight/height*100)),
+					).Label("连接路径:" + r.Route.ID)
 					row.Children(func() {
-						button := control(c.Key("path-hit"), 6).Fill().Label("展开连接路径:" + r.Route.ID).Description(r.Name + " · " + r.Timing + " · " + r.Phase).Tooltip(devicePathAddress(r.Route.SSH, r.Status.Endpoint) + "\n" + r.Network + "\n" + r.Status.Error)
+						button := control(6).Style(style.Width(style.Fill), style.Height(style.Fill)).Label("展开连接路径:" + r.Route.ID).Description(r.Name + " · " + r.Timing + " · " + r.Phase).Tooltip(devicePathAddress(r.Route.SSH, r.Status.Endpoint) + "\n" + r.Network + "\n" + r.Status.Error)
 						button.ContextMenu(func(menu *n.Menu) { v.devicePathMenu(menu, projection.Connection, r.Route, state) })
-						if button.Clicked() {
-							ui.open[r.Route.ID] = !ui.open[r.Route.ID]
-						}
+						button.OnClick(func() {
+							next := !openSig.Peek()
+							ui.open[r.Route.ID] = next
+							openSig.Set(next)
+						})
 					})
-					deviceSceneRouteCaption(c, r, g, height, ui.open[r.Route.ID])
+					deviceSceneRouteCaption(r, g, height, openSig)
 					if r.Relay != "" {
-						deviceSceneText(c, r.Relay, 201, g.Lane, 42, height, 10, t.TextMuted, "中继节点:"+r.Route.ID, n.Center)
+						deviceSceneText(r.Relay, 201, g.Lane, 42, height, 10, style.Palette.TextMuted, "中继节点:"+r.Route.ID, style.Center)
 					}
 					if r.Network != "" {
-						deviceSceneText(c, r.Network, 110, g.Network, 222, height, 11, t.TextMuted, "网络路径:"+r.Route.ID, n.Center)
+						deviceSceneText(r.Network, 110, g.Network, 222, height, 11, style.Palette.TextMuted, "网络路径:"+r.Route.ID, style.Center)
 					}
 					if timing := r.Status.Timing; timing != nil {
 						until := timing.ObservedAt.Add(15 * time.Second).Sub(c.Now())
 						if until > 0 && until <= 15*time.Second {
-							c.After(until + time.Millisecond)
+							cancel := c.After(until+time.Millisecond, func() {
+								v.bump(v.signals().devicesRev)
+							})
+							n.OnCleanup(cancel)
 						}
 					}
 					if r.Route.SSH.TailnetPeer != "" {
@@ -284,30 +329,36 @@ func (v *View) deviceStatusScene(c *n.Context, t *n.Theme, key string, state *ap
 						if m := peer.Measurement; m != nil {
 							until := m.ObservedAt.Add(30 * time.Second).Sub(c.Now())
 							if until > 0 && until <= 30*time.Second {
-								c.After(until + time.Millisecond)
+								cancel := c.After(until+time.Millisecond, func() {
+									v.bump(v.signals().devicesRev)
+								})
+								n.OnCleanup(cancel)
 							}
 						}
 					}
 				}
 			}
-			v.deviceSceneScreen(c, t, icon, projection, height, extra, local)
+			v.deviceSceneScreen(t, icon, projection, height, extra, local)
 		})
-		for _, r := range projection.Routes {
-			opened := ui.open[r.Route.ID]
-			details := n.Column(c.Key("details:" + r.Route.ID)).FillWidth().MaxWidth(deviceSceneDetailsWidth).AlignSelf(n.Center).Clip()
-			animatedContentHeight(c, details, opened, 200*time.Millisecond, func() float32 {
-				n.Column(c).FillWidth().Padding(12, 0, 0).Children(func() {
-					v.deviceScenePathDetails(c, t, projection.Connection, r.Route, r.Status, state, func() { ui.open[r.Route.ID] = false })
+		for _, item := range projection.Routes {
+			r := item
+			openSig := ui.routeOpen(r.Route.ID)
+			details := n.Column().Key("details:"+r.Route.ID).Style(style.Width(style.Fill), style.MaxWidth(deviceSceneDetailsWidth), style.AlignSelf(style.Center), style.Overflow(style.Clip))
+			animatedContentHeight(details, openSig.Get, 200*time.Millisecond, func() {
+				n.Column().Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0)).Children(func() {
+					v.deviceScenePathDetails(t, projection.Connection, r.Route, r.Status, state, func() {
+						ui.open[r.Route.ID] = false
+						openSig.Set(false)
+					})
 				})
-				return 0
 			})
 		}
 		if projection.Connection.DeviceID != "" {
-			deviceDisclosure(c.Key("identity"), "设备身份", &ui.identity, func() { deviceMeta(c, "设备 ID", projection.Connection.DeviceID) })
+			deviceDisclosure("设备身份", &ui.identity, func() { deviceMeta("设备 ID", projection.Connection.DeviceID) })
 		}
 		if ui.error != "" {
-			n.Column(c.Key("scene-error")).FillWidth().Padding(8, 0, 0).Children(func() {
-				configurationInlineError(c, "", ui.error, "", nil)
+			n.Column().Key("scene-error").Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0)).Children(func() {
+				configurationInlineError("", ui.error, "", nil)
 			})
 		}
 	})
@@ -322,7 +373,12 @@ func (v *View) refreshDeviceScene(key string, state *app.DeviceState, ui *device
 	request, epoch := ui.request, state.ConnectionEpoch
 	ui.pending = true
 	ui.error = ""
+	v.bump(v.signals().devicesRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "readiness", Apply: func(m *app.Model, body json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != epoch || ui.request != request {
 			return
@@ -344,47 +400,79 @@ func (v *View) refreshDeviceScene(key string, state *app.DeviceState, ui *device
 	}}) {
 		ui.pending = false
 		ui.error = "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }
 
-func deviceSceneText(c *n.Context, text string, x, y, width, height, size float32, color n.Color, label string, align n.Align) {
+func deviceSceneText(text string, x, y, width, height, size float32, color style.Color, label string, align style.Alignment) {
+	c := n.Current()
 	font := n.Font{Family: c.Theme().Font, Size: size, Weight: 400}
-	box := n.Column(c).Absolute().LeftPercent(x/600*100).TopPercent(y/height*100).WidthPercent(width/600*100).Height(20).Margin(-10, 0, 0).IgnoreInput(true).Role(n.RoleNone)
+	box := n.Column().Style(
+		style.Position(style.Absolute),
+		style.Left(style.Percent(x/600*100)),
+		style.Top(style.Percent(y/height*100)),
+		style.Width(style.Percent(width/600*100)),
+		style.Height(20),
+		style.Margin(-10, 0, 0, 0),
+	).IgnoreInput(true).Role(n.RoleNone)
 	if label != "" {
 		box.Label(label)
 	}
 	box.Children(func() {
-		n.Text(c, text).FillWidth().FontSize(size).FixedLineHeight(20).TextAlign(align).TextColor(color).SingleLine().Transform(n.Translation(0, inlineCenterOffset(text, font)))
+		n.Text(text).Style(
+			style.Width(style.Fill),
+			style.FontSize(size),
+			style.FixedLineHeight(20),
+			style.TextAlign(align),
+			style.TextColor(color),
+			style.SingleLine(true),
+			style.Y(inlineCenterOffset(text, font)),
+		)
 	})
 }
 
-func deviceSceneRouteCaption(c *n.Context, r deviceSceneRoute, g deviceSceneRouteGeometry, height float32, opened bool) {
+func deviceSceneRouteCaption(r deviceSceneRoute, g deviceSceneRouteGeometry, height float32, opened *n.Signal[bool]) {
+	c := n.Current()
 	t := c.Theme()
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-	color := t.TextMuted
+	color := style.Palette.TextMuted
 	phaseColor := color
 	if r.Active {
-		color = t.Text
-		phaseColor = t.Text
+		color = style.Palette.Text
+		phaseColor = style.Palette.Text
 	} else if r.SSHReachable {
-		color = t.Text
-		phaseColor = t.Warning
+		color = style.Palette.Text
+		phaseColor = style.Palette.Warning
 	}
-	angle := float32(-90)
-	if opened {
-		angle = 0
-	}
-	n.Row(c).Absolute().LeftPercent(18).TopPercent(g.Caption/height*100).WidthPercent(38).Height(20).Margin(-10, 0, 0).Gap(4).Justify(n.Center).AlignItems(n.Baseline).IgnoreInput(true).Transform(n.Translation(0, inlineCenterOffset(r.Name, font))).Children(func() {
-		n.Text(c, r.Name).FontSize(12).FixedLineHeight(20).SingleLine().Shrink(1).MinWidth(0).TextColor(color).Label("路径名称:" + r.Route.ID)
-		n.Text(c, r.Timing).FontSize(12).FixedLineHeight(20).FontFeatures("tnum").TextColor(color).Label("路径延迟:" + r.Route.ID).ContentTransition(n.ContentTransition{Numeric: true, Animation: animationPointer(c, 160*time.Millisecond)})
-		n.Text(c, r.Phase).FontSize(11).FixedLineHeight(20).TextColor(phaseColor).Label("路径状态:" + r.Route.ID)
-		inlineSymbol(c, chevron, r.Name, font, 10, t.TextMuted, angle)
+	n.Row().Style(
+		style.Position(style.Absolute),
+		style.Left(style.Percent(18)),
+		style.Top(style.Percent(g.Caption/height*100)),
+		style.Width(style.Percent(38)),
+		style.Height(20),
+		style.Gap(4),
+		style.Justify(style.Center),
+		style.Align(style.Baseline),
+		style.Margin(-10, 0, 0, 0),
+		style.Y(inlineCenterOffset(r.Name, font)),
+	).IgnoreInput(true).Children(func() {
+		n.Text(r.Name).Style(style.FontSize(12), style.FixedLineHeight(20), style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.TextColor(color)).Label("路径名称:" + r.Route.ID)
+		n.Text(r.Timing).Style(style.FontSize(12), style.FixedLineHeight(20), style.FontFeatures("tnum"), style.TextColor(color)).Label("路径延迟:" + r.Route.ID).ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(160 * time.Millisecond)})
+		n.Text(r.Phase).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(phaseColor)).Label("路径状态:" + r.Route.ID)
+		inlineSymbolRotated(chevron, r.Name, font, 10, style.Palette.TextMuted, nonMotionAnimation(180*time.Millisecond), func() float32 {
+			if opened.Get() {
+				return 0
+			}
+			return -90
+		})
 	})
 }
 
 // The native screen content shares one font baseline with inlineSymbol. The
 // artwork contains no text or check marks that could drift when it scales.
-func (v *View) deviceSceneScreen(c *n.Context, t *n.Theme, icon app.DeviceIcon, p deviceSceneProjection, height, extra float32, local bool) {
+func (v *View) deviceSceneScreen(t *n.Theme, icon app.DeviceIcon, p deviceSceneProjection, height, extra float32, local bool) {
+	c := n.Current()
+	size := c.Size()
 	shift := float32(0)
 	if local {
 		shift = -166
@@ -409,7 +497,7 @@ func (v *View) deviceSceneScreen(c *n.Context, t *n.Theme, icon app.DeviceIcon, 
 		mobile = true
 	}
 	if icon == app.DeviceIconLaptop || icon == app.DeviceIconMonitor {
-		deviceSceneText(c, "运行环境", 435+shift, iconHeaderY(icon)+extra, 110, height, 11, t.TextMuted, "", n.Start)
+		deviceSceneText("运行环境", 435+shift, iconHeaderY(icon)+extra, 110, height, 11, style.Palette.TextMuted, "", style.Start)
 	}
 	if mobile {
 		label := "已连接"
@@ -425,20 +513,28 @@ func (v *View) deviceSceneScreen(c *n.Context, t *n.Theme, icon app.DeviceIcon, 
 		if icon == app.DeviceIconTablet {
 			y = 51
 		}
-		deviceSceneText(c, label, 427+shift, y+extra, 78, height, 11, t.TextMuted, "", n.Center)
+		deviceSceneText(label, 427+shift, y+extra, 78, height, 11, style.Palette.TextMuted, "", style.Center)
 	}
-	windowWidth, _ := c.Size()
-	compact := icon == app.DeviceIconPhone && windowWidth < 700
-	build := func(key string, f field, name, state string, ready, busy bool) {
-		deviceSceneScreenRow(c.Key(key), t, key, name, state, ready, busy, compact).Absolute().LeftPercent((f.x+shift)/600*100).TopPercent((f.y+extra)/height*100).WidthPercent(f.w/600*100).Margin(-10, 0, 0)
-		if mobile {
-			deviceSceneText(c, state, f.x+shift, f.y+18+extra, f.w, height, 10, t.TextMuted, "屏幕"+key+"状态", n.Start)
+	n.DynamicOn(func() bool {
+		return icon == app.DeviceIconPhone && size.Get().Width < 700
+	}, func(compact bool) {
+		build := func(key string, f field, name, state string, ready, busy bool) {
+			deviceSceneScreenRow(t, key, name, state, ready, busy, compact).Style(
+				style.Position(style.Absolute),
+				style.Left(style.Percent((f.x+shift)/600*100)),
+				style.Top(style.Percent((f.y+extra)/height*100)),
+				style.Width(style.Percent(f.w/600*100)),
+				style.Margin(-10, 0, 0, 0),
+			)
+			if mobile {
+				deviceSceneText(state, f.x+shift, f.y+18+extra, f.w, height, 10, style.Palette.TextMuted, "屏幕"+key+"状态", style.Start)
+			}
 		}
-	}
-	build("Worker", worker, workerName, p.WorkerStatus, p.WorkerReady, p.Busy && !p.WorkerReady)
-	build("Agent", agent, agentName, p.AgentStatus, p.AgentReady, p.AgentBusy)
+		build("Worker", worker, workerName, p.WorkerStatus, p.WorkerReady, p.Busy && !p.WorkerReady)
+		build("Agent", agent, agentName, p.AgentStatus, p.AgentReady, p.AgentBusy)
+	})
 }
-func deviceSceneScreenRow(c *n.Context, t *n.Theme, key, name, state string, ready, busy bool, compact ...bool) n.Element {
+func deviceSceneScreenRow(t *n.Theme, key, name, state string, ready, busy bool, compact ...bool) n.Element {
 	size, gap := float32(12), float32(4)
 	if len(compact) > 0 && compact[0] {
 		size, gap = 10, 2
@@ -448,19 +544,19 @@ func deviceSceneScreenRow(c *n.Context, t *n.Theme, key, name, state string, rea
 	if key == "Worker" {
 		mark = deviceSceneWorkerIcon
 	}
-	return n.Row(c).Height(20).Gap(gap).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset(name, font))).Children(func() {
+	return n.Row().Style(style.Height(20), style.Gap(gap), style.Align(style.Baseline), style.Y(inlineCenterOffset(name, font))).Children(func() {
 		// Keep the text and readiness edge stable. The leading mark has its own
 		// native slot, independent of illustration scale and label width.
-		inlineSymbol(c, mark, name, font, size, t.TextMuted).Absolute().RightPercent(100).MarginEnd(gap).Label("屏幕" + key + "图标")
-		n.Text(c, name).FontSize(size).FixedLineHeight(20).SingleLine().MinWidth(0).Grow(1).TooltipWhenTruncated(name).Label("屏幕" + key + "名称")
+		inlineSymbol(mark, name, font, size, style.Palette.TextMuted).Style(style.Position(style.Absolute), style.Right(style.Percent(100)), style.MarginEnd(gap)).Label("屏幕" + key + "图标")
+		n.Text(name).Style(style.FontSize(size), style.FixedLineHeight(20), style.SingleLine(true), style.MinWidth(0), style.Grow(1)).TooltipTruncated().Label("屏幕" + key + "名称")
 		if ready {
-			inlineSymbol(c, check, name, font, size, t.TextMuted).Label("屏幕" + key + "就绪")
+			inlineSymbol(check, name, font, size, style.Palette.TextMuted).Label("屏幕" + key + "就绪")
 		} else if busy {
-			serviceSpinner(c.Key("spinner"), name, font, t.TextMuted)
+			serviceSpinner(name, font, style.Palette.TextMuted)
 		} else if state == "未运行" {
-			statusDotSize(c, name, font, t.Warning, 5, false).Tooltip(state).Label("屏幕" + key + "未运行")
+			statusDotSize(name, font, style.Palette.Warning, 5, false).Tooltip(state).Label("屏幕" + key + "未运行")
 		} else {
-			n.Text(c, "—").FontSize(size).FixedLineHeight(20).TextColor(t.TextMuted).Tooltip(state)
+			n.Text("—").Style(style.FontSize(size), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Tooltip(state)
 		}
 	})
 }
@@ -542,7 +638,7 @@ func (v *View) drawDeviceScene(p *n.Painter, box n.Rect, t *n.Theme, icon app.De
 				travel := float32(math.Mod(float64(now.UnixMilli())/1000, 3.2)/3.2) * period
 				for _, signal := range []struct {
 					offset, length float32
-					color          n.Color
+					color          style.Color
 				}{
 					{0, 24, t.TextMuted.Alpha(.22)},
 					{12, 12, t.TextMuted.Mix(t.Text, .3).Alpha(.48)},
@@ -557,7 +653,7 @@ func (v *View) drawDeviceScene(p *n.Painter, box n.Rect, t *n.Theme, icon app.De
 			if r.Relay != "" {
 				rect := n.Rect{X: x(201), Y: y(lane) - 10*scale, W: 42 * scale, H: 20 * scale}
 				p.Fill(rect, t.Background, 4*scale)
-				p.Stroke(rect, t.Border, 4*scale, .8*scale)
+				p.Border(rect, t.Border, .8*scale, 4*scale)
 				// Text is a native child at this same lane, below.
 			}
 		}
@@ -568,6 +664,6 @@ func (v *View) drawDeviceScene(p *n.Painter, box n.Rect, t *n.Theme, icon app.De
 	if hasRoutes {
 		r := n.Rect{X: box.X + 77*scale, Y: box.Y + (deviceScenePortY+(height-210)/2-3)*scale, W: 6 * scale, H: 6 * scale}
 		p.Fill(r, t.Background, 3*scale)
-		p.Stroke(r, t.TextMuted, 3*scale, scale)
+		p.Border(r, t.TextMuted, scale, 3*scale)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/conversationui"
@@ -57,7 +58,8 @@ func delegatedHighlightPulse(elapsed time.Duration) float32 {
 // focusDelegatedChildInInspector opens (or focuses) the right inspector's
 // "子 Agent" view, returns from any native subagent detail to the list, and
 // scrolls + highlights the clicked orchestrated child card.
-func (v *View) focusDelegatedChildInInspector(c *n.Context, ch domain.DelegatedChild) {
+func (v *View) focusDelegatedChildInInspector(ch domain.DelegatedChild) {
+	c := n.Current()
 	m := v.Model
 	sid := m.SessionID
 	if sid == "" {
@@ -108,43 +110,85 @@ func (v *View) focusDelegatedChildInInspector(c *n.Context, ch domain.DelegatedC
 		Until:          now.Add(duration),
 		PendingReveal:  true,
 	}
-	c.AnimationFrame()
+	v.bump(v.signals().inspectorRev, v.signals().orchestrationRev)
 }
 
-func (v *View) delegatedChildHighlightStrength(c *n.Context, ch domain.DelegatedChild, card n.Element) float32 {
-	h := v.delegatedHighlight
-	if h == nil || h.SessionID != v.Model.SessionID {
-		return 0
-	}
-	matches := (h.ChildID != "" && ch.ID == h.ChildID) || (h.ChildSessionID != "" && ch.SessionID == h.ChildSessionID)
-	if !matches {
-		return 0
-	}
-	now := c.Now()
-	reduced := c.Preferences().ReduceMotion
-	if h.PendingReveal {
-		card.ScrollIntoView(n.ScrollIntoViewOptions{
-			Block:     n.ScrollNearest,
-			Animation: animationPointer(c, 220*time.Millisecond),
-		})
-		h.PendingReveal = false
-		h.Started = now
-		if reduced {
-			h.Until = now.Add(delegatedHighlightReducedDuration)
-		} else {
-			h.Until = now.Add(delegatedHighlightDuration)
+func (v *View) delegatedChildHighlightStrength(ch domain.DelegatedChild, card n.Element) func() float32 {
+	c := n.Current()
+	sig := v.signals()
+	strengthSig := n.NewSignal(float32(0))
+	var cancelTimer func()
+	stopTimer := func() {
+		if cancelTimer != nil {
+			cancelTimer()
+			cancelTimer = nil
 		}
 	}
-	if !now.Before(h.Until) {
-		v.delegatedHighlight = nil
-		return 0
+	n.OnCleanup(stopTimer)
+
+	evaluate := func() bool {
+		h := v.delegatedHighlight
+		if h == nil || h.SessionID != v.Model.SessionID {
+			strengthSig.Set(0)
+			return false
+		}
+		matches := (h.ChildID != "" && ch.ID == h.ChildID) || (h.ChildSessionID != "" && ch.SessionID == h.ChildSessionID)
+		if !matches {
+			strengthSig.Set(0)
+			return false
+		}
+		now := c.Now()
+		reduced := c.Preferences().ReduceMotion
+		if h.PendingReveal {
+			if card.Valid() {
+				card.ScrollIntoView(n.ScrollIntoViewOptions{
+					Animation: animationPointer(220 * time.Millisecond),
+				})
+			}
+			h.PendingReveal = false
+			h.Started = now
+			if reduced {
+				h.Until = now.Add(delegatedHighlightReducedDuration)
+			} else {
+				h.Until = now.Add(delegatedHighlightDuration)
+			}
+		}
+		if !now.Before(h.Until) {
+			v.delegatedHighlight = nil
+			strengthSig.Set(0)
+			return false
+		}
+		if reduced {
+			strengthSig.Set(1)
+			stopTimer()
+			cancelTimer = c.After(h.Until.Sub(now), func() {
+				cancelTimer = nil
+				if v.delegatedHighlight == h {
+					v.delegatedHighlight = nil
+				}
+				strengthSig.Set(0)
+			})
+			return false
+		}
+		strengthSig.Set(delegatedHighlightPulse(now.Sub(h.Started)))
+		return true
 	}
-	if reduced {
-		c.After(h.Until.Sub(now))
-		return 1
+
+	var loop *n.FrameLoop
+	start := func() {
+		if evaluate() {
+			if loop == nil {
+				loop = n.OnFrame(func(_ n.Frame) bool {
+					return evaluate()
+				})
+			} else {
+				loop.Start()
+			}
+		}
 	}
-	c.AnimationFrame()
-	return delegatedHighlightPulse(now.Sub(h.Started))
+	start()
+	n.Watch(sig.orchestrationRev.Get, func(_, _ uint64) { start() })
+	return strengthSig.Get
 }
 
 func (v *View) delegatedHarnessLabel(ch domain.DelegatedChild) string {
@@ -165,7 +209,7 @@ func (v *View) delegatedHarnessLabel(ch domain.DelegatedChild) string {
 	return strings.TrimSpace(ch.HarnessID)
 }
 
-func delegatedStatusColor(t *n.Theme, state string) n.Color {
+func delegatedStatusColor(t *n.Theme, state string) style.Color {
 	switch state {
 	case domain.DelegatedStateRunning, domain.DelegatedStateStarting, "interim", "progress":
 		return t.Success
@@ -224,24 +268,31 @@ func delegatedIsRunning(state string) bool {
 
 // orchActionButton renders one uniform compact button for inspector child rows
 // (consistent 24px height, 11px label, 5px radius, 120ms hover transition).
-func orchActionButton(c *n.Context, t *n.Theme, label string, primary, danger bool) n.Element {
-	btn := control(c, 5).Height(24).PaddingX(8).Radius(5).Label(label)
-	fg := t.Text
-	bg := t.Background
-	border := t.Border
+func orchActionButton(_ *n.Theme, label string, primary, danger bool) n.Element {
+	fg := style.Palette.Text
+	bg := style.Palette.Background
+	border := style.Palette.Border
+	hoverBg := style.Palette.SurfaceHover
 	if primary {
-		fg = t.AccentText
-		bg = t.Accent
-		border = t.Accent
+		fg = style.Palette.AccentText
+		bg = style.Palette.Accent
+		border = style.Palette.Accent
+		hoverBg = style.Palette.Accent
 	} else if danger {
-		fg = t.Danger
+		fg = style.Palette.Danger
 	}
-	if btn.Hovered() && !primary {
-		bg = t.SurfaceHover
-	}
-	btn.Background(btn.AnimateColor("orch-btn-bg", bg, motionAnimation(c, 120*time.Millisecond))).Border(1, border)
+	btn := control(5).Style(
+		style.Height(24),
+		style.Padding(0, 8, 0, 8),
+		style.Radius(5),
+		style.Background(bg),
+		style.Hover(style.Background(hoverBg)),
+		style.BorderWidth(1),
+		style.BorderColor(border),
+		n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
+	).Label(label)
 	btn.Children(func() {
-		n.Text(c, label).FontSize(11).FixedLineHeight(16).TextColor(fg).SingleLine()
+		n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(fg), style.SingleLine(true))
 	})
 	return btn
 }
@@ -294,9 +345,9 @@ func orderDelegatedChildren(children []domain.DelegatedChild, heldIDs []string, 
 
 // delegatedParentInfo resolves the parent session metadata for a delegated
 // child session so the conversation toolbar can render a breadcrumb back-link.
-func (v *View) delegatedParentInfo(t *n.Theme, sess domain.Session) (parentID, parentTitle string, dot n.Color, running bool, ok bool) {
+func (v *View) delegatedParentInfo(t *n.Theme, sess domain.Session) (parentID, parentTitle string, dot style.Color, running bool, ok bool) {
 	if sess.Lineage == nil || !sess.Lineage.IsDelegated() {
-		return "", "", n.Color{}, false, false
+		return "", "", style.Transparent, false, false
 	}
 	parentID = sess.Lineage.ParentSessionID
 	parentTitle = "父会话"
@@ -321,11 +372,11 @@ func (v *View) delegatedParentInfo(t *n.Theme, sess domain.Session) (parentID, p
 
 // delegatedToolbarDetach renders the quiet "提升独立" action inside the
 // conversation toolbar for an active delegated child session.
-func (v *View) delegatedToolbarDetach(c *n.Context, t *n.Theme, sess domain.Session) {
+func (v *View) delegatedToolbarDetach(t *n.Theme, sess domain.Session) {
 	if sess.Lineage == nil || !sess.Lineage.IsDelegated() || v.Controller == nil {
 		return
 	}
-	if ghost(c.Key("toolbar-detach"), "提升独立").Height(26).FontSize(12).Clicked() {
+	ghost("提升独立").Style(style.Height(26), style.FontSize(12)).OnClick(func() {
 		ch := domain.DelegatedChild{
 			DeviceID:        v.Model.Snapshot.DeviceID,
 			SessionID:       sess.ID,
@@ -333,44 +384,72 @@ func (v *View) delegatedToolbarDetach(c *n.Context, t *n.Theme, sess domain.Sess
 		}
 		if job, err := v.Model.DetachDelegatedSessionJob(ch, sess.Revision, nil); err == nil {
 			v.do(job)
+			v.bump(v.signals().orchestrationRev)
 		}
+	})
+	n.Column().Style(style.Width(1), style.Height(14), style.Background(style.Palette.Border), style.Margin(0, 2, 0, 2))
+}
+
+func delegatedStatusToken(state string) style.Color {
+	switch state {
+	case domain.DelegatedStateRunning, domain.DelegatedStateStarting, "interim", "progress":
+		return style.Palette.Success
+	case domain.DelegatedStateApproval, domain.DelegatedStateWaiting, "blocked":
+		return style.Palette.Warning
+	case domain.DelegatedStateFailed, domain.DelegatedStateCircuitBroken:
+		return style.Palette.Danger
+	default:
+		return style.Palette.TextMuted
 	}
-	n.Column(c).Size(1, 14).Background(t.Border).MarginX(2)
 }
 
 // delegationGroupCard renders a compact, monochrome structured delegation group
 // card inside the parent transcript. Uses AlignItems(n.Start) on multi-line
 // rows so statusDot aligns optically with the first line (AGENTS.md).
-func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) delegationGroupCard(t *n.Theme, item domain.Item) {
 	group := item.DelegationGroup
 	if group == nil || len(group.Children) == 0 {
 		return
 	}
 	titleFont := n.Font{Family: t.Font, Size: 12, Weight: 600}
-	n.Column(c.Key("delegation-group:"+item.ID)).FillWidth().Radius(requestRadius).Background(raised(t)).Border(1, t.Border).Padding(10, 12).Gap(8).
-		Children(func() {
-		n.Row(c.Key("head")).FillWidth().AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
-			n.Text(c, fmt.Sprintf("已委派 %d 个受管子会话", len(group.Children))).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text)
-			n.Text(c, "点击在右侧检查器查看").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
+	n.Column().Key("delegation-group:"+item.ID).Style(
+		style.Width(style.Fill),
+		style.Radius(requestRadius),
+		style.Background(colorRaised),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Border),
+		style.Padding(10, 12),
+		style.Gap(8),
+	).Children(func() {
+		n.Row().Key("head").Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			n.Textf("已委派 %d 个受管子会话", len(group.Children)).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text))
+			n.Text("点击在右侧检查器查看").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 		})
 		for _, ch := range group.Children {
 			ch := ch
-			row := n.Row(c.Key("child:"+ch.ID)).FillWidth().Radius(6).Padding(7, 9).Gap(8).AlignItems(n.Start).Border(1, t.Border).Cursor(n.CursorPointer).Label("查看受管子会话：" + ch.Title)
-			bg := t.Surface
-			if row.Hovered() {
-				bg = t.SurfaceHover
-			}
-			row.Background(row.AnimateColor("row-hover", bg, motionAnimation(c, 120*time.Millisecond)))
+			row := n.Row().Key("child:"+ch.ID).Style(
+				style.Width(style.Fill),
+				style.Radius(6),
+				style.Padding(7, 9),
+				style.Gap(8),
+				style.Align(style.Start),
+				style.BorderWidth(1),
+				style.BorderColor(style.Palette.Border),
+				style.Background(style.Palette.Surface),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Cursor(style.CursorPointer),
+				n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
+			).Label("查看受管子会话：" + ch.Title)
 			row.Children(func() {
-				statusDot(c, ch.Title, titleFont, delegatedStatusColor(t, ch.State), delegatedIsRunning(ch.State))
-				n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
-						n.Text(c, ch.Title).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…")
+				statusDot(ch.Title, titleFont, delegatedStatusColor(t, ch.State), delegatedIsRunning(ch.State))
+				n.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					n.Row().Style(style.Gap(6), style.Align(style.Baseline)).Children(func() {
+						n.Text(ch.Title).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
 						if hLabel := v.delegatedHarnessLabel(ch); hLabel != "" {
-							n.Text(c, hLabel).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+							n.Text(hLabel).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
 						}
 						if ch.Remote && ch.DeviceName != "" {
-							n.Text(c, ch.DeviceName).FontSize(11).FixedLineHeight(18).FontWeight(500).TextColor(t.Text)
+							n.Text(ch.DeviceName).Style(style.FontSize(11), style.FixedLineHeight(18), style.FontWeight(500), style.TextColor(style.Palette.Text))
 						}
 					})
 					sub := strings.TrimSpace(ch.Phase)
@@ -382,15 +461,15 @@ func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
 						}
 					}
 					if sub != "" {
-						n.Text(c, sub).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+						n.Text(sub).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				})
-				n.Text(c, delegatedStateLabel(ch.State)).FontSize(11).FixedLineHeight(18).TextColor(delegatedStatusColor(t, ch.State)).Shrink(0).
-					ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+				n.Text(delegatedStateLabel(ch.State)).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(delegatedStatusToken(ch.State)), style.NoShrink(true)).
+					ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 			})
-			if row.Clicked() {
-				v.focusDelegatedChildInInspector(c, ch)
-			}
+			row.OnClick(func() {
+				v.focusDelegatedChildInInspector(ch)
+			})
 		}
 	})
 }
@@ -418,13 +497,14 @@ func (v *View) resolveDelegatedChild(ev domain.DelegationReportEntry) domain.Del
 // with its auto-continue marker or standalone for an interim milestone) as one
 // compact, borderless 20 DIP disclosure line. Expanding reveals a lightweight
 // indented child-status timeline without repeating long summary paragraphs.
-func (v *View) delegationReportDisclosure(c *n.Context, t *n.Theme, item domain.Item, wakesParent bool, transcriptAnchor ...bool) {
+func (v *View) delegationReportDisclosure(t *n.Theme, item domain.Item, wakesParent bool, transcriptAnchor ...bool) {
 	rep := item.DelegationReport
 	if rep == nil || len(rep.Events) == 0 {
 		return
 	}
 	key := "delegation-report:" + v.Model.SessionID + "/" + item.ID
-	collapsed := v.activityCollapsed(key)
+	collapsedSig := n.NewSignal(v.activityCollapsed(key))
+	hoveredSig := n.NewSignal(false)
 	summary := conversationui.FormatDelegationReportSummary(rep, wakesParent, item.Name)
 	fullText := summary.FullText()
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
@@ -433,102 +513,98 @@ func (v *View) delegationReportDisclosure(c *n.Context, t *n.Theme, item domain.
 	if v.toolArrivals != nil && v.toolArrivals.reportKeys[item.ID] != "" {
 		elemID = v.toolArrivals.reportKeys[item.ID]
 	}
-	n.Column(c.Key("delegation-report:" + elemID)).FillWidth().Gap(0).Children(func() {
-		heading := n.ButtonBase(c.Key("toggle")).FillWidth().Justify(n.Start).Cursor(n.CursorPointer).Label(fullText)
-		ink := t.TextMuted
-		if heading.Hovered() || !collapsed {
-			ink = t.Text.Alpha(.84)
+	inkOf := func() style.Color {
+		if hoveredSig.Get() || !collapsedSig.Get() {
+			return style.Palette.Text.Alpha(.84)
 		}
-		issueInk := ink
+		return style.Palette.TextMuted
+	}
+	issueInkOf := func() style.Color {
 		switch summary.IssueTone {
 		case "danger":
-			issueInk = t.Danger
+			return style.Palette.Danger
 		case "warning":
-			issueInk = t.Warning
+			return style.Palette.Warning
+		default:
+			return inkOf()
 		}
-		angle := float32(-90)
-		if !collapsed {
-			angle = 0
-		}
+	}
+
+	n.Column().Key("delegation-report:"+elemID).Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
+		var heading n.Element
+		heading = n.ButtonBase().Ref(&heading).Key("toggle").
+			Style(style.Width(style.Fill), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
+			Label(fullText).
+			OnHover(func(in bool) { hoveredSig.Set(in) })
 		heading.Children(func() {
-			n.Row(c).Gap(5).AlignItems(n.Baseline).Children(func() {
-				transcriptSymbol(c, transcriptAgentIcon, fullText, font, ink)
+			n.Row().Style(style.Gap(5), style.Align(style.Baseline)).Children(func() {
+				transcriptSymbol(transcriptAgentIcon, fullText, font, t.TextMuted)
 				if summary.Issue == "" {
-					n.Text(c, summary.Prefix).FontSize(font.Size).FixedLineHeight(20).SingleLine().Ellipsis("…").TextColor(ink).
-						ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+					n.Text(summary.Prefix).Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(inkOf)).
+						ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 				} else {
-					n.RichText(c,
-						n.Span{Text: summary.Prefix, Color: ink},
-						n.Span{Text: summary.Issue, Color: issueInk},
-						n.Span{Text: summary.Suffix, Color: ink},
-					).Font(font.Family).FontSize(font.Size).FixedLineHeight(20).SingleLine().Ellipsis("…").
-						ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+					n.RichText(func() {
+						n.Text(summary.Prefix).Style(style.TextColor(inkOf))
+						n.Text(summary.Issue).Style(style.TextColor(issueInkOf))
+						n.Text(summary.Suffix).Style(style.TextColor(inkOf))
+					}).Style(style.Font(font.Family), style.FontSize(font.Size), style.FixedLineHeight(20), style.SingleLine(true), style.Ellipsis("…")).
+						ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 				}
-				inlineSymbol(c.Key("chev"), transcriptChevron, fullText, font, 12, subtle(t), angle).
-					Transition(n.ElementTransition{Position: !c.Preferences().ReduceMotion, Duration: 180 * time.Millisecond, Ease: n.EaseOut})
+				inlineSymbolRotated(transcriptChevron, fullText, font, 12, subtle(t), motionAnimation(180*time.Millisecond), func() float32 {
+					if collapsedSig.Get() {
+						return -90
+					}
+					return 0
+				})
 			})
 		})
-		if heading.Clicked() {
-			if list := v.lists[v.Model.SessionID]; list != nil && !list.FollowingEnd() && (len(transcriptAnchor) == 0 || transcriptAnchor[0]) {
-				list.KeepRowWithinContent(v.currentTranscriptRow, heading.Bounds().Y-list.Bounds(c).Y)
+		heading.OnClick(func() {
+			if list := v.lists[v.Model.SessionID]; list != nil && list.el != nil && !list.FollowingEnd() && (len(transcriptAnchor) == 0 || transcriptAnchor[0]) {
+				list.KeepRowWithinContent(v.currentTranscriptRow, heading.Bounds().Y-list.el.Bounds().Y)
 			}
-			collapsed = !collapsed
-			v.Model.Collapsed[key] = collapsed
-		}
+			next := !collapsedSig.Peek()
+			collapsedSig.Set(next)
+			v.Model.Collapsed[key] = next
+		})
 
-		bodyFrame := n.Column(c.Key("body")).FillWidth().Clip()
-		v.transcriptContentHeight(c, bodyFrame, !collapsed, !collapsed, 180*time.Millisecond, func() float32 {
+		bodyFrame := n.Column().Key("body").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+		v.transcriptContentHeight(bodyFrame, func() bool { return !collapsedSig.Get() }, !collapsedSig.Peek(), 180*time.Millisecond, func() {
 			railX := float32(transcriptGlyphSlot)/2 - 0.5
-			n.Column(c.Key("rail")).FillWidth().Padding(4, 0, 2, transcriptGlyphSlot+6).Gap(2).Draw(func(p *n.Painter, r n.Rect) {
+			n.Column().Key("rail").Style(style.Width(style.Fill), style.Padding(4, 0, 2, transcriptGlyphSlot+6), style.Gap(2)).Draw(func(p *n.Painter, r n.Rect) {
 				if r.H > 6 {
-					p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 4, W: 1, H: r.H - 6}, t.Border, 0)
+					p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 4, W: 1, H: r.H - 6}, p.Theme().Border, 0)
 				}
 			}).Children(func() {
 				rowFont := n.Font{Family: t.Font, Size: 12, Weight: 500}
 				for i, ev := range rep.Events {
 					ev := ev
-					row := n.Row(c.Key(fmt.Sprintf("ev-%d-%s", i, ev.ChildSessionID))).FillWidth().Padding(3, 6).Radius(5).Gap(7).AlignItems(n.Baseline).Cursor(n.CursorPointer).Label("查看受管子会话：" + ev.Title)
-					bg := n.Transparent
-					if row.Hovered() {
-						bg = t.SurfaceHover
-					}
-					row.Background(row.AnimateColor("ev-hover", bg, motionAnimation(c, 120*time.Millisecond)))
+					row := n.Row().Key(fmt.Sprintf("ev-%d-%s", i, ev.ChildSessionID)).Style(
+						style.Width(style.Fill),
+						style.Padding(3, 6),
+						style.Radius(5),
+						style.Gap(7),
+						style.Align(style.Baseline),
+						style.Background(style.Transparent),
+						style.Hover(style.Background(style.Palette.SurfaceHover)),
+						style.Cursor(style.CursorPointer),
+						n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
+					).Label("查看受管子会话：" + ev.Title)
 					row.Children(func() {
-						statusDot(c, ev.Title, rowFont, delegatedStatusColor(t, ev.State), false)
-						n.Text(c, ev.Title).FontSize(12).FontWeight(500).FixedLineHeight(20).TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+						statusDot(ev.Title, rowFont, delegatedStatusColor(t, ev.State), false)
+						n.Text(ev.Title).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(20), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 						if ev.Branch != "" {
-							n.Text(c, ev.Branch).Font("Menlo").FontSize(11).FixedLineHeight(20).TextColor(subtle(t)).SingleLine().Ellipsis("…").MaxWidth(160).Shrink(1)
+							n.Text(ev.Branch).Style(style.Font("Menlo"), style.FontSize(11), style.FixedLineHeight(20), style.TextColor(colorSubtle), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(160), style.Shrink(1))
 						}
-						n.Text(c, delegatedStateLabel(ev.State)).FontSize(11).FixedLineHeight(20).TextColor(delegatedStatusColor(t, ev.State)).Shrink(0)
-						inlineSymbol(c.Key("go"), transcriptChevron, ev.Title, rowFont, 11, subtle(t), -90)
+						n.Text(delegatedStateLabel(ev.State)).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(delegatedStatusToken(ev.State)), style.NoShrink(true))
+						inlineSymbol(transcriptChevron, ev.Title, rowFont, 11, subtle(t), -90)
 					})
-					if row.Clicked() {
-						v.focusDelegatedChildInInspector(c, v.resolveDelegatedChild(ev))
-					}
+					row.OnClick(func() {
+						v.focusDelegatedChildInInspector(v.resolveDelegatedChild(ev))
+					})
 				}
 			})
-			return 0
 		})
 	})
-}
-
-type orchExitingChild struct {
-	child   domain.DelegatedChild
-	started time.Time
-	height  float32
-}
-
-type orchArrivalTracker struct {
-	session     string
-	arrivals    map[string]time.Time
-	heights     map[string]float32
-	prevOrder   []domain.DelegatedChild
-	exiting     map[string]*orchExitingChild
-	headerExit  time.Time
-	headerH     float32
-	clearing    bool
-	notice      string
-	noticeUntil time.Time
 }
 
 const orchRowExitDuration = 180 * time.Millisecond
@@ -537,361 +613,357 @@ const orchRowExitDuration = 180 * time.Millisecond
 // existing right inspector's "子 Agent" tab, cleanly above native subagents.
 // Removed/cleared rows animate real layout height and opacity out over 180ms
 // EaseOut (skipping exit animation when Reduce Motion is active).
-func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []domain.DelegatedChild) bool {
-	host := n.Column(c.Key("orchestrated-children-host:" + v.Model.SessionID)).FillWidth()
-	heldIDs := n.Local(host, "held-order", func() []string { return nil })
-	tracker := n.Local(host, "arrivals", func() orchArrivalTracker { return orchArrivalTracker{} })
-	now := c.Now()
-	reduced := c.Preferences().ReduceMotion
+func (v *View) orchestratedChildrenSection(t *n.Theme, children []domain.DelegatedChild) bool {
+	c := n.Current()
+	sig := v.signals()
+	sid := v.Model.SessionID
 
-	if tracker.session != v.Model.SessionID || tracker.arrivals == nil {
-		tracker.session = v.Model.SessionID
-		tracker.arrivals = make(map[string]time.Time, len(children))
-		tracker.heights = make(map[string]float32, len(children))
-		tracker.exiting = make(map[string]*orchExitingChild)
-		tracker.headerExit = time.Time{}
-		tracker.clearing = false
-		tracker.notice = ""
-		tracker.noticeUntil = time.Time{}
-		for _, ch := range children {
-			tracker.arrivals[ch.ID] = time.Time{} // Baseline: no entrance replay.
+	currentChildren := func() []domain.DelegatedChild {
+		_ = sig.orchestrationRev.Get()
+		if cur := v.Model.DelegatedChildren(sid); len(cur) > 0 || sid != "" {
+			return cur
 		}
-	} else {
-		present := make(map[string]bool, len(children))
-		for _, ch := range children {
-			present[ch.ID] = true
-			if _, seen := tracker.arrivals[ch.ID]; !seen {
-				tracker.arrivals[ch.ID] = now
-			}
-			delete(tracker.exiting, ch.ID)
-		}
-		// Any child present on the previous frame (same session) that disappeared
-		// (e.g. cleared finished or detached) smoothly collapses out.
-		if !reduced {
-			for _, prev := range tracker.prevOrder {
-				if !present[prev.ID] {
-					if _, already := tracker.exiting[prev.ID]; !already {
-						h := tracker.heights[prev.ID]
-						if h <= 0 {
-							h = 74
-						}
-						tracker.exiting[prev.ID] = &orchExitingChild{child: prev, started: now, height: h}
-					}
-				}
-			}
-			if len(tracker.prevOrder) > 0 && len(children) == 0 && tracker.headerExit.IsZero() {
-				tracker.headerExit = now
-			}
-		} else {
-			clear(tracker.exiting)
-			tracker.headerExit = time.Time{}
-		}
-		if len(children) > 0 {
-			tracker.headerExit = time.Time{}
-		}
+		return children
 	}
-
-	// Expire completed exit animations.
-	for id, ex := range tracker.exiting {
-		if reduced || now.Sub(ex.started) >= orchRowExitDuration {
-			delete(tracker.exiting, id)
-			delete(tracker.arrivals, id)
-			delete(tracker.heights, id)
-		}
-	}
-	if !tracker.headerExit.IsZero() && (reduced || now.Sub(tracker.headerExit) >= orchRowExitDuration) {
-		tracker.headerExit = time.Time{}
-	}
-
-	if len(children) == 0 && len(tracker.exiting) == 0 && tracker.headerExit.IsZero() {
-		tracker.prevOrder = nil
-		*heldIDs = nil
+	if len(children) == 0 && len(v.Model.DelegatedChildren(sid)) == 0 {
 		return false
 	}
 
-	frozen := host.Hovered()
-	ordered, nextIDs := orderDelegatedChildren(children, *heldIDs, frozen)
-	*heldIDs = nextIDs
-
-	// Build unified display sequence preserving exiting items at their original
-	// slot order so remaining cards glide smoothly upward without reordering jitter.
-	type displayItem struct {
-		child   domain.DelegatedChild
-		exiting *orchExitingChild
-	}
-	display := make([]displayItem, 0, len(ordered)+len(tracker.exiting))
-	emitted := make(map[string]bool, len(ordered)+len(tracker.exiting))
-	byID := make(map[string]domain.DelegatedChild, len(ordered))
-	for _, ch := range ordered {
-		byID[ch.ID] = ch
-	}
-	if len(tracker.exiting) > 0 {
-		for _, prev := range tracker.prevOrder {
-			if cur, ok := byID[prev.ID]; ok {
-				display = append(display, displayItem{child: cur})
-				emitted[prev.ID] = true
-			} else if ex, ok := tracker.exiting[prev.ID]; ok {
-				display = append(display, displayItem{child: ex.child, exiting: ex})
-				emitted[prev.ID] = true
-			}
-		}
-		for _, ch := range ordered {
-			if !emitted[ch.ID] {
-				display = append(display, displayItem{child: ch})
-				emitted[ch.ID] = true
-			}
-		}
-		for id, ex := range tracker.exiting {
-			if !emitted[id] {
-				display = append(display, displayItem{child: ex.child, exiting: ex})
-				emitted[id] = true
-			}
-		}
-	} else {
-		for _, ch := range ordered {
-			display = append(display, displayItem{child: ch})
+	hoveredSig := n.NewSignal(false)
+	clearingSig := n.NewSignal(false)
+	noticeSig := n.NewSignal("")
+	var heldIDs []string
+	var noticeCancel func()
+	stopNotice := func() {
+		if noticeCancel != nil {
+			noticeCancel()
+			noticeCancel = nil
 		}
 	}
-	tracker.prevOrder = append(tracker.prevOrder[:0], ordered...)
-
-	finishedCount := 0
-	for _, ch := range ordered {
-		if !ch.Detached && !ch.Active() && !ch.CircuitBroken &&
-			(ch.State == domain.DelegatedStateCompleted || ch.State == domain.DelegatedStateStopped) {
-			finishedCount++
+	n.OnCleanup(stopNotice)
+	showNotice := func(msg string) {
+		noticeSig.Set(msg)
+		stopNotice()
+		if msg != "" {
+			noticeCancel = c.After(4*time.Second, func() {
+				noticeCancel = nil
+				noticeSig.Set("")
+			})
 		}
 	}
 
-	sectionProgress := float32(1)
-	if !tracker.headerExit.IsZero() && !reduced {
-		p := min(1, max(0, float32(now.Sub(tracker.headerExit))/float32(orchRowExitDuration)))
-		sectionProgress = 1 - n.EaseOut(p)
-		if sectionProgress > 0 {
-			c.AnimationFrame()
+	orderedMemo := n.NewMemoFunc(func() []domain.DelegatedChild {
+		list := currentChildren()
+		if len(list) == 0 && len(children) > 0 && v.Model.SessionID == "" {
+			list = children
 		}
+		ordered, nextIDs := orderDelegatedChildren(list, heldIDs, hoveredSig.Get())
+		heldIDs = nextIDs
+		return ordered
+	}, func(_, _ []domain.DelegatedChild) bool { return false })
+
+	childIDs := func() []string {
+		list := orderedMemo.Get()
+		ids := make([]string, len(list))
+		for i, ch := range list {
+			ids[i] = ch.ID
+		}
+		return ids
+	}
+
+	finishedCountOf := func() int {
+		count := 0
+		for _, ch := range orderedMemo.Get() {
+			if !ch.Detached && !ch.Active() && !ch.CircuitBroken &&
+				(ch.State == domain.DelegatedStateCompleted || ch.State == domain.DelegatedStateStopped) {
+				count++
+			}
+		}
+		return count
 	}
 
 	titleFont := n.Font{Family: t.Font, Size: 12, Weight: 600}
+	host := n.Column().Key("orchestrated-children-host:" + sid).Style(style.Width(style.Fill)).OnHover(func(in bool) { hoveredSig.Set(in) })
 	host.Children(func() {
-		padY := 8 * sectionProgress
-		container := n.Column(c.Key("orchestrated-children")).FillWidth().Padding(padY, 12).Gap(0)
-		container.Children(func() {
+		n.Show(func() bool { return len(orderedMemo.Get()) > 0 }, func() {
 			connID := v.Model.ConnectionID()
-			headerWrap := n.Column(c.Key("orch-header-wrap")).FillWidth().Clip()
-			if !tracker.headerExit.IsZero() {
-				h := tracker.headerH
-				if h <= 0 {
-					h = 26
-				}
-				headerWrap.Height((h + 8) * sectionProgress).Opacity(sectionProgress).IgnoreInput(true)
-			} else {
-				headerWrap.Padding(0, 0, 8, 0)
-			}
-			headerWrap.Children(func() {
-				hdr := n.Row(c.Key("orch-header")).FillWidth().AlignItems(n.Center).Justify(n.SpaceBetween)
-				if tracker.headerExit.IsZero() {
-					hdr.DrawOver(func(_ *n.Painter, r n.Rect) {
-						if r.H > 0 {
-							tracker.headerH = r.H
-						}
-					})
-				}
-				hdr.Children(func() {
-					n.Text(c, fmt.Sprintf("受管编排子会话（%d）", len(ordered))).FontSize(11).FontWeight(500).FixedLineHeight(18).TextColor(t.TextMuted)
-					if finishedCount > 0 && v.Controller != nil {
-						btnLabel := fmt.Sprintf("清理已完成 (%d)", finishedCount)
-						if tracker.clearing {
-							btnLabel = "正在清理…"
-						}
-						if ghost(c.Key("clear-finished"), btnLabel).Height(22).FontSize(11).Disabled(tracker.clearing).Transition(fadeMotion(c, 180*time.Millisecond)).Clicked() {
-							tracker.clearing = true
-							sid := v.Model.SessionID
-							v.do(v.Model.ClearFinishedDelegatedChildrenJob(connID, sid, func(res domain.OrchestrationClearFinishedResult, err error) {
-								tracker.clearing = false
-								if err != nil {
-									v.reportFeedback(app.Feedback{ID: "orch-clear:" + sid, Title: "清理已完成子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
-								} else if res.Message != "" {
-									tracker.notice = res.Message
-									tracker.noticeUntil = v.frameTime.Add(4 * time.Second)
+			n.Column().Key("orchestrated-children").Style(
+				style.Width(style.Fill),
+				style.Padding(8, 12),
+				style.Gap(8),
+				disclosureStyle(orchRowExitDuration),
+			).Children(func() {
+				n.Column().Key("orch-header-wrap").Style(style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
+					n.Row().Key("orch-header").Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+						n.Text(func() string { return fmt.Sprintf("受管编排子会话（%d）", len(orderedMemo.Get())) }).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
+						n.Show(func() bool { return finishedCountOf() > 0 && v.Controller != nil }, func() {
+							controlFeedback(n.Button(func() string {
+								if clearingSig.Get() {
+									return "正在清理…"
 								}
-							}))
-						}
-					}
+								return fmt.Sprintf("清理已完成 (%d)", finishedCountOf())
+							}), c.Theme().Radius).Style(
+								style.FontWeight(400),
+								style.Justify(style.Start),
+								style.Background(style.Transparent),
+								style.BorderWidth(0),
+								style.BorderColor(style.Transparent),
+								style.Height(22),
+								style.FontSize(11),
+								fadeStyle(180*time.Millisecond),
+							).Disabled(clearingSig.Get).OnClick(func() {
+								clearingSig.Set(true)
+								curSid := v.Model.SessionID
+								v.do(v.Model.ClearFinishedDelegatedChildrenJob(connID, curSid, func(res domain.OrchestrationClearFinishedResult, err error) {
+									v.post(func() {
+										clearingSig.Set(false)
+										if err != nil {
+											v.reportFeedback(app.Feedback{ID: "orch-clear:" + curSid, Title: "清理已完成子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+										} else if res.Message != "" {
+											showNotice(res.Message)
+										}
+									})
+								}))
+							})
+						})
+					})
+					n.Show(func() bool { return noticeSig.Get() != "" }, func() {
+						n.Text(noticeSig.Get).Key("orch-inline-notice").Style(
+							style.FontSize(11),
+							style.FixedLineHeight(16),
+							style.TextColor(style.Palette.TextMuted),
+							style.Padding(4, 0, 0, 0),
+							fadeStyle(180*time.Millisecond),
+						)
+					})
 				})
-				if tracker.notice != "" {
-					if remaining := tracker.noticeUntil.Sub(now); remaining <= 0 {
-						tracker.notice = ""
-						tracker.noticeUntil = time.Time{}
-					} else {
-						c.After(remaining)
-						n.Text(c.Key("orch-inline-notice"), tracker.notice).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Padding(4, 0, 0, 0).Transition(fadeMotion(c, 180*time.Millisecond))
-					}
-				}
-			})
 
-			for idx, item := range display {
-				ch := item.child
-				isLast := idx == len(display)-1
-				rowGap := float32(8)
-				if isLast {
-					rowGap = 0
-				}
-
-				if ex := item.exiting; ex != nil {
-					p := n.EaseOut(min(1, max(0, float32(now.Sub(ex.started))/float32(orchRowExitDuration))))
-					remain := 1 - p
-					if remain > 0 {
-						c.AnimationFrame()
+				n.For(childIDs, func(id string) string { return id }, func(chID string) {
+					childOf := func() domain.DelegatedChild {
+						for _, ch := range orderedMemo.Get() {
+							if ch.ID == chID {
+								return ch
+							}
+						}
+						return domain.DelegatedChild{ID: chID}
 					}
-					totalH := (ex.height + rowGap) * remain
-					slot := n.Column(c.Key("orch-exit:"+ch.ID)).FillWidth().Height(totalH).Clip().Opacity(remain).Transform(n.Translation(0, -4*p)).IgnoreInput(true)
+					slot := n.Column().Key("orch-slot:"+chID).Style(
+						style.Width(style.Fill),
+						style.Overflow(style.Clip),
+						style.Enter(style.Collapse(true), style.Y(4), style.Opacity(0)),
+						style.Exit(style.Collapse(true), style.Y(-4), style.Opacity(0)),
+						n.Animate(&n.Transition{
+							Animation: motionAnimation(orchRowExitDuration),
+							Size:      true,
+							Position:  !c.Preferences().ReduceMotion,
+							Pose:      true,
+							Opacity:   true,
+						}),
+					)
 					slot.Children(func() {
-						v.delegatedChildCard(c, t, ch, titleFont, connID, false, nil, nil)
-					})
-					continue
-				}
-
-				progress := float32(1)
-				if at := tracker.arrivals[ch.ID]; !at.IsZero() && !reduced {
-					progress = n.EaseOut(min(1, float32(now.Sub(at))/float32(orchRowExitDuration)))
-					if progress < 1 {
-						c.AnimationFrame()
-					}
-				}
-				slot := n.Column(c.Key("orch-slot:"+ch.ID)).FillWidth().Padding(0, 0, rowGap, 0).Opacity(progress)
-				if progress < 1 {
-					slot.Transform(n.Translation(0, 4*(1-progress)))
-				}
-				slot.Children(func() {
-					v.delegatedChildCard(c, t, ch, titleFont, connID, true, func(h float32) {
-						if h > 0 {
-							tracker.heights[ch.ID] = h
-						}
-					}, func(msg string) {
-						tracker.notice = msg
-						tracker.noticeUntil = v.frameTime.Add(4 * time.Second)
+						v.delegatedChildCard(t, childOf, titleFont, connID, true, showNotice)
 					})
 				})
-			}
+			})
 		})
 	})
 	return true
 }
 
-func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedChild, titleFont n.Font, connID string, interactive bool, onMeasure func(float32), onNotice func(string)) n.Element {
-	_, connected := v.Model.DirectConnectionForDevice(ch.DeviceID)
-	card := n.Column(c.Key("orch-row:"+ch.ID)).FillWidth().Radius(7).Padding(8, 10).Gap(5).Label("受管子会话：" + ch.Title)
-	strength := float32(0)
+func (v *View) delegatedChildCard(t *n.Theme, childFn func() domain.DelegatedChild, titleFont n.Font, connID string, interactive bool, onNotice func(string)) n.Element {
+	sig := v.signals()
+	initCh := childFn()
+	var card n.Element
+	card = n.Column().Ref(&card).Key("orch-row:"+initCh.ID).Style(
+		style.Width(style.Fill),
+		style.Radius(7),
+		style.Padding(8, 10),
+		style.Gap(5),
+		style.BorderWidth(1),
+	).Label(func() string { return "受管子会话：" + childFn().Title })
+
+	var strengthOf func() float32
 	if interactive {
-		strength = v.delegatedChildHighlightStrength(c, ch, card)
+		strengthOf = v.delegatedChildHighlightStrength(initCh, card)
+	} else {
+		strengthOf = func() float32 { return 0 }
 	}
-	bg := t.Surface
-	border := t.Border
-	if strength > 0 {
-		if t.Dark {
-			bg = t.Surface.Mix(n.Hex("#2e2e32"), strength)
-			border = t.Border.Mix(n.Hex("#686870"), strength)
-		} else {
-			bg = t.Surface.Mix(n.Hex("#e6e6ea"), strength)
-			border = t.Border.Mix(n.Hex("#b8b8c0"), strength)
+	card.Style(
+		style.Background(func() style.Color {
+			st := strengthOf()
+			th := n.Current().Theme()
+			if st <= 0 {
+				return th.Surface
+			}
+			if th.Dark {
+				return th.Surface.Mix(style.Hex("#2e2e32"), st)
+			}
+			return th.Surface.Mix(style.Hex("#e6e6ea"), st)
+		}),
+		style.BorderColor(func() style.Color {
+			st := strengthOf()
+			th := n.Current().Theme()
+			if st <= 0 {
+				return th.Border
+			}
+			if th.Dark {
+				return th.Border.Mix(style.Hex("#686870"), st)
+			}
+			return th.Border.Mix(style.Hex("#b8b8c0"), st)
+		}),
+	)
+	card.DrawOver(func(p *n.Painter, r n.Rect) {
+		st := strengthOf()
+		if p.Theme().Dark && st > 0 && r.W > 16 && r.H > 16 {
+			p.Fill(n.Rect{X: r.X + 7, Y: r.Y + 1, W: r.W - 14, H: 1}, style.RGBA(1, 1, 1, 0.08*st), 0)
 		}
+	})
+
+	connectedOf := func() bool {
+		ch := childFn()
+		_, connected := v.Model.DirectConnectionForDevice(ch.DeviceID)
+		return connected
 	}
-	card.Background(bg).Border(1, border)
-	if onMeasure != nil || (t.Dark && strength > 0) {
-		dark := t.Dark
-		card.DrawOver(func(p *n.Painter, r n.Rect) {
-			if onMeasure != nil {
-				onMeasure(r.H)
-			}
-			if dark && strength > 0 && r.W > 16 && r.H > 16 {
-				p.Fill(n.Rect{X: r.X + 7, Y: r.Y + 1, W: r.W - 14, H: 1}, n.RGBA(1, 1, 1, 0.08*strength), 0)
-			}
-		})
-	}
+
 	card.Children(func() {
-		n.Row(c).FillWidth().AlignItems(n.Start).Justify(n.SpaceBetween).Gap(6).Children(func() {
-			n.Row(c).Gap(6).AlignItems(n.Start).Grow(1).MinWidth(0).Children(func() {
-				statusDot(c, ch.Title, titleFont, delegatedStatusColor(t, ch.State), delegatedIsRunning(ch.State))
-				n.Text(c, ch.Title).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…")
+		n.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
+			n.Row().Style(style.Gap(6), style.Align(style.Start), style.Grow(1), style.MinWidth(0)).Children(func() {
+				n.DynamicOn(func() string { return childFn().State }, func(state string) {
+					statusDot(childFn().Title, titleFont, delegatedStatusColor(t, state), delegatedIsRunning(state))
+				})
+				n.Text(func() string { return childFn().Title }).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"))
 			})
-			n.Text(c, delegatedStateLabel(ch.State)).FontSize(11).FixedLineHeight(18).TextColor(delegatedStatusColor(t, ch.State)).Shrink(0).
-				ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+			n.Text(func() string { return delegatedStateLabel(childFn().State) }).Style(
+				style.FontSize(11),
+				style.FixedLineHeight(18),
+				style.TextColor(func() style.Color { return delegatedStatusToken(childFn().State) }),
+				style.NoShrink(true),
+			).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 		})
-		meta := v.delegatedHarnessLabel(ch)
-		if ch.Remote && ch.DeviceName != "" {
-			meta += " · " + ch.DeviceName
-		}
-		if ch.Branch != "" {
-			meta += " · " + ch.Branch
-		}
-		if meta != "" {
-			n.Text(c, meta).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-		}
-		if ch.Remote && !connected {
-			n.Text(c, "未连接目标设备 · 仅展示只读摘要（零越权代理）").FontSize(11).FixedLineHeight(16).TextColor(t.Warning)
-		}
-		n.Row(c).Wrap().Gap(6).AlignItems(n.Center).Children(func() {
-			if !ch.Remote {
-				if orchActionButton(c.Key("open:"+ch.ID), t, "进入会话", false, false).Clicked() && interactive {
-					v.Model.SessionID = ch.SessionID
-				}
+
+		metaOf := func() string {
+			ch := childFn()
+			meta := v.delegatedHarnessLabel(ch)
+			if ch.Remote && ch.DeviceName != "" {
+				meta += " · " + ch.DeviceName
 			}
-			if ch.CircuitBroken && v.Controller != nil {
-				if orchActionButton(c.Key("reset:"+ch.ID), t, "重试", true, false).Clicked() && interactive {
+			if ch.Branch != "" {
+				meta += " · " + ch.Branch
+			}
+			return meta
+		}
+		n.Show(func() bool { return metaOf() != "" }, func() {
+			n.Text(metaOf).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+		})
+		n.Show(func() bool { return childFn().Remote && !connectedOf() }, func() {
+			n.Text("未连接目标设备 · 仅展示只读摘要（零越权代理）").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.Warning))
+		})
+
+		n.Row().Style(style.Wrap(true), style.Gap(6), style.Align(style.Center)).Children(func() {
+			n.Show(func() bool { return !childFn().Remote }, func() {
+				orchActionButton(t, "进入会话", false, false).OnClick(func() {
+					if interactive {
+						v.Model.SessionID = childFn().SessionID
+						v.Sync()
+					}
+				})
+			})
+			n.Show(func() bool { return childFn().CircuitBroken && v.Controller != nil }, func() {
+				orchActionButton(t, "重试", true, false).OnClick(func() {
+					if !interactive {
+						return
+					}
+					ch := childFn()
 					v.do(v.Model.ResetDelegatedBreakerJob(connID, ch.ParentSessionID, ch.SessionID, false, func(_ domain.DelegatedChild, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{ID: "orch-reset:" + ch.ID, Title: "重置熔断失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							v.post(func() {
+								v.reportFeedback(app.Feedback{ID: "orch-reset:" + ch.ID, Title: "重置熔断失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							})
 						}
 					}))
-				}
-				if orchActionButton(c.Key("abandon:"+ch.ID), t, "放弃", false, true).Clicked() && interactive {
+				})
+				orchActionButton(t, "放弃", false, true).OnClick(func() {
+					if !interactive {
+						return
+					}
+					ch := childFn()
 					v.do(v.Model.ResetDelegatedBreakerJob(connID, ch.ParentSessionID, ch.SessionID, true, func(_ domain.DelegatedChild, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{ID: "orch-abandon:" + ch.ID, Title: "放弃子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							v.post(func() {
+								v.reportFeedback(app.Feedback{ID: "orch-abandon:" + ch.ID, Title: "放弃子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							})
 						}
 					}))
-				}
-			}
-			if ch.Active() && v.Controller != nil {
-				if orchActionButton(c.Key("stop:"+ch.ID), t, "停止", false, true).Clicked() && interactive {
+				})
+			})
+			n.Show(func() bool { return childFn().Active() && v.Controller != nil }, func() {
+				orchActionButton(t, "停止", false, true).OnClick(func() {
+					if !interactive {
+						return
+					}
+					ch := childFn()
 					v.do(v.Model.StopDelegatedChildJob(connID, ch.ParentSessionID, ch.SessionID, false, func(err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{ID: "orch-stop:" + ch.ID, Title: "停止子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							v.post(func() {
+								v.reportFeedback(app.Feedback{ID: "orch-stop:" + ch.ID, Title: "停止子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							})
 						}
 					}))
-				}
-			}
-			if !ch.Detached && connected && v.Controller != nil {
-				if orchActionButton(c.Key("detach:"+ch.ID), t, "提升独立", false, false).Clicked() && interactive {
+				})
+			})
+			n.Show(func() bool { return !childFn().Detached && connectedOf() && v.Controller != nil }, func() {
+				orchActionButton(t, "提升独立", false, false).OnClick(func() {
+					if !interactive {
+						return
+					}
+					ch := childFn()
 					if job, err := v.Model.DetachDelegatedSessionJob(ch, 0, func(_ domain.Session, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{ID: "orch-detach:" + ch.ID, Title: "提升为独立会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							v.post(func() {
+								v.reportFeedback(app.Feedback{ID: "orch-detach:" + ch.ID, Title: "提升为独立会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							})
 						}
 					}); err == nil {
 						v.do(job)
+						v.bump(sig.orchestrationRev)
 					}
-				}
-			}
-			if !ch.Remote && ch.State == domain.DelegatedStateCompleted && ch.Isolation == domain.IsolationWorktree && ch.Branch != "" && v.Controller != nil {
-				if orchActionButton(c.Key("merge:"+ch.ID), t, "合并", true, false).Clicked() && interactive {
+				})
+			})
+			n.Show(func() bool {
+				ch := childFn()
+				return !ch.Remote && ch.State == domain.DelegatedStateCompleted && ch.Isolation == domain.IsolationWorktree && ch.Branch != "" && v.Controller != nil
+			}, func() {
+				orchActionButton(t, "合并", true, false).OnClick(func() {
+					if !interactive {
+						return
+					}
+					ch := childFn()
 					v.do(v.Model.MergeDelegatedWorktreeJob(connID, ch.ParentSessionID, ch.SessionID, "merge", func(res domain.OrchestrationWorktreeActionResult, err error) {
-						if err != nil {
-							v.reportFeedback(app.Feedback{ID: "orch-merge:" + ch.ID, Title: "合并分支失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
-						} else if res.Message != "" && onNotice != nil {
-							onNotice(res.Message)
-						}
+						v.post(func() {
+							if err != nil {
+								v.reportFeedback(app.Feedback{ID: "orch-merge:" + ch.ID, Title: "合并分支失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							} else if res.Message != "" && onNotice != nil {
+								onNotice(res.Message)
+							}
+						})
 					}))
-				}
-				if orchActionButton(c.Key("discard:"+ch.ID), t, "丢弃", false, false).Clicked() && interactive {
+				})
+				orchActionButton(t, "丢弃", false, false).OnClick(func() {
+					if !interactive {
+						return
+					}
+					ch := childFn()
 					v.do(v.Model.DiscardDelegatedWorktreeJob(connID, ch.ParentSessionID, ch.SessionID, func(res domain.OrchestrationWorktreeActionResult, err error) {
-						if err != nil {
-							v.reportFeedback(app.Feedback{ID: "orch-discard:" + ch.ID, Title: "丢弃 Worktree 失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
-						} else if res.Message != "" && onNotice != nil {
-							onNotice(res.Message)
-						}
+						v.post(func() {
+							if err != nil {
+								v.reportFeedback(app.Feedback{ID: "orch-discard:" + ch.ID, Title: "丢弃 Worktree 失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+							} else if res.Message != "" && onNotice != nil {
+								onNotice(res.Message)
+							}
+						})
 					}))
-				}
-			}
+				})
+			})
 		})
 	})
 	return card

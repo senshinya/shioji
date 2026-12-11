@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"time"
 
@@ -14,7 +13,7 @@ func (v *View) ViewMenu() *mygo.MenuItem {
 		return func(_ *mygo.MenuItem, window *mygo.Window) {
 			if window != nil && window == v.nativeWindow {
 				v.keyboardInterfaceZoom(steps)
-				window.Invalidate()
+				v.Sync()
 			}
 		}
 	}
@@ -28,42 +27,62 @@ func (v *View) ViewMenu() *mygo.MenuItem {
 	}}
 }
 
-func (v *View) syncInterfaceZoom(c *n.Context) {
-	zoomIn := c.Shortcut(n.Cmd, n.KeyEqual)
-	zoomInShifted := c.Shortcut(n.Cmd|n.Shift, n.KeyEqual)
-	zoomOut := c.Shortcut(n.Cmd, n.KeyMinus)
-	switch {
-	case c.Shortcut(n.Cmd, n.Key0):
+// syncInterfaceZoom registers zoom shortcuts, reactive zoom/toast effects, and
+// window-wide capture-phase scroll routing once when the root view mounts.
+func (v *View) syncInterfaceZoom() {
+	c := n.Current()
+	sig := v.signals()
+
+	n.Shortcut(n.Cmd, n.Key0, func() {
 		v.keyboardInterfaceZoom(0)
-	case zoomIn || zoomInShifted:
+		v.Sync()
+	})
+	n.Shortcut(n.Cmd, n.KeyEqual, func() {
 		v.keyboardInterfaceZoom(1)
-	case zoomOut:
+		v.Sync()
+	})
+	n.Shortcut(n.Cmd|n.Shift, n.KeyEqual, func() {
+		v.keyboardInterfaceZoom(1)
+		v.Sync()
+	})
+	n.Shortcut(n.Cmd, n.KeyMinus, func() {
 		v.keyboardInterfaceZoom(-1)
-	}
-	zoom := v.Model.Preferences.InterfaceZoom
-	c.SetZoom(zoom)
-	v.imagePreviewScroll = nil
-	if root := v.splitRoot(); root.artideckStage != nil {
-		root.artideckStage.stageActive = false
-	}
-	c.OnScroll(func(ev n.InputEvent) bool {
+		v.Sync()
+	})
+
+	n.Effect(func() {
+		z := sig.appearanceSig.Get().InterfaceZoom
+		if z <= 0 {
+			z = 1
+		}
+		c.SetZoom(z)
+	})
+
+	n.Watch(sig.zoomToastSig.Get, func(msg, _ string) {
+		if msg != "" {
+			c.AddToast(n.Toast{ID: "interface-zoom", Title: msg, Timeout: 1500 * time.Millisecond})
+			sig.zoomToastSig.Set("")
+		}
+	})
+
+	c.OnScroll(func(ev n.ScrollEvent) bool {
 		if ev.Precise {
 			// Events use the last drawn frame's coordinates, even when
 			// earlier callbacks have already changed the requested zoom.
+			zoom := v.Model.Preferences.InterfaceZoom
+			if zoom <= 0 {
+				zoom = 1
+			}
 			ev.DY *= zoom
 		}
-		if v.imagePreviewScroll != nil && v.imagePreviewScroll(ev) {
+		if fn := sig.imagePreviewScroll; fn != nil && fn(ev) {
 			return true
 		}
-		if v.artideckOwnsScroll(ev) {
+		if fn := sig.artideckScrollOwner; fn != nil && fn(ev) {
 			return true
 		}
 		return v.interfaceScroll(ev)
 	})
-	if v.interfaceZoomToast {
-		c.AddToast(n.Toast{ID: "interface-zoom", Title: fmt.Sprintf("缩放 %.0f%%", v.Model.Preferences.InterfaceZoom*100), Timeout: 1500 * time.Millisecond})
-		v.interfaceZoomToast = false
-	}
 }
 
 func (v *View) keyboardInterfaceZoom(steps int) {
@@ -75,13 +94,14 @@ func (v *View) keyboardInterfaceZoom(steps int) {
 	v.setInterfaceZoom(v.Model.Preferences.InterfaceZoom + float32(steps)*.05)
 }
 
-func (v *View) interfaceScroll(ev n.InputEvent) bool {
+func (v *View) interfaceScroll(ev n.ScrollEvent) bool {
 	if ev.Mods != n.Cmd || ev.DY == 0 {
 		return false
 	}
 	// Consume inertia without letting it zoom after the fingers have lifted.
 	if !ev.Momentum {
 		v.setInterfaceZoom(v.Model.Preferences.InterfaceZoom * float32(math.Exp(float64(-ev.DY)*.0025)))
+		v.Sync()
 	}
 	return true
 }

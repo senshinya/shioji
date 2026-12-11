@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -116,12 +117,14 @@ func (v *View) navigateHistory(delta int) bool {
 		}
 		root.home()
 	}
+	root.Sync()
 	return true
 }
 
 func (v *View) toggleSidebarCollapsed() {
 	root := v.splitRoot()
 	root.Model.SidebarCollapsed = !root.Model.SidebarCollapsed
+	root.Sync()
 }
 
 func (v *View) resolvedExpandedSidebarWidth(viewportWidth float32) float32 {
@@ -180,34 +183,20 @@ func formatSidebarElapsed(since, now time.Time) string {
 	return fmt.Sprintf("%02d:%02d", totalSec/60, totalSec%60)
 }
 
-// renderSidebarElapsedClock paints the ticking MM:SS elapsed time on the GPU
-// without triggering full View rebuilds on every 1-second tick.
-func renderSidebarElapsedClock(c *n.Context, t *n.Theme, since time.Time, color n.Color) {
-	font := n.Font{Family: t.Font, Size: 11, Weight: 400, Features: "tnum"}
-	sample := formatSidebarElapsed(since, c.Now())
-	if len(sample) < 5 {
-		sample = "00:00"
+// renderSidebarElapsedClock updates only this single Text node on each 1-second
+// tick via liveClockText without rebuilding any surrounding view or row.
+func renderSidebarElapsedClock(t *n.Theme, since time.Time, color style.Color) {
+	family := ""
+	if t != nil {
+		family = t.Font
+	} else if c := n.Current(); c != nil {
+		family = c.Theme().Font
 	}
-	width, _ := n.ShapeText(sample, font, 0).Size()
-	m := inlineFontMetrics("00:00", font)
-	clock := n.RichText(c.Key("sidebar-elapsed"), n.Span{Text: "￼", ObjectWidth: width, ObjectHeight: m.ascent, ObjectDescent: m.descent}).
-		Font(font.Family).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(color).Height(20).Shrink(0).SingleLine().Label(sample).Role(n.RoleNone)
-	var text string
-	var layout *n.TextLayout
-	clock.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		now := p.Now()
-		value := formatSidebarElapsed(since, now)
-		if value != text {
-			layout = n.ShapeText(value, font, 0)
-			text = value
-		}
-		if layout != nil && len(layout.Lines()) > 0 {
-			actualW, _ := layout.Size()
-			p.TextLayout(layout, r.X+r.W-actualW, r.Y+m.ascent-layout.Lines()[0].Ascent, color)
-		}
+	font := n.Font{Family: family, Size: 11, Weight: 400, Features: "tnum"}
+	liveClockText(font, 20, color, true, "00:00", func(now time.Time) (string, time.Duration) {
 		elapsed := max(time.Duration(0), now.Sub(since))
-		p.After(time.Second - elapsed%time.Second)
-	})
+		return formatSidebarElapsed(since, now), nextSecondTick(elapsed)
+	}).Key("sidebar-elapsed").Role(n.RoleNone)
 }
 
 func navigationSessionCompactTime(stamp, now time.Time) string {
@@ -231,33 +220,71 @@ func navigationSessionCompactTime(stamp, now time.Time) string {
 	}
 }
 
-func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Session, font n.Font, pending int, active, unread, failed, stopping, selected bool, stopLabel string, rowBg n.Color) n.Element {
+type harnessMarkerState struct {
+	colored   bool
+	pending   int
+	active    bool
+	unread    bool
+	failed    bool
+	stopping  bool
+	selected  bool
+	status    domain.ExecutionState
+	stopLabel string
+	rowBg     style.Color
+}
+
+func (v *View) renderSessionHarnessMarker(t *n.Theme, s domain.Session, font n.Font, pending int, active, unread, failed, stopping, selected bool, stopLabel string, rowBg style.Color) n.Element {
+	return v.renderSessionHarnessMarkerReactive(t, s, font, func() harnessMarkerState {
+		return harnessMarkerState{
+			colored:   pending > 0 || active || failed || (s.Status == domain.ExecutionCompleted && unread),
+			pending:   pending,
+			active:    active,
+			unread:    unread,
+			failed:    failed,
+			stopping:  stopping,
+			selected:  selected,
+			status:    s.Status,
+			stopLabel: stopLabel,
+			rowBg:     rowBg,
+		}
+	})
+}
+
+func (v *View) renderSessionHarnessMarkerReactive(_ *n.Theme, s domain.Session, font n.Font, readState func() harnessMarkerState) n.Element {
+	c := n.Current()
 	const slotSize float32 = 16
 	token := sessionHarnessIconToken(v.Model, s)
-	colored := pending > 0 || active || failed || (s.Status == domain.ExecutionCompleted && unread)
 
 	// Center inside the 20-DIP text row; inlineCenterOffset shifts up slightly to match Han/Latin ink center.
 	offsetY := -inlineCenterOffset(s.Title, font) / 2
-	slot := n.Box(c.Key("harness-slot:" + s.ID)).Size(slotSize, slotSize).Shrink(0).AlignSelf(n.Center).Transform(n.Translation(0, offsetY))
-	if pending > 0 {
-		slot.Label("会话等待状态：" + s.ID)
-	} else if active {
-		slot.Label("会话运行状态：" + s.ID)
-	} else if stopping || s.Status == domain.ExecutionInterrupted || s.Status == domain.ExecutionAbandoned {
-		slot.Label(stopLabel).Tooltip(stopLabel)
-	} else if failed {
-		slot.Label("执行失败：" + s.ID)
-	} else if s.Status == domain.ExecutionCompleted && unread {
-		slot.Label("已完成未读：" + s.ID)
-	} else {
-		slot.Label("会话图标：" + s.ID)
-	}
+	slot := n.Box().Key("harness-slot:"+s.ID).
+		Style(style.Width(slotSize), style.Height(slotSize), style.NoShrink(true), style.AlignSelf(style.Center), style.Y(offsetY)).
+		Label(func() string {
+			st := readState()
+			switch {
+			case st.pending > 0:
+				return "会话等待状态：" + s.ID
+			case st.active:
+				return "会话运行状态：" + s.ID
+			case st.stopping || st.status == domain.ExecutionInterrupted || st.status == domain.ExecutionAbandoned:
+				return st.stopLabel
+			case st.failed:
+				return "执行失败：" + s.ID
+			case st.status == domain.ExecutionCompleted && st.unread:
+				return "已完成未读：" + s.ID
+			default:
+				return "会话图标：" + s.ID
+			}
+		}).
+		Tooltip(func() string {
+			st := readState()
+			if st.pending == 0 && !st.active && (st.stopping || st.status == domain.ExecutionInterrupted || st.status == domain.ExecutionAbandoned) {
+				return st.stopLabel
+			}
+			return ""
+		})
 
-	mutedColor := t.TextMuted.Alpha(.68)
-	if selected && !colored {
-		mutedColor = t.TextMuted.Alpha(.88)
-	}
-	colorDuration := motionAnimation(c, 220*time.Millisecond).Duration
+	colorDuration := motionAnimation(220 * time.Millisecond).Duration
 
 	// Optical sizing per harness so all 4 marks carry equal visual weight in the 16×16 slot.
 	iconW, iconH := float32(13.5), float32(13.5)
@@ -270,20 +297,40 @@ func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Ses
 	left := (slotSize - iconW) / 2
 	top := (slotSize - iconH) / 2
 
+	mutedColorFn := func() style.Color {
+		st := readState()
+		if st.selected && !st.colored {
+			return style.Palette.TextMuted.Alpha(.88)
+		}
+		return style.Palette.TextMuted.Alpha(.68)
+	}
+
 	slot.Children(func() {
 		if token == "antigravity" {
 			// Cross-fade between official full-color AGY gradient and tight monochrome mark (identical viewBox).
-			target := float32(0)
-			if colored {
-				target = 1
-			}
-			mix := slot.AnimateTo("agy-color", target, motionAnimation(c, 220*time.Millisecond))
-			if mix < 1 {
-				n.Icon(c.Key("agy-mono"), assets.AntigravityMonoTight).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(mutedColor).Opacity(1 - mix).Role(n.RoleNone)
-			}
-			if mix > 0 {
-				n.Image(c.Key("agy-color"), assets.AntigravityColor).Absolute().Left(left).Top(top).Size(iconW, iconH).Opacity(mix).Role(n.RoleNone)
-			}
+			mixAnim := n.AnimateTo(func() float32 {
+				if readState().colored {
+					return 1
+				}
+				return 0
+			}, motionAnimation(220*time.Millisecond))
+			n.Icon(assets.AntigravityMonoTight).Key("agy-mono").Style(
+				style.Position(style.Absolute),
+				style.Left(left),
+				style.Top(top),
+				style.Width(iconW),
+				style.Height(iconH),
+				style.TextColor(mutedColorFn),
+				n.LiveOpacity(func() float32 { return 1 - mixAnim.Get() }),
+			).Role(n.RoleNone)
+			n.Image(assets.AntigravityColor).Key("agy-color").Style(
+				style.Position(style.Absolute),
+				style.Left(left),
+				style.Top(top),
+				style.Width(iconW),
+				style.Height(iconH),
+				n.LiveOpacity(mixAnim),
+			).Role(n.RoleNone)
 		} else {
 			var icon *n.SVG
 			switch token {
@@ -296,47 +343,72 @@ func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Ses
 			default:
 				icon = harnessIcon(domain.HarnessDescriptor{Icon: token})
 			}
-			ink := mutedColor
-			if colored {
-				if brand, ok := assets.HarnessBrandColor(token, t.Dark); ok {
-					ink = brand
-				} else {
-					ink = t.Text
+			inkFn := func() style.Color {
+				st := readState()
+				if !st.colored {
+					return mutedColorFn()
 				}
+				dark := c.Theme().Dark
+				if brand, ok := assets.HarnessBrandColor(token, dark); ok {
+					return brand
+				}
+				return style.Palette.Text
 			}
-			n.Icon(c.Key("harness-glyph"), icon).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(ink).
-				Transition(n.ElementTransition{Colors: true, Duration: colorDuration}).Role(n.RoleNone)
+			n.Icon(icon).Key("harness-glyph").Style(
+				style.Position(style.Absolute),
+				style.Left(left),
+				style.Top(top),
+				style.Width(iconW),
+				style.Height(iconH),
+				style.TextColor(inkFn),
+				n.Animate(&n.Transition{Animation: n.Animation{Duration: colorDuration, Ease: n.EaseOut}, Colors: true}),
+			).Role(n.RoleNone)
 		}
 
 		// Corner semantic micro-dot only for active / pending / failed.
 		// Completed-unread stays pure brand-colored and fades cleanly to gray when clicked.
-		var dotColor n.Color
-		dotKey := ""
-		breathing := false
-		switch {
-		case pending > 0:
-			dotColor = t.Warning
-			if !t.Dark {
-				dotColor = n.Hex("#b45309")
+		dotKeyFn := func() string {
+			st := readState()
+			switch {
+			case st.pending > 0:
+				return "harness-dot:pending"
+			case st.active:
+				return "harness-dot:active"
+			case st.failed:
+				return "harness-dot:failed"
+			default:
+				return ""
 			}
-			dotKey = "harness-dot:pending"
-		case active:
-			dotColor = t.Success
-			dotKey = "harness-dot:active"
-			breathing = true
-		case failed:
-			dotColor = t.Danger
-			dotKey = "harness-dot:failed"
 		}
-		if dotKey != "" {
-			dot := n.Box(c.Key(dotKey)).Absolute().Right(-1).Bottom(-1).Size(6.5, 6.5).PassThrough().Role(n.RoleNone)
-			started := *n.Local(dot, "breath-start", func() time.Time { return c.Now() })
-			reduce := c.Preferences().ReduceMotion
+		n.DynamicOn(dotKeyFn, func(dotKey string) {
+			if dotKey == "" {
+				return
+			}
+			started := c.Now()
+			dot := n.Box().Key(dotKey).
+				Style(style.Position(style.Absolute), style.Right(-1), style.Bottom(-1), style.Width(6.5), style.Height(6.5)).
+				PassThrough(true).Role(n.RoleNone)
 			dot.Draw(func(p *n.Painter, r n.Rect) {
-				p.Fill(r, rowBg, r.H/2)
+				st := n.Untrack(readState)
+				th := p.Theme()
+				p.Fill(r, st.rowBg, r.H/2)
 				inner := n.Rect{X: r.X + 1.1, Y: r.Y + 1.1, W: r.W - 2.2, H: r.H - 2.2}
+				var dotColor style.Color
+				breathing := false
+				switch dotKey {
+				case "harness-dot:pending":
+					dotColor = th.Warning
+					if !th.Dark {
+						dotColor = style.Hex("#b45309")
+					}
+				case "harness-dot:active":
+					dotColor = th.Success
+					breathing = true
+				case "harness-dot:failed":
+					dotColor = th.Danger
+				}
 				fill := dotColor
-				if breathing && !reduce {
+				if breathing && !p.ReduceMotion() {
 					phase := math.Mod(p.Now().Sub(started).Seconds(), 2.2) / 2.2
 					alpha := float32(0.45 + 0.55*0.5*(1+math.Cos(2*math.Pi*phase)))
 					fill = dotColor.Alpha(alpha)
@@ -344,7 +416,7 @@ func (v *View) renderSessionHarnessMarker(c *n.Context, t *n.Theme, s domain.Ses
 				}
 				p.Fill(inner, fill, inner.H/2)
 			})
-		}
+		})
 	})
 	return slot
 }

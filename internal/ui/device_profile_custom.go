@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -51,55 +52,74 @@ func (p *deviceProfileEditor) autoInstallRuntime(e *deviceAgentEditor) bool {
 	return install != nil && install.AutoInstall
 }
 
-func (v *View) customProfileFields(c *n.Context, t *n.Theme, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor, disabled bool) (submit bool) {
-	deviceProfileRow(c, "API 地址", func() {
+func (v *View) customProfileFields(t *n.Theme, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor, disabled bool, onSubmit func()) {
+	fieldPrefix := "profile-auth:" + p.key + ":" + p.draft.HarnessID
+	endpointSig := v.stringSignal(fieldPrefix+":endpoint", &p.auth.apiEndpoint)
+	credSig := v.stringSignal(fieldPrefix+":cred", &p.auth.apiCredential)
+	modelSig := v.stringSignal(fieldPrefix+":model", &p.auth.apiModel)
+	menuKey := "profile-api-models:" + p.key
+	openSig := v.menuOpenSignal(menuKey)
+
+	deviceProfileRow("API 地址", func() {
 		placeholder := "https://api.example.com/v1"
 		if p.draft.HarnessID == domain.AgentAnthropic {
 			placeholder = "https://api.anthropic.com"
 		}
-		field := setupField(c, "输入 API 地址", &p.auth.apiEndpoint, placeholder, disabled)
-		submit = field.Submitted() && !field.Composing()
+		var field *n.TextInputElement
+		field = setupField("输入 API 地址", endpointSig, placeholder, disabled).OnSubmit(func() {
+			if !field.Composing() && onSubmit != nil {
+				onSubmit()
+			}
+		})
 	})
-	submit = agentAPIKeyField(c, deviceProfileRow, &p.auth, disabled, true) || submit
-	deviceProfileRow(c, "模型 ID", func() {
-		n.Row(c).FillWidth().Gap(4).AlignItems(n.Center).Children(func() {
-			field := configurationTextField(c.Key("api-model"), &p.auth.apiModel).
-				Grow(1).MinWidth(0).Label("模型 ID").Placeholder("输入模型 ID").Disabled(disabled)
-			submit = field.Submitted() && !field.Composing() || submit
+	v.agentAPIKeyField(fieldPrefix, deviceProfileRow, &p.auth, disabled, true, onSubmit)
+	deviceProfileRow("模型 ID", func() {
+		n.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+			var field *n.TextInputElement
+			field = configurationTextField(modelSig).
+				Placeholder("输入模型 ID").
+				OnSubmit(func() {
+					if !field.Composing() && onSubmit != nil {
+						onSubmit()
+					}
+				})
+			field.Style(s.Grow(1), s.MinWidth(0)).Label("模型 ID").Disabled(disabled)
 			label := "获取模型"
 			if p.loadingModels {
 				label = "读取中…"
 			}
-			trigger := configurationAction(c.Key("discover"), label).
-				Disabled(disabled || p.loadingModels || strings.TrimSpace(p.auth.apiEndpoint) == "" || strings.TrimSpace(p.auth.apiCredential) == "")
-			if v.menuOpen == nil {
-				v.menuOpen = map[string]bool{}
-			}
-			key := "profile-api-models:" + p.key
-			if trigger.Clicked() {
-				if v.menuOpen[key] {
-					v.menuOpen[key] = false
+			trigger := configurationAction(label).
+				Disabled(func() bool {
+					return disabled || p.loadingModels || strings.TrimSpace(endpointSig.Get()) == "" || strings.TrimSpace(credSig.Get()) == ""
+				})
+			trigger.OnClick(func() {
+				if openSig.Peek() {
+					openSig.Set(false)
 				} else {
 					v.loadProfileModels(state, p)
 				}
-			}
-			valid := p.modelEndpoint == p.auth.apiEndpoint && p.modelCredential == p.auth.apiCredential
-			if !valid {
-				v.menuOpen[key] = false
-			}
-			open := v.menuOpen[key]
-			popover(c.Key(key), trigger, &open, func(panel n.Element) {
-				compactMenuSurface(panel, t).Width(280).Role(n.RoleMenu).Children(func() {
-					n.Scroll(c).FillWidth().MaxHeight(280).Children(func() {
-						n.Column(c).FillWidth().FocusGroup(n.Vertical).Children(func() {
+			})
+			n.Effect(func() {
+				ep := endpointSig.Get()
+				cr := credSig.Get()
+				if p.modelEndpoint != ep || p.modelCredential != cr {
+					if openSig.Peek() {
+						openSig.Set(false)
+					}
+				}
+			})
+			popover(trigger, openSig, func(panel n.Element) {
+				compactMenuSurface(panel, t).Style(s.Width(280)).Role(n.RoleMenu).Children(func() {
+					n.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(280)).Children(func() {
+						n.Column().Style(s.Width(s.Fill)).FocusGroup(n.Vertical).Children(func() {
 							for i, model := range p.models {
-								row := control(c.Key(model.ID), compactMenuRowRadius).FillWidth().MinHeight(compactMenuRowHeight).
-									PaddingX(compactMenuRowInset).Label(model.ID).Role(n.RoleMenuItemRadio).Checked(p.auth.apiModel == model.ID)
+								model := model
+								row := control(compactMenuRowRadius).Key(model.ID).Style(s.Width(s.Fill), s.MinHeight(compactMenuRowHeight), s.Padding(0, compactMenuRowInset, 0, compactMenuRowInset)).Label(model.ID).Role(n.RoleMenuItemRadio).Checked(func() bool { return modelSig.Get() == model.ID })
 								if i == 0 {
 									row.AutoFocus()
 								}
 								row.Children(func() {
-									n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
+									n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
 										detail := model.ID
 										if model.Name == model.ID {
 											detail = ""
@@ -111,37 +131,36 @@ func (v *View) customProfileFields(c *n.Context, t *n.Theme, state *app.DeviceSt
 												detail += " · " + ctxLabel
 											}
 										}
-										compactMenuChoiceText(c, t, model.Name, detail)
+										compactMenuChoiceText(t, model.Name, detail)
 									})
 								})
-								if row.Clicked() {
+								row.OnClick(func() {
 									p.auth.apiModel = model.ID
-									open = false
+									modelSig.Set(model.ID)
+									openSig.Set(false)
 									field.Focus()
-								}
+								})
 							}
 						})
 					})
 				})
 			})
-			v.menuOpen[key] = open
 		})
 	})
 	if p.modelError != "" && p.modelEndpoint == p.auth.apiEndpoint && p.modelCredential == p.auth.apiCredential {
-		configurationFormControlBlock(c.Key("model-error"), configurationProfileForm, func() {
-			n.Column(c).FillWidth().Padding(0, 0, 6).Children(func() {
-				configurationFieldError(c, p.modelError)
+		configurationFormControlBlock(configurationProfileForm, func() {
+			n.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 6, 0)).Children(func() {
+				configurationFieldError(p.modelError)
 			})
 		})
 	}
-	deviceProfileRow(c, "运行环境", func() {
+	deviceProfileRow("运行环境", func() {
 		status := " · 已就绪"
 		if p.needsRuntime(e) {
 			status = " · 未安装"
 		}
-		deviceProfileValue(c, customRuntimeName(p.draft.HarnessID)+status)
+		deviceProfileValue(customRuntimeName(p.draft.HarnessID) + status)
 	})
-	return submit
 }
 
 func (v *View) loadProfileModels(state *app.DeviceState, p *deviceProfileEditor) {
@@ -152,8 +171,13 @@ func (v *View) loadProfileModels(state *app.DeviceState, p *deviceProfileEditor)
 	p.modelEndpoint, p.modelCredential = endpoint, key
 	p.loadingModels, p.modelError = true, ""
 	p.models = nil
+	v.bump(v.signals().devicesRev)
 	in := protocol.ProfileModelInput{HarnessID: id, API: domain.APIConfiguration{Endpoint: endpoint, Credential: key}}
 	if !v.do(app.Job{ConnectionID: p.key, Method: "runtime.profile.models", Input: in, Apply: func(m *app.Model, body json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		if p.modelRequest != request || v.deviceProfile != p {
 			return
 		}
@@ -175,34 +199,37 @@ func (v *View) loadProfileModels(state *app.DeviceState, p *deviceProfileEditor)
 			}
 			return
 		}
-		v.menuOpen["profile-api-models:"+p.key] = true
+		v.menuOpenSignal("profile-api-models:" + p.key).Set(true)
 	}}) {
 		p.loadingModels = false
 		p.modelError = "设备操作繁忙，可直接输入模型 ID。"
+		v.bump(v.signals().devicesRev)
 	}
 }
 
-func (v *View) profileIconPicker(c *n.Context, t *n.Theme, key, selected string, disabled bool, choose func(string)) {
-	if v.menuOpen == nil {
-		v.menuOpen = map[string]bool{}
-	}
+func (v *View) profileIconPicker(t *n.Theme, key, selected string, disabled bool, choose func(string)) {
 	menuKey := "profile-icon:" + key
-	n.Row(c).FillWidth().Gap(8).PaddingX(configurationFieldInset).AlignItems(n.Center).Children(func() {
-		profileIconView(c.Key("preview"), selected, 16, t.TextMuted)
-		trigger := configurationAction(c.Key("pick"), "选择图标").Disabled(disabled)
-		open := v.menuOpen[menuKey]
-		if trigger.Clicked() {
-			open = !open
-		}
-		popover(c.Key(menuKey), trigger, &open, func(panel n.Element) {
-			compactMenuSurface(panel, t).Padding(4).Width(128).Role(n.RoleMenu).Children(func() {
-				n.Row(c).Gap(2).FocusGroup(n.Horizontal).Children(func() {
+	openSig := v.menuOpenSignal(menuKey)
+	n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(0, configurationFieldInset, 0, configurationFieldInset), s.Align(s.Center)).Children(func() {
+		profileIconView(selected, 16, s.Palette.TextMuted)
+		trigger := configurationAction("选择图标").Disabled(disabled)
+		trigger.OnClick(func() {
+			openSig.Set(!openSig.Peek())
+		})
+		popover(trigger, openSig, func(panel n.Element) {
+			compactMenuSurface(panel, t).Style(s.Padding(4), s.Width(128)).Role(n.RoleMenu).Children(func() {
+				n.Row().Style(s.Gap(2)).FocusGroup(n.Horizontal).Children(func() {
 					for _, item := range assets.ProfileIconChoices {
+						item := item
 						checked := selected == item.ID
-						button := control(c.Key(item.ID), 5).Size(28, 28).Label(item.Name).Tooltip(item.Name).
+						btnAttrs := []s.Attr{s.Width(28), s.Height(28)}
+						if checked {
+							btnAttrs = append(btnAttrs, s.Background(colorMenuSelection))
+						}
+						button := control(5).Key(item.ID).Style(btnAttrs...).Label(item.Name).Tooltip(item.Name).
 							Role(n.RoleMenuItemRadio).Checked(checked)
 						if checked {
-							button.Background(menuSelectionSurface(t)).AutoFocus()
+							button.AutoFocus()
 						}
 						button.Children(func() {
 							size := float32(16)
@@ -210,29 +237,29 @@ func (v *View) profileIconPicker(c *n.Context, t *n.Theme, key, selected string,
 							if item.ID == "claude" {
 								size = 11
 							}
-							profileIconView(c, item.ID, size, t.TextMuted)
+							profileIconView(item.ID, size, s.Palette.TextMuted)
 						})
-						if button.Clicked() {
+						button.OnClick(func() {
 							choose(item.ID)
-							open = false
+							openSig.Set(false)
 							trigger.Focus()
-						}
+						})
 					}
 				})
 			})
 		})
-		v.menuOpen[menuKey] = open
 	})
 }
 
-func profileIconView(c *n.Context, value string, size float32, color n.Color) n.Element {
+func profileIconView(value string, size float32, color s.Color) n.Element {
+	c := n.Current()
 	if picture := app.AgentProfileIconImage(value); picture != nil {
-		return n.Image(c, n.NewBitmap(picture)).Size(size, size).Fit(n.Contain)
+		return n.Image(n.NewBitmap(picture)).Fit(n.Contain).Style(s.Width(size), s.Height(size))
 	}
 	if _, branded := assets.HarnessBrandColor(value, c.Theme().Dark); branded || value == "antigravity" {
-		return renderColoredHarnessIcon(c, c.Theme(), value, size)
+		return renderColoredHarnessIcon(c.Theme(), value, size)
 	}
-	return n.Icon(c, harnessIcon(domain.HarnessDescriptor{Icon: value})).Size(size, size).TextColor(color)
+	return n.Icon(harnessIcon(domain.HarnessDescriptor{Icon: value})).Style(s.Width(size), s.Height(size), s.TextColor(color))
 }
 
 func (v *View) saveDeviceProfileIcon(key string, e *deviceAgentEditor, info domain.HarnessInfo, icon string) {
@@ -242,8 +269,13 @@ func (v *View) saveDeviceProfileIcon(key string, e *deviceAgentEditor, info doma
 	}
 	epoch := current.ConnectionEpoch
 	e.busy, e.error = true, ""
+	v.bump(v.signals().devicesRev)
 	in := protocol.ProfileIconInput{ID: info.ID, Previous: info.Profile.Icon, Icon: icon}
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.profile.icon", Input: in, Apply: func(m *app.Model, raw json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.busy = false
 		state := m.DeviceStates[key]
 		if state == nil || state.ConnectionEpoch != epoch {
@@ -264,5 +296,6 @@ func (v *View) saveDeviceProfileIcon(key string, e *deviceAgentEditor, info doma
 		e.applyDeviceProfileCatalog(m, state, out)
 	}}) {
 		e.busy, e.error = false, "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }

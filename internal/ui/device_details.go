@@ -2,58 +2,68 @@ package ui
 
 import (
 	"encoding/json"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
-	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	"strconv"
 	"strings"
 	"time"
 )
 
-func deviceDivider(c *n.Context) { n.Column(c).FillWidth().Height(1).Background(c.Theme().Border) }
+func deviceDivider() {
+	n.Column().Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border))
+}
 
-func deviceTabAction(c *n.Context, label string) n.Element {
-	return control(c, configurationFieldRadius).Shrink(0).
-		Height(configurationControlHeight).PaddingX(configurationHoverInset).
-		MarginEnd(deviceTabActionTrailingInset - configurationHoverInset).AlignItems(n.Center).Justify(n.Center).
+func deviceTabAction(label string) n.Element {
+	return control(configurationFieldRadius).Style(s.NoShrink(true), s.Height(configurationControlHeight), s.Padding(0, configurationHoverInset, 0, configurationHoverInset), s.MarginEnd(deviceTabActionTrailingInset-configurationHoverInset), s.Align(s.Center), s.Justify(s.Center)).
 		Label(label).Children(func() {
-		n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).SingleLine()
+		n.Text(label).Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine), s.SingleLine(true))
 	})
 }
 
-func deviceHeading(c *n.Context, label string, action func()) {
-	n.Row(c).FillWidth().Height(configurationSectionHeader).AlignItems(n.Start).Children(func() {
-		configurationSectionTitle(c, label).Label(label).Grow(1)
+func deviceHeading(label string, action func()) {
+	n.Row().Style(s.Width(s.Fill), s.Height(configurationSectionHeader), s.Align(s.Start)).Children(func() {
+		configurationSectionTitle(label).Label(label).Style(s.Grow(1))
 		if action != nil {
 			action()
 		}
 	})
 }
-func deviceMeta(c *n.Context, label, value string) {
-	deviceConfigRow(c, label, func() {
-		n.Text(c, value).FillWidth().FontSize(12).FixedLineHeight(20).TextAlign(n.End).Selectable().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+func deviceMeta(label, value string) {
+	deviceConfigRow(label, func() {
+		n.Text(value).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextAlign(s.End)).Selectable().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 	})
 }
 
-func deviceDisclosure(c *n.Context, label string, open *bool, body func()) {
-	trigger := configurationRowControl(c.Key("toggle"), 6).Justify(n.Start).Height(configurationRowHeight).Label(label).Children(func() {
-		n.Row(c).FillWidth().Height(20).Gap(8).AlignItems(n.Baseline).Children(func() {
-			n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).TextColor(c.Theme().TextMuted).Grow(1)
-			angle := float32(-90)
-			if *open {
-				angle = 0
-			}
-			inlineSymbol(c, chevron, label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}, 12, c.Theme().TextMuted, angle)
+func deviceDisclosure(label string, open *bool, body func()) {
+	c := n.Current()
+	initial := false
+	if open != nil {
+		initial = *open
+	}
+	openSig := n.NewSignal(initial)
+	trigger := configurationRowControl(6).Style(s.Justify(s.Start), s.Height(configurationRowHeight)).Label(label).Children(func() {
+		n.Row().Style(s.Width(s.Fill), s.Height(20), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+			n.Text(label).Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+			inlineSymbolRotated(chevron, label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}, 12, s.Palette.TextMuted, nonMotionAnimation(180*time.Millisecond), func() float32 {
+				if openSig.Get() {
+					return 0
+				}
+				return -90
+			})
 		})
 	})
-	if trigger.Clicked() {
-		*open = !*open
-	}
-	frame := n.Column(c.Key("body")).FillWidth().Clip()
-	animatedContentHeight(c, frame, *open, 200*time.Millisecond, func() float32 {
-		n.Column(c).FillWidth().Children(body)
-		return 0
+	trigger.OnClick(func() {
+		next := !openSig.Peek()
+		if open != nil {
+			*open = next
+		}
+		openSig.Set(next)
+	})
+	frame := n.Column().Key("body").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+	animatedContentHeight(frame, openSig.Get, 200*time.Millisecond, func() {
+		n.Column().Style(s.Width(s.Fill)).Children(body)
 	})
 }
 
@@ -62,293 +72,476 @@ type deviceNameEditor struct {
 	name, error          string
 }
 
-func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
+func (v *View) deviceDetail(t *n.Theme, key string) {
+	c := n.Current()
+	size := c.Size()
 	v.syncDeviceProfile()
 	if key == "tailnet" {
-		v.tailnetPage(c, t)
+		v.tailnetPage(t)
 		return
 	}
 	if v.deviceTab == "" {
 		v.deviceTab = "settings"
 	}
 	m := v.Model
-	name, address, deviceID := m.LocalName(), "", m.LocalDeviceID
-	for _, connection := range m.Connections {
-		if connection.ID == key {
-			ssh := connection.ActiveSSH()
-			name, address, deviceID = connection.Name, ssh.Target, connection.DeviceID
-			if at := strings.LastIndex(address, "@"); at >= 0 {
-				address = address[at+1:]
-			}
-		}
-	}
-	state := v.deviceState(key)
-	scope := n.Column(c).FillWidth().FillHeight().Grow(1)
-	scene := n.Local(scope, "device-scene", func() deviceSceneUI { return deviceSceneUI{open: map[string]bool{}, epoch: state.ConnectionEpoch} })
-	if scene.epoch != state.ConnectionEpoch {
-		scene.epoch = state.ConnectionEpoch
-		scene.pending = false
-		scene.request++
-		scene.error = ""
-	}
-	agentState := n.Local(scope, "agent-editor", func() *deviceAgentEditor { return agentEditor(state.Readiness.Harnesses) })
-	v.syncDeviceAgents(key, state, agentState)
-	if v.deviceTab != "agents" {
-		(*agentState).pageID = ""
-	}
-	rename := n.Local(scope, "name-editor", func() deviceNameEditor { return deviceNameEditor{} })
-	if rename.pending && v.Saver != nil {
-		saved, err := v.Saver.Result()
-		if err != nil {
-			rename.error = "无法保存设备名称：" + err.Error()
-			rename.open = true
-			rename.pending = false
-		} else {
-			var disk struct {
-				LocalDeviceName string                 `json:"localDeviceName"`
-				Connections     []app.DeviceConnection `json:"connections"`
-			}
-			if json.Unmarshal(saved, &disk) == nil {
-				persisted := disk.LocalDeviceName
-				for _, connection := range disk.Connections {
-					if connection.ID == key {
-						persisted = connection.Name
-					}
-				}
-				if persisted == rename.name {
-					rename.pending = false
-					rename.error = ""
-					if strings.HasPrefix(m.Error, "无法保存草稿：") {
-						m.Error = ""
-					}
+	resolveDevice := func() (name, address, deviceID string, state *app.DeviceState) {
+		name, address, deviceID = m.LocalName(), "", m.LocalDeviceID
+		for _, connection := range m.Connections {
+			if connection.ID == key {
+				ssh := connection.ActiveSSH()
+				name, address, deviceID = connection.Name, ssh.Target, connection.DeviceID
+				if at := strings.LastIndex(address, "@"); at >= 0 {
+					address = address[at+1:]
 				}
 			}
 		}
+		return name, address, deviceID, v.deviceState(key)
 	}
+	_, _, _, initialState := resolveDevice()
+	scene := &deviceSceneUI{open: map[string]bool{}, epoch: initialState.ConnectionEpoch}
+	agentState := agentEditor(initialState.Readiness.Harnesses)
+	agentStatePtr := &agentState
+	rename := &deviceNameEditor{}
+	renameOpenSig := n.NewSignal(false)
+	renameNameSig := n.NewSignal("")
+	renameErrSig := n.NewSignal("")
+	deviceTabSig := v.stringSignal("device-tab", &v.deviceTab)
 
-	scope.Children(func() {
-		page, depth := "device", 0
-		var selected *domain.HarnessInfo
-		profile := v.deviceProfile
-		if profile != nil {
-			v.syncDeviceProfileSetup(state, *agentState, profile)
-			profile = v.deviceProfile
+	reconcile := func() (name, address, deviceID string, state *app.DeviceState) {
+		v.syncDeviceProfile()
+		name, address, deviceID, state = resolveDevice()
+		if scene.epoch != state.ConnectionEpoch {
+			scene.epoch = state.ConnectionEpoch
+			scene.pending = false
+			scene.request++
+			scene.error = ""
 		}
-		for i := range (*agentState).catalog {
-			if (*agentState).catalog[i].ID == (*agentState).pageID {
-				selected = &(*agentState).catalog[i]
-				page, depth = "agent:"+selected.ID, 1
-				break
-			}
+		v.syncDeviceAgents(key, state, agentStatePtr)
+		if v.deviceTab != "agents" {
+			(*agentStatePtr).pageID = ""
 		}
-		if profile != nil {
-			page, depth = "profile-setup", 1
-		}
-
-		configurationTabPanel(c.Key("device-navigation"), page, depth, configurationPanelFill, func() {
-			if profile != nil {
-				v.deviceProfilePage(c, t, key, name, state, *agentState, profile)
-				return
-			}
-			if selected != nil {
-				v.deviceAgentPage(c, t, key, name, state, *agentState, *selected)
-				return
-			}
-			width, _ := c.Size()
-			header := n.Column(c).FillWidth().MinHeight(76).Gap(2).Padding(mainPageTopInset, configurationInset, 6).DragWindow()
-			if width < 900 {
-				header.MinHeight(88).Padding(mainWindowTopInset, configurationInset, 6)
-			}
-			header.Children(func() {
-				if width < 900 {
-					if configurationAction(c, "返回设备列表").AlignSelf(n.Start).MarginStart(64).Clicked() {
-						v.deviceList = true
-					}
+		if rename.pending && v.Saver != nil {
+			saved, err := v.Saver.Result()
+			if err != nil {
+				rename.error = "无法保存设备名称：" + err.Error()
+				rename.open = true
+				rename.pending = false
+				renameOpenSig.Set(true)
+				renameErrSig.Set(rename.error)
+			} else {
+				var disk struct {
+					LocalDeviceName string                 `json:"localDeviceName"`
+					Connections     []app.DeviceConnection `json:"connections"`
 				}
-				n.Row(c).FillWidth().Height(28).Gap(12).AlignItems(n.Baseline).Children(func() {
-					v.deviceIconPicker(c, t, "detail:"+key, "设备图标", name, n.Font{Family: t.Font, Size: configurationTitleSize, Weight: 400}, m.DeviceIconChoice(key), v.deviceDefaultIcon(key), func(icon app.DeviceIcon) {
-						if err := m.SetDeviceIcon(key, icon); err != nil {
-							rename.error = err.Error()
+				if json.Unmarshal(saved, &disk) == nil {
+					persisted := disk.LocalDeviceName
+					for _, connection := range disk.Connections {
+						if connection.ID == key {
+							persisted = connection.Name
 						}
-					}).MarginStart(-configurationHoverInset)
-					n.Row(c).Grow(1).Gap(4).AlignItems(n.Baseline).Children(func() {
-						if rename.open {
-							input := textField(c.Key("name"), &rename.name).Padding(0, configurationFieldInset).Radius(configurationFieldRadius).Grow(1).MaxWidth(360).Height(28).FixedLineHeight(configurationTitleLine).FontSize(configurationTitleSize).FontWeight(400).Label("设备显示名称").Transition(fadeMotion(c, 140*time.Millisecond))
-							if rename.focus {
-								input.Focus()
-								rename.focus = false
+					}
+					if persisted == rename.name {
+						rename.pending = false
+						rename.error = ""
+						renameErrSig.Set("")
+						if strings.HasPrefix(m.Error, "无法保存草稿：") {
+							m.Error = ""
+						}
+					}
+				}
+			}
+		}
+		return name, address, deviceID, state
+	}
+	reconcile()
+
+	scope := n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
+	scope.Children(func() {
+		configurationTabPanel(func() (string, int) {
+			v.signals().devicesRev.Get()
+			deviceTabSig.Get()
+			_, _, _, state := reconcile()
+			profile := v.deviceProfile
+			if profile != nil {
+				v.syncDeviceProfileSetup(state, *agentStatePtr, profile)
+				profile = v.deviceProfile
+			}
+			if profile != nil {
+				return "profile-setup", 1
+			}
+			for i := range (*agentStatePtr).catalog {
+				if (*agentStatePtr).catalog[i].ID == (*agentStatePtr).pageID {
+					return "agent:" + (*agentStatePtr).catalog[i].ID, 1
+				}
+			}
+			return "device", 0
+		}, configurationPanelFill, func(page string) {
+			var name, address, deviceID string
+			var state *app.DeviceState
+			n.Untrack(func() bool {
+				name, address, deviceID, state = resolveDevice()
+				return true
+			})
+			theme := c.Theme()
+			if page == "profile-setup" {
+				if profile := v.deviceProfile; profile != nil {
+					v.deviceProfilePage(theme, key, name, state, *agentStatePtr, profile)
+				}
+				return
+			}
+			if strings.HasPrefix(page, "agent:") {
+				agentID := strings.TrimPrefix(page, "agent:")
+				for i := range (*agentStatePtr).catalog {
+					if (*agentStatePtr).catalog[i].ID == agentID {
+						v.deviceAgentPage(theme, key, name, state, *agentStatePtr, (*agentStatePtr).catalog[i])
+						return
+					}
+				}
+				return
+			}
+
+			header := n.Column().Style(
+				s.Width(s.Fill),
+				s.MinHeight(func() s.Length {
+					if size.Get().Width < 900 {
+						return s.Px(88)
+					}
+					return s.Px(76)
+				}),
+				s.Gap(2),
+				s.PaddingTop(func() float32 {
+					if size.Get().Width < 900 {
+						return mainWindowTopInset
+					}
+					return mainPageTopInset
+				}),
+				s.PaddingRight(configurationInset),
+				s.PaddingBottom(6),
+				s.PaddingLeft(configurationInset),
+			).DragWindow()
+			header.Children(func() {
+				n.Show(func() bool { return size.Get().Width < 900 }, func() {
+					configurationAction("返回设备列表").Style(s.AlignSelf(s.Start), s.MarginStart(64)).OnClick(func() {
+						v.deviceList = true
+						v.boolSignal("device-list", &v.deviceList).Set(true)
+						v.bump(v.signals().devicesRev)
+					})
+				})
+				n.Row().Style(s.Width(s.Fill), s.Height(28), s.Gap(12), s.Align(s.Baseline)).Children(func() {
+					n.DynamicOn(func() struct {
+						rev  uint64
+						name string
+					} {
+						rev := v.signals().devicesRev.Get()
+						curName, _, _, _ := resolveDevice()
+						return struct {
+							rev  uint64
+							name string
+						}{rev: rev, name: curName}
+					}, func(snap struct {
+						rev  uint64
+						name string
+					}) {
+						curTheme := c.Theme()
+						v.deviceIconPicker(curTheme, "detail:"+key, "设备图标", snap.name, n.Font{Family: curTheme.Font, Size: configurationTitleSize, Weight: 400}, m.DeviceIconChoice(key), v.deviceDefaultIcon(key), func(icon app.DeviceIcon) {
+							if err := m.SetDeviceIcon(key, icon); err != nil {
+								rename.error = err.Error()
+								renameErrSig.Set(rename.error)
 							}
-							save := iconButton(c, check, "保存设备名称").AlignSelf(n.Center).Clicked() || input.Submitted() && !input.Composing()
-							cancel := iconButton(c, closeIcon, "取消修改设备名称").AlignSelf(n.Center).Clicked() || input.Shortcut(0, n.KeyEscape)
-							if cancel {
-								rename.open = false
-								rename.error = ""
-							}
-							if save {
+							v.bump(v.signals().devicesRev)
+						}).Style(s.MarginStart(-configurationHoverInset))
+					})
+					n.Row().Style(s.Grow(1), s.Gap(4), s.Align(s.Baseline)).Children(func() {
+						n.Show(renameOpenSig.Get, func() {
+							saveName := func() {
+								rename.name = renameNameSig.Peek()
 								if err := m.RenameDevice(key, rename.name); err != nil {
 									rename.error = err.Error()
-								} else {
-									rename.open = false
-									rename.error = ""
-									rename.name = m.DeviceName(deviceID)
-									rename.pending = v.Saver != nil
-									if v.Saver != nil {
-										if data, err := m.EncodeState(); err == nil {
-											v.Saver.Queue(data)
-										}
-									}
-									if strings.HasPrefix(m.Error, "无法保存草稿：") {
-										m.Error = ""
+									renameErrSig.Set(rename.error)
+									return
+								}
+								rename.open = false
+								rename.error = ""
+								rename.name = m.DeviceName(deviceID)
+								rename.pending = v.Saver != nil
+								renameOpenSig.Set(false)
+								renameErrSig.Set("")
+								if v.Saver != nil {
+									if data, err := m.EncodeState(); err == nil {
+										v.Saver.Queue(data)
 									}
 								}
+								if strings.HasPrefix(m.Error, "无法保存草稿：") {
+									m.Error = ""
+								}
+								v.bump(v.signals().devicesRev, v.signals().sidebarRev, v.signals().headerRev)
+								v.Sync()
 							}
-						} else {
-							n.Text(c, name).SingleLine().Shrink(1).FontSize(configurationTitleSize).FontWeight(400).FixedLineHeight(configurationTitleLine).TooltipWhenTruncated(name).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-							if iconButton(c, queueEditIcon, "修改设备名称").AlignSelf(n.Center).Clicked() {
+							cancelName := func() {
+								rename.open = false
+								rename.error = ""
+								renameOpenSig.Set(false)
+								renameErrSig.Set("")
+							}
+							var input *n.TextInputElement
+							input = textField(renameNameSig).OnSubmit(func() {
+								if !input.Composing() {
+									saveName()
+								}
+							})
+							input.Style(
+								s.Padding(0, configurationFieldInset),
+								s.Radius(configurationFieldRadius),
+								s.Grow(1),
+								s.MaxWidth(360),
+								s.Height(28),
+								s.FixedLineHeight(configurationTitleLine),
+								s.FontSize(configurationTitleSize),
+								s.FontWeight(400),
+								fadeStyle(140*time.Millisecond),
+							).Label("设备显示名称").AutoFocus().OnShortcut(0, n.KeyEscape, cancelName)
+							iconButton(check, "保存设备名称").Style(s.AlignSelf(s.Center)).OnClick(saveName)
+							iconButton(closeIcon, "取消修改设备名称").Style(s.AlignSelf(s.Center)).OnClick(cancelName)
+						}, func() {
+							n.Text(func() string {
+								v.signals().devicesRev.Get()
+								curName, _, _, _ := resolveDevice()
+								return curName
+							}).Style(s.SingleLine(true), s.Shrink(1), s.FontSize(configurationTitleSize), s.FontWeight(400), s.FixedLineHeight(configurationTitleLine)).TooltipTruncated().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+							iconButton(queueEditIcon, "修改设备名称").Style(s.AlignSelf(s.Center)).OnClick(func() {
+								curName, _, _, _ := resolveDevice()
 								rename.open = true
-								rename.name = name
+								rename.name = curName
 								rename.error = ""
 								rename.focus = true
-							}
-						}
+								renameNameSig.Set(curName)
+								renameErrSig.Set("")
+								renameOpenSig.Set(true)
+							})
+						})
 					})
 					if key != "local" {
-						reachable := state.TransportReachable()
-						tip := "在独立窗口打开远程 SSH 终端"
-						if !reachable {
-							tip = "设备可达后可打开 SSH 终端"
-						}
-						openTerm := control(c.Key("open-remote-terminal")).Height(26).Padding(0, 10).Radius(6).Gap(6).Border(1, t.Border).Background(t.Surface).Label("打开 SSH 终端").Tooltip(tip).Disabled(!reachable).AlignSelf(n.Center)
-						openTerm.Children(func() {
-							color := t.Text
+						n.DynamicOn(func() bool {
+							v.signals().devicesRev.Get()
+							return v.deviceState(key).TransportReachable()
+						}, func(reachable bool) {
+							tip := "在独立窗口打开远程 SSH 终端"
 							if !reachable {
-								color = t.TextMuted
+								tip = "设备可达后可打开 SSH 终端"
 							}
-							inlineIconText(c, terminalIcon, "打开 SSH 终端", n.Font{Family: t.Font, Size: 12, Weight: 400}, 14, 6, color)
+							openTerm := control().Style(s.Height(26), s.Padding(0, 10), s.Radius(6), s.Gap(6), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface), s.AlignSelf(s.Center)).Label("打开 SSH 终端").Tooltip(tip).Disabled(!reachable)
+							openTerm.Children(func() {
+								color := s.Palette.Text
+								if !reachable {
+									color = s.Palette.TextMuted
+								}
+								inlineIconText(terminalIcon, "打开 SSH 终端", n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}, 14, 6, color)
+							})
+							openTerm.OnClick(func() {
+								v.openRemoteTerminal(key, "")
+							})
 						})
-						if openTerm.Clicked() {
-							v.openRemoteTerminal(key, "")
-						}
 					}
 				})
 				if key == "local" {
-					n.Text(c, "这台 Mac · Apple Silicon").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+					n.Text("这台 Mac · Apple Silicon").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 				}
 				if key != "local" {
-					n.Text(c, address).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+					n.Text(address).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 				}
-				errorFrame := n.Column(c.Key("rename-error")).FillWidth().Clip()
-				errorText := rename.error
-				if errorText == "" && strings.HasPrefix(m.Error, "无法保存草稿：") {
-					errorText = m.Error
+				errorFrame := n.Column().Key("rename-error").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+				retainedRenameErr := n.NewSignal("")
+				readRenameErr := func() string {
+					v.signals().devicesRev.Get()
+					errText := renameErrSig.Get()
+					if errText == "" && strings.HasPrefix(m.Error, "无法保存草稿：") {
+						errText = m.Error
+					}
+					return errText
 				}
-				retained := n.Local(errorFrame, "text", func() string { return errorText })
-				if errorText != "" {
-					*retained = errorText
-				}
-				animatedContentHeight(c, errorFrame, errorText != "", 180*time.Millisecond, func() float32 {
-					configurationFieldError(c, *retained).Transition(fadeMotion(c, 140*time.Millisecond))
-					return 0
-				})
-			})
-			tabs := []configurationTabItem{{ID: "settings", Label: "设备设置"}, {ID: "agents", Label: "Agent"}, {ID: "workspaces", Label: "工作区"}}
-			if state.WorkerMinor >= protocol.AgentProfileMinor {
-				tabs[1].Label = "Profile"
-			}
-			if state.WorkerMinor >= protocol.OrchestrationMinor {
-				tabs = append(tabs, configurationTabItem{ID: "team-skills", Label: "Team Skills"})
-			}
-			if state.WorkerMinor >= protocol.ArtideckMinor {
-				tabs = append(tabs, configurationTabItem{ID: "artideck", Label: "Artideck"})
-			}
-			if v.deviceTab == "team-skills" && state.WorkerMinor < protocol.OrchestrationMinor {
-				v.deviceTab = "settings"
-			}
-			if v.deviceTab == "artideck" && state.WorkerMinor < protocol.ArtideckMinor {
-				v.deviceTab = "settings"
-			}
-			n.Column(c).FillWidth().PaddingX(configurationInset).Children(func() {
-				n.Row(c).FillWidth().Height(configurationTabHeight).Gap(8).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-					n.Column(c).MinWidth(0).Grow(1).Shrink(1).Children(func() {
-						v.deviceTab = configurationTabs(c, v.deviceTab, tabs, configurationUnderline, false)
-					})
-					switch v.deviceTab {
-					case "agents":
-						v.deviceProfileEntry(c.Key("new-profile"), key, state, *agentState)
-					case "workspaces":
-						if deviceTabAction(c.Key("new-workspace"), "新建工作区").Disabled(!state.Connected || v.Controller == nil).Clicked() {
-							v.beginWorkspace(key)
-						}
-					case "team-skills":
-						if deviceTabAction(c.Key("new-team-skill"), "新建剧本").Disabled(!state.Connected || v.Controller == nil).Clicked() {
-							v.beginNewDeviceTeamSkill(key)
-						}
-					case "artideck":
-						v.deviceArtideckTabAction(c, key, state)
-					case "settings":
-						v.deviceRecheckAction(c.Key("recheck-device"), key, state, scene)
+				n.Watch(readRenameErr, func(errText, _ string) {
+					if errText != "" {
+						retainedRenameErr.Set(errText)
 					}
 				})
+				animatedContentHeight(errorFrame, func() bool {
+					return readRenameErr() != ""
+				}, 180*time.Millisecond, func() {
+					n.DynamicOn(retainedRenameErr.Get, func(msg string) {
+						if msg != "" {
+							configurationFieldError(msg).Style(fadeStyle(140 * time.Millisecond))
+						}
+					})
+				})
 			})
-			configurationTabPanel(c.Key("device-tab-panel"), v.deviceTab, configurationTabIndex(tabs, v.deviceTab), configurationPanelFill, func() {
-				if v.deviceTab == "team-skills" {
-					n.Column(c.Key("device-body:team-skills")).FillWidth().FillHeight().Grow(1).Padding(deviceTabContentInset+8, configurationInset, configurationSectionGap).Children(func() {
-						v.deviceTeamSkills(c.Key("team-skills:"+key), t, key)
+
+			buildTabs := func(minor int) []configurationTabItem {
+				tabs := []configurationTabItem{{ID: "settings", Label: "设备设置"}, {ID: "agents", Label: "Agent"}, {ID: "workspaces", Label: "工作区"}}
+				if minor >= protocol.AgentProfileMinor {
+					tabs[1].Label = "Profile"
+				}
+				if minor >= protocol.OrchestrationMinor {
+					tabs = append(tabs, configurationTabItem{ID: "team-skills", Label: "Team Skills"})
+				}
+				if minor >= protocol.ArtideckMinor {
+					tabs = append(tabs, configurationTabItem{ID: "artideck", Label: "Artideck"})
+				}
+				return tabs
+			}
+
+			n.Column().Style(s.Width(s.Fill), s.Padding(0, configurationInset, 0, configurationInset)).Children(func() {
+				n.Row().Style(s.Width(s.Fill), s.Height(configurationTabHeight), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+					n.Column().Style(s.MinWidth(0), s.Grow(1), s.Shrink(1)).Children(func() {
+						n.DynamicOn(func() int {
+							v.signals().devicesRev.Get()
+							minor := v.deviceState(key).WorkerMinor
+							if v.deviceTab == "team-skills" && minor < protocol.OrchestrationMinor {
+								v.deviceTab = "settings"
+								deviceTabSig.Set("settings")
+							}
+							if v.deviceTab == "artideck" && minor < protocol.ArtideckMinor {
+								v.deviceTab = "settings"
+								deviceTabSig.Set("settings")
+							}
+							// Bucket minor by tab-relevant thresholds so tabs only rebuild when tab set changes.
+							bucket := 0
+							if minor >= protocol.AgentProfileMinor {
+								bucket |= 1
+							}
+							if minor >= protocol.OrchestrationMinor {
+								bucket |= 2
+							}
+							if minor >= protocol.ArtideckMinor {
+								bucket |= 4
+							}
+							return bucket
+						}, func(int) {
+							tabs := buildTabs(v.deviceState(key).WorkerMinor)
+							configurationTabs(deviceTabSig, tabs, configurationUnderline, false)
+						})
+					})
+					n.DynamicOn(func() struct {
+						tab string
+						rev uint64
+					} {
+						return struct {
+							tab string
+							rev uint64
+						}{tab: deviceTabSig.Get(), rev: v.signals().devicesRev.Get()}
+					}, func(snap struct {
+						tab string
+						rev uint64
+					}) {
+						curState := v.deviceState(key)
+						switch snap.tab {
+						case "agents":
+							v.deviceProfileEntry(key, curState, *agentStatePtr)
+						case "workspaces":
+							deviceTabAction("新建工作区").Disabled(!curState.Connected || v.Controller == nil).OnClick(func() {
+								v.beginWorkspace(key)
+							})
+						case "team-skills":
+							deviceTabAction("新建剧本").Disabled(!curState.Connected || v.Controller == nil).OnClick(func() {
+								v.beginNewDeviceTeamSkill(key)
+							})
+						case "artideck":
+							v.deviceArtideckTabAction(key, curState)
+						case "settings":
+							v.deviceRecheckAction(key, curState, scene)
+						}
+					})
+				})
+			})
+			configurationTabPanel(func() (string, int) {
+				tab := deviceTabSig.Get()
+				if tab == "" {
+					tab = "settings"
+				}
+				tabs := buildTabs(v.deviceState(key).WorkerMinor)
+				return tab, configurationTabIndex(tabs, tab)
+			}, configurationPanelFill, func(tab string) {
+				if tab == "team-skills" {
+					n.Column().Key("device-body:team-skills").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(deviceTabContentInset+8, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
+						v.deviceTeamSkills(c.Theme(), key)
 					})
 					return
 				}
-				n.Scroll(c.Key("device-body:" + v.deviceTab)).FillWidth().Grow(1).Children(func() {
-					n.Column(c).FillWidth().Padding(deviceTabContentInset, configurationInset, configurationSectionGap).AlignItems(n.Start).Children(func() {
-						modelErrOpen := m.Error != "" && m.Error != state.Error && !strings.HasPrefix(m.Error, "无法保存草稿：")
-						modelErrHost := n.Column(c.Key("model-error-host")).FillWidth().Clip()
-						modelErrText := n.Local(modelErrHost, "text", func() string { return "" })
-						if modelErrOpen {
-							*modelErrText = m.Error
+				n.ScrollView().Key("device-body:"+tab).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					n.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Padding(deviceTabContentInset, configurationInset, configurationSectionGap, configurationInset)).Children(func() {
+						modelErrHost := n.Column().Key("model-error-host").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+						modelErrText := n.NewSignal("")
+						currentModelErr := func() string {
+							v.signals().devicesRev.Get()
+							curState := v.deviceState(key)
+							if m.Error != "" && m.Error != curState.Error && !strings.HasPrefix(m.Error, "无法保存草稿：") {
+								return m.Error
+							}
+							return ""
 						}
-						animatedContentHeight(c, modelErrHost, modelErrOpen, 180*time.Millisecond, func() float32 {
-							if *modelErrText != "" {
-								n.Column(c).FillWidth().Padding(0, 0, configurationSectionGap).Children(func() {
-									configurationInlineError(c.Key("model-error"), "", *modelErrText, "", nil)
-								})
+						n.Watch(currentModelErr, func(msg, _ string) {
+							if msg != "" {
+								modelErrText.Set(msg)
 							}
-							return 0
 						})
-						deviceErrOpen := state.Error != "" && v.migrationForConnection(key) == nil
-						deviceErrHost := n.Column(c.Key("device-error-host")).FillWidth().Clip()
-						deviceErrText := n.Local(deviceErrHost, "text", func() string { return "" })
-						if deviceErrOpen {
-							*deviceErrText = state.Error
-						}
-						animatedContentHeight(c, deviceErrHost, deviceErrOpen, 180*time.Millisecond, func() float32 {
-							if *deviceErrText != "" {
-								n.Column(c).FillWidth().Padding(0, 0, configurationSectionGap).Children(func() {
-									configurationInlineError(c.Key("device-error"), "", *deviceErrText, "", nil)
-								})
-							}
-							return 0
-						})
-						n.Column(c).FillWidth().Gap(configurationSectionGap).Children(func() {
-							if v.deviceTab == "agents" {
-								v.deviceAgents(c.Key("agents:"+key), t, key, state, agentState)
-								return
-							}
-							if v.deviceTab == "artideck" {
-								v.deviceArtideck(c.Key("artideck:"+key), t, key, state)
-								return
-							}
-
-							if v.deviceTab == "workspaces" {
-								v.deviceWorkspaces(c.Key("workspaces:"+key), t, key, deviceID)
-							} else {
-								n.Column(c).FillWidth().Gap(deviceSceneContentGap).Children(func() {
-									v.deviceStatusScene(c.Key("scene:"+key), t, key, state, scene)
-									n.Column(c).FillWidth().Gap(0).Label("设备执行服务区域").Children(func() {
-										deviceHeading(c, "执行服务", nil)
-										v.deviceWorker(c.Key("worker:"+key), t, key, state)
+						animatedContentHeight(modelErrHost, func() bool { return currentModelErr() != "" }, 180*time.Millisecond, func() {
+							n.DynamicOn(modelErrText.Get, func(msg string) {
+								if msg != "" {
+									n.Column().Style(s.Width(s.Fill), s.Padding(0, 0, configurationSectionGap, 0)).Children(func() {
+										configurationInlineError("", msg, "", nil)
 									})
-								})
-								v.deviceStorage(c.Key("storage:"+key), t, key, state)
+								}
+							})
+						})
+
+						deviceErrHost := n.Column().Key("device-error-host").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+						deviceErrText := n.NewSignal("")
+						currentDeviceErr := func() string {
+							v.signals().devicesRev.Get()
+							curState := v.deviceState(key)
+							if curState.Error != "" && v.migrationForConnection(key) == nil {
+								return curState.Error
 							}
+							return ""
+						}
+						n.Watch(currentDeviceErr, func(msg, _ string) {
+							if msg != "" {
+								deviceErrText.Set(msg)
+							}
+						})
+						animatedContentHeight(deviceErrHost, func() bool { return currentDeviceErr() != "" }, 180*time.Millisecond, func() {
+							n.DynamicOn(deviceErrText.Get, func(msg string) {
+								if msg != "" {
+									n.Column().Style(s.Width(s.Fill), s.Padding(0, 0, configurationSectionGap, 0)).Children(func() {
+										configurationInlineError("", msg, "", nil)
+									})
+								}
+							})
+						})
+
+						n.Column().Style(s.Width(s.Fill), s.Gap(configurationSectionGap)).Children(func() {
+							n.DynamicOn(func() uint64 {
+								return v.signals().devicesRev.Get() + v.signals().tailnetRev.Get() + v.signals().artideckRev.Get()
+							}, func(uint64) {
+								curTheme := c.Theme()
+								_, _, curDeviceID, curState := reconcile()
+								switch tab {
+								case "agents":
+									v.deviceAgents(curTheme, key, curState, agentStatePtr)
+								case "artideck":
+									v.deviceArtideck(curTheme, key, curState)
+								case "workspaces":
+									v.deviceWorkspaces(curTheme, key, curDeviceID)
+								default:
+									n.Column().Style(s.Width(s.Fill), s.Gap(deviceSceneContentGap)).Children(func() {
+										v.deviceStatusScene(curTheme, key, curState, scene)
+										n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备执行服务区域").Children(func() {
+											deviceHeading("执行服务", nil)
+											v.deviceWorker(curTheme, key, curState)
+										})
+									})
+									v.deviceStorage(curTheme, key, curState)
+								}
+							})
 						})
 					})
 				})
@@ -357,57 +550,70 @@ func (v *View) deviceDetail(c *n.Context, t *n.Theme, key string) {
 	})
 }
 
-func (v *View) deviceWorkspaces(c *n.Context, t *n.Theme, key, deviceID string) {
+func (v *View) deviceWorkspaces(t *n.Theme, key, deviceID string) {
 	m := v.Model
-	n.Column(c).FillWidth().Gap(0).Label("设备工作区区域").Children(func() {
+	n.Column().Style(s.Width(s.Fill), s.Gap(0)).Label("设备工作区区域").Children(func() {
 		if v.createdWorkspaceID != "" && v.createdWorkspaceKey == key {
-			n.Row(c.Key("created-workspace-banner")).FillWidth().MinHeight(configurationRowHeight).Padding(6, 12).Margin(0, 0, 8).Radius(8).Background(t.Surface).Border(1, t.Border).Gap(8).AlignItems(n.Center).Children(func() {
-				inlineSymbol(c, check, v.createdWorkspaceName, n.Font{Family: t.Font, Size: 12, Weight: 400}, 13, t.Success)
-				n.Text(c, "已创建工作区「"+v.createdWorkspaceName+"」").FontSize(12).FixedLineHeight(20).Grow(1).SingleLine().TooltipWhenTruncated(v.createdWorkspaceName)
-				if configurationAction(c.Key("open-created"), "打开会话").Label("打开新建工作区").Clicked() {
+			n.Row().Key("created-workspace-banner").Style(
+				s.Width(s.Fill),
+				s.MinHeight(configurationRowHeight),
+				s.Padding(6, 12),
+				s.Radius(8),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Margin(0, 0, 8, 0),
+			).Children(func() {
+				inlineSymbol(check, v.createdWorkspaceName, n.Font{Family: t.Font, Size: 12, Weight: 400}, 13, s.Palette.Success)
+				n.Text("已创建工作区「"+v.createdWorkspaceName+"」").Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.SingleLine(true)).TooltipTruncated()
+				configurationAction("打开会话").Label("打开新建工作区").OnClick(func() {
 					m.WorkspaceID = v.createdWorkspaceID
 					m.SessionID = ""
 					m.ActiveConnection = key
 					v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = "", "", ""
 					v.home()
 					v.focusComposer = true
-				}
-				if iconButton(c.Key("dismiss-created"), closeIcon, "关闭新建工作区提示").MarginEnd(-6).Clicked() {
+					v.Sync()
+				})
+				iconButton(closeIcon, "关闭新建工作区提示").Style(s.MarginEnd(-6)).OnClick(func() {
 					v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = "", "", ""
-				}
+					v.bump(v.signals().devicesRev)
+				})
 			})
 		}
 		count := 0
 		for _, w := range m.Snapshot.Workspaces {
+			w := w
 			if w.DeviceID != deviceID && !(key == "local" && w.DeviceID == "") {
 				continue
 			}
 			count++
-			entry := configurationRowControl(c.Key(w.ID), 6).Height(configurationRowHeight).Label("打开工作区：" + w.Name).ContextMenu(func(menu *n.Menu) { v.workspaceMenu(menu, w) }).Children(func() {
-				n.Row(c).FillWidth().Gap(10).AlignItems(n.Baseline).Children(func() {
-
-					n.Text(c, w.Name).SingleLine().FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1)
+			entry := configurationRowControl(6).Key(w.ID).Style(s.Height(configurationRowHeight)).Label("打开工作区：" + w.Name).ContextMenu(func(menu *n.Menu) { v.workspaceMenu(menu, w) }).Children(func() {
+				n.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Baseline)).Children(func() {
+					n.Text(w.Name).Style(s.SingleLine(true), s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine), s.Grow(1))
 					label := strconv.Itoa(len(w.Folders)) + " 个目录"
-					n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
-					inlineSymbol(c, disclosureRight, label, n.Font{Family: t.Font, Size: 11, Weight: 400}, 12, t.TextMuted)
+					n.Text(label).Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+					inlineSymbol(disclosureRight, label, n.Font{Family: t.Font, Size: 11, Weight: 400}, 12, s.Palette.TextMuted)
 				})
 			})
-
-			if entry.Clicked() {
+			entry.OnClick(func() {
 				m.WorkspaceID = w.ID
 				m.ActiveConnection = key
 				v.home()
-			}
+				v.Sync()
+			})
 		}
 		if count == 0 {
-			n.Row(c).FillWidth().Height(configurationRowHeight).AlignItems(n.Center).Children(func() {
-				n.Text(c, "暂无工作区").FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+			n.Row().Style(s.Width(s.Fill), s.Height(configurationRowHeight), s.Align(s.Center)).Children(func() {
+				n.Text("暂无工作区").Style(s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted))
 			})
 		}
 	})
 }
 
-func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.DeviceState) {
+func (v *View) deviceWorker(t *n.Theme, key string, state *app.DeviceState) {
 	service := state.WorkerService
 	flow := v.migrationForConnection(key)
 	label := "服务未运行"
@@ -439,7 +645,6 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 				method = "$worker.update.cancel"
 				disabled = v.Controller == nil || !state.Connected
 			}
-
 		case app.WorkerUpdating:
 			action = service.Label()
 			if service.OperationPhase == "migrating" {
@@ -470,14 +675,14 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 	if service != nil && service.Phase == app.WorkerUpdating && flow == nil {
 		label = ""
 	}
-	n.Row(c).FillWidth().Height(40).Gap(8).AlignItems(n.Center).Children(func() {
-		n.Row(c).Gap(8).AlignItems(n.Baseline).Children(func() {
-			n.Text(c, "Shioji worker").FontSize(configurationLabelSize).FixedLineHeight(20).TextColor(t.Text).SingleLine()
-			n.Text(c, label).FontSize(12).FixedLineHeight(20).SingleLine().TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+	n.Row().Style(s.Width(s.Fill), s.Height(40), s.Gap(8), s.Align(s.Center)).Children(func() {
+		n.Row().Style(s.Gap(8), s.Align(s.Baseline)).Children(func() {
+			n.Text("Shioji worker").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(20), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			n.Text(label).Style(s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 		})
-		n.Spacer(c).Grow(1)
+		n.Spacer().Style(s.Grow(1))
 		showImmediate := service != nil && service.Phase == app.WorkerWaiting && service.OperationID != "" && !service.RequiresSchemaMigration()
-		primaryBtn := configurationAction(c, action).Label(func() string {
+		primaryBtn := configurationAction(action).Label(func() string {
 			if flow != nil {
 				return action
 			}
@@ -490,19 +695,17 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 			if method == "$worker.update.cancel" {
 				return "取消执行服务更新"
 			}
-
 			if method == "$worker.update" {
 				return "更新执行服务"
 			}
 			return "检查执行服务更新"
 		}()).Disabled(disabled)
 		if !showImmediate {
-			primaryBtn.MarginEnd(-8)
+			primaryBtn.Style(s.MarginEnd(-8))
 		}
-		if primaryBtn.Clicked() {
+		primaryBtn.OnClick(func() {
 			if flow != nil {
 				v.performMigrationAction(flow)
-
 			} else if method == "$worker.migration.inspect" {
 				v.beginNormalMigration(key)
 			} else if method == "$worker.update" {
@@ -510,41 +713,39 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 			} else {
 				v.do(app.Job{ConnectionID: key, Method: method})
 			}
-		}
+		})
 		if showImmediate {
-			if configurationAction(c, "立即更新…").MarginEnd(-8).Label("立即更新执行服务").Disabled(disabled).Clicked() {
+			configurationAction("立即更新…").Style(s.MarginEnd(-8)).Label("立即更新执行服务").Disabled(disabled).OnClick(func() {
 				v.beginWorkerUpdateConfirmation(key, state, false)
-			}
+			})
 		}
-
 	})
 
-	v.workerUpgradeConfirmation(c, t, key, state)
-	v.backgroundSwitch(c.Key("background"), t, key, state)
-	owner := n.Column(c).FillWidth()
-	open := n.Local(owner, "service-details", func() bool { return false })
-	owner.Children(func() {
-		deviceDisclosure(c.Key("service"), "服务详情", open, func() {
+	v.workerUpgradeConfirmation(t, key, state)
+	v.backgroundSwitch(t, key, state)
+	detailsOpen := false
+	n.Column().Style(s.Width(s.Fill)).Children(func() {
+		deviceDisclosure("服务详情", &detailsOpen, func() {
 			if service != nil {
 				if state.Connected {
-					deviceMeta(c, "构建", app.WorkerBuildLabel(service.Build))
+					deviceMeta("构建", app.WorkerBuildLabel(service.Build))
 				} else if service.Build != nil {
-					deviceMeta(c, "上次连接的构建", app.WorkerBuildLabel(service.Build))
+					deviceMeta("上次连接的构建", app.WorkerBuildLabel(service.Build))
 				}
 				if service.Available != nil && service.Phase != app.WorkerCurrent {
-					deviceMeta(c, "可用构建", app.WorkerBuildLabel(service.Available))
+					deviceMeta("可用构建", app.WorkerBuildLabel(service.Available))
 				}
 				if state.Connected && service.Build != nil {
 					managed := "独立运行"
 					if service.Build.Managed {
 						managed = "由系统托管"
 					}
-					deviceMeta(c, "当前进程", managed)
+					deviceMeta("当前进程", managed)
 				}
 				if state.Connected && service.Background != nil && (service.Background.State == "unavailable" || service.Background.State == "unsupported") {
-					deviceMeta(c, "后台服务", "不可用")
+					deviceMeta("后台服务", "不可用")
 					if service.Background.Message != "" {
-						n.Text(c, service.Background.Message).FillWidth().FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+						n.Text(service.Background.Message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 					}
 				}
 			}
@@ -557,13 +758,10 @@ func (v *View) deviceWorker(c *n.Context, t *n.Theme, key string, state *app.Dev
 	if flow != nil {
 		message = migrationMessage(flow)
 	}
-	frame := n.Column(c.Key("worker-message")).FillWidth().Clip().Label("执行服务版本详情")
-	retained := n.Local(frame, "message", func() string { return message })
-	if message != "" {
-		*retained = message
-	}
-	animatedContentHeight(c, frame, message != "", 180*time.Millisecond, func() float32 {
-		n.Text(c, *retained).FillWidth().FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-		return 0
+	frame := n.Column().Key("worker-message").Style(s.Width(s.Fill), s.Overflow(s.Clip)).Label("执行服务版本详情")
+	animatedContentHeight(frame, func() bool { return message != "" }, 180*time.Millisecond, func() {
+		if message != "" {
+			n.Text(message).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+		}
 	})
 }

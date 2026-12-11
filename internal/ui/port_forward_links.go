@@ -6,13 +6,15 @@ import (
 	"regexp"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/portforward"
 )
 
-func (v *View) forwardLinkMenu(c *n.Context, session domain.Session) func(*n.Menu, string) {
+func (v *View) forwardLinkMenu(session domain.Session) func(*n.Menu, string) {
+	c := n.Current()
 	connection := v.Model.WorkspaceConnection(session.WorkspaceID)
 	device := v.Model.ConnectionDeviceID(connection)
 	if session.ID == "" || session.Context.DeviceID != "" && session.Context.DeviceID != device {
@@ -20,9 +22,9 @@ func (v *View) forwardLinkMenu(c *n.Context, session domain.Session) func(*n.Men
 	}
 	return func(menu *n.Menu, dest string) {
 		if _, err := portforward.URLTarget(dest); err == nil && connection != "" && connection != "local" && device != "" {
-			if menu.Item("端口转发并打开").Disabled(v.Controller == nil).Chosen() {
+			menu.Item("端口转发并打开").Disabled(v.Controller == nil).OnClick(func() {
 				v.openForwardedLink(session, dest)
-			}
+			})
 			menu.Separator()
 		}
 		address, _ := url.Parse(dest)
@@ -30,32 +32,33 @@ func (v *View) forwardLinkMenu(c *n.Context, session domain.Session) func(*n.Men
 		path, fileErr := fileLinkPath(dest)
 		file := fileErr == nil && !n.SafeToOpen(dest) && !strings.HasPrefix(dest, "#")
 		if web || file || n.SafeToOpen(dest) {
-			if menu.Item("用默认应用打开").Disabled(file && (!defaultFileApplication(path) || v.Controller == nil || !v.Model.Connected)).Chosen() {
+			menu.Item("用默认应用打开").Disabled(file && (!defaultFileApplication(path) || v.Controller == nil || !v.Model.Connected)).OnClick(func() {
 				if file {
-					v.startLinkResource(session, path, c.Services(), fileLinkOpen)
+					v.startLinkResource(session, path, fileLinkOpen)
 				} else if _, err := portforward.URLTarget(dest); err == nil && connection != "" && connection != "local" {
 					v.openForwardedLink(session, dest)
 				} else {
 					c.OpenURLThen(dest, func(err error) {
 						if err != nil {
 							v.persistenceModel().Error = err.Error()
+							v.bump(v.signals().bannerRev)
 						}
 					})
 				}
-			}
+			})
 		}
 		if web || file {
-			if menu.Item("另存为…").Disabled(v.Controller == nil || !v.Model.Connected).Chosen() {
+			menu.Item("另存为…").Disabled(v.Controller == nil || !v.Model.Connected).OnClick(func() {
 				resource := dest
 				if file {
 					resource = path
 				}
-				v.startLinkResource(session, resource, c.Services(), fileLinkSave)
-			}
+				v.startLinkResource(session, resource, fileLinkSave)
+			})
 		}
-		if menu.Item("复制链接").Chosen() {
+		menu.Item("复制链接").OnClick(func() {
 			c.WriteClipboard(dest)
-		}
+		})
 		menu.EditItems()
 	}
 }
@@ -94,8 +97,8 @@ var messageURL = regexp.MustCompile(`(?i)(?:https?://|file:///)[^\s<>"']+`)
 
 // Plain user text keeps its native selection and inline reference objects;
 // only actual URL runs become native links, without parsing Markdown syntax.
-func (v *View) userMessageLinks(c *n.Context, text string) {
-	menu := v.forwardLinkMenu(c, v.Model.Details[v.Model.SessionID].Session)
+func (v *View) userMessageLinks(text string) {
+	menu := v.forwardLinkMenu(v.Model.Details[v.Model.SessionID].Session)
 	at := 0
 	for _, span := range messageURL.FindAllStringIndex(text, -1) {
 		start, end := span[0], span[1]
@@ -104,23 +107,26 @@ func (v *View) userMessageLinks(c *n.Context, text string) {
 			raw = strings.TrimSuffix(raw, ")")
 		}
 		end = start + len(raw)
-		n.Text(c, text[at:start])
+		n.Text(text[at:start])
 		target := raw
 		if !n.SafeToOpen(raw) {
 			target = ""
 		}
-		link := n.Link(c, raw, target).Underline().TextColor(c.Theme().Text)
-		if target == "" && link.Clicked() {
-			if path, position, err := fileLinkTarget(raw); err == nil {
-				v.startFileLink(v.Model.Details[v.Model.SessionID].Session, path, c.Services(), position)
-			}
+		rawURL := raw
+		link := n.Link(raw, target).Style(s.Underline(true), s.TextColor(s.Palette.Text))
+		if target == "" {
+			link.OnClick(func() {
+				if path, position, err := fileLinkTarget(rawURL); err == nil {
+					v.startFileLink(v.Model.Details[v.Model.SessionID].Session, path, position)
+				}
+			})
 		}
 		if menu != nil {
-			link.ContextMenu(func(m *n.Menu) { menu(m, raw) })
+			link.ContextMenu(func(m *n.Menu) { menu(m, rawURL) })
 		}
 		at = end
 	}
 	if at < len(text) {
-		n.Text(c, text[at:])
+		n.Text(text[at:])
 	}
 }

@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
-	"strings"
-	"time"
 )
 
 func (v *View) persistenceModel() *app.Model {
@@ -14,18 +16,21 @@ func (v *View) persistenceModel() *app.Model {
 	}
 	return v.Model
 }
+
 func (v *View) splitRoot() *View {
 	if v.parent != nil {
 		return v.parent
 	}
 	return v
 }
+
 func (v *View) focusedView() *View {
 	if v.Model.FocusSecondary && v.secondary != nil && v.Model.SecondarySessionID != "" && v.secondary.Model.SessionID == v.Model.SecondarySessionID {
 		return v.secondary
 	}
 	return v
 }
+
 func (v *View) openParallel(id string) {
 	root := v.splitRoot()
 	root.closeSchedulePage()
@@ -36,6 +41,7 @@ func (v *View) openParallel(id string) {
 	m := root.Model
 	if id == m.SessionID {
 		m.FocusSecondary = false
+		root.Sync()
 		return
 	}
 	if id != m.SecondarySessionID && root.secondary != nil {
@@ -59,7 +65,9 @@ func (v *View) openParallel(id string) {
 	m.FoldToolHistory[id] = true
 	root.readCompletedReply(id)
 	root.syncNavHistory()
+	root.Sync()
 }
+
 func (v *View) closeParallel() {
 	root := v.splitRoot()
 	if root.secondary != nil {
@@ -69,7 +77,9 @@ func (v *View) closeParallel() {
 	root.Model.SecondarySessionID = ""
 	root.setSecondaryFocus(false)
 	root.focusComposer = true
+	root.Sync()
 }
+
 func (v *View) navigateSession(id, workspace string) {
 	root := v.splitRoot()
 	root.closeSchedulePage()
@@ -111,7 +121,9 @@ func (v *View) navigateSession(id, workspace string) {
 	m.FoldToolHistory[id] = true
 	root.readCompletedReply(id)
 	root.syncNavHistory()
+	root.Sync()
 }
+
 func (v *View) prepareSecondary() {
 	m := v.Model
 	if v.secondary != nil && v.secondary.Model.SessionID != m.SecondarySessionID {
@@ -172,85 +184,141 @@ func (v *View) prepareSecondary() {
 	pane.syncReplyStreams(m.Details[session.ID])
 	pane.requestGit(false)
 }
-func (v *View) parallelConversation(c *n.Context, t *n.Theme, availableWidth float32) {
-	m := v.Model
-	if v.secondary == nil || v.secondary.Model.SessionID != m.SecondarySessionID {
-		v.prepareSecondary()
+
+func (v *View) parallelConversation(t *n.Theme, availableWidth func() float32) {
+	c := n.Current()
+	sig := v.signals()
+	size := c.Size()
+
+	isWide := func() bool {
+		return size.Get().Width >= 1180 && availableWidth() >= 2*inspectorMinConversationWidth
 	}
-	width, _ := c.Size()
-	wide := width >= 1180 && availableWidth >= 2*inspectorMinConversationWidth
-	pane := v.secondary
-	available := pane != nil && pane.Model.SessionID == m.SecondarySessionID
-	layout := n.Row(c.Key("conversation-layout")).Fill()
-	buildRight := func() {
-		motion := fadeMotion(c, 200*time.Millisecond)
-		if wide {
-			motion = columnMotion(c, layout.Bounds().W/2)
-		}
-		col := n.Column(c.Key("secondary-conversation")).FillHeight().Grow(1).MinWidth(0).Clip().Label("右侧会话").Transition(motion)
-		if wide {
-			col.BorderWidth(0, 0, 0, 1).BorderColor(t.Border)
-		}
-		focusVersion := v.paneFocusVersion
-		col.Children(func() {
-			if available {
-				pane.bindMarkdownLinks(c, &pane.md)
-				pane.conversation(c.Key("right-conversation"), t, !wide)
-			} else {
-				v.secondaryPlaceholder(c, t, !wide)
-			}
-		})
-		if m.SecondarySessionID != "" && v.paneFocusVersion == focusVersion && (n.PointerPressedWithin(col) || col.FocusWithin()) {
-			if !m.FocusSecondary {
-				c.After(0)
-			}
-			m.FocusSecondary = true
-		}
-	}
+
+	layout := n.Row().Key("conversation-layout").Style(style.Width(style.Fill), style.Height(style.Fill))
 	layout.Children(func() {
-		secondaryOpen := m.SecondarySessionID != "" && wide
-		lastSecondary := n.Local(layout, "secondary-split-open", func() bool { return secondaryOpen })
-		splitUntil := n.Local(layout, "secondary-split-until", func() time.Time { return time.Time{} })
-		if *lastSecondary != secondaryOpen {
-			*lastSecondary = secondaryOpen
-			*splitUntil = c.Now().Add(220 * time.Millisecond)
+		showPrimary := func() bool {
+			return isWide() || !sig.focusSecondary.Get() || sig.secondarySessionID.Get() == ""
 		}
-		if wide || !m.FocusSecondary || m.SecondarySessionID == "" {
-			motion := fadeMotion(c, 200*time.Millisecond)
-			if !c.Preferences().ReduceMotion && c.Now().Before(*splitUntil) {
-				motion.Size = true
-			}
-			left := n.Column(c.Key("primary-conversation")).FillHeight().Grow(1).MinWidth(0).Clip().Label("左侧会话").Transition(motion)
-			focusVersion := v.paneFocusVersion
-			left.Children(func() { v.conversation(c.Key("left-conversation"), t, !wide && m.SecondarySessionID != "") })
-			if v.paneFocusVersion == focusVersion && (n.PointerPressedWithin(left) || left.FocusWithin()) {
-				if m.FocusSecondary {
-					c.After(0)
+		showSecondary := func() bool {
+			return sig.secondarySessionID.Get() != "" && (isWide() || sig.focusSecondary.Get())
+		}
+
+		n.Show(showPrimary, func() {
+			left := n.Column().Key("primary-conversation").
+				Style(
+					style.Height(style.Fill),
+					style.Grow(1),
+					style.MinWidth(0),
+					style.Overflow(style.Clip),
+					fadeStyle(200*time.Millisecond),
+				).
+				Label("左侧会话")
+
+			focusPrimary := func() {
+				if v.Model.FocusSecondary {
+					v.Model.FocusSecondary = false
+					v.Sync()
 				}
-				m.FocusSecondary = false
 			}
-		}
-		if m.SecondarySessionID != "" && (wide || m.FocusSecondary) {
-			buildRight()
-		}
+			left.OnPressInside(focusPrimary)
+			n.Watch(left.FocusWithin, func(in, _ bool) {
+				if in {
+					focusPrimary()
+				}
+			})
+
+			left.Children(func() {
+				v.conversation(t, func() bool {
+					return !isWide() && sig.secondarySessionID.Get() != ""
+				})
+			})
+		})
+
+		n.Show(showSecondary, func() {
+			n.DynamicOn(func() string {
+				return sig.secondarySessionID.Get()
+			}, func(secID string) {
+				if secID == "" {
+					return
+				}
+				v.prepareSecondary()
+				pane := v.secondary
+				available := pane != nil && pane.Model.SessionID == secID
+				wideNow := n.Untrack(isWide)
+				motionAttr := fadeStyle(200 * time.Millisecond)
+				if wideNow {
+					w := layout.Bounds().W / 2
+					if w <= 0 {
+						w = max(320, n.Untrack(availableWidth)/2)
+					}
+					motionAttr = columnMotionStyle(w)
+				}
+				col := n.Column().Key("secondary-conversation").
+					Style(
+						style.Height(style.Fill),
+						style.Grow(1),
+						style.MinWidth(0),
+						style.Overflow(style.Clip),
+						style.BorderWidth(func() style.Edges {
+							if isWide() {
+								return style.Pad(0, 0, 0, 1)
+							}
+							return style.Edges{}
+						}),
+						style.BorderColor(style.Palette.Border),
+						motionAttr,
+					).
+					Label("右侧会话")
+
+				focusSecondary := func() {
+					if v.Model.SecondarySessionID != "" && !v.Model.FocusSecondary {
+						v.Model.FocusSecondary = true
+						v.Sync()
+					}
+				}
+				col.OnPressInside(focusSecondary)
+				n.Watch(col.FocusWithin, func(in, _ bool) {
+					if in {
+						focusSecondary()
+					}
+				})
+
+				col.Children(func() {
+					if available {
+						pane.bindMarkdownLinks(&pane.md)
+						pane.conversation(t, func() bool { return !isWide() })
+					} else {
+						v.secondaryPlaceholder(t, func() bool { return !isWide() })
+					}
+				})
+
+				if available {
+					n.Dynamic(func() {
+						pane.signals().overlayRev.Get()
+						pane.signals().devicesRev.Get()
+						th := c.Theme()
+						pane.managementDialogs(th)
+						pane.fileLinkDialog(th)
+						pane.attachmentDialog(th)
+						if pane.devices {
+							v.deviceSelected = pane.deviceSelected
+							v.deviceList = pane.deviceList
+							v.devices = true
+							pane.devices = false
+							v.Sync()
+						}
+						if pane.workspaceEditor != nil {
+							v.workspaceEditor = pane.workspaceEditor
+							pane.workspaceEditor = nil
+							v.Sync()
+						}
+					})
+				}
+			})
+		})
 	})
-	if !available {
-		return
-	}
-	if pane.devices {
-		v.deviceSelected = pane.deviceSelected
-		v.deviceList = pane.deviceList
-		v.devices = true
-		pane.devices = false
-	}
-	if pane.workspaceEditor != nil {
-		v.workspaceEditor = pane.workspaceEditor
-		pane.workspaceEditor = nil
-	}
-	pane.managementDialogs(c.Key("secondary-dialogs"), t)
-	pane.fileLinkDialog(c.Key("secondary-file-link-dialog"), t)
-	pane.attachmentDialog(c.Key("secondary-attachment-dialog"), t)
 }
+
 func (v *View) updateVisibleSessions() {
 	if v.Controller == nil {
 		return
@@ -317,6 +385,7 @@ func (v *View) focusedSessionID() string {
 	}
 	return v.Model.SessionID
 }
+
 func (v *View) sessionOutputAnimating(id string) bool {
 	if v.Model.SessionID == id && v.visibleOutputAnimating() {
 		return true
@@ -344,39 +413,41 @@ func (v *View) pruneHistoryCaches() {
 	}
 }
 
-func (v *View) secondaryPlaceholder(c *n.Context, t *n.Theme, switchPane bool) {
-	n.Column(c).Fill().Children(func() {
-		n.Row(c).FillWidth().Height(mainToolbarHeight).Padding(mainWindowTopInset, 18, mainToolbarBottomInset, 18).AlignItems(n.Center).Children(func() {
-			n.Text(c, "正在打开会话").FontSize(13).Grow(1)
-			if switchPane {
-				v.parallelSwitch(c, false)
-			}
-			if iconButton(c, queueRemoveIcon, "关闭并排会话").Clicked() {
+func (v *View) secondaryPlaceholder(_ *n.Theme, switchPane func() bool) {
+	n.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(mainToolbarHeight), style.Padding(mainWindowTopInset, 18, mainToolbarBottomInset, 18), style.Align(style.Center)).Children(func() {
+			n.Text("正在打开会话").Style(style.FontSize(13), style.Grow(1))
+			n.Show(switchPane, func() {
+				v.parallelSwitch(false)
+			})
+			iconButton(queueRemoveIcon, "关闭并排会话").OnClick(func() {
 				v.closeParallel()
-			}
+			})
 		})
-		n.Column(c).Grow(1).FillWidth().AlignItems(n.Center).Justify(n.Center).Gap(10).Children(func() {
-			n.Text(c, "等待所属设备的会话信息").FontSize(12).TextColor(t.TextMuted)
+		n.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+			n.Text("等待所属设备的会话信息").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			key := v.Model.WorkspaceConnection(v.Model.SecondaryWorkspaceID)
-			if ghost(c, "重试").Disabled(v.Controller == nil || key == "").Clicked() {
+			ghost("重试").Disabled(v.Controller == nil || key == "").OnClick(func() {
 				v.Controller.Do(app.Job{ConnectionID: key, Method: "$reconnect"})
-			}
+				v.Sync()
+			})
 		})
 	})
 }
 
-func (v *View) parallelSwitch(c *n.Context, toRight bool) {
+func (v *View) parallelSwitch(toRight bool) {
 	label := "切换到左侧会话"
 	if toRight {
 		label = "切换到右侧会话"
 	}
-	if iconButton(c, diffSwapIcon, label).Clicked() {
+	iconButton(diffSwapIcon, label).OnClick(func() {
 		v.setSecondaryFocus(toRight)
-	}
+	})
 }
 
 func (v *View) setSecondaryFocus(secondary bool) {
 	root := v.splitRoot()
 	root.Model.FocusSecondary = secondary
 	root.paneFocusVersion++
+	root.Sync()
 }

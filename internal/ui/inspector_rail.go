@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -101,7 +102,7 @@ func (v *View) unifiedInspectorViews(id string) ([]string, string) {
 	return visible, selected
 }
 
-func (v *View) inspectorTabDot(t *n.Theme, id, kind string) (n.Color, bool, bool) {
+func (v *View) inspectorTabDot(t *n.Theme, id, kind string) (s.Color, bool, bool) {
 	detail := v.Model.Details[id]
 	state := v.changesFor(id)
 	switch kind {
@@ -139,12 +140,13 @@ func (v *View) inspectorTabDot(t *n.Theme, id, kind string) (n.Color, bool, bool
 			return c, true, false
 		}
 	}
-	return n.Color{}, false, false
+	return s.Color{}, false, false
 }
 
-func renderTabStatusDot(c *n.Context, key string, color n.Color, breathing bool) {
-	dot := n.Box(c.Key(key)).Absolute().Top(4).Right(4).Size(5, 5).PassThrough().Role(n.RoleNone)
-	started := *n.Local(dot, "breath", func() time.Time { return c.Now() })
+func renderTabStatusDot(key string, color s.Color, breathing bool) {
+	c := n.Current()
+	dot := n.Box().Key(key).Style(s.Position(s.Absolute), s.Top(4), s.Right(4), s.Width(5), s.Height(5)).PassThrough(true).Role(n.RoleNone)
+	started := c.Now()
 	reduce := c.Preferences().ReduceMotion
 	dot.Draw(func(p *n.Painter, r n.Rect) {
 		fill := color
@@ -171,19 +173,21 @@ func (v *View) floatingInspectorRailVisible(conversationWidth float32) bool {
 		!m.Inspectors[m.SessionID] && !m.InspectorRailHidden && conversationWidth >= 640
 }
 
+var (
+	colorFloatingRailSurface = s.LightDark(s.Hex("#ffffff").Alpha(.96), s.Hex("#1c1c20").Alpha(.92))
+	colorFloatingRailBorder  = s.LightDark(s.Hex("#e3e3e3").Alpha(.85), s.Hex("#343434").Alpha(.85))
+)
+
 // floatingInspectorRail renders the collapsed top-right vertical capsule rail.
 // During the open/close transition (0.01 < openProgress < 0.99), the capsule
 // shell smoothly dissolves while inspectorMorphOverlay flies each icon smoothly
 // between its vertical rail slot and its horizontal inspector header slot.
-func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress float32, panelWidth, conversationWidth float32) {
+func (v *View) floatingInspectorRail(t *n.Theme, openProgress float32, panelWidth, conversationWidth float32) {
+	c := n.Current()
 	id := v.Model.SessionID
 	if id == "" || v.devices || v.workspaceEditor != nil || v.parent != nil {
 		return
 	}
-	views, _ := v.unifiedInspectorViews(id)
-	// On very narrow windows where the composer reaches the right margin, auto-tuck
-	// the capsule rail to its compact edge handle so it never occludes right-edge buttons.
-	hidden := v.Model.InspectorRailHidden || conversationWidth < 640
 
 	reduce := c.Preferences().ReduceMotion
 	morphing := !reduce && openProgress > 0.01 && openProgress < 0.99
@@ -191,95 +195,113 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 	if openProgress > 0 {
 		shellVis = max(0, 1-openProgress*2.2)
 	}
-	hideTarget := float32(0)
-	if hidden {
-		hideTarget = 1
-	}
 
-	railSurface := t.Background.Alpha(.96)
-	railShadow := n.RGBA(0, 0, 0, .065)
-	shadowY, shadowBlur := float32(2), float32(8)
-	if t.Dark {
-		railSurface = n.Hex("#1c1c20").Alpha(.92)
-		railShadow = n.RGBA(0, 0, 0, .24)
-		shadowY, shadowBlur = 3, 8
-	}
-
-	railHost := n.Box(c.Key("inspector-floating-rail-host")).Absolute().Top(floatingRailEdgeInset).Right(floatingRailEdgeInset).Size(floatingRailWidth, 0).PassThrough()
-	hideProgress := railHost.AnimateTo("rail-hidden", hideTarget, motionAnimation(c, 200*time.Millisecond))
-
-	railAlpha := shellVis * (1 - hideProgress)
-	if railAlpha > 0.01 {
-		shiftX := 60 * hideProgress
-		if reduce {
-			shiftX = 0
+	hideProgress := n.AnimateTo(func() float32 {
+		v.signals().inspectorRev.Get()
+		// On very narrow windows where the composer reaches the right margin, auto-tuck
+		// the capsule rail to its compact edge handle so it never occludes right-edge buttons.
+		if v.Model.InspectorRailHidden || conversationWidth < 640 {
+			return 1
 		}
-		radius := 19 - 7*min(1, openProgress*2)
-		rail := n.Column(c.Key("inspector-floating-rail")).
-			Absolute().Top(floatingRailEdgeInset).Right(floatingRailEdgeInset).Width(floatingRailWidth).
-			Padding(6, 5).Gap(3).AlignItems(n.Center).
-			Radius(radius).Background(railSurface).Border(1, t.Border.Alpha(.85)).
-			Shadow(0, shadowY, shadowBlur, 0, railShadow).
-			Opacity(railAlpha).
-			Transform(n.Translation(shiftX, 0)).
-			Label("检查器悬浮入口")
-		n.Inert(rail, railAlpha < 0.5 || morphing)
-		rail.Children(func() {
-			for _, kind := range views {
-				kind := kind
-				label := unifiedInspectorName(kind)
-				dotColor, hasDot, breathing := v.inspectorTabDot(t, id, kind)
-				btn := control(c.Key("rail-btn:"+kind), 14).Size(28, 28).Radius(14).Label(label).Tooltip(label).TextColor(t.TextMuted)
-				if morphing {
-					// Shared morph overlay takes ownership of the flying icons during transition.
-					btn.Opacity(0)
-				}
-				btn.Children(func() {
-					n.Icon(c, unifiedInspectorIcon(kind)).Size(16, 16).Role(n.RoleNone)
-					if hasDot {
-						renderTabStatusDot(c, "rail-dot:"+kind, dotColor, breathing)
-					}
-				})
-				if btn.Clicked() {
-					v.selectUnifiedInspectorTab(id, kind)
-					v.Model.Inspectors[id] = true
-					if kind == "terminal" {
-						v.ensureEmbeddedTerminalOpen(id)
-					} else if kind == "artideck" {
-						v.refreshArtideckLibrary(id)
-					}
-				}
-			}
-			n.Column(c).Size(16, 1).Background(t.Border).MarginY(2)
-			hideBtn := control(c.Key("rail-hide-btn"), 14).Size(28, 28).Radius(14).Label("收起悬浮轨").Tooltip("收起悬浮轨").TextColor(t.TextMuted)
-			hideBtn.Children(func() {
-				n.Icon(c, railCollapseIcon).Size(16, 16).Role(n.RoleNone)
-			})
-			if hideBtn.Clicked() {
-				v.Model.InspectorRailHidden = true
-			}
-		})
+		return 0
+	}, motionAnimation(200*time.Millisecond))
+
+	railShadow := s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .065)}
+	if t.Dark {
+		railShadow = s.BoxShadow{X: 0, Y: 3, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .24)}
 	}
+	radius := 19 - 7*min(1, openProgress*2)
+
+	n.Show(func() bool {
+		return shellVis*(1-hideProgress.Get()) > 0.01
+	}, func() {
+		rail := n.Column().Key("inspector-floating-rail").Style(
+			s.Position(s.Absolute), s.Top(floatingRailEdgeInset), s.Right(floatingRailEdgeInset),
+			s.Width(floatingRailWidth), s.Padding(6, 5), s.Gap(3), s.Align(s.Center),
+			s.Radius(radius), s.Background(colorFloatingRailSurface),
+			s.BorderWidth(1), s.BorderColor(colorFloatingRailBorder),
+			s.Shadow(railShadow),
+			s.Opacity(func() float32 { return shellVis * (1 - hideProgress.Get()) }),
+			s.X(func() float32 {
+				if reduce {
+					return 0
+				}
+				return 60 * hideProgress.Get()
+			}),
+		).IgnoreInput(func() bool {
+			return shellVis*(1-hideProgress.Get()) < 0.5 || morphing
+		}).Label("检查器悬浮入口")
+		rail.Children(func() {
+			n.Dynamic(func() {
+				v.signals().inspectorRev.Get()
+				curTheme := c.Theme()
+				views, _ := v.unifiedInspectorViews(id)
+				for _, kind := range views {
+					kind := kind
+					label := unifiedInspectorName(kind)
+					dotColor, hasDot, breathing := v.inspectorTabDot(curTheme, id, kind)
+					btn := control(14).Key("rail-btn:"+kind).Style(
+						s.Width(28), s.Height(28), s.Radius(14), s.TextColor(s.Palette.TextMuted),
+					).Label(label).Tooltip(label)
+					if morphing {
+						btn.Style(s.Opacity(0))
+					}
+					btn.Children(func() {
+						n.Icon(unifiedInspectorIcon(kind)).Style(s.Width(16), s.Height(16)).Role(n.RoleNone)
+						if hasDot {
+							renderTabStatusDot("rail-dot:"+kind, dotColor, breathing)
+						}
+					})
+					btn.OnClick(func() {
+						v.selectUnifiedInspectorTab(id, kind)
+						v.Model.Inspectors[id] = true
+						if kind == "terminal" {
+							v.ensureEmbeddedTerminalOpen(id)
+						} else if kind == "artideck" {
+							v.refreshArtideckLibrary(id)
+						}
+						v.Sync()
+					})
+				}
+			})
+			n.Column().Style(s.Width(16), s.Height(1), s.Background(s.Palette.Border), s.Margin(2, 0, 2, 0))
+			hideBtn := control(14).Key("rail-hide").Style(s.Width(28), s.Height(28), s.Radius(14), s.TextColor(s.Palette.TextMuted)).Label("收起悬浮轨").Tooltip("收起悬浮轨")
+			hideBtn.Children(func() {
+				n.Icon(railCollapseIcon).Style(s.Width(16), s.Height(16)).Role(n.RoleNone)
+			})
+			hideBtn.OnClick(func() {
+				v.Model.InspectorRailHidden = true
+				v.Sync()
+			})
+		})
+	})
 
 	// Subtle edge restore handle when the floating rail is manually hidden and inspector is closed.
-	restoreAlpha := shellVis * hideProgress
-	if restoreAlpha > 0.01 {
-		edgeShift := 16 * (1 - restoreAlpha)
-		if reduce {
-			edgeShift = 0
-		}
-		edge := control(c.Key("rail-edge-restore"), 7).Absolute().Right(0).Top(160).Size(16, 46).
-			Radius(7).Background(railSurface).Border(1, t.Border).
-			Opacity(restoreAlpha).Transform(n.Translation(edgeShift, 0)).
-			Label("显示检查器悬浮轨").Tooltip("显示检查器悬浮轨").TextColor(t.TextMuted)
-		n.Inert(edge, restoreAlpha < 0.5)
+	n.Show(func() bool {
+		return shellVis*hideProgress.Get() > 0.01
+	}, func() {
+		edge := control(7).Key("rail-restore-edge").Style(
+			s.Position(s.Absolute), s.Right(0), s.Top(160), s.Width(16), s.Height(46), s.Radius(7),
+			s.Background(colorFloatingRailSurface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+			s.Opacity(func() float32 { return shellVis * hideProgress.Get() }),
+			s.TextColor(s.Palette.TextMuted),
+			s.X(func() float32 {
+				if reduce {
+					return 0
+				}
+				return 16 * (1 - shellVis*hideProgress.Get())
+			}),
+		).IgnoreInput(func() bool {
+			return shellVis*hideProgress.Get() < 0.5
+		}).Label("显示检查器悬浮轨").Tooltip("显示检查器悬浮轨")
 		edge.Children(func() {
-			n.Icon(c, railExpandEdgeIcon).Size(12, 12).Role(n.RoleNone)
+			n.Icon(railExpandEdgeIcon).Style(s.Width(12), s.Height(12)).Role(n.RoleNone)
 		})
-		if edge.Clicked() {
+		edge.OnClick(func() {
 			v.Model.InspectorRailHidden = false
-		}
-	}
+			v.Sync()
+		})
+	})
 }
 
 func unifiedInspectorHeaderMetrics(panelWidth float32, tabCount int) (leftPad, tabGap, actionGap float32) {
@@ -297,7 +319,8 @@ func unifiedInspectorHeaderMetrics(panelWidth float32, tabCount int) (leftPad, t
 // inspectorMorphOverlay renders the shared-element flying icons connecting the
 // vertical floating capsule rail (openProgress=0) directly to the horizontal
 // inspector header tab strip (openProgress=1) with zero jump at either endpoint.
-func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, windowWidth, panelWidth float32) {
+func (v *View) inspectorMorphOverlay(t *n.Theme, openProgress, windowWidth, panelWidth float32) {
+	c := n.Current()
 	if c.Preferences().ReduceMotion || openProgress <= 0.01 || openProgress >= 0.99 || v.Model.InspectorRailHidden {
 		return
 	}
@@ -316,7 +339,7 @@ func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, win
 	endBaseX := windowWidth - panelWidth + leftPad
 	endY := float32(mainWindowTopInset)
 
-	layer := n.Box(c.Key("inspector-morph-overlay")).Absolute().Left(0).Top(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone)
+	layer := n.Box().Key("inspector-morph-overlay").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone)
 	layer.Children(func() {
 		arc := float32(math.Sin(math.Pi * float64(p)))
 		for i, kind := range views {
@@ -334,19 +357,22 @@ func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, win
 			selected := kind == selectedKind
 			dotColor, hasDot, breathing := v.inspectorTabDot(t, id, kind)
 			radius := 14 - 8*p // 14 (circle in capsule) -> 6 (rounded square tab)
-			ink := t.TextMuted
+			ink := s.Palette.TextMuted
 			if selected {
-				ink = t.Text
+				ink = s.Palette.Text
 			}
-			chip := n.Box(c.Key("morph-icon:"+kind)).Absolute().Left(x).Top(y).Size(inspectorTabSize, inspectorTabSize).
-				Radius(radius).AlignItems(n.Center).Justify(n.Center).PassThrough().Role(n.RoleNone)
+			chip := n.Box().Key("morph-icon:"+kind).Style(
+				s.Position(s.Absolute), s.Left(x), s.Top(y),
+				s.Width(inspectorTabSize), s.Height(inspectorTabSize),
+				s.Radius(radius), s.Align(s.Center), s.Justify(s.Center),
+			).PassThrough(true).Role(n.RoleNone)
 			if selected {
-				chip.Background(t.SurfacePressed.Alpha(p))
+				chip.Style(s.Background(t.SurfacePressed.Alpha(p)))
 			}
 			chip.Children(func() {
-				n.Icon(c, unifiedInspectorIcon(kind)).Size(16, 16).TextColor(ink).Role(n.RoleNone)
+				n.Icon(unifiedInspectorIcon(kind)).Style(s.Width(16), s.Height(16), s.TextColor(ink)).Role(n.RoleNone)
 				if hasDot {
-					renderTabStatusDot(c, "morph-dot:"+kind, dotColor, breathing)
+					renderTabStatusDot("morph-dot:"+kind, dotColor, breathing)
 				}
 			})
 		}
@@ -360,34 +386,34 @@ func (v *View) selectUnifiedInspectorTab(id, kind string) {
 		Joined:   true,
 		Selected: kind,
 	}
+	v.signals().inspectorTab.Set(kind)
 }
 
 // unifiedInspector renders the single-group right sidebar (no upper/lower split),
 // preserving smooth drag-to-reorder icon tabs, active dots, temporary widen toggle,
 // and embedded workspace/remote terminal.
-func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, limit, available float32, openProgress float32) {
+func (v *View) unifiedInspector(t *n.Theme, drawer bool, width, limit, available float32, openProgress float32) {
+	c := n.Current()
 	id := v.Model.SessionID
 	state := v.changesFor(id)
-	detail := v.Model.Details[id]
-	plan := detail.Plan
-	works := visibleSessionWorks(detail, domain.SessionWorks(detail))
 	state.DockSeen = true
 
-	views, selectedKind := v.unifiedInspectorViews(id)
-	stageOpen := v.artideckStageOpen(id)
-	if selectedKind == "changes" || len(state.Files) == 0 {
+	_, initialSelected := v.unifiedInspectorViews(id)
+	if initialSelected == "changes" || len(state.Files) == 0 {
 		v.requestChanges(false)
-		c.After(3 * time.Second)
 	}
+	v.scheduleInspectorChangesPoll(c)
 
-	panel := n.Column(c.Key("unified-inspector:" + id)).Width(width).Shrink(0).FillHeight().Clip().Background(t.Background).Label("更改侧栏")
+	panel := n.Column().Key("unified-inspector:"+id).Style(
+		s.Width(width), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(s.Palette.Background),
+	).Label("更改侧栏")
 	if drawer {
-		panel.Width(width).Absolute().Right(0).Top(0).Bottom(0)
+		panel.Style(s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0))
 		if width < available-1 {
-			panel.Shadow(-4, 0, 14, 0, n.RGBA(0, 0, 0, .12))
+			panel.Style(s.Shadow(s.BoxShadow{X: -4, Y: 0, Blur: 14, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}))
 		}
 		if !v.splitRoot().resizingInspector {
-			panel.Transition(drawerMotion(c))
+			panel.Style(drawerMotionStyle())
 		}
 	}
 
@@ -397,207 +423,323 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 		contentOpacity = min(1, max(0, (openProgress-0.25)/0.75))
 	}
 
-	var nextLayout *app.InspectorLayout
+	dragState := n.NewSignal(inspectorTabDragState{})
+	draggingKind := n.NewSignal("")
+	ghostPos := n.NewSignal(n.Point{})
+
+	applyLayout := func(layout app.InspectorLayout) {
+		v.Model.InspectorLayout = layout
+		v.Sync()
+	}
+
 	panel.Children(func() {
 		// Unified icon-tab header bar aligned to exact mainWindowTopInset (8 DIP) matching
 		// the conversation toolbar top inset so buttons across both columns sit on the same line.
-		leftPad, tabGap, actionGap := unifiedInspectorHeaderMetrics(width, len(views))
-		header := n.Row(c.Key("unified-insp-header")).FillWidth().Height(40).
-			Padding(mainWindowTopInset, 12, 4, leftPad).Gap(0).AlignItems(n.Center).DragWindow()
-		dragged, over := n.DragOver[inspectorTabDrag](header)
-		dropped, released := n.Drop[inspectorTabDrag](header)
-		displayViews := views
-		reordering := over && dragged.session == id && slices.Contains(views, dragged.kind) && len(views) > 1
-		if reordering {
-			x, _, _ := header.PointerPosition()
-			displayViews = inspectorTabReorder(views, dragged.kind, inspectorTabInsertIndex(x-leftPad, len(views), true))
-		}
-		if released && dropped.session == id && slices.Contains(views, dropped.kind) && len(views) > 1 {
-			x, _, _ := header.PointerPosition()
-			idx := inspectorTabInsertIndex(x-leftPad, len(views), true)
-			displayViews = inspectorTabReorder(views, dropped.kind, idx)
-			before := inspectorTabBefore(views, dropped.kind, idx)
-			layout := app.ReorderUnifiedInspectorView(views, selectedKind, dropped.kind, before, false)
-			nextLayout = &layout
-		}
-		header.Children(func() {
-			selectedIdx := max(0, slices.Index(displayViews, selectedKind))
-			initialSelectedIdx := selectedIdx
-			tabs := n.TabsBase(c.Key("unified-tabs"), &selectedIdx, len(displayViews))
+		header := n.Row().Key("unified-insp-header").Style(
+			s.Width(s.Fill), s.Height(40),
+			s.Dynamic(func() s.Attr {
+				v.signals().inspectorRev.Get()
+				views, _ := v.unifiedInspectorViews(id)
+				leftPad, _, _ := unifiedInspectorHeaderMetrics(width, len(views))
+				return s.Padding(mainWindowTopInset, 12, 4, leftPad)
+			}),
+			s.Gap(0), s.Align(s.Center),
+		).DragWindow()
 
-			var dragGhost struct {
-				active bool
-				kind   string
-				x, y   float32
+		header.OnDragOver(func(d inspectorTabDrag, over bool) {
+			if d.session != id {
+				return
 			}
-			tabs.List.Gap(tabGap).Shrink(0).AlignItems(n.Center).Label("检查器标签").Children(func() {
-				if morphing {
-					tabs.List.Opacity(0)
+			if !over {
+				dragState.Set(inspectorTabDragState{})
+				return
+			}
+			cur := dragState.Peek()
+			cur.over = true
+			cur.kind = d.kind
+			dragState.Set(cur)
+		}).OnDragMove(func(d inspectorTabDrag, at n.Point) {
+			if d.session != id {
+				return
+			}
+			b := header.Bounds()
+			dragState.Set(inspectorTabDragState{over: true, kind: d.kind, x: at.X - b.X, y: at.Y - b.Y})
+			ghostPos.Set(n.Point{X: at.X - inspectorTabSize/2, Y: at.Y - inspectorTabSize/2})
+		}).OnDrop(func(d inspectorTabDrag, at n.Point) {
+			dragState.Set(inspectorTabDragState{})
+			if d.session != id {
+				return
+			}
+			views, selectedKind := v.unifiedInspectorViews(id)
+			if !slices.Contains(views, d.kind) || len(views) <= 1 {
+				return
+			}
+			leftPad, _, _ := unifiedInspectorHeaderMetrics(width, len(views))
+			b := header.Bounds()
+			idx := inspectorTabInsertIndex(at.X-b.X-leftPad, len(views), true)
+			before := inspectorTabBefore(views, d.kind, idx)
+			applyLayout(app.ReorderUnifiedInspectorView(views, selectedKind, d.kind, before, false))
+		})
+
+		header.Children(func() {
+			n.Dynamic(func() {
+				v.signals().inspectorRev.Get()
+				v.signals().inspectorTab.Get()
+				curTheme := c.Theme()
+				views, selectedKind := v.unifiedInspectorViews(id)
+				stageOpen := v.artideckStageOpen(id)
+				leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(width, len(views))
+
+				st := dragState.Get()
+				displayViews := views
+				if st.over && slices.Contains(views, st.kind) && len(views) > 1 {
+					displayViews = inspectorTabReorder(views, st.kind, inspectorTabInsertIndex(st.x-leftPad, len(views), true))
 				}
-				for i, kind := range displayViews {
-					kind := kind
-					label := unifiedInspectorName(kind)
-					dotColor, hasDot, breathing := v.inspectorTabDot(t, id, kind)
-					c.Key("unified-tab:" + kind)
-					btn := controlFeedback(c, tabs.Tab(i).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).
-						Label(label).Tooltip(label), 6).
-						Drag(inspectorTabDrag{id, kind}).
-						Transition(n.ElementTransition{Position: true, Colors: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut})
-					v.restoreInspectorTabFocus(btn, kind)
-					ink := t.TextMuted
-					if kind == selectedKind {
-						btn.Background(t.SurfacePressed)
-						ink = t.Text
-					}
-					btn.ContextMenu(func(menu *n.Menu) {
-						idx := slices.Index(views, kind)
-						if menu.Item("左移一位").Disabled(idx <= 0).Chosen() {
-							layout := app.ReorderUnifiedInspectorView(views, selectedKind, kind, views[idx-1], false)
-							nextLayout = &layout
+
+				selectedIdxSig := n.NewSignal(max(0, slices.Index(displayViews, selectedKind)))
+				n.Watch(selectedIdxSig.Get, func(idx, _ int) {
+					if idx >= 0 && idx < len(displayViews) && displayViews[idx] != selectedKind {
+						nextKind := displayViews[idx]
+						if stageOpen && nextKind != "artideck" {
+							v.splitRoot().inspectorWide = false
 						}
-						if menu.Item("右移一位").Disabled(idx < 0 || idx >= len(views)-1).Chosen() {
-							before := ""
-							if idx+2 < len(views) {
-								before = views[idx+2]
+						if nextKind == "terminal" {
+							v.ensureEmbeddedTerminalOpen(id)
+						} else if nextKind == "artideck" {
+							v.refreshArtideckLibrary(id)
+						}
+						applyLayout(app.InspectorLayout{
+							Groups:   []app.InspectorGroup{{Views: views, Selected: nextKind}},
+							Joined:   true,
+							Selected: nextKind,
+						})
+					}
+				})
+
+				tabs := n.TabsBase(selectedIdxSig)
+				tabs.List.Key("unified-tabs").Style(s.Gap(tabGap), s.Shrink(0), s.Align(s.Center)).Label("检查器标签").Children(func() {
+					if morphing {
+						tabs.List.Style(s.Opacity(0))
+					}
+					for _, kind := range displayViews {
+						kind := kind
+						label := unifiedInspectorName(kind)
+						dotColor, hasDot, breathing := v.inspectorTabDot(curTheme, id, kind)
+						btn := controlFeedback(tabs.Tab().Key("unified-tab:"+kind), 6).Style(
+							s.Width(inspectorTabSize), s.Height(inspectorTabSize),
+							s.Align(s.Center), s.Justify(s.Center), s.Radius(6),
+							s.TextColor(s.Palette.TextMuted),
+							n.Animate(&n.Transition{Animation: motionAnimation(160 * time.Millisecond), Position: true, Colors: true}),
+							s.Dynamic(func() s.Attr {
+								if draggingKind.Get() == kind {
+									return s.Of(s.Opacity(.22), s.Cursor(s.CursorGrabbing))
+								}
+								if kind == selectedKind {
+									return s.Of(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text))
+								}
+								return s.Of()
+							}),
+						).Label(label).Tooltip(label).Drag(inspectorTabDrag{id, kind}).OnDragging(func(active bool) {
+							if active {
+								draggingKind.Set(kind)
+							} else if draggingKind.Peek() == kind {
+								draggingKind.Set("")
 							}
-							layout := app.ReorderUnifiedInspectorView(views, selectedKind, kind, before, false)
-							nextLayout = &layout
-						}
-					})
-					if btn.Dragging() {
-						btn.Opacity(.22).Cursor(n.CursorGrabbing)
-						hx, hy, _ := header.PointerPosition()
-						hb := header.Bounds()
-						dragGhost.active = true
-						dragGhost.kind = kind
-						dragGhost.x = hb.X + hx - inspectorTabSize/2
-						dragGhost.y = hb.Y + hy - inspectorTabSize/2
+						})
+						v.restoreInspectorTabFocus(btn, kind)
+						btn.ContextMenu(func(menu *n.Menu) {
+							idx := slices.Index(views, kind)
+							menu.Item("左移一位").Disabled(idx <= 0).OnClick(func() {
+								applyLayout(app.ReorderUnifiedInspectorView(views, selectedKind, kind, views[idx-1], false))
+							})
+							menu.Item("右移一位").Disabled(idx < 0 || idx >= len(views)-1).OnClick(func() {
+								before := ""
+								if idx+2 < len(views) {
+									before = views[idx+2]
+								}
+								applyLayout(app.ReorderUnifiedInspectorView(views, selectedKind, kind, before, false))
+							})
+						})
+						btn.Children(func() {
+							n.Icon(unifiedInspectorIcon(kind)).Style(s.Width(16), s.Height(16)).Role(n.RoleNone)
+							if hasDot {
+								renderTabStatusDot("utab-dot:"+kind, dotColor, breathing)
+							}
+						})
 					}
-					btn.Children(func() {
-						n.Icon(c, unifiedInspectorIcon(kind)).Size(16, 16).TextColor(ink).Role(n.RoleNone)
-						if hasDot {
-							renderTabStatusDot(c, "utab-dot:"+kind, dotColor, breathing)
-						}
-					})
-				}
+				})
 			})
-			if dragGhost.active {
+
+			n.DynamicOn(draggingKind.Get, func(ghostKind string) {
+				if ghostKind == "" {
+					return
+				}
 				scale := float32(1.05)
 				if c.Preferences().ReduceMotion {
 					scale = 1
 				}
-				ghostKind := dragGhost.kind
-				n.Overlay(c.Key("unified-tab-ghost:"+ghostKind), func() {
-					n.Column(c.Key("ghost-chip")).Absolute().Left(dragGhost.x).Top(dragGhost.y).
-						Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).
-						Radius(6).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 16, 0, n.RGBA(0, 0, 0, .18)).
-						Transform(n.Scaling(scale, scale)).IgnoreInput(true).PassThrough().
-						Transition(fadeMotion(c, 100*time.Millisecond)).
-						Children(func() { n.Icon(c, unifiedInspectorIcon(ghostKind)).Size(16, 16).TextColor(t.Text) })
+				n.Overlay(func() {
+					n.Column().Key("unified-tab-ghost:"+ghostKind).Style(
+						s.Position(s.Absolute),
+						s.Left(func() s.Length { return s.Px(ghostPos.Get().X) }),
+						s.Top(func() s.Length { return s.Px(ghostPos.Get().Y) }),
+						s.Width(inspectorTabSize), s.Height(inspectorTabSize),
+						s.Align(s.Center), s.Justify(s.Center), s.Radius(6),
+						s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+						s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: 0, Color: s.RGBA(0, 0, 0, .18)}),
+						s.Scale(scale),
+						fadeStyle(100*time.Millisecond),
+					).IgnoreInput(true).PassThrough(true).Children(func() {
+						n.Icon(unifiedInspectorIcon(ghostKind)).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Text))
+					})
 				})
-			}
-			if !reordering && !released && selectedIdx != initialSelectedIdx && selectedIdx >= 0 && selectedIdx < len(displayViews) && displayViews[selectedIdx] != selectedKind {
-				layout := app.InspectorLayout{
-					Groups:   []app.InspectorGroup{{Views: views, Selected: displayViews[selectedIdx]}},
-					Joined:   true,
-					Selected: displayViews[selectedIdx],
-				}
-				nextLayout = &layout
-				if stageOpen && displayViews[selectedIdx] != "artideck" {
-					v.splitRoot().inspectorWide = false
-				}
-				if displayViews[selectedIdx] == "terminal" {
-					v.ensureEmbeddedTerminalOpen(id)
-				}
-			}
-			n.Spacer(c).Grow(1)
-			n.Row(c.Key("insp-header-actions")).Gap(actionGap).Shrink(0).AlignItems(n.Center).Opacity(contentOpacity).Children(func() {
-				if selectedKind == "changes" || selectedKind == "files" {
-					refreshLabel := "刷新更改"
-					if selectedKind == "files" {
-						refreshLabel = "刷新文件树"
-					}
-					if iconButton(c.Key("insp-refresh"), refreshIcon, refreshLabel).Disabled(!v.Model.Connected).Clicked() {
-						if selectedKind == "files" {
+			})
+
+			n.Spacer().Style(s.Grow(1))
+			n.Row().Key("insp-header-actions").Style(
+				s.Dynamic(func() s.Attr {
+					v.signals().inspectorRev.Get()
+					views, _ := v.unifiedInspectorViews(id)
+					_, _, actionGap := unifiedInspectorHeaderMetrics(width, len(views))
+					return s.Gap(actionGap)
+				}),
+				s.NoShrink(true), s.Align(s.Center), s.Opacity(contentOpacity),
+			).Children(func() {
+				n.Show(func() bool {
+					v.signals().inspectorTab.Get()
+					v.signals().inspectorRev.Get()
+					_, sel := v.unifiedInspectorViews(id)
+					return sel == "changes" || sel == "files"
+				}, func() {
+					iconButton(refreshIcon, "刷新更改").Key("insp-refresh").Label(func() string {
+						v.signals().inspectorTab.Get()
+						_, sel := v.unifiedInspectorViews(id)
+						if sel == "files" {
+							return "刷新文件树"
+						}
+						return "刷新更改"
+					}).Tooltip(func() string {
+						v.signals().inspectorTab.Get()
+						_, sel := v.unifiedInspectorViews(id)
+						if sel == "files" {
+							return "刷新文件树"
+						}
+						return "刷新更改"
+					}).Disabled(func() bool {
+						v.signals().inspectorRev.Get()
+						return !v.Model.Connected
+					}).OnClick(func() {
+						_, sel := v.unifiedInspectorViews(id)
+						if sel == "files" {
 							fb := state.filesBrowser()
 							clear(fb.Dirs)
 							v.loadWorkspaceFilesDir(state, "", true)
 						}
 						v.refreshChanges()
+						v.Sync()
+					})
+				})
+				widenLabel := func() string {
+					v.signals().inspectorRev.Get()
+					if v.splitRoot().inspectorWide {
+						return "恢复默认宽度"
 					}
+					if v.artideckStageOpen(id) {
+						return "占满会话区"
+					}
+					return "临时放大宽度"
 				}
-				widenLabel := "临时放大宽度"
-				if stageOpen {
-					widenLabel = "占满会话区"
-				}
-				if v.splitRoot().inspectorWide {
-					widenLabel = "恢复默认宽度"
-				}
-				widenBtn := iconButton(c.Key("insp-widen"), inspectorWidenIcon, widenLabel)
-				if v.splitRoot().inspectorWide {
-					widenBtn.Background(t.SurfacePressed).TextColor(t.Text)
-				}
-				if widenBtn.Clicked() {
+				widenBtn := iconButton(inspectorWidenIcon, "临时放大宽度").Key("insp-widen").Label(widenLabel).Tooltip(widenLabel)
+				widenBtn.Style(s.Dynamic(func() s.Attr {
+					v.signals().inspectorRev.Get()
+					if v.splitRoot().inspectorWide {
+						return s.Of(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text))
+					}
+					return s.Of()
+				}))
+				widenBtn.OnClick(func() {
 					v.splitRoot().inspectorWide = !v.splitRoot().inspectorWide
-				}
-				if iconButton(c.Key("insp-close"), closeIcon, "关闭更改侧栏").Clicked() {
+					v.Sync()
+				})
+				iconButton(closeIcon, "关闭更改侧栏").Key("insp-close").OnClick(func() {
 					v.Model.Inspectors[id] = false
 					v.splitRoot().inspectorWide = false
-				}
+					v.Sync()
+				})
 			})
 		})
 
 		// Unified single-group body with smooth horizontal slide between views.
-		bodyWrap := n.Column(c.Key("unified-insp-body")).FillWidth().Grow(1).MinHeight(0).Opacity(contentOpacity)
+		bodyWrap := n.Column().Key("unified-insp-body").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Opacity(contentOpacity))
 		bodyWrap.Children(func() {
-			if !v.Model.Inspectors[id] {
-				return
-			}
-			index := max(0, slices.Index(views, selectedKind))
-			configurationTabPanel(c.Key("unified-tab-panel"), selectedKind, index, configurationPanelFill, func() {
-				switch selectedKind {
-				case "agents", "background":
-					v.sessionWorkBody(c, t, selectedKind, works, width)
-				case "terminal":
-					v.embeddedTerminalBody(c, t, id)
-				case "artideck":
-					v.artideckInspectorBody(c, t, id)
-				default:
-					var unused *app.InspectorLayout
-					v.inspectorPane(c, t, state, plan, "body-unified", selectedKind, nil, false, 0, width, &unused)
-				}
-			}, false)
+			n.Show(func() bool {
+				v.signals().inspectorOpen.Get()
+				v.signals().inspectorRev.Get()
+				return v.Model.Inspectors[id]
+			}, func() {
+				configurationTabPanel(func() (string, int) {
+					v.signals().inspectorTab.Get()
+					v.signals().inspectorRev.Get()
+					views, selectedKind := v.unifiedInspectorViews(id)
+					return selectedKind, max(0, slices.Index(views, selectedKind))
+				}, configurationPanelFill, func(selectedKind string) {
+					curTheme := c.Theme()
+					detail := v.Model.Details[id]
+					plan := detail.Plan
+					works := visibleSessionWorks(detail, domain.SessionWorks(detail))
+					switch selectedKind {
+					case "agents", "background":
+						v.sessionWorkBody(curTheme, selectedKind, works, width)
+					case "terminal":
+						v.embeddedTerminalBody(curTheme, id)
+					case "artideck":
+						v.artideckInspectorBody(curTheme, id)
+					default:
+						v.inspectorPane(curTheme, state, plan, "body-unified", selectedKind, nil, false, 0, width, nil)
+					}
+				}, false)
+			})
 		})
 
 		// Left border + draggable resize splitter.
-		n.Column(c).Width(1).Absolute().Left(0).Top(0).Bottom(0).Background(t.Border).PassThrough()
-		grip := n.Column(c.Key("inspector-resize")).Absolute().Left(0).Top(0).Bottom(0).Width(6).Cursor(n.CursorResizeEW).Focusable().Role(n.RoleSplitter).Label("调整右侧栏宽度")
-		dx, _, held := grip.Dragged()
-		v.splitRoot().resizingInspector = held
-		change := float32(0)
-		if held {
-			change = -dx
-		}
-		if grip.Shortcut(0, n.KeyLeft) {
-			change = 10
-		}
-		if grip.Shortcut(0, n.KeyRight) {
-			change = -10
-		}
-		if change != 0 {
+		n.Column().Style(s.Width(1), s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Background(s.Palette.Border)).PassThrough(true)
+		grip := n.Column().Key("inspector-resize").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(6), s.Cursor(s.CursorResizeEW)).Focusable().Role(n.RoleSplitter).Label("调整右侧栏宽度")
+		var dragStartX, dragStartW float32
+		applyResize := func(newW float32) {
 			v.splitRoot().inspectorWide = false
-			if stageOpen {
+			if v.artideckStageOpen(id) {
 				stageMinW := artideckStageMinWidth(available, limit)
-				v.artideckStageFor().stageWidth = min(max(width+change, stageMinW), limit)
+				v.artideckStageFor().stageWidth = min(max(newW, stageMinW), limit)
+				v.bump(v.signals().artideckRev, v.signals().inspectorRev)
 			} else {
-				v.Model.InspectorWidth = min(max(width+change, inspectorMinWidth), min(limit, inspectorMaxWidth))
+				v.Model.InspectorWidth = min(max(newW, inspectorMinWidth), min(limit, inspectorMaxWidth))
+				v.bump(v.signals().inspectorRev)
 			}
-			c.AnimationFrame()
+			v.Sync()
 		}
+		grip.OnPointer(func(ev n.PointerEvent) {
+			switch ev.Kind {
+			case n.PointerPress:
+				if ev.Button == 0 {
+					v.splitRoot().resizingInspector = true
+					dragStartX = ev.Window.X
+					dragStartW = width
+					v.bump(v.signals().inspectorRev)
+				}
+			case n.PointerMove:
+				if v.splitRoot().resizingInspector {
+					applyResize(dragStartW + (dragStartX - ev.Window.X))
+				}
+			case n.PointerRelease, n.PointerCancel:
+				if v.splitRoot().resizingInspector {
+					v.splitRoot().resizingInspector = false
+					v.bump(v.signals().inspectorRev)
+				}
+			}
+		}).OnShortcut(0, n.KeyLeft, func() {
+			applyResize(width + 10)
+		}).OnShortcut(0, n.KeyRight, func() {
+			applyResize(width - 10)
+		})
 	})
-
-	if nextLayout != nil {
-		v.Model.InspectorLayout = *nextLayout
-		c.AnimationFrame()
-	}
 }

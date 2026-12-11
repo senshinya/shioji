@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/conversationui"
@@ -60,183 +61,221 @@ func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
 	return toolDisclosureEase(position), active
 }
 
-// All custom native controls share one interruptible, neutral feedback layer.
-// It paints below content, preserving selected surfaces, glyph colors and layout.
-func control(c *n.Context, radius ...float32) n.Element {
+// Shared zero-binding interactive styles and transitions.
+var (
+	controlTransition = n.Animate(&n.Transition{
+		Animation: n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut},
+		Colors:    true,
+	})
+	controlFeedbackStyle = s.Of(
+		s.Hover(s.Background(colorControlHover)),
+		s.FocusVisible(s.Background(colorControlHover)),
+		s.Pressed(s.Background(colorControlPress)),
+		controlTransition,
+	)
+	primaryFeedbackStyle = s.Of(
+		s.Hover(s.Background(colorPrimaryHover)),
+		s.FocusVisible(s.Background(colorPrimaryHover)),
+		s.Pressed(s.Background(colorPrimaryPress)),
+		controlTransition,
+	)
+	fieldFeedbackStyle = s.Of(
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Hover(s.BorderColor(colorFieldHoverBorder)),
+		s.FocusWithin(s.BorderColor(colorFieldFocusBorder)),
+		controlTransition,
+	)
+	textFieldStyle = s.Of(
+		s.SelectionColor(colorEditorSelection),
+		s.Padding(4.5, 7.5),
+		s.Radius(6),
+		s.Background(s.Palette.Surface),
+		fieldFeedbackStyle,
+	)
+	popupMotionAttr = s.Of(
+		s.Enter(s.Scale(.92), s.Opacity(0)),
+		s.Exit(s.Scale(.96), s.Opacity(0)),
+		n.Animate(&n.Transition{
+			Animation:    n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut},
+			ExitDuration: 100 * time.Millisecond,
+			ExitEase:     n.EaseOut,
+			Pose:         true,
+			Opacity:      true,
+			Colors:       true,
+			Flip:         true,
+		}),
+	)
+	workspacePopupAttr = s.Of(
+		s.Enter(s.Collapse(true)),
+		s.Exit(s.Collapse(true)),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: 180 * time.Millisecond, Ease: n.EaseOut},
+			Size:      true,
+		}),
+	)
+	drawerMotionAttr = s.Of(
+		s.Enter(s.X(12), s.Opacity(0)),
+		s.Exit(s.X(12), s.Opacity(0)),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: 200 * time.Millisecond, Ease: n.EaseOut},
+			Position:  true,
+			Size:      true,
+			Pose:      true,
+			Opacity:   true,
+			Colors:    true,
+		}),
+	)
+)
+
+// All custom native controls share one interruptible, neutral feedback layer
+// expressed purely with MyGo 1.0 state styles and transitions (zero bindings).
+func control(radius ...float32) n.Element {
 	r := float32(6)
 	if len(radius) > 0 {
 		r = radius[0]
 	}
-	return controlFeedback(c, n.ButtonBase(c), r)
+	return controlFeedback(n.ButtonBase(), r)
 }
 
-func controlFeedback(c *n.Context, e n.Element, radius float32, primary ...bool) n.Element {
-	alpha := float32(0)
-	if e.Hovered() || e.FocusVisible() {
-		alpha = .055
-	}
-	if e.Pressed() {
-		alpha = .11
-	}
-	shade := n.RGBA(0, 0, 0, alpha)
-	if c.Theme().Dark {
-		shade = n.RGBA(255, 255, 255, alpha)
-	}
+func controlFeedback(e n.Element, radius float32, primary ...bool) n.Element {
 	if len(primary) > 0 && primary[0] {
-		ink := c.Theme().AccentText
-		shade = n.RGBA(ink.R, ink.G, ink.B, alpha)
+		return e.Style(s.Radius(radius), primaryFeedbackStyle)
 	}
-	color := e.AnimateColor("control-feedback", shade, motionAnimation(c, 120*time.Millisecond))
-	return e.Draw(func(p *n.Painter, r n.Rect) {
-		// An exit snapshot can paint after this frame-scoped control expires.
-		if e.Valid() && !e.IsDisabled() {
-			p.Fill(r, color, radius)
-		}
-	})
+	return e.Style(s.Radius(radius), controlFeedbackStyle)
 }
 
-func textHoverColor(c *n.Context, e n.Element, rest n.Color) n.Color {
-	return namedTextHoverColor(c, e, "text-hover", rest)
+func textHoverStyle(rest s.Color) s.Attr {
+	return s.Of(
+		s.TextColor(rest),
+		s.Hover(s.TextColor(s.Palette.Text)),
+		s.FocusVisible(s.TextColor(s.Palette.Text)),
+		s.Pressed(s.TextColor(s.Palette.Text)),
+		controlTransition,
+	)
 }
 
-func namedTextHoverColor(c *n.Context, e n.Element, key string, rest n.Color) n.Color {
-	target := rest
-	if e.Hovered() || e.FocusVisible() || e.Pressed() {
-		target = c.Theme().Text
-	}
-	return e.AnimateColor(key, target, motionAnimation(c, 120*time.Millisecond))
-}
-
-func motionAnimation(c *n.Context, duration time.Duration) n.Animation {
-	if c.Preferences().ReduceMotion {
+func motionAnimation(duration time.Duration) n.Animation {
+	if c := n.Current(); c != nil && c.Preferences().ReduceMotion {
 		duration = min(duration, 60*time.Millisecond)
 	}
 	return n.Animation{Duration: duration, Ease: n.EaseOut}
 }
 
-func nonMotionAnimation(c *n.Context, duration time.Duration) n.Animation {
-	if c.Preferences().ReduceMotion {
+func nonMotionAnimation(duration time.Duration) n.Animation {
+	if c := n.Current(); c != nil && c.Preferences().ReduceMotion {
 		duration = min(duration, 100*time.Millisecond)
 	}
 	return n.Animation{Duration: duration, Ease: n.EaseOut, NonMotion: true}
 }
 
-func liftFadeMotion(c *n.Context, enterDur, exitDur time.Duration, enterY, exitY float32) n.ElementTransition {
-	if c.Preferences().ReduceMotion {
-		d := min(enterDur, 60*time.Millisecond)
-		return n.ElementTransition{
-			Duration:     d,
-			ExitDuration: d,
-			Ease:         n.EaseOut,
+func liftFadeStyle(enterDur, exitDur time.Duration, enterY, exitY float32) s.Attr {
+	return s.Of(
+		s.Enter(s.Y(enterY), s.Opacity(0)),
+		s.Exit(s.Y(exitY), s.Opacity(0)),
+		n.Animate(&n.Transition{
+			Animation:    n.Animation{Duration: enterDur, Ease: n.EaseOut},
+			ExitDuration: exitDur,
+			ExitEase:     n.EaseOut,
+			Pose:         true,
+			Opacity:      true,
 			Colors:       true,
-			Enter:        &n.Motion{Opacity: 0},
-			Exit:         &n.Motion{Opacity: 0},
-		}
-	}
-	return n.ElementTransition{
-		Duration:     enterDur,
-		ExitDuration: exitDur,
-		Ease:         n.EaseOut,
-		ExitEase:     n.EaseOut,
-		Colors:       true,
-		Enter:        &n.Motion{Y: enterY, Opacity: 0},
-		Exit:         &n.Motion{Y: exitY, Opacity: 0},
-	}
+		}),
+	)
 }
 
-func fadeMotion(c *n.Context, duration time.Duration) n.ElementTransition {
-	a := motionAnimation(c, duration)
-	return n.ElementTransition{Duration: a.Duration, Ease: a.Ease, Colors: true, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}}
+func fadeStyle(duration time.Duration) s.Attr {
+	return s.Of(
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: duration, Ease: n.EaseOut},
+			Opacity:   true,
+			Colors:    true,
+		}),
+	)
 }
 
-func popupMotion(c *n.Context) n.ElementTransition {
-	a := motionAnimation(c, 120*time.Millisecond)
-	exitDur := 100 * time.Millisecond
-	enter, exit := n.Motion{Scale: .92}, n.Motion{Scale: .96}
-	if c.Preferences().ReduceMotion {
-		enter.Scale, exit.Scale = 1, 1
-		exitDur = a.Duration
-	}
-	return n.ElementTransition{Duration: a.Duration, ExitDuration: exitDur, Ease: a.Ease, Colors: true, AnchorOrigin: true, Enter: &enter, Exit: &exit}
-}
-
-func popover(c *n.Context, trigger n.Element, open *bool, build func(n.Element)) n.Element {
-	panel := n.PopoverBase(c, trigger, open, func(panel n.Element) {
-		panel.Transition(popupMotion(c))
-		build(panel)
-	})
-	if panel.Dismissed() {
-		trigger.Focus()
-	}
-	if open != nil && *open {
-		notePopupOpen(c)
-	}
-	return panel
+func popupMotionStyle() s.Attr {
+	return popupMotionAttr
 }
 
 // Reveal the directory menu downward from its top edge. Its contents retain
 // their final layout and opacity while the actual panel height opens/closes.
-func workspacePopupMotion(c *n.Context) n.ElementTransition {
-	if c.Preferences().ReduceMotion {
-		return n.ElementTransition{Duration: -1}
-	}
-	pose := n.Motion{Collapse: true, Opacity: 1}
-	return n.ElementTransition{Duration: 180 * time.Millisecond, Ease: n.EaseOut, Size: true, Enter: &pose, Exit: &pose}
+func workspacePopupStyle() s.Attr {
+	return workspacePopupAttr
 }
 
-func disclosureMotion(c *n.Context, duration time.Duration) n.ElementTransition {
-	a := motionAnimation(c, duration)
-	pose := n.Motion{Collapse: !c.Preferences().ReduceMotion}
-	return n.ElementTransition{Duration: a.Duration, Ease: a.Ease, Size: !c.Preferences().ReduceMotion, Colors: true, Enter: &pose, Exit: &pose}
+func disclosureStyle(duration time.Duration) s.Attr {
+	return s.Of(
+		s.Enter(s.Collapse(true), s.Opacity(0)),
+		s.Exit(s.Collapse(true), s.Opacity(0)),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: duration, Ease: n.EaseOut},
+			Size:      true,
+			Opacity:   true,
+			Colors:    true,
+		}),
+	)
 }
 
-func drawerMotion(c *n.Context) n.ElementTransition {
-	a := motionAnimation(c, 200*time.Millisecond)
-	pose := n.Motion{X: 12}
-	if c.Preferences().ReduceMotion {
-		pose.X = 0
-	}
-	return n.ElementTransition{Duration: a.Duration, Ease: a.Ease, Position: !c.Preferences().ReduceMotion, Size: !c.Preferences().ReduceMotion, Colors: true, Enter: &pose, Exit: &pose}
+func drawerMotionStyle() s.Attr {
+	return drawerMotionAttr
 }
 
-func columnMotion(c *n.Context, width float32) n.ElementTransition {
-	motion := disclosureMotion(c, 200*time.Millisecond)
-	if !c.Preferences().ReduceMotion {
-		motion.Position = true
-		motion.Enter.X, motion.Exit.X = width, width
-	}
-	return motion
+func columnMotionStyle(width float32) s.Attr {
+	return s.Of(
+		s.Enter(s.Collapse(true), s.X(width), s.Opacity(0)),
+		s.Exit(s.Collapse(true), s.X(width), s.Opacity(0)),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: 200 * time.Millisecond, Ease: n.EaseOut},
+			Position:  true,
+			Size:      true,
+			Pose:      true,
+			Opacity:   true,
+			Colors:    true,
+		}),
+	)
 }
 
-func fieldFeedback(c *n.Context, e n.Element) n.Element {
-	border := c.Theme().Border
-	if e.Hovered() {
-		border = border.Mix(c.Theme().TextMuted, .3)
-	}
-	if e.FocusWithin() {
-		border = border.Mix(c.Theme().TextMuted, .55)
-	}
-	return e.Border(1, e.AnimateColor("field-border", border, motionAnimation(c, 120*time.Millisecond)))
+func popover(trigger n.Element, open *n.Signal[bool], build func(n.Element), place ...n.Placement) {
+	trackPopupOpen(open)
+	n.Watch(open.Get, func(on, was bool) {
+		if was && !on && trigger.Valid() {
+			trigger.Focus()
+		}
+	})
+	n.PopoverBase(trigger, open, func(panel n.Element) {
+		panel.Style(popupMotionStyle())
+		build(panel)
+	}, place...)
 }
 
-func textField(c *n.Context, value *string) n.Element {
-	t := c.Theme()
-	return fieldFeedback(c, n.TextInputBase(c, value).SelectionColor(editorSelection(t)).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border))
+func fieldFeedback(e n.Element) n.Element {
+	return e.Style(fieldFeedbackStyle)
+}
+
+// textField returns a styled *n.TextInputElement so callers can chain
+// .Placeholder(...), .OnSubmit(...), .Password(...) before .Style(...).
+func textField(value *n.Signal[string]) *n.TextInputElement {
+	ed := n.TextInputBase(value)
+	ed.Style(textFieldStyle)
+	return ed
 }
 
 type activityPulseKey struct{}
 
-func statusDot(c *n.Context, label string, font n.Font, color n.Color, pulse bool, phase ...time.Time) n.Element {
-	return statusDotSize(c, label, font, color, 6, pulse, phase...)
+func statusDot(label string, font n.Font, color s.Color, pulse bool, phase ...time.Time) n.Element {
+	return statusDotSize(label, font, color, 6, pulse, phase...)
 }
-func statusDotSize(c *n.Context, label string, font n.Font, color n.Color, size float32, pulse bool, phase ...time.Time) n.Element {
+
+func statusDotSize(label string, font n.Font, color s.Color, size float32, pulse bool, phase ...time.Time) n.Element {
 	m := inlineFontMetrics(label, font)
 	var started time.Time
 	if len(phase) > 0 {
 		started = phase[0]
 	}
 	dot := conversationui.IndicatorDot(
-		c,
 		font,
 		conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
 		size,
@@ -256,24 +295,31 @@ func statusDotSize(c *n.Context, label string, font n.Font, color n.Color, size 
 	return dot
 }
 
-func animationPointer(c *n.Context, duration time.Duration) *n.Animation {
-	a := motionAnimation(c, duration)
+func animationPointer(duration time.Duration) *n.Animation {
+	a := motionAnimation(duration)
 	return &a
 }
 
 // Animate the real height, not just painted bounds. Initial history mounts at
 // its measured height; subsequent changes and visibility use that same clock.
-func animatedContentHeight(c *n.Context, frame n.Element, visible bool, duration time.Duration, build func() float32) {
-	conversationui.AnimatedContentHeight(c, frame, visible, visible, duration, build)
+func animatedContentHeight(frame n.Element, visible func() bool, duration time.Duration, build func()) *conversationui.ContentHeight {
+	initial := true
+	if visible != nil {
+		initial = n.Untrack(visible)
+	}
+	return conversationui.AnimatedContentHeight(frame, visible, initial, duration, build)
 }
 
-// Transcript content owns its height animation. The list must apply that
-// movement directly rather than add a second live-output follow animation.
-func (v *View) transcriptContentHeight(c *n.Context, frame n.Element, visible, initiallyVisible bool, duration time.Duration, build func() float32) {
-	delta := conversationui.AnimatedContentHeight(c, frame, visible, initiallyVisible, duration, build)
-	if delta != 0 {
-		if list := v.lists[v.Model.SessionID]; list != nil {
-			list.FollowAnimation = nil
+// Transcript content owns its height animation. Callers may attach .OnDelta(...)
+// on the returned *conversationui.ContentHeight to coordinate scroll follow.
+func (v *View) transcriptContentHeight(frame n.Element, visible func() bool, initiallyVisible bool, duration time.Duration, build func()) *conversationui.ContentHeight {
+	ch := conversationui.AnimatedContentHeight(frame, visible, initiallyVisible, duration, build)
+	ch.OnDelta(func(delta float32) {
+		if delta != 0 {
+			if list := v.lists[v.Model.SessionID]; list != nil {
+				list.ClearFollowAnimation()
+			}
 		}
-	}
+	})
+	return ch
 }

@@ -30,6 +30,14 @@ type historyRestartMotion struct {
 	anchor          historyAnchorPhase
 	item            domain.Item
 	source          domain.SessionDetail
+	tickCancel      func()
+}
+
+func (m *historyRestartMotion) clearTick() {
+	if m != nil && m.tickCancel != nil {
+		m.tickCancel()
+		m.tickCancel = nil
+	}
 }
 
 type historyExitPhase uint8
@@ -131,7 +139,7 @@ func (v *View) beginHistoryMotion(in domain.HistoryChange) {
 	if v.reduceMotion {
 		v.dispatchHistoryRestart()
 	} else {
-		v.services.Invalidate()
+		v.Sync()
 	}
 }
 
@@ -152,7 +160,7 @@ func (v *View) historyBridgeRows(rows []transcriptRow) []transcriptRow {
 
 // The local exit precedes worker acceptance and turn creation. Show the same
 // running footer through that gap without manufacturing an authoritative turn.
-func (v *View) historyRunningRows(c *n.Context, rows []transcriptRow, turns map[string]domain.Turn) []transcriptRow {
+func (v *View) historyRunningRows(rows []transcriptRow, turns map[string]domain.Turn) []transcriptRow {
 	m := v.historyExit
 	if m == nil || !m.in.Restart || v.Model.SessionID != m.in.SessionID || m.phase == historyExiting {
 		return rows
@@ -161,7 +169,7 @@ func (v *View) historyRunningRows(c *n.Context, rows []transcriptRow, turns map[
 	for _, row := range rows {
 		if row.footer != "" && row.replyBefore == nil {
 			if _, original := m.turns[row.footer]; !original {
-				v.retainHistoryRunningFooter(c, m, turns[row.footer])
+				v.retainHistoryRunningFooter(m, turns[row.footer])
 				return rows
 			}
 		}
@@ -177,7 +185,8 @@ func (v *View) historyRunningRows(c *n.Context, rows []transcriptRow, turns map[
 
 // syncHistoryExit runs before transcript projection. Transfer identity there
 // too, before it retires the local motion and ordinary arrival tracking resumes.
-func (v *View) retainHistoryRunningFooter(c *n.Context, m *historyRestartMotion, turn domain.Turn) {
+func (v *View) retainHistoryRunningFooter(m *historyRestartMotion, turn domain.Turn) {
+	c := n.Current()
 	arrivals := v.toolArrivals
 	if arrivals == nil || arrivals.session != m.in.SessionID {
 		return
@@ -197,7 +206,7 @@ func (v *View) retainHistoryRunningFooter(c *n.Context, m *historyRestartMotion,
 	// on screen to the new turn so later indicator hosts inherit it too.
 	v.indicatorState.SyncTurn(v.Model.SessionID, v.Model.ConnectionEpoch, turn.ID, &m.visualPhase, c.Now())
 	v.indicatorState.VisualPhase = m.visualPhase
-	progress := v.progressFor(c, turn)
+	progress := v.progressFor(turn)
 	origin := v.historyRowBounds[key]
 	if !v.reduceMotion && origin.Y > 0 && slices.ContainsFunc(v.Model.Details[m.in.SessionID].Items, func(item domain.Item) bool {
 		return item.TurnID == turn.ID && item.Kind == "assistant" && !domain.HistorySpacer(item)
@@ -209,7 +218,8 @@ func (v *View) retainHistoryRunningFooter(c *n.Context, m *historyRestartMotion,
 	}
 }
 
-func (v *View) anchorHistoryRows(c *n.Context, state *n.ListState, rows []transcriptRow) {
+func (v *View) anchorHistoryRows(state *transcriptList, rows []transcriptRow) {
+	c := n.Current()
 	m := v.historyExit
 	if m == nil {
 		return
@@ -350,7 +360,8 @@ func (v *View) seedHistoryFork(op domain.HistoryOperation) {
 	m.Details[op.Session.ID] = detail
 }
 
-func (v *View) syncHistoryExit(c *n.Context) {
+func (v *View) syncHistoryExit() {
+	c := n.Current()
 	motion := v.historyExit
 	if motion == nil {
 		return
@@ -400,7 +411,7 @@ func (v *View) syncHistoryExit(c *n.Context) {
 				}
 				for _, item := range detail.Items {
 					if item.TurnID == turn.ID && !domain.HistorySpacer(item) {
-						v.retainHistoryRunningFooter(c, motion, turn)
+						v.retainHistoryRunningFooter(motion, turn)
 						finished = true
 						break
 					}
@@ -419,11 +430,25 @@ func (v *View) syncHistoryExit(c *n.Context) {
 		v.dispatchHistoryRestart()
 		return
 	}
+	sid := motion.in.SessionID
+	scheduleTick := func(d time.Duration) {
+		if motion.tickCancel != nil {
+			return
+		}
+		if d < time.Millisecond {
+			d = 16 * time.Millisecond
+		}
+		motion.tickCancel = c.After(d, func() {
+			motion.tickCancel = nil
+			v.bump(v.transcriptRev(sid))
+		})
+	}
 	if !motion.in.Restart {
-		if c.Now().Sub(motion.started) >= historyForkFadeDuration {
+		if rem := historyForkFadeDuration - c.Now().Sub(motion.started); rem <= 0 {
+			motion.clearTick()
 			v.dispatchHistoryRestart()
 		} else {
-			c.AnimationFrame()
+			scheduleTick(rem)
 		}
 		return
 	}
@@ -438,11 +463,12 @@ func (v *View) syncHistoryExit(c *n.Context) {
 		}
 	case historyCollapsing:
 		if c.Now().Sub(motion.collapseStarted) >= historyCollapseDuration {
+			motion.clearTick()
 			v.dispatchHistoryRestart()
 		}
 	}
 	if motion.phase < historyDispatched {
-		c.AnimationFrame()
+		scheduleTick(16 * time.Millisecond)
 	}
 }
 
@@ -484,38 +510,59 @@ func (v *View) historySuffixRow(row transcriptRow) bool {
 	return m.turns[row.item.TurnID]
 }
 
-func (v *View) historySuffixPose(c *n.Context, content n.Element, row transcriptRow) {
+func (v *View) historySuffixPose(content n.Element, row transcriptRow) {
+	c := n.Current()
 	if !v.historySuffixRow(row) {
 		return
 	}
+	motion := v.historyExit
 	content.IgnoreInput(true)
-	elapsed := c.Now().Sub(v.historyExit.started)
-	if !v.historyExit.in.Restart {
-		p := min(float32(elapsed)/float32(historyForkFadeDuration), 1)
-		content.Opacity(1 - n.EaseOut(max(p, 0)))
-		if p < 1 {
-			c.AnimationFrame()
+	elapsed := c.Now().Sub(motion.started)
+	if !motion.in.Restart {
+		alpha := n.NewSignal(1 - n.EaseOut(max(0, min(float32(elapsed)/float32(historyForkFadeDuration), 1))))
+		content.Style(n.LiveOpacity(alpha.Get))
+		if elapsed < historyForkFadeDuration {
+			n.OnFrame(func(f n.Frame) bool {
+				p := min(float32(f.Now.Sub(motion.started))/float32(historyForkFadeDuration), 1)
+				alpha.Set(1 - n.EaseOut(max(p, 0)))
+				return p < 1
+			})
 		}
 		return
 	}
 	if v.reduceMotion || elapsed >= historyShatterDuration {
-		content.Opacity(0)
+		content.Style(n.LiveOpacity(float32(0)))
 		return
 	}
 	progress := float32(elapsed) / float32(historyShatterDuration)
 	if bounds, ok := v.historyRowBounds[row.key]; ok && bounds.W > 0 && bounds.H > 0 && !conversationui.HistoryShatterFits(bounds.W, bounds.H, 2) {
-		content.Opacity(1 - n.EaseOut(max(0, min(1, progress))))
+		alpha := n.NewSignal(1 - n.EaseOut(max(0, min(1, progress))))
+		content.Style(n.LiveOpacity(alpha.Get))
+		n.OnFrame(func(f n.Frame) bool {
+			p := float32(f.Now.Sub(motion.started)) / float32(historyShatterDuration)
+			alpha.Set(1 - n.EaseOut(max(0, min(1, p))))
+			return p < 1
+		})
 	} else {
 		seed := uint32(2166136261)
 		for _, b := range row.key {
 			seed = (seed ^ uint32(b)) * 16777619
 		}
 		content.Effect(historyShatter{progress: progress, seed: seed})
+		n.OnFrame(func(f n.Frame) bool {
+			p := float32(f.Now.Sub(motion.started)) / float32(historyShatterDuration)
+			if p >= 1 {
+				content.Effect(historyShatter{progress: 1, seed: seed})
+				return false
+			}
+			content.Effect(historyShatter{progress: p, seed: seed})
+			return true
+		})
 	}
-	c.AnimationFrame()
 }
 
-func (v *View) historySuffixReveals(c *n.Context, state *n.ListState, rows []transcriptRow) {
+func (v *View) historySuffixReveals(state *transcriptList, rows []transcriptRow) {
+	c := n.Current()
 	if v.historyExit == nil || !v.historyExit.in.Restart || v.historyExit.in.SessionID != v.Model.SessionID {
 		return
 	}
@@ -529,15 +576,22 @@ func (v *View) historySuffixReveals(c *n.Context, state *n.ListState, rows []tra
 	if p <= 0 {
 		return
 	}
+	var reveals []n.ListReveal
+	if state != nil && state.reveals != nil {
+		reveals = append(reveals, state.reveals.Peek()...)
+	}
 	for i, row := range rows {
 		if !v.historySuffixRow(row) {
 			continue
 		}
-		if len(state.Reveals) > 0 && state.Reveals[len(state.Reveals)-1].End == i+1 {
-			state.Reveals[len(state.Reveals)-1].End = i + 2
+		if len(reveals) > 0 && reveals[len(reveals)-1].End == i+1 {
+			reveals[len(reveals)-1].End = i + 2
 		} else {
-			state.Reveals = append(state.Reveals, n.ListReveal{First: i + 1, End: i + 2, Progress: 1 - composerDescentEase(min(p, 1))})
+			reveals = append(reveals, n.ListReveal{First: i + 1, End: i + 2, Progress: 1 - composerDescentEase(min(p, 1))})
 		}
+	}
+	if state != nil {
+		state.SetReveals(reveals)
 	}
 }
 

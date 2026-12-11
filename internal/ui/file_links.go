@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -29,7 +30,6 @@ type fileLinkState struct {
 	cancel                                 context.CancelFunc
 	bytes, total                           atomic.Int64
 	result                                 *app.LinkedFile
-	services                               n.Services
 	position                               fileLinkPosition
 }
 
@@ -57,34 +57,37 @@ func (v *View) fileLinkCurrent(s *fileLinkState) bool {
 	}
 	return v.fileLink == s && v.Model.SessionID == s.session && v.Model.ConnectionEpoch == s.epoch && v.Model.Details[s.session].Session.WorkspaceID == s.workspace
 }
-func (v *View) bindMarkdownLinks(c *n.Context, options *markdown.Options) {
-	bindMermaid(c, options, &v.mermaid, v.Model.SessionID+"|"+v.Model.ConnectionEpoch, true)
-	services := c.Services()
+func (v *View) bindMarkdownLinks(options *markdown.Options) {
+	c := n.Current()
+	bindMermaid(options, &v.mermaid, v.Model.SessionID+"|"+v.Model.ConnectionEpoch, true)
 	source := v.Model.Details[v.Model.SessionID].Session
 	v.bindMarkdownImages(options, source)
-	options.LinkContextMenu = v.forwardLinkMenu(c, source)
+	anchorSig := n.NewSignal("")
+	options.Anchor = anchorSig.Get
+	options.LinkMenu = v.forwardLinkMenu(source)
 	options.OnLink = func(dest string) {
 		if v.tryOpenArtideckLink(dest) {
-			services.Invalidate()
+			v.Sync()
 			return
 		}
 		if n.SafeToOpen(dest) {
-			services.OpenURL(dest)
+			c.OpenURL(dest)
 			return
 		}
 		if strings.HasPrefix(dest, "#") {
-			options.Anchor = dest
-			options.AnchorVersion++
-			services.Invalidate()
+			if anchorSig.Peek() == dest {
+				anchorSig.Set("")
+			}
+			anchorSig.Set(dest)
 			return
 		}
 		path, position, err := fileLinkTarget(dest)
 		if err != nil {
 			v.Model.Error = err.Error()
-			services.Invalidate()
+			v.Sync()
 			return
 		}
-		v.startFileLink(source, path, services, position)
+		v.startFileLink(source, path, position)
 	}
 }
 func (v *View) linkedFileDirectory() string {
@@ -96,13 +99,16 @@ func (v *View) cancelFileLink() {
 			s.cancel()
 		}
 		v.fileLink = nil
+		v.bump(v.signals().overlayRev)
 	}
 }
-func (v *View) startFileLink(source domain.Session, path string, services n.Services, position ...fileLinkPosition) {
-	v.startLinkResource(source, path, services, fileLinkPreview, position...)
+
+func (v *View) startFileLink(source domain.Session, path string, position ...fileLinkPosition) {
+	v.startLinkResource(source, path, fileLinkPreview, position...)
 }
-func (v *View) startLinkResource(source domain.Session, path string, services n.Services, action fileLinkAction, position ...fileLinkPosition) {
-	s := &fileLinkState{action: action, session: source.ID, workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: path, loading: true, services: services}
+
+func (v *View) startLinkResource(source domain.Session, path string, action fileLinkAction, position ...fileLinkPosition) {
+	s := &fileLinkState{action: action, session: source.ID, workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, path: path, loading: true}
 	if len(position) > 0 {
 		s.position = position[0]
 	}
@@ -115,15 +121,18 @@ func (v *View) startLinkedFile(source domain.Session, s *fileLinkState, audio *d
 	}
 	v.cancelFileLink()
 	v.fileLink = s
+	v.bump(v.signals().overlayRev)
 	if v.Controller == nil || v.StatePath == "" || !v.Model.Connected {
 		s.loading = false
 		s.error = "设备未连接，无法读取文件"
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	target, err := v.Model.AttachmentTarget(v.Controller.Directory, source.WorkspaceID)
 	if err != nil {
 		s.loading = false
 		s.error = err.Error()
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -246,7 +255,7 @@ func (v *View) openLinkedFile(s *fileLinkState) {
 		return
 	}
 	s.openPending = true
-	s.services.Invalidate()
+	v.bump(v.signals().overlayRev)
 }
 
 func defaultFileApplication(path string) bool {
@@ -261,96 +270,142 @@ func defaultFileApplication(path string) bool {
 	}
 	return false
 }
-func (v *View) fileLinkDialog(c *n.Context, t *n.Theme) {
-	s := v.fileLink
-	if s == nil {
-		return
-	}
-	if !v.fileLinkCurrent(s) {
-		v.cancelFileLink()
-		return
-	}
-	if s.openPending && s.result != nil {
-		s.openPending = false
-		address := (&url.URL{Scheme: "file", Path: s.result.Path}).String()
-		c.OpenURLThen(address, func(err error) {
-			if !v.fileLinkCurrent(s) {
-				return
-			}
-			if err != nil {
-				s.error = "无法打开文件：" + err.Error()
-			} else {
-				v.fileLink = nil
-			}
-		})
-	}
-	open := true
-	compactDialog(c.Key("file-link-dialog"), t, &open, 360, func(panel n.Element) {
-		panel.Gap(8).Label("文件链接")
-		panel.Children(func() {
-			n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-				title := filepath.Base(s.path)
-				if s.result != nil {
-					title = s.result.Resource.Name
+func (v *View) fileLinkDialog(t *n.Theme) {
+	c := n.Current()
+	open := n.NewSignal(v.fileLink != nil)
+	n.Watch(v.signals().overlayRev.Get, func(_, _ uint64) {
+		s := v.fileLink
+		if s != nil && !v.fileLinkCurrent(s) {
+			v.cancelFileLink()
+			s = nil
+		}
+		if s != nil && s.openPending && s.result != nil {
+			s.openPending = false
+			address := (&url.URL{Scheme: "file", Path: s.result.Path}).String()
+			c.OpenURLThen(address, func(err error) {
+				if !v.fileLinkCurrent(s) {
+					return
 				}
-				n.Text(c, title).FontSize(14).MinWidth(0).Grow(1).SingleLine().Ellipsis("…").Tooltip(s.path)
-				if iconButton(c, closeIcon, "关闭文件链接").Clicked() {
-					v.cancelFileLink()
+				if err != nil {
+					s.error = "无法打开文件：" + err.Error()
+				} else {
+					v.fileLink = nil
 				}
+				v.bump(v.signals().overlayRev)
 			})
-			if s.loading {
-				total, done := s.total.Load(), s.bytes.Load()
-				label := "正在连接所属设备…"
-				if total > 0 {
-					label = "已下载 " + storageCapacity(done) + " / " + storageCapacity(total)
-				} else if done > 0 {
-					label = "已下载 " + storageCapacity(done)
+		}
+		open.Set(v.fileLink != nil)
+	})
+	n.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if wasOpen && !isOpen && v.fileLink != nil {
+			v.cancelFileLink()
+		}
+	})
+	compactDialog(t, open, 360, func(panel n.Element) {
+		panel.Style(style.Gap(8)).Label("文件链接")
+		panel.Children(func() {
+			n.Dynamic(func() {
+				_ = v.signals().overlayRev.Get()
+				s := v.fileLink
+				if s == nil {
+					return
 				}
-				n.Text(c, label).FontSize(12).TextColor(t.TextMuted)
-				if total > 0 {
-					n.Progress(c, float64(done)/float64(total)).FillWidth()
+				n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					title := filepath.Base(s.path)
+					if s.result != nil {
+						title = s.result.Resource.Name
+					}
+					n.Text(title).Style(style.FontSize(14), style.MinWidth(0), style.Grow(1), style.SingleLine(true), style.Ellipsis("…")).Tooltip(s.path)
+					iconButton(closeIcon, "关闭文件链接").OnClick(func() {
+						v.cancelFileLink()
+					})
+				})
+				if s.loading {
+					progressTick := n.NewSignal(uint64(0))
+					var cancel func()
+					var tick func()
+					tick = func() {
+						cancel = c.After(80*time.Millisecond, func() {
+							progressTick.Update(func(x uint64) uint64 { return x + 1 })
+							if s.loading && v.fileLinkCurrent(s) {
+								tick()
+							}
+						})
+					}
+					tick()
+					n.OnCleanup(func() {
+						if cancel != nil {
+							cancel()
+						}
+					})
+					n.Text(func() string {
+						_ = progressTick.Get()
+						total, done := s.total.Load(), s.bytes.Load()
+						if total > 0 {
+							return "已下载 " + storageCapacity(done) + " / " + storageCapacity(total)
+						}
+						if done > 0 {
+							return "已下载 " + storageCapacity(done)
+						}
+						return "正在连接所属设备…"
+					}).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					n.Show(func() bool {
+						_ = progressTick.Get()
+						return s.total.Load() > 0
+					}, func() {
+						n.ProgressBar(func() float64 {
+							_ = progressTick.Get()
+							total := s.total.Load()
+							if total <= 0 {
+								return 0
+							}
+							return float64(s.bytes.Load()) / float64(total)
+						}).Style(style.Width(style.Fill))
+					})
+					configurationAction("取消").Style(style.MarginStart(-configurationHoverInset)).Label("取消文件下载").OnClick(func() {
+						v.cancelFileLink()
+					})
+					return
 				}
-				if configurationAction(c, "取消").MarginStart(-configurationHoverInset).Label("取消文件下载").Clicked() {
-					v.cancelFileLink()
-				}
-				c.After(80 * time.Millisecond)
-			} else {
 				if s.error != "" {
-					n.Text(c, s.error).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+					n.Text(s.error).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 				}
 				if s.result != nil {
-					n.Text(c, storageCapacity(s.result.Resource.Size)).FontSize(11).TextColor(t.TextMuted)
-					n.Row(c).AlignSelf(n.Stretch).MarginX(-8).Wrap().Justify(n.SpaceBetween).Gap(8).Children(func() {
-						if (systemFilePreview(s.result.Path) || s.action == fileLinkOpen && defaultFileApplication(s.result.Path)) && configurationAction(c, "用默认应用打开").Clicked() {
-							v.openLinkedFile(s)
+					n.Text(storageCapacity(s.result.Resource.Size)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+					n.Row().Style(style.AlignSelf(style.Stretch), style.Margin(0, -8, 0, -8), style.Wrap(true), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+						if systemFilePreview(s.result.Path) || s.action == fileLinkOpen && defaultFileApplication(s.result.Path) {
+							configurationAction("用默认应用打开").OnClick(func() {
+								v.openLinkedFile(s)
+							})
 						}
-						if configurationAction(c, "打开所在文件夹").Clicked() {
+						configurationAction("打开所在文件夹").OnClick(func() {
 							address := (&url.URL{Scheme: "file", Path: filepath.Dir(s.result.Path)}).String()
 							c.OpenURLThen(address, func(err error) {
 								if v.fileLinkCurrent(s) && err != nil {
 									s.error = err.Error()
+									v.bump(v.signals().overlayRev)
 								}
 							})
-						}
-						if configurationAction(c, "另存到本机").Disabled(s.saving).Clicked() {
+						})
+						configurationAction("另存到本机").Disabled(s.saving).OnClick(func() {
 							v.saveLinkedFile(s)
-						}
+						})
 					})
-				} else if configurationAction(c, "重试").MarginStart(-configurationHoverInset).Clicked() {
-					v.startLinkResource(v.Model.Details[s.session].Session, s.path, c.Services(), s.action, s.position)
+				} else {
+					configurationAction("重试").Style(style.MarginStart(-configurationHoverInset)).OnClick(func() {
+						v.startLinkResource(v.Model.Details[s.session].Session, s.path, s.action, s.position)
+					})
 				}
-			}
+			})
 		})
 	})
-	if !open {
-		v.cancelFileLink()
-	}
 }
 func (v *View) saveLinkedFile(s *fileLinkState) {
 	if s.saving || s.result == nil || v.Controller == nil {
 		return
 	}
 	s.saving = true
+	v.bump(v.signals().overlayRev)
 	source, name, parent := s.result.Path, s.result.Resource.Name, v.nativeWindow
 	v.Controller.AttachmentTask(func() app.Update {
 		destination, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: parent, Title: "另存为", DefaultPath: name, CreateDirectories: true})
@@ -364,6 +419,7 @@ func (v *View) saveLinkedFile(s *fileLinkState) {
 			} else if v.fileLinkCurrent(s) && s.action == fileLinkSave {
 				v.cancelFileLink()
 			}
+			v.bump(v.signals().overlayRev)
 		}
 	})
 }

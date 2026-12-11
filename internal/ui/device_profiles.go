@@ -7,8 +7,6 @@ import (
 	"strings"
 	"unicode"
 
-	n "github.com/egoist/mygo/ui"
-
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -186,6 +184,10 @@ func (v *View) deleteDeviceProfile(key string, state *app.DeviceState, e *device
 		Method:       "runtime.profile.delete",
 		Input:        protocol.ProfileDeleteInput{ID: info.ID},
 		Apply: func(m *app.Model, b json.RawMessage, err error) {
+			defer func() {
+				v.bump(v.signals().devicesRev)
+				v.Sync()
+			}()
 			e.busy = false
 			if p != nil {
 				p.working = false
@@ -240,7 +242,7 @@ func (v *View) deleteDeviceProfile(key string, state *app.DeviceState, e *device
 	}
 }
 
-func (v *View) deviceProfileEntry(c *n.Context, key string, state *app.DeviceState, e *deviceAgentEditor) {
+func (v *View) deviceProfileEntry(key string, state *app.DeviceState, e *deviceAgentEditor) {
 	if state.WorkerMinor < protocol.AgentProfileMinor {
 		return
 	}
@@ -248,16 +250,17 @@ func (v *View) deviceProfileEntry(c *n.Context, key string, state *app.DeviceSta
 	if len(agents) == 0 {
 		return
 	}
-	button := deviceTabAction(c, "新增 Profile").Disabled(!state.Connected || e.busy || e.loading || v.Controller == nil)
+	button := deviceTabAction("新增 Profile").Disabled(!state.Connected || e.busy || e.loading || v.Controller == nil)
 	if e.focusProfileEntry {
 		e.focusProfileEntry = false
-		button.Focus()
+		button.AutoFocus()
 	}
-	if button.Clicked() {
+	button.OnClick(func() {
 		e.profileAnchor = ""
 		v.openDeviceProfile(key, nil)
-		c.Services().Invalidate()
-	}
+		v.bump(v.signals().devicesRev)
+		v.Sync()
+	})
 }
 
 func (v *View) probeDeviceSystemProfile(key string, state *app.DeviceState, p *deviceProfileEditor, harnessID string) {
@@ -277,6 +280,10 @@ func (v *View) probeDeviceSystemProfile(key string, state *app.DeviceState, p *d
 		Method:       "runtime.profile.probe_system",
 		Input:        protocol.SystemProfileInput{HarnessID: harnessID},
 		Apply: func(m *app.Model, data json.RawMessage, err error) {
+			defer func() {
+				v.bump(v.signals().devicesRev)
+				v.Sync()
+			}()
 			if p.systemProbeID != harnessID {
 				return
 			}
@@ -314,6 +321,10 @@ func (v *View) addDeviceSystemProfile(key string, state *app.DeviceState, e *dev
 		Method:       "runtime.profile.add_system",
 		Input:        protocol.SystemProfileInput{HarnessID: harnessID},
 		Apply: func(m *app.Model, data json.RawMessage, err error) {
+			defer func() {
+				v.bump(v.signals().devicesRev, v.signals().overlayRev)
+				v.Sync()
+			}()
 			p.working = false
 			current := m.DeviceStates[key]
 			if current == nil || current.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != p.device {
@@ -342,7 +353,7 @@ func (v *View) addDeviceSystemProfile(key string, state *app.DeviceState, e *dev
 			}
 			added := result.Catalog[idx]
 			if added.State == domain.RuntimeReady {
-				v.pathNotice = devicePathNotice{text: "Profile「" + added.Name + "」已就绪", at: v.frameTime}
+				v.pathNotice = devicePathNotice{text: "Profile「" + added.Name + "」已就绪", at: migrationNow()}
 				e.profileAnchor, e.revealProfile = added.ID, true
 				v.closeDeviceProfile(p)
 				return
@@ -427,7 +438,12 @@ func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *device
 func (v *View) createDeviceProfile(key string, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor, firstAttempt bool) {
 	request, epoch := p.request, state.ConnectionEpoch
 	p.working = true
+	v.bump(v.signals().devicesRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.profile.create", Input: request, Apply: func(m *app.Model, data json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		p.working = false
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != p.device {
@@ -551,7 +567,7 @@ func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEdit
 		}
 	}
 	if state.Connected && p.info.Profile.Authorized && p.info.State == domain.RuntimeReady {
-		v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: v.frameTime}
+		v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: migrationNow()}
 		v.returnFromDeviceProfile(e, p)
 	}
 	if op := v.agentSignIn(p.key, p.info.ID); op != nil && op.status.Setup != nil && op.status.Setup.Phase == "verifying" && p.info.Installation != nil && !p.info.Profile.Authorized {
@@ -563,8 +579,13 @@ func (v *View) syncDeviceProfileSetup(state *app.DeviceState, e *deviceAgentEdit
 
 func (v *View) refreshDeviceProfileModels(key string, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor) {
 	p.working = true
+	v.bump(v.signals().devicesRev)
 	epoch, id := state.ConnectionEpoch, p.info.ID
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.check", Input: protocol.RuntimeConfiguration{HarnessID: id}, Apply: func(m *app.Model, data json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().overlayRev)
+			v.Sync()
+		}()
 		p.working = false
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != p.device {
@@ -589,18 +610,24 @@ func (v *View) refreshDeviceProfileModels(key string, state *app.DeviceState, e 
 		e.refresh([]domain.HarnessInfo{p.info})
 		m.RefreshDevices()
 		if v.deviceProfile == p && p.info.State == domain.RuntimeReady {
-			v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: v.frameTime}
+			v.pathNotice = devicePathNotice{text: "Profile「" + p.info.Name + "」已就绪", at: migrationNow()}
 			v.returnFromDeviceProfile(e, p)
 		}
 	}}) {
 		p.working = false
 		p.error = "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }
 
 func (v *View) setDeviceProfileEnabled(key string, e *deviceAgentEditor, id string, enabled bool) {
 	e.busy, e.error = true, ""
+	v.bump(v.signals().devicesRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.agent.selection", Input: protocol.RuntimeAgentSelection{HarnessID: id, Enabled: &enabled}, Apply: func(m *app.Model, data json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.busy = false
 		state := m.DeviceStates[key]
 		if state == nil || state.ConnectionEpoch != e.epoch {

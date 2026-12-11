@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -64,29 +65,28 @@ func (e *deviceAgentEditor) input() protocol.DeviceAgents {
 	}
 	return in
 }
-func (v *View) deviceAgents(c *n.Context, t *n.Theme, key string, state *app.DeviceState, e **deviceAgentEditor) {
-	scope := n.Column(c).FillWidth()
+func (v *View) deviceAgents(t *n.Theme, key string, state *app.DeviceState, e **deviceAgentEditor) {
+	scope := n.Column().Style(style.Width(style.Fill))
 	v.syncDeviceAgents(key, state, e)
 	editor := *e
 	scope.Children(func() {
-		n.Column(c).FillWidth().Gap(4).Children(func() {
+		n.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 			if state.WorkerMinor >= protocol.AgentProfileMinor {
-				v.deviceProfileRows(c.Key("profiles"), t, key, state.Connected, editor)
+				v.deviceProfileRows(t, key, state.Connected, editor)
 				return
 			}
-			v.agentRows(c.Key("rows"), t, key, state.Connected, editor, false, func() { v.saveDeviceAgents(key, state, editor) })
+			v.agentRows(t, key, state.Connected, editor, false, func() { v.saveDeviceAgents(key, state, editor) })
 			if !slices.ContainsFunc(editor.catalog, func(info domain.HarnessInfo) bool { return !info.IsCustomProfileProvider() }) {
 				label := "暂无 Agent"
 				if editor.loading {
 					label = "正在检测…"
 				}
-				n.Text(c, label).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).
-					PaddingY((configurationRowHeight - configurationTextLine) / 2)
+				n.Text(label).Style(style.FontSize(configurationValueSize), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted), style.Padding((configurationRowHeight-configurationTextLine)/2, 0, (configurationRowHeight-configurationTextLine)/2, 0))
 			}
 			if state.WorkerMinor < 16 && state.Connected {
-				n.Text(c, "更新执行服务后可管理 Agent").FontSize(11).TextColor(t.TextMuted)
+				n.Text("更新执行服务后可管理 Agent").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 			} else if state.Connected && state.WorkerMinor >= 16 && state.WorkerMinor < protocol.AgentProfileMinor {
-				n.Text(c, "更新此设备的执行服务后，可按 Profile 管理多套 Agent 账号与 API 配置。").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
+				n.Text("更新此设备的执行服务后，可按 Profile 管理多套 Agent 账号与 API 配置。").Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Margin(8, 0, 0, 0))
 			}
 		})
 	})
@@ -106,12 +106,14 @@ func canDeleteDeviceProfile(info domain.HarnessInfo, workerMinor int) bool {
 	return info.HasExplicitSystemProfile() && workerMinor >= protocol.SystemProfileLifecycleMinor
 }
 
-func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected bool, e *deviceAgentEditor) {
+func (v *View) deviceProfileRows(t *n.Theme, key string, connected bool, e *deviceAgentEditor) {
+	c := n.Current()
 	font := n.Font{Family: t.Font, Size: 14, Weight: 500}
 	workerMinor := v.deviceState(key).WorkerMinor
 	e.workerMinor = workerMinor
 	count := 0
 	for _, info := range e.catalog {
+		info := info
 		if info.Profile == nil && !hasDeviceSystemProfile(info, workerMinor) {
 			continue
 		}
@@ -145,64 +147,73 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 			if info.Profile == nil {
 				confirmHint = "仅从 Shioji 移除，不会删除本机原生配置与登录态。"
 			}
-			n.Row(c.Key("delete-"+info.ID)).FillWidth().Height(56).PaddingX(configurationHoverInset).
-				Gap(8).AlignItems(n.Center).Children(func() {
-				n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Center).Children(func() {
-					if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
-						profileIconView(c, info.Icon, 22, t.TextMuted)
-					} else {
-						renderColoredHarnessIcon(c, t, info.Icon, 22)
-					}
-					n.Column(c).Grow(1).MinWidth(0).Children(func() {
-						n.Text(c, "确认删除「"+name+"」？").FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).SingleLine().Ellipsis("…")
-						n.Text(c, confirmHint).FontSize(12).FixedLineHeight(16).SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(confirmHint)
-					})
-				})
-				if configurationAction(c.Key("cancel-delete-profile"), "取消").Disabled(e.busy).Clicked() || !e.busy && c.Shortcut(0, n.KeyEscape) {
+			n.Shortcut(0, n.KeyEscape, func() {
+				if !e.busy && e.deletingProfileID == info.ID {
 					e.deletingProfileID = ""
-				}
-				if configurationAction(c.Key("confirm-delete-profile"), "确认删除").MarginEnd(-configurationHoverInset).Label("确认删除 Profile").TextColor(t.Danger).Disabled(!connected || e.busy).Clicked() {
-					v.deleteDeviceProfile(key, v.deviceState(key), e, info, nil)
+					v.bump(v.signals().devicesRev)
 				}
 			})
-			deviceDivider(c)
+			n.Row().Key("delete-"+info.ID).Style(style.Width(style.Fill), style.Height(56), style.Padding(0, configurationHoverInset, 0, configurationHoverInset), style.Gap(8), style.Align(style.Center)).Children(func() {
+				n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+					if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
+						profileIconView(info.Icon, 22, style.Palette.TextMuted)
+					} else {
+						renderColoredHarnessIcon(t, info.Icon, 22)
+					}
+					n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						n.Text("确认删除「"+name+"」？").Style(style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.FixedLineHeight(20), style.SingleLine(true), style.Ellipsis("…"))
+						n.Text(confirmHint).Style(style.FontSize(12), style.FixedLineHeight(16), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
+					})
+				})
+				configurationAction("取消").Disabled(e.busy).OnClick(func() {
+					e.deletingProfileID = ""
+					v.bump(v.signals().devicesRev)
+				})
+				configurationAction("确认删除").Style(style.MarginEnd(-configurationHoverInset), style.TextColor(style.Palette.Danger)).Label("确认删除 Profile").Disabled(!connected || e.busy).OnClick(func() {
+					v.deleteDeviceProfile(key, v.deviceState(key), e, info, nil)
+				})
+			})
+			deviceDivider()
 			continue
 		}
-		button := control(c.Key(info.ID), 6).FillWidth().Height(56).PaddingX(configurationHoverInset).
-			Gap(8).AlignItems(n.Center).Label("打开 " + name + " 配置")
+		button := control(6).Key("profile:"+info.ID).Style(style.Width(style.Fill), style.Height(56), style.Padding(0, configurationHoverInset, 0, configurationHoverInset), style.Gap(8), style.Align(style.Center)).Label("打开 " + name + " 配置")
 		button.Children(func() {
-			n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Center).Children(func() {
+			n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
-					profileIconView(c, info.Icon, 22, t.TextMuted)
+					profileIconView(info.Icon, 22, style.Palette.TextMuted)
 				} else {
-					renderColoredHarnessIcon(c, t, info.Icon, 22)
+					renderColoredHarnessIcon(t, info.Icon, 22)
 				}
-				n.Column(c).Grow(1).MinWidth(0).Children(func() {
-					n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
-						n.Text(c, name).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).SingleLine().MinWidth(0).Shrink(1).TooltipWhenTruncated(name)
-						systemProfileBadge(c, info)
+				n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+					n.Row().Style(style.Gap(6), style.Align(style.Baseline)).Children(func() {
+						n.Text(name).Style(style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.FixedLineHeight(20), style.SingleLine(true), style.MinWidth(0), style.Shrink(1)).TooltipTruncated()
+						systemProfileBadge(info)
 					})
-					n.Text(c, detail).FontSize(12).FixedLineHeight(16).SingleLine().TextColor(t.TextMuted).TooltipWhenTruncated(detail)
+					n.Text(detail).Style(style.FontSize(12), style.FixedLineHeight(16), style.SingleLine(true), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 				})
 			})
-			n.Row(c).Size(toolbarActionSize, toolbarActionSize).AlignItems(n.Center).Justify(n.Center).Children(func() {
-				n.Icon(c, disclosureRight).Size(profileChevronSize, profileChevronSize).TextColor(t.TextMuted)
+			n.Row().Style(style.Width(toolbarActionSize), style.Height(toolbarActionSize), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				n.Icon(disclosureRight).Style(style.Width(profileChevronSize), style.Height(profileChevronSize), style.TextColor(style.Palette.TextMuted))
 			})
 		})
 		if e.profileAnchor == info.ID && e.revealProfile {
 			e.revealProfile = false
-			button.Focus().ScrollIntoView()
+			button.AutoFocus()
+			c.Post(func() {
+				button.ScrollIntoView(n.ScrollIntoViewOptions{})
+			})
 		}
 		if canDeleteDeviceProfile(info, workerMinor) {
 			profileInfo := info
 			button.ContextMenu(func(menu *n.Menu) {
-				if menu.Item("删除 Profile").Disabled(!connected || e.busy).Chosen() {
+				menu.Item("删除 Profile").Disabled(!connected || e.busy).OnClick(func() {
 					e.profileAnchor = ""
 					e.deletingProfileID = profileInfo.ID
-				}
+					v.bump(v.signals().devicesRev)
+				})
 			})
 		}
-		if button.Clicked() {
+		button.OnClick(func() {
 			e.profileAnchor = ""
 			e.deletingProfileID = ""
 			if v.canContinueDeviceProfile(key, info) {
@@ -213,22 +224,23 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 				}
 				e.pageID = info.ID
 			}
-			c.Services().Invalidate()
-		}
-		deviceDivider(c)
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		})
+		deviceDivider()
 	}
 	if count == 0 {
-		deviceProfileEmpty(c.Key("empty"), t, connected, e)
+		deviceProfileEmpty(t, connected, e)
 		return
 	}
 	if e.error != "" {
-		n.Column(c.Key("profiles-error")).FillWidth().Padding(8, configurationHoverInset, 0).Children(func() {
-			configurationInlineError(c, "", e.error, "", nil)
+		n.Column().Key("profiles-error").Style(style.Width(style.Fill), style.Padding(8, configurationHoverInset, 0, configurationHoverInset)).Children(func() {
+			configurationInlineError("", e.error, "", nil)
 		})
 	}
 }
 
-func deviceProfileEmpty(c *n.Context, t *n.Theme, connected bool, e *deviceAgentEditor) {
+func deviceProfileEmpty(t *n.Theme, connected bool, e *deviceAgentEditor) {
 	title, hint := "还没有 Profile", "为这台设备添加系统配置、账号授权或自定义 API。"
 	switch {
 	case !connected:
@@ -240,15 +252,14 @@ func deviceProfileEmpty(c *n.Context, t *n.Theme, connected bool, e *deviceAgent
 	case len(deviceProfileProviders(e)) == 0:
 		hint = "在这台设备安装支持的 Agent 后，前往设备设置重新检测。"
 	}
-	n.Column(c).FillWidth().Padding(configurationSubpageHeaderGap, configurationHoverInset, configurationSectionGap).
-		AlignItems(n.Center).Gap(4).Children(func() {
-		n.Icon(c, toolLockIcon).Size(28, 28).Margin(0, 0, 4).TextColor(t.TextMuted).IgnoreInput(true).Role(n.RoleNone)
-		n.Text(c, title).FontSize(configurationSectionSize).FontWeight(500).FixedLineHeight(configurationTextLine)
-		if hint != "" {
-			n.Text(c, hint).FillWidth().MaxWidth(360).FontSize(configurationLabelSize).
-				FixedLineHeight(configurationTextLine).TextAlign(n.Center).TextColor(t.TextMuted)
-		}
-	})
+	n.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4), style.Padding(configurationSubpageHeaderGap, configurationHoverInset, configurationSectionGap, configurationHoverInset)).
+		Children(func() {
+			n.Icon(toolLockIcon).Style(style.Width(28), style.Height(28), style.TextColor(style.Palette.TextMuted), style.Margin(0, 0, 4, 0)).IgnoreInput(true).Role(n.RoleNone)
+			n.Text(title).Style(style.FontSize(configurationSectionSize), style.FontWeight(500), style.FixedLineHeight(configurationTextLine))
+			if hint != "" {
+				n.Text(hint).Style(style.Width(style.Fill), style.MaxWidth(360), style.FontSize(configurationLabelSize), style.FixedLineHeight(configurationTextLine), style.TextAlign(style.Center), style.TextColor(style.Palette.TextMuted))
+			}
+		})
 }
 
 func (v *View) syncDeviceAgents(key string, state *app.DeviceState, e **deviceAgentEditor) {
@@ -296,6 +307,10 @@ func (v *View) syncDeviceAgents(key string, state *app.DeviceState, e **deviceAg
 func (v *View) loadDeviceAgents(key string, state *app.DeviceState, e *deviceAgentEditor) {
 	e.loading = true
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.catalog", Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.loading = false
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != e.epoch {
@@ -315,17 +330,33 @@ func (v *View) loadDeviceAgents(key string, state *app.DeviceState, e *deviceAge
 	}}) {
 		e.loading = false
 		e.error = "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }
 
-func (v *View) deviceAgentPage(c *n.Context, t *n.Theme, key, deviceName string, state *app.DeviceState, e *deviceAgentEditor, info domain.HarnessInfo) {
-	header := n.Column(c.Key("agent-header")).FillWidth().Height(104).Padding(mainPageTopInset, configurationInset, 12).DragWindow()
-	width, _ := c.Size()
-	if width < 900 {
-		header.Height(88).Padding(mainWindowTopInset, configurationInset, 12)
-	}
+func (v *View) deviceAgentPage(t *n.Theme, key, deviceName string, state *app.DeviceState, e *deviceAgentEditor, info domain.HarnessInfo) {
+	c := n.Current()
+	size := c.Size()
+	header := n.Column().Key("agent-header").Style(
+		style.Width(style.Fill),
+		style.Height(func() style.Length {
+			if size.Get().Width < 900 {
+				return style.Px(88)
+			}
+			return style.Px(104)
+		}),
+		style.PaddingTop(func() float32 {
+			if size.Get().Width < 900 {
+				return mainWindowTopInset
+			}
+			return mainPageTopInset
+		}),
+		style.PaddingRight(configurationInset),
+		style.PaddingBottom(12),
+		style.PaddingLeft(configurationInset),
+	).DragWindow()
 	header.Children(func() {
-		n.Column(c).FillWidth().Gap(8).Children(func() {
+		n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 			backName, backLabel := deviceName, "返回 Agent 列表"
 			if v.skillReturn != nil && v.skillReturn.editor == e {
 				backName = v.skillReturn.workspace.Workspace.Name
@@ -334,51 +365,87 @@ func (v *View) deviceAgentPage(c *n.Context, t *n.Theme, key, deviceName string,
 					backName = "会话 Hooks"
 				}
 			}
-			back := control(c.Key("back"), 5).Height(28).MaxWidth(400).AlignSelf(n.Start).Justify(n.Start).PaddingX(4).MarginStart(-4).Label(backLabel).Description(backName).Disabled(e.busy)
-			if width < 900 {
-				back.MarginStart(60)
-			}
-			back.Children(func() {
-				inlineIconText(c, deviceBackIcon, backName, n.Font{Family: t.Font, Size: configurationValueSize, Weight: 400}, 12, 4, t.TextMuted).Shrink(1).TooltipWhenTruncated(backName)
+			back := control(5).Style(
+				style.Height(28),
+				style.MaxWidth(400),
+				style.AlignSelf(style.Start),
+				style.Justify(style.Start),
+				style.Padding(0, 4, 0, 4),
+				style.MarginStart(func() float32 {
+					if size.Get().Width < 900 {
+						return 60
+					}
+					return -4
+				}),
+			).Label(backLabel).Description(backName).Disabled(func() bool {
+				v.signals().devicesRev.Get()
+				return e.busy
 			})
-			if back.Clicked() {
+			back.Children(func() {
+				inlineIconText(deviceBackIcon, backName, n.Font{Family: t.Font, Size: configurationValueSize, Weight: 400}, 12, 4, style.Palette.TextMuted).Style(style.Shrink(1)).TooltipTruncated()
+			})
+			back.OnClick(func() {
 				if v.skillReturn != nil && v.skillReturn.editor == e {
 					v.returnSkillWorkspace()
 				} else {
 					e.pageID = ""
 				}
-			}
-			n.Row(c).FillWidth().Height(32).Gap(16).AlignItems(n.Baseline).Children(func() {
-				n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Center).Children(func() {
+				v.bump(v.signals().devicesRev)
+				v.Sync()
+			})
+			n.Row().Style(style.Width(style.Fill), style.Height(32), style.Gap(16), style.Align(style.Baseline)).Children(func() {
+				n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 					if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
-						profileIconView(c, info.Icon, 22, t.Text)
+						profileIconView(info.Icon, 22, style.Palette.Text)
 					} else {
-						renderColoredHarnessIcon(c, t, info.Icon, 22)
+						renderColoredHarnessIcon(t, info.Icon, 22)
 					}
-					n.Text(c, info.Name).FontSize(configurationTitleSize).FixedLineHeight(configurationTitleLine).SingleLine().MinWidth(0).Shrink(1).TooltipWhenTruncated(info.Name)
-
-					systemProfileBadge(c, info)
+					n.Text(info.Name).Style(style.FontSize(configurationTitleSize), style.FixedLineHeight(configurationTitleLine), style.SingleLine(true), style.MinWidth(0), style.Shrink(1)).TooltipTruncated()
+					systemProfileBadge(info)
 				})
-				status := runtimeSetupLabel(info, state.Connected)
+				statusFn := func() string {
+					v.signals().devicesRev.Get()
+					curState := v.deviceState(key)
+					curInfo := info
+					for _, candidate := range e.catalog {
+						if candidate.ID == info.ID {
+							curInfo = candidate
+							break
+						}
+					}
+					return runtimeSetupLabel(curInfo, curState.Connected)
+				}
+				status := n.Untrack(statusFn)
 				titleCenter := inlineFontMetrics(info.Name, n.Font{Family: t.Font, Size: configurationTitleSize, Weight: 400}).center
 				statusCenter := inlineFontMetrics(status, n.Font{Family: t.Font, Size: 12, Weight: 400}).center
-				n.Text(c, status).FontSize(12).FixedLineHeight(20).SingleLine().TextColor(t.TextMuted).Transform(n.Translation(0, statusCenter-titleCenter)).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+				n.Text(statusFn).Style(style.FontSize(12), style.FixedLineHeight(20), style.SingleLine(true), style.TextColor(style.Palette.TextMuted), style.Y(statusCenter-titleCenter)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 			})
 		})
 	})
-	n.Column(c.Key("agent-content")).FillWidth().FillHeight().Grow(1).Padding(0, configurationInset-configurationHoverInset, configurationSectionGap).Children(func() {
-		n.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
-			v.agentConfiguration(c, t, key, state.Connected, e, info, false, func() { v.saveDeviceAgents(key, state, e) })
-			frame := n.Column(c.Key("agent-error")).FillWidth().PaddingX(configurationHoverInset).Clip()
-			message := n.Local(frame, "message", func() string { return e.error })
-			if e.error != "" {
-				*message = e.error
-			}
-			animatedContentHeight(c, frame, e.error != "", 180*time.Millisecond, func() float32 {
-				n.Column(c).FillWidth().Padding(10, 0, 0).Children(func() {
-					configurationInlineError(c, "", *message, "", nil)
+	n.Column().Key("agent-content").Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.Padding(0, configurationInset-configurationHoverInset, configurationSectionGap, configurationInset-configurationHoverInset)).Children(func() {
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).Children(func() {
+			v.agentConfiguration(t, key, state.Connected, e, info, false, func() { v.saveDeviceAgents(key, state, e) })
+			frame := n.Column().Key("agent-error").Style(style.Width(style.Fill), style.Padding(0, configurationHoverInset, 0, configurationHoverInset), style.Overflow(style.Clip))
+			message := n.NewSignal(e.error)
+			n.Watch(func() string {
+				v.signals().devicesRev.Get()
+				return e.error
+			}, func(msg, _ string) {
+				if msg != "" {
+					message.Set(msg)
+				}
+			})
+			animatedContentHeight(frame, func() bool {
+				v.signals().devicesRev.Get()
+				return e.error != ""
+			}, 180*time.Millisecond, func() {
+				n.DynamicOn(message.Get, func(msg string) {
+					if msg != "" {
+						n.Column().Style(style.Width(style.Fill), style.Padding(10, 0, 0, 0)).Children(func() {
+							configurationInlineError("", msg, "", nil)
+						})
+					}
 				})
-				return 0
 			})
 		})
 	})
@@ -387,7 +454,12 @@ func (v *View) deviceAgentPage(c *n.Context, t *n.Theme, key, deviceName string,
 func (v *View) saveDeviceAgents(key string, state *app.DeviceState, e *deviceAgentEditor) {
 	e.busy = true
 	e.error = ""
+	v.bump(v.signals().devicesRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.agents", Input: e.input(), Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.busy = false
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != e.epoch {
@@ -423,41 +495,48 @@ func (v *View) saveDeviceAgents(key string, state *app.DeviceState, e *deviceAge
 	}}) {
 		e.busy = false
 		e.error = "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }
-func (v *View) agentRows(c *n.Context, t *n.Theme, key string, connected bool, e *deviceAgentEditor, onboarding bool, save func()) {
+func (v *View) agentRows(t *n.Theme, key string, connected bool, e *deviceAgentEditor, onboarding bool, save func()) {
+	c := n.Current()
 	for i := range e.catalog {
 		info := &e.catalog[i]
 		if info.IsCustomProfileProvider() {
 			continue
 		}
-		n.Column(c.Key(info.ID)).FillWidth().Children(func() {
-			header := n.Row(c).FillWidth().Height(56).PaddingX(8).Gap(8).AlignItems(n.Center).Radius(6)
+		infoVal := *info
+		n.Column().Key(info.ID).Style(style.Width(style.Fill)).Children(func() {
+			headerAttrs := []style.Attr{style.Width(style.Fill), style.Height(56), style.Padding(0, 8, 0, 8), style.Gap(8), style.Align(style.Center), style.Radius(6)}
 			anchored := info.ID == e.profileAnchor
 			if anchored {
-				header.Background(t.SurfacePressed)
+				headerAttrs = append(headerAttrs, style.Background(style.Palette.SurfacePressed))
 			}
-			controlFeedback(c, header, 6)
+			header := n.Row().Style(headerAttrs...)
+			controlFeedback(header, 6)
 			header.Children(func() {
 				toggle := func() {
 					e.profileAnchor = ""
 					if !onboarding && v.canContinueDeviceProfile(key, *info) {
 						v.openDeviceProfile(key, info)
+						v.bump(v.signals().devicesRev)
+						v.Sync()
 						return
 					}
 					if e.openID != info.ID {
 						e.edit(*info)
 					}
 					e.pageID = info.ID
+					v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+					v.Sync()
 				}
-				button := n.ButtonBase(c).Background(n.Transparent).Grow(1).Height(56).Padding(10, 0).Label("配置 " + info.Name + " 路径").Disabled(info.Installation == nil).Children(func() {
-					n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-						renderColoredHarnessIcon(c, t, info.Icon, 22)
-						n.Column(c).Grow(1).MinWidth(0).Children(func() {
-							n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-								n.Text(c, info.Name).FontSize(14).FontWeight(500).FixedLineHeight(20).
-									SingleLine().MinWidth(0).Shrink(1).TooltipWhenTruncated(info.Name)
-								systemProfileBadge(c, *info)
+				button := n.ButtonBase().Style(style.Background(style.Transparent), style.Grow(1), style.Height(56), style.Padding(10, 0)).Label("配置 " + info.Name + " 路径").Disabled(info.Installation == nil).Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						renderColoredHarnessIcon(t, info.Icon, 22)
+						n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+							n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+								n.Text(info.Name).Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(20), style.SingleLine(true), style.MinWidth(0), style.Shrink(1)).TooltipTruncated()
+								systemProfileBadge(*info)
 							})
 							label := runtimeSetupLabel(*info, connected)
 							if key == "local" && !connected {
@@ -476,19 +555,23 @@ func (v *View) agentRows(c *n.Context, t *n.Theme, key string, connected bool, e
 							if onboarding && info.State == "" {
 								label = "自动检测"
 							}
-							n.Text(c, label).FontSize(12).FixedLineHeight(16).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+							n.Text(label).Style(style.FontSize(12), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 						})
 					})
 				})
 				if anchored && e.revealProfile {
 					e.revealProfile = false
-					button.Focus().ScrollIntoView()
+					button.AutoFocus()
+					c.Post(func() {
+						button.ScrollIntoView(n.ScrollIntoViewOptions{})
+					})
 				}
-				if button.Clicked() {
+				button.OnClick(func() {
 					toggle()
-				}
-				enabled := info.Configured
-				if configurationSwitch(c, &enabled).Label("启用 " + info.Name).Disabled(e.readOnly || !connected || e.busy || e.loading || v.Controller == nil).Changed() {
+				})
+				enabledSig := n.NewSignal(info.Configured)
+				configurationSwitch(enabledSig).Label("启用 " + infoVal.Name).Disabled(e.readOnly || !connected || e.busy || e.loading || v.Controller == nil).OnChange(func() {
+					enabled := enabledSig.Peek()
 					if info.Profile == nil {
 						info.Configured = enabled
 					}
@@ -498,37 +581,59 @@ func (v *View) agentRows(c *n.Context, t *n.Theme, key string, connected bool, e
 						} else {
 							save()
 						}
+					} else {
+						v.bump(v.signals().welcomeRev, v.signals().devicesRev)
 					}
-				}
-				arrow := n.ButtonBase(c).Size(28, 28).AlignItems(n.Center).Justify(n.Center).Label("打开 " + info.Name + " 配置").Disabled(info.Installation == nil).Children(func() { n.Icon(c, disclosureRight).Size(16, 16).TextColor(t.TextMuted) })
-				if arrow.Clicked() {
+				})
+				arrow := n.ButtonBase().Style(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center)).Label("打开 " + info.Name + " 配置").Disabled(info.Installation == nil).Children(func() {
+					n.Icon(disclosureRight).Style(style.Width(16), style.Height(16), style.TextColor(style.Palette.TextMuted))
+				})
+				arrow.OnClick(func() {
 					toggle()
-				}
+				})
 			})
-			deviceDivider(c)
+			deviceDivider()
 		})
 	}
 
-	frame := n.Column(c.Key("error")).FillWidth().Clip()
-	message := n.Local(frame, "text", func() string { return e.error })
-	if e.error != "" {
-		*message = e.error
-	}
-	animatedContentHeight(c, frame, e.error != "", 180*time.Millisecond, func() float32 {
-		n.Text(c, *message).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-		return 0
+	frame := n.Column().Key("error").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+	message := n.NewSignal(e.error)
+	n.Watch(func() string {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		return e.error
+	}, func(msg, _ string) {
+		if msg != "" {
+			message.Set(msg)
+		}
+	})
+	animatedContentHeight(frame, func() bool {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		return e.error != ""
+	}, 180*time.Millisecond, func() {
+		n.DynamicOn(message.Get, func(msg string) {
+			if msg != "" {
+				n.Text(msg).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			}
+		})
 	})
 }
 
 func (v *View) saveAgentRuntimeSettings(key string, e *deviceAgentEditor, id string) {
 	e.busy = true
 	e.error = ""
+	v.bump(v.signals().devicesRev)
 	in := protocol.RuntimeConfiguration{HarnessID: id, Executable: e.paths[id]}
 	if e.optionSupport[id] {
 		options := e.options[id]
 		in.Options = &options
 	}
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.configure", Input: in, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.busy = false
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != e.epoch {
@@ -549,6 +654,7 @@ func (v *View) saveAgentRuntimeSettings(key string, e *deviceAgentEditor, id str
 	}}) {
 		e.busy = false
 		e.error = "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }
 

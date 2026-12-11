@@ -5,6 +5,7 @@ import (
 	"shioji/internal/tailnet"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -77,48 +78,55 @@ func (v *View) deviceGlyph(key string) *n.SVG {
 	return deviceGlyph(icon)
 }
 
-func (v *View) deviceIconPicker(c *n.Context, t *n.Theme, key, label, reference string, font n.Font, selected, automatic app.DeviceIcon, choose func(app.DeviceIcon)) n.Element {
+func (v *View) deviceIconPicker(t *n.Theme, key, label, reference string, font n.Font, selected, automatic app.DeviceIcon, choose func(app.DeviceIcon)) n.Element {
 	icon := selected
 	if icon == app.DeviceIconAuto {
 		icon = automatic
 	}
-	trigger := control(c.Key("icon:"+key)).Size(28, 28).Label(label).Children(func() {
-		inlineSymbol(c.Key(string(icon)), deviceGlyph(icon), reference, font, 16, t.TextMuted).Transition(fadeMotion(c, 120*time.Millisecond))
+	trigger := control().Style(s.Width(28), s.Height(28)).Label(label).Children(func() {
+		inlineSymbol(deviceGlyph(icon), reference, font, 16, s.Palette.TextMuted).Style(fadeStyle(120 * time.Millisecond))
 	})
-	if v.menuOpen == nil {
-		v.menuOpen = map[string]bool{}
-	}
 	menuKey := "device-icon:" + key
-	open := v.menuOpen[menuKey]
-	if trigger.Clicked() {
-		open = !open
-	}
-	popover(c.Key(menuKey), trigger, &open, func(panel n.Element) {
-		panel.Padding(4).Radius(9).Background(raised(t)).Border(1, t.Border).Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14)).Children(func() {
-			n.Row(c).Gap(4).FocusGroup(n.Horizontal).Children(func() {
+	openSig := v.menuOpenSignal(menuKey)
+	trigger.OnClick(func() {
+		openSig.Set(!openSig.Peek())
+	})
+	popover(trigger, openSig, func(panel n.Element) {
+		panel.Style(
+			s.Padding(4),
+			s.Radius(9),
+			s.Background(colorRaised),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.Shadow(s.BoxShadow{Y: 5, Blur: 18, Color: s.RGBA(0, 0, 0, .14)}),
+		).Children(func() {
+			n.Row().Style(s.Gap(4)).FocusGroup(n.Horizontal).Children(func() {
 				for _, item := range []struct {
 					kind app.DeviceIcon
 					name string
 				}{{app.DeviceIconMonitor, "显示器"}, {app.DeviceIconLaptop, "笔记本"}, {app.DeviceIconTablet, "平板"}, {app.DeviceIconPhone, "手机"}, {app.DeviceIconServer, "服务器"}} {
-					button := control(c.Key(string(item.kind))).Size(28, 28).Radius(5).Label(item.name)
+					item := item
+					button := control().Style(s.Width(28), s.Height(28), s.Radius(5)).Label(item.name)
 					if item.kind == icon {
-						button.Background(menuSelectionSurface(t)).AutoFocus()
+						button.Style(s.Background(colorMenuSelection)).AutoFocus()
 					}
-					button.Children(func() { n.Icon(c, deviceGlyph(item.kind)).Size(16, 16).TextColor(t.TextMuted) })
-					if button.Clicked() {
+					button.Children(func() {
+						n.Icon(deviceGlyph(item.kind)).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.TextMuted))
+					})
+					button.OnClick(func() {
 						choose(item.kind)
-						open = false
+						openSig.Set(false)
 						trigger.Focus()
-					}
+						v.Sync()
+					})
 				}
 			})
 		})
 	})
-	v.menuOpen[menuKey] = open
 	return trigger
 }
 
-func (v *View) welcomeDeviceIcon(c *n.Context, t *n.Theme, key, label string, showName bool) {
+func (v *View) welcomeDeviceIcon(t *n.Theme, key, label string, showName bool) {
 	f := v.setupFlow()
 	selected, known := f.icon, key == "local"
 	for _, connection := range v.Model.Connections {
@@ -130,8 +138,8 @@ func (v *View) welcomeDeviceIcon(c *n.Context, t *n.Theme, key, label string, sh
 		selected = v.Model.DeviceIconChoice(key)
 	}
 	name := v.welcomeDeviceName(key)
-	n.Row(c).Gap(4).AlignItems(n.Baseline).Children(func() {
-		v.deviceIconPicker(c, t, "welcome:"+label+":"+key, label, name, n.Font{Family: t.Font, Size: 12, Weight: 400}, selected, v.deviceDefaultIcon(key), func(icon app.DeviceIcon) {
+	n.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
+		v.deviceIconPicker(t, "welcome:"+label+":"+key, label, name, n.Font{Family: t.Font, Size: 12, Weight: 400}, selected, v.deviceDefaultIcon(key), func(icon app.DeviceIcon) {
 			if known {
 				if err := v.Model.SetDeviceIcon(key, icon); err != nil {
 					f.error = err.Error()
@@ -139,9 +147,11 @@ func (v *View) welcomeDeviceIcon(c *n.Context, t *n.Theme, key, label string, sh
 			} else {
 				f.icon = icon
 			}
+			v.bump(v.signals().welcomeRev, v.signals().devicesRev)
+			v.Sync()
 		})
 		if showName {
-			n.Text(c, name).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(240).TooltipWhenTruncated(name)
+			n.Text(name).Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(240)).TooltipTruncated()
 		}
 	})
 }

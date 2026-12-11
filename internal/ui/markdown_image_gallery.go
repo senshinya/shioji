@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -18,6 +19,7 @@ type markdownImageEntry struct {
 	thumbnail attachmentImage
 	preview   *attachmentPreview
 	result    app.LinkedFile
+	rev       *n.Signal[uint64]
 }
 
 // UI-owned, scoped to the accepted session and connection. File reads always
@@ -29,6 +31,7 @@ type markdownImageCache struct {
 	heightDelta float32
 	slots       chan struct{}
 	entries     map[string]*markdownImageEntry
+	rev         *n.Signal[uint64]
 }
 
 func (v *View) closeMarkdownImages() {
@@ -44,48 +47,69 @@ func (v *View) bindMarkdownImages(options *markdown.Options, source domain.Sessi
 	if v.markdownImages == nil || v.markdownImages.scope != scope {
 		v.closeMarkdownImages()
 		ctx, cancel := context.WithCancel(context.Background())
-		v.markdownImages = &markdownImageCache{scope: scope, ctx: ctx, cancel: cancel, slots: make(chan struct{}, 2), entries: map[string]*markdownImageEntry{}}
+		v.markdownImages = &markdownImageCache{
+			scope:   scope,
+			ctx:     ctx,
+			cancel:  cancel,
+			slots:   make(chan struct{}, 2),
+			entries: map[string]*markdownImageEntry{},
+			rev:     n.NewSignal(uint64(0)),
+		}
 	}
 	cache := v.markdownImages
-	options.Image = func(c *n.Context, dest, label string) {
+	options.Image = func(dest, label string) {
+		c := n.Current()
 		if label == "" {
 			label = "图片"
 		}
-		n.Column(c).Width(224).MaxWidthPercent(100).Gap(6).Children(func() {
-			entry := v.requestMarkdownImage(cache, source, dest)
-			if entry == nil {
-				c.After(50 * time.Millisecond)
-			}
-			a := domain.Attachment{ID: "markdown:" + dest, Name: label, MIME: "image/png"}
-			var thumbnail *attachmentImage
-			if entry != nil {
-				thumbnail = &entry.thumbnail
-				a.ID = entry.id
-			}
-			cache.heightDelta += v.outputImageCard(c, c.Theme(), a, thumbnail, func(rect n.Rect) {
-				if entry == nil || entry.preview == nil || v.markdownImages != cache {
-					return
+		n.Column().Style(s.Width(224), s.MaxWidth(s.Percent(100)), s.Gap(6)).Children(func() {
+			n.Dynamic(func() {
+				_ = cache.rev.Get()
+				entry := v.requestMarkdownImage(cache, source, dest)
+				if entry == nil {
+					cancel := c.After(50*time.Millisecond, func() {
+						cache.rev.Update(func(x uint64) uint64 { return x + 1 })
+					})
+					n.OnCleanup(cancel)
+				} else if entry.rev != nil {
+					_ = entry.rev.Get()
 				}
-				p := *entry.preview
-				p.Source, p.Image, p.Thumbnail, p.presence = rect, entry.thumbnail.Image, entry.thumbnail.Image, previewOpening
-				p.Origin = &attachmentPreviewOrigin{Radius: 8}
-				v.attachmentPreview = &p
-				// Keep only 512px thumbnails in the gallery. Verify and
-				// decode the cached snapshot at viewer size on demand.
-				v.Controller.AttachmentTask(func() app.Update {
-					full, err := prepareLinkedPreview(entry.result, source.WorkspaceID, source.ID, p.SourceEpoch)
-					return func(*app.Model) {
-						if cache.ctx.Err() != nil || v.attachmentPreview != &p || !p.open() {
-							return
-						}
-						if err != nil {
-							p.Error = err.Error()
-						} else if full != nil {
-							p.LoadedImage = full.LoadedImage
-						}
+				a := domain.Attachment{ID: "markdown:" + dest, Name: label, MIME: "image/png"}
+				var thumbnail *attachmentImage
+				if entry != nil {
+					thumbnail = &entry.thumbnail
+					a.ID = entry.id
+				}
+				cache.heightDelta += v.outputImageCard(c.Theme(), a, thumbnail, func(rect n.Rect) {
+					if entry == nil || entry.preview == nil || v.markdownImages != cache {
+						return
 					}
+					p := *entry.preview
+					p.Source, p.Image, p.Thumbnail, p.presence = rect, entry.thumbnail.Image, entry.thumbnail.Image, previewOpening
+					p.Origin = &attachmentPreviewOrigin{Radius: 8}
+					v.attachmentPreview = &p
+					v.Sync()
+					// Keep only 512px thumbnails in the gallery. Verify and
+					// decode the cached snapshot at viewer size on demand.
+					v.Controller.AttachmentTask(func() app.Update {
+						full, err := prepareLinkedPreview(entry.result, source.WorkspaceID, source.ID, p.SourceEpoch)
+						return func(*app.Model) {
+							if cache.ctx.Err() != nil || v.attachmentPreview != &p || !p.open() {
+								return
+							}
+							if err != nil {
+								p.Error = err.Error()
+							} else if full != nil {
+								p.LoadedImage = full.LoadedImage
+							}
+							v.bump(v.signals().overlayRev)
+						}
+					})
+				}, func() {
+					delete(cache.entries, dest)
+					cache.rev.Update(func(x uint64) uint64 { return x + 1 })
 				})
-			}, func() { delete(cache.entries, dest) })
+			})
 		})
 	}
 }
@@ -115,7 +139,11 @@ func (v *View) requestMarkdownImage(cache *markdownImageCache, source domain.Ses
 		}
 		delete(cache.entries, old)
 	}
-	entry := &markdownImageEntry{id: domain.NewID(), thumbnail: attachmentImage{phase: attachmentImageLoading, Used: v.replyFrame}}
+	entry := &markdownImageEntry{
+		id:        domain.NewID(),
+		thumbnail: attachmentImage{phase: attachmentImageLoading, Used: v.replyFrame},
+		rev:       n.NewSignal(uint64(0)),
+	}
 	cache.entries[dest] = entry
 	path, err := fileLinkPath(dest)
 	if err == nil && (v.Controller == nil || v.StatePath == "" || !v.Model.Connected || source.ID == "") {
@@ -171,6 +199,7 @@ func (v *View) requestMarkdownImage(cache *markdownImageCache, source domain.Ses
 			if err != nil {
 				entry.thumbnail.phase, entry.thumbnail.Error = attachmentImageFailed, err.Error()
 			}
+			entry.rev.Update(func(x uint64) uint64 { return x + 1 })
 		}
 	})
 	return entry

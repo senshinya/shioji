@@ -2,10 +2,11 @@ package ui
 
 import (
 	"reflect"
-	"shioji/internal/app"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
 )
 
 type navigationDragPhase uint8
@@ -20,10 +21,22 @@ type navigationDragValue struct {
 	kind navigationRowKind
 	ref  app.SessionLocation
 }
+
 type navigationDrop struct {
 	valid, pinned, restore bool
 	before                 app.SessionLocation
 }
+
+type navigationDragOverlaySnap struct {
+	moving      bool
+	label       string
+	action      string
+	kind        navigationRowKind
+	x, y        float32
+	listBox     n.Rect
+	showPinDrop bool
+}
+
 type navigationDragState struct {
 	source          navigationDragValue
 	label           string
@@ -33,50 +46,158 @@ type navigationDragState struct {
 	target          navigationDrop
 	action          string
 	x, y            float32
+	overlay         *n.Signal[navigationDragOverlaySnap]
 }
 
 func (v *View) navigationPreview() *app.Model {
 	m := v.Model
 	m.ObserveNavigation()
 	if d := v.navigationDrag; d != nil {
-		d.pressed, d.active = false, false
 		if !reflect.DeepEqual(m.Navigation, d.basis) {
 			d.phase = navigationCanceled
 		}
 		if d.phase == navigationMoving {
-			copy := *m
-			copy.Navigation = d.preview
-			return &copy
+			cp := *m
+			cp.Navigation = d.preview
+			return &cp
 		}
 	}
 	return m
 }
-func (v *View) navigationDragSource(c *n.Context, row n.Element, r navigationRow) bool {
+
+func (v *View) publishNavigationDragOverlay(listBox n.Rect, rows []navigationRow) {
+	d := v.navigationDrag
+	if d == nil || d.overlay == nil {
+		return
+	}
+	showPinDrop := false
+	if d.phase == navigationMoving && d.source.kind == navigationSession && len(v.Model.NavigationPins()) == 0 {
+		scrollY := float32(0)
+		if v.navigationScroll != nil {
+			scrollY = v.navigationScroll.Y()
+		}
+		if scrollY < .5 {
+			hasPreviewPin := false
+			for _, r := range rows {
+				if r.kind == navigationSession && r.pinned {
+					hasPreviewPin = true
+					break
+				}
+			}
+			showPinDrop = !hasPreviewPin
+		}
+	}
+	d.overlay.Set(navigationDragOverlaySnap{
+		moving:      d.phase == navigationMoving,
+		label:       d.label,
+		action:      d.action,
+		kind:        d.source.kind,
+		x:           d.x,
+		y:           d.y,
+		listBox:     listBox,
+		showPinDrop: showPinDrop,
+	})
+}
+
+func (v *View) navigationDragSource(row n.Element, r navigationRow) {
 	if r.session.Archived || r.workspace.Archived {
-		return false
+		return
 	}
 	payload := navigationDragValue{r.kind, r.ref}
-	row.Drag(payload).Cursor(n.CursorPointer)
-	pressed, moving := row.Pressed(), row.Dragging()
-	if v.navigationDrag == nil && (pressed || moving) {
-		label := r.session.Title
-		if r.kind == navigationWorkspace {
-			label = r.workspace.Name
+	dragging := n.NewSignal(false)
+
+	row.Drag(payload).Style(
+		s.Cursor(func() s.CursorShape {
+			if dragging.Get() {
+				return s.CursorGrabbing
+			}
+			return s.CursorPointer
+		}),
+		n.LiveOpacity(func() float32 {
+			if dragging.Get() {
+				return .22
+			}
+			return 1
+		}),
+		s.Dynamic(func() s.Attr {
+			if !dragging.Get() {
+				return s.Of()
+			}
+			return s.Of(s.Background(s.Palette.Text.Alpha(.04)), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6))
+		}),
+	)
+
+	ensureDrag := func() *navigationDragState {
+		if v.navigationDrag == nil {
+			label := r.session.Title
+			if r.kind == navigationWorkspace {
+				label = r.workspace.Name
+			}
+			v.navigationDrag = &navigationDragState{
+				source:  payload,
+				label:   label,
+				basis:   v.Model.Navigation.Clone(),
+				preview: v.Model.Navigation.Clone(),
+				overlay: v.navigationDragOverlaySig(),
+			}
 		}
-		v.navigationDrag = &navigationDragState{source: payload, label: label, basis: v.Model.Navigation.Clone(), preview: v.Model.Navigation.Clone()}
+		return v.navigationDrag
 	}
-	if d := v.navigationDrag; d != nil && d.source == payload {
-		d.pressed = d.pressed || pressed
-		d.active = d.active || moving
-		if moving && d.phase == navigationArmed {
-			d.phase = navigationMoving
-			c.AnimationFrame()
+
+	row.OnPress(func(down bool) {
+		if down {
+			d := ensureDrag()
+			if d.source == payload {
+				d.pressed = true
+			}
+			return
 		}
+		if d := v.navigationDrag; d != nil && d.source == payload {
+			d.pressed = false
+			if !d.active {
+				v.clearNavigationDrag()
+			}
+		}
+	})
+
+	row.OnDragging(func(moving bool) {
+		dragging.Set(moving)
+		if moving {
+			d := ensureDrag()
+			if d.source == payload {
+				d.active = true
+				if d.phase == navigationArmed {
+					d.phase = navigationMoving
+					v.bump(v.signals().sidebarRev)
+				}
+			}
+			return
+		}
+		if d := v.navigationDrag; d != nil && d.source == payload {
+			d.active = false
+			if d.phase == navigationMoving {
+				d.phase = navigationCanceled
+			}
+			v.clearNavigationDrag()
+		}
+	})
+}
+
+func (v *View) navigationDragOverlaySig() *n.Signal[navigationDragOverlaySnap] {
+	if v.navigationDrag != nil && v.navigationDrag.overlay != nil {
+		return v.navigationDrag.overlay
 	}
-	if moving {
-		row.Opacity(.22).Cursor(n.CursorGrabbing).Background(c.Theme().Text.Alpha(.04)).Border(1, c.Theme().Border).Radius(6)
+	return n.NewSignal(navigationDragOverlaySnap{})
+}
+
+func (v *View) clearNavigationDrag() {
+	if v.navigationDrag != nil {
+		if v.navigationDrag.overlay != nil {
+			v.navigationDrag.overlay.Set(navigationDragOverlaySnap{})
+		}
+		v.navigationDrag = nil
+		v.bump(v.signals().sidebarRev)
 	}
-	return moving
 }
 
 // Use committed row boxes, not the virtual list's estimated content offset.
@@ -160,6 +281,7 @@ func (v *View) navigationDropAt(rows []navigationRow, d *navigationDragState, y 
 	}
 	return navigationDrop{valid: true, pinned: true, before: before}
 }
+
 func (d navigationDrop) apply(m *app.Model, source navigationDragValue) error {
 	if source.kind == navigationWorkspace {
 		return m.MoveNavigationWorkspace(source.ref.DeviceID, source.ref.WorkspaceID, d.before.DeviceID, d.before.WorkspaceID)
@@ -169,112 +291,194 @@ func (d navigationDrop) apply(m *app.Model, source navigationDragValue) error {
 	}
 	return m.MoveNavigationSession(source.ref, d.before, d.pinned)
 }
-func (v *View) navigationListGestures(c *n.Context, list n.Element, rows []navigationRow) {
-	dropped, released := n.Drop[navigationDragValue](list)
-	x, y, over := list.PointerPosition()
-	d := v.navigationDrag
-	if d == nil {
-		return
-	}
-	box := list.Bounds()
-	d.x, d.y = box.X+x, box.Y+y
-	if d.phase == navigationMoving {
-		target := navigationDrop{}
-		if over {
-			target = v.navigationDropAt(rows, d, box.Y+y)
+
+func (v *View) navigationListGestures(list n.Element, rowsFn func() []navigationRow) {
+	c := n.Current()
+	overlaySig := n.NewSignal(navigationDragOverlaySnap{})
+	size := c.Size()
+
+	updateMove := func(payload navigationDragValue, at n.Point, over bool) {
+		d := v.navigationDrag
+		if d == nil || d.source != payload {
+			return
 		}
-		d.target = target
-		d.action = ""
-		if !d.target.valid {
-			if d.source.kind == navigationSession && !v.Model.SessionPinned(d.source.ref) {
-				d.action = "拖到置顶区固定"
-			} else if v.navigationGrouping() == app.NavigationGroupWorkspace {
-				d.action = "保留在原工作区"
+		d.overlay = overlaySig
+		d.x, d.y = at.X, at.Y
+		rows := n.Untrack(rowsFn)
+		box := list.Bounds()
+		if d.phase == navigationMoving {
+			target := navigationDrop{}
+			if over {
+				target = v.navigationDropAt(rows, d, at.Y)
 			}
-		}
-		if d.target.valid {
-			candidate := *v.Model
-			candidate.Navigation = d.basis.Clone()
-			if err := d.target.apply(&candidate, d.source); err != nil {
-				d.target.valid = false
-				d.action = "排列已变化"
-			} else {
-				if !reflect.DeepEqual(candidate.Navigation, d.preview) {
-					d.preview = candidate.Navigation
-					c.AnimationFrame()
+			d.target = target
+			d.action = ""
+			if !d.target.valid {
+				if d.source.kind == navigationSession && !v.Model.SessionPinned(d.source.ref) {
+					d.action = "拖到置顶区固定"
+				} else if v.navigationGrouping() == app.NavigationGroupWorkspace {
+					d.action = "保留在原工作区"
 				}
-				if d.source.kind == navigationSession && d.target.pinned != v.Model.SessionPinned(d.source.ref) {
-					if d.target.pinned {
-						d.action = "置顶"
-					} else {
-						d.action = "取消置顶"
+			}
+			if d.target.valid {
+				candidate := *v.Model
+				candidate.Navigation = d.basis.Clone()
+				if err := d.target.apply(&candidate, d.source); err != nil {
+					d.target.valid = false
+					d.action = "排列已变化"
+				} else {
+					if !reflect.DeepEqual(candidate.Navigation, d.preview) {
+						d.preview = candidate.Navigation
+						v.bump(v.signals().sidebarRev)
+					}
+					if d.source.kind == navigationSession && d.target.pinned != v.Model.SessionPinned(d.source.ref) {
+						if d.target.pinned {
+							d.action = "置顶"
+						} else {
+							d.action = "取消置顶"
+						}
 					}
 				}
 			}
 		}
+		v.publishNavigationDragOverlay(box, rows)
 	}
-	if released && dropped == d.source {
+
+	list.OnDragOver(func(payload navigationDragValue, over bool) {
+		d := v.navigationDrag
+		if d == nil || d.source != payload {
+			return
+		}
+		d.overlay = overlaySig
+		if !over {
+			updateMove(payload, n.Point{X: d.x, Y: d.y}, false)
+		}
+	})
+
+	list.OnDragMove(func(payload navigationDragValue, at n.Point) {
+		updateMove(payload, at, true)
+	})
+
+	list.OnDrop(func(payload navigationDragValue, at n.Point) {
+		d := v.navigationDrag
+		if d == nil || d.source != payload {
+			return
+		}
+		updateMove(payload, at, true)
 		if d.phase == navigationMoving && d.target.valid {
 			target, source := d.target, d.source
 			v.navigationChange(func(m *app.Model) error { return target.apply(m, source) })
 		}
+		overlaySig.Set(navigationDragOverlaySnap{})
 		v.navigationDrag = nil
-		c.AnimationFrame()
-		return
-	}
-	if d.phase == navigationMoving && !d.active {
-		d.phase = navigationCanceled
-		c.AnimationFrame()
-	}
-	if !d.pressed && !d.active {
-		v.navigationDrag = nil
-		c.AnimationFrame()
-		return
-	}
-	if d.phase != navigationMoving {
-		return
-	}
-	if d.source.kind == navigationSession && len(v.Model.NavigationPins()) == 0 && v.navigationScroll.Y < .5 {
-		hasPreviewPin := false
-		for _, r := range rows {
-			hasPreviewPin = hasPreviewPin || r.kind == navigationSession && r.pinned
-		}
-		if !hasPreviewPin {
-			n.Overlay(c, func() {
-				n.Row(c.Key("navigation-empty-pin-target")).Absolute().Left(box.X).Top(box.Y).Width(box.W).Height(28).PaddingX(8).Gap(6).AlignItems(n.Baseline).Radius(6).Background(c.Theme().Surface).Border(1, c.Theme().Border).PassThrough().Label("拖到这里置顶").Transition(fadeMotion(c, 120*time.Millisecond)).Children(func() {
-					inlineIconText(c, navigationPinIcon, "拖到这里置顶", n.Font{Family: c.Theme().Font, Size: 11}, 12, 6, c.Theme().TextMuted)
-				})
+		v.Sync()
+	})
+
+	list.OnDragMissed(func(_ n.Point) {
+		overlaySig.Set(navigationDragOverlaySnap{})
+		v.clearNavigationDrag()
+	})
+
+	// Empty pin drop target
+	n.Show(func() bool {
+		snap := overlaySig.Get()
+		return snap.moving && snap.showPinDrop
+	}, func() {
+		n.Overlay(func() {
+			n.Row().Key("navigation-empty-pin-target").Style(
+				s.Position(s.Absolute),
+				s.Left(func() s.Length { return s.Offset(overlaySig.Get().listBox.X) }),
+				s.Top(func() s.Length { return s.Offset(overlaySig.Get().listBox.Y) }),
+				s.Width(func() s.Length { return s.Px(overlaySig.Get().listBox.W) }),
+				s.Height(28),
+				s.Padding(0, 8, 0, 8),
+				s.Gap(6),
+				s.Align(s.Baseline),
+				s.Radius(6),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				fadeStyle(120*time.Millisecond),
+			).PassThrough(true).Label("拖到这里置顶").Children(func() {
+				inlineIconText(navigationPinIcon, "拖到这里置顶", n.Font{Family: c.Theme().Font, Size: 11}, 12, 6, s.Palette.TextMuted)
 			})
-		}
-	}
-	if d.label != "" {
-		t := c.Theme()
-		ghostLabel := d.label
-		ghostW := min(max(box.W-8, 120), 224)
-		_, height := c.Size()
-		ghostX := max(8, min(d.x-ghostW/2, v.viewportWidth-ghostW-8))
-		ghostY := max(8, min(d.y-15, height-38))
-		scale := float32(1.02)
-		if c.Preferences().ReduceMotion {
-			scale = 1
-		}
-		n.Overlay(c.Key("navigation-drag-ghost"), func() {
-			ghost := n.Row(c.Key("navigation-drag-ghost-chip")).Absolute().Left(ghostX).Top(ghostY).Width(ghostW).Height(30).Padding(0, 10).Gap(6).AlignItems(n.Center).
-				Radius(7).Background(raised(t)).Border(1, t.Border).Shadow(0, 8, 22, 0, n.RGBA(0, 0, 0, .18)).
-				Transform(n.Scaling(scale, scale)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
+		})
+	})
+
+	// Floating drag ghost chip
+	n.Show(func() bool {
+		snap := overlaySig.Get()
+		return snap.moving && snap.label != ""
+	}, func() {
+		n.Overlay(func() {
+			scale := float32(1.02)
+			if c.Preferences().ReduceMotion {
+				scale = 1
+			}
+			ghostW := func() float32 {
+				return min(max(overlaySig.Get().listBox.W-8, 120), 224)
+			}
+			ghost := n.Row().Key("navigation-drag-ghost-chip").Style(
+				s.Position(s.Absolute),
+				s.Left(func() s.Length {
+					snap := overlaySig.Get()
+					w := ghostW()
+					return s.Offset(max(8, min(snap.x-w/2, size.Get().Width-w-8)))
+				}),
+				s.Top(func() s.Length {
+					snap := overlaySig.Get()
+					return s.Offset(max(8, min(snap.y-15, size.Get().Height-38)))
+				}),
+				s.Width(func() s.Length { return s.Px(ghostW()) }),
+				s.Height(30),
+				s.Padding(0, 10),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Radius(7),
+				s.Background(colorRaised),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: s.RGBA(0, 0, 0, .18)}),
+				s.Scale(scale),
+				fadeStyle(100*time.Millisecond),
+			).IgnoreInput(true).PassThrough(true)
 			ghost.Children(func() {
-				if d.source.kind == navigationWorkspace {
-					n.Icon(c, workspaceIcon).Size(14, 14).TextColor(t.TextMuted).Shrink(0)
-				}
-				n.Text(c, ghostLabel).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+				n.Show(func() bool { return overlaySig.Get().kind == navigationWorkspace }, func() {
+					n.Icon(workspaceIcon).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				})
+				n.Text(func() string { return overlaySig.Get().label }).Style(
+					s.FontSize(12),
+					s.FontWeight(500),
+					s.FixedLineHeight(18),
+					s.TextColor(s.Palette.Text),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
 			})
 		})
-	}
-	if d.action != "" {
-		label := d.action
-		_, height := c.Size()
-		n.Overlay(c, func() {
-			n.Column(c.Key("navigation-drag-action")).Absolute().Left(min(d.x+12, v.viewportWidth-140)).Top(min(d.y+20, height-32)).Padding(3, 7).Radius(5).Background(c.Theme().Surface).Border(1, c.Theme().Border).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 120*time.Millisecond)).Children(func() { n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(c.Theme().TextMuted) })
+	})
+
+	// Floating drag action caption
+	n.Show(func() bool {
+		snap := overlaySig.Get()
+		return snap.moving && snap.action != ""
+	}, func() {
+		n.Overlay(func() {
+			n.Column().Key("navigation-drag-action").Style(
+				s.Position(s.Absolute),
+				s.Left(func() s.Length { return s.Offset(min(overlaySig.Get().x+12, size.Get().Width-140)) }),
+				s.Top(func() s.Length { return s.Offset(min(overlaySig.Get().y+20, size.Get().Height-32)) }),
+				s.Padding(3, 7),
+				s.Radius(5),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				fadeStyle(120*time.Millisecond),
+			).IgnoreInput(true).PassThrough(true).Children(func() {
+				n.Text(func() string { return overlaySig.Get().action }).Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+			})
 		})
-	}
+	})
 }

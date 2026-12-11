@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/conversationui"
@@ -91,16 +92,16 @@ func nonExecutionLabel(kind string) string {
 	}
 }
 
-func systemNoticeTone(level string, t *n.Theme) (n.Color, *n.SVG) {
+func systemNoticeTone(level string, _ *n.Theme) (style.Color, *n.SVG) {
 	switch level {
 	case "error":
-		return t.Danger, transcriptWarningIcon
+		return style.Palette.Danger, transcriptWarningIcon
 	case "warning":
-		return t.Warning, transcriptWarningIcon
+		return style.Palette.Warning, transcriptWarningIcon
 	case "success":
-		return t.Success, transcriptCheckIcon
+		return style.Palette.Success, transcriptCheckIcon
 	default:
-		return t.TextMuted, transcriptContextIcon
+		return style.Palette.TextMuted, transcriptContextIcon
 	}
 }
 
@@ -117,7 +118,7 @@ func isBoundarySystemNotice(category string) bool {
 // or context boundaries (compaction, Agent switch, session migration/handoff,
 // model reroute), and a compact left-aligned inline event row for non-boundary
 // notices (MCP OAuth results, configuration/deprecation warnings).
-func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) systemNoticeItem(t *n.Theme, item domain.Item) {
 	notice := item.SystemNotice
 	if notice == nil {
 		notice = &domain.SystemNotice{Title: item.Name, Detail: item.Text, Level: "info"}
@@ -139,45 +140,51 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 		icon = transcriptMCPIcon
 	}
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-	root := n.Column(c.Key("system-notice:" + item.ID)).FillWidth().Gap(4).PaddingY(2).
-		Transition(fadeMotion(c, 160*time.Millisecond)).Label(title)
+	root := n.Column().Key("system-notice:"+item.ID).Style(
+		style.Width(style.Fill),
+		style.Gap(4),
+		style.Padding(2, 0, 2, 0),
+		fadeStyle(160*time.Millisecond),
+	).Label(title)
 	detail := strings.TrimSpace(notice.Detail)
 	hasAction := notice.ActionURL != "" && safeExternalURL(notice.ActionURL)
 	actionLabel := strings.TrimSpace(notice.ActionLabel)
 	if actionLabel == "" {
 		actionLabel = "查看详情"
 	}
+	actionURL := notice.ActionURL
 	if !isBoundarySystemNotice(notice.Category) {
 		root.Children(func() {
-			n.Row(c).FillWidth().Gap(6).AlignItems(n.Start).Children(func() {
-				transcriptSymbol(c, icon, title, font, tone)
-				n.Text(c, title).MinWidth(0).Grow(1).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(tone).Selectable()
+			n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Start)).Children(func() {
+				transcriptSymbol(icon, title, font, tone)
+				n.Text(title).Style(style.MinWidth(0), style.Grow(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(tone)).Selectable()
 			})
 			if detail != "" && detail != title {
-				n.Row(c).FillWidth().Padding(0, 0, 0, 22).Children(func() {
-					n.Text(c, detail).MinWidth(0).Grow(1).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
+				n.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, 22)).Children(func() {
+					n.Text(detail).Style(style.MinWidth(0), style.Grow(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted)).Selectable()
 				})
 			}
 			if hasAction {
-				n.Row(c).FillWidth().Padding(0, 0, 0, 22).Children(func() {
-					if ghost(c.Key("notice-action"), actionLabel, 6).Height(24).Clicked() {
-						if err := mygo.Shell.OpenExternal(notice.ActionURL); err != nil {
+				n.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, 22)).Children(func() {
+					ghost(actionLabel, 6).Style(style.Height(24)).OnClick(func() {
+						if err := mygo.Shell.OpenExternal(actionURL); err != nil {
 							v.Model.Error = err.Error()
+							v.bump(v.signals().bannerRev, v.signals().feedbackRev)
 						}
-					}
+					})
 				})
 			}
 		})
 		return
 	}
 	root.Children(func() {
-		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-			n.Column(c).Grow(1).MinWidth(16).Height(1).Background(t.Border)
-			n.Row(c).MinWidth(0).Shrink(1).Gap(6).AlignItems(n.Baseline).Children(func() {
-				transcriptSymbol(c, icon, title, font, tone)
-				n.Text(c, title).MinWidth(0).Shrink(1).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(tone).SingleLine().Ellipsis("…").TooltipWhenTruncated(title)
+		n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			n.Column().Style(style.Grow(1), style.MinWidth(16), style.Height(1), style.Background(style.Palette.Border))
+			n.Row().Style(style.MinWidth(0), style.Shrink(1), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+				transcriptSymbol(icon, title, font, tone)
+				n.Text(title).Style(style.MinWidth(0), style.Shrink(1), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(tone), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
 				if delta := formatTokenDelta(notice.BeforeTokens, notice.AfterTokens); delta != "" {
-					n.Text(c, "· "+delta).Shrink(0).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
+					n.Text("· "+delta).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(subtle(t)), style.SingleLine(true))
 				}
 				if notice.Trigger != "" {
 					trigLabel := notice.Trigger
@@ -187,23 +194,24 @@ func (v *View) systemNoticeItem(c *n.Context, t *n.Theme, item domain.Item) {
 					case "manual":
 						trigLabel = "手动"
 					}
-					n.Text(c, "("+trigLabel+")").Shrink(0).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
+					n.Text("("+trigLabel+")").Style(style.NoShrink(true), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(subtle(t)), style.SingleLine(true))
 				}
 			})
-			n.Column(c).Grow(1).MinWidth(16).Height(1).Background(t.Border)
+			n.Column().Style(style.Grow(1), style.MinWidth(16), style.Height(1), style.Background(style.Palette.Border))
 		})
 		if detail != "" && detail != title {
-			n.Row(c).FillWidth().Justify(n.Center).Children(func() {
-				n.Text(c, detail).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).Selectable().MaxWidth(600)
+			n.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+				n.Text(detail).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.MaxWidth(600)).Selectable()
 			})
 		}
 		if hasAction {
-			n.Row(c).FillWidth().Justify(n.Center).Children(func() {
-				if ghost(c.Key("notice-action"), actionLabel, 6).Height(24).Clicked() {
-					if err := mygo.Shell.OpenExternal(notice.ActionURL); err != nil {
+			n.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+				ghost(actionLabel, 6).Style(style.Height(24)).OnClick(func() {
+					if err := mygo.Shell.OpenExternal(actionURL); err != nil {
 						v.Model.Error = err.Error()
+						v.bump(v.signals().bannerRev, v.signals().feedbackRev)
 					}
-				}
+				})
 			})
 		}
 	})
@@ -214,28 +222,28 @@ var (
 	turnStopWarningIcon = newTranscriptIcon(conversationui.TurnStopWarningIconPath)
 )
 
-func turnStopNotice(c *n.Context, t *n.Theme, turn domain.Turn) {
+func turnStopNotice(t *n.Theme, turn domain.Turn) {
 	interrupted := turn.Status == domain.ExecutionInterrupted
-	ink, icon := t.Warning, turnStopWarningIcon
+	ink, icon := style.Palette.Warning, turnStopWarningIcon
 	if interrupted {
-		ink, icon = t.TextMuted, turnInterruptedIcon
+		ink, icon = style.Palette.TextMuted, turnInterruptedIcon
 	}
 	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-	row := n.Row(c).FillWidth().MinHeight(24).Gap(9).AlignItems(n.Baseline)
+	row := n.Row().Style(style.Width(style.Fill), style.MinHeight(24), style.Gap(9), style.Align(style.Baseline))
 	row.Children(func() {
 		if interrupted {
-			n.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(n.Center).Background(t.Border)
+			n.Column().Style(style.MinWidth(8), style.Grow(1), style.Height(1), style.AlignSelf(style.Center), style.Background(style.Palette.Border))
 		}
-		n.Row(c).MinWidth(0).Shrink(1).AlignItems(n.Baseline).Gap(6).Children(func() {
-			transcriptSymbol(c, icon, turn.StopReason, font, ink)
+		n.Row().Style(style.MinWidth(0), style.Shrink(1), style.Align(style.Baseline), style.Gap(6)).Children(func() {
+			transcriptSymbol(icon, turn.StopReason, font, ink)
 			if interrupted {
-				n.Text(c, conversationui.TurnInterruptedLabel).FontSize(font.Size).FontWeight(500).FixedLineHeight(20).TextColor(ink).SingleLine().Shrink(0)
-				n.Text(c, "·").FontSize(font.Size).FixedLineHeight(20).TextColor(subtle(t)).Shrink(0)
+				n.Text(conversationui.TurnInterruptedLabel).Style(style.FontSize(font.Size), style.FontWeight(500), style.FixedLineHeight(20), style.TextColor(ink), style.SingleLine(true), style.NoShrink(true))
+				n.Text("·").Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.TextColor(subtle(t)), style.NoShrink(true))
 			}
-			n.Text(c, turn.StopReason).FontSize(font.Size).FixedLineHeight(20).TextColor(ink).MinWidth(0).Shrink(1).Selectable()
+			n.Text(turn.StopReason).Style(style.FontSize(font.Size), style.FixedLineHeight(20), style.TextColor(ink), style.MinWidth(0), style.Shrink(1)).Selectable()
 		})
 		if interrupted {
-			n.Column(c).MinWidth(8).Grow(1).Height(1).AlignSelf(n.Center).Background(t.Border)
+			n.Column().Style(style.MinWidth(8), style.Grow(1), style.Height(1), style.AlignSelf(style.Center), style.Background(style.Palette.Border))
 		}
 	})
 }
@@ -248,9 +256,31 @@ type retryCountdownAnchor struct {
 	deadline    time.Time
 }
 
+var retryDeadlineCache = map[string]retryCountdownAnchor{}
+
+func resolveRetryDeadline(turnID string, retry *domain.TurnRetry, now time.Time) time.Time {
+	anchor, ok := retryDeadlineCache[turnID]
+	if !ok || anchor.deadline.IsZero() || anchor.attempt != retry.Attempt || anchor.maxAttempts != retry.MaxAttempts ||
+		anchor.delayMS != retry.DelayMS || anchor.reason != retry.Reason {
+		if len(retryDeadlineCache) > 64 {
+			clear(retryDeadlineCache)
+		}
+		anchor = retryCountdownAnchor{
+			attempt:     retry.Attempt,
+			maxAttempts: retry.MaxAttempts,
+			delayMS:     retry.DelayMS,
+			reason:      retry.Reason,
+			deadline:    now.Add(time.Duration(retry.DelayMS) * time.Millisecond),
+		}
+		retryDeadlineCache[turnID] = anchor
+	}
+	return anchor.deadline
+}
+
 // turnRetryBanner renders a compact live retry indicator above/inside the active
 // turn footer while an automatic API retry is pending.
-func (v *View) turnRetryBanner(c *n.Context, t *n.Theme, turn domain.Turn) {
+func (v *View) turnRetryBanner(t *n.Theme, turn domain.Turn) {
+	c := n.Current()
 	if turn.Retry == nil || !turn.Status.Active() {
 		return
 	}
@@ -262,27 +292,24 @@ func (v *View) turnRetryBanner(c *n.Context, t *n.Theme, turn domain.Turn) {
 		prefix = fmt.Sprintf("第 %d 次重试", retry.Attempt)
 	}
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
-	banner := n.Row(c.Key("turn-retry:"+turn.ID)).FillWidth().Gap(8).Padding(6, 10).
-		Background(t.Surface).Border(1, t.Border).Radius(requestRadius).AlignItems(n.Baseline).
-		Transition(fadeMotion(c, 160*time.Millisecond))
+	banner := n.Row().Key("turn-retry:"+turn.ID).Style(
+		style.Width(style.Fill),
+		style.Gap(8),
+		style.Padding(6, 10),
+		style.Background(style.Palette.Surface),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Border),
+		style.Radius(requestRadius),
+		style.Align(style.Baseline),
+		fadeStyle(160*time.Millisecond),
+	)
 	var deadline time.Time
 	hasCountdown := false
 	if retry.RetryAt != nil && !retry.RetryAt.IsZero() {
 		deadline = *retry.RetryAt
 		hasCountdown = true
 	} else if retry.DelayMS > 0 {
-		anchor := n.Local(banner, "retry-deadline", func() retryCountdownAnchor { return retryCountdownAnchor{} })
-		if anchor.deadline.IsZero() || anchor.attempt != retry.Attempt || anchor.maxAttempts != retry.MaxAttempts ||
-			anchor.delayMS != retry.DelayMS || anchor.reason != retry.Reason {
-			*anchor = retryCountdownAnchor{
-				attempt:     retry.Attempt,
-				maxAttempts: retry.MaxAttempts,
-				delayMS:     retry.DelayMS,
-				reason:      retry.Reason,
-				deadline:    c.Now().Add(time.Duration(retry.DelayMS) * time.Millisecond),
-			}
-		}
-		deadline = anchor.deadline
+		deadline = resolveRetryDeadline(turn.ID, retry, c.Now())
 		hasCountdown = true
 	}
 	label := prefix
@@ -292,21 +319,21 @@ func (v *View) turnRetryBanner(c *n.Context, t *n.Theme, turn domain.Turn) {
 	}
 	banner.Label(label)
 	banner.Children(func() {
-		transcriptStatusDot(c, label, font, t.Warning, true)
-		n.Row(c.Key("retry-status")).AlignItems(n.Baseline).Shrink(0).Children(func() {
+		transcriptStatusDot(label, font, style.Palette.Warning, true)
+		n.Row().Key("retry-status").Style(style.Align(style.Baseline), style.NoShrink(true)).Children(func() {
 			textPrefix := prefix
 			if hasCountdown {
 				textPrefix += " · "
 			}
-			n.Text(c, textPrefix).FontFeatures("tnum").FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.Text).SingleLine()
+			n.Text(textPrefix).Style(style.FontFeatures("tnum"), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true))
 			if hasCountdown {
-				liveClockText(c.Key("retry-countdown"), font, 18, t.Text, false, "秒", func(now time.Time) (string, time.Duration) {
+				liveClockText(font, 18, style.Palette.Text, false, "秒", func(now time.Time) (string, time.Duration) {
 					return formatRetryCountdown(deadline.Sub(now))
 				})
 			}
 		})
 		if reason := strings.TrimSpace(retry.Reason); reason != "" {
-			n.Text(c, reason).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…").Tooltip(reason)
+			n.Text(reason).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…")).Tooltip(reason)
 		}
 	})
 }
@@ -314,7 +341,7 @@ func (v *View) turnRetryBanner(c *n.Context, t *n.Theme, turn domain.Turn) {
 // turnFailureCard renders structured failure diagnostics when a turn fails with
 // TurnFailure metadata (e.g. auth expired, context window exceeded, safety
 // verification with external URL).
-func (v *View) turnFailureCard(c *n.Context, t *n.Theme, turn domain.Turn) {
+func (v *View) turnFailureCard(t *n.Theme, turn domain.Turn) {
 	if turn.Failure == nil || turn.Status != domain.ExecutionFailed {
 		return
 	}
@@ -324,30 +351,39 @@ func (v *View) turnFailureCard(c *n.Context, t *n.Theme, turn domain.Turn) {
 	if detail == "" {
 		detail = strings.TrimSpace(turn.Error)
 	}
+	codeFont := func() string { return v.signals().appearanceSig.Get().CodeFont }
 	font := n.Font{Family: t.Font, Size: 12, Weight: 500}
-	card := n.Column(c.Key("turn-failure:"+turn.ID)).FillWidth().Gap(6).Padding(10, 12).
-		Background(raised(t)).Border(1, t.Danger.Alpha(.35)).Radius(requestRadius).
-		Transition(fadeMotion(c, 180*time.Millisecond)).Label(title)
+	card := n.Column().Key("turn-failure:"+turn.ID).Style(
+		style.Width(style.Fill),
+		style.Gap(6),
+		style.Padding(10, 12),
+		style.Background(raised(t)),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Danger.Alpha(.35)),
+		style.Radius(requestRadius),
+		fadeStyle(180*time.Millisecond),
+	).Label(title)
 	card.Children(func() {
-		n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-			transcriptStatusDot(c, title, font, t.Danger, false)
-			n.Text(c, title).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Danger)
+		n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+			transcriptStatusDot(title, font, style.Palette.Danger, false)
+			n.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Danger))
 			if f.Code != "" {
-				n.Text(c, f.Code).Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).
-					Padding(0, 6).Background(t.Surface).Radius(4).TextColor(t.TextMuted)
+				n.Text(f.Code).Style(style.Font(codeFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(0, 6), style.Background(style.Palette.Surface), style.Radius(4), style.TextColor(style.Palette.TextMuted))
 			}
 		})
 		if detail != "" {
-			n.Text(c, detail).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Text).Selectable()
+			n.Text(detail).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text)).Selectable()
 		}
 		if f.VerificationURL != "" && safeExternalURL(f.VerificationURL) {
-			n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-				if controlFeedback(c, n.PrimaryButton(c.Key("verify-url"), "前往验证").Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12), requestRadius, true).Clicked() {
-					if err := mygo.Shell.OpenExternal(f.VerificationURL); err != nil {
+			verifyURL := f.VerificationURL
+			n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				controlFeedback(n.PrimaryButton("前往验证").Key("verify-url").Style(style.Radius(requestRadius), style.Height(processingPanelActionHeight), style.FontSize(12)), requestRadius, true).OnClick(func() {
+					if err := mygo.Shell.OpenExternal(verifyURL); err != nil {
 						v.Model.Error = err.Error()
+						v.bump(v.signals().bannerRev, v.signals().feedbackRev)
 					}
-				}
-				n.Text(c, f.VerificationURL).Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).Selectable()
+				})
+				n.Text(verifyURL).Style(style.Font(codeFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1)).Selectable()
 			})
 		}
 	})
@@ -356,30 +392,30 @@ func (v *View) turnFailureCard(c *n.Context, t *n.Theme, turn domain.Turn) {
 // autoApprovalReviewCard renders a Guardian automatic approval review card with
 // action summary, risk level, authorization scope, decision status, and
 // collapsible rationale.
-func (v *View) autoApprovalReviewCard(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) autoApprovalReviewCard(t *n.Theme, item domain.Item) {
 	review := item.AutoApprovalReview
 	if review == nil {
 		review = &domain.AutoApprovalReview{Status: item.Status, Action: item.Name, Rationale: item.Text}
 	}
-	statusLabel, statusColor := "审查中", t.TextMuted
+	statusLabel, statusColor := "审查中", style.Palette.TextMuted
 	switch strings.ToLower(review.Status) {
 	case "approved", "allow", "allowed", "completed":
-		statusLabel, statusColor = "自动放行", t.Success
+		statusLabel, statusColor = "自动放行", style.Palette.Success
 	case "denied", "rejected", "declined", "blocked":
-		statusLabel, statusColor = "已拦截", t.Danger
+		statusLabel, statusColor = "已拦截", style.Palette.Danger
 	case "aborted", "cancelled":
-		statusLabel, statusColor = "已中止", t.Warning
+		statusLabel, statusColor = "已中止", style.Palette.Warning
 	case "reviewing", "running", "in_progress":
-		statusLabel, statusColor = "自动审查中", t.TextMuted
+		statusLabel, statusColor = "自动审查中", style.Palette.TextMuted
 	}
-	riskLabel, riskColor := "", t.TextMuted
+	riskLabel, riskColor := "", style.Palette.TextMuted
 	switch strings.ToLower(review.Risk) {
 	case "high", "critical":
-		riskLabel, riskColor = "高风险", t.Danger
+		riskLabel, riskColor = "高风险", style.Palette.Danger
 	case "medium", "moderate":
-		riskLabel, riskColor = "中风险", t.Warning
+		riskLabel, riskColor = "中风险", style.Palette.Warning
 	case "low":
-		riskLabel, riskColor = "低风险", t.Success
+		riskLabel, riskColor = "低风险", style.Palette.Success
 	}
 	title := strings.TrimSpace(review.Action)
 	if title == "" {
@@ -393,49 +429,70 @@ func (v *View) autoApprovalReviewCard(c *n.Context, t *n.Theme, item domain.Item
 		rationale = strings.TrimSpace(item.Text)
 	}
 	key := "auto-approval:" + v.Model.SessionID + "/" + item.ID
-	collapsed := v.activityCollapsed(key)
+	collapsedSig := n.NewSignal(v.activityCollapsed(key))
 	font := n.Font{Family: t.Font, Size: 12, Weight: 500}
-	card := n.Column(c.Key("auto-approval:"+item.ID)).FillWidth().Gap(6).Padding(10, 12).
-		Background(raised(t)).Border(1, t.Border).Radius(requestRadius).
-		Transition(fadeMotion(c, 180*time.Millisecond)).Label("自动审批：" + title)
+	card := n.Column().Key("auto-approval:"+item.ID).Style(
+		style.Width(style.Fill),
+		style.Gap(6),
+		style.Padding(10, 12),
+		style.Background(raised(t)),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Border),
+		style.Radius(requestRadius),
+		fadeStyle(180*time.Millisecond),
+	).Label("自动审批：" + title)
 	card.Children(func() {
-		headerRow := n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline)
+		headerRow := n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline))
 		headerRow.Children(func() {
-			transcriptSymbol(c, transcriptShieldIcon, title, font, statusColor)
-			n.Text(c, title).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).MinWidth(0).Grow(1).SingleLine().Ellipsis("…").TooltipWhenTruncated(title)
+			transcriptSymbol(transcriptShieldIcon, title, font, statusColor)
+			n.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.MinWidth(0), style.Grow(1), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
 			if riskLabel != "" {
-				n.Text(c, riskLabel).FontSize(transcriptCaptionSize).FixedLineHeight(18).Padding(0, 6).Background(t.Surface).Radius(4).TextColor(riskColor).Shrink(0)
+				n.Text(riskLabel).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(0, 6), style.Background(style.Palette.Surface), style.Radius(4), style.TextColor(riskColor), style.NoShrink(true))
 			}
-			n.Text(c, statusLabel).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(statusColor).Shrink(0)
+			n.Text(statusLabel).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(statusColor), style.NoShrink(true))
 		})
 		if auth := strings.TrimSpace(review.Authorization); auth != "" {
-			n.Text(c, "授权范围："+auth).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).Selectable()
+			n.Text("授权范围："+auth).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted)).Selectable()
 		}
 		if rationale != "" {
-			toggleLabel := "展开审查依据"
-			if !collapsed {
-				toggleLabel = "收起审查依据"
+			toggleLabel := func() string {
+				if collapsedSig.Get() {
+					return "展开审查依据"
+				}
+				return "收起审查依据"
 			}
-			btn := n.ButtonBase(c.Key("toggle-rationale")).AlignSelf(n.Start).MinHeight(20).Label(toggleLabel)
-			btnColor := textHoverColor(c, btn, t.TextMuted)
+			btn := n.ButtonBase().Key("toggle-rationale").Style(
+				style.AlignSelf(style.Start),
+				style.MinHeight(20),
+				textHoverStyle(style.Palette.TextMuted),
+			).Label("展开审查依据")
 			btn.Children(func() {
-				n.Row(c).Gap(4).AlignItems(n.Baseline).Children(func() {
-					n.Text(c, toggleLabel).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(btnColor)
-					angle := float32(0)
-					if collapsed {
-						angle = -90
-					}
-					inlineSymbol(c.Key("chevron"), transcriptChevron, toggleLabel, n.Font{Family: t.Font, Size: transcriptCaptionSize}, 13, btnColor, angle)
+				n.Row().Style(style.Gap(4), style.Align(style.Baseline)).Children(func() {
+					n.Text(toggleLabel).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18))
+					inlineSymbolRotated(
+						transcriptChevron,
+						"展开审查依据",
+						n.Font{Family: t.Font, Size: transcriptCaptionSize},
+						13,
+						style.Palette.TextMuted,
+						motionAnimation(180*time.Millisecond),
+						func() float32 {
+							if collapsedSig.Get() {
+								return -90
+							}
+							return 0
+						},
+					)
 				})
 			})
-			if btn.Clicked() {
-				collapsed = !collapsed
-				v.Model.Collapsed[key] = collapsed
-			}
-			body := n.Column(c.Key("rationale-body")).FillWidth().Clip()
-			v.transcriptContentHeight(c, body, !collapsed, !collapsed, 180*time.Millisecond, func() float32 {
-				n.Text(c, rationale).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).Padding(4, 0, 0, 0).Selectable()
-				return 0
+			btn.OnClick(func() {
+				next := !collapsedSig.Peek()
+				collapsedSig.Set(next)
+				v.Model.Collapsed[key] = next
+			})
+			body := n.Column().Key("rationale-body").Style(style.Width(style.Fill), style.Overflow(style.Clip))
+			v.transcriptContentHeight(body, func() bool { return !collapsedSig.Get() }, !collapsedSig.Peek(), 180*time.Millisecond, func() {
+				n.Text(rationale).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(4, 0, 0, 0)).Selectable()
 			})
 		}
 	})
@@ -444,7 +501,7 @@ func (v *View) autoApprovalReviewCard(c *n.Context, t *n.Theme, item domain.Item
 // proposedPlanCard renders an inline Proposed Plan Card from Item.PlanProposal
 // with numbered steps, affected files, optional narrative, and direct Approve /
 // Approve & Clear Context / Revise actions.
-func (v *View) proposedPlanCard(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) proposedPlanCard(t *n.Theme, item domain.Item) {
 	plan := item.PlanProposal
 	if plan == nil {
 		return
@@ -456,73 +513,82 @@ func (v *View) proposedPlanCard(c *n.Context, t *n.Theme, item domain.Item) {
 	if title == "" {
 		title = "实施计划建议"
 	}
-	statusText, statusColor := "待确认", t.TextMuted
+	statusText, statusColor := "待确认", style.Palette.TextMuted
 	switch plan.Status {
 	case "approved":
-		statusText, statusColor = "已批准", t.Success
+		statusText, statusColor = "已批准", style.Palette.Success
 	case "revised":
-		statusText, statusColor = "已调整", t.TextMuted
+		statusText, statusColor = "已调整", style.Palette.TextMuted
 	case "rejected", "declined":
-		statusText, statusColor = "已取消", t.Warning
+		statusText, statusColor = "已取消", style.Palette.Warning
 	}
+	codeFont := func() string { return v.signals().appearanceSig.Get().CodeFont }
 	font := n.Font{Family: t.Font, Size: 13, Weight: 500}
-	card := n.Column(c.Key("plan-proposal:"+item.ID)).FillWidth().Gap(8).Padding(12, 14).
-		Background(raised(t)).Border(1, t.Border).Radius(requestRadius).
-		Transition(fadeMotion(c, 180*time.Millisecond)).Label(title)
+	card := n.Column().Key("plan-proposal:"+item.ID).Style(
+		style.Width(style.Fill),
+		style.Gap(8),
+		style.Padding(12, 14),
+		style.Background(raised(t)),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Border),
+		style.Radius(requestRadius),
+		fadeStyle(180*time.Millisecond),
+	).Label(title)
 	v.observeQuoteSelection(card, item, "plan")
 	card.Children(func() {
-		n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-			transcriptSymbol(c, transcriptTasksIcon, title, font, t.Text)
-			n.Text(c, title).FontSize(13).FontWeight(500).FixedLineHeight(20).TextColor(t.Text).MinWidth(0).Grow(1)
-			n.Text(c, statusText).FontSize(transcriptCaptionSize).FixedLineHeight(18).Padding(0, 6).Background(t.Surface).Radius(4).TextColor(statusColor).Shrink(0)
+		n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+			transcriptSymbol(transcriptTasksIcon, title, font, style.Palette.Text)
+			n.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.FixedLineHeight(20), style.TextColor(style.Palette.Text), style.MinWidth(0), style.Grow(1))
+			n.Text(statusText).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(0, 6), style.Background(style.Palette.Surface), style.Radius(4), style.TextColor(statusColor), style.NoShrink(true))
 		})
 		if len(plan.Steps) > 0 {
-			n.Column(c).FillWidth().Gap(4).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 				for i, step := range plan.Steps {
 					step = strings.TrimSpace(step)
 					if step == "" {
 						continue
 					}
-					n.Row(c.Key(fmt.Sprintf("step:%d", i))).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-						n.Text(c, fmt.Sprintf("%d.", i+1)).FontFeatures("tnum").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Shrink(0)
-						n.Text(c, step).FontSize(12).FixedLineHeight(20).TextColor(t.Text).MinWidth(0).Grow(1).Selectable()
+					n.Row().Key(fmt.Sprintf("step:%d", i)).Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+						n.Textf("%d.", i+1).Style(style.FontFeatures("tnum"), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+						n.Text(step).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.Text), style.MinWidth(0), style.Grow(1)).Selectable()
 					})
 				}
 			})
 		}
 		if len(plan.Files) > 0 {
-			n.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
 				for _, file := range plan.Files {
 					if strings.TrimSpace(file) == "" {
 						continue
 					}
-					n.Text(c, file).Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).
-						Padding(1, 6).Background(t.Surface).Border(1, t.Border).Radius(4).TextColor(t.TextMuted).Selectable()
+					n.Text(file).Style(style.Font(codeFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(1, 6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(4), style.TextColor(style.Palette.TextMuted)).Selectable()
 				}
 			})
 		}
 		if narrative := strings.TrimSpace(item.Text); narrative != "" {
-			v.activityMarkdown.Theme = v.md.Theme
-			v.bindMarkdownLinks(c, &v.activityMarkdown)
-			v.activityMarkdown.ShareSelection = true
-			v.activityMarkdown.WrapCode = true
-			v.activityMarkdown.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-			markdown.View(c.Key("plan-narrative"), narrative, &v.activityMarkdown).FillWidth().FontSize(12)
+			planMD := v.activityMarkdown
+			planMD.Theme = v.md.Theme
+			v.bindMarkdownLinks(&planMD)
+			planMD.ShareSelection = true
+			planMD.WrapCode = true
+			planMD.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+			markdown.View(narrative, &planMD).Key("plan-narrative").Style(style.Width(style.Fill), style.FontSize(12))
 		}
 		if plan.Status == "" || plan.Status == "pending" {
 			canAct := v.Model.Connected && v.Controller != nil && !v.Model.Active()
-			n.Row(c).FillWidth().Wrap().Gap(messageFooterGap).Margin(2, 0, 0).AlignItems(n.Center).Children(func() {
-				if controlFeedback(c, n.PrimaryButton(c.Key("approve-plan"), "批准并开始执行").Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(!canAct), requestRadius, true).Clicked() {
+			n.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(messageFooterGap), style.Align(style.Center), style.Margin(2, 0, 0, 0)).Children(func() {
+				controlFeedback(n.PrimaryButton("批准并开始执行").Key("approve-plan").Style(style.Radius(requestRadius), style.Height(processingPanelActionHeight), style.FontSize(12)).Disabled(!canAct), requestRadius, true).OnClick(func() {
 					v.sendPlanReply("批准该计划，请按计划开始执行。")
-				}
-				if ghost(c.Key("approve-plan-clear"), "批准并清空上下文", requestRadius).Height(processingPanelActionHeight).Disabled(!canAct).Clicked() {
+				})
+				ghost("批准并清空上下文", requestRadius).Style(style.Height(processingPanelActionHeight)).Disabled(!canAct).OnClick(func() {
 					v.sendPlanReply("批准该计划，请先压缩或清空上下文后按计划开始执行。")
-				}
-				if ghost(c.Key("revise-plan"), "提出修改意见", requestRadius).Height(processingPanelActionHeight).Clicked() {
+				})
+				ghost("提出修改意见", requestRadius).Style(style.Height(processingPanelActionHeight)).OnClick(func() {
 					key := v.Model.DraftKey()
 					v.Model.Drafts[key] = "关于上述计划，请调整以下几点：\n"
 					v.focusComposer = true
-				}
+					v.bump(v.signals().composerRev)
+				})
 			})
 		}
 	})
@@ -536,7 +602,8 @@ func (v *View) sendPlanReply(text string) {
 
 // mcpAppSurfaceCard renders an interactive MCP App resource surface attached to
 // an MCP tool call or standalone item.
-func (v *View) mcpAppSurfaceCard(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) mcpAppSurfaceCard(t *n.Theme, item domain.Item) {
+	c := n.Current()
 	appSurface := item.McpApp
 	if appSurface == nil {
 		return
@@ -552,32 +619,41 @@ func (v *View) mcpAppSurfaceCard(c *n.Context, t *n.Theme, item domain.Item) {
 	if header == "" {
 		header = "MCP 应用界面"
 	}
+	codeFont := func() string { return v.signals().appearanceSig.Get().CodeFont }
 	font := n.Font{Family: t.Font, Size: 12, Weight: 500}
-	card := n.Column(c.Key("mcp-app:"+item.ID)).FillWidth().Gap(6).Padding(10, 12).
-		Background(t.Surface).Border(1, t.Border).Radius(requestRadius).
-		Transition(fadeMotion(c, 180*time.Millisecond)).Label("MCP App: " + header)
+	card := n.Column().Key("mcp-app:"+item.ID).Style(
+		style.Width(style.Fill),
+		style.Gap(6),
+		style.Padding(10, 12),
+		style.Background(style.Palette.Surface),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Border),
+		style.Radius(requestRadius),
+		fadeStyle(180*time.Millisecond),
+	).Label("MCP App: " + header)
 	card.Children(func() {
-		n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-			transcriptSymbol(c, transcriptMCPIcon, header, font, t.TextMuted)
-			n.Text(c, header).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).MinWidth(0).Grow(1).SingleLine().Ellipsis("…")
-			n.Text(c, "MCP App").FontSize(transcriptCaptionSize).FixedLineHeight(18).Padding(0, 6).Background(raised(t)).Border(1, t.Border).Radius(4).TextColor(t.TextMuted).Shrink(0)
+		n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+			transcriptSymbol(transcriptMCPIcon, header, font, style.Palette.TextMuted)
+			n.Text(header).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.MinWidth(0), style.Grow(1), style.SingleLine(true), style.Ellipsis("…"))
+			n.Text("MCP App").Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(0, 6), style.Background(raised(t)), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(4), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		})
 		if summary := strings.TrimSpace(appSurface.Summary); summary != "" {
-			n.Text(c, summary).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Text).Selectable()
+			n.Text(summary).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text)).Selectable()
 		}
 		if uri := strings.TrimSpace(appSurface.ResourceURI); uri != "" {
-			n.Text(c, uri).FillWidth().Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Selectable().Tooltip(uri)
-			n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
+			n.Text(uri).Style(style.Width(style.Fill), style.Font(codeFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Selectable().Tooltip(uri)
+			n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 				if safeExternalURL(uri) {
-					if controlFeedback(c, n.PrimaryButton(c.Key("open-mcp-uri"), "打开应用").Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12), requestRadius, true).Clicked() {
+					controlFeedback(n.PrimaryButton("打开应用").Key("open-mcp-uri").Style(style.Radius(requestRadius), style.Height(processingPanelActionHeight), style.FontSize(12)), requestRadius, true).OnClick(func() {
 						if err := mygo.Shell.OpenExternal(uri); err != nil {
 							v.Model.Error = err.Error()
+							v.bump(v.signals().bannerRev, v.signals().feedbackRev)
 						}
-					}
+					})
 				}
-				if ghost(c.Key("copy-mcp-uri"), "复制资源 URI", requestRadius).Height(processingPanelActionHeight).Clicked() {
+				ghost("复制资源 URI", requestRadius).Style(style.Height(processingPanelActionHeight)).OnClick(func() {
 					c.WriteClipboard(uri)
-				}
+				})
 			})
 		}
 	})
@@ -586,12 +662,13 @@ func (v *View) mcpAppSurfaceCard(c *n.Context, t *n.Theme, item domain.Item) {
 // richContentPart renders all ContentPart kinds (image, file, audio, resource,
 // error, protected, code, markdown, text) uniformly for both tool outputs and
 // assistant replies.
-func (v *View) richContentPart(c *n.Context, t *n.Theme, part domain.ContentPart, item domain.Item, index int, reasoning, liveReasoning, freshReasoning bool) float32 {
+func (v *View) richContentPart(t *n.Theme, part domain.ContentPart, item domain.Item, index int, reasoning, liveReasoning, freshReasoning bool) float32 {
+	c := n.Current()
 	var heightDelta float32
 	switch part.Kind {
 	case "image":
 		if part.Attachment != nil {
-			return v.outputImage(c, t, *part.Attachment)
+			return v.outputImage(t, *part.Attachment)
 		}
 		label := strings.TrimSpace(part.Label)
 		if label == "" {
@@ -604,11 +681,11 @@ func (v *View) richContentPart(c *n.Context, t *n.Theme, part domain.ContentPart
 		if safeExternalURL(part.Text) {
 			link = strings.TrimSpace(part.Text)
 		}
-		v.inlineResourceChip(c, t, transcriptImageIcon, label, link, "")
+		v.inlineResourceChip(t, transcriptImageIcon, label, link, "")
 		return 0
 	case "file":
 		if part.Attachment != nil {
-			v.outputFile(c, t, *part.Attachment)
+			v.outputFile(t, *part.Attachment)
 			return 0
 		}
 		label := strings.TrimSpace(part.Label)
@@ -622,11 +699,11 @@ func (v *View) richContentPart(c *n.Context, t *n.Theme, part domain.ContentPart
 		if safeExternalURL(part.Text) {
 			link = strings.TrimSpace(part.Text)
 		}
-		v.inlineResourceChip(c, t, transcriptFileReadIcon, label, link, "")
+		v.inlineResourceChip(t, transcriptFileReadIcon, label, link, "")
 		return 0
 	case "audio":
 		if part.Attachment != nil {
-			v.outputFile(c, t, *part.Attachment)
+			v.outputFile(t, *part.Attachment)
 			return 0
 		}
 		label := strings.TrimSpace(part.Label)
@@ -641,7 +718,7 @@ func (v *View) richContentPart(c *n.Context, t *n.Theme, part domain.ContentPart
 		if link == "" && strings.TrimSpace(part.Text) != "" && strings.TrimSpace(part.Text) != label {
 			meta = strings.TrimSpace(part.Text)
 		}
-		v.inlineResourceChip(c, t, transcriptContextIcon, label, link, meta)
+		v.inlineResourceChip(t, transcriptContextIcon, label, link, meta)
 		return 0
 	case "resource":
 		label := strings.TrimSpace(part.Label)
@@ -657,23 +734,22 @@ func (v *View) richContentPart(c *n.Context, t *n.Theme, part domain.ContentPart
 		} else if safeExternalURL(part.Label) {
 			link = strings.TrimSpace(part.Label)
 		}
-		v.inlineResourceChip(c, t, transcriptWebIcon, label, link, "")
+		v.inlineResourceChip(t, transcriptWebIcon, label, link, "")
 		if part.Text != "" && strings.TrimSpace(part.Text) != label && strings.TrimSpace(part.Text) != link {
-			resultText(c.Key("resource-text"), part.Text, t.TextMuted).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
+			resultText(part.Text, style.Palette.TextMuted).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Selectable()
 		}
 		return 0
 	case "error":
-		box := n.Column(c.Key("error-part")).FillWidth().Gap(4).Padding(8, 10).
-			Background(t.Danger.Alpha(.06)).Border(1, t.Danger.Alpha(.3)).Radius(6)
+		box := n.Column().Key("error-part").Style(style.Width(style.Fill), style.Gap(4), style.Padding(8, 10), style.Background(style.Palette.Danger.Alpha(.06)), style.BorderWidth(1), style.BorderColor(style.Palette.Danger.Alpha(.3)), style.Radius(6))
 		box.Children(func() {
 			if part.Label != "" {
-				n.Text(c, part.Label).FontSize(transcriptCaptionSize).FontWeight(500).FixedLineHeight(18).TextColor(t.Danger)
+				n.Text(part.Label).Style(style.FontSize(transcriptCaptionSize), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Danger))
 			}
 			text := part.Text
 			if text == "" {
 				text = "发生错误"
 			}
-			n.Text(c, text).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.Danger).Selectable()
+			n.Text(text).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Danger)).Selectable()
 		})
 		return 0
 	case "protected":
@@ -685,75 +761,82 @@ func (v *View) richContentPart(c *n.Context, t *n.Theme, part domain.ContentPart
 			label = "受保护内容（已加密或脱敏）"
 		}
 		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-		n.Row(c.Key("protected-part")).FillWidth().Gap(6).Padding(6, 10).
-			Background(t.Surface).Border(1, t.Border).Radius(6).AlignItems(n.Baseline).Children(func() {
-			transcriptSymbol(c, transcriptShieldIcon, label, font, t.TextMuted)
-			n.Text(c, label).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted)
+		n.Row().Key("protected-part").Style(style.Width(style.Fill), style.Gap(6), style.Padding(6, 10), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6), style.Align(style.Baseline)).Children(func() {
+			transcriptSymbol(transcriptShieldIcon, label, font, style.Palette.TextMuted)
+			n.Text(label).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
 		})
 		return 0
 	}
 
 	if part.Label != "" {
-		n.Text(c.Key("label"), part.Label).Transition(resultBlockMotion(c)).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted)
+		n.Text(part.Label).Key("label").Style(
+			style.FontSize(transcriptCaptionSize),
+			style.FixedLineHeight(18),
+			style.TextColor(style.Palette.TextMuted),
+			liftFadeStyle(160*time.Millisecond, 120*time.Millisecond, 4, 0),
+		)
 	}
+	codeFont := func() string { return v.signals().appearanceSig.Get().CodeFont }
 	switch part.Kind {
 	case "code":
-		n.Scroll(c).FillWidth().MaxHeight(180).Children(func() {
-			resultText(c.Key("code-text"), part.Text, t.Text).FillWidth().Font(v.Model.Preferences.CodeFont).FontSize(transcriptCaptionSize).FixedLineHeight(18).Padding(8, 10).Radius(6).Background(codeSurface(t)).Selectable()
+		n.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(180)).Children(func() {
+			resultText(part.Text, style.Palette.Text).Style(style.Width(style.Fill), style.Font(codeFont), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.Padding(8, 10), style.Radius(6), style.Background(codeSurface(t))).Selectable()
 		})
 	case "markdown":
-		v.activityMarkdown.Theme = v.md.Theme
-		v.bindMarkdownLinks(c, &v.activityMarkdown)
-		v.activityMarkdown.ShareSelection = true
-		v.activityMarkdown.WrapCode = true
+		partMD := v.activityMarkdown
+		partMD.Theme = v.md.Theme
+		v.bindMarkdownLinks(&partMD)
+		partMD.ShareSelection = true
+		partMD.WrapCode = true
 		if c.Preferences().ReduceMotion {
-			v.activityMarkdown.Reveal = &markdown.Reveal{Unit: markdown.AtOnce}
+			partMD.Reveal = &markdown.Reveal{Unit: markdown.AtOnce}
 		} else {
-			v.activityMarkdown.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
+			partMD.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
 		}
-		root := n.Column(c.Key("markdown")).FillWidth()
-		mounted := n.Local(root, "mounted", func() bool { return false })
+		root := n.Column().Key("markdown").Style(style.Width(style.Fill))
 		root.Children(func() {
 			heightDelta += v.markdownHeightDelta(func() {
-				if *mounted && !item.Final && !c.Preferences().ReduceMotion {
-					markdown.Stream(c, part.Text, &v.activityMarkdown).FillWidth().FontSize(12)
+				if !item.Final && !c.Preferences().ReduceMotion {
+					markdown.Stream(part.Text, item.Final, &partMD).Style(style.Width(style.Fill), style.FontSize(12))
 				} else {
-					markdown.View(c, part.Text, &v.activityMarkdown).FillWidth().FontSize(12)
+					markdown.View(part.Text, &partMD).Style(style.Width(style.Fill), style.FontSize(12))
 				}
 			})
 		})
-		*mounted = true
 	default:
 		if reasoning {
-			heightDelta += v.reasoningMarkdown(c.Key("part-text"), fmt.Sprintf("%s:part:%d", item.ID, index), domain.Item{}, part.Text, 12, 20, liveReasoning, freshReasoning)
+			heightDelta += v.reasoningMarkdown(fmt.Sprintf("%s:part:%d", item.ID, index), domain.Item{}, part.Text, 12, 20, liveReasoning, freshReasoning)
 		} else if part.Text != "" {
-			resultText(c.Key("part-text"), part.Text, t.TextMuted).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
+			resultText(part.Text, style.Palette.TextMuted).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Selectable()
 		}
 	}
 	return heightDelta
 }
 
-func (v *View) inlineResourceChip(c *n.Context, t *n.Theme, icon *n.SVG, label, link, meta string) {
+func (v *View) inlineResourceChip(t *n.Theme, icon *n.SVG, label, link, meta string) {
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	clickable := safeExternalURL(link)
 	var container n.Element
 	if clickable {
-		container = controlFeedback(c, n.ButtonBase(c.Key("resource-chip")).AlignSelf(n.Start).Padding(4, 8).Background(t.Surface).Border(1, t.Border).Radius(6).Label(label).Tooltip(link), 6)
+		container = controlFeedback(n.ButtonBase().Key("resource-chip").Style(style.AlignSelf(style.Start), style.Padding(4, 8), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Label(label).Tooltip(link), 6)
 	} else {
-		container = n.Row(c.Key("resource-chip")).AlignSelf(n.Start).Padding(4, 8).Background(t.Surface).Border(1, t.Border).Radius(6)
+		container = n.Row().Key("resource-chip").Style(style.AlignSelf(style.Start), style.Padding(4, 8), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6))
 	}
 	container.Children(func() {
-		n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
-			transcriptSymbol(c, icon, label, font, t.TextMuted)
-			n.Text(c, label).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MaxWidth(420)
+		n.Row().Style(style.Gap(6), style.Align(style.Baseline)).Children(func() {
+			transcriptSymbol(icon, label, font, style.Palette.TextMuted)
+			n.Text(label).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(420))
 			if meta != "" {
-				n.Text(c, meta).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(subtle(t)).SingleLine()
+				n.Text(meta).Style(style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(subtle(t)), style.SingleLine(true))
 			}
 		})
 	})
-	if clickable && container.Clicked() {
-		if err := mygo.Shell.OpenExternal(link); err != nil {
-			v.Model.Error = err.Error()
-		}
+	if clickable {
+		container.OnClick(func() {
+			if err := mygo.Shell.OpenExternal(link); err != nil {
+				v.Model.Error = err.Error()
+				v.bump(v.signals().bannerRev, v.signals().feedbackRev)
+			}
+		})
 	}
 }

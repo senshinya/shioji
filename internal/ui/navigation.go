@@ -5,16 +5,19 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"shioji/internal/app"
-	"shioji/internal/domain"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
 )
 
 var navigationPinIcon = designIcon("m16 3 5 5-4 2-3 5-5-5 5-3 2-4ZM9 10l-3 3 5 5 3-3M8 16l-5 5")
+var colorSidebarSurface = style.LightDark(style.Hex("#f4f4f4"), style.Hex("#161616"))
+var colorSidebarPendingWarn = style.LightDark(style.Hex("#92400e"), style.Hex("#ff9f0a"))
 
 type navigationRowKind uint8
 
@@ -46,6 +49,11 @@ type navigationKey struct {
 	ref   app.SessionLocation
 	group string
 }
+
+func (k navigationKey) String() string {
+	return fmt.Sprintf("%d:%s:%s:%s:%s", k.kind, k.ref.DeviceID, k.ref.WorkspaceID, k.ref.SessionID, k.group)
+}
+
 type navigationRow struct {
 	kind      navigationRowKind
 	workspace domain.Workspace
@@ -59,6 +67,8 @@ type navigationRow struct {
 	pending   int
 	presence  float32
 }
+
+type navRow = navigationRow
 
 func (r navigationRow) key() navigationKey {
 	group := ""
@@ -77,16 +87,19 @@ const (
 type navigationSave struct {
 	before, after app.NavigationPreferences
 }
+
 type navigationOffset struct {
 	from     float32
 	started  time.Time
 	duration time.Duration
 }
+
 type navigationSessionExit struct {
 	session                     domain.Session
 	pending                     int
 	stopping, finishing, unread bool
 }
+
 type navigationGeometry struct {
 	keys             []navigationKey
 	tops             map[navigationKey]float32
@@ -132,6 +145,7 @@ func (v *View) setNavigationGrouping(mode app.NavigationGrouping) {
 			delete(v.navVisibility, key)
 		}
 	}
+	v.Sync()
 }
 
 func (v *View) navigationSessionStatusGroup(s domain.Session, pending int, stopping, finishing, unread bool) string {
@@ -207,30 +221,41 @@ func (v *View) revealNavigationSession(s domain.Session) {
 		delete(v.collapsedGroups, navigationTimeGroupKey(day))
 	}
 	v.navReveal = s.ID
+	v.bump(v.signals().sidebarRev)
 }
-func (v *View) navigationOffset(c *n.Context, key navigationKey) float32 {
+
+func (v *View) navigationOffset(key navigationKey) float32 {
+	c := n.Current()
 	o, ok := v.navigationGeometry.offsets[key]
-	if !ok || c.Preferences().ReduceMotion {
+	if !ok || (c != nil && c.Preferences().ReduceMotion) {
 		return 0
 	}
 	duration := o.duration
 	if duration <= 0 {
 		duration = navigationMoveDuration
 	}
-	p := min(1, float32(c.Now().Sub(o.started))/float32(duration))
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	p := min(1, float32(now.Sub(o.started))/float32(duration))
 	if p >= 1 {
 		return 0
 	}
-	c.AnimationFrame()
 	return o.from * (1 - n.EaseOut(p))
 }
 
-func (v *View) navigationHeaderOpacity(c *n.Context, key navigationKey, presence float32) float32 {
+func (v *View) navigationHeaderOpacity(key navigationKey, presence float32) float32 {
+	c := n.Current()
 	g := &v.navigationGeometry
-	if g.groupingFadeAt.IsZero() || !g.groupingFadeKeys[key] || c.Preferences().ReduceMotion {
+	if g.groupingFadeAt.IsZero() || !g.groupingFadeKeys[key] || (c != nil && c.Preferences().ReduceMotion) {
 		return presence
 	}
-	p := min(1, float32(c.Now().Sub(g.groupingFadeAt))/float32(navigationHeaderFadeDuration))
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	p := min(1, float32(now.Sub(g.groupingFadeAt))/float32(navigationHeaderFadeDuration))
 	if p >= 1 {
 		delete(g.groupingFadeKeys, key)
 		if len(g.groupingFadeKeys) == 0 {
@@ -238,13 +263,13 @@ func (v *View) navigationHeaderOpacity(c *n.Context, key navigationKey, presence
 		}
 		return presence
 	}
-	c.AnimationFrame()
 	return presence * n.EaseOut(p)
 }
 
 // Fixed row heights give content coordinates independently of list virtualization
 // and scrolling. Height reveals own their motion; only order changes retarget shifts.
-func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
+func (v *View) prepareNavigationMotion(rows []navigationRow) {
+	c := n.Current()
 	g := &v.navigationGeometry
 	grouping := v.navigationPreview().Navigation.EffectiveGrouping()
 	switched := g.groupingSwitch || (g.tops != nil && g.grouping != "" && g.grouping != grouping)
@@ -259,7 +284,12 @@ func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
 		tops[key] = y
 		y += navigationRowHeight(r)
 	}
-	if g.tops != nil && (switched || !slices.Equal(g.keys, keys)) && !c.Preferences().ReduceMotion {
+	reduceMotion := c != nil && c.Preferences().ReduceMotion
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
+	if g.tops != nil && (switched || !slices.Equal(g.keys, keys)) && !reduceMotion {
 		duration := navigationMoveDuration
 		if switched {
 			duration = navigationGroupingMoveDuration
@@ -267,9 +297,9 @@ func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
 		next := map[navigationKey]navigationOffset{}
 		for _, key := range keys {
 			if old, ok := g.tops[key]; ok {
-				delta := old + v.navigationOffset(c, key) - tops[key]
+				delta := old + v.navigationOffset(key) - tops[key]
 				if math.Abs(float64(delta)) > .1 {
-					next[key] = navigationOffset{from: delta, started: c.Now(), duration: duration}
+					next[key] = navigationOffset{from: delta, started: now, duration: duration}
 				}
 			}
 		}
@@ -284,7 +314,7 @@ func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
 				}
 			}
 			if len(fadeKeys) > 0 {
-				g.groupingFadeAt = c.Now()
+				g.groupingFadeAt = now
 				g.groupingFadeKeys = fadeKeys
 			} else {
 				g.groupingFadeAt = time.Time{}
@@ -292,7 +322,7 @@ func (v *View) prepareNavigationMotion(c *n.Context, rows []navigationRow) {
 			}
 		}
 	}
-	if c.Preferences().ReduceMotion {
+	if reduceMotion {
 		g.offsets = nil
 		g.groupingFadeAt = time.Time{}
 		g.groupingFadeKeys = nil
@@ -307,6 +337,7 @@ func (v *View) navigationChange(change func(*app.Model) error) {
 	before := m.Navigation.Clone()
 	if err := change(m); err != nil {
 		m.Error = err.Error()
+		v.Sync()
 		return
 	}
 	if reflect.DeepEqual(before, m.Navigation) {
@@ -318,7 +349,9 @@ func (v *View) navigationChange(change func(*app.Model) error) {
 		}
 		v.navigationSave.after = m.Navigation.Clone()
 	}
+	v.Sync()
 }
+
 func (v *View) syncNavigationSave(saved []byte, err error) bool {
 	if pending := v.navigationSave; pending != nil && len(saved) > 0 {
 		var state struct {
@@ -347,9 +380,9 @@ func (v *View) syncNavigationSave(saved []byte, err error) bool {
 		}
 		v.navigationSaveError = ""
 	}
-
 	return false
 }
+
 func (v *View) navigationMove(ref app.SessionLocation, delta int) {
 	m := v.persistenceModel()
 	if !m.SessionPinned(ref) {
@@ -374,6 +407,7 @@ func (v *View) navigationMove(ref app.SessionLocation, delta int) {
 	}
 	v.navigationChange(func(m *app.Model) error { return m.MoveNavigationSession(ref, before, true) })
 }
+
 func (v *View) navigationMenu(menu *n.Menu, s domain.Session, ref app.SessionLocation) {
 	m := v.persistenceModel()
 	pinned := m.SessionPinned(ref)
@@ -381,28 +415,30 @@ func (v *View) navigationMenu(menu *n.Menu, s domain.Session, ref app.SessionLoc
 	if pinned {
 		label = "取消置顶"
 	}
-	if menu.Item(label).Disabled(s.Archived && !pinned).Chosen() {
+	menu.Item(label).Disabled(s.Archived && !pinned).OnClick(func() {
 		v.navigationChange(func(m *app.Model) error { return m.SetSessionPinned(ref, !pinned) })
 		if pinned {
 			v.showUndoUnpin(s, ref)
 		}
-	}
+	})
 	if pinned {
-		if menu.Item("上移一位").Disabled(s.Archived).Chosen() {
+		menu.Item("上移一位").Disabled(s.Archived).OnClick(func() {
 			v.navigationMove(ref, -1)
-		}
-		if menu.Item("下移一位").Disabled(s.Archived).Chosen() {
+		})
+		menu.Item("下移一位").Disabled(s.Archived).OnClick(func() {
 			v.navigationMove(ref, 1)
-		}
+		})
 	}
 	menu.Separator()
 }
-func (v *View) navigationRows(c *n.Context) []navigationRow {
+
+func (v *View) navigationRows() []navigationRow {
+	c := n.Current()
 	m := v.navigationPreview()
 	grouping := m.Navigation.EffectiveGrouping()
-	now := c.Now().In(time.Local)
-	if grouping == app.NavigationGroupTime {
-		c.After(app.StartOfDay(now).AddDate(0, 0, 1).Sub(now))
+	now := time.Now().In(time.Local)
+	if c != nil {
+		now = c.Now().In(time.Local)
 	}
 	workspaces := m.NavigationWorkspaces()
 	byWorkspace := map[string]domain.Workspace{}
@@ -422,7 +458,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 		sessions[ref] = s
 		operation := v.pendingArchiveChange(s.WorkspaceID, s.ID)
 		shown[ref] = !w.Archived && !s.Archived && !s.Lineage.IsDelegated() && (operation == nil || !operation.archived)
-		presence[ref] = v.navigationPresence(c, "session:"+s.ID, shown[ref])
+		presence[ref] = v.navigationPresence("session:"+s.ID, shown[ref])
 		if grouping == app.NavigationGroupWorkspace && v.collapsedWorkspaces[w.ID] && shown[ref] {
 			pending[w.ID] += v.pendingCount(s.ID)
 		}
@@ -434,7 +470,7 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 	}
 	rows := []navigationRow{}
 	pinsVisible := slices.ContainsFunc(m.Navigation.Pinned, func(ref app.SessionLocation) bool { return shown[ref] })
-	heading := v.navigationPresence(c, "global-pinned-heading", pinsVisible)
+	heading := v.navigationPresence("global-pinned-heading", pinsVisible)
 	if heading > 0 || pinsVisible {
 		rows = append(rows, navigationRow{kind: navigationPinnedHeading, presence: heading})
 	}
@@ -452,7 +488,6 @@ func (v *View) navigationRows(c *n.Context) []navigationRow {
 		rows = append(rows, navigationRow{kind: navigationSession, workspace: w, session: s, ref: ref, pinned: true, presence: presence[ref]})
 	}
 	rows = append(rows, navigationRow{kind: navigationWorkspaceHeading, presence: 1})
-	c.After(app.StartOfDay(now).AddDate(0, 0, 1).Sub(now))
 
 	type flatItem struct {
 		row       navigationRow
@@ -655,202 +690,378 @@ func navigationSidebarWidth(width float32) float32 {
 	return 256
 }
 
-func (v *View) sidebarFixedControls(c *n.Context, t *n.Theme, viewportWidth float32) {
-	left, gap, _ := v.sidebarFixedControlsMetrics(viewportWidth)
-	toggleLabel := "收起侧栏"
-	if v.splitRoot().Model.SidebarCollapsed {
-		toggleLabel = "展开侧栏"
+func (v *View) sidebarFixedControls(_ *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+	size := c.Size()
+
+	toggleLabel := func() string {
+		if !sig.sidebarOpen.Get() {
+			return "展开侧栏"
+		}
+		return "收起侧栏"
 	}
-	n.Row(c.Key("sidebar-fixed-controls")).Absolute().Left(left).Top(mainWindowTopInset).Height(sidebarTitlebarHeight).Gap(gap).AlignItems(n.Center).Children(func() {
-		if iconButton(c.Key("sidebar-toggle"), leftSidebarIcon, toggleLabel).Clicked() {
+
+	n.Row().Key("sidebar-fixed-controls").Style(
+		style.Position(style.Absolute),
+		style.Left(func() style.Length {
+			left, _, _ := v.sidebarFixedControlsMetrics(size.Get().Width)
+			return style.Offset(left)
+		}),
+		style.Top(mainWindowTopInset),
+		style.Height(sidebarTitlebarHeight),
+		style.Gap(func() float32 {
+			_, gap, _ := v.sidebarFixedControlsMetrics(size.Get().Width)
+			return gap
+		}),
+		style.Align(style.Center),
+	).Children(func() {
+		iconButton(leftSidebarIcon, "收起侧栏").Label(toggleLabel).Tooltip(toggleLabel).OnClick(func() {
 			v.toggleSidebarCollapsed()
-		}
-		if iconButton(c.Key("nav-back"), navBackIcon, "后退").Disabled(!v.canNavigateBack()).Clicked() {
+		})
+		iconButton(navBackIcon, "后退").Disabled(func() bool {
+			sig.headerRev.Get()
+			sig.route.Get()
+			return !v.canNavigateBack()
+		}).OnClick(func() {
 			v.navigateHistory(-1)
-		}
-		if iconButton(c.Key("nav-forward"), navForwardIcon, "前进").Disabled(!v.canNavigateForward()).Clicked() {
+		})
+		iconButton(navForwardIcon, "前进").Disabled(func() bool {
+			sig.headerRev.Get()
+			sig.route.Get()
+			return !v.canNavigateForward()
+		}).OnClick(func() {
 			v.navigateHistory(1)
-		}
+		})
 	})
 }
 
-func (v *View) sidebar(c *n.Context, t *n.Theme, width float32) {
-	m := v.Model
-	color := t.Surface
-	if t.Dark {
-		color = n.Hex("#161616")
+func (v *View) sidebar(t *n.Theme, widthFn func() float32, dragWidthSig *n.Signal[float32], resizingSig *n.Signal[bool]) {
+	c := n.Current()
+	sig := v.signals()
+	size := c.Size()
+
+	if v.navigationScroll == nil {
+		v.navigationScroll = n.NewScrollState()
 	}
-	if width <= 1 {
-		return
+	if v.navReveals == nil {
+		v.navReveals = n.NewSignalFunc([]n.ListReveal(nil), nil)
 	}
-	viewportWidth, _ := c.Size()
-	maxW := min(sidebarMaxWidth, max(sidebarMinWidth, viewportWidth-420))
-	n.Column(c.Key("sidebar-shell")).Width(width).FillHeight().Shrink(0).Clip().Background(color).BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
+
+	// Schedule a midnight rollover tick so "今天 / 昨天 / 更早" stay accurate.
+	var midnightCancel func()
+	var scheduleMidnight func()
+	scheduleMidnight = func() {
+		now := c.Now().In(time.Local)
+		nextDay := app.StartOfDay(now).AddDate(0, 0, 1)
+		wait := max(time.Second, nextDay.Sub(now))
+		midnightCancel = c.After(wait, func() {
+			midnightCancel = nil
+			v.bump(sig.sidebarRev)
+			scheduleMidnight()
+		})
+	}
+	scheduleMidnight()
+	n.OnCleanup(func() {
+		if midnightCancel != nil {
+			midnightCancel()
+		}
+	})
+
+	shell := n.Column().Key("sidebar-shell").
+		Style(
+			style.Width(func() style.Length { return style.Px(widthFn()) }),
+			style.Height(style.Fill),
+			style.NoShrink(true),
+			style.Overflow(style.Clip),
+			style.Background(colorSidebarSurface),
+			style.BorderColor(style.Palette.Border),
+			style.BorderWidth(0, 1, 0, 0),
+		).
+		Hidden(func() bool { return widthFn() <= 1 }).
+		IgnoreInput(func() bool { return widthFn() <= 1 }).
+		AccessHidden(func() bool { return widthFn() <= 1 })
+
+	shell.Children(func() {
 		// Inner container fills the exact space inside the 1px right border and keeps
 		// the expanded layout width stable during collapse/expand so sidebar controls
 		// (e.g. search) never slide left into the stationary toggle/back/forward group.
-		contentW := max(width-1, v.resolvedExpandedSidebarWidth(viewportWidth)-1)
-		card := n.Column(c).Width(contentW).FillHeight()
+		card := n.Column().Style(
+			style.Width(func() style.Length {
+				w := widthFn()
+				vw := size.Get().Width
+				return style.Px(max(w-1, v.resolvedExpandedSidebarWidth(vw)-1))
+			}),
+			style.Height(style.Fill),
+		)
+
+		cardSize := card.Size()
 		card.Children(func() {
-			_, titleGap, _ := v.sidebarFixedControlsMetrics(viewportWidth)
-			n.Column(c.Key("nav-top")).FillWidth().Padding(mainWindowTopInset, sidebarListTrailingInset, 4, sidebarLeadingInset).Gap(4).DragWindow().Children(func() {
-				// Compact macOS titlebar row: shares mainWindowTopInset (8 DIP, centerY=22) with
-				// WindowTrafficLightPosition ({X:16, Y:16}, right edge X=68), the conversation
-				// toolbar, and the right inspector header; right edge aligns with list rows.
-				// Toggle/back/forward live in sidebarFixedControls so they stay completely
-				// stationary across sidebar collapse and expand.
-				n.Row(c).FillWidth().Height(sidebarTitlebarHeight).AlignItems(n.Center).DragWindow().Children(func() {
-					n.Spacer(c).Grow(1)
-					n.Row(c).Gap(titleGap).AlignItems(n.Center).Children(func() {
-						v.searchControl(c, t)
-						composeBtn := iconButton(c.Key("new-session"), composeSessionIcon, "新建会话")
-						if m.SessionID == "" && !v.devices && !v.schedulePageOpen() && (v.archive == nil || !v.archive.open) {
-							composeBtn.Background(t.SurfacePressed).TextColor(t.Text)
-						}
-						if composeBtn.Clicked() {
-							v.home()
-						}
+			n.Column().Key("nav-top").
+				Style(style.Width(style.Fill), style.Padding(mainWindowTopInset, sidebarListTrailingInset, 4, sidebarLeadingInset), style.Gap(4)).
+				DragWindow().
+				Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Height(sidebarTitlebarHeight), style.Align(style.Center)).DragWindow().Children(func() {
+						n.Spacer().Style(style.Grow(1))
+						n.Row().Style(
+							style.Gap(func() float32 {
+								_, titleGap, _ := v.sidebarFixedControlsMetrics(size.Get().Width)
+								return titleGap
+							}),
+							style.Align(style.Center),
+						).Children(func() {
+							v.searchControl(t)
+							isHome := func() bool {
+								return sig.route.Get() == "home"
+							}
+							iconButton(composeSessionIcon, "新建会话").
+								Style(
+									style.Background(func() style.Color {
+										if isHome() {
+											return style.Palette.SurfacePressed
+										}
+										return style.Transparent
+									}),
+									style.TextColor(func() style.Color {
+										if isHome() {
+											return style.Palette.Text
+										}
+										return style.Palette.TextMuted
+									}),
+								).
+								OnClick(func() {
+									v.home()
+									v.Sync()
+								})
+						})
 					})
 				})
-			})
-			rows := v.navigationRows(c)
-			v.lastVisibleSessions = v.lastVisibleSessions[:0]
-			for i := range rows {
-				if rows[i].kind == navigationSession {
-					if rows[i].presence > 0 && !rows[i].session.Archived {
-						v.lastVisibleSessions = append(v.lastVisibleSessions, rows[i].ref)
+
+			rowsFn := func() []navRow {
+				sig.sidebarRev.Get()
+				sig.requestsRev.Get()
+				rows := v.navigationRows()
+				v.lastVisibleSessions = v.lastVisibleSessions[:0]
+				for i := range rows {
+					if rows[i].kind == navigationSession {
+						if rows[i].presence > 0 && !rows[i].session.Archived {
+							v.lastVisibleSessions = append(v.lastVisibleSessions, rows[i].ref)
+						}
+						rows[i].presence = min(rows[i].presence, v.sessionEntryProgress(rows[i].session.ID, false))
 					}
-					rows[i].presence = min(rows[i].presence, v.sessionEntryProgress(c, rows[i].session.ID, false))
 				}
+				v.prepareNavigationMotion(rows)
+				var reveals []n.ListReveal
+				for i, r := range rows {
+					if r.presence < 1 {
+						reveals = append(reveals, n.ListReveal{
+							First:      i,
+							End:        i + 1,
+							Progress:   r.presence,
+							LayoutOnly: v.navigationOffset(r.key()) != 0,
+						})
+					}
+				}
+				v.navReveals.Set(reveals)
+				return rows
 			}
-			v.prepareNavigationMotion(c, rows)
-			v.nav.Key = func(i int) any { return rows[i].key() }
-			v.nav.KeepOffset = true
-			if v.navReveal != "" {
+
+			n.Watch(sig.sidebarRev.Get, func(_, _ uint64) {
+				if v.navReveal == "" || v.navList == nil {
+					return
+				}
+				rows := n.Untrack(rowsFn)
 				for i, row := range rows {
 					if row.kind == navigationSession && row.session.ID == v.navReveal {
-						v.nav.ScrollIntoView(i)
+						v.navList.ScrollTo(i, 0)
 						v.navReveal = ""
 						break
 					}
 				}
-			}
-			v.nav.Reveals = v.nav.Reveals[:0]
-			for i, r := range rows {
-				if r.presence < 1 {
-					v.nav.Reveals = append(v.nav.Reveals, n.ListReveal{
-						First:      i,
-						End:        i + 1,
-						Progress:   r.presence,
-						LayoutOnly: v.navigationOffset(c, r.key()) != 0,
-					})
+			})
+
+			list := n.List(rowsFn, func(r navRow) string { return r.key().String() }, func(r navRow, _ n.ListRow) {
+				box := n.Column().Key("navigation-row-bounds").Style(style.Width(style.Fill))
+				rowKey := r.key()
+				box.DrawOver(func(_ *n.Painter, rect n.Rect) {
+					if rect.H > 0 {
+						if v.navigationGeometry.bounds == nil {
+							v.navigationGeometry.bounds = map[navigationKey]n.Rect{}
+						}
+						v.navigationGeometry.bounds[rowKey] = rect
+					}
+				})
+				box.Children(func() { v.navigationRow(t, r) })
+			}).
+				KeepOffset(true).
+				Reveals(v.navReveals).
+				Style(style.Grow(1), style.Height(style.Fill), style.Margin(0, 0, 8, sidebarLeadingInset), style.Padding(0, sidebarTrailingInset, 0, 0)).
+				Label("工作区与会话")
+			list.ScrollbarInsets(style.Pad(4, 1, 4, 0)).TrackScroll(v.navigationScroll)
+			v.navList = list
+			v.navigationListGestures(list.Element, rowsFn)
+
+			v.quickFooter(t)
+			v.quickPanel(t, colorSidebarSurface, func() float32 {
+				if h := cardSize.Get().Height; h > 0 {
+					return h
 				}
-			}
-			list := n.List(c, &v.nav, len(rows), func(i int) {
-				r := rows[i]
-				box := n.Column(c.Key("navigation-row-bounds")).FillWidth()
-				if bounds := box.LayoutBounds(); bounds.H > 0 {
-					v.navigationGeometry.bounds[r.key()] = bounds
-				}
-				box.Children(func() { v.navigationRow(c, t, r) })
-			}).Grow(1).FillHeight().Margin(0, 0, 8, sidebarLeadingInset).
-				Padding(0, sidebarTrailingInset, 0, 0).ScrollbarInsets(4, 1, 4, 0).
-				Label("工作区与会话").TrackScroll(&v.navigationScroll)
-			v.navigationListGestures(c, list, rows)
-			v.quickFooter(c, t)
-			available := card.LayoutBounds().H
-			if available == 0 {
-				_, available = c.Size()
-			}
-			v.quickPanel(c, t, color, available)
+				return size.Get().Height
+			})
+
+			n.Show(func() bool {
+				sig.overlayRev.Get()
+				return v.quickUI().selectedSig.Get() != "" && v.portForward == nil
+			}, func() {
+				card.OnPressOutside(func() {
+					q := v.quickUI()
+					if q.selected != "" && v.portForward == nil {
+						q.selected = ""
+						q.quotaPickerOpen = false
+						q.selectedSig.Set("")
+						q.quotaPickerSig.Set(false)
+						v.stopQuotaTimers()
+						v.Sync()
+					}
+				})
+				n.Shortcut(0, n.KeyEscape, func() {
+					q := v.quickUI()
+					if q.selected == "quota" && q.quotaPickerOpen {
+						q.quotaPickerOpen = false
+						q.quotaPickerSig.Set(false)
+					} else if q.selected != "" {
+						q.focus = q.selected
+						q.selected = ""
+						q.selectedSig.Set("")
+						v.stopQuotaTimers()
+					}
+					v.Sync()
+				})
+			})
 		})
+
 		// Draggable right-edge resize splitter, kept clear of the list scrollbar gutter.
-		grip := n.Column(c.Key("sidebar-resize")).Absolute().Right(0).Top(0).Bottom(0).Width(4).Cursor(n.CursorResizeEW).Focusable().Role(n.RoleSplitter).Label("调整左侧栏宽度")
-		dx, _, held := grip.Dragged()
-		v.splitRoot().resizingSidebar = held
-		change := float32(0)
-		if held {
-			change = dx
-		}
-		if grip.Shortcut(0, n.KeyLeft) {
-			change = -10
-		}
-		if grip.Shortcut(0, n.KeyRight) {
-			change = 10
-		}
-		if change != 0 {
-			base := m.SidebarWidth
-			if base <= 0 {
-				base = width
+		grip := n.Column().Key("sidebar-resize").
+			Style(style.Position(style.Absolute), style.Right(0), style.Top(0), style.Bottom(0), style.Width(4), style.Cursor(style.CursorResizeEW)).
+			Focusable().Role(n.RoleSplitter).Label("调整左侧栏宽度")
+
+		applySidebarWidth := func(target float32) {
+			vw := size.Peek().Width
+			maxW := min(sidebarMaxWidth, max(sidebarMinWidth, vw-420))
+			clamped := min(max(target, sidebarMinWidth), maxW)
+			v.Model.SidebarWidth = clamped
+			if dragWidthSig != nil {
+				dragWidthSig.Set(clamped)
 			}
-			m.SidebarWidth = min(max(base+change, sidebarMinWidth), maxW)
-			c.AnimationFrame()
+			v.Sync()
 		}
-		if v.quickUI().selected != "" && v.portForward == nil {
-			if card.PressedOutside() {
-				v.quickUI().selected = ""
-				v.quickUI().quotaPickerOpen = false
-				v.stopQuotaTimers()
-			}
-			if c.Shortcut(0, n.KeyEscape) {
-				if v.quickUI().selected == "quota" && v.quickUI().quotaPickerOpen {
-					v.quickUI().quotaPickerOpen = false
-				} else {
-					v.quickUI().focus = v.quickUI().selected
-					v.quickUI().selected = ""
-					v.stopQuotaTimers()
+
+		grip.OnPointer(func(ev n.PointerEvent) {
+			root := v.splitRoot()
+			switch ev.Kind {
+			case n.PointerPress:
+				if ev.Button != 0 {
+					return
 				}
+				root.resizingSidebar = true
+				root.sidebarDragStartX = ev.Window.X
+				base := v.Model.SidebarWidth
+				if base <= 0 {
+					base = n.Untrack(widthFn)
+				}
+				root.sidebarDragStartWidth = base
+				if resizingSig != nil {
+					resizingSig.Set(true)
+				}
+			case n.PointerMove:
+				if !root.resizingSidebar {
+					return
+				}
+				dx := ev.Window.X - root.sidebarDragStartX
+				applySidebarWidth(root.sidebarDragStartWidth + dx)
+			case n.PointerRelease, n.PointerCancel:
+				if !root.resizingSidebar {
+					return
+				}
+				root.resizingSidebar = false
+				if resizingSig != nil {
+					resizingSig.Set(false)
+				}
+				v.Sync()
 			}
-		}
+		})
+		grip.OnShortcut(0, n.KeyLeft, func() {
+			base := v.Model.SidebarWidth
+			if base <= 0 {
+				base = n.Untrack(widthFn)
+			}
+			applySidebarWidth(base - 10)
+		})
+		grip.OnShortcut(0, n.KeyRight, func() {
+			base := v.Model.SidebarWidth
+			if base <= 0 {
+				base = n.Untrack(widthFn)
+			}
+			applySidebarWidth(base + 10)
+		})
 	})
 }
-func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
+
+func (v *View) navigationRow(t *n.Theme, r navigationRow) {
+	c := n.Current()
 	m := v.Model
-	shift := n.Translation(0, v.navigationOffset(c, r.key()))
+	shiftY := v.navigationOffset(r.key())
 	switch r.kind {
 	case navigationPinnedHeading:
-		n.Row(c).Height(26).Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset).Opacity(r.presence).Children(func() { n.Text(c, "置顶").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted) })
+		n.Row().Style(style.Height(26), style.Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset), style.Opacity(r.presence)).Children(func() {
+			n.Text("置顶").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
+		})
 	case navigationLiveHeading:
 		collapsible := r.groupKey == navigationGroupToday || r.groupKey == navigationGroupYesterday || r.groupKey == navigationGroupEarlier
-		n.Row(c).Height(26).Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset).AlignItems(n.Center).Opacity(r.presence).Transform(shift).Children(func() {
+		n.Row().Style(style.Height(26), style.Padding(6, sidebarMetadataInset, 0, sidebarHeadingInset), style.Align(style.Center), style.Opacity(r.presence), style.Y(shiftY)).Children(func() {
 			if collapsible {
 				collapsed := v.collapsedGroups[r.groupKey]
-				btn := control(c.Key("day-head:"+r.groupKey), 4).Height(20).PaddingX(2).MarginStart(-2).Label("分区：" + r.title).Expanded(!collapsed).Children(func() {
-					n.Row(c).Gap(4).AlignItems(n.Center).Children(func() {
-						n.Text(c, r.title).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
+				btn := control(4).Style(style.Height(20), style.Padding(0, 2, 0, 2), style.MarginStart(-2)).Label("分区：" + r.title).Expanded(!collapsed).Children(func() {
+					n.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						n.Text(r.title).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 						angle := float32(0)
 						if collapsed {
 							angle = -90
 						}
-						n.Icon(c, disclosureDown).Size(9, 9).TextColor(t.TextMuted.Alpha(.7)).Transform(n.Rotation(angle)).Role(n.RoleNone)
+						n.Icon(disclosureDown).Style(style.Width(9), style.Height(9), style.TextColor(style.Palette.TextMuted.Alpha(.7)), style.Rotate(angle)).Role(n.RoleNone)
 					})
 				})
-				if btn.Clicked() {
-					v.collapsedGroups[r.groupKey] = !collapsed
-				}
-				n.Spacer(c).Grow(1)
+				groupKey := r.groupKey
+				btn.OnClick(func() {
+					v.collapsedGroups[groupKey] = !v.collapsedGroups[groupKey]
+					v.Sync()
+				})
+				n.Spacer().Style(style.Grow(1))
 			} else {
-				n.Text(c, r.title).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Label("分区：" + r.title).Grow(1)
+				n.Text(r.title).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.Grow(1)).Label("分区：" + r.title)
 			}
 			if r.pending > 0 {
-				n.Text(c, fmt.Sprint(r.pending)).Font("Menlo").FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted.Alpha(.75)).Label("分区计数：" + r.title)
+				n.Text(fmt.Sprint(r.pending)).Style(style.Font("Menlo"), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted.Alpha(.75))).Label("分区计数：" + r.title)
 			}
 		})
 	case navigationNeedsMore:
 		// Session row titles start at leftInset(6) + marker(16) + gap(7) = 29 DIP;
 		// align button text to exact 29 DIP (23 outer + 6 inner padding).
-		n.Row(c).Height(26).Padding(0, sidebarMetadataInset, 0, 23).AlignItems(n.Center).Opacity(r.presence).Transform(shift).Children(func() {
-			if control(c.Key("more:"+r.groupKey), 6).Height(22).PaddingX(6).Label(r.title).Children(func() {
-				n.Text(c, r.title).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
-			}).Clicked() {
-				if r.groupKey == "live:running-more" {
+		n.Row().Style(style.Height(26), style.Padding(0, sidebarMetadataInset, 0, 23), style.Align(style.Center), style.Opacity(r.presence), style.Y(shiftY)).Children(func() {
+			groupKey := r.groupKey
+			control(6).Style(style.Height(22), style.Padding(0, 6, 0, 6)).Label(r.title).Children(func() {
+				n.Text(r.title).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
+			}).OnClick(func() {
+				if groupKey == "live:running-more" {
 					v.sidebarRunningExpanded = !v.sidebarRunningExpanded
 				} else {
 					v.sidebarNeedsExpanded = !v.sidebarNeedsExpanded
 				}
-			}
+				v.Sync()
+			})
 		})
 	case navigationWorkspaceHeading:
+		sig := v.signals()
 		var deviceIDs []string
 		seenDev := map[string]bool{}
 		var activeWorkspaces []domain.Workspace
@@ -864,7 +1075,7 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 				deviceIDs = append(deviceIDs, w.DeviceID)
 			}
 		}
-		n.Row(c).Height(32).Padding(4, 0, 0, 0).Gap(2).AlignItems(n.Center).Transform(shift).Children(func() {
+		n.Row().Style(style.Height(32), style.Padding(4, 0, 0, 0), style.Gap(2), style.Align(style.Center), style.Y(shiftY)).Children(func() {
 			label := "全部设备"
 			if wsID, ok := strings.CutPrefix(v.sidebarDeviceFilter, "ws:"); ok {
 				for _, w := range activeWorkspaces {
@@ -876,53 +1087,79 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 			} else if v.sidebarDeviceFilter != "" {
 				label = m.DeviceName(v.sidebarDeviceFilter)
 			}
-			scopeFont := n.Font{Family: t.Font, Size: 12, Weight: 500}
-			scopeBtn := control(c.Key("device-filter"), 6).Height(toolbarActionSize).PaddingX(6).MinWidth(0).Shrink(1).Label("筛选范围：" + label).Children(func() {
-				n.Row(c).Gap(7).AlignItems(n.Baseline).MinWidth(0).Children(func() {
-					inlineSymbol(c, quickDeviceIcon, label, scopeFont, 14, t.TextMuted).Width(16).TextAlign(n.Center).Role(n.RoleNone)
-					n.Row(c).Gap(4).AlignItems(n.Baseline).MinWidth(0).Shrink(1).Children(func() {
-						n.Text(c, label).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().MinWidth(0).Shrink(1).Ellipsis("…")
-						inlineSymbol(c, disclosureDown, label, scopeFont, 10, t.TextMuted).Role(n.RoleNone)
+			scopeFont := n.Font{Family: c.Theme().Font, Size: 12, Weight: 500}
+			scopeBtn := control(6).Style(style.Height(toolbarActionSize), style.Padding(0, 6, 0, 6), style.MinWidth(0), style.Shrink(1)).Label("筛选范围：" + label).Children(func() {
+				n.Row().Style(style.Gap(7), style.Align(style.Baseline), style.MinWidth(0)).Children(func() {
+					inlineSymbol(quickDeviceIcon, label, scopeFont, 14, style.Palette.TextMuted).Style(style.Width(16), style.TextAlign(style.Center)).Role(n.RoleNone)
+					n.Row().Style(style.Gap(4), style.Align(style.Baseline), style.MinWidth(0), style.Shrink(1)).Children(func() {
+						n.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.MinWidth(0), style.Shrink(1), style.Ellipsis("…"))
+						inlineSymbol(disclosureDown, label, scopeFont, 10, style.Palette.TextMuted).Role(n.RoleNone)
 					})
 				})
 			})
 			scopeBtn.Menu(func(menu *n.Menu) {
-				if menu.Item("全部设备").Checked(v.sidebarDeviceFilter == "").Chosen() {
+				menu.Item("全部设备").Checked(v.sidebarDeviceFilter == "").OnClick(func() {
 					v.sidebarDeviceFilter = ""
-				}
+					v.Sync()
+				})
 				if len(deviceIDs) > 1 {
 					menu.Separator()
 					for _, did := range deviceIDs {
-						if menu.Item(m.DeviceName(did)).Checked(v.sidebarDeviceFilter == did).Chosen() {
-							v.sidebarDeviceFilter = did
-						}
+						id := did
+						menu.Item(m.DeviceName(id)).Checked(v.sidebarDeviceFilter == id).OnClick(func() {
+							v.sidebarDeviceFilter = id
+							v.Sync()
+						})
 					}
 				}
 				if len(activeWorkspaces) > 0 {
 					menu.Separator()
 					for _, w := range activeWorkspaces {
-						w := w
-						if menu.Item(w.Name).Checked(v.sidebarDeviceFilter == "ws:"+w.ID).Chosen() {
-							v.sidebarDeviceFilter = "ws:" + w.ID
-						}
+						ws := w
+						menu.Item(ws.Name).Checked(v.sidebarDeviceFilter == "ws:"+ws.ID).OnClick(func() {
+							v.sidebarDeviceFilter = "ws:" + ws.ID
+							v.Sync()
+						})
 					}
 				}
 			})
-			n.Spacer(c).Grow(1)
-			schedBtn := iconButton(c.Key("workspace-schedules"), scheduleClockIcon, "定时任务")
-			if v.schedulePageOpen() {
-				schedBtn.Background(t.SurfacePressed).TextColor(t.Text)
-			}
-			if schedBtn.Clicked() {
+			n.Spacer().Style(style.Grow(1))
+			isSched := func() bool { return sig.route.Get() == "schedules" }
+			iconButton(scheduleClockIcon, "定时任务").Style(
+				style.Background(func() style.Color {
+					if isSched() {
+						return style.Palette.SurfacePressed
+					}
+					return style.Transparent
+				}),
+				style.TextColor(func() style.Color {
+					if isSched() {
+						return style.Palette.Text
+					}
+					return style.Palette.TextMuted
+				}),
+			).OnClick(func() {
 				v.openSchedulePage()
-			}
-			archiveBtn := iconButton(c.Key("workspace-archive"), archiveBoxIcon, "归档")
-			if v.archive != nil && v.archive.open {
-				archiveBtn.Background(t.SurfacePressed).TextColor(t.Text)
-			}
-			if archiveBtn.Clicked() {
+				v.Sync()
+			})
+			isArchive := func() bool { return sig.route.Get() == "archives" }
+			iconButton(archiveBoxIcon, "归档").Style(
+				style.Background(func() style.Color {
+					if isArchive() {
+						return style.Palette.SurfacePressed
+					}
+					return style.Transparent
+				}),
+				style.TextColor(func() style.Color {
+					if isArchive() {
+						return style.Palette.Text
+					}
+					return style.Palette.TextMuted
+				}),
+			).OnClick(func() {
 				v.openArchive()
-			}
+				v.Sync()
+			})
 		})
 	case navigationGroup:
 		expanded := !v.collapsedGroups[r.groupKey]
@@ -930,27 +1167,28 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 		if r.pending > 0 {
 			description = fmt.Sprintf("%d 项待处理", r.pending)
 		}
-		n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(v.navigationHeaderOpacity(c, r.key(), r.presence)).Transform(shift).Children(func() {
-			if control(c.Key("group:" + r.groupKey)).Height(24).Grow(1).MinWidth(0).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label("分组：" + r.title).Description(description).Expanded(expanded).Children(func() {
-				n.Row(c).Grow(1).MinWidth(0).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
+		n.Row().Style(style.Height(30), style.Gap(3), style.Align(style.Center), style.Opacity(v.navigationHeaderOpacity(r.key(), r.presence)), style.Y(shiftY)).Children(func() {
+			groupKey := r.groupKey
+			control().Style(style.Height(24), style.Grow(1), style.MinWidth(0), style.Gap(3), style.PaddingEnd(sidebarMetadataInset), style.Justify(style.Start)).Label("分组：" + r.title).Description(description).Expanded(expanded).Children(func() {
+				n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(sidebarIconLabelGap), style.Align(style.Baseline)).Children(func() {
 					angle := float32(0)
 					if !expanded {
 						angle = -90
 					}
-					inlineSymbol(c, disclosureDown, r.title, n.Font{Family: t.Font, Size: 12, Weight: 500}, 11, t.TextMuted, angle).Width(sidebarIconColumnWidth).TextAlign(n.Center)
-					n.Text(c, r.title).SingleLine().Grow(1).MinWidth(0).Ellipsis("…").TooltipWhenTruncated(r.title).FontSize(12).FontWeight(500).FixedLineHeight(20)
+					inlineSymbol(disclosureDown, r.title, n.Font{Family: c.Theme().Font, Size: 12, Weight: 500}, 11, style.Palette.TextMuted, angle).Style(style.Width(sidebarIconColumnWidth), style.TextAlign(style.Center))
+					n.Text(r.title).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"), style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(20)).TooltipTruncated()
 				})
 				if r.pending > 0 {
-					n.Text(c, fmt.Sprint(r.pending)).Font("Menlo").FontSize(11).Width(16).Shrink(0).TextAlign(n.End).
-						TextColor(t.Warning).Label("分组待处理：" + r.groupKey)
+					n.Text(fmt.Sprint(r.pending)).Style(style.Font("Menlo"), style.FontSize(11), style.Width(16), style.NoShrink(true), style.TextAlign(style.End), style.TextColor(style.Palette.Warning)).Label("分组待处理：" + r.groupKey)
 				}
-			}).Clicked() {
-				v.collapsedGroups[r.groupKey] = expanded
-			}
+			}).OnClick(func() {
+				v.collapsedGroups[groupKey] = !v.collapsedGroups[groupKey]
+				v.Sync()
+			})
 		})
 	case navigationEmpty:
-		n.Row(c).Height(30).Padding(0, sidebarMetadataInset, 0, sidebarHeadingInset).AlignItems(n.Center).Opacity(r.presence).Children(func() {
-			n.Text(c, r.title).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+		n.Row().Style(style.Height(30), style.Padding(0, sidebarMetadataInset, 0, sidebarHeadingInset), style.Align(style.Center), style.Opacity(r.presence)).Children(func() {
+			n.Text(r.title).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 		})
 	case navigationWorkspace:
 		w := r.workspace
@@ -959,231 +1197,342 @@ func (v *View) navigationRow(c *n.Context, t *n.Theme, r navigationRow) {
 		if r.pending > 0 {
 			description += fmt.Sprintf("，%d 项待处理", r.pending)
 		}
-		group := n.Row(c).Height(30).Gap(3).AlignItems(n.Center).Opacity(v.navigationHeaderOpacity(c, r.key(), r.presence)).Transform(shift)
-		v.navigationDragSource(c, group, r)
+		group := n.Row().Style(style.Height(30), style.Gap(3), style.Align(style.Center), style.Opacity(v.navigationHeaderOpacity(r.key(), r.presence)), style.Y(shiftY))
+		v.navigationDragSource(group, r)
 		group.Children(func() {
-			if control(c.Key("workspace:" + w.ID)).Height(24).Grow(1).MinWidth(0).Gap(3).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Label(w.Name).Description(description).Expanded(expanded).Children(func() {
-				n.Row(c).Grow(1).MinWidth(0).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
+			control().Style(style.Height(24), style.Grow(1), style.MinWidth(0), style.Gap(3), style.PaddingEnd(sidebarMetadataInset), style.Justify(style.Start)).Label(w.Name).Description(description).Expanded(expanded).Children(func() {
+				n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(sidebarIconLabelGap), style.Align(style.Baseline)).Children(func() {
 					angle := float32(0)
 					if v.collapsedWorkspaces[w.ID] {
 						angle = -90
 					}
-					inlineSymbol(c, disclosureDown, w.Name, n.Font{Family: t.Font, Size: 12, Weight: 500}, 11, t.TextMuted, angle).Width(sidebarIconColumnWidth).TextAlign(n.Center)
-					n.Text(c, w.Name).SingleLine().Grow(1).MinWidth(0).Ellipsis("…").FontSize(12).FontWeight(500).FixedLineHeight(20).TooltipWhenTruncated(w.Name)
+					inlineSymbol(disclosureDown, w.Name, n.Font{Family: c.Theme().Font, Size: 12, Weight: 500}, 11, style.Palette.TextMuted, angle).Style(style.Width(sidebarIconColumnWidth), style.TextAlign(style.Center))
+					n.Text(w.Name).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Ellipsis("…"), style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(20)).TooltipTruncated()
 				})
-				n.Text(c, m.DeviceName(w.DeviceID)).FontSize(11).TextColor(t.TextMuted).PaddingStart(sidebarMetadataInset)
+				n.Text(m.DeviceName(w.DeviceID)).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.PaddingStart(sidebarMetadataInset))
 				if operation := v.pendingArchiveChange(w.ID, ""); operation != nil {
-					n.Text(c.Key("archive-pending"), operation.label()).FontSize(11).TextColor(t.TextMuted).SingleLine()
+					n.Text(operation.label()).Key("archive-pending").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				}
 				if r.pending > 0 {
-					n.Text(c, fmt.Sprint(r.pending)).Font("Menlo").FontSize(11).Width(16).Shrink(0).TextAlign(n.End).
-						TextColor(t.Warning).Label("工作区待处理：" + w.ID)
+					n.Text(fmt.Sprint(r.pending)).Style(style.Font("Menlo"), style.FontSize(11), style.Width(16), style.NoShrink(true), style.TextAlign(style.End), style.TextColor(style.Palette.Warning)).Label("工作区待处理：" + w.ID)
 				}
-			}).ContextMenu(func(menu *n.Menu) { v.workspaceMenu(menu, w) }).Clicked() {
+			}).ContextMenu(func(menu *n.Menu) { v.workspaceMenu(menu, w) }).OnClick(func() {
 				v.collapsedWorkspaces[w.ID] = !v.collapsedWorkspaces[w.ID]
-			}
+				v.Sync()
+			})
 		})
 	case navigationSession:
-		v.navigationSessionRow(c, t, r)
+		v.navigationSessionRow(t, r)
 	}
 }
-func (v *View) navigationSessionRow(c *n.Context, t *n.Theme, r navigationRow) {
+
+func (v *View) navigationSessionRow(t *n.Theme, r navigationRow) {
+	c := n.Current()
+	sig := v.signals()
 	m, s := v.Model, r.session
+	rowSig := v.sessionRowSig(s.ID)
+
 	operation := v.pendingArchiveChange(s.WorkspaceID, s.ID)
 	archiving := operation != nil && operation.archived
 	collapsing := !r.pinned && (v.navigationGrouping() == app.NavigationGroupWorkspace && v.collapsedWorkspaces[r.workspace.ID] || r.groupKey != "" && v.collapsedGroups[r.groupKey])
 	leaving := s.Archived || archiving || collapsing
-	pending := v.pendingCount(s.ID)
-	stopping := v.sessionStopInFlight(s.ID)
-	finishing := s.Status == "completed" && v.sessionOutputAnimating(s.ID)
-	unread := m.SessionHasUnreadCompletion(s)
-	if leaving {
-		g := &v.navigationGeometry
-		if exit, ok := g.archiveExits[r.ref]; ok {
-			s, pending, stopping, finishing, unread = exit.session, exit.pending, exit.stopping, exit.finishing, exit.unread
-			archiving = true
-		} else if archiving {
-			// The catalog can arrive while this row is still fading out.
-			if g.archiveExits == nil {
-				g.archiveExits = make(map[app.SessionLocation]navigationSessionExit)
-			}
-			g.archiveExits[r.ref] = navigationSessionExit{s, pending, stopping, finishing, unread}
+
+	isSelectedFn := func() bool {
+		if sig.route.Get() != "session" {
+			return false
 		}
+		if sig.activeSessionSel.Is(s.ID) && !sig.focusSecondary.Get() {
+			return true
+		}
+		if sig.focusSecondary.Get() && sig.secondarySessionID.Get() == s.ID {
+			return true
+		}
+		return false
 	}
-	archiveOpen := v.archive != nil && v.archive.open
-	focusedID := v.focusedSessionID()
-	selected := !archiveOpen && !v.schedulePageOpen() && !v.devices && v.workspaceEditor == nil && s.ID == focusedID
-	if !selected && !archiveOpen && !v.schedulePageOpen() && !v.devices && v.workspaceEditor == nil && focusedID != "" {
-		// While viewing a delegated child (which stays hidden from top-level sidebar
-		// rows), keep its owning parent row highlighted for clear orientation.
-		for _, cur := range m.Snapshot.Sessions {
-			if cur.ID == focusedID && cur.Lineage.IsDelegated() && cur.Lineage.ParentSessionID == s.ID {
-				selected = true
-				break
+
+	readLiveState := func() harnessMarkerState {
+		status := rowSig.status.Get()
+		unread := rowSig.unread.Get()
+		running := rowSig.running.Get()
+		badge := rowSig.badge.Get()
+		selected := isSelectedFn()
+		pending := 0
+		if badge != "" {
+			pending = v.pendingCount(s.ID)
+			if pending == 0 {
+				pending = 1
 			}
 		}
+		stopping := v.sessionStopInFlight(s.ID)
+		finishing := status == domain.ExecutionCompleted && v.sessionOutputAnimating(s.ID)
+		if leaving {
+			g := &v.navigationGeometry
+			if exit, ok := g.archiveExits[r.ref]; ok {
+				status, pending, stopping, finishing, unread = exit.session.Status, exit.pending, exit.stopping, exit.finishing, exit.unread
+				running = status.Active()
+			} else if archiving {
+				if g.archiveExits == nil {
+					g.archiveExits = make(map[app.SessionLocation]navigationSessionExit)
+				}
+				g.archiveExits[r.ref] = navigationSessionExit{s, pending, stopping, finishing, unread}
+			}
+		}
+		if stopping {
+			status = domain.ExecutionInterrupted
+			pending = 0
+			running = false
+		}
+		stopLabel := "已停止"
+		if stopping && v.pendingToolStop(s.ID) != nil {
+			stopLabel = "正在停止"
+		}
+		active := running || finishing
+		failed := status == domain.ExecutionFailed
+		rowBg := colorSidebarSurface
+		if selected {
+			rowBg = style.Palette.SurfacePressed
+		}
+		return harnessMarkerState{
+			colored:   pending > 0 || active || failed || (status == domain.ExecutionCompleted && unread),
+			pending:   pending,
+			active:    active,
+			unread:    unread,
+			failed:    failed,
+			stopping:  stopping,
+			selected:  selected,
+			status:    status,
+			stopLabel: stopLabel,
+			rowBg:     rowBg,
+		}
 	}
-	if finishing {
-		c.AnimationFrame()
+
+	descriptionFn := func() string {
+		st := readLiveState()
+		shown := s
+		shown.Status = st.status
+		desc := sessionNavigationDescription(shown, st.pending, st.selected, st.active && !shown.Status.Active(), st.stopLabel)
+		if r.subtitle != "" {
+			desc = r.subtitle + "，" + desc
+		}
+		if r.dateLabel != "" {
+			desc += "，" + r.dateLabel
+		}
+		return desc
 	}
-	shown := s
-	if stopping {
-		shown.Status = domain.ExecutionInterrupted
-		pending = 0
-	}
-	stopLabel := "已停止"
-	if stopping && v.pendingToolStop(s.ID) != nil {
-		stopLabel = "正在停止"
-	}
-	description := sessionNavigationDescription(shown, pending, selected, finishing, stopLabel)
-	if r.subtitle != "" {
-		description = r.subtitle + "，" + description
-	}
-	if r.dateLabel != "" {
-		description += "，" + r.dateLabel
-	}
+
 	leftInset, gap := float32(6), float32(7)
 	rowHeight := float32(30)
 	if r.subtitle != "" {
 		rowHeight = 46
 	}
-	row := control(c, 8).FillWidth().Height(rowHeight).MarginY(1).Padding(4, 0, 4, leftInset).Radius(8).Label(s.Title).Description(description).Disabled(leaving)
-	shift := v.navigationOffset(c, r.key())
-	row.Transform(n.Translation(0, shift))
-	if p := min(r.presence, v.sessionEntryProgress(c, s.ID, false)); p < 1 {
-		row.Opacity(p).Transform(n.Translation(-6*(1-p), shift))
+	shift := v.navigationOffset(r.key())
+	p := min(r.presence, v.sessionEntryProgress(s.ID, false))
+	shiftX := float32(0)
+	if p < 1 {
+		shiftX = -6 * (1 - p)
 	}
-	rowBg := t.Surface
-	if t.Dark {
-		rowBg = n.Hex("#161616")
+
+	row := control(8).
+		Group().
+		Style(
+			style.Width(style.Fill),
+			style.Height(rowHeight),
+			style.Margin(1, 0, 1, 0),
+			style.Padding(4, 0, 4, leftInset),
+			style.Radius(8),
+			style.X(shiftX),
+			style.Y(shift),
+			style.Opacity(p),
+			style.Background(func() style.Color {
+				if isSelectedFn() {
+					return style.Palette.SurfacePressed
+				}
+				return style.Transparent
+			}),
+		).
+		Label(rowSig.title).
+		Description(descriptionFn).
+		Disabled(leaving)
+
+	if !leaving {
+		v.navigationDragSource(row, r)
 	}
-	if selected {
-		row.Background(t.SurfacePressed)
-		rowBg = t.SurfacePressed
-	}
-	moving := !leaving && v.navigationDragSource(c, row, r)
 	row.ContextMenu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
+
 	const markerSize = 16
-	muted := v.persistenceModel().SessionMuted(s.ID)
-	active := shown.Status.Active() || finishing
-	failed := s.Status == domain.ExecutionFailed
+	hoverFade := n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Opacity: true})
+
 	renderPrimaryLine := func() {
-		n.Row(c).FillWidth().Gap(gap).AlignItems(n.Baseline).Children(func() {
-			font := n.Font{Family: t.Font, Size: 13}
+		n.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Baseline)).Children(func() {
+			font := n.Font{Family: c.Theme().Font, Size: 13}
 			if s.ReadOnlyHistory() {
-				inlineSymbol(c, modelEye, s.Title, font, 14, t.TextMuted).Width(markerSize).TextAlign(n.Center).Label("只读会话：" + s.ID).Tooltip("只读会话")
+				inlineSymbol(modelEye, s.Title, font, 14, style.Palette.TextMuted).Style(style.Width(markerSize), style.TextAlign(style.Center)).Label("只读会话：" + s.ID).Tooltip("只读会话")
 			} else {
-				v.renderSessionHarnessMarker(c, t, s, font, pending, active, unread, failed, stopping, selected, stopLabel, rowBg)
+				v.renderSessionHarnessMarkerReactive(t, s, font, readLiveState)
 			}
-			color := t.TextMuted
-			if selected || (s.Status == domain.ExecutionCompleted && unread) || pending > 0 || active {
-				color = t.Text
+			titleColorFn := func() style.Color {
+				st := readLiveState()
+				if st.selected || (st.status == domain.ExecutionCompleted && st.unread) || st.pending > 0 || st.active {
+					return style.Palette.Text
+				}
+				return style.Palette.TextMuted
 			}
 			titleGenerating := v.sessionTitleGenerating(s)
-			animation := motionAnimation(c, 160*time.Millisecond)
-			title := n.Text(c, s.Title).SingleLine().Grow(1).MinWidth(0).FontSize(13).FixedLineHeight(20).ContentTransition(n.ContentTransition{Animation: &animation}).TextColor(color)
+			title := n.Text(rowSig.title).
+				Style(
+					style.SingleLine(true),
+					style.Grow(1),
+					style.MinWidth(0),
+					style.FontSize(13),
+					style.FixedLineHeight(20),
+					style.TextColor(titleColorFn),
+				).
+				ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 			if titleGenerating {
 				title.Tooltip("正在重新生成标题…")
-				shimmer(c, title, t.TextMuted, t.Text, v.sessionTitleRegenStarted(s.ID))
-				serviceSpinner(c.Key("title-regen"), s.Title, font, t.TextMuted).Label("正在重新生成标题").Tooltip("正在重新生成标题…")
+				shimmer(title, c.Theme().TextMuted, c.Theme().Text, v.sessionTitleRegenStarted(s.ID))
+				serviceSpinner(s.Title, font, style.Palette.TextMuted).Label("正在重新生成标题").Tooltip("正在重新生成标题…")
 			} else {
-				title.TooltipWhenTruncated(s.Title)
+				title.TooltipTruncated()
 			}
 			if archiving {
-				n.Text(c.Key("archive-pending"), "正在归档").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine()
+				n.Text("正在归档").Key("archive-pending").Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			}
+
 			// Match the title's visible glyph center while retaining a 28px hit area.
 			top := (float32(20)-28)/2 - inlineCenterOffset(s.Title, font)
-			moreTarget := float32(1)
-			if moving || !row.Hovered() && !row.FocusWithin() && !row.MenuOpen() {
-				moreTarget = 0
-			}
-			trailingText := r.dateLabel
-			trailingColor := t.TextMuted
-			var liveElapsedSince time.Time
-			hasLiveElapsed := false
-			if !archiving && v.navigationGrouping() != app.NavigationGroupTime {
-				switch {
-				case pending > 0:
-					trailingText = "待确认"
-					trailingColor = t.Warning
-					if !t.Dark {
-						trailingColor = n.Hex("#92400e")
-					}
-				case active:
-					if since, ok := v.sessionElapsedStart(s); ok {
-						liveElapsedSince = since
-						hasLiveElapsed = true
-						trailingText = ""
-					}
-				case failed:
-					trailingText = "失败"
-					trailingColor = t.Danger
+
+			// Hover/focus swaps trailing meta with the overflow menu button using zero bindings!
+			metaHoverAttr := style.Of(
+				style.Opacity(1),
+				style.GroupHover(style.Opacity(0)),
+				style.GroupFocusWithin(style.Opacity(0)),
+				hoverFade,
+			)
+			moreHoverAttr := style.Of(
+				style.Opacity(0),
+				style.GroupHover(style.Opacity(1)),
+				style.GroupFocusWithin(style.Opacity(1)),
+				hoverFade,
+			)
+
+			trailingKindFn := func() string {
+				if archiving {
+					return "archiving"
 				}
-			}
-			if !archiving && (trailingText != "" || hasLiveElapsed || muted) {
-				meta := n.Row(c.Key("row-meta")).Gap(4).AlignItems(n.Center).PaddingEnd(sidebarMetadataInset).Shrink(0)
-				meta.Opacity(meta.AnimateTo("meta-opacity", 1-moreTarget, motionAnimation(c, 120*time.Millisecond)))
-				meta.Children(func() {
-					if muted {
-						n.Icon(c.Key("muted-icon"), bellOffIcon).Size(12, 12).TextColor(t.TextMuted.Alpha(.7)).Tooltip("已静音通知").Role(n.RoleNone)
+				st := readLiveState()
+				if v.navigationGrouping() != app.NavigationGroupTime {
+					switch {
+					case st.pending > 0:
+						return "pending"
+					case st.active:
+						if _, ok := v.sessionElapsedStart(s); ok {
+							return "elapsed"
+						}
+					case st.failed:
+						return "failed"
 					}
-					if hasLiveElapsed {
-						renderSidebarElapsedClock(c, t, liveElapsedSince, trailingColor)
-					} else if trailingText != "" {
-						n.Text(c.Key("date-label"), trailingText).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextAlign(n.End).SingleLine().TextColor(trailingColor)
+				}
+				if r.dateLabel != "" || rowSig.muted.Get() {
+					return "meta"
+				}
+				return "pin"
+			}
+
+			n.DynamicOn(trailingKindFn, func(kind string) {
+				if kind == "pin" || kind == "archiving" {
+					// The action slot has no text baseline when the pin is hidden. Keep
+					// it out of baseline alignment so its bottom cannot lower the title.
+					n.Column().Style(style.Width(28), style.Height(20), style.AlignSelf(style.Center)).Children(func() {
+						if r.pinned {
+							inlineSymbol(navigationPinIcon, s.Title, font, 13, style.Palette.TextMuted).
+								Style(style.Width(28), style.TextAlign(style.Center), metaHoverAttr)
+						}
+						iconButton(moreActionsIcon, "会话菜单："+s.Title).
+							Style(style.Position(style.Absolute), style.Top(top), style.Width(28), style.Height(28), moreHoverAttr).
+							Disabled(leaving).
+							Menu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
+					})
+					return
+				}
+
+				n.Row().Key("row-meta").Style(style.Gap(4), style.Align(style.Center), style.PaddingEnd(sidebarMetadataInset), style.NoShrink(true), metaHoverAttr).Children(func() {
+					n.Show(rowSig.muted, func() {
+						n.Icon(bellOffIcon).Key("muted-icon").Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.TextMuted.Alpha(.7))).Tooltip("已静音通知").Role(n.RoleNone)
+					})
+					switch kind {
+					case "pending":
+						n.Text("待确认").Key("date-label").Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(20), style.TextAlign(style.End), style.SingleLine(true), style.TextColor(colorSidebarPendingWarn))
+					case "elapsed":
+						if since, ok := v.sessionElapsedStart(s); ok {
+							renderSidebarElapsedClock(t, since, style.Palette.TextMuted)
+						}
+					case "failed":
+						n.Text("失败").Key("date-label").Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(20), style.TextAlign(style.End), style.SingleLine(true), style.TextColor(style.Palette.Danger))
+					default:
+						if r.dateLabel != "" {
+							n.Text(r.dateLabel).Key("date-label").Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(20), style.TextAlign(style.End), style.SingleLine(true), style.TextColor(style.Palette.TextMuted))
+						}
 					}
 				})
-				more := iconButton(c.Key("actions"), moreActionsIcon, "会话菜单："+s.Title).Absolute().Right(0).Top(top).Size(28, 28).Disabled(leaving).Menu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
-				more.Opacity(more.AnimateTo("actions-opacity", moreTarget, motionAnimation(c, 120*time.Millisecond)))
-			} else {
-				// The action slot has no text baseline when the pin is hidden. Keep
-				// it out of baseline alignment so its bottom cannot lower the title.
-				n.Column(c).Width(28).Height(20).AlignSelf(n.Center).Children(func() {
-					if r.pinned && !moving && !row.Hovered() && !row.FocusWithin() && !row.MenuOpen() {
-						inlineSymbol(c.Key("pin-mark"), navigationPinIcon, s.Title, font, 13, t.TextMuted).Width(28).TextAlign(n.Center).Transition(fadeMotion(c, 120*time.Millisecond))
-					}
-					more := iconButton(c.Key("actions"), moreActionsIcon, "会话菜单："+s.Title).Absolute().Top(top).Size(28, 28).Disabled(leaving).Menu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
-					more.Opacity(more.AnimateTo("actions-opacity", moreTarget, motionAnimation(c, 120*time.Millisecond)))
-				})
-			}
+				iconButton(moreActionsIcon, "会话菜单："+s.Title).
+					Style(style.Position(style.Absolute), style.Right(0), style.Top(top), style.Width(28), style.Height(28), moreHoverAttr).
+					Disabled(leaving).
+					Menu(func(menu *n.Menu) { v.sessionMenu(menu, s, r.ref) })
+			})
 		})
 	}
+
 	row.Children(func() {
 		if r.subtitle == "" {
 			renderPrimaryLine()
 			return
 		}
-		n.Column(c).FillWidth().Children(func() {
+		n.Column().Style(style.Width(style.Fill)).Children(func() {
 			renderPrimaryLine()
-			n.Text(c.Key("session-subtitle"), r.subtitle).SingleLine().FillWidth().MinWidth(0).Padding(0, sidebarMetadataInset, 0, markerSize+gap).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).TooltipWhenTruncated(r.subtitle)
+			n.Text(r.subtitle).Key("session-subtitle").
+				Style(style.SingleLine(true), style.Width(style.Fill), style.MinWidth(0), style.Padding(0, sidebarMetadataInset, 0, markerSize+gap), style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted)).
+				TooltipTruncated()
 		})
 	})
-	if row.FocusWithin() && r.pinned {
-		if c.Shortcut(n.Alt, n.KeyUp) {
+
+	if r.pinned {
+		row.OnShortcut(n.Alt, n.KeyUp, func() {
 			v.navigationMove(r.ref, -1)
-		}
-		if c.Shortcut(n.Alt, n.KeyDown) {
+		})
+		row.OnShortcut(n.Alt, n.KeyDown, func() {
 			v.navigationMove(r.ref, 1)
+		})
+	}
+
+	startRename := func() {
+		if v.canManage(m.WorkspaceConnection(s.WorkspaceID)) {
+			v.rename = &sessionRename{Session: s, Title: s.Title, Connection: m.WorkspaceConnection(s.WorkspaceID), Open: true}
+			v.Sync()
 		}
 	}
-	if v.canManage(m.WorkspaceConnection(s.WorkspaceID)) && (row.DoubleClicked() || row.Focused() && c.Shortcut(0, n.KeyF2)) {
-		v.rename = &sessionRename{Session: s, Title: s.Title, Connection: m.WorkspaceConnection(s.WorkspaceID), Open: true}
-	}
-	if row.Clicked() {
+	row.OnShortcut(0, n.KeyF2, startRename)
+	row.OnPointer(func(ev n.PointerEvent) {
+		if ev.Kind == n.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+			startRename()
+		}
+	})
+	row.OnClick(func() {
 		row.Focus()
 		v.workspaceEditor = nil
 		v.skillReturn = nil
-		if archiveOpen {
+		if v.archive != nil && v.archive.open {
 			v.closeArchive()
 			if s.ID == v.focusedSessionID() {
 				v.readCompletedReply(s.ID)
+				v.Sync()
 				return
 			}
 		}
 		v.navigateSession(s.ID, s.WorkspaceID)
 		v.devices = false
-	}
+		v.Sync()
+	})
 }
 
 func sessionNavigationDescription(s domain.Session, pending int, selected, finishing bool, stopLabel string) string {

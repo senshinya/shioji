@@ -53,6 +53,7 @@ func (v *View) readCompletedReply(id string) {
 		}
 	}
 	root.Model.ReadCompletedReply(id)
+	root.Sync()
 }
 
 func (v *View) attentionSession() (domain.Session, bool) {

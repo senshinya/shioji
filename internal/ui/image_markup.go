@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/attachments"
@@ -120,6 +121,7 @@ func (v *View) openImageMarkupEditor(draftKey string, a domain.Attachment) {
 	if v.Controller != nil {
 		ed.Loading = true
 		v.imageMarkupModal = ed
+		v.bump(v.signals().overlayRev)
 		v.Controller.AttachmentTask(func() app.Update {
 			raw := baseBytes
 			var err error
@@ -170,6 +172,7 @@ func (v *View) openImageMarkupEditor(draftKey string, a domain.Attachment) {
 	ed.ImgWidth = w
 	ed.ImgHeight = h
 	v.imageMarkupModal = ed
+	v.bump(v.signals().overlayRev)
 }
 
 func (v *View) commitImageMarkup(ed *imageMarkupEditorState) {
@@ -233,6 +236,7 @@ func (v *View) commitImageMarkup(ed *imageMarkupEditorState) {
 		}
 		v.Model.Attachments[draftKey] = drafts
 		v.imageMarkupModal = nil
+		v.bump(v.signals().overlayRev, v.signals().composerRev)
 	}
 
 	if v.Controller != nil && v.StatePath != "" {
@@ -271,221 +275,347 @@ func fileExt(name string) string {
 	return name[idx:]
 }
 
-func (v *View) imageMarkupDialog(c *n.Context, t *n.Theme) {
-	n.Overlay(c.Key("image-markup-host"), func() {
-		ed := v.imageMarkupModal
+func (v *View) imageMarkupDialog(t *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+
+	n.DynamicOn(func() *imageMarkupEditorState {
+		_ = sig.overlayRev.Get()
+		return v.imageMarkupModal
+	}, func(ed *imageMarkupEditorState) {
 		if ed == nil {
 			return
 		}
-		w, h := c.Size()
-		panelW := min(float32(900), w-48)
-		panelH := min(float32(680), h-64)
-		backdrop := n.ButtonBase(c.Key("image-markup-backdrop:" + ed.AttachmentID)).
-			Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().
-			Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).
-			Transition(fadeMotion(c, 180*time.Millisecond))
-		dismissed := backdrop.Clicked() || backdrop.OverlayShortcut(0, n.KeyEscape)
-		panel := n.Column(c.Key("image-markup-panel:" + ed.AttachmentID)).
-			Absolute().Left((w - panelW) / 2).Top((h - panelH) / 2).
-			Role(n.RoleDialog)
-		dialogSurface(panel, t).Width(panelW).Height(panelH).Padding(14).Gap(10).Clip().Label("图片标注").
-			Transition(popupMotion(c)).Children(func() {
-			// Top toolbar: 5 tools + colors + Undo + Clear + Cancel/Apply.
-			n.Row(c).FillWidth().Height(32).Shrink(0).Gap(8).AlignItems(n.Center).Children(func() {
-				tools := []struct {
-					tool  markup.Tool
-					label string
-					icon  *n.SVG
-				}{
-					{markup.ToolArrow, "箭头", markupArrowIcon},
-					{markup.ToolRect, "矩形", markupRectIcon},
-					{markup.ToolBrush, "画笔", markupBrushIcon},
-					{markup.ToolText, "文字", markupTextIcon},
-					{markup.ToolStep, "序号", markupStepIcon},
-				}
-				for _, item := range tools {
-					btn := control(c.Key("markup-tool:"+string(item.tool)), 6).Height(28).Padding(0, 8).Gap(4).AlignItems(n.Center).Label(item.label).Tooltip(item.label)
-					if ed.ActiveTool == item.tool {
-						btn.Background(t.SurfacePressed)
+		n.Overlay(func() {
+			edRev := n.NewSignal(uint64(0))
+			bumpEd := func() { edRev.Set(edRev.Peek() + 1) }
+			dismiss := func() {
+				v.imageMarkupModal = nil
+				v.bump(sig.overlayRev)
+			}
+
+			panelWOf := func() float32 { return min(float32(900), c.Size().Get().Width-48) }
+			panelHOf := func() float32 { return min(float32(680), c.Size().Get().Height-64) }
+
+			n.ButtonBase().Key("image-markup-backdrop:"+ed.AttachmentID).
+				Style(
+					style.Position(style.Absolute),
+					style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
+					style.Background(style.RGBA(0, 0, 0, dialogBackdropOpacity)),
+					fadeStyle(180*time.Millisecond),
+				).Modal().
+				OverlayShortcut(0, n.KeyEscape, dismiss).
+				OnClick(dismiss)
+
+			panel := n.Column().Key("image-markup-panel:"+ed.AttachmentID).
+				Style(
+					style.Position(style.Absolute),
+					style.Left(func() style.Length { return style.Px((c.Size().Get().Width - panelWOf()) / 2) }),
+					style.Top(func() style.Length { return style.Px((c.Size().Get().Height - panelHOf()) / 2) }),
+				).Role(n.RoleDialog)
+
+			dialogSurface(panel, t).Style(
+				style.Width(func() style.Length { return style.Px(panelWOf()) }),
+				style.Height(func() style.Length { return style.Px(panelHOf()) }),
+				style.Padding(14),
+				style.Gap(10),
+				style.Overflow(style.Clip),
+				popupMotionStyle(),
+			).Label("图片标注").Children(func() {
+				var canvas n.Element
+				// Top toolbar: 5 tools + colors + Undo + Clear + Cancel/Apply.
+				n.Row().Style(style.Width(style.Fill), style.Height(32), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+					tools := []struct {
+						tool  markup.Tool
+						label string
+						icon  *n.SVG
+					}{
+						{markup.ToolArrow, "箭头", markupArrowIcon},
+						{markup.ToolRect, "矩形", markupRectIcon},
+						{markup.ToolBrush, "画笔", markupBrushIcon},
+						{markup.ToolText, "文字", markupTextIcon},
+						{markup.ToolStep, "序号", markupStepIcon},
 					}
-					btn.Children(func() {
-						n.Icon(c, item.icon).Size(14, 14).TextColor(t.Text)
-						n.Text(c, item.label).FontSize(12).TextColor(t.Text).SingleLine()
+					for _, item := range tools {
+						item := item
+						btn := control(6).Style(
+							style.Height(28),
+							style.Padding(0, 8),
+							style.Gap(4),
+							style.Align(style.Center),
+							style.Background(func() style.Color {
+								_ = edRev.Get()
+								if ed.ActiveTool == item.tool {
+									return style.Palette.SurfacePressed
+								}
+								return style.Transparent
+							}),
+						).Label(item.label).Tooltip(item.label)
+						btn.Children(func() {
+							n.Icon(item.icon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.Text))
+							n.Text(item.label).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.SingleLine(true))
+						})
+						btn.OnClick(func() {
+							ed.ActiveTool = item.tool
+							ed.PendingTextPos = nil
+							bumpEd()
+						})
+					}
+
+					n.Box().Style(style.Width(1), style.Height(18), style.Background(style.Palette.Border))
+
+					for _, hex := range markup.Palette {
+						hex := hex
+						col := parseUIColor(hex)
+						sw := n.ButtonBase().Key("markup-color:"+hex).Style(
+							style.Width(20),
+							style.Height(20),
+							style.Radius(10),
+							style.Background(col),
+							style.BorderWidth(func() float32 {
+								_ = edRev.Get()
+								if ed.ActiveColor == hex {
+									return 2
+								}
+								return 1
+							}),
+							style.BorderColor(func() style.Color {
+								_ = edRev.Get()
+								if ed.ActiveColor == hex {
+									return style.Palette.Text
+								}
+								return style.Palette.Border
+							}),
+						).Label("标注颜色 " + hex)
+						sw.OnClick(func() {
+							ed.ActiveColor = hex
+							bumpEd()
+						})
+					}
+
+					n.Spacer().Style(style.Grow(1))
+
+					iconButton(markupUndoIcon, "撤销上一步").
+						Disabled(func() bool {
+							_ = edRev.Get()
+							_ = sig.overlayRev.Get()
+							return ed.Loading || ed.Saving || len(ed.Doc.Annotations) == 0
+						}).
+						OnClick(func() {
+							if len(ed.Doc.Annotations) > 0 {
+								ed.Doc.Annotations = ed.Doc.Annotations[:len(ed.Doc.Annotations)-1]
+								bumpEd()
+								if canvas.Valid() {
+									canvas.Repaint()
+								}
+							}
+						})
+					ghost("清空").Style(style.Height(26), style.FontSize(12)).
+						Disabled(func() bool {
+							_ = edRev.Get()
+							_ = sig.overlayRev.Get()
+							return ed.Loading || ed.Saving || len(ed.Doc.Annotations) == 0
+						}).
+						OnClick(func() {
+							ed.Doc.Annotations = nil
+							bumpEd()
+							if canvas.Valid() {
+								canvas.Repaint()
+							}
+						})
+				})
+
+				n.Show(func() bool {
+					_ = edRev.Get()
+					return ed.PendingTextPos != nil
+				}, func() {
+					n.Row().Key("markup-text-bar").Style(
+						style.Width(style.Fill),
+						style.Height(30),
+						style.NoShrink(true),
+						style.Gap(6),
+						style.Align(style.Center),
+						style.Overflow(style.Clip),
+						disclosureStyle(160*time.Millisecond),
+					).Children(func() {
+						textSig := v.stringSignal("image-markup-text:"+ed.AttachmentID, &ed.PendingText)
+						inp := n.TextInput(textSig).Placeholder("输入标注文字…").Key("markup-text-input").
+							Style(style.Grow(1), style.MinWidth(0), style.Height(28), style.Padding(0, 8), style.FontSize(12), style.Radius(6), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border)).
+							Label("标注文字")
+						fieldFeedback(inp)
+						control(5).Style(style.Height(28), style.Padding(0, 10, 0, 10), style.Background(style.Palette.SurfacePressed)).Label("添加文字标注").Children(func() {
+							n.Text("添加").Style(style.FontSize(12), style.TextColor(style.Palette.Text))
+						}).OnClick(func() {
+							if trimmed := strings.TrimSpace(ed.PendingText); trimmed != "" && ed.PendingTextPos != nil {
+								ed.Doc.Annotations = append(ed.Doc.Annotations, markup.Annotation{
+									ID:          domain.NewID(),
+									Tool:        markup.ToolText,
+									Color:       ed.ActiveColor,
+									StrokeWidth: ed.StrokeWidth,
+									Points:      []markup.Point{*ed.PendingTextPos},
+									Text:        trimmed,
+								})
+							}
+							ed.PendingTextPos = nil
+							ed.PendingText = ""
+							textSig.Set("")
+							bumpEd()
+						})
 					})
-					if btn.Clicked() {
-						ed.ActiveTool = item.tool
-						ed.PendingTextPos = nil
+				})
+
+				n.Show(func() bool {
+					_ = edRev.Get()
+					_ = sig.overlayRev.Get()
+					return ed.Error != ""
+				}, func() {
+					n.Text(func() string {
+						_ = edRev.Get()
+						_ = sig.overlayRev.Get()
+						return ed.Error
+					}).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+				})
+
+				// Interactive canvas with live vector preview over original base image.
+				canvas = n.Column().Ref(&canvas).Key("markup-canvas").Style(
+					style.Width(style.Fill),
+					style.Grow(1),
+					style.MinHeight(240),
+					style.Radius(8),
+					style.Overflow(style.Clip),
+					style.Background(style.Palette.Surface),
+					style.BorderWidth(1),
+					style.BorderColor(style.Palette.Border),
+					style.Cursor(style.CursorCrosshair),
+				).Label("图片标注画布")
+				canvas.Draw(func(p *n.Painter, r n.Rect) {
+					imgRect := fitImageRect(r, ed.ImgWidth, ed.ImgHeight)
+					ed.CanvasRect = imgRect
+					if ed.BaseImage != nil {
+						p.Image(ed.BaseImage, imgRect, n.Contain)
 					}
-				}
-
-				n.Box(c).Width(1).Height(18).Background(t.Border)
-
-				for _, hex := range markup.Palette {
-					col := parseUIColor(hex)
-					sw := n.ButtonBase(c.Key("markup-color:"+hex)).Size(20, 20).Radius(10).Background(col).Label("标注颜色 " + hex)
-					if ed.ActiveColor == hex {
-						sw.Border(2, t.Text)
-					} else {
-						sw.Border(1, t.Border)
+					for _, ann := range ed.Doc.Annotations {
+						paintMarkupAnnotation(p, imgRect, ann)
 					}
-					if sw.Clicked() {
-						ed.ActiveColor = hex
-					}
-				}
-
-				n.Spacer(c).Grow(1)
-
-				if iconButton(c.Key("markup-undo"), markupUndoIcon, "撤销上一步").Disabled(ed.Loading || ed.Saving || len(ed.Doc.Annotations) == 0).Clicked() {
-					ed.Doc.Annotations = ed.Doc.Annotations[:len(ed.Doc.Annotations)-1]
-				}
-				if ghost(c.Key("markup-clear"), "清空").Height(26).FontSize(12).Disabled(ed.Loading || ed.Saving || len(ed.Doc.Annotations) == 0).Clicked() {
-					ed.Doc.Annotations = nil
-				}
-			})
-
-			if ed.PendingTextPos != nil {
-				n.Row(c.Key("markup-text-bar")).FillWidth().Height(30).Shrink(0).Gap(6).AlignItems(n.Center).Clip().
-					Transition(disclosureMotion(c, 160*time.Millisecond)).Children(func() {
-					inp := n.TextInput(c.Key("markup-text-input"), &ed.PendingText).Grow(1).MinWidth(0).Height(28).Padding(0, 8).FontSize(12).Radius(6).
-						Background(t.Surface).Border(1, t.Border).Placeholder("输入标注文字…").Label("标注文字")
-					fieldFeedback(c, inp)
-					if control(c.Key("markup-text-confirm"), 5).Height(28).PaddingX(10).Background(t.SurfacePressed).Label("添加文字标注").Children(func() {
-						n.Text(c, "添加").FontSize(12).TextColor(t.Text)
-					}).Clicked() {
-						if trimmed := strings.TrimSpace(ed.PendingText); trimmed != "" {
-							ed.Doc.Annotations = append(ed.Doc.Annotations, markup.Annotation{
-								ID:          domain.NewID(),
-								Tool:        markup.ToolText,
-								Color:       ed.ActiveColor,
-								StrokeWidth: ed.StrokeWidth,
-								Points:      []markup.Point{*ed.PendingTextPos},
-								Text:        trimmed,
-							})
-						}
-						ed.PendingTextPos = nil
-						ed.PendingText = ""
+					if ed.Drawing != nil {
+						paintMarkupAnnotation(p, imgRect, *ed.Drawing)
 					}
 				})
-			}
-
-			if ed.Error != "" {
-				n.Text(c, ed.Error).FontSize(12).TextColor(t.Danger)
-			}
-
-			// Interactive canvas with live vector preview over original base image.
-			canvas := n.Column(c.Key("markup-canvas")).FillWidth().Grow(1).MinHeight(240).Radius(8).Clip().Background(t.Surface).Border(1, t.Border).Cursor(n.CursorCrosshair).Label("图片标注画布")
-			canvas.Draw(func(p *n.Painter, r n.Rect) {
-				imgRect := fitImageRect(r, ed.ImgWidth, ed.ImgHeight)
-				ed.CanvasRect = imgRect
-				if ed.BaseImage != nil {
-					p.Image(ed.BaseImage, imgRect, n.Contain)
-				}
-				for _, ann := range ed.Doc.Annotations {
-					paintMarkupAnnotation(p, imgRect, ann)
-				}
-				if ed.Drawing != nil {
-					paintMarkupAnnotation(p, imgRect, *ed.Drawing)
-				}
-			})
-			canvas.HandleInput(func(ev n.InputEvent) bool {
-				if ed.Loading || ed.Saving || ed.BaseImage == nil {
-					return false
-				}
-				switch ev.Kind {
-				case n.InputPointerDown:
-					pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.X, ev.Y)
-					if !ok {
-						return false
+				n.Watch(func() uint64 { return edRev.Get() + sig.overlayRev.Get() }, func(_, _ uint64) {
+					if canvas.Valid() {
+						canvas.Repaint()
 					}
-					switch ed.ActiveTool {
-					case markup.ToolStep:
-						ed.Doc.Annotations = append(ed.Doc.Annotations, markup.Annotation{
-							ID:          domain.NewID(),
-							Tool:        markup.ToolStep,
-							Color:       ed.ActiveColor,
-							StrokeWidth: ed.StrokeWidth,
-							Points:      []markup.Point{pt},
-							StepNumber:  ed.Doc.NextStepNumber(),
-						})
-						return true
-					case markup.ToolText:
-						p := pt
-						ed.PendingTextPos = &p
-						ed.PendingText = ""
-						return true
-					case markup.ToolBrush:
-						ed.Drawing = &markup.Annotation{
-							ID:          domain.NewID(),
-							Tool:        markup.ToolBrush,
-							Color:       ed.ActiveColor,
-							StrokeWidth: ed.StrokeWidth,
-							Points:      []markup.Point{pt},
+				})
+				canvas.OnPointer(func(ev n.PointerEvent) {
+					if ed.Loading || ed.Saving || ed.BaseImage == nil {
+						return
+					}
+					switch ev.Kind {
+					case n.PointerPress:
+						pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.Window.X, ev.Window.Y)
+						if !ok {
+							return
 						}
-						return true
-					default:
-						ed.Drawing = &markup.Annotation{
-							ID:          domain.NewID(),
-							Tool:        ed.ActiveTool,
-							Color:       ed.ActiveColor,
-							StrokeWidth: ed.StrokeWidth,
-							Points:      []markup.Point{pt, pt},
+						switch ed.ActiveTool {
+						case markup.ToolStep:
+							ed.Doc.Annotations = append(ed.Doc.Annotations, markup.Annotation{
+								ID:          domain.NewID(),
+								Tool:        markup.ToolStep,
+								Color:       ed.ActiveColor,
+								StrokeWidth: ed.StrokeWidth,
+								Points:      []markup.Point{pt},
+								StepNumber:  ed.Doc.NextStepNumber(),
+							})
+							bumpEd()
+						case markup.ToolText:
+							p := pt
+							ed.PendingTextPos = &p
+							ed.PendingText = ""
+							bumpEd()
+						case markup.ToolBrush:
+							ed.Drawing = &markup.Annotation{
+								ID:          domain.NewID(),
+								Tool:        markup.ToolBrush,
+								Color:       ed.ActiveColor,
+								StrokeWidth: ed.StrokeWidth,
+								Points:      []markup.Point{pt},
+							}
+							canvas.Repaint()
+						default:
+							ed.Drawing = &markup.Annotation{
+								ID:          domain.NewID(),
+								Tool:        ed.ActiveTool,
+								Color:       ed.ActiveColor,
+								StrokeWidth: ed.StrokeWidth,
+								Points:      []markup.Point{pt, pt},
+							}
+							canvas.Repaint()
 						}
-						return true
-					}
-				case n.InputPointerMove:
-					if ed.Drawing == nil {
-						return false
-					}
-					pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.X, ev.Y)
-					if !ok {
-						return true
-					}
-					if ed.Drawing.Tool == markup.ToolBrush {
-						ed.Drawing.Points = append(ed.Drawing.Points, pt)
-					} else if len(ed.Drawing.Points) >= 2 {
-						ed.Drawing.Points[1] = pt
-					}
-					return true
-				case n.InputPointerUp:
-					if ed.Drawing == nil {
-						return false
-					}
-					if pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.X, ev.Y); ok {
+					case n.PointerMove:
+						if ed.Drawing == nil {
+							return
+						}
+						pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.Window.X, ev.Window.Y)
+						if !ok {
+							return
+						}
 						if ed.Drawing.Tool == markup.ToolBrush {
 							ed.Drawing.Points = append(ed.Drawing.Points, pt)
 						} else if len(ed.Drawing.Points) >= 2 {
 							ed.Drawing.Points[1] = pt
 						}
+						canvas.Repaint()
+					case n.PointerRelease:
+						if ed.Drawing == nil {
+							return
+						}
+						if pt, ok := normalizeMarkupPoint(ed.CanvasRect, ev.Window.X, ev.Window.Y); ok {
+							if ed.Drawing.Tool == markup.ToolBrush {
+								ed.Drawing.Points = append(ed.Drawing.Points, pt)
+							} else if len(ed.Drawing.Points) >= 2 {
+								ed.Drawing.Points[1] = pt
+							}
+						}
+						ed.Doc.Annotations = append(ed.Doc.Annotations, *ed.Drawing)
+						ed.Drawing = nil
+						bumpEd()
 					}
-					ed.Doc.Annotations = append(ed.Doc.Annotations, *ed.Drawing)
-					ed.Drawing = nil
-					return true
-				}
-				return false
-			})
+				})
 
-			// Footer actions.
-			n.Row(c).FillWidth().Height(30).Shrink(0).AlignItems(n.Center).Gap(8).Children(func() {
-				n.Text(c, fmt.Sprintf("无损标注 · 共 %d 处（可随时重新编辑）", len(ed.Doc.Annotations))).FontSize(11).TextColor(t.TextMuted).Grow(1)
-				if ghost(c.Key("markup-cancel"), "取消").Height(28).FontSize(12).Clicked() {
-					v.imageMarkupModal = nil
-				}
-				applyLabel := "完成标注"
-				if ed.Loading {
-					applyLabel = "正在载入…"
-				} else if ed.Saving {
-					applyLabel = "正在生成…"
-				}
-				if control(c.Key("markup-apply"), 6).Height(28).PaddingX(14).Background(t.SurfacePressed).Disabled(ed.Loading || ed.Saving).Label("完成标注").Children(func() {
-					n.Text(c, applyLabel).FontSize(12).FontWeight(500).TextColor(t.Text)
-				}).Clicked() {
-					v.commitImageMarkup(ed)
-				}
+				// Footer actions.
+				n.Row().Style(style.Width(style.Fill), style.Height(30), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+					n.Text(func() string {
+						_ = edRev.Get()
+						return fmt.Sprintf("无损标注 · 共 %d 处（可随时重新编辑）", len(ed.Doc.Annotations))
+					}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					ghost("取消").Style(style.Height(28), style.FontSize(12)).OnClick(dismiss)
+					control(6).Style(style.Height(28), style.Padding(0, 14, 0, 14), style.Background(style.Palette.SurfacePressed)).
+						Disabled(func() bool {
+							_ = sig.overlayRev.Get()
+							_ = edRev.Get()
+							return ed.Loading || ed.Saving
+						}).
+						Label("完成标注").
+						Children(func() {
+							n.Text(func() string {
+								_ = sig.overlayRev.Get()
+								_ = edRev.Get()
+								if ed.Loading {
+									return "正在载入…"
+								}
+								if ed.Saving {
+									return "正在生成…"
+								}
+								return "完成标注"
+							}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(style.Palette.Text))
+						}).OnClick(func() {
+						v.commitImageMarkup(ed)
+						bumpEd()
+						v.bump(sig.overlayRev)
+					})
+				})
 			})
 		})
-		if dismissed {
-			v.imageMarkupModal = nil
-		}
 	})
 }
 
@@ -523,16 +653,16 @@ func normalizeMarkupPoint(rect n.Rect, x, y float32) (markup.Point, bool) {
 	return markup.Point{X: nx, Y: ny}, true
 }
 
-func parseUIColor(hex string) n.Color {
+func parseUIColor(hex string) style.Color {
 	s := strings.TrimPrefix(strings.TrimSpace(hex), "#")
 	if len(s) != 6 {
-		return n.RGB(229, 72, 77)
+		return style.RGB(229, 72, 77)
 	}
 	val, err := strconv.ParseUint(s, 16, 32)
 	if err != nil {
-		return n.RGB(229, 72, 77)
+		return style.RGB(229, 72, 77)
 	}
-	return n.RGB(uint8(val>>16), uint8(val>>8), uint8(val))
+	return style.RGB(uint8(val>>16), uint8(val>>8), uint8(val))
 }
 
 func paintMarkupAnnotation(p *n.Painter, r n.Rect, ann markup.Annotation) {
@@ -558,7 +688,7 @@ func paintMarkupAnnotation(p *n.Painter, r n.Rect, ann markup.Annotation) {
 			x1, y1 := toScreen(ann.Points[1])
 			rx, ry := min(x0, x1), min(y0, y1)
 			rw, rh := float32(math.Abs(float64(x1-x0))), float32(math.Abs(float64(y1-y0)))
-			p.Stroke(n.Rect{X: rx, Y: ry, W: rw, H: rh}, col, 3, stroke)
+			p.Border(n.Rect{X: rx, Y: ry, W: rw, H: rh}, col, stroke, 3)
 		}
 	case markup.ToolArrow:
 		if len(ann.Points) >= 2 {
@@ -583,18 +713,19 @@ func paintMarkupAnnotation(p *n.Painter, r n.Rect, ann markup.Annotation) {
 		if len(ann.Points) >= 1 {
 			cx, cy := toScreen(ann.Points[0])
 			rad := max(float32(11), minDim*0.025)
-			p.Fill(n.Rect{X: cx - rad - 1.5, Y: cy - rad - 1.5, W: (rad + 1.5) * 2, H: (rad + 1.5) * 2}, n.RGB(255, 255, 255), rad+1.5)
+			p.Fill(n.Rect{X: cx - rad - 1.5, Y: cy - rad - 1.5, W: (rad + 1.5) * 2, H: (rad + 1.5) * 2}, style.RGB(255, 255, 255), rad+1.5)
 			p.Fill(n.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, col, rad)
-			p.Text(cx-4, cy-6, strconv.Itoa(ann.StepNumber), 12, n.RGB(255, 255, 255))
+			layout := p.ShapeText(strconv.Itoa(ann.StepNumber), style.FontSize(12), 0)
+			p.Text(layout, cx-layout.Width/2, cy-layout.Height/2, style.RGB(255, 255, 255))
 		}
 	case markup.ToolText:
 		if len(ann.Points) >= 1 && ann.Text != "" {
 			px, py := toScreen(ann.Points[0])
-			tw, th := p.MeasureText(240, n.Span{Text: ann.Text, Size: 12})
-			box := n.Rect{X: px, Y: py, W: tw + 12, H: th + 8}
-			p.Fill(box, n.RGBA(20, 20, 24, .88), 5)
-			p.Stroke(box, col, 5, 1.5)
-			p.Text(px+6, py+4, ann.Text, 12, n.RGB(255, 255, 255))
+			layout := p.ShapeText(ann.Text, style.FontSize(12), 240)
+			box := n.Rect{X: px, Y: py, W: layout.Width + 12, H: layout.Height + 8}
+			p.Fill(box, style.RGBA(20, 20, 24, .88), 5)
+			p.Border(box, col, 1.5, 5)
+			p.Text(layout, px+6, py+4, style.RGB(255, 255, 255))
 		}
 	}
 }

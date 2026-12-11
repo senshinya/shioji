@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
-	"time"
 )
 
 type backgroundChange struct {
@@ -13,109 +15,187 @@ type backgroundChange struct {
 	enable          bool
 }
 
-func (v *View) backgroundSwitch(c *n.Context, t *n.Theme, key string, state *app.DeviceState, setup ...bool) {
-	var service *domain.BackgroundService
-	if state.WorkerService != nil {
-		service = state.WorkerService.Background
-	}
-	enabled, busy, unavailable := false, false, true
-	phase := ""
-	if service != nil {
-		phase = service.State
-		enabled = service.State == "enabled" || service.State == "requiresApproval"
-		busy = service.State == "enabling" || service.State == "disabling"
-		unavailable = service.State == "unsupported" || service.State == "unavailable"
-	}
-	reachable := state.TransportReachable()
+type backgroundSnapshot struct {
+	service     *domain.BackgroundService
+	reachable   bool
+	enabled     bool
+	busy        bool
+	unavailable bool
+	pending     bool
+	phase       string
+	message     string
+	change      backgroundChange
+	epoch       string
+}
+
+func (v *View) backgroundSwitch(t *n.Theme, key string, state *app.DeviceState, setup ...bool) {
+	sig := v.signals()
 	root := v.splitRoot()
-	change, pending := root.backgroundChanges[key]
-	if pending && (!reachable || state.ConnectionEpoch != change.epoch || phase != change.previous) {
-		delete(root.backgroundChanges, key)
-		pending = false
-	}
-	if phase == "disabling" {
-		enabled = true
-	}
 	row := deviceConfigRow
 	if len(setup) > 0 && setup[0] {
 		row = setupRow
 	}
-	if !reachable {
-		label := "状态未知"
-		switch phase {
-		case "enabled":
-			label = "上次已开启"
-		case "notRegistered", "notInstalled":
-			label = "上次未开启"
-		case "requiresApproval":
-			label = "上次等待系统批准"
+
+	readSnap := func() backgroundSnapshot {
+		sig.devicesRev.Get()
+		cur := state
+		if live := v.Model.DeviceStates[key]; live != nil {
+			cur = live
 		}
-		row(c, "登录后启动服务", func() {
-			n.Text(c, label).FillWidth().TextAlign(n.End).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-		})
-		return
-	}
-	row(c, "登录后启动服务", func() {
-		n.Row(c).FillWidth().Justify(n.End).Children(func() {
-			tooltip := ""
-			if unavailable && service != nil {
-				tooltip = service.Message
+		var service *domain.BackgroundService
+		if cur != nil && cur.WorkerService != nil {
+			service = cur.WorkerService.Background
+		}
+		enabled, busy, unavailable := false, false, true
+		phase := ""
+		if service != nil {
+			phase = service.State
+			enabled = service.State == "enabled" || service.State == "requiresApproval"
+			busy = service.State == "enabling" || service.State == "disabling"
+			unavailable = service.State == "unsupported" || service.State == "unavailable"
+		}
+		reachable := cur != nil && cur.TransportReachable()
+		epoch := ""
+		if cur != nil {
+			epoch = cur.ConnectionEpoch
+		}
+		change, pending := root.backgroundChanges[key]
+		if pending && (!reachable || epoch != change.epoch || phase != change.previous) {
+			delete(root.backgroundChanges, key)
+			pending = false
+		}
+		if phase == "disabling" {
+			enabled = true
+		}
+		message := ""
+		if service != nil {
+			if service.State != "unavailable" && service.State != "unsupported" {
+				message = service.Message
 			}
-			if confirmedConfigurationSwitch(c, &enabled, enabled).Tooltip(tooltip).Label("登录后启动服务开关").Disabled(v.Controller == nil || pending || busy || unavailable).Changed() {
-				method := "$background.disable"
-				if enabled {
-					method = "$background.enable"
-				}
-				if v.do(app.Job{ConnectionID: key, Method: method}) {
-					if root.backgroundChanges == nil {
-						root.backgroundChanges = map[string]backgroundChange{}
-					}
-					root.backgroundChanges[key] = backgroundChange{epoch: state.ConnectionEpoch, previous: phase, enable: enabled}
-				} else {
-					v.Model.Error = "设备操作繁忙，请重试"
-				}
+			if service.State == "enabling" {
+				message = "正在启用后台服务"
 			}
-		})
-	})
-	message := ""
-	if service != nil {
-		if service.State != "unavailable" && service.State != "unsupported" {
-			message = service.Message
+			if service.State == "disabling" {
+				message = "正在关闭后台服务"
+			}
 		}
-		if service.State == "enabling" {
-			message = "正在启用后台服务"
-		}
-		if service.State == "disabling" {
+		if pending {
 			message = "正在关闭后台服务"
+			if change.enable {
+				message = "正在启用后台服务"
+			}
+		}
+		return backgroundSnapshot{
+			service:     service,
+			reachable:   reachable,
+			enabled:     enabled,
+			busy:        busy,
+			unavailable: unavailable,
+			pending:     pending,
+			phase:       phase,
+			message:     message,
+			change:      change,
+			epoch:       epoch,
 		}
 	}
-	if pending {
-		message = "正在关闭后台服务"
-		if change.enable {
-			message = "正在启用后台服务"
+
+	n.DynamicOn(func() bool { return readSnap().reachable }, func(reachable bool) {
+		if !reachable {
+			row("登录后启动服务", func() {
+				n.Text(func() string {
+					switch readSnap().phase {
+					case "enabled":
+						return "上次已开启"
+					case "notRegistered", "notInstalled":
+						return "上次未开启"
+					case "requiresApproval":
+						return "上次等待系统批准"
+					default:
+						return "状态未知"
+					}
+				}).Style(s.Width(s.Fill), s.TextAlign(s.End), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+			})
+			return
 		}
-	}
-	frame := n.Column(c.Key("message")).FillWidth().Clip().Label("后台服务详情")
-	retained := n.Local(frame, "text", func() string { return message })
-	if message != "" {
-		*retained = message
-	}
-	animatedContentHeight(c, frame, message != "", 180*time.Millisecond, func() float32 {
-		n.Column(c).FillWidth().Gap(4).Transition(disclosureMotion(c, 160*time.Millisecond)).Children(func() {
-			n.Text(c, *retained).FillWidth().FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			if service != nil && (service.State == "requiresApproval" || service.State == "failed" || service.State == "notFound") {
-				n.Row(c).Gap(6).Children(func() {
-					if key == "local" && service.State == "requiresApproval" && configurationAction(c, "打开系统设置").Clicked() {
-						if err := mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension"); err != nil {
-							v.Model.Error = err.Error()
-						}
-					}
-					if configurationAction(c, "重新检测").Label("重新检测后台服务").Disabled(v.Controller == nil).Clicked() {
-						v.do(app.Job{ConnectionID: key, Method: "$background.status"})
-					}
-				})
+
+		initial := n.Untrack(readSnap)
+		enabledSig := n.NewSignal(initial.enabled)
+		retainedMsg := n.NewSignal(initial.message)
+		n.Watch(func() bool { return readSnap().enabled }, func(next, _ bool) {
+			if enabledSig.Peek() != next {
+				enabledSig.Set(next)
 			}
 		})
-		return 0
+		n.Watch(func() string { return readSnap().message }, func(msg, _ string) {
+			if msg != "" {
+				retainedMsg.Set(msg)
+			}
+		})
+
+		row("登录后启动服务", func() {
+			n.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+				confirmedConfigurationSwitch(enabledSig, func() bool { return readSnap().enabled }).
+					Tooltip(func() string {
+						snap := readSnap()
+						if snap.unavailable && snap.service != nil {
+							return snap.service.Message
+						}
+						return ""
+					}).
+					Label("登录后启动服务开关").
+					Disabled(func() bool {
+						snap := readSnap()
+						return v.Controller == nil || snap.pending || snap.busy || snap.unavailable
+					}).
+					OnChange(func() {
+						snap := n.Untrack(readSnap)
+						want := enabledSig.Peek()
+						method := "$background.disable"
+						if want {
+							method = "$background.enable"
+						}
+						if v.do(app.Job{ConnectionID: key, Method: method}) {
+							if root.backgroundChanges == nil {
+								root.backgroundChanges = map[string]backgroundChange{}
+							}
+							root.backgroundChanges[key] = backgroundChange{epoch: snap.epoch, previous: snap.phase, enable: want}
+						} else {
+							enabledSig.Set(snap.enabled)
+							v.Model.Error = "设备操作繁忙，请重试"
+						}
+						v.Sync()
+					})
+			})
+		})
+
+		frame := n.Column().Key("message").Style(s.Width(s.Fill), s.Overflow(s.Clip)).Label("后台服务详情")
+		animatedContentHeight(frame, func() bool { return readSnap().message != "" }, 180*time.Millisecond, func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(4), disclosureStyle(160*time.Millisecond)).Children(func() {
+				n.Text(retainedMsg).Style(s.Width(s.Fill), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).
+					ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				n.Show(func() bool {
+					snap := readSnap()
+					return snap.service != nil && (snap.service.State == "requiresApproval" || snap.service.State == "failed" || snap.service.State == "notFound")
+				}, func() {
+					n.Row().Style(s.Gap(6)).Children(func() {
+						n.Show(func() bool {
+							snap := readSnap()
+							return key == "local" && snap.service != nil && snap.service.State == "requiresApproval"
+						}, func() {
+							configurationAction("打开系统设置").OnClick(func() {
+								if err := mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension"); err != nil {
+									v.Model.Error = err.Error()
+									v.Sync()
+								}
+							})
+						})
+						configurationAction("重新检测").Label("重新检测后台服务").Disabled(v.Controller == nil).OnClick(func() {
+							v.do(app.Job{ConnectionID: key, Method: "$background.status"})
+							v.Sync()
+						})
+					})
+				})
+			})
+		})
 	})
 }

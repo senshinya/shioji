@@ -7,7 +7,20 @@ import (
 )
 
 func replyTheme(p app.ClientPreferences) *markdown.Theme {
-	return &markdown.Theme{Font: p.InterfaceFont, FontSize: float32(p.ReplySize), CodeFont: p.CodeFont, CodeSize: 12 / float32(p.ReplySize), LineHeight: 24.0 / 14, BlockSpacing: 8 / float32(p.ReplySize), LinkWeight: 500, LinkUnderline: true}
+	size := float32(p.ReplySize)
+	if size <= 0 {
+		size = 14
+	}
+	return &markdown.Theme{
+		Font:          p.InterfaceFont,
+		FontSize:      size,
+		CodeFont:      p.CodeFont,
+		CodeSize:      12 / size,
+		LineHeight:    24.0 / 14,
+		BlockSpacing:  8 / size,
+		LinkWeight:    500,
+		LinkUnderline: true,
+	}
 }
 
 func composerBinding(mods n.Modifiers) string {

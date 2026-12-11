@@ -3,102 +3,179 @@ package ui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
-type hoverCardState struct {
-	Open, Dismissed bool
-	LastInside      time.Time
-	HoverSince      time.Time
-	HoverBounds     n.Rect
+var informationPopoverSurfaceStyle = s.Of(
+	s.Padding(10),
+	s.Radius(8),
+	s.Background(colorRaised),
+	s.BorderWidth(1),
+	s.BorderColor(s.Palette.Border),
+	s.Shadow(s.BoxShadow{X: 0, Y: 5, Blur: 18, Spread: 0, Color: s.RGBA(0, 0, 0, .14)}),
+)
+
+func informationPopoverSurface(panel n.Element, _ *n.Theme) n.Element {
+	return panel.Style(informationPopoverSurfaceStyle)
 }
 
-func informationPopoverSurface(panel n.Element, t *n.Theme) n.Element {
-	return panel.Padding(10).Radius(8).Background(raised(t)).Border(1, t.Border).
-		Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14))
+var openInteractivePopups = n.NewSignal(0)
+
+// trackPopupOpen keeps openInteractivePopups synchronized with an interactive
+// popover or dialog's open signal so hover cards suppress themselves while any
+// interactive popup is open.
+func trackPopupOpen(open *n.Signal[bool]) {
+	if open == nil {
+		return
+	}
+	counted := false
+	setCounted := func(on bool) {
+		if on == counted {
+			return
+		}
+		counted = on
+		if on {
+			openInteractivePopups.Set(openInteractivePopups.Peek() + 1)
+		} else {
+			openInteractivePopups.Set(max(0, openInteractivePopups.Peek()-1))
+		}
+	}
+	setCounted(open.Peek())
+	n.Watch(open.Get, func(on, _ bool) {
+		setCounted(on)
+	})
+	n.OnCleanup(func() {
+		setCounted(false)
+	})
 }
 
-type popupTracker struct {
-	open     bool
-	prevOpen bool
-}
+func beginPopupFrame() {}
 
-func popupTrack(c *n.Context) *popupTracker {
-	return n.Local(c.Root(), "interactive-popup-tracker", func() popupTracker { return popupTracker{} })
-}
+func notePopupOpen() {}
 
-func beginPopupFrame(c *n.Context) {
-	t := popupTrack(c)
-	t.prevOpen = t.open
-	t.open = false
-}
-
-func notePopupOpen(c *n.Context) {
-	popupTrack(c).open = true
-}
-
-func anyPopupOpen(c *n.Context) bool {
-	if c.MenuOpen() {
+func anyPopupOpen() bool {
+	if c := n.Current(); c != nil && c.MenuOpen() {
 		return true
 	}
-	t := popupTrack(c)
-	return t.open || t.prevOpen
+	return openInteractivePopups.Get() > 0
+}
+
+type hoverCardInput struct {
+	triggerHovered bool
+	triggerFocused bool
+	panelHovered   bool
+	panelFocused   bool
+	popupOpen      bool
 }
 
 // hoverCard is interactive information, unlike a pass-through text hint.
 // Hover never moves keyboard focus; crossing the gap keeps the card alive.
-func hoverCard(c *n.Context, trigger n.Element, hoverDelay time.Duration, build func(n.Element)) n.Element {
-	s := n.Local(trigger, "hover-card", func() hoverCardState { return hoverCardState{LastInside: c.Now()} })
-	focused := trigger.FocusVisible()
-	inside := trigger.Hovered() || focused
-	now := c.Now()
-	if anyPopupOpen(c) {
-		s.Open = false
-		s.Dismissed = true
+func hoverCard(trigger n.Element, hoverDelay time.Duration, build func(n.Element)) {
+	c := n.Current()
+	open := n.NewSignal(false)
+	triggerHovered := n.NewSignal(false)
+	panelHovered := n.NewSignal(false)
+	panelFocusWithin := n.NewSignal(false)
+
+	var dismissed bool
+	var openCancel, closeCancel func()
+	stopOpen := func() {
+		if openCancel != nil {
+			openCancel()
+			openCancel = nil
+		}
 	}
-	if inside && !s.Dismissed {
-		if s.Open || focused || hoverDelay == 0 {
-			s.Open = true
-			s.LastInside = now
-		} else {
-			// Scrolling can move the trigger while it is still under the pointer.
-			bounds := trigger.Bounds()
-			if s.HoverSince.IsZero() || s.HoverBounds != bounds {
-				s.HoverSince = now
-				s.HoverBounds = bounds
+	stopClose := func() {
+		if closeCancel != nil {
+			closeCancel()
+			closeCancel = nil
+		}
+	}
+	n.OnCleanup(func() {
+		stopOpen()
+		stopClose()
+	})
+
+	trigger.OnHover(func(in bool) {
+		triggerHovered.Set(in)
+	})
+
+	// Detect explicit dismissal (Escape or outside click) while pointer remains inside.
+	n.Watch(open.Get, func(on, was bool) {
+		if was && !on && (triggerHovered.Peek() || trigger.FocusVisible()) {
+			dismissed = true
+			stopOpen()
+		}
+	})
+
+	n.Watch(func() hoverCardInput {
+		return hoverCardInput{
+			triggerHovered: triggerHovered.Get(),
+			triggerFocused: trigger.FocusVisible(),
+			panelHovered:   panelHovered.Get(),
+			panelFocused:   panelFocusWithin.Get(),
+			popupOpen:      anyPopupOpen(),
+		}
+	}, func(in, _ hoverCardInput) {
+		if in.popupOpen {
+			stopOpen()
+			stopClose()
+			dismissed = true
+			open.Set(false)
+			return
+		}
+		inside := in.triggerHovered || in.triggerFocused || in.panelHovered || in.panelFocused
+		if inside && !dismissed {
+			stopClose()
+			if open.Peek() || in.triggerFocused || hoverDelay <= 0 {
+				stopOpen()
+				open.Set(true)
+			} else if openCancel == nil {
+				bounds := trigger.Bounds()
+				openCancel = c.After(hoverDelay, func() {
+					openCancel = nil
+					if dismissed || anyPopupOpen() {
+						return
+					}
+					if !triggerHovered.Peek() && !trigger.FocusVisible() {
+						return
+					}
+					// Scrolling can move the trigger while it is still under the pointer.
+					if trigger.Bounds() != bounds {
+						return
+					}
+					open.Set(true)
+				})
 			}
-			if wait := hoverDelay - now.Sub(s.HoverSince); wait > 0 {
-				c.After(wait)
-			} else {
-				s.Open = true
-				s.LastInside = now
+			return
+		}
+		if !inside {
+			dismissed = false
+			stopOpen()
+			if open.Peek() && closeCancel == nil {
+				closeCancel = c.After(180*time.Millisecond, func() {
+					closeCancel = nil
+					if !triggerHovered.Peek() && !trigger.FocusVisible() && !panelHovered.Peek() && !panelFocusWithin.Peek() {
+						open.Set(false)
+					}
+				})
 			}
 		}
-	} else {
-		s.HoverSince = time.Time{}
-	}
-	panel := n.PopoverBase(c, trigger, &s.Open, func(panel n.Element) { panel.Transition(popupMotion(c)); build(panel) })
-	if panel.Valid() {
-		if panel.Hovered() || panel.FocusWithin() {
-			inside = true
-			s.LastInside = now
-		}
-		if panel.Dismissed() {
-			s.Dismissed = true
-			s.HoverSince = time.Time{}
-		}
-	}
-	if !inside {
-		s.Dismissed = false
-		if s.Open {
-			wait := 180*time.Millisecond - now.Sub(s.LastInside)
-			if wait <= 0 {
-				s.Open = false
-				c.AnimationFrame()
-			} else {
-				c.After(wait)
-			}
-		}
-	}
-	return panel
+	})
+
+	n.PopoverBase(trigger, open, func(panel n.Element) {
+		panel.Style(popupMotionStyle())
+		panel.OnHover(func(in bool) {
+			panelHovered.Set(in)
+		})
+		n.Watch(panel.FocusWithin, func(in, _ bool) {
+			panelFocusWithin.Set(in)
+		})
+		n.OnCleanup(func() {
+			panelHovered.Set(false)
+			panelFocusWithin.Set(false)
+		})
+		build(panel)
+	})
 }

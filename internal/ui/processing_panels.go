@@ -1,6 +1,9 @@
 package ui
 
-import n "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	n "github.com/egoist/mygo/ui"
+)
 
 const (
 	processingPanelBorder                  = 1
@@ -23,21 +26,22 @@ const (
 	processingPanelTextInset       = processingPanelIconSize + processingPanelIconGap
 )
 
-func processingPanelSurface(e n.Element, t *n.Theme) n.Element {
-	return e.Radius(10).Background(processingPanelColor(t)).Border(processingPanelBorder, t.Border)
+var colorProcessingPanel = s.LightDark(s.Hex("#f6f6f6"), s.Hex("#1d1d1d"))
+
+func processingPanelSurface(e n.Element, _ *n.Theme) n.Element {
+	return e.Style(s.Radius(10), s.Background(colorProcessingPanel), s.BorderWidth(processingPanelBorder), s.BorderColor(s.Palette.Border))
 }
 
-func processingPanelDisclosure(c *n.Context) n.Element {
-	return control(c, 4).Height(24).Shrink(0).PaddingX(processingPanelDisclosureInset).
-		MarginStart(-processingPanelDisclosureInset).Justify(n.Start)
+func processingPanelDisclosure() n.Element {
+	return control(4).Style(s.Height(24), s.NoShrink(true), s.Padding(0, processingPanelDisclosureInset, 0, processingPanelDisclosureInset), s.MarginStart(-processingPanelDisclosureInset), s.Justify(s.Start))
 }
 
-func processingPanelColor(t *n.Theme) n.Color {
-	if t.Dark {
-		return n.Hex("#1d1d1d")
+func processingPanelColor(t *n.Theme) s.Color {
+	if t != nil && t.Dark {
+		return s.Hex("#1d1d1d")
 	}
-	return n.Hex("#f6f6f6")
+	return s.Hex("#f6f6f6")
 }
-func processingPanelDivider(c *n.Context, t *n.Theme) {
-	n.Column(c).FillWidth().Height(1).Background(t.Border)
+func processingPanelDivider(_ *n.Theme) {
+	n.Column().Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border))
 }

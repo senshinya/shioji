@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"shioji/internal/app"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -22,6 +23,8 @@ func (v *View) requestWorkerUpdate(key string, state *app.DeviceState) {
 		v.beginWorkerUpdateConfirmation(key, state, false)
 		v.workerUpdateConfirm.migrate = true
 		v.workerUpdateConfirm.source = service.Build.BuildID
+		v.bump(v.signals().devicesRev, v.signals().overlayRev)
+		v.Sync()
 		return
 	}
 	v.do(app.Job{ConnectionID: key, Method: "$worker.update"})
@@ -33,9 +36,11 @@ func (v *View) beginWorkerUpdateConfirmation(key string, state *app.DeviceState,
 		return
 	}
 	v.workerUpdateConfirm = &workerUpdateConfirmation{open: true, manage: manage, connection: key, device: state.Snapshot.DeviceID, build: service.Available.BuildID, operation: service.OperationID, epoch: state.ConnectionEpoch}
+	v.bump(v.signals().devicesRev, v.signals().overlayRev)
+	v.Sync()
 }
 
-func (v *View) workerUpgradeConfirmation(c *n.Context, t *n.Theme, key string, state *app.DeviceState) {
+func (v *View) workerUpgradeConfirmation(t *n.Theme, key string, state *app.DeviceState) {
 	f := v.workerUpdateConfirm
 	if f == nil || f.connection != key || !f.open {
 		return
@@ -54,7 +59,8 @@ func (v *View) workerUpgradeConfirmation(c *n.Context, t *n.Theme, key string, s
 		return
 	}
 
-	compactDialog(c.Key("immediate-worker-update"), t, &f.open, 420, func(panel n.Element) {
+	openSig := v.boolSignal("worker-upgrade:"+key, &f.open)
+	compactDialog(t, openSig, 420, func(panel n.Element) {
 		panel.Children(func() {
 			title := "立即更新执行服务？"
 			message := "将停止该设备正在运行的任务。会话历史、草稿和暂停的队列会保留。"
@@ -66,14 +72,19 @@ func (v *View) workerUpgradeConfirmation(c *n.Context, t *n.Theme, key string, s
 				title = "备份并迁移设备数据库？"
 				message = fmt.Sprintf("设备空闲后，Shioji 会保留原数据库，并将副本从 schema %d 迁移到 %d。完成核对后，执行服务会自动重新连接。", service.Build.Schema, service.Available.Schema)
 			}
-			compactDialogContent(c, title, func() {
-				n.Text(c, message).FillWidth().FontSize(13).FixedLineHeight(20)
+			compactDialogContent(title, func() {
+				n.Text(message).Style(s.Width(s.Fill), s.FontSize(13), s.FixedLineHeight(20))
 			}, func() {
-				if f.manage && compactDialogLeadingAction(c, "取消更新").Label("取消执行服务更新").Disabled(!valid || v.Controller == nil).Clicked() {
-					f.open = false
-					v.do(app.Job{ConnectionID: key, Method: "$worker.update.cancel"})
+				if f.manage {
+					compactDialogLeadingAction("取消更新").Label("取消执行服务更新").Disabled(!valid || v.Controller == nil).OnClick(func() {
+						f.open = false
+						openSig.Set(false)
+						v.do(app.Job{ConnectionID: key, Method: "$worker.update.cancel"})
+						v.bump(v.signals().devicesRev, v.signals().overlayRev)
+						v.Sync()
+					})
 				}
-				n.Spacer(c).Grow(1)
+				n.Spacer().Style(s.Grow(1))
 				cancel, confirm := "取消", "立即更新"
 				if f.manage {
 					cancel, confirm = "继续等待", "停止任务并更新"
@@ -82,17 +93,23 @@ func (v *View) workerUpgradeConfirmation(c *n.Context, t *n.Theme, key string, s
 				if f.migrate {
 					confirm, label, method = "备份并迁移", "确认备份并迁移", "$worker.update.migrate"
 				}
-				if configurationAction(c, cancel).Clicked() {
+				configurationAction(cancel).OnClick(func() {
 					f.open = false
-				}
-				if configurationAction(c, confirm).Justify(n.Center).Label(label).Background(t.Border).Disabled(!valid || v.Controller == nil).Clicked() {
+					openSig.Set(false)
+					v.bump(v.signals().devicesRev, v.signals().overlayRev)
+					v.Sync()
+				})
+				configurationAction(confirm).Style(s.Justify(s.Center), s.Background(s.Palette.Border)).Label(label).Disabled(!valid || v.Controller == nil).OnClick(func() {
 					f.open = false
+					openSig.Set(false)
 					job := app.Job{ConnectionID: key, Method: method}
 					if f.migrate {
 						job.Input = app.WorkerSchemaConfirmation{SourceBuild: f.source, TargetBuild: f.build}
 					}
 					v.do(job)
-				}
+					v.bump(v.signals().devicesRev, v.signals().overlayRev)
+					v.Sync()
+				})
 			})
 		})
 	})

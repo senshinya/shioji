@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -107,27 +108,28 @@ func (v *View) syncSendMotion() {
 	}
 }
 
-func (v *View) anchorSentMessage(c *n.Context, state *n.ListState, rows []transcriptRow) {
-	anchor := func(s *sentMessageMotion) {
-		if s == nil || s.session != v.Model.SessionID || s.phase == sentAnimating {
+func (v *View) anchorSentMessage(state *transcriptList, rows []transcriptRow) {
+	c := n.Current()
+	anchor := func(sm *sentMessageMotion) {
+		if sm == nil || sm.session != v.Model.SessionID || sm.phase == sentAnimating {
 			return
 		}
 		for i, row := range rows {
-			if row.key != s.input {
+			if row.key != sm.input {
 				continue
 			}
-			s.started, s.phase = c.Now(), sentAnimating
-			scrollAnim := s.animation()
+			sm.started, sm.phase = c.Now(), sentAnimating
+			scrollAnim := sm.animation()
 			if c.Preferences().ReduceMotion {
 				scrollAnim = n.Animation{}
 			}
-			if s.steer {
+			if sm.steer {
 				// Start the measured end reveal at the previous reading position.
 				// The bubble uses the same curve as the room it is entering.
 				state.ScrollToEnd(scrollAnim)
-			} else if !s.queued || state.AtEnd() {
+			} else if !sm.queued || state.AtEnd() {
 				// Automatic queue dispatch only follows an existing bottom reader.
-				if s.origin != "" {
+				if sm.origin != "" {
 					// Existing conversations settle at their measured end. Only a
 					// newly created session reserves top reading space on entry.
 					state.ScrollToEnd(scrollAnim)
@@ -135,7 +137,10 @@ func (v *View) anchorSentMessage(c *n.Context, state *n.ListState, rows []transc
 					state.AnchorRow(i+1, 100, scrollAnim)
 				}
 			}
-			c.AnimationFrame()
+			sid := v.Model.SessionID
+			c.After(scrollAnim.Duration+60*time.Millisecond, func() {
+				v.bump(v.transcriptRev(sid))
+			})
 			break
 		}
 	}
@@ -145,31 +150,55 @@ func (v *View) anchorSentMessage(c *n.Context, state *n.ListState, rows []transc
 	anchor(v.sent)
 }
 
-func (v *View) sentMessagePose(c *n.Context, content n.Element, item domain.Item) {
-	s := v.motionForInput(item.ID)
-	if s == nil || s.phase != sentAnimating || c.Preferences().ReduceMotion || s.source.W > 0 {
+func (v *View) sentMessagePose(content n.Element, item domain.Item) {
+	c := n.Current()
+	sm := v.motionForInput(item.ID)
+	if sm == nil || sm.phase != sentAnimating || c.Preferences().ReduceMotion || sm.source.W > 0 {
 		return
 	}
-	p := min(float32(c.Now().Sub(s.started))/float32(sentFadeDuration), 1)
-	k := n.EaseOut(max(0, p))
-	content.Opacity(k).Transform(n.Translation(0, 12*(1-k)))
-	if p < 1 {
-		c.AnimationFrame()
+	p0 := min(float32(c.Now().Sub(sm.started))/float32(sentFadeDuration), 1)
+	kSig := n.NewSignal(n.EaseOut(max(0, p0)))
+	content.Style(
+		n.LiveOpacity(kSig.Get),
+		s.Y(func() float32 { return 12 * (1 - kSig.Get()) }),
+	)
+	if p0 < 1 {
+		n.OnFrame(func(f n.Frame) bool {
+			p := min(float32(f.Now.Sub(sm.started))/float32(sentFadeDuration), 1)
+			kSig.Set(n.EaseOut(max(0, p)))
+			return p < 1
+		})
 	}
 }
 
 // Keep the sent words visible as they leave the editor. Only their
 // bubble surface emerges; the message itself does not fade in at the top.
-func (v *View) sentMessageBubble(c *n.Context, t *n.Theme, bubble n.Element, item domain.Item) {
-	s := v.motionForInput(item.ID)
-	if s == nil || s.source.W <= 0 || c.Preferences().ReduceMotion {
+func (v *View) sentMessageBubble(t *n.Theme, bubble n.Element, item domain.Item) {
+	c := n.Current()
+	sm := v.motionForInput(item.ID)
+	if sm == nil || sm.source.W <= 0 || c.Preferences().ReduceMotion {
 		return
 	}
-	if !s.fromNotice {
-		bubble.Background(userBubble(t).Alpha(s.progress(c)))
+	if !sm.fromNotice {
+		progSig := n.NewSignal(sm.progress())
+		if progSig.Peek() < 1 {
+			n.OnFrame(func(_ n.Frame) bool {
+				p := sm.progress()
+				progSig.Set(p)
+				return p < 1
+			})
+		}
+		bubble.Style(s.Background(func() s.Color {
+			return userBubble(t).Alpha(progSig.Get())
+		}))
 	}
-	animation := s.animation()
-	bubble.Transition(n.ElementTransition{From: &s.source, Duration: animation.Duration, Ease: animation.Ease, Position: true, Lift: true})
+	animation := sm.animation()
+	bubble.Style(n.Animate(&n.Transition{
+		From:      &sm.source,
+		Animation: animation,
+		Position:  true,
+		Lift:      true,
+	}))
 }
 
 func (v *View) motionForInput(id string) *sentMessageMotion {
@@ -201,35 +230,37 @@ func (s *sentMessageMotion) animation() n.Animation {
 	return n.Animation{Duration: duration, Ease: ease}
 }
 
-func (s *sentMessageMotion) progress(c *n.Context) float32 {
-	if s.phase != sentAnimating {
+func (sm *sentMessageMotion) progress() float32 {
+	c := n.Current()
+	if sm.phase != sentAnimating {
 		return 0
 	}
-	animation := s.animation()
-	p := min(max(float32(c.Now().Sub(s.started))/float32(animation.Duration), 0), 1)
-	if p < 1 {
-		c.AnimationFrame()
-	}
+	animation := sm.animation()
+	p := min(max(float32(c.Now().Sub(sm.started))/float32(animation.Duration), 0), 1)
 	return animation.Ease(p)
 }
 
-func (v *View) composerSendTransition(c *n.Context, composer n.Element, home bool) {
+func (v *View) composerSendTransition(composer n.Element, home bool) {
+	c := n.Current()
 	composer.DrawOver(func(_ *n.Painter, r n.Rect) { v.composerBounds = r })
-	s := v.sent
-	if s == nil || s.queued || s.steer || c.Preferences().ReduceMotion {
+	sm := v.sent
+	if sm == nil || sm.queued || sm.steer || c.Preferences().ReduceMotion {
 		return
 	}
-	t := n.ElementTransition{Duration: 360 * time.Millisecond, Ease: n.EaseOut, Size: true}
-	if s.origin == "" {
-		t.Duration, t.Ease = 400*time.Millisecond, composerDescentEase
-		if v.homeSend != nil && !home && s.composerSource.W > 0 {
-			t.From = &s.composerSource
+	tr := &n.Transition{
+		Animation: n.Animation{Duration: 360 * time.Millisecond, Ease: n.EaseOut},
+		Size:      true,
+	}
+	if sm.origin == "" {
+		tr.Animation = n.Animation{Duration: 400 * time.Millisecond, Ease: composerDescentEase}
+		if v.homeSend != nil && !home && sm.composerSource.W > 0 {
+			tr.From = &sm.composerSource
 		}
 	}
-	if s.origin == "" && (home || s.session == v.Model.SessionID) {
-		t.Match = composerSendMatch{s.input}
+	if sm.origin == "" && (home || sm.session == v.Model.SessionID) {
+		tr.Match = composerSendMatch{sm.input}
 	}
-	composer.Transition(t)
+	composer.Style(n.Animate(tr))
 }
 
 // The new session's navigation context may arrive after its first message.
@@ -279,22 +310,20 @@ func (v *View) syncSessionEntry() {
 	}
 }
 
-func (v *View) sessionEntryProgress(c *n.Context, session string, heading bool) float32 {
-	s := v.sessionEntry
-	if s == nil || s.session != session {
+func (v *View) sessionEntryProgress(session string, heading bool) float32 {
+	c := n.Current()
+	sm := v.sessionEntry
+	if sm == nil || sm.session != session {
 		return 1
 	}
-	at := s.rowAt
+	at := sm.rowAt
 	if heading {
-		at = s.headingAt
+		at = sm.headingAt
 	}
 	if at.IsZero() {
 		return 1
 	}
 	p := min(max(float32(c.Now().Sub(at))/float32(sessionEntryDuration), 0), 1)
-	if p < 1 {
-		c.AnimationFrame()
-	}
 	return composerDescentEase(p)
 }
 
@@ -308,7 +337,7 @@ type homeSendPresentation struct {
 	state         domain.OperationState
 	hydrated      bool
 	goalPresented bool
-	list          *n.ListState
+	list          *transcriptList
 }
 
 type presentedSend struct {
@@ -652,8 +681,8 @@ func (v *View) steerProgressLabel(turn domain.Turn) string {
 	return "正在发送"
 }
 
-func (v *View) homeSendStatus(c *n.Context, t *n.Theme, label string) {
-	v.replyFooter(c, t, domain.Turn{}, label)
+func (v *View) homeSendStatus(t *n.Theme, label string) {
+	v.replyFooter(t, domain.Turn{}, label)
 }
 
 func (v *View) acceptHomeSend(m *app.Model, op domain.Operation) {

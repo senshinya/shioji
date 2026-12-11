@@ -5,6 +5,7 @@ import (
 	"time"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 )
@@ -62,6 +63,32 @@ type iconFontMetrics struct {
 	center, ascent, descent float32
 }
 
+func fontStyleAttr(font n.Font) s.Attr {
+	var attrs [5]s.Attr
+	count := 0
+	if font.Family != "" {
+		attrs[count] = s.Font(font.Family)
+		count++
+	}
+	if font.Size > 0 {
+		attrs[count] = s.FontSize(font.Size)
+		count++
+	}
+	if font.Weight > 0 {
+		attrs[count] = s.FontWeight(font.Weight)
+		count++
+	}
+	if font.Italic {
+		attrs[count] = s.Italic(true)
+		count++
+	}
+	if font.Features != "" {
+		attrs[count] = s.FontFeatures(font.Features)
+		count++
+	}
+	return s.Of(attrs[:count]...)
+}
+
 // Latin uses the cap-height center; Chinese uses the visible ideographic body
 // of the system's fallback font. Both retain the text's baseline and leading.
 func inlineFontMetrics(label string, font n.Font) iconFontMetrics {
@@ -76,8 +103,12 @@ func inlineFontMetrics(label string, font n.Font) iconFontMetrics {
 	center, ok := iconReferenceCenters.Load(key)
 	if !ok {
 		ink := font.InkBounds(reference)
-		line := n.ShapeText(reference, font, 0).Lines()[0]
-		center, _ = iconReferenceCenters.LoadOrStore(key, iconFontMetrics{-(ink.Y + ink.H/2), line.Ascent, line.Descent})
+		layout := n.ShapeText(reference, fontStyleAttr(font), 0)
+		var asc, desc float32
+		if len(layout.Lines) > 0 {
+			asc, desc = layout.Lines[0].Ascent, layout.Lines[0].Descent
+		}
+		center, _ = iconReferenceCenters.LoadOrStore(key, iconFontMetrics{-(ink.Y + ink.H/2), asc, desc})
 	}
 	return center.(iconFontMetrics)
 }
@@ -94,59 +125,193 @@ func inlineIconSpan(label string, font n.Font, size, gap float32) n.Span {
 	return n.Span{Text: "\uFFFC", ObjectWidth: size + gap, ObjectHeight: above, ObjectDescent: size - above}
 }
 
-func inlineIconText(c *n.Context, icon *n.SVG, label string, font n.Font, size, gap float32, color n.Color) n.Element {
-	return n.RichText(c,
-		inlineIconSpan(label, font, size, gap),
-		n.Span{Text: label},
-	).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).SingleLine().TextColor(color).Label(label).
-		DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-			r.W = size
+func inlineIconText(icon *n.SVG, label string, font n.Font, size, gap float32, color s.Color) n.Element {
+	m := inlineFontMetrics(label, font)
+	return n.RichText(func() {
+		n.Box().Style(
+			s.Width(size),
+			s.Height(size),
+			s.MarginEnd(gap),
+			s.BaselineShift(m.center-size/2),
+		).Draw(func(p *n.Painter, r n.Rect) {
 			p.Icon(icon, r, color)
 		})
+		n.Text(label)
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(20),
+		s.SingleLine(true),
+		s.TextColor(color),
+	).Label(label)
+}
+
+// inlineIconTextDyn renders an optically aligned icon + reactive label.
+func inlineIconTextDyn(icon *n.SVG, label func() string, font n.Font, size, gap float32, color s.Color) n.Element {
+	return n.RichText(func() {
+		n.Box().Style(
+			s.Width(size),
+			s.Height(size),
+			s.MarginEnd(gap),
+			s.BaselineShift(func() float32 {
+				return inlineFontMetrics(label(), font).center - size/2
+			}),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			p.Icon(icon, r, color)
+		})
+		n.Text(label)
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(20),
+		s.SingleLine(true),
+		s.TextColor(color),
+	).Label(label)
+}
+
+// inlineIconTextColor renders an optically aligned icon + label whose ink follows colorFn.
+func inlineIconTextColor(icon *n.SVG, label string, font n.Font, size, gap float32, colorFn func() s.Color) n.Element {
+	m := inlineFontMetrics(label, font)
+	var box n.Element
+	el := n.RichText(func() {
+		box = n.Box().Style(
+			s.Width(size),
+			s.Height(size),
+			s.MarginEnd(gap),
+			s.BaselineShift(m.center-size/2),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			p.Icon(icon, r, n.Untrack(colorFn))
+		})
+		n.Text(label)
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(20),
+		s.SingleLine(true),
+		s.TextColor(colorFn),
+	).Label(label)
+	n.Effect(func() {
+		colorFn()
+		box.Repaint()
+	})
+	return el
 }
 
 // A separate icon with text-baseline metrics preserves stable layout columns.
-func inlineSymbol(c *n.Context, icon *n.SVG, label string, font n.Font, size float32, color n.Color, rotation ...float32) n.Element {
-	return inlineSymbolWithAnimation(c, icon, label, font, size, color, motionAnimation(c, 160*time.Millisecond), rotation...)
-}
-
-func inlineSymbolWithAnimation(c *n.Context, icon *n.SVG, label string, font n.Font, size float32, color n.Color, animation n.Animation, rotation ...float32) n.Element {
-	m := inlineFontMetrics(label, font)
-	e := n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: size, ObjectHeight: m.ascent, ObjectDescent: m.descent}).
-		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).Role(n.RoleNone)
+func inlineSymbol(icon *n.SVG, label string, font n.Font, size float32, color s.Color, rotation ...float32) n.Element {
 	angle := float32(0)
 	if len(rotation) > 0 {
 		angle = rotation[0]
-		if animation.Duration > 0 {
-			angle = e.AnimateTo("disclosure-angle", angle, animation)
-		}
 	}
-	return e.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		r.Y += m.ascent - (size/2 + m.center)
-		r.H = size
-		p.Transform(n.Rotation(angle), r.X+r.W/2, r.Y+r.H/2, func() { p.Icon(icon, r, color) })
+	return inlineSymbolStatic(icon, label, font, size, color, angle)
+}
+
+func inlineSymbolWithAnimation(icon *n.SVG, label string, font n.Font, size float32, color s.Color, _ n.Animation, rotation ...float32) n.Element {
+	angle := float32(0)
+	if len(rotation) > 0 {
+		angle = rotation[0]
+	}
+	return inlineSymbolStatic(icon, label, font, size, color, angle)
+}
+
+func inlineSymbolStatic(icon *n.SVG, label string, font n.Font, size float32, color s.Color, angle float32) n.Element {
+	m := inlineFontMetrics(label, font)
+	return n.RichText(func() {
+		n.Box().Style(
+			s.Width(size),
+			s.Height(m.ascent+m.descent),
+			s.BaselineShift(-m.descent),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			r.Y += m.ascent - (size/2 + m.center)
+			r.H = size
+			if angle != 0 {
+				p.Transform(n.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() { p.Icon(icon, r, color) })
+			} else {
+				p.Icon(icon, r, color)
+			}
+		})
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(20),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	).Role(n.RoleNone)
+}
+
+// inlineSymbolRotated renders a baseline-aligned symbol whose rotation follows angleFn
+// smoothly using n.AnimateTo + n.Effect -> box.Repaint().
+func inlineSymbolRotated(icon *n.SVG, label string, font n.Font, size float32, color s.Color, animation n.Animation, angleFn func() float32) n.Element {
+	m := inlineFontMetrics(label, font)
+	var anim *n.Animated
+	if angleFn != nil && animation.Duration > 0 {
+		anim = n.AnimateTo(angleFn, animation)
+	}
+	var box n.Element
+	el := n.RichText(func() {
+		box = n.Box().Style(
+			s.Width(size),
+			s.Height(m.ascent+m.descent),
+			s.BaselineShift(-m.descent),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			r.Y += m.ascent - (size/2 + m.center)
+			r.H = size
+			angle := float32(0)
+			if anim != nil {
+				angle = anim.Peek()
+			} else if angleFn != nil {
+				angle = n.Untrack(angleFn)
+			}
+			if angle != 0 {
+				p.Transform(n.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() { p.Icon(icon, r, color) })
+			} else {
+				p.Icon(icon, r, color)
+			}
+		})
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(20),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	).Role(n.RoleNone)
+	if anim != nil {
+		n.Effect(func() {
+			anim.Get()
+			box.Repaint()
+		})
+	} else if angleFn != nil {
+		n.Effect(func() {
+			angleFn()
+			box.Repaint()
+		})
+	}
+	return el
+}
+
+func transcriptMarkerSlot() n.Element {
+	return n.Row().Style(s.Width(transcriptGlyphSlot), s.Height(20), s.NoShrink(true), s.Align(s.Baseline), s.Justify(s.Center))
+}
+
+func transcriptStatusDot(label string, font n.Font, ink s.Color, pulse bool, phase ...time.Time) n.Element {
+	return transcriptMarkerSlot().Children(func() {
+		statusDot(label, font, ink, pulse, phase...)
 	})
 }
 
-func transcriptMarkerSlot(c *n.Context) n.Element {
-	return n.Row(c).Size(transcriptGlyphSlot, 20).Shrink(0).AlignItems(n.Baseline).Justify(n.Center)
-}
-
-func transcriptStatusDot(c *n.Context, label string, font n.Font, ink n.Color, pulse bool, phase ...time.Time) n.Element {
-	return transcriptMarkerSlot(c).Children(func() {
-		statusDot(c, label, font, ink, pulse, phase...)
-	})
-}
-
-func transcriptSymbol(c *n.Context, icon *n.SVG, label string, font n.Font, ink n.Color) n.Element {
+func transcriptSymbol(icon *n.SVG, label string, font n.Font, ink s.Color) n.Element {
 	metrics := inlineFontMetrics(label, font)
-	return n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: transcriptGlyphSlot, ObjectHeight: metrics.ascent, ObjectDescent: metrics.descent}).
-		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).Role(n.RoleNone).Shrink(0).
-		DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
+	return n.RichText(func() {
+		n.Box().Style(
+			s.Width(transcriptGlyphSlot),
+			s.Height(metrics.ascent+metrics.descent),
+			s.BaselineShift(-metrics.descent),
+		).Draw(func(p *n.Painter, r n.Rect) {
 			r.Y += metrics.ascent - transcriptGlyphSlot/2 - metrics.center
 			r.W, r.H = transcriptGlyphSlot, transcriptGlyphSlot
 			p.Icon(icon, r, ink)
 		})
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(20),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	).Role(n.RoleNone)
 }
 
 // Normalize each monochrome path by optical area and constant stroke weight so

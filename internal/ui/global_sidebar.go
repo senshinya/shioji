@@ -5,8 +5,10 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/portforward"
 	"shioji/internal/tailnet"
 )
 
@@ -25,15 +27,28 @@ const (
 	quickPanelHeaderHeight          = quickPanelBorderWidth + quickHeadingHeight
 )
 
+type quickDeviceItem struct {
+	key          string
+	name         string
+	method       string
+	latency      string
+	availability quickRowAvailability
+	reachable    bool
+}
+
 type quickSidebar struct {
 	selected, last, focus string
 	reset                 bool
-	devices, peers, ports n.ListState
+	selectedSig           *n.Signal[string]
+	quotaPickerSig        *n.Signal[bool]
+	devices               *n.ListElement[quickDeviceItem, string]
+	peers                 *n.ListElement[tailnet.Peer, string]
+	ports                 *n.ListElement[portforward.Mapping, string]
 	quotaPickerOpen       bool
 	quotaHeight           float32
-	quotaTabs             n.ScrollState
-	quotaScroll           n.ScrollState
-	quotaPickerList       n.ScrollState
+	quotaTabs             *n.ScrollState
+	quotaScroll           *n.ScrollState
+	quotaPickerList       *n.ScrollState
 	quotaLastTab          string
 	quotaTimer            *time.Timer
 	quotaTimerAt          time.Time
@@ -41,10 +56,47 @@ type quickSidebar struct {
 
 func (v *View) quickUI() *quickSidebar {
 	if v.globalSidebar == nil {
-		v.globalSidebar = &quickSidebar{last: "devices"}
+		v.globalSidebar = &quickSidebar{
+			last:            "devices",
+			selectedSig:     n.NewSignal(""),
+			quotaPickerSig:  n.NewSignal(false),
+			quotaTabs:       n.NewScrollState(),
+			quotaScroll:     n.NewScrollState(),
+			quotaPickerList: n.NewScrollState(),
+		}
 	}
-	return v.globalSidebar
+	s := v.globalSidebar
+	if s.selectedSig == nil {
+		s.selectedSig = n.NewSignal(s.selected)
+	}
+	if s.quotaPickerSig == nil {
+		s.quotaPickerSig = n.NewSignal(s.quotaPickerOpen)
+	}
+	if s.quotaTabs == nil {
+		s.quotaTabs = n.NewScrollState()
+	}
+	if s.quotaScroll == nil {
+		s.quotaScroll = n.NewScrollState()
+	}
+	if s.quotaPickerList == nil {
+		s.quotaPickerList = n.NewScrollState()
+	}
+	return s
 }
+
+func (v *View) syncQuickSidebarSignals() {
+	if v.globalSidebar == nil {
+		return
+	}
+	s := v.quickUI()
+	if s.selectedSig.Peek() != s.selected {
+		s.selectedSig.Set(s.selected)
+	}
+	if s.quotaPickerSig.Peek() != s.quotaPickerOpen {
+		s.quotaPickerSig.Set(s.quotaPickerOpen)
+	}
+}
+
 func (v *View) selectQuick(kind string) {
 	s := v.quickUI()
 	if s.selected == kind {
@@ -53,6 +105,9 @@ func (v *View) selectQuick(kind string) {
 			s.quotaPickerOpen = false
 			v.stopQuotaTimers()
 		}
+		s.selectedSig.Set("")
+		s.quotaPickerSig.Set(false)
+		v.Sync()
 		return
 	}
 	if s.selected == "quota" && kind != "quota" {
@@ -61,7 +116,11 @@ func (v *View) selectQuick(kind string) {
 	}
 	s.reset = s.selected == ""
 	s.selected, s.last = kind, kind
+	s.selectedSig.Set(kind)
+	s.quotaPickerSig.Set(s.quotaPickerOpen)
+	v.Sync()
 }
+
 func quickIndex(kind string) int {
 	switch kind {
 	case "tailnet":
@@ -73,55 +132,124 @@ func quickIndex(kind string) int {
 	}
 	return 0
 }
-func (v *View) quickFooter(c *n.Context, t *n.Theme) {
+
+func (v *View) quickFooter(_ *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
 	s := v.quickUI()
 	const targetSize = 28
-	n.Row(c.Key("global-footer")).Height(quickFooterHeight).Shrink(0).FillWidth().Padding(2, sidebarTrailingInset, 2, sidebarLeadingInset).Gap(4).AlignItems(n.Center).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Label("全局快捷栏").Children(func() {
-		for _, item := range []struct {
-			kind, label string
-			icon        *n.SVG
-		}{{"devices", "设备", quickDeviceIcon}, {"tailnet", "Tailnet", tailscaleMark}, {"ports", "端口转发", quickForwardIcon}, {"quota", "额度", quickQuotaIcon}} {
-			button := control(c.Key(item.kind)).Size(targetSize, targetSize).Label(item.label).Selected(s.selected == item.kind).TextColor(t.TextMuted)
-			if s.selected == item.kind {
-				button.Background(t.SurfacePressed).TextColor(t.Text)
+
+	n.Row().Key("global-footer").
+		Style(
+			style.Height(quickFooterHeight),
+			style.NoShrink(true),
+			style.Width(style.Fill),
+			style.Padding(2, sidebarTrailingInset, 2, sidebarLeadingInset),
+			style.Gap(4),
+			style.Align(style.Center),
+			style.BorderColor(style.Palette.Border),
+			style.BorderWidth(1, 0, 0, 0),
+		).
+		Label("全局快捷栏").
+		Children(func() {
+			items := []struct {
+				kind, label string
+				icon        *n.SVG
+			}{
+				{"devices", "设备", quickDeviceIcon},
+				{"tailnet", "Tailnet", tailscaleMark},
+				{"ports", "端口转发", quickForwardIcon},
+				{"quota", "额度", quickQuotaIcon},
 			}
-			button.Children(func() {
-				n.Icon(c, item.icon).Size(16, 16).Label(item.label + "图标").Role(n.RoleNone)
-				if item.kind == "quota" && s.selected != "quota" {
-					if sev := v.persistenceModel().OverallQuotaSeverity(); sev != app.QuotaSeverityNone {
-						n.Box(c.Key("quota-alert-dot")).Absolute().Top(4).Right(4).Size(5, 5).Radius(3).Background(quotaSeverityColor(t, sev)).PassThrough().Role(n.RoleNone)
+			for _, it := range items {
+				item := it
+				isSelected := func() bool { return s.selectedSig.Get() == item.kind }
+				hovered := n.NewSignal(false)
+
+				button := control().Key("quick-btn:"+item.kind).
+					Style(
+						style.Width(targetSize),
+						style.Height(targetSize),
+						style.Background(func() style.Color {
+							if isSelected() {
+								return style.Palette.SurfacePressed
+							}
+							return style.Transparent
+						}),
+						style.TextColor(func() style.Color {
+							if isSelected() {
+								return style.Palette.Text
+							}
+							return style.Palette.TextMuted
+						}),
+					).
+					Label(item.label).
+					Selected(isSelected).
+					OnHover(func(in bool) { hovered.Set(in) }).
+					OnClick(func() {
+						v.selectQuick(item.kind)
+					})
+
+				n.Watch(s.selectedSig.Get, func(sel, _ string) {
+					if sel == "" && s.focus == item.kind && button.Valid() {
+						button.Focus()
+						s.focus = ""
 					}
-				}
-			})
-			if s.focus == item.kind {
-				button.Focus()
-				s.focus = ""
-			}
-			if button.Clicked() {
-				v.selectQuick(item.kind)
-			}
-			target := float32(0)
-			if s.selected != item.kind && (button.Hovered() || button.FocusVisible()) {
-				target = 1
-			}
-			shown := button.AnimateTo("hint", target, motionAnimation(c, 180*time.Millisecond))
-			if s.selected == item.kind {
-				shown = button.Jump("hint", 0)
-			}
-			if shown > 0 {
-				n.Overlay(c.Key("hint:"+item.kind), func() {
-					n.Column(c).Absolute().AttachTo(button, n.AnchorTopStart, n.AnchorBottomStart).Margin(0, 0, 8, 0).Height(28 * shown).Clip().PassThrough().Role(n.RoleTooltip).Children(func() {
-						n.Text(c, item.label).FontSize(12).FixedLineHeight(18).Padding(4, 8).Radius(5).Background(raised(t)).Border(1, t.Border).Transform(n.Translation(0, 4*(1-shown)))
+				})
+
+				button.Children(func() {
+					n.Icon(item.icon).Style(style.Width(16), style.Height(16)).Label(item.label + "图标").Role(n.RoleNone)
+					if item.kind == "quota" {
+						n.Show(func() bool {
+							sig.quotaRev.Get()
+							return !isSelected() && v.persistenceModel().OverallQuotaSeverity() != app.QuotaSeverityNone
+						}, func() {
+							n.Box().Key("quota-alert-dot").Style(
+								style.Position(style.Absolute),
+								style.Top(4),
+								style.Right(4),
+								style.Width(5),
+								style.Height(5),
+								style.Radius(3),
+								style.Background(func() style.Color {
+									sig.quotaRev.Get()
+									return quotaSeverityColor(c.Theme(), v.persistenceModel().OverallQuotaSeverity())
+								}),
+							).PassThrough(true).Role(n.RoleNone)
+						})
+					}
+				})
+
+				n.Show(func() bool {
+					return !isSelected() && (hovered.Get() || button.FocusVisible())
+				}, func() {
+					n.AttachTo(button, n.Placement{Side: n.SideTop, Align: style.Start, Offset: 8}, func(panel n.Element) {
+						panel.Key("hint:" + item.kind).Style(
+							liftFadeStyle(180*time.Millisecond, 120*time.Millisecond, 4, 4),
+						).PassThrough(true).Role(n.RoleTooltip).Children(func() {
+							n.Text(item.label).Style(
+								style.FontSize(12),
+								style.FixedLineHeight(18),
+								style.Padding(4, 8),
+								style.Radius(5),
+								style.Background(colorRaised),
+								style.BorderWidth(1),
+								style.BorderColor(style.Palette.Border),
+							)
+						})
 					})
 				})
 			}
-		}
-		n.Spacer(c).Grow(1)
-		if iconButton(c, settingsIcon, "设置").Clicked() && v.OpenSettings != nil {
-			v.OpenSettings()
-		}
-	})
+
+			n.Spacer().Style(style.Grow(1))
+			iconButton(settingsIcon, "设置").OnClick(func() {
+				if v.OpenSettings != nil {
+					v.OpenSettings()
+				}
+			})
+		})
 }
+
 func (v *View) quickPanelHeight(kind string) float32 {
 	switch kind {
 	case "devices":
@@ -141,73 +269,143 @@ func (v *View) quickPanelHeight(kind string) float32 {
 	}
 	return 0
 }
-func (v *View) quickPanel(c *n.Context, t *n.Theme, color n.Color, available float32) {
+
+func (v *View) quickPanel(t *n.Theme, color style.Color, available func() float32) {
+	c := n.Current()
+	sig := v.signals()
 	s := v.quickUI()
-	v.syncQuotaScheduler(c)
-	host := n.Column(c.Key("global-quick-panel")).Absolute().Left(0).Right(0).Bottom(quickFooterHeight).Clip().Label("全局快捷面板")
-	reduceMotion := c.Preferences().ReduceMotion
-	animation := motionAnimation(c, 260*time.Millisecond)
-	maxCap := float32(360)
-	if s.last == "quota" && !s.quotaPickerOpen {
-		maxCap = quickQuotaMaxHeight
-	}
-	target := min(v.quickPanelHeight(s.last), min(maxCap, max(0, available-quickFooterHeight-40)))
-	var height, index float32
-	if s.reset || reduceMotion {
-		height = host.Jump("height", target)
-		index = host.Jump("index", float32(quickIndex(s.last)))
-		s.reset = false
-	} else {
-		height = host.AnimateTo("height", target, animation)
-		index = host.AnimateTo("index", float32(quickIndex(s.last)), animation)
-	}
-	open := float32(0)
-	if s.selected != "" {
-		open = 1
-	}
-	revealAnim := animation
-	if reduceMotion {
-		revealAnim = nonMotionAnimation(c, 100*time.Millisecond)
-	}
-	reveal := host.AnimateTo("reveal", open, revealAnim)
-	host.Height(height)
-	n.Inert(host, s.selected == "")
-	if reveal <= 0 {
-		return
-	}
-	host.Children(func() {
-		sheet := n.Column(c).Fill().Background(color).BorderWidth(quickPanelBorderWidth, 0, 0, 0).BorderColor(t.Border)
-		if reduceMotion {
-			sheet.Opacity(reveal)
-		} else {
-			sheet.Transform(n.Translation(0, height*(1-reveal)))
+
+	n.Effect(func() {
+		sig.quotaRev.Get()
+		s.selectedSig.Get()
+		v.syncQuotaScheduler()
+	})
+
+	animation := motionAnimation(260 * time.Millisecond)
+	targetHeightFn := func() float32 {
+		s.selectedSig.Get()
+		s.quotaPickerSig.Get()
+		sig.devicesRev.Get()
+		sig.tailnetRev.Get()
+		sig.quotaRev.Get()
+		maxCap := float32(360)
+		if s.last == "quota" && !s.quotaPickerOpen {
+			maxCap = quickQuotaMaxHeight
 		}
-		sheet.Children(func() {
-			width := host.LayoutBounds().W
-			if width == 0 {
-				width = host.Bounds().W
-			}
-			for i, kind := range []string{"devices", "tailnet", "ports", "quota"} {
-				pane := n.Column(c.Key(kind)).Absolute().Left((float32(i) - index) * width).Top(0).Bottom(0).Width(width).MinHeight(0).Clip()
-				n.Inert(pane, s.selected != kind)
-				pane.Children(func() {
-					v.quickHeading(c, t, kind)
-					switch kind {
-					case "devices":
-						v.quickDevices(c, t)
-					case "tailnet":
-						v.quickTailnet(c, t)
-					case "ports":
-						v.quickPorts(c, t)
-					case "quota":
-						v.quickQuota(c, t)
+		return min(v.quickPanelHeight(s.last), min(maxCap, max(0, available()-quickFooterHeight-40)))
+	}
+	heightAnim := n.AnimateTo(targetHeightFn, animation)
+	indexAnim := n.AnimateTo(func() float32 {
+		s.selectedSig.Get()
+		return float32(quickIndex(s.last))
+	}, animation)
+
+	revealAnimOpt := animation
+	if c.Preferences().ReduceMotion {
+		revealAnimOpt = nonMotionAnimation(100 * time.Millisecond)
+	}
+	revealAnim := n.AnimateTo(func() float32 {
+		if s.selectedSig.Get() != "" {
+			return 1
+		}
+		return 0
+	}, revealAnimOpt)
+
+	n.Watch(s.selectedSig.Get, func(sel, was string) {
+		if sel != "" && (was == "" || s.reset || c.Preferences().ReduceMotion) {
+			heightAnim.Jump(n.Untrack(targetHeightFn))
+			indexAnim.Jump(float32(quickIndex(s.last)))
+			s.reset = false
+		}
+	})
+
+	host := n.Column().Key("global-quick-panel").
+		Style(
+			style.Position(style.Absolute),
+			style.Left(0),
+			style.Right(0),
+			style.Bottom(quickFooterHeight),
+			style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
+			style.Overflow(style.Clip),
+		).
+		Label("全局快捷面板").
+		IgnoreInput(func() bool { return s.selectedSig.Get() == "" }).
+		AccessHidden(func() bool { return s.selectedSig.Get() == "" })
+
+	hostSize := host.Size()
+	host.Children(func() {
+		n.Show(func() bool { return revealAnim.Get() > 0 }, func() {
+			sheet := n.Column().Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Background(color),
+				style.BorderColor(style.Palette.Border),
+				style.BorderWidth(quickPanelBorderWidth, 0, 0, 0),
+				n.LiveOpacity(func() float32 {
+					if c.Preferences().ReduceMotion {
+						return revealAnim.Get()
 					}
-				})
-			}
+					return 1
+				}),
+				n.LivePose(func() style.Transform {
+					if c.Preferences().ReduceMotion {
+						return style.Transform{}
+					}
+					return style.Transform{Y: heightAnim.Get() * (1 - revealAnim.Get())}
+				}),
+			)
+			sheet.Children(func() {
+				kinds := []string{"devices", "tailnet", "ports", "quota"}
+				for i, k := range kinds {
+					idx := float32(i)
+					kind := k
+					pane := n.Column().Key(kind).
+						Style(
+							style.Position(style.Absolute),
+							style.Left(func() style.Length {
+								w := hostSize.Get().Width
+								return style.Offset((idx - indexAnim.Get()) * w)
+							}),
+							style.Top(0),
+							style.Bottom(0),
+							style.Width(func() style.Length { return style.Px(hostSize.Get().Width) }),
+							style.MinHeight(0),
+							style.Overflow(style.Clip),
+						).
+						IgnoreInput(func() bool { return s.selectedSig.Get() != kind }).
+						AccessHidden(func() bool { return s.selectedSig.Get() != kind })
+
+					pane.Children(func() {
+						v.quickHeading(t, kind)
+						switch kind {
+						case "devices":
+							v.quickDevices(t)
+						case "tailnet":
+							v.quickTailnet(t)
+						case "ports":
+							n.Dynamic(func() {
+								sig.devicesRev.Get()
+								v.quickPorts(c.Theme())
+							})
+						case "quota":
+							n.Dynamic(func() {
+								sig.quotaRev.Get()
+								s.quotaPickerSig.Get()
+								v.quickQuota(c.Theme())
+							})
+						}
+					})
+				}
+			})
 		})
 	})
 }
-func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
+
+func (v *View) quickHeading(t *n.Theme, kind string) {
+	c := n.Current()
+	sig := v.signals()
+	s := v.quickUI()
+
 	title := "设备"
 	if kind == "tailnet" {
 		title = "Tailnet"
@@ -218,18 +416,19 @@ func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
 	if kind == "quota" {
 		title = "额度"
 	}
-	n.Row(c).Height(quickHeadingHeight).Shrink(0).FillWidth().Padding(quickHeadingInset, 10, quickHeadingInset, 12).Gap(2).AlignItems(n.Baseline).Children(func() {
-		font := n.Font{Family: t.Font, Size: 13, Weight: 500}
-		n.Text(c, title).FontSize(13).FontWeight(500).FixedLineHeight(quickHeadingControlSize).Label(title + " 概览标题")
+
+	n.Row().Style(style.Height(quickHeadingHeight), style.NoShrink(true), style.Width(style.Fill), style.Padding(quickHeadingInset, 10, quickHeadingInset, 12), style.Gap(2), style.Align(style.Baseline)).Children(func() {
+		font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 500}
+		n.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.FixedLineHeight(quickHeadingControlSize)).Label(title + " 概览标题")
 		if kind == "devices" || kind == "tailnet" {
 			label := "打开设备页"
 			if kind == "tailnet" {
 				label = "打开 Tailnet 配置"
 			}
-			action := quickHeadingAction(c.Key("manage"), t, quickExternalIcon, label, title, font)
-			if action.Clicked() {
+			quickHeadingAction(t, quickExternalIcon, label, title, font).OnClick(func() {
 				v.closeSchedulePage()
-				v.quickUI().selected = ""
+				s.selected = ""
+				s.selectedSig.Set("")
 				v.skillReturn = nil
 				v.deviceTab = "settings"
 				v.deviceList = true
@@ -238,59 +437,86 @@ func (v *View) quickHeading(c *n.Context, t *n.Theme, kind string) {
 					v.deviceSelected = "tailnet"
 					v.deviceList = false
 				}
-			}
+				v.Sync()
+			})
 		}
-		n.Spacer(c).Grow(1)
-		if kind == "ports" && quickHeadingAction(c.Key("add"), t, plus, "创建端口转发", title, font).Clicked() {
-			v.beginPortForward()
+		n.Spacer().Style(style.Grow(1))
+		if kind == "ports" {
+			quickHeadingAction(t, plus, "创建端口转发", title, font).OnClick(func() {
+				v.beginPortForward()
+				v.Sync()
+			})
 		}
 		if kind == "quota" {
-			s := v.quickUI()
-			if !s.quotaPickerOpen {
-				if loading, latest := v.quickQuotaHeadingStatusInfo(); loading {
-					n.Text(c, "刷新中…").FontSize(11).FixedLineHeight(quickHeadingControlSize).TextColor(t.TextMuted).Padding(0, 4).Shrink(0)
-				} else if !latest.IsZero() {
-					statusFont := n.Font{Family: t.Font, Size: 11, Weight: 400, Features: "tnum"}
-					liveClockText(c.Key("quota-heading-ago"), statusFont, quickHeadingControlSize, t.TextMuted, true, "前", func(now time.Time) (string, time.Duration) {
-						d := max(time.Duration(0), now.Sub(latest))
-						return formatRelativeAgo(d), nextRelativeAgoBoundary(d)
-					}).Padding(0, 4)
+			n.Show(func() bool { return !s.quotaPickerSig.Get() }, func() {
+				n.Dynamic(func() {
+					sig.quotaRev.Get()
+					if loading, latest := v.quickQuotaHeadingStatusInfo(); loading {
+						n.Text("刷新中…").Style(style.FontSize(11), style.FixedLineHeight(quickHeadingControlSize), style.TextColor(style.Palette.TextMuted), style.Padding(0, 4), style.NoShrink(true))
+					} else if !latest.IsZero() {
+						statusFont := n.Font{Family: c.Theme().Font, Size: 11, Weight: 400, Features: "tnum"}
+						liveClockText(statusFont, quickHeadingControlSize, style.Palette.TextMuted, true, "前", func(now time.Time) (string, time.Duration) {
+							d := max(time.Duration(0), now.Sub(latest))
+							return formatRelativeAgo(d), nextRelativeAgoBoundary(d)
+						}).Style(style.Padding(0, 4))
+					}
+				})
+			})
+			pickLabel := func() string {
+				if s.quotaPickerSig.Get() {
+					return "完成选择"
 				}
+				return "管理展示的 Profile"
 			}
-			pickLabel := "管理展示的 Profile"
-			if s.quotaPickerOpen {
-				pickLabel = "完成选择"
-			}
-			pickBtn := quickHeadingAction(c.Key("quota-pick"), t, quickQuotaPickIcon, pickLabel, title, font)
-			if s.quotaPickerOpen {
-				pickBtn.Background(t.SurfacePressed).Radius(6)
-			}
-			if pickBtn.Clicked() {
+			pickBtn := quickHeadingAction(t, quickQuotaPickIcon, "管理展示的 Profile", title, font).
+				Label(pickLabel).
+				Tooltip(pickLabel).
+				Style(
+					style.Radius(6),
+					style.Background(func() style.Color {
+						if s.quotaPickerSig.Get() {
+							return style.Palette.SurfacePressed
+						}
+						return style.Transparent
+					}),
+				)
+			pickBtn.OnClick(func() {
 				s.quotaPickerOpen = !s.quotaPickerOpen
-			}
-			refreshBtn := quickHeadingAction(c.Key("quota-refresh"), t, refreshIcon, "刷新额度", title, font).Disabled(len(v.quotaRefreshableTargets()) == 0)
-			if refreshBtn.Clicked() {
-				v.refreshAllQuotas(true, c.Now())
-			}
+				s.quotaPickerSig.Set(s.quotaPickerOpen)
+				v.Sync()
+			})
+			quickHeadingAction(t, refreshIcon, "刷新额度", title, font).
+				Disabled(func() bool {
+					sig.quotaRev.Get()
+					return len(v.quotaRefreshableTargets()) == 0
+				}).
+				OnClick(func() {
+					v.refreshAllQuotas(true, c.Now())
+					v.Sync()
+				})
 		}
-		if quickHeadingAction(c.Key("collapse"), t, disclosureDown, "收起"+title+"面板", title, font).Clicked() {
-			v.quickUI().selected = ""
-			v.quickUI().focus = kind
+		quickHeadingAction(t, disclosureDown, "收起"+title+"面板", title, font).OnClick(func() {
+			s.selected = ""
+			s.focus = kind
 			if kind == "quota" {
-				v.quickUI().quotaPickerOpen = false
+				s.quotaPickerOpen = false
+				s.quotaPickerSig.Set(false)
 				v.stopQuotaTimers()
 			}
-		}
+			s.selectedSig.Set("")
+			v.Sync()
+		})
 	})
 }
 
-func quickHeadingAction(c *n.Context, t *n.Theme, icon *n.SVG, label, title string, font n.Font) n.Element {
+func quickHeadingAction(_ *n.Theme, icon *n.SVG, label, title string, font n.Font) n.Element {
 	// A quiet 10 DIP glyph sits inside the standard 16 DIP slot and 28 DIP
 	// hit target. Every action uses the title's actual text baseline.
-	return control(c).Size(quickHeadingControlSize, quickHeadingControlSize).Label(label).Tooltip(label).Children(func() {
-		inlineSymbol(c, icon, title, font, 10, t.TextMuted).Padding(0, 3).FixedLineHeight(quickHeadingControlSize)
+	return control().Style(style.Width(quickHeadingControlSize), style.Height(quickHeadingControlSize)).Label(label).Tooltip(label).Children(func() {
+		inlineSymbol(icon, title, font, 10, style.Palette.TextMuted).Style(style.Padding(0, 3), style.FixedLineHeight(quickHeadingControlSize))
 	})
 }
+
 type quickRowAvailability uint8
 
 const (
@@ -299,120 +525,143 @@ const (
 	quickRowWorkerUnavailable
 )
 
-func quickRow(c *n.Context, t *n.Theme, label, name, secondary, value string, online bool) {
+func quickRow(t *n.Theme, label, name, secondary, value string, online bool) {
 	status := quickRowOffline
 	if online {
 		status = quickRowOnline
 	}
-	quickRowWithAction(c, t, label, name, secondary, value, status, nil)
+	quickRowWithAction(t, label, name, secondary, value, status, nil)
 }
-func quickRowWithAction(c *n.Context, t *n.Theme, label, name, secondary, value string, availability quickRowAvailability, trailing func()) {
-	font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-	color := t.TextMuted
+
+func quickRowWithAction(_ *n.Theme, label, name, secondary, value string, availability quickRowAvailability, trailing func()) {
+	c := n.Current()
+	font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
+	color := style.Palette.TextMuted
 	state := "离线"
 	switch availability {
 	case quickRowOnline:
-		color = t.Success
+		color = style.Palette.Success
 		state = "在线"
 	case quickRowWorkerUnavailable:
-		color = t.Warning
+		color = style.Palette.Warning
 		state = "仅 SSH"
 	}
-	n.Column(c).Height(44).FillWidth().Padding(4, 12).Label(label + "，" + state).Tooltip(state).Children(func() {
-		n.Row(c).Height(18).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
-			n.Row(c).Height(18).MinWidth(0).Grow(1).Gap(8).AlignItems(n.Baseline).Children(func() {
-				statusDotSize(c, name, font, color, 4, false).FixedLineHeight(18).Label("连接状态点").Role(n.RoleNone)
-				n.Text(c, name).FontSize(12).FixedLineHeight(18).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(name)
-				n.Text(c, value).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Shrink(0)
+	n.Column().Style(style.Height(44), style.Width(style.Fill), style.Padding(4, 12)).Label(label + "，" + state).Tooltip(state).Children(func() {
+		n.Row().Style(style.Height(18), style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+			n.Row().Style(style.Height(18), style.MinWidth(0), style.Grow(1), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+				statusDotSize(name, font, color, 4, false).Style(style.FixedLineHeight(18)).Label("连接状态点").Role(n.RoleNone)
+				n.Text(name).Style(style.FontSize(12), style.FixedLineHeight(18), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
+				n.Text(value).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			})
 			if trailing != nil {
 				trailing()
 			}
 		})
-		n.Text(c, secondary).FontSize(11).FixedLineHeight(16).PaddingStart(12).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(secondary)
+		n.Text(secondary).Style(style.FontSize(11), style.FixedLineHeight(16), style.PaddingStart(12), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 	})
 }
-func (v *View) quickDevices(c *n.Context, t *n.Theme) {
+
+func (v *View) quickDevices(t *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
 	s := v.quickUI()
-	m := v.Model
-	s.devices.Key = func(i int) any {
-		if i == 0 {
-			return "local"
-		}
-		return m.Connections[i-1].ID
-	}
-	n.List(c.Key("device-list"), &s.devices, 1+len(m.Connections), func(i int) {
-		key, name, method := "local", m.LocalName(), "本机"
-		state := m.DeviceStates[key]
-		if i > 0 {
-			conn := m.Connections[i-1]
-			key, name = conn.ID, conn.Name
-			state = m.DeviceStates[key]
-			route := conn.ActiveSSH()
-			if state != nil {
-				matched := false
-				for _, p := range state.Paths {
-					if p.Phase == app.PathActive {
-						for _, r := range conn.Normalized().Routes {
-							if r.ID == p.ID {
-								route = r.SSH
-								matched = true
-							}
-						}
-					}
-				}
-				if !matched && state.WorkerUnavailable() {
+
+	itemsFn := func() []quickDeviceItem {
+		sig.devicesRev.Get()
+		m := v.Model
+		now := c.Now()
+		items := make([]quickDeviceItem, 0, 1+len(m.Connections))
+		for i := 0; i <= len(m.Connections); i++ {
+			key, name, method := "local", m.LocalName(), "本机"
+			state := m.DeviceStates[key]
+			if i > 0 {
+				conn := m.Connections[i-1]
+				key, name = conn.ID, conn.Name
+				state = m.DeviceStates[key]
+				route := conn.ActiveSSH()
+				if state != nil {
+					matched := false
 					for _, p := range state.Paths {
-						if p.Phase == app.PathWorkerUnavailable {
+						if p.Phase == app.PathActive {
 							for _, r := range conn.Normalized().Routes {
 								if r.ID == p.ID {
 									route = r.SSH
-									break
+									matched = true
 								}
 							}
-							break
+						}
+					}
+					if !matched && state.WorkerUnavailable() {
+						for _, p := range state.Paths {
+							if p.Phase == app.PathWorkerUnavailable {
+								for _, r := range conn.Normalized().Routes {
+									if r.ID == p.ID {
+										route = r.SSH
+										break
+									}
+								}
+								break
+							}
 						}
 					}
 				}
-			}
-			method = "SSH"
-			if route.TailnetPeer != "" {
-				method = "Tailnet"
-			}
-		}
-		availability := quickRowOffline
-		if state != nil && state.Connected {
-			availability = quickRowOnline
-		} else if state != nil && state.WorkerUnavailable() {
-			availability = quickRowWorkerUnavailable
-			if key == "local" {
-				method = "本机 · 服务未就绪"
-			} else {
-				method += " · 仅 SSH"
-			}
-		}
-		reachable := state != nil && state.TransportReachable()
-		latency := "—"
-		if key != "local" && reachable {
-			latency = quickDeviceLatency(state, c.Now())
-		}
-		var trailing func()
-		if key != "local" && reachable {
-			connID := key
-			deviceName := name
-			trailing = func() {
-				btn := control(c.Key("quick-term:"+connID)).Size(18, 18).Radius(4).Label("打开 SSH 终端：" + deviceName).Tooltip("打开 SSH 终端").TextColor(t.TextMuted)
-				btn.Children(func() {
-					n.Icon(c, terminalIcon).Size(12, 12).Role(n.RoleNone)
-				})
-				if btn.Clicked() {
-					v.openRemoteTerminal(connID, "")
+				method = "SSH"
+				if route.TailnetPeer != "" {
+					method = "Tailnet"
 				}
 			}
+			availability := quickRowOffline
+			if state != nil && state.Connected {
+				availability = quickRowOnline
+			} else if state != nil && state.WorkerUnavailable() {
+				availability = quickRowWorkerUnavailable
+				if key == "local" {
+					method = "本机 · 服务未就绪"
+				} else {
+					method += " · 仅 SSH"
+				}
+			}
+			reachable := state != nil && state.TransportReachable()
+			latency := "—"
+			if key != "local" && reachable {
+				latency = quickDeviceLatency(state, now)
+			}
+			items = append(items, quickDeviceItem{
+				key:          key,
+				name:         name,
+				method:       method,
+				latency:      latency,
+				availability: availability,
+				reachable:    reachable,
+			})
 		}
-		quickRowWithAction(c, t, "设备概览："+name, name, method, latency, availability, trailing)
-	}).FillWidth().Grow(1).MinHeight(0).Label("设备概览列表")
+		return items
+	}
+
+	s.devices = n.List(itemsFn, func(it quickDeviceItem) string { return it.key }, func(it quickDeviceItem, _ n.ListRow) {
+		var trailing func()
+		if it.key != "local" && it.reachable {
+			connID := it.key
+			deviceName := it.name
+			trailing = func() {
+				btn := control().Key("ssh-term:"+connID).
+					Style(style.Width(18), style.Height(18), style.Radius(4), style.TextColor(style.Palette.TextMuted)).
+					Label("打开 SSH 终端：" + deviceName).
+					Tooltip("打开 SSH 终端")
+				btn.Children(func() {
+					n.Icon(terminalIcon).Style(style.Width(12), style.Height(12)).Role(n.RoleNone)
+				})
+				btn.OnClick(func() {
+					v.openRemoteTerminal(connID, "")
+					v.Sync()
+				})
+			}
+		}
+		quickRowWithAction(t, "设备概览："+it.name, it.name, it.method, it.latency, it.availability, trailing)
+	}).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label("设备概览列表")
+	s.devices.Key("device-list")
 }
+
 func quickDeviceLatency(s *app.DeviceState, now time.Time) string {
 	if s == nil || !s.TransportReachable() {
 		return "—"
@@ -439,6 +688,7 @@ func quickDeviceLatency(s *app.DeviceState, now time.Time) string {
 	}
 	return fmt.Sprintf("%g ms", math.Round(sample.Milliseconds*10)/10)
 }
+
 func quickPeerLatency(p tailnet.Peer, now time.Time) string {
 	m := p.Measurement
 	if !p.Online || m == nil || m.Milliseconds <= 0 || m.ObservedAt.IsZero() || m.ObservedAt.After(now) || now.Sub(m.ObservedAt) > 30*time.Second {
@@ -446,45 +696,60 @@ func quickPeerLatency(p tailnet.Peer, now time.Time) string {
 	}
 	return fmt.Sprintf("%g ms", math.Round(m.Milliseconds*10)/10)
 }
-func (v *View) quickTailnet(c *n.Context, t *n.Theme) {
-	s := v.Model.Tailnet
-	name, detail := s.Hostname, s.Address
-	online := s.State == "Running"
-	if name == "" {
-		name = "尚无节点"
-	}
-	if !online {
-		switch {
-		case s.Error != "":
-			detail = "Tailnet 连接失败"
-		case s.Authorizing || s.State == "NeedsLogin":
-			detail = "等待浏览器授权"
-		case s.State == "NeedsMachineAuth":
-			detail = "等待网络管理员批准"
-		case s.State == "Stopped":
-			detail = "Tailnet 已暂停"
-		case s.Hostname == "":
-			detail = "未加入 Tailnet"
-		default:
-			detail = "未连接 Tailnet"
-		}
-	}
-	quickRow(c, t, "Tailnet 本机节点", name, detail, "本机", online)
-	if !online {
-		return
-	}
-	n.Text(c, "对端").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Padding(4, 12).Height(24).Shrink(0)
-	if len(s.Peers) == 0 {
-		n.Text(c, "没有可见对端").FontSize(11).TextColor(t.TextMuted).Padding(6, 12).Height(32)
-		return
-	}
-	v.quickUI().peers.Key = func(i int) any { return s.Peers[i].ID }
-	n.List(c.Key("peer-list"), &v.quickUI().peers, len(s.Peers), func(i int) {
-		p := s.Peers[i]
-		name := p.Name
+
+func (v *View) quickTailnet(t *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+
+	n.Dynamic(func() {
+		sig.tailnetRev.Get()
+		s := v.Model.Tailnet
+		name, detail := s.Hostname, s.Address
+		online := s.State == "Running"
 		if name == "" {
-			name = p.Address
+			name = "尚无节点"
 		}
-		quickRow(c, t, "Tailnet 对端："+name, name, p.Address, quickPeerLatency(p, c.Now()), p.Online)
-	}).Grow(1).FillWidth().MinHeight(0).Label("Tailnet 对端列表")
+		if !online {
+			switch {
+			case s.Error != "":
+				detail = "Tailnet 连接失败"
+			case s.Authorizing || s.State == "NeedsLogin":
+				detail = "等待浏览器授权"
+			case s.State == "NeedsMachineAuth":
+				detail = "等待网络管理员批准"
+			case s.State == "Stopped":
+				detail = "Tailnet 已暂停"
+			case s.Hostname == "":
+				detail = "未加入 Tailnet"
+			default:
+				detail = "未连接 Tailnet"
+			}
+		}
+		quickRow(t, "Tailnet 本机节点", name, detail, "本机", online)
+	})
+
+	isOnline := func() bool {
+		sig.tailnetRev.Get()
+		return v.Model.Tailnet.State == "Running"
+	}
+
+	n.Show(isOnline, func() {
+		n.Text("对端").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.Padding(4, 12), style.Height(24), style.NoShrink(true))
+		peersFn := func() []tailnet.Peer {
+			sig.tailnetRev.Get()
+			return v.Model.Tailnet.Peers
+		}
+		n.Show(func() bool { return len(peersFn()) == 0 }, func() {
+			n.Text("没有可见对端").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Padding(6, 12), style.Height(32))
+		}, func() {
+			v.quickUI().peers = n.List(peersFn, func(p tailnet.Peer) string { return p.ID }, func(p tailnet.Peer, _ n.ListRow) {
+				name := p.Name
+				if name == "" {
+					name = p.Address
+				}
+				quickRow(t, "Tailnet 对端："+name, name, p.Address, quickPeerLatency(p, c.Now()), p.Online)
+			}).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Label("Tailnet 对端列表")
+			v.quickUI().peers.Key("peer-list")
+		})
+	})
 }

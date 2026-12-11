@@ -1,8 +1,12 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -17,16 +21,58 @@ type appUpdate struct {
 	automatic        bool
 	preview          markdown.Options
 	fitted, release  bool
+	snapSig          *n.Signal[updater.Snapshot]
+	automaticSig     *n.Signal[bool]
+	answeredSig      *n.Signal[int]
 }
 
 func newAppUpdate(model *app.Model, session updater.Session) *appUpdate {
-	return &appUpdate{model: model, session: session, prompt: -1, answered: -1}
+	var initial updater.Snapshot
+	if session != nil {
+		initial, _ = session.Current()
+	}
+	return &appUpdate{
+		model:        model,
+		session:      session,
+		prompt:       -1,
+		answered:     -1,
+		snapSig:      n.NewSignalFunc(initial, nil),
+		automaticSig: n.NewSignal(initial.Checked),
+		answeredSig:  n.NewSignal(-1),
+	}
+}
+
+func (w *appUpdate) applySnapshot(v updater.Snapshot) {
+	if w.prompt != v.Prompt {
+		w.prompt, w.automatic = v.Prompt, v.Checked
+		w.automaticSig.Set(v.Checked)
+	}
+	if !w.fitted || w.release != v.Release {
+		if w.session != nil {
+			if v.Release {
+				w.session.Fit(620, 440)
+			} else {
+				w.session.Fit(520, 220)
+			}
+		}
+		w.fitted, w.release = true, v.Release
+	}
+	w.snapSig.Set(v)
+}
+
+func (w *appUpdate) Sync() {
+	if w == nil || w.session == nil {
+		return
+	}
+	v, _ := w.session.Current()
+	w.applySnapshot(v)
 }
 
 func OpenAppUpdate(model *app.Model, session updater.Session) {
 	mygo.RunOnMain(func() {
 		w := newAppUpdate(model, session)
-		_, changed := session.Current()
+		snap, changed := session.Current()
+		w.applySnapshot(snap)
 		win := session.NewWindow(n.View(w.View))
 		// NewWindow owns cancellation, sizing and close behavior. Closing the
 		// window cancels the current network operation through that session.
@@ -36,8 +82,10 @@ func OpenAppUpdate(model *app.Model, session updater.Session) {
 				case <-session.Done():
 					return
 				case <-changed:
-					_, changed = session.Current()
-					win.Invalidate()
+					snap, changed = session.Current()
+					win.Update(func() {
+						w.applySnapshot(snap)
+					})
 				}
 			}
 		}()
@@ -55,75 +103,102 @@ func (w *appUpdate) respond(v updater.Snapshot, b updater.Button) {
 		return
 	}
 	w.answered = v.Prompt
+	w.answeredSig.Set(v.Prompt)
+	w.automatic = w.automaticSig.Peek()
 	w.session.Respond(v.Prompt, b.Action, w.automatic)
 }
 
-func (w *appUpdate) View(c *n.Context) {
-	v, _ := w.session.Current()
-	if w.prompt != v.Prompt {
-		w.prompt, w.automatic = v.Prompt, v.Checked
+func appUpdateButtonsKey(v updater.Snapshot, answered int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d:%d", v.Prompt, answered)
+	for _, btn := range v.Buttons {
+		fmt.Fprintf(&b, "|%s:%s:%t:%t:%t:%t", btn.Action, btn.Label, btn.Aside, btn.Default, btn.Cancel, btn.Disabled)
 	}
+	return b.String()
+}
+
+func (w *appUpdate) View() {
+	w.Sync()
 	p := w.model.Preferences.Normalized()
-	c.ReduceMotion(p.ReduceMotion)
-	t := applyAppearance(c, p)
-	for _, b := range v.Buttons {
-		if b.Cancel && c.Shortcut(0, n.KeyEscape) || b.Default && c.Shortcut(0, n.KeyEnter) {
-			w.respond(v, b)
+	t := applyAppearance(p)
+	w.preview.Theme = replyTheme(p)
+
+	n.Shortcut(0, n.KeyEscape, func() {
+		w.Sync()
+		v := w.snapSig.Peek()
+		for _, b := range v.Buttons {
+			if b.Cancel {
+				w.respond(v, b)
+				return
+			}
 		}
-	}
-	if !w.fitted || w.release != v.Release {
-		if v.Release {
-			w.session.Fit(620, 440)
-		} else {
-			w.session.Fit(520, 220)
+	})
+	n.Shortcut(0, n.KeyEnter, func() {
+		w.Sync()
+		v := w.snapSig.Peek()
+		for _, b := range v.Buttons {
+			if b.Default {
+				w.respond(v, b)
+				return
+			}
 		}
-		w.fitted, w.release = true, v.Release
-	}
-	n.Column(c).Fill().Background(t.Background).Padding(configurationDialogInset).Gap(16).Children(func() {
-		n.Scroll(c.Key("update-content")).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() {
-				n.Text(c, v.Title).FillWidth().FontSize(configurationTitleSize).FontWeight(400).FixedLineHeight(configurationTitleLine)
-				if v.Message != "" {
-					n.Text(c, v.Message).FillWidth().FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
-				}
-				if v.Bar {
-					n.Progress(c, v.Progress).FillWidth().Height(4).Margin(8, 0)
-				}
-				if v.Detail != "" {
-					n.Text(c, v.Detail).FillWidth().FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Selectable()
-				}
-				if v.NotesMarkdown != "" {
-					n.Column(c).FillWidth().Height(.5).Background(t.Border).Margin(8, 0)
-					w.preview.Theme = replyTheme(p)
-					markdown.View(c, v.NotesMarkdown, &w.preview).FillWidth()
-				}
+	})
+
+	notesMemo := n.NewMemo(func() string { return w.snapSig.Get().NotesMarkdown })
+
+	n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(configurationDialogInset), s.Gap(16)).Children(func() {
+		n.ScrollView().Key("update-content").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				n.Text(func() string { return w.snapSig.Get().Title }).Style(s.Width(s.Fill), s.FontSize(configurationTitleSize), s.FontWeight(400), s.FixedLineHeight(configurationTitleLine))
+				n.Show(func() bool { return w.snapSig.Get().Message != "" }, func() {
+					n.Text(func() string { return w.snapSig.Get().Message }).Style(s.Width(s.Fill), s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted))
+				})
+				n.Show(func() bool { return w.snapSig.Get().Bar }, func() {
+					n.ProgressBar(func() float64 { return w.snapSig.Get().Progress }).Style(s.Width(s.Fill), s.Height(4), s.Margin(8, 0))
+				})
+				n.Show(func() bool { return w.snapSig.Get().Detail != "" }, func() {
+					n.Text(func() string { return w.snapSig.Get().Detail }).Style(s.Width(s.Fill), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.TextColor(s.Palette.TextMuted)).Selectable()
+				})
+				n.Show(func() bool { return notesMemo.Get() != "" }, func() {
+					n.Column().Style(s.Width(s.Fill), s.Height(.5), s.Background(s.Palette.Border), s.Margin(8, 0))
+					markdown.View(notesMemo, &w.preview).Style(s.Width(s.Fill))
+				})
 			})
 		})
-		if v.Checkbox {
-			configurationCheckbox(c, &w.automatic, "自动下载更新", n.Font{Family: t.Font, Size: configurationValueSize})
-		}
-		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-			buttons := func(aside bool) {
-				for _, b := range v.Buttons {
-					if b.Aside != aside {
-						continue
-					}
-					var e n.Element
-					if b.Default {
-						e = controlFeedback(c, n.PrimaryButton(c.Key(string(b.Action)), b.Label).Radius(6), 6, true).
-							Height(configurationControlHeight).Padding(0, 12).FontSize(configurationValueSize).MinWidth(64).
-							Label("App 更新：" + b.Label).Disabled(b.Disabled || w.answered == v.Prompt)
-					} else {
-						e = configurationAction(c.Key(string(b.Action)), b.Label).Label("App 更新：" + b.Label).Disabled(b.Disabled || w.answered == v.Prompt).MinWidth(64).Justify(n.Center)
-					}
-					if e.Clicked() {
-						w.respond(v, b)
+		n.Show(func() bool { return w.snapSig.Get().Checkbox }, func() {
+			configurationCheckbox(w.automaticSig, "自动下载更新", n.Font{Family: t.Font, Size: configurationValueSize}).OnChange(func() {
+				w.automatic = w.automaticSig.Peek()
+			})
+		})
+		n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			n.DynamicOn(func() string {
+				return appUpdateButtonsKey(w.snapSig.Get(), w.answeredSig.Get())
+			}, func(_ string) {
+				v := w.snapSig.Peek()
+				answered := w.answeredSig.Peek()
+				buttons := func(aside bool) {
+					for _, b := range v.Buttons {
+						b := b
+						if b.Aside != aside {
+							continue
+						}
+						var e n.Element
+						if b.Default {
+							e = controlFeedback(n.PrimaryButton(b.Label).Key(string(b.Action)).Style(s.Radius(6)), 6, true).
+								Style(s.Height(configurationControlHeight), s.Padding(0, 12), s.FontSize(configurationValueSize), s.MinWidth(64)).
+								Label("App 更新：" + b.Label).Disabled(b.Disabled || answered == v.Prompt)
+						} else {
+							e = configurationAction(b.Label).Key(string(b.Action)).Label("App 更新："+b.Label).Disabled(b.Disabled || answered == v.Prompt).Style(s.MinWidth(64), s.Justify(s.Center))
+						}
+						e.OnClick(func() {
+							w.respond(v, b)
+						})
 					}
 				}
-			}
-			buttons(true)
-			n.Spacer(c).Grow(1)
-			buttons(false)
+				buttons(true)
+				n.Spacer().Style(s.Grow(1))
+				buttons(false)
+			})
 		})
 	})
 }

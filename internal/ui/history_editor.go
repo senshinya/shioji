@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -32,7 +33,41 @@ const (
 	userMessageLeading  = 24
 )
 
-func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
+type historyUserMessageState struct {
+	natural    *n.Signal[float32]
+	heightAnim *n.Animated
+	wasEditing bool
+	until      time.Time
+	flowing    bool
+	fit        n.Point
+}
+
+type historyUserMessageStateKey struct {
+	view *View
+	id   string
+}
+
+var historyUserMessageStates = map[historyUserMessageStateKey]*historyUserMessageState{}
+
+func (v *View) historyUserMessageStateFor(id string) *historyUserMessageState {
+	sk := historyUserMessageStateKey{view: v, id: id}
+	if st := historyUserMessageStates[sk]; st != nil {
+		return st
+	}
+	if len(historyUserMessageStates) > 128 {
+		clear(historyUserMessageStates)
+	}
+	st := &historyUserMessageState{
+		natural:    n.NewSignal(float32(0)),
+		heightAnim: n.NewAnimated(0, n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase}),
+		flowing:    true,
+	}
+	historyUserMessageStates[sk] = st
+	return st
+}
+
+func (v *View) historyUserMessage(t *n.Theme, item domain.Item) {
+	c := n.Current()
 	m := v.Model
 	editing := m.HistoryEdits[m.SessionID].ItemID == item.ID
 	preview := v.historyExit != nil && v.historyExit.in.Restart && v.historyExit.in.SessionID == m.SessionID && v.historyExit.in.ItemID == item.ID
@@ -45,78 +80,93 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 		item.Status = "dispatching"
 		editing = false
 	}
-	frame := n.Column(c.Key("user-message:" + item.ID)).FillWidth().Label("用户消息")
-	natural := n.Local(frame, "height", func() float32 { return 0 })
-	type historyEditMorph struct {
-		wasEditing bool
-		until      time.Time
-		flowing    bool
-	}
-	editMorph := n.Local(frame, "edit-morph", func() historyEditMorph { return historyEditMorph{} })
+	frame := n.Column().Key("user-message:" + item.ID).Style(s.Width(s.Fill)).Label("用户消息")
+	st := v.historyUserMessageStateFor(item.ID)
 	if editing {
-		editMorph.wasEditing = true
-	} else if editMorph.wasEditing {
-		editMorph.wasEditing = false
+		st.wasEditing = true
+	} else if st.wasEditing {
+		st.wasEditing = false
 		if !v.reduceMotion {
-			editMorph.until = c.Now().Add(280 * time.Millisecond)
+			st.until = c.Now().Add(280 * time.Millisecond)
 		}
 	}
-	morphing := editing || (!v.reduceMotion && c.Now().Before(editMorph.until))
-	if editMorph.flowing && morphing {
+	morphing := editing || (!v.reduceMotion && c.Now().Before(st.until))
+	if st.flowing && morphing {
 		if lb := frame.LayoutBounds(); lb.H > 0 {
-			*natural = lb.H
-			frame.Jump("height", lb.H)
+			st.natural.Set(lb.H)
+			st.heightAnim.Jump(lb.H)
 		}
 	}
-	shown := *natural
-	pinHeight := morphing || (shown > 0 && !frame.Settled("height"))
+	pinHeight := morphing || (st.natural.Peek() > 0 && !st.heightAnim.Settled())
 	if !pinHeight {
-		editMorph.flowing = true
+		st.flowing = true
 	} else {
-		editMorph.flowing = false
-		if shown > 0 {
+		st.flowing = false
+		if nat := st.natural.Peek(); nat > 0 {
 			if v.reduceMotion {
-				frame.Jump("height", shown)
+				st.heightAnim.Jump(nat)
 			} else {
-				shown = frame.AnimateTo("height", shown, n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+				st.heightAnim.Animate(nat, n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase})
 			}
-			frame.Height(shown)
 		}
-		// Ordinary sends lift their bubble from the composer. Clip only the local
-		// editor resize, otherwise that existing flight is cut off at this row.
-		if editing || math.Abs(float64(shown-*natural)) > .5 {
-			frame.Clip()
-		}
+		frame.Style(
+			s.Height(func() s.Length {
+				if st.natural.Get() <= 0 {
+					return s.Auto
+				}
+				return s.Px(st.heightAnim.Get())
+			}),
+			s.Dynamic(func() s.Attr {
+				// Ordinary sends lift their bubble from the composer. Clip only the local
+				// editor resize, otherwise that existing flight is cut off at this row.
+				if editing || math.Abs(float64(st.heightAnim.Get()-st.natural.Get())) > .5 {
+					return s.Overflow(s.Clip)
+				}
+				return s.Of()
+			}),
+		)
 	}
 	frame.Children(func() {
-		row := n.Column(c.Key("user-content")).FillWidth().AlignItems(n.End).Gap(4)
-		if pinHeight && *natural > 0 {
-			row.Absolute().Left(0).Right(0).Top(0)
+		row := n.Column().Key("user-content").Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4))
+		if pinHeight {
+			row.Style(s.Dynamic(func() s.Attr {
+				if st.natural.Get() > 0 {
+					return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0))
+				}
+				return s.Of()
+			}))
 		}
-		invalidate := c.Services().Invalidate
 		row.DrawOver(func(_ *n.Painter, r n.Rect) {
-			if math.Abs(float64(*natural-r.H)) > .5 {
-				*natural = r.H
+			if math.Abs(float64(st.natural.Peek()-r.H)) > .5 {
+				st.natural.Set(r.H)
 				if pinHeight {
-					invalidate()
+					if v.reduceMotion {
+						st.heightAnim.Jump(r.H)
+					} else {
+						st.heightAnim.Animate(r.H, n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+					}
 				}
 			}
 		})
 		rowIndex := v.currentTranscriptRow
 		// Preserve the message anchor unless an expanded editor would fall
 		// behind the independent dock, including after a window resize.
-		if editing && *natural > 0 {
-			_, height := c.Size()
-			fit := n.Local(frame, "fit", func() n.Point { return n.Point{} })
-			if fit.X != *natural || fit.Y != height {
-				*fit = n.Point{X: *natural, Y: height}
-				limit := max(float32(80), height-v.dockHeight-32-*natural)
+		if editing {
+			winSize := c.Size()
+			n.Watch(func() n.Point {
+				return n.Point{X: st.natural.Get(), Y: winSize.Get().Height}
+			}, func(cur, _ n.Point) {
+				if cur.X <= 0 || cur == st.fit {
+					return
+				}
+				st.fit = cur
+				limit := max(float32(80), cur.Y-v.dockHeight-32-cur.X)
 				if frame.LayoutBounds().Y > limit {
 					if state := v.lists[m.SessionID]; state != nil {
-						state.ScrollToRow(rowIndex, limit, motionAnimation(c, 280*time.Millisecond))
+						state.ScrollToRow(rowIndex, limit, motionAnimation(280*time.Millisecond))
 					}
 				}
-			}
+			})
 		}
 		begin := func() {
 			v.beginHistoryEdit(item)
@@ -130,87 +180,93 @@ func (v *View) historyUserMessage(c *n.Context, t *n.Theme, item domain.Item) {
 			if state := v.lists[m.SessionID]; state != nil {
 				state.KeepRow(rowIndex, frame.LayoutBounds().Y)
 			}
+			v.Sync()
 		}
 		row.Children(func() {
 			if editing {
-				v.historyEditor(c, t, item, cancel)
+				v.historyEditor(t, item, cancel)
 				return
 			}
 			_, _, goal := goalTagRange(item.Text)
-			bubble := n.Column(c.Key("user-surface:"+item.ID)).MaxWidth(676).Padding(userMessagePaddingY, userMessagePaddingX).Gap(8).Background(userBubble(t)).Radius(14).Label("用户消息气泡").Children(func() {
-				v.sentQuoteCards(c, t, item)
+			bubble := n.Column().Key("user-surface:"+item.ID).Style(s.MaxWidth(676), s.Padding(userMessagePaddingY, userMessagePaddingX), s.Gap(8), s.Background(colorUserBubble), s.Radius(14)).Label("用户消息气泡").Children(func() {
+				v.sentQuoteCards(t, item)
 				if item.Kind == "command" {
-					v.commandTagBody(c, item)
+					v.commandTagBody(item)
 				} else if goal || len(item.Skills) > 0 || hasInlineFiles(item.Attachments) {
-					v.messageReferenceBody(c, t, item)
+					v.messageReferenceBody(t, item)
 				} else if item.Text != "" {
-					text := n.RichText(c).FontSize(userMessageFontSize).FixedLineHeight(userMessageLeading).Selectable()
-					text.Children(func() { v.userMessageLinks(c, item.Text) })
-					v.decoratePlainFind(c, text, item, nil)
+					text := n.RichText(func() {}).Style(s.FontSize(userMessageFontSize), s.FixedLineHeight(userMessageLeading)).Selectable()
+					text.Children(func() { v.userMessageLinks(item.Text) })
+					v.decoratePlainFind(text, item, nil)
 				}
-				v.historyAttachments(c, t, item)
+				v.historyAttachments(t, item)
 			})
 			if item.Kind == "user" && item.Status == "failed" {
-				bubble.Border(1, t.Danger.Alpha(0.28)).Opacity(0.78)
+				bubble.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)), n.LiveOpacity(float32(0.78)))
 			}
 			if v.motionForInput(item.ID) == nil {
 				if morphing {
-					bubble.Transition(n.ElementTransition{Position: true, Size: true, Colors: true, Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+					bubble.Style(n.Animate(&n.Transition{
+						Animation: n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase},
+						Position:  true,
+						Size:      true,
+						Colors:    true,
+					}))
 				} else {
 					// Keep the shared user-surface transition record registered so
 					// entering inline edit still morphs from this bubble, without
 					// stacking a 280ms Position+Size ease on top of conversation-pane's
 					// sidebar transition.
-					bubble.Transition(n.ElementTransition{Colors: true, Duration: -1})
+					bubble.Style(n.Animate(&n.Transition{
+						Animation: n.Animation{Duration: -1},
+						Colors:    true,
+					}))
 				}
 			}
 			if item.Kind == "user" {
 				editDisabled := preview || v.historyBusy[m.SessionID] || m.Details[m.SessionID].EditItemRestriction(item, m.RunReadiness().Capabilities) != ""
 				bubble.ContextMenu(func(menu *n.Menu) {
-					if menu.Item("修改并重新开始").Disabled(editDisabled).Chosen() {
+					menu.Item("修改并重新开始").Disabled(editDisabled).OnClick(func() {
 						begin()
-					}
+					})
 				})
 			}
-			v.sentMessageBubble(c, t, bubble, item)
-			v.historyMessageActions(c, t, item, preview, begin)
+			v.sentMessageBubble(t, bubble, item)
+			v.historyMessageActions(t, item, preview, begin)
 		})
 	})
 }
 
-func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item, preview bool, begin func()) {
-	actions := n.Row(c.Key("user-actions:" + item.ID)).Gap(messageFooterGap).Height(24).AlignItems(n.Center).Unselectable().Label("用户消息操作")
+func (v *View) historyMessageActions(t *n.Theme, item domain.Item, preview bool, begin func()) {
+	c := n.Current()
+	actions := n.Row().Key("user-actions:"+item.ID).Style(s.Gap(messageFooterGap), s.Height(24), s.Align(s.Center)).Unselectable().Label("用户消息操作")
 	if motion := v.motionForInput(item.ID); motion != nil && (motion.queued || motion.steer || motion.fromNotice) && motion.source.W > 0 && !c.Preferences().ReduceMotion {
 		// The action row stays in flow, but becomes visible only as the
 		// lifted bubble approaches its final position.
-		alpha := min(1, max(0, (motion.progress(c)-.84)/.16))
-		if alpha == 0 {
-			actions.Invisible()
-		} else {
-			actions.Opacity(alpha)
+		alphaSig := n.NewSignal(min(1, max(0, (motion.progress()-.84)/.16)))
+		if alphaSig.Peek() < 1 {
+			n.OnFrame(func(_ n.Frame) bool {
+				a := min(1, max(0, (motion.progress()-.84)/.16))
+				alphaSig.Set(a)
+				return a < 1
+			})
 		}
+		actions.Style(
+			s.Invisible(func() bool { return alphaSig.Get() == 0 }),
+			n.LiveOpacity(alphaSig.Get),
+		)
 	}
 	actions.Children(func() {
 		font := n.Font{Family: t.Font, Size: 11, Weight: 400}
 		status := v.presentedInputStatus(item)
-		slot := n.Row(c.Key("sending")).Height(24).AlignItems(n.Center)
-		retained := n.Local(slot, "caption", func() string { return status })
-		target := float32(0)
 		if status != "" {
-			*retained, target = status, 1
-		}
-		alpha := slot.AnimateTo("presence", target, motionAnimation(c, 120*time.Millisecond))
-		if alpha == 0 {
-			slot.Hidden(true)
-		} else {
-			// Keep its width until the fade ends so the native exit cannot
-			// paint the old caption over the adjacent edit and copy controls.
-			slot.Opacity(alpha).Children(func() {
-				ink := t.TextMuted
-				if *retained == "未送达" {
-					ink = t.Danger
+			slot := n.Row().Key("sending").Style(s.Height(24), s.Align(s.Center), fadeStyle(120*time.Millisecond))
+			slot.Children(func() {
+				ink := s.Palette.TextMuted
+				if status == "未送达" {
+					ink = s.Palette.Danger
 				}
-				n.Text(c, *retained).FontSize(11).FixedLineHeight(20).TextColor(ink)
+				n.Text(status).Style(s.FontSize(11), s.FixedLineHeight(20), s.TextColor(ink))
 			})
 		}
 		if item.Kind == "user" {
@@ -219,27 +275,46 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 			if reason != "" {
 				tooltip = reason
 			}
-			edit := n.ButtonBase(c.Key("edit")).Size(messageFooterActionWidth, 24).Justify(n.Start).Label("修改并重新开始").Tooltip(tooltip).Disabled(preview || v.historyBusy[v.Model.SessionID] || reason != "")
-			color := textHoverColor(c, edit, t.TextMuted)
-			edit.Children(func() { inlineSymbol(c, footerEditIcon, "消息", font, 14, color) })
-			if edit.Clicked() {
+			edit := n.ButtonBase().Key("edit").Style(s.Width(messageFooterActionWidth), s.Height(24), s.Justify(s.Start), textHoverStyle(s.Palette.TextMuted)).Label("修改并重新开始").Tooltip(tooltip).Disabled(preview || v.historyBusy[v.Model.SessionID] || reason != "")
+			edit.Children(func() {
+				inlineSymbol(footerEditIcon, "消息", font, 14, s.Palette.TextMuted).Style(textHoverStyle(s.Palette.TextMuted))
+			})
+			edit.OnClick(func() {
 				begin()
+			})
+		}
+		copied := n.NewSignal(false)
+		var cancelCopy func()
+		n.OnCleanup(func() {
+			if cancelCopy != nil {
+				cancelCopy()
 			}
-		}
-		copy := n.ButtonBase(c.Key("copy")).Size(messageFooterActionWidth, 24).Justify(n.Start).Label("复制消息").Tooltip("复制消息")
-		until := n.Local(copy, "copied-until", func() time.Time { return time.Time{} })
-		if copy.Clicked() {
+		})
+		copyBtn := n.ButtonBase().Key("copy").Style(s.Width(messageFooterActionWidth), s.Height(24), s.Justify(s.Start)).Label("复制消息").Tooltip(func() string {
+			if copied.Get() {
+				return "已复制"
+			}
+			return "复制消息"
+		})
+		copyBtn.OnClick(func() {
 			c.WriteClipboard(v.messageCopyText(item))
-			*until = c.Now().Add(2 * time.Second)
-		}
-		glyph, label := footerCopyIcon, "复制消息"
-		if c.Now().Before(*until) {
-			glyph, label = footerCheckIcon, "已复制"
-			c.After(until.Sub(c.Now()))
-		}
-		color := textHoverColor(c, copy, t.TextMuted)
-		copy.Tooltip(label).Children(func() {
-			inlineSymbol(c.Key(label), glyph, "消息", font, 14, color).Label(label).Transition(fadeMotion(c, 120*time.Millisecond))
+			copied.Set(true)
+			if cancelCopy != nil {
+				cancelCopy()
+			}
+			cancelCopy = c.After(2*time.Second, func() {
+				cancelCopy = nil
+				copied.Set(false)
+			})
+		})
+		copyBtn.Children(func() {
+			n.DynamicOn(copied.Get, func(isCopied bool) {
+				glyph, label := footerCopyIcon, "复制消息"
+				if isCopied {
+					glyph, label = footerCheckIcon, "已复制"
+				}
+				inlineSymbol(glyph, "消息", font, 14, s.Palette.TextMuted).Style(textHoverStyle(s.Palette.TextMuted), fadeStyle(120*time.Millisecond)).Label(label)
+			})
 		})
 		stamp, exact := "—", "发送时间未知"
 		if item.SentAt != nil {
@@ -249,54 +324,51 @@ func (v *View) historyMessageActions(c *n.Context, t *n.Theme, item domain.Item,
 		if preview {
 			exact += " · 等待提交确认"
 		}
-		width, _ := c.MeasureText(0, n.Span{Text: "00:00", Font: t.Font, Size: 11, Weight: 400, Features: "tnum"})
-		clock := n.Row(c.Key("sent-at")).Width(width).Height(20).Gap(0).Justify(n.End).Clip().Label("发送时间：" + stamp).Tooltip(exact)
-		shown := n.Local(clock, "value", func() string {
-			// The accepted input has a new item ID. Seed its first painted frame
-			// from the preview so the native digit transition can cross that boundary.
-			if motion := v.historyExit; motion != nil && motion.in.Restart && motion.in.SessionID == v.Model.SessionID && item.ID == "input:"+motion.in.OperationID && motion.item.SentAt != nil {
-				return motion.item.SentAt.Local().Format("15:04")
-			}
-			return stamp
-		})
-		value := *shown
-		if c.Preferences().ReduceMotion {
-			value = stamp
-		}
-		if *shown != stamp {
-			*shown = stamp
-			c.AnimationFrame()
-		}
-		animation := motionAnimation(c, 240*time.Millisecond)
+		width := n.ShapeText("00:00", s.Of(s.Font(t.Font), s.FontSize(11), s.FontWeight(400), s.FontFeatures("tnum")), 0).Width
+		clock := n.Row().Key("sent-at").Style(s.Width(width), s.Height(20), s.Gap(0), s.Justify(s.End), s.Overflow(s.Clip)).Label("发送时间：" + stamp).Tooltip(exact)
+		animation := motionAnimation(240 * time.Millisecond)
 		clock.Children(func() {
-			for i, digit := range value {
-				text := n.Text(c.Key(i), string(digit)).FontFeatures("tnum").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+			for i, digit := range stamp {
+				text := n.Text(string(digit)).Key(i).Style(s.FontFeatures("tnum"), s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 				if digit != ':' && !c.Preferences().ReduceMotion {
-					text.ContentTransition(n.ContentTransition{Numeric: true, Animation: &animation})
+					text.ContentTransition(n.ContentTransition{Numeric: true, Animation: animation})
 				}
 			}
 		})
 	})
 }
 
-func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item, cancel func()) {
+var historyEditorBg = s.LightDark(s.Palette.Background, s.Palette.Surface)
+
+func (v *View) historyEditor(t *n.Theme, item domain.Item, cancel func()) {
 	m, sid := v.Model, v.Model.SessionID
 	key := m.HistoryDraftKey()
-	binding := v.composerDocument(c, key)
+	binding := v.composerDocument(key)
 	edit := m.HistoryEdits[sid]
 	exiting := v.historyExit != nil && v.historyExit.in.SessionID == sid
 	locked := edit.OperationID != "" || exiting
-	bg := t.Background
-	if t.Dark {
-		bg = t.Surface
-	}
 	// Keep the bubble's content inset while its surface widens: the editor's
 	// one-pixel border must not steal text width or move its first baseline.
-	panel := n.Column(c.Key("user-surface:"+item.ID)).FillWidth().MaxWidth(676).Padding(11, 15).Gap(10).Radius(14).Background(bg).Border(1, t.Border).Label("历史消息编辑器").Transition(n.ElementTransition{Position: true, Size: true, Colors: true, Duration: 280 * time.Millisecond, Ease: composerDescentEase})
+	panel := n.Column().Key("user-surface:"+item.ID).Style(
+		s.Width(s.Fill),
+		s.MaxWidth(676),
+		s.Padding(11, 15),
+		s.Gap(10),
+		s.Radius(14),
+		s.Background(historyEditorBg),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		n.Animate(&n.Transition{
+			Animation: n.Animation{Duration: 280 * time.Millisecond, Ease: composerDescentEase},
+			Position:  true,
+			Size:      true,
+			Colors:    true,
+		}),
+	).Label("历史消息编辑器")
 	panel.Children(func() {
 		if !locked {
-			v.remoteAttachmentsPanel(c, t, key)
-			v.draftAttachmentStripFor(c, t, key, 10)
+			v.remoteAttachmentsPanel(t, key)
+			v.draftAttachmentStripFor(t, key, 10)
 		} else {
 			preview := item
 			preview.Skills = nil
@@ -304,9 +376,24 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item, cancel 
 			for _, a := range m.Attachments[key] {
 				preview.Attachments = append(preview.Attachments, a.Attachment)
 			}
-			v.historyAttachments(c, t, preview)
+			v.historyAttachments(t, preview)
 		}
-		options := richtext.EditorOptions{Label: "编辑历史消息", Font: n.Font{Family: t.Font, Size: 14, Weight: 400}, ReadOnly: locked, PlainText: true, NoMarkdown: true, MaxLines: 12, LineHeight: 24, Theme: &richtext.Theme{Selection: editorSelection(t)}}
+		options := richtext.EditorOptions{
+			Label:           "编辑历史消息",
+			Font:            t.Font,
+			FontSize:        14,
+			LineHeight:      24.0 / 14,
+			ExactLineHeight: true,
+			ReadOnly:        locked,
+			PlainText:       true,
+			NoMarkdown:      true,
+			MaxLines:        12,
+			Theme:           &richtext.Theme{Selection: editorSelection(t)},
+		}
+		options.OnChange = func() {
+			v.publishComposer(key, binding)
+			v.Sync()
+		}
 		options.OnKey = func(keyCode n.Key, mods n.Modifiers) bool {
 			v.publishComposer(key, binding)
 			if locked {
@@ -328,29 +415,31 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item, cancel 
 		if !locked {
 			options.OnPaste = func(text string) bool { return v.pasteAttachments(key, text) }
 		}
-		input := composerInput{Element: richtext.EditorBase(c.Key("text"), binding.doc, options).FillWidth().MinHeight(24).MaxHeight(320), binding: binding}
+		input := composerInput{
+			Element: richtext.EditorBase(binding.doc, options).Key("text").Style(s.Width(s.Fill), s.MinHeight(24), s.MaxHeight(320)),
+			binding: binding,
+		}
 		if v.historyFocus == item.ID {
 			input.Focus()
 			binding.doc.SetSelection(binding.doc.Text().Len(), binding.doc.Text().Len())
 			v.historyFocus = ""
 		}
-		input.Changed()
 		v.publishComposer(key, binding)
 		if !locked {
-			v.diffCommentInputHover(c, t, input)
-			v.syncMention(c, input, binding.doc.Text().String())
-			v.mentionPopup(c, t, panel, input)
+			v.diffCommentInputHover(t, input)
+			v.syncMention(input, binding.doc.Text().String())
+			v.mentionPopup(t, panel, input)
 		}
 
-		n.Row(c).AlignSelf(n.Stretch).Margin(0, -4, 0, 0).Gap(messageFooterGap).AlignItems(n.Center).Children(func() {
-			n.Spacer(c).Grow(1)
+		n.Row().Style(s.AlignSelf(s.Stretch), s.Margin(0, -4, 0, 0), s.Gap(messageFooterGap), s.Align(s.Center)).Children(func() {
+			n.Spacer().Style(s.Grow(1))
 			cancelText := "取消"
 			if edit.OperationID != "" {
 				cancelText = "关闭编辑"
 			}
-			if ghost(c, cancelText).Height(28).FontSize(12).Label("取消历史编辑").Disabled(exiting || v.historyBusy[sid]).Clicked() {
+			ghost(cancelText).Style(s.Height(28), s.FontSize(12)).Label("取消历史编辑").Disabled(exiting || v.historyBusy[sid]).OnClick(func() {
 				cancel()
-			}
+			})
 			label := "保存并重新开始"
 			disabled := !v.historyReady(m.Details[sid].Session) || !m.HasDraftContent(key) || v.preparingAttachments(key)
 			if edit.OperationID != "" {
@@ -365,27 +454,34 @@ func (v *View) historyEditor(c *n.Context, t *n.Theme, item domain.Item, cancel 
 			if edit.OperationID == "" && referenceErr != nil {
 				disabled = true
 			}
-			fill := t.Accent
+			fill := s.Palette.Accent
 			if disabled {
-				fill = subtle(t)
+				fill = colorSubtle
 			}
 			tip := label
 			if referenceErr != nil && edit.OperationID == "" {
 				tip = referenceErr.Error()
 			}
-			confirmBtn := controlFeedback(c, n.ButtonBase(c), 14, true).Size(28, 28).Radius(14).TextColor(t.AccentText).Label(label).Tooltip(tip).Disabled(disabled)
-			confirmBtn.Background(confirmBtn.AnimateColor("history-confirm-fill", fill, nonMotionAnimation(c, 140*time.Millisecond))).Children(func() {
-				n.Icon(c, historyReturnIcon).Size(28.0*14/24, 28.0*14/24)
+			confirmBtn := controlFeedback(n.ButtonBase(), 14, true).Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(14),
+				s.Background(fill),
+				s.TextColor(s.Palette.AccentText),
+				n.Animate(&n.Transition{Animation: nonMotionAnimation(140 * time.Millisecond), Colors: true}),
+			).Label(label).Tooltip(tip).Disabled(disabled)
+			confirmBtn.Children(func() {
+				n.Icon(historyReturnIcon).Style(s.Width(28.0*14/24), s.Height(28.0*14/24))
 			})
-			if confirmBtn.Clicked() {
+			confirmBtn.OnClick(func() {
 				v.collectBindings()
 				v.restartHistory()
-			}
+			})
 		})
 	})
 }
 
-func (v *View) historyAttachments(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) historyAttachments(t *n.Theme, item domain.Item) {
 	regular := false
 	for _, a := range item.Attachments {
 		regular = regular || !a.InlineReference()
@@ -393,37 +489,40 @@ func (v *View) historyAttachments(c *n.Context, t *n.Theme, item domain.Item) {
 	if !regular {
 		return
 	}
-	n.Row(c).Wrap().Gap(8).Children(func() {
+	n.Row().Style(s.Wrap(true), s.Gap(8)).Children(func() {
 		for _, a := range item.Attachments {
 			if a.InlineReference() {
 				continue
 			}
-			var source n.Rect
-			button := control(c.Key(a.ID)).Height(64).MaxWidth(220).Padding(6, 8).Radius(7).Background(codeSurface(t)).Label("预览附件：" + a.Name).Children(func() {
-				source = v.historyAttachmentContents(c, t, a, v.Model.WorkspaceID).Bounds()
+			att := a
+			var thumb n.Element
+			button := control().Key("att:"+att.ID).Style(s.Height(64), s.MaxWidth(220), s.Padding(6, 8), s.Radius(7), s.Background(colorCodeSurface)).Label("预览附件：" + att.Name)
+			button.Children(func() {
+				thumb = v.historyAttachmentContents(t, att, v.Model.WorkspaceID)
 			})
-			if button.Clicked() {
+			button.OnClick(func() {
+				source := thumb.Bounds()
 				origin := attachmentPreviewOrigin{Radius: 5}
-				if !strings.HasPrefix(a.MIME, "image/") {
+				if !strings.HasPrefix(att.MIME, "image/") {
 					source = button.Bounds()
 					theme, workspace := *t, v.Model.WorkspaceID
-					origin = attachmentPreviewOrigin{Surface: codeSurface(t), Radius: 7, Content: func(c *n.Context) {
-						n.Column(c).Fill().Padding(6, 8).Children(func() { v.historyAttachmentContents(c, &theme, a, workspace) })
+					origin = attachmentPreviewOrigin{Surface: codeSurface(t), Radius: 7, Content: func() {
+						n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, 8)).Children(func() { v.historyAttachmentContents(&theme, att, workspace) })
 					}}
 				}
-				v.openAttachment(a, v.Model.WorkspaceID, source, origin)
-			}
+				v.openAttachment(att, v.Model.WorkspaceID, source, origin)
+			})
 		}
 	})
 }
 
-func (v *View) historyAttachmentContents(c *n.Context, t *n.Theme, a domain.Attachment, workspace string) n.Element {
+func (v *View) historyAttachmentContents(t *n.Theme, a domain.Attachment, workspace string) n.Element {
 	var thumbnail n.Element
-	n.Row(c).Gap(8).AlignItems(n.Center).Children(func() {
-		thumbnail = v.attachmentThumbnail(c, t, a, workspace, 48)
-		n.Column(c).Gap(3).Children(func() {
-			n.Text(c, a.Name).FontSize(12).SingleLine().MaxWidth(140)
-			n.Text(c, attachmentSize(a.Size)).FontSize(11).TextColor(t.TextMuted)
+	n.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		thumbnail = v.attachmentThumbnail(t, a, workspace, 48)
+		n.Column().Style(s.Gap(3)).Children(func() {
+			n.Text(a.Name).Style(s.FontSize(12), s.SingleLine(true), s.MaxWidth(140))
+			n.Text(attachmentSize(a.Size)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 	return thumbnail

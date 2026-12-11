@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -18,15 +19,17 @@ var fileItemIcon = svg("M5 3h6l4 4v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 
 var openExternalIcon = svg("M11 4h5v5M16 4l-7 7M14 11v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4")
 
 type workspaceFilesState struct {
-	Root         string
-	Expanded     map[string]bool
-	Dirs         map[string][]protocol.WorkspaceFileEntry
-	LoadingDirs  map[string]bool
-	Error        string
-	Filter       string
-	ShowHidden   bool
-	List         n.ListState
-	ViewerScroll n.ScrollState
+	rev             *n.Signal[uint64]
+	filterSig       *n.Signal[string]
+	commentDraftSig *n.Signal[string]
+
+	Root        string
+	Expanded    map[string]bool
+	Dirs        map[string][]protocol.WorkspaceFileEntry
+	LoadingDirs map[string]bool
+	Error       string
+	Filter      string
+	ShowHidden  bool
 
 	SelectedPath  string
 	ViewerContent *protocol.WorkspaceFileContent
@@ -34,7 +37,6 @@ type workspaceFilesState struct {
 	ViewerError   string
 	ViewerRequest uint64
 	DirGeneration uint64
-	ViewerList    n.ListState
 	cachedSource  string
 	cachedLines   []string
 
@@ -43,6 +45,32 @@ type workspaceFilesState struct {
 	SelectEndLine   int
 	CommentOpen     bool
 	CommentDraft    string
+}
+
+func (fb *workspaceFilesState) signal() *n.Signal[uint64] {
+	if fb.rev == nil {
+		fb.rev = n.NewSignal(uint64(0))
+	}
+	return fb.rev
+}
+
+func (fb *workspaceFilesState) bump() {
+	sig := fb.signal()
+	sig.Set(sig.Peek() + 1)
+}
+
+func (fb *workspaceFilesState) filterSignal() *n.Signal[string] {
+	if fb.filterSig == nil {
+		fb.filterSig = n.NewSignal(fb.Filter)
+	}
+	return fb.filterSig
+}
+
+func (fb *workspaceFilesState) commentDraftSignal() *n.Signal[string] {
+	if fb.commentDraftSig == nil {
+		fb.commentDraftSig = n.NewSignal(fb.CommentDraft)
+	}
+	return fb.commentDraftSig
 }
 
 type workspaceFileRow struct {
@@ -83,6 +111,7 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 	if dir == "" {
 		fb.Error = ""
 	}
+	fb.bump()
 	wsID, sessID := m.WorkspaceID, m.SessionID
 	connID := m.WorkspaceConnection(wsID)
 	v.do(app.Job{
@@ -103,6 +132,8 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 				if dir == "" {
 					fb.Error = err.Error()
 				}
+				fb.bump()
+				v.bump(v.signals().inspectorRev)
 				return
 			}
 			var res protocol.WorkspaceFilesResult
@@ -110,6 +141,8 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 				if dir == "" {
 					fb.Error = decErr.Error()
 				}
+				fb.bump()
+				v.bump(v.signals().inspectorRev)
 				return
 			}
 			if res.Root != "" {
@@ -119,6 +152,8 @@ func (v *View) loadWorkspaceFilesDir(state *changesState, dir string, force bool
 			if dir == "" {
 				fb.Error = ""
 			}
+			fb.bump()
+			v.bump(v.signals().inspectorRev)
 		},
 	})
 }
@@ -132,17 +167,19 @@ func (v *View) openWorkspaceFileReadOnly(state *changesState, relPath string) {
 	fb.ViewerLoading = true
 	fb.ViewerError = ""
 	fb.ViewerContent = nil
-	fb.ViewerList = n.ListState{}
 	fb.cachedSource = ""
 	fb.cachedLines = nil
 	fb.SelectStartLine, fb.SelectEndLine = 0, 0
 	fb.CommentOpen = false
 	fb.CommentDraft = ""
+	fb.commentDraftSignal().Set("")
 	if v.Controller == nil || !m.Connected || m.WorkerMinor < protocol.WorkspaceFilesMinor || m.WorkspaceID == "" {
 		fb.ViewerLoading = false
 		fb.ViewerError = "当前未连接到所属设备执行服务"
+		fb.bump()
 		return
 	}
+	fb.bump()
 	wsID, sessID := m.WorkspaceID, m.SessionID
 	connID := m.WorkspaceConnection(wsID)
 	v.do(app.Job{
@@ -160,17 +197,20 @@ func (v *View) openWorkspaceFileReadOnly(state *changesState, relPath string) {
 			fb.ViewerLoading = false
 			if err != nil {
 				fb.ViewerError = err.Error()
+				fb.bump()
 				return
 			}
 			var content protocol.WorkspaceFileContent
 			if decErr := json.Unmarshal(body, &content); decErr != nil {
 				fb.ViewerError = decErr.Error()
+				fb.bump()
 				return
 			}
 			fb.ViewerContent = &content
 			fb.cachedSource = ""
 			fb.cachedLines = nil
 			fb.ViewerError = ""
+			fb.bump()
 		},
 	})
 }
@@ -249,247 +289,347 @@ func (v *View) insertWorkspaceFileLineComment(state *changesState, note string) 
 	}
 	fb.CommentOpen = false
 	fb.CommentDraft = ""
+	fb.commentDraftSignal().Set("")
 	fb.SelectStartLine, fb.SelectEndLine = 0, 0
 	v.focusComposer = true
+	fb.bump()
+	v.Sync()
 }
 
-func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState, width float32) {
+type workspaceFileViewerLine struct {
+	no   int
+	text string
+}
+
+func (v *View) workspaceFilesView(t *n.Theme, state *changesState, width float32) {
 	fb := state.filesBrowser()
 	v.loadWorkspaceFilesDir(state, "", false)
+	filterSig := fb.filterSignal()
+	commentDraftSig := fb.commentDraftSignal()
 
-	n.Box(c.Key("workspace-files-root")).Fill().Clip().Children(func() {
+	n.Box().Key("workspace-files-root").Style(style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
 		// Base layer: read-only workspace file tree (kept mounted underneath slide-in viewer).
-		n.Column(c.Key("workspace-files-tree")).Fill().Children(func() {
-			n.Row(c).FillWidth().Padding(4, 12, 6, 12).Gap(6).AlignItems(n.Center).Children(func() {
-				filterInput := n.TextInput(c.Key("files-filter"), &fb.Filter).
-					Grow(1).MinWidth(0).Height(26).Padding(0, 8).FontSize(12).
-					Radius(6).Background(t.Surface).Border(1, t.Border).
-					Placeholder("筛选文件名…").Label("筛选工作区文件")
-				fieldFeedback(c, filterInput)
-			})
-			if fb.Error != "" {
-				n.Text(c, fb.Error).Padding(8, 12).FontSize(12).TextColor(t.TextMuted)
-				return
-			}
-			rows := v.flattenWorkspaceFileRows(fb)
-			if len(rows) == 0 {
-				msg := "目录为空"
-				if fb.LoadingDirs[""] {
-					msg = "正在读取工作区文件…"
-				} else if fb.Filter != "" {
-					msg = "没有匹配的文件"
-				}
-				n.Text(c, msg).Padding(12, 12).FontSize(12).TextColor(t.TextMuted)
-				return
-			}
-			fb.List.Key = func(i int) any { return rows[i].Entry.Path }
-			n.List(c.Key("workspace-files-list"), &fb.List, len(rows), func(i int) {
-				row := rows[i]
-				entry := row.Entry
-				indent := float32(12 + row.Depth*14)
-				btn := control(c.Key("file-row:"+entry.Path), 5).
-					FillWidth().Height(26).Padding(0, 10, 0, indent).
-					AlignItems(n.Center).Gap(6).Label(entry.Path)
-				if !entry.IsDir && entry.Path == fb.SelectedPath {
-					btn.Background(t.SurfacePressed)
-				}
-				btn.Children(func() {
-					if entry.IsDir {
-						targetAngle := float32(0)
-						if fb.Expanded[entry.Path] {
-							targetAngle = 90
-						}
-						angle := btn.AnimateTo("tree-chev", targetAngle, motionAnimation(c, 180*time.Millisecond))
-						n.Icon(c, disclosureRight).Size(12, 12).Transform(n.Rotation(angle)).TextColor(t.TextMuted)
-						n.Icon(c, filesTreeIcon).Size(14, 14).TextColor(t.TextMuted)
-					} else {
-						n.Box(c).Width(12).Shrink(0)
-						n.Icon(c, fileItemIcon).Size(14, 14).TextColor(t.TextMuted)
-					}
-					n.Text(c, entry.Name).Grow(1).MinWidth(0).FontSize(12).FixedLineHeight(18).TextColor(t.Text).SingleLine().TooltipWhenTruncated(entry.Path)
-					if entry.GitStatus != "" {
-						n.Text(c, entry.GitStatus).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
-					}
+		n.Column().Key("workspace-files-tree").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Padding(4, 12, 6, 12), style.Gap(6), style.Align(style.Center)).Children(func() {
+				filterInput := n.TextInput(filterSig).Placeholder("筛选文件名…").OnChange(func() {
+					fb.Filter = filterSig.Peek()
+					fb.bump()
 				})
-				if btn.Clicked() {
-					if entry.IsDir {
-						fb.Expanded[entry.Path] = !fb.Expanded[entry.Path]
-						if fb.Expanded[entry.Path] {
-							v.loadWorkspaceFilesDir(state, entry.Path, false)
-						}
-					} else {
-						v.openWorkspaceFileReadOnly(state, entry.Path)
+				fieldFeedback(filterInput.Key("files-filter").Style(
+					style.Grow(1), style.MinWidth(0), style.Height(26), style.Padding(0, 8),
+					style.FontSize(12), style.Radius(6), style.Background(style.Palette.Surface),
+				).Label("筛选工作区文件"))
+			})
+			n.Show(func() bool {
+				fb.signal().Get()
+				return fb.Error != ""
+			}, func() {
+				n.Text(func() string {
+					fb.signal().Get()
+					return fb.Error
+				}).Style(style.Padding(8, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			})
+			n.Show(func() bool {
+				fb.signal().Get()
+				filterSig.Get()
+				return fb.Error == "" && len(v.flattenWorkspaceFileRows(fb)) == 0
+			}, func() {
+				n.Text(func() string {
+					fb.signal().Get()
+					q := filterSig.Get()
+					if fb.LoadingDirs[""] {
+						return "正在读取工作区文件…"
 					}
-				}
-			}).Fill()
+					if q != "" {
+						return "没有匹配的文件"
+					}
+					return "目录为空"
+				}).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			})
+			n.Show(func() bool {
+				fb.signal().Get()
+				filterSig.Get()
+				return fb.Error == "" && len(v.flattenWorkspaceFileRows(fb)) > 0
+			}, func() {
+				n.List(func() []workspaceFileRow {
+					fb.signal().Get()
+					filterSig.Get()
+					return v.flattenWorkspaceFileRows(fb)
+				}, func(r workspaceFileRow) string {
+					return r.Entry.Path
+				}, func(row workspaceFileRow, _ n.ListRow) {
+					entry := row.Entry
+					indent := float32(12 + row.Depth*14)
+					btn := control(5).Style(
+						style.Width(style.Fill), style.Height(26), style.Padding(0, 10, 0, indent),
+						style.Align(style.Center), style.Gap(6),
+						style.Dynamic(func() style.Attr {
+							fb.signal().Get()
+							if !entry.IsDir && entry.Path == fb.SelectedPath {
+								return style.Background(style.Palette.SurfacePressed)
+							}
+							return style.Of()
+						}),
+					).Label(entry.Path)
+					btn.Children(func() {
+						if entry.IsDir {
+							angle := n.AnimateTo(func() float32 {
+								fb.signal().Get()
+								if fb.Expanded[entry.Path] {
+									return 90
+								}
+								return 0
+							}, motionAnimation(180*time.Millisecond))
+							n.Icon(disclosureRight).Style(
+								style.Width(12), style.Height(12), style.TextColor(style.Palette.TextMuted),
+								style.Rotate(angle.Get),
+							)
+							n.Icon(filesTreeIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+						} else {
+							n.Box().Style(style.Width(12), style.NoShrink(true))
+							n.Icon(fileItemIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+						}
+						n.Text(entry.Name).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true)).TooltipTruncated()
+						if entry.GitStatus != "" {
+							n.Text(entry.GitStatus).Style(
+								style.Font(func() string {
+									v.signals().appearanceSig.Get()
+									return v.Model.Preferences.CodeFont
+								}),
+								style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted),
+							)
+						}
+					})
+					btn.OnClick(func() {
+						if entry.IsDir {
+							fb.Expanded[entry.Path] = !fb.Expanded[entry.Path]
+							if fb.Expanded[entry.Path] {
+								v.loadWorkspaceFilesDir(state, entry.Path, false)
+							}
+							fb.bump()
+						} else {
+							v.openWorkspaceFileReadOnly(state, entry.Path)
+						}
+					})
+				}).Key("workspace-files-list").Style(style.Width(style.Fill), style.Height(style.Fill))
+			})
 		})
 
 		// Slide-in read-only file viewer (strictly read-only; no edit mode).
-		if fb.SelectedPath != "" {
-			viewerTransition := n.ElementTransition{
-				Duration: motionAnimation(c, 260*time.Millisecond).Duration,
-				Ease:     n.EaseOut,
-				Enter:    &n.Motion{X: width, Opacity: 1},
-				Exit:     &n.Motion{X: width, Opacity: 1},
+		n.DynamicOn(func() string {
+			fb.signal().Get()
+			return fb.SelectedPath
+		}, func(selectedPath string) {
+			if selectedPath == "" {
+				return
 			}
-			if c.Preferences().ReduceMotion {
-				viewerTransition = fadeMotion(c, 60*time.Millisecond)
-			}
-			viewer := n.Column(c.Key("workspace-file-viewer:" + fb.SelectedPath)).
-				Absolute().Fill().Background(t.Background).Label("只读文件预览").
-				Transition(viewerTransition)
-			closing := false
+			viewerSlideStyle := style.Of(
+				style.Enter(style.X(width)),
+				style.Exit(style.X(width)),
+				n.Animate(&n.Transition{
+					Animation: motionAnimation(260 * time.Millisecond),
+					Position:  true,
+					Colors:    true,
+				}),
+			)
+			viewer := n.Column().Key("workspace-file-viewer:"+selectedPath).Style(
+				style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill),
+				style.Background(style.Palette.Background),
+				viewerSlideStyle,
+			).Label("只读文件预览")
 			viewer.Children(func() {
 				// Viewer header: Back + filename + Open-In picker + Read-only badge.
-				n.Row(c).FillWidth().Height(36).Shrink(0).Padding(0, 10, 0, 8).Gap(6).AlignItems(n.Center).Children(func() {
-					back := control(c.Key("files-back"), 5).Size(24, 26).Label("返回文件列表").Tooltip("返回文件列表").Children(func() {
-						n.Icon(c, disclosureRight).Size(14, 14).Transform(n.Rotation(180)).TextColor(t.TextMuted)
+				n.Row().Style(style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Padding(0, 10, 0, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
+					back := control(5).Style(style.Width(24), style.Height(26)).Label("返回文件列表").Tooltip("返回文件列表").Children(func() {
+						n.Icon(disclosureRight).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted), style.Rotate(180))
 					})
-					if back.Clicked() {
-						closing = true
-					}
-					n.Text(c, path.Base(fb.SelectedPath)).Grow(1).MinWidth(0).FontSize(12).FontWeight(500).SingleLine().TooltipWhenTruncated(fb.SelectedPath)
-					if fb.SelectStartLine > 0 {
-						commentBtn := control(c.Key("file-add-comment"), 5).Height(24).PaddingX(8).Label("添加行评论到输入框").Children(func() {
-							n.Text(c, "评论选中行").FontSize(11).TextColor(t.Text)
+					back.OnClick(func() {
+						fb.SelectedPath = ""
+						fb.CommentOpen = false
+						fb.SelectStartLine, fb.SelectEndLine = 0, 0
+						fb.bump()
+					})
+					n.Text(path.Base(selectedPath)).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.FontWeight(500), style.SingleLine(true)).TooltipTruncated()
+					n.Show(func() bool {
+						fb.signal().Get()
+						return fb.SelectStartLine > 0
+					}, func() {
+						commentBtn := control(5).Style(style.Height(24), style.Padding(0, 8, 0, 8)).Label("添加行评论到输入框").Children(func() {
+							n.Text("评论选中行").Style(style.FontSize(11), style.TextColor(style.Palette.Text))
 						})
-						if commentBtn.Clicked() {
+						commentBtn.OnClick(func() {
 							fb.CommentOpen = !fb.CommentOpen
-						}
-					}
-					if ws, ok := v.currentWorkspace(); ok {
-						openBtn := iconButton(c.Key("file-open-in"), openExternalIcon, "在外部应用中打开")
-						openBtn.ContextMenu(func(menu *n.Menu) {
-							v.populateOpenInMenu(menu, ws, fb.SelectedPath, fb.SelectStartLine, 0)
+							fb.bump()
 						})
-						if openBtn.Clicked() {
+					})
+					if ws, ok := v.currentWorkspace(); ok {
+						openBtn := iconButton(openExternalIcon, "在外部应用中打开")
+						openBtn.ContextMenu(func(menu *n.Menu) {
+							v.populateOpenInMenu(menu, ws, selectedPath, fb.SelectStartLine, 0)
+						})
+						openBtn.OnClick(func() {
 							targets := detectOpenInTargets(v.Model.Preferences.EditorList(), nil)
 							if len(targets) > 0 {
-								v.launchOpenIn(targets[0], v.openInRequestForWorkspace(ws, fb.SelectedPath, fb.SelectStartLine, 0))
+								v.launchOpenIn(targets[0], v.openInRequestForWorkspace(ws, selectedPath, fb.SelectStartLine, 0))
 							}
-						}
+						})
 					}
 				})
-				n.Box(c).FillWidth().Height(1).Shrink(0).Background(t.Border)
+				n.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(style.Palette.Border))
 
-				if fb.CommentOpen && fb.SelectStartLine > 0 {
-					startLine, endLine := fb.SelectStartLine, fb.SelectEndLine
-					if endLine < startLine {
-						startLine, endLine = endLine, startLine
+				n.Show(func() bool {
+					fb.signal().Get()
+					return fb.CommentOpen && fb.SelectStartLine > 0
+				}, func() {
+					name := path.Base(selectedPath)
+					positionText := func() string {
+						fb.signal().Get()
+						startLine, endLine := fb.SelectStartLine, fb.SelectEndLine
+						if endLine < startLine {
+							startLine, endLine = endLine, startLine
+						}
+						if startLine == endLine {
+							return fmt.Sprintf(":%d", startLine)
+						}
+						return fmt.Sprintf(":%d–%d", startLine, endLine)
 					}
-					name := path.Base(fb.SelectedPath)
-					position := fmt.Sprintf(":%d–%d", startLine, endLine)
-					if startLine == endLine {
-						position = fmt.Sprintf(":%d", startLine)
-					}
-					n.Column(c.Key("file-comment-shell")).FillWidth().Shrink(0).Clip().
-						Transition(disclosureMotion(c, 180*time.Millisecond)).Children(func() {
-						n.Column(c.Key("file-comment-wrap")).FillWidth().Padding(8, 12).Children(func() {
-							n.Column(c.Key("file-comment-box")).FillWidth().Padding(6, 12).Radius(8).
-								Border(1, t.Border).Background(t.Background).Clip().Label("代码评论编辑器").Children(func() {
-								n.Row(c.Key("file-comment-header")).FillWidth().Height(22).Shrink(0).AlignItems(n.Center).Gap(6).Children(func() {
-									locator := n.Row(c.Key("file-comment-ref")).MinWidth(0).Shrink(1).Height(22).Padding(2, 6).Radius(4).Background(t.Surface).AlignItems(n.Center).Tooltip(fb.SelectedPath + position + " · 只读")
+					n.Column().Key("file-comment-shell").Style(style.Width(style.Fill), style.NoShrink(true), style.Overflow(style.Clip), disclosureStyle(180*time.Millisecond)).Children(func() {
+						n.Column().Key("file-comment-wrap").Style(style.Width(style.Fill), style.Padding(8, 12)).Children(func() {
+							n.Column().Key("file-comment-box").Style(
+								style.Width(style.Fill), style.Padding(6, 12), style.Radius(8),
+								style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+								style.Background(style.Palette.Background), style.Overflow(style.Clip),
+							).Label("代码评论编辑器").Children(func() {
+								n.Row().Key("file-comment-header").Style(style.Width(style.Fill), style.Height(22), style.NoShrink(true), style.Align(style.Center), style.Gap(6)).Children(func() {
+									locator := n.Row().Key("file-comment-ref").Style(
+										style.MinWidth(0), style.Shrink(1), style.Height(22), style.Padding(2, 6),
+										style.Radius(4), style.Background(style.Palette.Surface), style.Align(style.Center),
+									).Tooltip(func() string { return selectedPath + positionText() + " · 只读" })
 									locator.Children(func() {
-										n.Text(c, name).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…")
-										n.Text(c, position).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Shrink(0)
+										n.Text(name).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+										n.Text(positionText).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 									})
-									n.Spacer(c).Grow(1)
-									n.Text(c, "只读").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Shrink(0)
+									n.Spacer().Style(style.Grow(1))
+									n.Text("只读").Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 								})
-								n.Column(c.Key("file-comment-body")).FillWidth().Padding(4, 0, 0, 0).Children(func() {
-									field := n.TextAreaBase(c.Key("file-comment-input"), &fb.CommentDraft).
-										FillWidth().Height(52).Padding(0).FontSize(13).FixedLineHeight(20).
-										FocusRing(false).Label("代码评论内容").Placeholder("添加评论…")
-									composing := field.Composing()
-									field.OnTextKey(func(k n.TextKey) bool {
-										if composing {
+								n.Column().Key("file-comment-body").Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0)).Children(func() {
+									field := n.TextAreaBase(commentDraftSig).Placeholder("添加评论…")
+									field.OnChange(func() {
+										fb.CommentDraft = commentDraftSig.Peek()
+									}).OnTextKey(func(k n.TextKey) bool {
+										if field.Composing() {
 											return false
 										}
 										if k.Key == n.KeyEscape {
 											fb.CommentOpen = false
+											fb.bump()
 											return true
 										}
 										if k.Key == n.KeyEnter && k.Mods == n.Cmd {
-											v.insertWorkspaceFileLineComment(state, fb.CommentDraft)
+											v.insertWorkspaceFileLineComment(state, commentDraftSig.Peek())
 											return true
 										}
 										return false
 									})
-									field.Changed()
+									field.Key("file-comment-input").Style(style.Width(style.Fill), style.Height(52), style.Padding(0), style.FontSize(13), style.FixedLineHeight(20)).FocusRing(false).Label("代码评论内容")
 								})
-								n.Row(c.Key("file-comment-footer")).FillWidth().Height(32).Padding(4, 0, 0, 0).Gap(6).AlignItems(n.Center).Justify(n.End).Children(func() {
-									if ghost(c.Key("file-comment-cancel"), "取消").Height(28).Label("取消评论").Clicked() {
+								n.Row().Key("file-comment-footer").Style(style.Width(style.Fill), style.Height(32), style.Padding(4, 0, 0, 0), style.Gap(6), style.Align(style.Center), style.Justify(style.End)).Children(func() {
+									ghost("取消").Style(style.Height(28)).Label("取消评论").OnClick(func() {
 										fb.CommentOpen = false
-									}
-									if controlFeedback(c, n.Button(c.Key("file-comment-submit"), "加入消息").Radius(5), 5, true).Label("提交代码评论").Height(28).Padding(0, 8).FontSize(12).FontWeight(500).
-										Background(t.Text).Border(0, n.Transparent).TextColor(t.Background).Clicked() {
-										v.insertWorkspaceFileLineComment(state, fb.CommentDraft)
-									}
+										fb.bump()
+									})
+									controlFeedback(n.Button("加入消息").Key("file-comment-submit").Style(style.Radius(5)), 5, true).Label("提交代码评论").Style(
+										style.Height(28), style.Padding(0, 8), style.FontSize(12), style.FontWeight(500),
+										style.Background(style.Palette.Text), style.BorderWidth(0), style.BorderColor(style.Transparent),
+										style.TextColor(style.Palette.Background),
+									).OnClick(func() {
+										v.insertWorkspaceFileLineComment(state, commentDraftSig.Peek())
+									})
 								})
 							})
 						})
-						n.Box(c).FillWidth().Height(1).Shrink(0).Background(t.Border)
+						n.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(style.Palette.Border))
 					})
-				}
+				})
 
-				if fb.ViewerLoading {
-					n.Text(c, "正在加载只读预览…").Padding(12, 12).FontSize(12).TextColor(t.TextMuted)
-					return
-				}
-				if fb.ViewerError != "" {
-					n.Text(c, fb.ViewerError).Padding(12, 12).FontSize(12).TextColor(t.TextMuted)
-					return
-				}
-				if fb.ViewerContent == nil {
-					return
-				}
-				if fb.ViewerContent.Binary {
-					n.Text(c, fmt.Sprintf("二进制文件（%s，%d 字节），不支持文本预览。", fb.ViewerContent.MIME, fb.ViewerContent.Size)).Padding(12, 12).FontSize(12).TextColor(t.TextMuted)
-					return
-				}
-				if fb.ViewerContent.Truncated {
-					n.Text(c, "文件超过 512 KiB，当前仅显示前部只读内容。").Padding(6, 12).FontSize(11).TextColor(t.TextMuted)
-				}
-				if fb.cachedSource != fb.ViewerContent.Content || len(fb.cachedLines) == 0 {
-					fb.cachedSource = fb.ViewerContent.Content
-					fb.cachedLines = strings.Split(fb.ViewerContent.Content, "\n")
-				}
-				lines := fb.cachedLines
-				selStart, selEnd := fb.SelectStartLine, fb.SelectEndLine
-				if selEnd < selStart {
-					selStart, selEnd = selEnd, selStart
-				}
-				n.List(c.Key("workspace-file-scroll"), &fb.ViewerList, len(lines), func(idx int) {
-					line := lines[idx]
-					lineNo := idx + 1
-					selected := selStart > 0 && lineNo >= selStart && lineNo <= selEnd
-					row := n.Row(c.Key(fmt.Sprintf("fl:%d", lineNo))).FillWidth().Padding(0, 10, 0, 8).Gap(8).AlignItems(n.Start)
-					if selected {
-						row.Background(t.SurfacePressed)
+				n.Dynamic(func() {
+					fb.signal().Get()
+					if fb.ViewerLoading {
+						n.Text("正在加载只读预览…").Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						return
 					}
-					row.Children(func() {
-						gutter := n.ButtonBase(c.Key(fmt.Sprintf("fg:%d", lineNo))).Width(34).Shrink(0).Justify(n.End).Label(fmt.Sprintf("选择第 %d 行", lineNo)).Children(func() {
-							n.Text(c, fmt.Sprintf("%d", lineNo)).Font(v.Model.Preferences.CodeFont).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+					if fb.ViewerError != "" {
+						n.Text(fb.ViewerError).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						return
+					}
+					if fb.ViewerContent == nil {
+						return
+					}
+					if fb.ViewerContent.Binary {
+						n.Textf("二进制文件（%s，%d 字节），不支持文本预览。", fb.ViewerContent.MIME, fb.ViewerContent.Size).Style(style.Padding(12, 12), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						return
+					}
+					if fb.ViewerContent.Truncated {
+						n.Text("文件超过 512 KiB，当前仅显示前部只读内容。").Style(style.Padding(6, 12), style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+					}
+					if fb.cachedSource != fb.ViewerContent.Content || len(fb.cachedLines) == 0 {
+						fb.cachedSource = fb.ViewerContent.Content
+						fb.cachedLines = strings.Split(fb.ViewerContent.Content, "\n")
+					}
+					lines := make([]workspaceFileViewerLine, len(fb.cachedLines))
+					for i, line := range fb.cachedLines {
+						lines[i] = workspaceFileViewerLine{no: i + 1, text: line}
+					}
+					n.List(lines, func(l workspaceFileViewerLine) int {
+						return l.no
+					}, func(item workspaceFileViewerLine, _ n.ListRow) {
+						lineNo := item.no
+						row := n.Row().Key(fmt.Sprintf("fl:%d", lineNo)).Style(
+							style.Width(style.Fill), style.Padding(0, 10, 0, 8), style.Gap(8), style.Align(style.Start),
+							style.Dynamic(func() style.Attr {
+								fb.signal().Get()
+								selStart, selEnd := fb.SelectStartLine, fb.SelectEndLine
+								if selEnd < selStart {
+									selStart, selEnd = selEnd, selStart
+								}
+								if selStart > 0 && lineNo >= selStart && lineNo <= selEnd {
+									return style.Background(style.Palette.SurfacePressed)
+								}
+								return style.Of()
+							}),
+						)
+						row.Children(func() {
+							gutter := n.ButtonBase().Key(fmt.Sprintf("fg:%d", lineNo)).Style(style.Width(34), style.NoShrink(true), style.Justify(style.End)).Label(fmt.Sprintf("选择第 %d 行", lineNo)).Children(func() {
+								n.Textf("%d", lineNo).Style(
+									style.Font(func() string {
+										v.signals().appearanceSig.Get()
+										return v.Model.Preferences.CodeFont
+									}),
+									style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted),
+								)
+							})
+							gutter.OnClick(func() {
+								if fb.SelectStartLine > 0 && fb.SelectStartLine == fb.SelectEndLine && lineNo != fb.SelectStartLine {
+									fb.SelectEndLine = lineNo
+								} else {
+									fb.SelectStartLine = lineNo
+									fb.SelectEndLine = lineNo
+								}
+								fb.bump()
+							})
+							n.Text(item.text).Style(
+								style.Grow(1), style.MinWidth(0),
+								style.Font(func() string {
+									v.signals().appearanceSig.Get()
+									return v.Model.Preferences.CodeFont
+								}),
+								style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text),
+							).Selectable()
 						})
-						if gutter.Clicked() {
-							if fb.SelectStartLine > 0 && fb.SelectStartLine == fb.SelectEndLine && lineNo != fb.SelectStartLine {
-								fb.SelectEndLine = lineNo
-							} else {
-								fb.SelectStartLine = lineNo
-								fb.SelectEndLine = lineNo
-							}
-						}
-						n.Text(c, line).Grow(1).MinWidth(0).Font(v.Model.Preferences.CodeFont).FontSize(12).FixedLineHeight(18).TextColor(t.Text).Selectable()
-					})
-				}).Fill().Padding(6, 0)
+					}).Key("workspace-file-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(6, 0))
+				})
 			})
-			if closing {
-				fb.SelectedPath = ""
-				fb.ViewerList = n.ListState{}
-				fb.CommentOpen = false
-				fb.SelectStartLine, fb.SelectEndLine = 0, 0
-			}
-		}
+		})
 	})
 }
 

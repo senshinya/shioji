@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -210,25 +211,20 @@ func (v *View) syncReplyStreams(detail domain.SessionDetail) {
 type replyMountKey struct{}
 
 // Source titles share Markdown's reveal clock, but remain literal metadata.
-func (v *View) requestSourceLabel(c *n.Context, t *n.Theme, label string, stream *replyStream) {
-	root := n.Column(c.Key("source-label")).MinHeight(20)
-	options := n.Local(root, "markdown", func() markdown.Options { return markdown.Options{ShareSelection: true} })
-	options.Theme = &markdown.Theme{Font: "system-ui", FontSize: transcriptCaptionSize, LineHeight: 20.0 / transcriptCaptionSize, Text: t.TextMuted}
-	options.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
+func (v *View) requestSourceLabel(t *n.Theme, label string, stream *replyStream) {
+	root := n.Column().Key("source-label").Style(style.MinHeight(20))
+	options := markdown.Options{
+		ShareSelection: true,
+		Theme:          &markdown.Theme{Font: "system-ui", FontSize: transcriptCaptionSize, LineHeight: 20.0 / transcriptCaptionSize, Text: t.TextMuted},
+		Reveal:         &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true},
+	}
 	fresh := stream != nil && stream.live() && stream.fresh()
 	if v.reduceMotion || stream == nil || !stream.live() {
 		options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
-	options.OnRevealState = nil
 	if stream != nil {
 		stream.mount()
 		stream.seen = v.replyFrame
-		options.OnRevealState = func(active bool) {
-			if stream.revealing != active {
-				stream.revealing = active
-				c.AnimationFrame()
-			}
-		}
 	}
 	var literal strings.Builder
 	for _, ch := range label {
@@ -237,11 +233,25 @@ func (v *View) requestSourceLabel(c *n.Context, t *n.Theme, label string, stream
 		}
 		literal.WriteRune(ch)
 	}
+	sid := v.Model.SessionID
 	root.Children(func() {
+		var md *markdown.ViewElement
 		if fresh {
-			markdown.Stream(c.Key("text"), literal.String(), options)
+			md = markdown.Stream(literal.String(), false, &options)
 		} else {
-			markdown.View(c.Key("text"), literal.String(), options)
+			md = markdown.View(literal.String(), &options)
+		}
+		md.Key("text")
+		if stream != nil {
+			stream.revealing = !md.Revealed().Peek()
+			n.Watch(md.Revealed().Get, func(revealed, _ bool) {
+				if stream.revealing != !revealed {
+					stream.revealing = !revealed
+					if revealed {
+						v.bump(v.transcriptRev(sid))
+					}
+				}
+			})
 		}
 	})
 }
@@ -260,84 +270,76 @@ func assistantQuestionPreamble(item domain.Item) string {
 	return text
 }
 
-func (v *View) assistantReply(c *n.Context, item domain.Item) {
+func (v *View) assistantReply(item domain.Item) {
+	c := n.Current()
 	if item.PlanProposal != nil {
-		v.proposedPlanCard(c, c.Theme(), item)
+		v.proposedPlanCard(c.Theme(), item)
 		return
 	}
 	if len(item.Questions) > 0 && assistantQuestionPreamble(item) == "" && len(item.Parts) == 0 && len(item.Attachments) == 0 {
-		v.asyncQuestionMessage(c, c.Theme(), item)
+		v.asyncQuestionMessage(c.Theme(), item)
 		return
 	}
 	t := c.Theme()
-	root := n.Column(c.Key(item.ID)).FillWidth().Clip()
+	sid := v.Model.SessionID
+	root := n.Column().Key(item.ID).Style(style.Width(style.Fill), style.Overflow(style.Clip))
 	v.observeQuoteSelection(root, item, "reply")
 	stream := v.replyStreams[item.ID]
 	// Receive all deltas normally, but let the preceding receipt finish its
 	// entrance before mounting Markdown and starting its own reveal clock.
 	if stream != nil && stream.live() && !v.reduceMotion && c.Now().Before(stream.revealAfter) {
 		stream.seen, stream.revealing = v.replyFrame, true
-		c.After(stream.revealAfter.Sub(c.Now()))
+		cancel := c.After(stream.revealAfter.Sub(c.Now()), func() {
+			v.bump(v.transcriptRev(sid))
+		})
+		n.OnCleanup(cancel)
 		return
 	}
-	initialized := n.Local(root, replyMountKey{}, func() bool { return false })
-	streaming := false
 	initialShown := 0
+	live := false
 	if stream != nil {
-		// The final payload can append text too. Feed that frame through Stream
-		// before View takes over and lets Markdown drain the buffered tail.
-		streaming = stream.live() && (!item.Final || stream.changedAt.Equal(v.frameTime) || stream.fresh() && !stream.revealAfter.IsZero())
-		if !*initialized && !stream.fresh() && streaming {
+		live = stream.live()
+		if !stream.fresh() && live {
 			// Remounting an already-live virtualized row keeps markdown.Stream
-			// from Frame 1 with its already-shown prefix seeded, avoiding a
-			// View->Stream swap and block alpha flash on Frame 2.
+			// with its already-shown prefix seeded, avoiding a block alpha flash.
 			initialShown = stream.presentedLen
 			if initialShown <= 0 {
 				initialShown = len(item.Text)
 			}
 		}
 		stream.mount()
+		stream.seen = v.replyFrame
 		if len(item.Text) > stream.presentedLen {
 			stream.presentedLen = len(item.Text)
 		}
 	}
-	*initialized = true
-	v.md.OnRevealState = nil
-	if stream != nil {
-		stream.seen = v.replyFrame
-		v.md.OnRevealState = func(active bool) {
-			if stream.revealing != active {
-				stream.revealing = active
-				c.AnimationFrame()
-			}
-		}
+	opts := v.md
+	opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
+	if v.reduceMotion || stream == nil || !live {
+		opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 	}
-	v.md.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true, InitialShown: initialShown}
-	if v.reduceMotion || stream == nil || !stream.live() {
-		v.md.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
-	}
-	opacity := float32(1)
+	opacitySig := n.NewSignal(float32(1))
 	if stream != nil && !stream.recoveredAt.IsZero() {
 		elapsed := c.Now().Sub(stream.recoveredAt)
 		if v.reduceMotion || elapsed >= recoveredReplyFade {
 			stream.recoveredAt = time.Time{}
 		} else {
-			opacity = .25 + .75*n.EaseOut(max(0, float32(elapsed)/float32(recoveredReplyFade)))
-			c.AnimationFrame()
+			opacitySig.Set(.25 + .75*n.EaseOut(max(0, float32(elapsed)/float32(recoveredReplyFade))))
+			recoveredAt := stream.recoveredAt
+			n.OnFrame(func(f n.Frame) bool {
+				el := f.Now.Sub(recoveredAt)
+				if el >= recoveredReplyFade {
+					stream.recoveredAt = time.Time{}
+					opacitySig.Set(1)
+					return false
+				}
+				opacitySig.Set(.25 + .75*n.EaseOut(max(0, float32(el)/float32(recoveredReplyFade))))
+				return true
+			})
 		}
 	}
-	list := v.lists[v.Model.SessionID]
-	scrollable := conversationui.TranscriptScrollable(list)
-	var heightAnimation *n.Animation
-	if stream != nil && stream.live() && (!scrollable || conversationui.ContentHeightPending(root)) {
-		// Before the transcript overflows its viewport, ListState.FollowAnimation
-		// cannot glide rows below a growing reply (such as the live progress row).
-		// Use a velocity-preserving spring rather than EaseOut; once scrollable,
-		// keep any active height spring converging smoothly before handing off
-		// to natural flow so buffered height never snaps in a single frame.
-		heightAnimation = &conversationFollowAnimation
-	}
-	detail := v.Model.Details[v.Model.SessionID]
+	list := v.lists[sid]
+	detail := v.Model.Details[sid]
 	text := item.Text
 	if len(item.Questions) > 0 {
 		text = assistantQuestionPreamble(item)
@@ -349,95 +351,161 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 			body, _, _ = conversationui.SplitAntigravityQuotaWarning(harnessKind, item)
 		}
 		if body != item.Text {
-			if _, warning := conversationui.ComposerWarning(detail, v.Model.UsageLimitForSession(v.Model.SessionID, c.Now()), harnessKind); item.ID == warning {
+			if _, warning := conversationui.ComposerWarning(detail, v.Model.UsageLimitForSession(sid, c.Now()), harnessKind); item.ID == warning {
 				text = body
 			}
 		}
 	}
-	v.md.DecorateRange = v.findDecorationFor(item, text, t.Dark)
+	streamSig := v.streamItemSig(streamItemKey(sid, item.ID))
+	useLiveSig := text == item.Text
+	if useLiveSig {
+		if streamSig.text.Peek() != item.Text && item.Text != "" {
+			streamSig.text.Set(item.Text)
+		}
+		if streamSig.done.Peek() != item.Final {
+			streamSig.done.Set(item.Final)
+		}
+	}
+	opts.DecorateRange = func() *markdown.RangeDecoration {
+		_ = v.signals().findRev.Get()
+		cur := text
+		if useLiveSig {
+			cur = streamSig.text.Peek()
+		}
+		return v.findDecorationFor(item, cur, c.Theme().Dark)
+	}
+	var ch *conversationui.ContentHeight
+	animFn := func() *n.Animation {
+		if stream == nil || !stream.live() {
+			return nil
+		}
+		scrollable := conversationui.TranscriptScrollable(list.ScrollState())
+		if !scrollable || (ch != nil && ch.Pending()) {
+			// Before the transcript overflows its viewport, List.FollowAnimation
+			// cannot glide rows below a growing reply (such as the live progress row).
+			// Use a velocity-preserving spring rather than EaseOut; once scrollable,
+			// keep any active height spring converging smoothly before handing off
+			// to natural flow so buffered height never snaps in a single frame.
+			return &conversationFollowAnimation
+		}
+		return nil
+	}
+	watchRevealed := func(md *markdown.ViewElement) {
+		if stream == nil || md == nil {
+			return
+		}
+		stream.revealing = !md.Revealed().Peek()
+		n.Watch(md.Revealed().Get, func(revealed, _ bool) {
+			if stream.revealing != !revealed {
+				stream.revealing = !revealed
+				if revealed {
+					v.bump(v.transcriptRev(sid))
+				}
+			}
+		})
+	}
+	replySizeFn := func() float32 { return float32(v.signals().appearanceSig.Get().ReplySize) }
 	var childDelta float32
-	heightDelta := conversationui.AnimatedContentHeightWith(c, root, true, true, heightAnimation, func() float32 {
+	ch = conversationui.AnimatedContentHeightWith(root, func() bool { return true }, true, animFn, func() {
 		var extraDelta float32
 		mdDelta := v.markdownHeightDelta(func() {
-			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(v.Model.SessionID, text, item.Final)
+			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(sid, text, item.Final)
 			renderSingleMD := !hasInPlaceArtideck && (text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0))
 			if hasInPlaceArtideck || renderSingleMD {
 				// Keep the same container ("reply-blocks") and stable segment keys ("body:<offset>")
 				// from the very first frame so promoting a standalone Artideck link never remounts
 				// preceding prose.
-				n.Column(c.Key("reply-blocks")).FillWidth().Gap(artideckReplyCardGap).Children(func() {
+				n.Column().Key("reply-blocks").Style(style.Width(style.Fill), style.Gap(artideckReplyCardGap)).Children(func() {
 					if hasInPlaceArtideck {
 						for bi, blk := range blocks {
 							if blk.Link != nil {
 								slotKey := item.ID + ":" + app.ArtideckLinkKey(*blk.Link)
-								v.artideckCardSlot(c, t, v.Model.SessionID, slotKey, *blk.Link, stream.claimCardEntrance(slotKey))
+								v.artideckCardSlot(t, sid, slotKey, *blk.Link, stream.claimCardEntrance(slotKey))
 								continue
 							}
-							segMD := v.md
-							segMD.DecorateRange = v.findDecorationFor(item, blk.Markdown, t.Dark)
+							segMD := opts
+							blkText := blk.Markdown
+							segMD.DecorateRange = func() *markdown.RangeDecoration {
+								_ = v.signals().findRev.Get()
+								return v.findDecorationFor(item, blkText, c.Theme().Dark)
+							}
 							if segMD.Reveal != nil && initialShown > 0 {
-								rel := min(max(0, initialShown-blk.StartOffset), len(blk.Markdown))
+								rel := min(max(0, initialShown-blk.StartOffset), len(blkText))
 								rev := *segMD.Reveal
 								rev.InitialShown = rel
 								segMD.Reveal = &rev
 							}
 							segKey := fmt.Sprintf("body:%d", blk.StartOffset)
 							isLastBlock := bi == len(blocks)-1
-							if streaming && isLastBlock {
-								markdown.Stream(c.Key(segKey), blk.Markdown, &segMD).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+							var md *markdown.ViewElement
+							if isLastBlock {
+								md = markdown.Stream(blkText, item.Final, &segMD)
+								watchRevealed(md)
 							} else {
-								markdown.View(c.Key(segKey), blk.Markdown, &segMD).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
+								md = markdown.View(blkText, &segMD)
 							}
+							md.Key(segKey).Style(style.Width(style.Fill), style.FontSize(replySizeFn), style.Opacity(opacitySig.Get))
 						}
 						return
 					}
-					if streaming {
-						markdown.Stream(c.Key("body:0"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+					var md *markdown.ViewElement
+					if useLiveSig {
+						// #1 Upgrade Dividend: feed signal text & done directly into
+						// markdown.Stream without swapping to markdown.View on completion!
+						md = markdown.Stream(streamSig.text, streamSig.done, &opts)
 					} else {
-						markdown.View(c.Key("body:0"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
+						md = markdown.Stream(text, item.Final, &opts)
 					}
+					md.Key("body:0").Style(style.Width(style.Fill), style.FontSize(replySizeFn), style.Opacity(opacitySig.Get))
+					watchRevealed(md)
 				})
-			} else if v.md.OnRevealState != nil {
-				v.md.OnRevealState(false)
+			} else if stream != nil {
+				stream.revealing = false
 			}
 			if len(item.Parts) > 0 {
-				n.Column(c.Key("assistant-parts")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
+				n.Column().Key("assistant-parts").Style(style.Width(style.Fill), style.Gap(6), style.Padding(6, 0, 0, 0)).Children(func() {
 					for i, part := range item.Parts {
-						extraDelta += v.richContentPart(c.Key(resultPartKey(part, i)), t, part, item, i, false, false, false)
+						extraDelta += v.richContentPart(t, part, item, i, false, false, false)
 					}
 				})
 			}
 			if len(item.Attachments) > 0 {
-				n.Column(c.Key("assistant-attachments")).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
+				n.Column().Key("assistant-attachments").Style(style.Width(style.Fill), style.Gap(6), style.Padding(6, 0, 0, 0)).Children(func() {
 					for _, att := range item.Attachments {
 						if strings.HasPrefix(att.MIME, "image/") {
-							extraDelta += v.outputImage(c.Key("att:"+att.ID), t, att)
+							extraDelta += v.outputImage(t, att)
 						} else {
-							v.outputFile(c.Key("att:"+att.ID), t, att)
+							v.outputFile(t, att)
 						}
 					}
 				})
 			}
 			if item.Truncated {
-				n.Text(c.Key("truncated"), "内容过长，已截断显示").Padding(4, 0, 0, 0).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted)
+				n.Text("内容过长，已截断显示").Key("truncated").Style(style.Padding(4, 0, 0, 0), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
 			}
 			if len(item.Questions) > 0 {
-				n.Column(c.Key("assistant-questions")).FillWidth().Padding(8, 0, 0, 0).Children(func() {
-					v.asyncQuestionMessage(c, t, item)
+				n.Column().Key("assistant-questions").Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0)).Children(func() {
+					v.asyncQuestionMessage(t, item)
 				})
 			}
 			if len(trailingLinks) > 0 {
-				v.artideckTrailingCards(c, t, v.Model.SessionID, item.ID, trailingLinks, stream)
+				v.artideckTrailingCards(t, sid, item.ID, trailingLinks, stream)
 			}
 		})
 		childDelta = mdDelta + extraDelta
-		return childDelta
 	})
-	// Only embedded media (images/Mermaid) or a still-converging post-overflow
-	// height spring suppress adding new ListState.FollowAnimation lag on top
-	// of the already-animated row height.
-	if list != nil && (childDelta != 0 || (scrollable && heightAnimation != nil && heightDelta != 0)) {
-		list.FollowAnimation = nil
+	ch.OnDelta(func(delta float32) {
+		if list == nil || delta == 0 {
+			return
+		}
+		if conversationui.TranscriptScrollable(list.ScrollState()) && animFn() != nil {
+			list.ClearFollowAnimation()
+		}
+	})
+	// Only embedded media (images/Mermaid) suppress adding new List.FollowAnimation
+	// lag on top of the already-animated row height.
+	if list != nil && childDelta != 0 {
+		list.ClearFollowAnimation()
 	}
 }
 

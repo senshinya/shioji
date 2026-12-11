@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -82,15 +83,16 @@ func (v *View) saveDeviceConnection(connection app.DeviceConnection, removal boo
 		v.syncDeviceConnectionSave()
 		return
 	}
-	writer, invalidate := v.Saver, v.services.Invalidate
+	writer := v.Saver
 	// Queue on the UI ordering boundary. The goroutine only waits for disk;
 	// it must never re-queue an older captured whole-client snapshot.
 	writer.Queue(data)
 	go func() {
 		result <- writer.FlushLatest()
-		if invalidate != nil {
-			invalidate()
-		}
+		v.post(func() {
+			v.syncDeviceConnectionSave()
+			v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().welcomeRev)
+		})
 	}()
 }
 
@@ -145,7 +147,9 @@ func (v *View) syncDeviceConnectionSave() {
 		return
 	}
 	if p.removal {
-		v.pathNotice = devicePathNotice{"连接已移除", v.frameTime}
+		v.pathNotice = devicePathNotice{"连接已移除", migrationNow()}
+		v.bump(v.signals().devicesRev, v.signals().overlayRev)
+		v.Sync()
 		return
 	}
 	// Saving is already accepted, but cancelling the dialog must not later
@@ -177,28 +181,60 @@ func (v *View) syncDeviceConnectionSave() {
 		if p.duplicate {
 			text = "已识别为 " + p.connection.Name + "，该连接已存在"
 		}
-		v.pathNotice = devicePathNotice{text, v.frameTime}
+		v.pathNotice = devicePathNotice{text, migrationNow()}
 	}
+	v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().welcomeRev)
+	v.Sync()
 }
 
-func (v *View) devicePathFeedback(c *n.Context, t *n.Theme) {
-	remaining := 4*time.Second - c.Now().Sub(v.pathNotice.at)
-	n.Overlay(c.Key("device-path-feedback"), func() {
-		if v.pathNotice.text == "" || remaining <= 0 {
-			return
-		}
-		c.After(remaining)
-		width, _ := c.Size()
-		right := float32(configurationInset)
-		if v.devices && width >= 900 {
-			right += max(0, width-232-2*configurationInset-840)
-		} else if v.Model.FirstRun {
-			right = max(right, (width-560)/2)
-		}
-		n.Row(c).Absolute().Right(right).Bottom(24).MaxWidth(max(120, width-48)).Gap(8).AlignItems(n.Baseline).Padding(8, 12).Radius(8).Background(raised(t)).Border(1, t.Border).Transition(fadeMotion(c, 180*time.Millisecond)).Children(func() {
-			font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-			inlineSymbol(c, check, v.pathNotice.text, font, 14, t.TextMuted)
-			n.Text(c, v.pathNotice.text).FontSize(12).FixedLineHeight(20).Shrink(1).Label("设备连接提示")
+func (v *View) devicePathFeedback(t *n.Theme) {
+	c := n.Current()
+	size := c.Size()
+	n.Overlay(func() {
+		n.DynamicOn(func() devicePathNotice {
+			v.signals().overlayRev.Get()
+			v.signals().devicesRev.Get()
+			return v.pathNotice
+		}, func(notice devicePathNotice) {
+			remaining := 4*time.Second - c.Now().Sub(notice.at)
+			if notice.text == "" || remaining <= 0 {
+				return
+			}
+			cancel := c.After(remaining, func() {
+				if v.pathNotice == notice {
+					v.pathNotice = devicePathNotice{}
+					v.bump(v.signals().overlayRev, v.signals().devicesRev)
+				}
+			})
+			n.OnCleanup(cancel)
+			theme := c.Theme()
+			n.Row().Key("device-path-feedback").Style(
+				style.Position(style.Absolute),
+				style.Right(func() style.Length {
+					width := size.Get().Width
+					right := float32(configurationInset)
+					if v.devices && width >= 900 {
+						right += max(0, width-232-2*configurationInset-840)
+					} else if v.Model.FirstRun {
+						right = max(right, (width-560)/2)
+					}
+					return style.Px(right)
+				}),
+				style.Bottom(24),
+				style.MaxWidth(func() style.Length { return style.Px(max(120, size.Get().Width-48)) }),
+				style.Gap(8),
+				style.Align(style.Baseline),
+				style.Padding(8, 12),
+				style.Radius(8),
+				style.Background(colorRaised),
+				style.BorderWidth(1),
+				style.BorderColor(style.Palette.Border),
+				fadeStyle(180*time.Millisecond),
+			).Children(func() {
+				font := n.Font{Family: theme.Font, Size: 12, Weight: 400}
+				inlineSymbol(check, notice.text, font, 14, style.Palette.TextMuted)
+				n.Text(notice.text).Style(style.FontSize(12), style.FixedLineHeight(20), style.Shrink(1)).Label("设备连接提示")
+			})
 		})
 	})
 }
@@ -246,16 +282,20 @@ func pathPhaseLabel(phase app.DevicePathPhase) string {
 	return "连接中"
 }
 
-func (v *View) deviceAddPath(c *n.Context, t *n.Theme, connection app.DeviceConnection) {
-	add := iconButton(c, plus, "添加连接路径").MarginEnd(-configurationHoverInset).Disabled(v.Controller == nil || v.deviceConnectionSave != nil || connection.ID == "")
-	v.choiceMenu(c, t, "add-device-path:"+connection.ID, add, []menuChoice{{id: "ssh", name: "通过 SSH", icon: commandTerminalIcon, choose: func() {
+func (v *View) deviceAddPath(t *n.Theme, connection app.DeviceConnection) {
+	add := iconButton(plus, "添加连接路径").Style(style.MarginEnd(-configurationHoverInset)).Disabled(v.Controller == nil || v.deviceConnectionSave != nil || connection.ID == "")
+	v.choiceMenu(t, "add-device-path:"+connection.ID, add, []menuChoice{{id: "ssh", name: "通过 SSH", icon: commandTerminalIcon, choose: func() {
 		v.dismissDeviceSetup()
 		v.sshCheck = sshEditing
 		v.sshExpectedDevice = connection.DeviceID
+		v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().welcomeRev)
+		v.Sync()
 	}}, {id: "tailnet", name: "通过 Tailnet", icon: tailscaleMark, choose: func() {
 		v.dismissDeviceSetup()
 		v.beginTailnet()
 		v.sshExpectedDevice = connection.DeviceID
+		v.bump(v.signals().devicesRev, v.signals().tailnetRev, v.signals().overlayRev)
+		v.Sync()
 	}}})
 }
 
@@ -275,41 +315,41 @@ func (v *View) canRemoveDevicePath(connection app.DeviceConnection, route app.De
 }
 
 func (v *View) devicePathMenu(menu *n.Menu, connection app.DeviceConnection, route app.DeviceRoute, state *app.DeviceState) {
-	if menu.Item("移除此连接").Disabled(!v.canRemoveDevicePath(connection, route, state)).Chosen() {
+	menu.Item("移除此连接").Disabled(!v.canRemoveDevicePath(connection, route, state)).OnClick(func() {
 		v.removeDevicePath(connection, route.ID)
-	}
+	})
 }
 
-func (v *View) deviceScenePathDetails(c *n.Context, t *n.Theme, connection app.DeviceConnection, route app.DeviceRoute, status app.DevicePathStatus, state *app.DeviceState, dismiss func()) {
+func (v *View) deviceScenePathDetails(t *n.Theme, connection app.DeviceConnection, route app.DeviceRoute, status app.DevicePathStatus, state *app.DeviceState, dismiss func()) {
 	name := "直连 SSH"
 	if route.SSH.TailnetPeer != "" {
 		name = "Tailnet SSH"
 	}
 	removable := v.canRemoveDevicePath(connection, route, state)
-	n.Column(c).FillWidth().ContextMenu(func(menu *n.Menu) { v.devicePathMenu(menu, connection, route, state) }).Children(func() {
-		n.Row(c).FillWidth().Height(28).Gap(8).AlignItems(n.Center).Children(func() {
-			n.Text(c, name).FontSize(13).FixedLineHeight(20).Grow(1)
-			removeBtn := configurationAction(c.Key("remove:"+route.ID), "移除此连接").Label("移除连接路径:" + route.ID).Disabled(!removable)
+	n.Column().Style(style.Width(style.Fill)).ContextMenu(func(menu *n.Menu) { v.devicePathMenu(menu, connection, route, state) }).Children(func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(8), style.Align(style.Center)).Children(func() {
+			n.Text(name).Style(style.FontSize(13), style.FixedLineHeight(20), style.Grow(1))
+			removeBtn := configurationAction("移除此连接").Label("移除连接路径:" + route.ID).Disabled(!removable)
 			if !removable {
 				removeBtn.Tooltip("至少需保留一条可用连接路径")
 			}
-			if removeBtn.Clicked() {
+			removeBtn.OnClick(func() {
 				v.removeDevicePath(connection, route.ID)
-			}
-			if iconButton(c, closeIcon, "收起连接路径:"+route.ID).MarginEnd(-configurationHoverInset).Clicked() {
+			})
+			iconButton(closeIcon, "收起连接路径:"+route.ID).Style(style.MarginEnd(-configurationHoverInset)).OnClick(func() {
 				dismiss()
-			}
+			})
 		})
 		address := devicePathAddress(route.SSH, status.Endpoint)
-		n.Column(c).FillWidth().Label("路径地址:" + route.ID).Role(n.RoleNone).Children(func() {
-			n.Text(c, address).FillWidth().SingleLine().TooltipWhenTruncated(address).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
+		n.Column().Style(style.Width(style.Fill)).Label("路径地址:" + route.ID).Role(n.RoleNone).Children(func() {
+			n.Text(address).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).TooltipTruncated().Selectable()
 		})
 		if status.Error != "" {
-			n.Column(c).FillWidth().Padding(6, 0, 6).Label("路径错误:" + route.ID).Role(n.RoleNone).Children(func() {
-				configurationInlineError(c, "", status.Error, "", nil)
+			n.Column().Style(style.Width(style.Fill), style.Padding(6, 0, 6, 0)).Label("路径错误:" + route.ID).Role(n.RoleNone).Children(func() {
+				configurationInlineError("", status.Error, "", nil)
 			})
 		}
-		v.devicePathDetails(c, route, status)
+		v.devicePathDetails(route, status)
 	})
 }
 
@@ -327,7 +367,7 @@ func devicePathAddress(ssh transport.SSH, endpoint *transport.SSHEndpoint) strin
 	return address
 }
 
-func (v *View) devicePathDetails(c *n.Context, route app.DeviceRoute, status app.DevicePathStatus) {
+func (v *View) devicePathDetails(route app.DeviceRoute, status app.DevicePathStatus) {
 	user, port := "使用 SSH 配置", "使用 SSH 配置"
 	if before, _, ok := strings.Cut(route.SSH.Target, "@"); ok {
 		user = before
@@ -338,18 +378,18 @@ func (v *View) devicePathDetails(c *n.Context, route app.DeviceRoute, status app
 	if e := status.Endpoint; e != nil {
 		user, port = e.User, strconv.Itoa(e.Port)
 	}
-	deviceMeta(c, "登录身份", user)
-	deviceMeta(c, "端口", port)
+	deviceMeta("登录身份", user)
+	deviceMeta("端口", port)
 	if e := status.Endpoint; e != nil {
 		_, host, ok := strings.Cut(route.SSH.Target, "@")
 		if !ok {
 			host = route.SSH.Target
 		}
 		if host != e.Host {
-			deviceMeta(c, "实际主机", e.Host)
+			deviceMeta("实际主机", e.Host)
 		}
 	}
-	v.tailnetPathDetails(c, route.SSH.TailnetPeer)
+	v.tailnetPathDetails(route.SSH.TailnetPeer)
 }
 
 func (v *View) removeDevicePath(connection app.DeviceConnection, id string) {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -45,6 +46,8 @@ var sessionStopMarker = svg("M5 10h10")
 var closeIcon = svg("M5 5l10 10M15 5L5 15")
 var branchIcon = designIcon("M6 3v12a4 4 0 0 0 8 0V8M6 5a2 2 0 1 0 0 .01M14 5a2 2 0 1 0 0 .01M6 18a2 2 0 1 0 0 .01")
 
+var colorAttentionWarning = s.LightDark(s.Hex("#8f4c00"), s.Hex("#c4a30a"))
+
 // WindowTrafficLightPosition is shared by the main and preference windows.
 // Centered vertically with mainWindowTopInset(8) + toolbarActionSize(28)/2 = 22 DIP
 // (12 DIP diameter circles occupy Y=16..28, X=16..68, with the red button centered at X=22).
@@ -70,54 +73,86 @@ const (
 	sidebarMetadataInset     = 6
 )
 
-func navButton(c *n.Context, icon *n.SVG, label string, color n.Color) n.Element {
-	return navButtonWithColors(c, icon, label, color, color, nil)
+func navButton(icon *n.SVG, label string, color s.Color) n.Element {
+	return navButtonWithColors(icon, label, color, color, nil)
 }
 
-func navButtonWithColors(c *n.Context, icon *n.SVG, label string, textColor, iconColor n.Color, trailing func()) n.Element {
+func navButtonWithColors(icon *n.SVG, label string, textColor, iconColor s.Color, trailing func()) n.Element {
+	c := n.Current()
 	const size = 13
-	return control(c, 8).FillWidth().Height(28).PaddingEnd(sidebarMetadataInset).Justify(n.Start).Radius(8).Label(label).Children(func() {
-		n.Row(c).Gap(sidebarIconLabelGap).AlignItems(n.Baseline).Children(func() {
+	return control(8).Style(s.Width(s.Fill), s.Height(28), s.PaddingEnd(sidebarMetadataInset), s.Justify(s.Start), s.Radius(8)).Label(label).Children(func() {
+		n.Row().Style(s.Gap(sidebarIconLabelGap), s.Align(s.Baseline)).Children(func() {
 			font := n.Font{Family: c.Theme().Font, Size: size, Weight: 400}
-			inlineSymbol(c, icon, label, font, 16, iconColor).Width(sidebarIconColumnWidth).TextAlign(n.Center)
-			n.Text(c, label).FontSize(size).FixedLineHeight(20).SingleLine().TextColor(textColor)
+			inlineSymbol(icon, label, font, 16, iconColor).Style(s.Width(sidebarIconColumnWidth), s.TextAlign(s.Center))
+			n.Text(label).Style(s.FontSize(size), s.FixedLineHeight(20), s.SingleLine(true), s.TextColor(textColor))
 		})
 		if trailing != nil {
-			n.Spacer(c).Grow(1)
+			n.Spacer().Style(s.Grow(1))
 			trailing()
 		}
 	})
 }
 
-func (v *View) attentionControl(c *n.Context, t *n.Theme) {
-	_, count := v.attentionSummary()
-	available := count > 0
-	anchor := n.Column(c.Key("attention-entry")).FillWidth()
-	anchor.Children(func() {
-		textColor, iconColor := t.TextMuted, t.TextMuted
-		var trailing func()
-		description := "无待处理会话"
-		if available {
-			textColor, iconColor = t.Text, t.Warning
-			if t.Dark {
-				iconColor = n.Hex("#c4a30a")
-			}
-			value := strconv.Itoa(count)
-			description = value + " 个会话待处理"
-			trailing = func() {
-				n.Text(c, value).Font("Menlo").FontSize(11).FixedLineHeight(20).MinWidth(24).Shrink(0).TextAlign(n.End).
-					TextColor(t.TextMuted).Label("待处理会话数：" + value).Role(n.RoleNone)
-			}
-		}
-		button := navButtonWithColors(c, attentionIcon, "待我处理", textColor, iconColor, trailing).
-			Description(description).Disabled(!available)
-		if button.Clicked() {
-			v.nextAttention()
-		}
-	})
-	if !available && anchor.Hovered() && !c.MenuOpen() {
-		n.Overlay(c, func() {
-			n.Column(c.Key("empty-attention-hint")).Absolute().AttachTo(anchor, n.AnchorEnd, n.AnchorStart).MarginStart(8).PassThrough().Role(n.RoleTooltip).Padding(6, 10).Radius(6).Background(raised(t)).Border(1, t.Border).Shadow(0, 2, 8, 0, n.RGBA(0, 0, 0, .12)).Transition(fadeMotion(c, 100*time.Millisecond)).Children(func() { n.Text(c, "无待处理会话").FontSize(12).FixedLineHeight(18).TextColor(t.Text) })
-		})
+func (v *View) attentionControl(_ *n.Theme) {
+	sig := v.signals()
+	hovered := n.NewSignal(false)
+
+	countFn := func() int {
+		sig.sidebarRev.Get()
+		sig.requestsRev.Get()
+		_, count := v.attentionSummary()
+		return count
 	}
+
+	anchor := n.Column().Key("attention-entry").Style(s.Width(s.Fill)).
+		OnHover(func(in bool) { hovered.Set(in) })
+	anchor.Children(func() {
+		n.DynamicOn(countFn, func(count int) {
+			available := count > 0
+			textColor, iconColor := s.Palette.TextMuted, s.Palette.TextMuted
+			var trailing func()
+			description := "无待处理会话"
+			if available {
+				textColor, iconColor = s.Palette.Text, colorAttentionWarning
+				value := strconv.Itoa(count)
+				description = value + " 个会话待处理"
+				trailing = func() {
+					n.Text(value).Style(
+						s.Font("Menlo"),
+						s.FontSize(11),
+						s.FixedLineHeight(20),
+						s.MinWidth(24),
+						s.NoShrink(true),
+						s.TextAlign(s.End),
+						s.TextColor(s.Palette.TextMuted),
+					).Label("待处理会话数：" + value).Role(n.RoleNone)
+				}
+			}
+			navButtonWithColors(attentionIcon, "待我处理", textColor, iconColor, trailing).
+				Description(description).
+				Disabled(!available).
+				OnClick(func() {
+					v.nextAttention()
+					v.Sync()
+				})
+		})
+	})
+
+	n.Show(func() bool {
+		return countFn() == 0 && hovered.Get() && !anyPopupOpen()
+	}, func() {
+		n.AttachTo(anchor, n.Placement{Side: n.SideRight, Align: s.Start, Offset: 8}, func(panel n.Element) {
+			panel.Key("empty-attention-hint").Style(
+				s.Padding(6, 10),
+				s.Radius(6),
+				s.Background(colorRaised),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}),
+				fadeStyle(100*time.Millisecond),
+			).PassThrough(true).Role(n.RoleTooltip).Children(func() {
+				n.Text("无待处理会话").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Text))
+			})
+		})
+	})
 }

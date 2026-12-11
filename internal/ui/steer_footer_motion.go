@@ -21,6 +21,14 @@ type steerFooterHandoff struct {
 	originY       float32
 	originScrollY float32
 	originX       float32
+	tickCancel    func()
+}
+
+func (h *steerFooterHandoff) clearTick() {
+	if h != nil && h.tickCancel != nil {
+		h.tickCancel()
+		h.tickCancel = nil
+	}
 }
 
 type steerToolStatus struct {
@@ -93,7 +101,8 @@ func recordHeldItems(arrivals *toolArrivalState, held []domain.Item) {
 
 // Keep an insertion after a reply out of the transcript until its reply
 // boundary is available. The worker's items remain authoritative.
-func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]domain.Item, *domain.Item) {
+func (v *View) holdSteerMessage(detail domain.SessionDetail) ([]domain.Item, *domain.Item) {
+	c := n.Current()
 	items := detail.Items
 	m, arrivals := v.Model, v.toolArrivals
 	if arrivals == nil {
@@ -103,8 +112,20 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 	arrivals.heldItems = nil
 	if v.historyBaseline || m.FoldToolHistory[m.SessionID] || !m.Connected ||
 		arrivals.session != m.SessionID || arrivals.epoch != m.ConnectionEpoch || detail.History != nil && detail.History.Newer {
+		arrivals.steerFooter.clearTick()
 		arrivals.steerFooter = nil
 		return items, nil
+	}
+	sid := m.SessionID
+	scheduleHandoff := func(h *steerFooterHandoff) {
+		if h == nil || h.tickCancel != nil {
+			return
+		}
+		remaining := max(time.Millisecond, steerFooterDuration-c.Now().Sub(h.started))
+		h.tickCancel = c.After(remaining, func() {
+			h.tickCancel = nil
+			v.bump(v.transcriptRev(sid))
+		})
 	}
 	if handoff := arrivals.steerFooter; handoff != nil {
 		at := slices.IndexFunc(items, func(item domain.Item) bool { return item.ID == handoff.input })
@@ -115,13 +136,13 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 			item := items[at]
 			pending := item.Status == "dispatching" && detail.Session.Status.Active() && !m.UncertainSubmissions[strings.TrimPrefix(item.ID, "input:")]
 			if acceptedReplyInput(item) || pending {
-				c.AnimationFrame()
+				scheduleHandoff(handoff)
 				return items, nil
 			}
 		}
 		if !handoff.toolOnly && at >= 0 && turnActive && acceptedReplyInput(items[at]) && !v.stoppingTurn(handoff.turn) {
 			if !v.reduceMotion && handoff.fraction(c.Now()) < 1 {
-				c.AnimationFrame()
+				scheduleHandoff(handoff)
 				recordHeldItems(arrivals, items[at:])
 				return items[:at], &items[at]
 			}
@@ -134,6 +155,7 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 				motion.afterToolFooter = true
 			}
 		}
+		handoff.clearTick()
 		arrivals.steerFooter = nil
 		return items, nil
 	}
@@ -168,7 +190,7 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 				}
 				handoff := &steerFooterHandoff{input: item.ID, turn: progress.turn, started: c.Now(), toolOnly: !replied}
 				arrivals.steerFooter = handoff
-				c.AnimationFrame()
+				scheduleHandoff(handoff)
 				if toolOwnsProgress {
 					// The outgoing caption keeps its original phase and clock.
 					inline := v.Model.ToolDisclosure(v.runningGroup).Closed()

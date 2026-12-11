@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/conversationui"
@@ -90,6 +91,7 @@ type mermaidEntry struct {
 	image         *n.SVG
 	err           string
 	running, done bool
+	rev           *n.Signal[uint64]
 }
 type mermaidCache struct {
 	mu          sync.Mutex
@@ -128,41 +130,49 @@ func (m *mermaidCache) close() {
 	m.bytes = 0
 	m.closed = true
 }
-func (m *mermaidCache) request(c *n.Context, source string, dark bool) (*n.SVG, string, bool) {
+func (m *mermaidCache) request(source string, dark bool) (*n.SVG, string, bool, *n.Signal[uint64]) {
+	c := n.Current()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 	entry := m.entries[source]
 	if entry == nil {
 		if image, size, ok := lookupGlobalMermaid(source, dark); ok {
 			if len(m.entries) < 32 && m.bytes+size <= 16<<20 {
-				m.entries[source] = &mermaidEntry{image: image, done: true}
+				m.entries[source] = &mermaidEntry{image: image, done: true, rev: n.NewSignal(uint64(0))}
 				m.bytes += size
 			}
-			return image, "", true
+			return image, "", true, nil
 		}
 		if len(m.entries) >= 32 {
-			return nil, "图表数量超出本次预览范围", true
+			return nil, "图表数量超出本次预览范围", true, nil
 		}
-		entry = &mermaidEntry{}
+		entry = &mermaidEntry{rev: n.NewSignal(uint64(0))}
 		m.entries[source] = entry
 	}
+	if entry.rev == nil {
+		entry.rev = n.NewSignal(uint64(0))
+	}
 	if entry.done {
-		return entry.image, entry.err, true
+		return entry.image, entry.err, true, entry.rev
 	}
 	if entry.running {
-		return nil, "", false
+		return nil, "", false, entry.rev
 	}
 	select {
 	case mermaidSlots <- struct{}{}:
 	default:
-		c.After(50 * time.Millisecond)
-		return nil, "", false
+		rev := entry.rev
+		cancel := c.After(50*time.Millisecond, func() {
+			rev.Update(func(x uint64) uint64 { return x + 1 })
+		})
+		n.OnCleanup(cancel)
+		return nil, "", false, entry.rev
 	}
 	entry.running = true
-	ctx, client, services := m.ctx, m.client, c.Services()
+	ctx, client, post := m.ctx, m.client, c.Post
 	go func() {
 		defer func() { <-mermaidSlots }()
 		data, err := client.Render(ctx, diagram.Request{Source: source, Dark: dark})
@@ -189,86 +199,134 @@ func (m *mermaidCache) request(c *n.Context, source string, dark bool) (*n.SVG, 
 		if err != nil {
 			entry.err = err.Error()
 		}
+		rev := entry.rev
 		m.mu.Unlock()
-		services.Invalidate()
+		post(func() {
+			rev.Update(func(x uint64) uint64 { return x + 1 })
+		})
 	}()
-	return nil, "", false
+	return nil, "", false, entry.rev
 }
 
-func bindMermaid(c *n.Context, options *markdown.Options, cache **mermaidCache, scope string, compact bool) {
+func bindMermaid(options *markdown.Options, cache **mermaidCache, scope string, compact bool) {
+	c := n.Current()
 	if *cache == nil {
 		*cache = &mermaidCache{}
 	}
 	renderer := *cache
 	renderer.reset(fmt.Sprintf("%s|%t", scope, c.Theme().Dark))
 	if options.Code == nil {
-		options.Code = map[string]func(*n.Context, *markdown.CodeBlockView){}
+		options.Code = map[string]func(*markdown.CodeBlockView){}
 	}
-	options.Code["mermaid"] = func(c *n.Context, b *markdown.CodeBlockView) { mermaidCodeBlock(c, b, renderer, compact) }
+	options.Code["mermaid"] = func(b *markdown.CodeBlockView) { mermaidCodeBlock(b, renderer, compact) }
 }
 
-func mermaidCodeBlock(c *n.Context, b *markdown.CodeBlockView, cache *mermaidCache, compact bool) {
+func mermaidCodeBlock(b *markdown.CodeBlockView, cache *mermaidCache, compact bool) {
 	// The streaming parser may synthesize a complete-looking suffix. Wait for
 	// its real closing fence rather than rendering each incomplete delta.
-	if b.Open {
-		markdown.DefaultCodeBlock(c, b)
-		return
-	}
-	t := c.Theme()
-	source := b.Code()
-	image, message, done := cache.request(c, source, t.Dark)
-	root := n.Column(c.Key("mermaid")).FillWidth().Background(raised(t)).Border(1, t.Border).Radius(t.Radius + 2).Clip().Role(n.RoleGroup).Label("Mermaid")
-	if compact {
-		// Conversation diagrams keep their natural width, with enough room for
-		// the header controls, and never exceed the message's available width.
-		width := float32(224)
-		if image != nil {
-			w, _ := image.Size()
-			width = max(width, w+26) // Diagram padding and the card's border.
+	n.DynamicOn(b.Open, func(open bool) {
+		if open {
+			markdown.DefaultCodeBlock(b)
+			return
 		}
-		root.Width(width).MaxWidthPercent(100).AlignSelf(n.Start)
-	}
-	showSource := n.Local(root, "source", func() bool { return false })
-	root.Children(func() {
-		n.Row(c.Key("header")).FillWidth().AlignItems(n.Center).Padding(3, 6, 3, 10).Gap(4).Children(func() {
-			n.Text(c, "Mermaid").FontSize(11).TextColor(t.TextMuted).Unselectable()
-			n.Spacer(c)
-			label, accessible := "源码", "查看 Mermaid 源码"
-			if *showSource {
-				label, accessible = "预览", "查看 Mermaid 图表"
+		c := n.Current()
+		showSource := n.NewSignal(false)
+		state := n.NewMemo(func() struct {
+			image   *n.SVG
+			message string
+			done    bool
+		} {
+			source := b.Code()
+			image, message, done, rev := cache.request(source, c.Theme().Dark)
+			if rev != nil {
+				_ = rev.Get()
 			}
-			toggle := n.ButtonBase(c).Height(24).Padding(0, 7).Radius(5).Label(accessible)
-			if toggle.Hovered() {
-				toggle.Background(t.Text.Alpha(0.06))
-			}
-			toggle.Children(func() { n.Text(c, label).FontSize(11).TextColor(t.TextMuted) })
-			if toggle.Clicked() {
-				*showSource = !*showSource
-			}
-			b.CopyButton(c)
+			return struct {
+				image   *n.SVG
+				message string
+				done    bool
+			}{image: image, message: message, done: done}
 		})
-		body := n.Column(c.Key("body")).FillWidth().Clip()
-		cache.heightDelta += conversationui.AnimatedContentHeight(c, body, true, true, 180*time.Millisecond, func() float32 {
-			if *showSource || message != "" {
-				if message != "" {
-					n.Text(c, "无法渲染图表，已显示源码").FontSize(11).TextColor(t.TextMuted).Padding(4, 10).Tooltip(message)
-				}
-				b.Body(c)
-				return 0
-			}
-			if !done || image == nil {
-				n.Row(c).FillWidth().Height(96).AlignItems(n.Center).Justify(n.Center).Children(func() { n.Text(c, "正在渲染…").FontSize(12).TextColor(t.TextMuted) })
-				return 0
-			}
-			width, height := image.Size()
-			// A large graph scrolls within its own bounded viewport; text remains
-			// vector-sharp and the conversation's normal scrollport stays independent.
-			n.Scroll(c.Key("diagram-scroll")).FillWidth().Height(min(height+24, 480)).Label("Mermaid 图表滚动区域").Children(func() {
-				n.Column(c).FillWidth().AlignItems(n.Center).Padding(12).Children(func() {
-					n.Image(c, image).MaxWidthPercent(100).AspectRatio(width / height).Label("Mermaid 流程图")
+		root := n.Column().Key("mermaid").Style(
+			s.Width(s.Fill),
+			s.Background(colorRaised),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.Radius(c.Theme().Radius+2),
+			s.Overflow(s.Clip),
+		).Role(n.RoleGroup).Label("Mermaid")
+		if compact {
+			// Conversation diagrams keep their natural width, with enough room for
+			// the header controls, and never exceed the message's available width.
+			root.Style(
+				s.Width(func() s.Length {
+					width := float32(224)
+					if img := state.Get().image; img != nil {
+						w, _ := img.Size()
+						width = max(width, w+26) // Diagram padding and the card's border.
+					}
+					return s.Px(width)
+				}),
+				s.MaxWidth(s.Percent(100)),
+				s.AlignSelf(s.Start),
+			)
+		}
+		root.Children(func() {
+			n.Row().Key("header").Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(3, 6, 3, 10), s.Gap(4)).Children(func() {
+				n.Text("Mermaid").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)).Unselectable()
+				n.Spacer()
+				toggle := n.ButtonBase().Style(
+					s.Height(24),
+					s.Padding(0, 7),
+					s.Radius(5),
+					s.Hover(s.Background(s.Palette.Text.Alpha(0.06))),
+				).Label(func() string {
+					if showSource.Get() {
+						return "查看 Mermaid 图表"
+					}
+					return "查看 Mermaid 源码"
+				}).OnClick(func() {
+					showSource.Set(!showSource.Peek())
 				})
+				toggle.Children(func() {
+					n.Text(func() string {
+						if showSource.Get() {
+							return "预览"
+						}
+						return "源码"
+					}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				})
+				b.CopyButton()
 			})
-			return 0
+			body := n.Column().Key("body").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+			conversationui.AnimatedContentHeight(body, func() bool { return true }, true, 180*time.Millisecond, func() {
+				n.Dynamic(func() {
+					st := state.Get()
+					if showSource.Get() || st.message != "" {
+						if st.message != "" {
+							n.Text("无法渲染图表，已显示源码").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(4, 10)).Tooltip(st.message)
+						}
+						b.Body()
+						return
+					}
+					if !st.done || st.image == nil {
+						n.Row().Style(s.Width(s.Fill), s.Height(96), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							n.Text("正在渲染…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+						return
+					}
+					width, height := st.image.Size()
+					// A large graph scrolls within its own bounded viewport; text remains
+					// vector-sharp and the conversation's normal scrollport stays independent.
+					n.ScrollView().Key("diagram-scroll").Style(s.Width(s.Fill), s.Height(min(height+24, 480))).Label("Mermaid 图表滚动区域").Children(func() {
+						n.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(12)).Children(func() {
+							n.Image(st.image).Style(s.MaxWidth(s.Percent(100)), s.AspectRatio(width/height)).Label("Mermaid 流程图")
+						})
+					})
+				})
+			}).OnDelta(func(delta float32) {
+				cache.heightDelta += delta
+			})
 		})
 	})
 }

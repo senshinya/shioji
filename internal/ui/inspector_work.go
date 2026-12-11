@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -93,149 +94,305 @@ func visibleWorkGroups(groups []app.InspectorGroup, hasTasks bool) []visibleWork
 	}
 	return out
 }
-func (v *View) workInspector(c *n.Context, t *n.Theme, drawer bool, width, limit float32, state *changesState, works []domain.WorkActivity, prior bool) {
+func (v *View) workInspector(t *n.Theme, drawer bool, width, limit float32, state *changesState, works []domain.WorkActivity, prior bool) {
+	c := n.Current()
 	id := v.Model.SessionID
-	plan := v.Model.Details[id].Plan
-	hasTasks := plan != nil && (len(plan.Steps) > 0 || plan.Narrative != "")
 	if state.WorkGroups == nil {
+		plan := v.Model.Details[id].Plan
+		hasTasks := plan != nil && (len(plan.Steps) > 0 || plan.Narrative != "")
 		state.WorkGroups = workDockGroups(v.Model.InspectorLayout, prior, hasTasks)
 	}
-	groups := state.WorkGroups
-	if len(v.Model.InspectorLayout.Groups) > 0 {
-		groups = v.Model.InspectorLayout.Groups
-	}
-	groups = app.CloneInspectorGroups(groups)
-	if v.Model.WorkerMinor >= protocol.WorkspaceFilesMinor && v.Model.WorkspaceID != "" {
-		hasFiles := false
-		for _, g := range groups {
-			if slices.Contains(g.Views, "files") {
-				hasFiles = true
-				break
-			}
-		}
-		if !hasFiles && len(groups) > 0 {
-			groups[0].Views = append(groups[0].Views, "files")
-		}
-	}
-	visible := visibleWorkGroups(groups, hasTasks)
-	split := len(visible) > 1
-	_, height := c.Size()
-	bottomHeight := v.Model.InspectorSplitHeight
-	if bottomHeight == 0 {
-		bottomHeight = height / 2
-	}
-	splitLimit := max(float32(120), height-240)
-	bottomHeight = min(max(bottomHeight, 120), splitLimit)
 	v.requestChanges(false)
-	c.After(3 * time.Second)
-	panel := n.Column(c.Key("changes-inspector:" + id)).Width(width).Shrink(0).FillHeight().Clip().Background(t.Background).Label("更改侧栏")
-	if drawer {
-		panel.Absolute().Right(0).Top(0).Bottom(0).Shadow(-4, 0, 14, 0, n.RGBA(0, 0, 0, .12))
-		if !v.splitRoot().resizingInspector {
-			panel.Transition(drawerMotion(c))
-		}
-	}
-	var next []app.InspectorGroup
-	panel.Children(func() {
-		v.workInspectorPane(c, t, state, plan, works, "top", visible[0], groups, 48, width, &next)
-		bottom := n.Column(c.Key("inspector-bottom")).FillWidth().Shrink(0).Clip()
-		target := float32(0)
-		if split {
-			target = 1
-		}
-		extent := bottom.AnimateTo("split-presence", target, motionAnimation(c, 200*time.Millisecond))
-		bottom.Height(bottomHeight * extent)
-		n.Inert(bottom, !split)
-		closingGroup := n.Local(bottom, "closing-work-group", func() visibleWorkGroup { return visibleWorkGroup{} })
-		if split {
-			*closingGroup = visible[1]
-		} else if extent <= .01 {
-			*closingGroup = visibleWorkGroup{}
-		}
-		bottom.Children(func() {
-			if !split {
-				if extent > .01 && len(closingGroup.views) > 0 {
-					// Only keep the closing pane live when its active view is not
-					// already mounted in the top pane (which shares ListState).
-					if closingGroup.selected != visible[0].selected {
-						var ignored []app.InspectorGroup
-						v.workInspectorPane(c, t, state, plan, works, "bottom", *closingGroup, groups, 36, width, &ignored)
-					}
-					n.Column(c).Absolute().Left(0).Right(0).Top(0).Height(1).Background(t.Border).PassThrough()
-				}
-				return
-			}
-			v.workInspectorPane(c, t, state, plan, works, "bottom", visible[1], groups, 36, width, &next)
-			n.Column(c).Absolute().Left(0).Right(0).Top(0).Height(1).Background(t.Border).PassThrough()
-			grip := n.Column(c.Key("task-panel-resize")).Absolute().Left(0).Right(0).Top(0).Height(6).Cursor(n.CursorResizeNS).Focusable().Role(n.RoleSplitter).Label("调整侧栏分区高度")
-			_, dy, held := grip.Dragged()
-			change := float32(0)
-			if held {
-				change = -dy
-			}
-			if grip.Shortcut(0, n.KeyUp) {
-				change = 10
-			}
-			if grip.Shortcut(0, n.KeyDown) {
-				change = -10
-			}
-			if change != 0 {
-				v.Model.InspectorSplitHeight = min(max(bottomHeight+change, 120), splitLimit)
-				c.AnimationFrame()
-			}
-		})
-		n.Row(c.Key("inspector-actions")).Absolute().Right(12).Top(mainWindowTopInset).Height(28).Gap(6).AlignItems(n.Center).Background(t.Background).Children(func() {
-			if iconButton(c, refreshIcon, "刷新更改").Disabled(!v.Model.Connected).Clicked() {
-				v.refreshChanges()
-				v.refreshSelectedWork()
-			}
-			if iconButton(c, closeIcon, "关闭更改侧栏").Clicked() {
-				v.Model.Inspectors[id] = false
-			}
-		})
-		if !split {
-			dragged, over := n.DragOver[inspectorTabDrag](panel)
-			dropped, released := n.Drop[inspectorTabDrag](panel)
-			_, y, inside := panel.PointerPosition()
-			valid := over && dragged.session == id
-			zone := inside && y > height*.6
-			newSplitHeight := min(max(height/2, 120), splitLimit)
-			if valid && zone {
-				n.Column(c.Key("inspector-split-preview")).Absolute().Left(6).Right(6).Bottom(6).Height(max(0, newSplitHeight-12)).Radius(6).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("下方分屏预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
-			}
-			if released && zone && dropped.session == id {
-				next = app.SplitInspectorView(groups, dropped.kind)
-				v.Model.InspectorSplitHeight = newSplitHeight
-			}
-		}
-		n.Column(c).Width(1).Absolute().Left(0).Top(0).Bottom(0).Background(t.Border).PassThrough()
-		grip := n.Column(c.Key("inspector-resize")).Absolute().Left(0).Top(0).Bottom(0).Width(6).Cursor(n.CursorResizeEW).Focusable().Role(n.RoleSplitter).Label("调整右侧栏宽度")
-		dx, _, held := grip.Dragged()
-		v.splitRoot().resizingInspector = held
-		change := float32(0)
-		if held {
-			change = -dx
-		}
-		if grip.Shortcut(0, n.KeyLeft) {
-			change = 10
-		}
-		if grip.Shortcut(0, n.KeyRight) {
-			change = -10
-		}
-		if change != 0 {
-			v.Model.InspectorWidth = min(max(width+change, inspectorMinWidth), min(limit, inspectorMaxWidth))
-			c.AnimationFrame()
-		}
+	v.scheduleInspectorChangesPoll(c)
+
+	sizeReader := c.Size()
+	splitDragValid := n.NewSignal(false)
+	splitDragOver := n.NewSignal(false)
+	closingGroup := n.NewSignalFunc(visibleWorkGroup{}, func(a, b visibleWorkGroup) bool {
+		return a.index == b.index && a.selected == b.selected && slices.Equal(a.views, b.views)
 	})
-	if next != nil {
+
+	computeWork := func() (plan *domain.Plan, curWorks []domain.WorkActivity, groups []app.InspectorGroup, visible []visibleWorkGroup, split bool, bottomHeight, splitLimit, newSplitHeight float32) {
+		detail := v.Model.Details[id]
+		plan = detail.Plan
+		curWorks = visibleSessionWorks(detail, domain.SessionWorks(detail))
+		hasTasks := plan != nil && (len(plan.Steps) > 0 || plan.Narrative != "")
+		groups = state.WorkGroups
+		if len(v.Model.InspectorLayout.Groups) > 0 {
+			groups = v.Model.InspectorLayout.Groups
+		}
+		groups = app.CloneInspectorGroups(groups)
+		if v.Model.WorkerMinor >= protocol.WorkspaceFilesMinor && v.Model.WorkspaceID != "" {
+			hasFiles := false
+			for _, g := range groups {
+				if slices.Contains(g.Views, "files") {
+					hasFiles = true
+					break
+				}
+			}
+			if !hasFiles && len(groups) > 0 {
+				groups[0].Views = append(groups[0].Views, "files")
+			}
+		}
+		visible = visibleWorkGroups(groups, hasTasks)
+		split = len(visible) > 1
+		height := sizeReader.Get().Height
+		if height <= 0 {
+			height = 600
+		}
+		bottomHeight = v.Model.InspectorSplitHeight
+		if bottomHeight == 0 {
+			bottomHeight = height / 2
+		}
+		splitLimit = max(float32(120), height-240)
+		bottomHeight = min(max(bottomHeight, 120), splitLimit)
+		newSplitHeight = min(max(height/2, 120), splitLimit)
+		return
+	}
+
+	applyGroups := func(next []app.InspectorGroup) {
 		v.Model.InspectorLayout.Groups = next
 		state.WorkGroups = app.CloneInspectorGroups(next)
-		c.AnimationFrame()
+		v.Sync()
+		v.bumpChanges(state)
 	}
+
+	panel := n.Column().Key("changes-inspector:"+id).Style(
+		s.Width(func() s.Length {
+			v.signals().inspectorRev.Get()
+			w := v.Model.InspectorWidth
+			if w <= 0 {
+				w = width
+			}
+			return s.Px(min(max(w, inspectorMinWidth), min(limit, inspectorMaxWidth)))
+		}),
+		s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(s.Palette.Background),
+	).Label("更改侧栏")
+	if drawer {
+		panel.Style(
+			s.Position(s.Absolute), s.Right(0), s.Top(0), s.Bottom(0),
+			s.Shadow(s.BoxShadow{X: -4, Y: 0, Blur: 14, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}),
+		)
+		if !v.splitRoot().resizingInspector {
+			panel.Style(drawerMotionStyle())
+		}
+	}
+
+	panel.OnDragOver(func(d inspectorTabDrag, over bool) {
+		splitDragValid.Set(over && d.session == id)
+		if !over {
+			splitDragOver.Set(false)
+		}
+	}).OnDragMove(func(d inspectorTabDrag, at n.Point) {
+		if d.session != id {
+			splitDragOver.Set(false)
+			return
+		}
+		b := panel.Bounds()
+		height := sizeReader.Get().Height
+		splitDragOver.Set(at.Y-b.Y > height*.6)
+	}).OnDrop(func(d inspectorTabDrag, at n.Point) {
+		splitDragValid.Set(false)
+		splitDragOver.Set(false)
+		if d.session != id {
+			return
+		}
+		_, _, groups, _, split, _, _, newSplitHeight := computeWork()
+		if split {
+			return
+		}
+		b := panel.Bounds()
+		height := sizeReader.Get().Height
+		if at.Y-b.Y > height*.6 {
+			v.Model.InspectorSplitHeight = newSplitHeight
+			applyGroups(app.SplitInspectorView(groups, d.kind))
+		}
+	})
+
+	extent := n.AnimateTo(func() float32 {
+		v.signals().inspectorRev.Get()
+		_, _, _, _, split, _, _, _ := computeWork()
+		if split {
+			return 1
+		}
+		return 0
+	}, motionAnimation(200*time.Millisecond))
+
+	n.Effect(func() {
+		v.signals().inspectorRev.Get()
+		_, _, _, visible, split, _, _, _ := computeWork()
+		if split && len(visible) > 1 {
+			closingGroup.Set(visible[1])
+		} else if extent.Get() <= .01 {
+			closingGroup.Set(visibleWorkGroup{})
+		}
+	})
+
+	panel.Children(func() {
+		n.Dynamic(func() {
+			v.signals().inspectorRev.Get()
+			plan, curWorks, groups, visible, _, _, _, _ := computeWork()
+			if len(visible) == 0 {
+				return
+			}
+			curWidth := width
+			if v.Model.InspectorWidth > 0 {
+				curWidth = min(max(v.Model.InspectorWidth, inspectorMinWidth), min(limit, inspectorMaxWidth))
+			}
+			v.workInspectorPane(c.Theme(), state, plan, curWorks, "top", visible[0], groups, 48, curWidth, applyGroups)
+		})
+
+		bottom := n.Column().Key("inspector-bottom").Style(
+			s.Width(s.Fill),
+			s.Height(func() s.Length {
+				v.signals().inspectorRev.Get()
+				_, _, _, _, _, bottomHeight, _, _ := computeWork()
+				return s.Px(bottomHeight * extent.Get())
+			}),
+			s.NoShrink(true), s.Overflow(s.Clip),
+		).IgnoreInput(func() bool {
+			v.signals().inspectorRev.Get()
+			_, _, _, _, split, _, _, _ := computeWork()
+			return !split
+		})
+		bottom.Children(func() {
+			n.Dynamic(func() {
+				v.signals().inspectorRev.Get()
+				plan, curWorks, groups, visible, split, _, _, _ := computeWork()
+				curWidth := width
+				if v.Model.InspectorWidth > 0 {
+					curWidth = min(max(v.Model.InspectorWidth, inspectorMinWidth), min(limit, inspectorMaxWidth))
+				}
+				if !split {
+					cg := closingGroup.Get()
+					if extent.Get() > .01 && len(cg.views) > 0 {
+						if len(visible) == 0 || cg.selected != visible[0].selected {
+							v.workInspectorPane(c.Theme(), state, plan, curWorks, "bottom", cg, groups, 36, curWidth, nil)
+						}
+						n.Column().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(1), s.Background(s.Palette.Border)).PassThrough(true)
+					}
+					return
+				}
+				if len(visible) < 2 {
+					return
+				}
+				v.workInspectorPane(c.Theme(), state, plan, curWorks, "bottom", visible[1], groups, 36, curWidth, applyGroups)
+				n.Column().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(1), s.Background(s.Palette.Border)).PassThrough(true)
+
+				grip := n.Column().Key("task-panel-resize").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(6), s.Cursor(s.CursorResizeNS)).Focusable().Role(n.RoleSplitter).Label("调整侧栏分区高度")
+				var dragging bool
+				var startY, startH float32
+				grip.OnPointer(func(ev n.PointerEvent) {
+					_, _, _, _, _, curBottomH, splitLimit, _ := computeWork()
+					switch ev.Kind {
+					case n.PointerPress:
+						if ev.Button == 0 {
+							dragging = true
+							startY = ev.Window.Y
+							startH = curBottomH
+						}
+					case n.PointerMove:
+						if dragging {
+							delta := startY - ev.Window.Y
+							v.Model.InspectorSplitHeight = min(max(startH+delta, 120), splitLimit)
+							v.bump(v.signals().inspectorRev)
+						}
+					case n.PointerRelease, n.PointerCancel:
+						dragging = false
+					}
+				}).OnShortcut(0, n.KeyUp, func() {
+					_, _, _, _, _, curBottomH, splitLimit, _ := computeWork()
+					v.Model.InspectorSplitHeight = min(max(curBottomH+10, 120), splitLimit)
+					v.bump(v.signals().inspectorRev)
+				}).OnShortcut(0, n.KeyDown, func() {
+					_, _, _, _, _, curBottomH, splitLimit, _ := computeWork()
+					v.Model.InspectorSplitHeight = min(max(curBottomH-10, 120), splitLimit)
+					v.bump(v.signals().inspectorRev)
+				})
+			})
+		})
+
+		n.Row().Key("inspector-actions").Style(s.Position(s.Absolute), s.Right(12), s.Top(mainWindowTopInset), s.Height(28), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.Background)).Children(func() {
+			iconButton(refreshIcon, "刷新更改").Disabled(func() bool {
+				v.signals().inspectorRev.Get()
+				return !v.Model.Connected
+			}).OnClick(func() {
+				v.refreshChanges()
+				v.refreshSelectedWork()
+				v.Sync()
+			})
+			iconButton(closeIcon, "关闭更改侧栏").OnClick(func() {
+				v.Model.Inspectors[id] = false
+				v.Sync()
+			})
+		})
+
+		n.Show(func() bool {
+			v.signals().inspectorRev.Get()
+			_, _, _, _, split, _, _, _ := computeWork()
+			return !split && splitDragValid.Get() && splitDragOver.Get()
+		}, func() {
+			n.Column().Key("inspector-split-preview").Style(
+				s.Position(s.Absolute), s.Left(6), s.Right(6), s.Bottom(6),
+				s.Height(func() s.Length {
+					_, _, _, _, _, _, _, newSplitHeight := computeWork()
+					return s.Px(max(0, newSplitHeight-12))
+				}),
+				s.Radius(6),
+				s.Background(colorInspectorDropFill), s.BorderWidth(1), s.BorderColor(colorInspectorDropBorder),
+				fadeStyle(100*time.Millisecond),
+			).PassThrough(true).Label("下方分屏预览")
+		})
+
+		n.Column().Style(s.Width(1), s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Background(s.Palette.Border)).PassThrough(true)
+		grip := n.Column().Key("inspector-resize").Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(6), s.Cursor(s.CursorResizeEW)).Focusable().Role(n.RoleSplitter).Label("调整右侧栏宽度")
+		var dragStartX, dragStartW float32
+		grip.OnPointer(func(ev n.PointerEvent) {
+			switch ev.Kind {
+			case n.PointerPress:
+				if ev.Button == 0 {
+					v.splitRoot().resizingInspector = true
+					dragStartX = ev.Window.X
+					dragStartW = v.Model.InspectorWidth
+					if dragStartW <= 0 {
+						dragStartW = width
+					}
+					v.bump(v.signals().inspectorRev)
+				}
+			case n.PointerMove:
+				if v.splitRoot().resizingInspector {
+					delta := dragStartX - ev.Window.X
+					v.Model.InspectorWidth = min(max(dragStartW+delta, inspectorMinWidth), min(limit, inspectorMaxWidth))
+					v.bump(v.signals().inspectorRev)
+				}
+			case n.PointerRelease, n.PointerCancel:
+				if v.splitRoot().resizingInspector {
+					v.splitRoot().resizingInspector = false
+					v.bump(v.signals().inspectorRev)
+				}
+			}
+		}).OnShortcut(0, n.KeyLeft, func() {
+			cur := v.Model.InspectorWidth
+			if cur <= 0 {
+				cur = width
+			}
+			v.Model.InspectorWidth = min(max(cur+10, inspectorMinWidth), min(limit, inspectorMaxWidth))
+			v.bump(v.signals().inspectorRev)
+		}).OnShortcut(0, n.KeyRight, func() {
+			cur := v.Model.InspectorWidth
+			if cur <= 0 {
+				cur = width
+			}
+			v.Model.InspectorWidth = min(max(cur-10, inspectorMinWidth), min(limit, inspectorMaxWidth))
+			v.bump(v.signals().inspectorRev)
+		})
+	})
 }
-func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, plan *domain.Plan, works []domain.WorkActivity, slot string, g visibleWorkGroup, groups []app.InspectorGroup, headerHeight, width float32, next *[]app.InspectorGroup) {
-	pane := n.Column(c.Key("inspector-pane:" + slot)).FillWidth().FillHeight().Grow(1).Clip().Background(t.Background)
-	pane.Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 200*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 1}, Exit: &n.Motion{Opacity: 1}})
+
+func (v *View) workInspectorPane(t *n.Theme, state *changesState, plan *domain.Plan, works []domain.WorkActivity, slot string, g visibleWorkGroup, groups []app.InspectorGroup, headerHeight, width float32, onUpdate func([]app.InspectorGroup)) {
+	c := n.Current()
+	sessionID := v.Model.SessionID
+	pane := n.Column().Key("inspector-pane:"+slot).Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Overflow(s.Clip), s.Background(s.Palette.Background))
 	switch g.selected {
 	case "files":
 		pane.Label("文件浏览面板")
@@ -248,135 +405,210 @@ func (v *View) workInspectorPane(c *n.Context, t *n.Theme, state *changesState, 
 	default:
 		pane.Label("文件更改区域")
 	}
-	pane.Children(func() {
-		header := n.Row(c.Key("work-group-header")).FillWidth().Height(headerHeight).Shrink(0).Padding(0, 12).Gap(2).AlignItems(n.Center)
-		dragged, over := n.DragOver[inspectorTabDrag](header)
-		dropped, released := n.Drop[inspectorTabDrag](header)
-		displayViews := g.views
-		mergePreview := false
-		dropSlot := -1
-		if over && dragged.session == v.Model.SessionID {
-			x, _, _ := header.PointerPosition()
-			rel := x - 12
-			if slices.Contains(g.views, dragged.kind) {
+
+	dragState := n.NewSignal(inspectorTabDragState{})
+	draggingKind := n.NewSignal("")
+	ghostPos := n.NewSignal(n.Point{})
+
+	computeDisplay := func() (displayViews []string, mergePreview bool, dropSlot int) {
+		st := dragState.Get()
+		displayViews = g.views
+		dropSlot = -1
+		if st.over {
+			rel := st.x - 12
+			if slices.Contains(g.views, st.kind) {
 				if len(g.views) > 1 {
-					displayViews = inspectorTabReorder(g.views, dragged.kind, inspectorTabInsertIndex(rel, len(g.views), true))
+					displayViews = inspectorTabReorder(g.views, st.kind, inspectorTabInsertIndex(rel, len(g.views), true))
 				}
 			} else {
 				mergePreview = true
 				dropSlot = inspectorTabInsertIndex(rel, len(g.views), false)
 			}
 		}
-		if released && dropped.session == v.Model.SessionID {
-			x, _, _ := header.PointerPosition()
-			rel := x - 12
-			if slices.Contains(g.views, dropped.kind) {
+		return
+	}
+
+	pane.Children(func() {
+		header := n.Row().Key("work-group-header").Style(s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true), s.Padding(0, 12), s.Gap(2), s.Align(s.Center))
+		header.OnDragOver(func(d inspectorTabDrag, over bool) {
+			if d.session != sessionID {
+				return
+			}
+			if !over {
+				dragState.Set(inspectorTabDragState{})
+				return
+			}
+			cur := dragState.Peek()
+			cur.over = true
+			cur.kind = d.kind
+			dragState.Set(cur)
+		}).OnDragMove(func(d inspectorTabDrag, at n.Point) {
+			if d.session != sessionID {
+				return
+			}
+			b := header.Bounds()
+			dragState.Set(inspectorTabDragState{over: true, kind: d.kind, x: at.X - b.X, y: at.Y - b.Y})
+			ghostPos.Set(n.Point{X: at.X - inspectorTabSize/2, Y: at.Y - inspectorTabSize/2})
+		}).OnDrop(func(d inspectorTabDrag, at n.Point) {
+			dragState.Set(inspectorTabDragState{})
+			if d.session != sessionID || onUpdate == nil {
+				return
+			}
+			b := header.Bounds()
+			rel := at.X - b.X - 12
+			if slices.Contains(g.views, d.kind) {
 				if len(g.views) > 1 {
-					slot := inspectorTabInsertIndex(rel, len(g.views), true)
-					reordered := inspectorTabReorder(g.views, dropped.kind, slot)
-					displayViews = reordered
+					slotIdx := inspectorTabInsertIndex(rel, len(g.views), true)
+					reordered := inspectorTabReorder(g.views, d.kind, slotIdx)
 					if !slices.Equal(reordered, g.views) {
-						*next = app.MoveInspectorViewBefore(groups, dropped.kind, g.index, inspectorTabBefore(g.views, dropped.kind, slot), false)
+						onUpdate(app.MoveInspectorViewBefore(groups, d.kind, g.index, inspectorTabBefore(g.views, d.kind, slotIdx), false))
 					}
 				}
 			} else {
-				slot := inspectorTabInsertIndex(rel, len(g.views), false)
-				dropSlot = slot
-				*next = app.MoveInspectorViewBefore(groups, dropped.kind, g.index, inspectorTabBefore(g.views, dropped.kind, slot), true)
-			}
-		}
-		header.Children(func() {
-			selected := slices.Index(displayViews, g.selected)
-			tabs := n.TabsBase(c.Key("work-tabs"), &selected, len(displayViews))
-			var dragGhost struct {
-				active bool
-				kind   string
-				x, y   float32
-			}
-			tabs.List.Gap(2).Children(func() {
-				for i, kind := range displayViews {
-					if dropSlot == i {
-						n.Column(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize).Radius(6).Background(t.Text.Alpha(.06)).Border(1, t.TextMuted.Alpha(.45)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
-					}
-					c.Key("inspector-tab:" + kind)
-					button := controlFeedback(c, tabs.Tab(i), 6).Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).Radius(6).Label(inspectorWorkName(kind)).Tooltip(inspectorWorkName(kind)).Cursor(n.CursorDefault).Drag(inspectorTabDrag{v.Model.SessionID, kind})
-					v.restoreInspectorTabFocus(button, kind)
-					button.ContextMenu(func(menu *n.Menu) {
-						switch len(visibleWorkGroups(groups, plan != nil && (len(plan.Steps) > 0 || plan.Narrative != ""))) {
-						case 1:
-							if len(g.views) > 1 && menu.Item("拆分到下方").Chosen() {
-								*next = app.SplitInspectorView(groups, kind)
-								_, height := c.Size()
-								v.Model.InspectorSplitHeight = min(max(height/2, 120), max(120, height-240))
-								v.inspectorFocus = inspectorTabDrag{v.Model.SessionID, kind}
-							}
-						case 2:
-							if menu.Item("移到另一标签组").Chosen() {
-								*next = app.MoveInspectorView(groups, kind, 1-g.index)
-								v.inspectorFocus = inspectorTabDrag{v.Model.SessionID, kind}
-							}
-							if menu.Item("合并到同一标签组").Chosen() {
-								views := append(slices.Clone(groups[0].Views), groups[1].Views...)
-								*next = []app.InspectorGroup{{Views: views, Selected: kind}}
-								v.inspectorFocus = inspectorTabDrag{v.Model.SessionID, kind}
-							}
-						}
-					})
-					button.Transition(n.ElementTransition{Position: true, Colors: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut})
-					ink := t.TextMuted
-					if kind == g.selected {
-						button.Background(t.SurfacePressed)
-						ink = t.Text
-					}
-					if button.Dragging() {
-						button.Opacity(.22).Cursor(n.CursorGrabbing)
-						px, py, _ := button.PointerPosition()
-						bb := button.Bounds()
-						dragGhost.active = true
-						dragGhost.kind = kind
-						dragGhost.x = bb.X + px - inspectorTabSize/2
-						dragGhost.y = bb.Y + py - inspectorTabSize/2
-					}
-					button.Children(func() { n.Icon(c, inspectorWorkIcon(kind)).Size(16, 16).TextColor(ink) })
-				}
-				if dropSlot == len(displayViews) {
-					n.Column(c.Key("work-drop-slot")).Size(inspectorTabSize, inspectorTabSize).Radius(6).Background(t.Text.Alpha(.06)).Border(1, t.TextMuted.Alpha(.45)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond))
-				}
-			})
-			if dragGhost.active {
-				scale := float32(1.04)
-				if c.Preferences().ReduceMotion {
-					scale = 1
-				}
-				ghostKind := dragGhost.kind
-				n.Overlay(c.Key("work-tab-ghost:"+ghostKind), func() {
-					n.Column(c.Key("ghost-chip")).Absolute().Left(dragGhost.x).Top(dragGhost.y).
-						Size(inspectorTabSize, inspectorTabSize).AlignItems(n.Center).Justify(n.Center).
-						Radius(6).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 16, 0, n.RGBA(0, 0, 0, .18)).
-						Transform(n.Scaling(scale, scale)).IgnoreInput(true).PassThrough().Transition(fadeMotion(c, 100*time.Millisecond)).
-						Children(func() { n.Icon(c, inspectorWorkIcon(ghostKind)).Size(16, 16).TextColor(t.Text) })
-				})
-			}
-			n.Text(c, inspectorWorkName(g.selected)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(6).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			if slot == "top" {
-				n.Spacer(c).Width(68).Grow(0).Shrink(0)
-			}
-			if selected >= 0 && displayViews[selected] != g.selected {
-				*next = app.CloneInspectorGroups(groups)
-				(*next)[g.index].Selected = displayViews[selected]
+				slotIdx := inspectorTabInsertIndex(rel, len(g.views), false)
+				onUpdate(app.MoveInspectorViewBefore(groups, d.kind, g.index, inspectorTabBefore(g.views, d.kind, slotIdx), true))
 			}
 		})
-		if mergePreview {
-			n.Column(c.Key("work-merge-preview")).Absolute().Left(10).Top((headerHeight-32)/2).Width(float32(len(g.views)*inspectorTabPitch+inspectorTabPitch)).Height(32).Radius(7).Background(t.Text.Alpha(.07)).Border(1, t.TextMuted.Alpha(.4)).PassThrough().Label("合并标签预览").Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 100*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
-		}
-		index := slices.Index(g.views, g.selected)
-		configurationTabPanel(c.Key("work-group-content"), g.selected, index, configurationPanelFill, func() {
-			switch g.selected {
+
+		selectedSig := n.NewSignal(max(0, slices.Index(g.views, g.selected)))
+		n.Watch(selectedSig.Get, func(idx, _ int) {
+			displayViews, _, _ := computeDisplay()
+			if idx >= 0 && idx < len(displayViews) && displayViews[idx] != g.selected && onUpdate != nil {
+				next := app.CloneInspectorGroups(groups)
+				next[g.index].Selected = displayViews[idx]
+				onUpdate(next)
+			}
+		})
+
+		header.Children(func() {
+			tabs := n.TabsBase(selectedSig)
+			tabs.List.Key("work-tabs").Style(s.Gap(2)).Children(func() {
+				n.Dynamic(func() {
+					displayViews, _, dropSlot := computeDisplay()
+					for i, kind := range displayViews {
+						kind := kind
+						if dropSlot == i {
+							n.Column().Key("work-drop-slot").Style(
+								s.Width(inspectorTabSize), s.Height(inspectorTabSize), s.Radius(6),
+								s.Background(colorInspectorDropFill), s.BorderWidth(1), s.BorderColor(colorInspectorDropBorder),
+								fadeStyle(100*time.Millisecond),
+							).IgnoreInput(true).PassThrough(true)
+						}
+						button := controlFeedback(tabs.Tab().Key("inspector-tab:"+kind), 6).Style(
+							s.Width(inspectorTabSize), s.Height(inspectorTabSize),
+							s.Align(s.Center), s.Justify(s.Center), s.Radius(6), s.Cursor(s.CursorDefault),
+							s.TextColor(s.Palette.TextMuted),
+							n.Animate(&n.Transition{Animation: motionAnimation(160 * time.Millisecond), Position: true, Colors: true}),
+							s.Dynamic(func() s.Attr {
+								if draggingKind.Get() == kind {
+									return s.Of(s.Opacity(.22), s.Cursor(s.CursorGrabbing))
+								}
+								if kind == g.selected {
+									return s.Of(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text))
+								}
+								return s.Of()
+							}),
+						).Label(inspectorWorkName(kind)).Tooltip(inspectorWorkName(kind)).Drag(inspectorTabDrag{sessionID, kind}).OnDragging(func(active bool) {
+							if active {
+								draggingKind.Set(kind)
+							} else if draggingKind.Peek() == kind {
+								draggingKind.Set("")
+							}
+						})
+						v.restoreInspectorTabFocus(button, kind)
+						button.ContextMenu(func(menu *n.Menu) {
+							switch len(visibleWorkGroups(groups, plan != nil && (len(plan.Steps) > 0 || plan.Narrative != ""))) {
+							case 1:
+								if len(g.views) > 1 {
+									menu.Item("拆分到下方").OnClick(func() {
+										height := c.Size().Get().Height
+										v.Model.InspectorSplitHeight = min(max(height/2, 120), max(120, height-240))
+										v.inspectorFocus = inspectorTabDrag{sessionID, kind}
+										if onUpdate != nil {
+											onUpdate(app.SplitInspectorView(groups, kind))
+										}
+									})
+								}
+							case 2:
+								menu.Item("移到另一标签组").OnClick(func() {
+									v.inspectorFocus = inspectorTabDrag{sessionID, kind}
+									if onUpdate != nil {
+										onUpdate(app.MoveInspectorView(groups, kind, 1-g.index))
+									}
+								})
+								menu.Item("合并到同一标签组").OnClick(func() {
+									views := append(slices.Clone(groups[0].Views), groups[1].Views...)
+									v.inspectorFocus = inspectorTabDrag{sessionID, kind}
+									if onUpdate != nil {
+										onUpdate([]app.InspectorGroup{{Views: views, Selected: kind}})
+									}
+								})
+							}
+						})
+						button.Children(func() {
+							n.Icon(inspectorWorkIcon(kind)).Style(s.Width(16), s.Height(16))
+						})
+					}
+					if dropSlot == len(displayViews) {
+						n.Column().Key("work-drop-slot").Style(
+							s.Width(inspectorTabSize), s.Height(inspectorTabSize), s.Radius(6),
+							s.Background(colorInspectorDropFill), s.BorderWidth(1), s.BorderColor(colorInspectorDropBorder),
+							fadeStyle(100*time.Millisecond),
+						).IgnoreInput(true).PassThrough(true)
+					}
+				})
+			})
+			n.Text(inspectorWorkName(g.selected)).Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.MarginStart(6), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+			if slot == "top" {
+				n.Spacer().Style(s.Width(68), s.Grow(0), s.NoShrink(true))
+			}
+		})
+
+		n.DynamicOn(draggingKind.Get, func(dk string) {
+			if dk == "" {
+				return
+			}
+			scale := float32(1.04)
+			if c.Preferences().ReduceMotion {
+				scale = 1
+			}
+			n.Overlay(func() {
+				n.Column().Key("work-tab-ghost:"+dk).Style(
+					s.Position(s.Absolute),
+					s.Left(func() s.Length { return s.Px(ghostPos.Get().X) }),
+					s.Top(func() s.Length { return s.Px(ghostPos.Get().Y) }),
+					s.Width(inspectorTabSize), s.Height(inspectorTabSize),
+					s.Align(s.Center), s.Justify(s.Center), s.Radius(6),
+					s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+					s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: 0, Color: s.RGBA(0, 0, 0, .18)}),
+					s.Scale(scale),
+					fadeStyle(100*time.Millisecond),
+				).IgnoreInput(true).PassThrough(true).Children(func() {
+					n.Icon(inspectorWorkIcon(dk)).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Text))
+				})
+			})
+		})
+
+		n.Show(func() bool {
+			_, mergePreview, _ := computeDisplay()
+			return mergePreview
+		}, func() {
+			n.Column().Key("work-merge-preview").Style(
+				s.Position(s.Absolute), s.Left(10), s.Top((headerHeight-32)/2),
+				s.Width(float32(len(g.views)*inspectorTabPitch+inspectorTabPitch)), s.Height(32), s.Radius(7),
+				s.Background(colorInspectorDropFill), s.BorderWidth(1), s.BorderColor(colorInspectorDropBorder),
+				fadeStyle(100*time.Millisecond),
+			).PassThrough(true).Label("合并标签预览")
+		})
+
+		configurationTabPanel(func() (string, int) {
+			return g.selected, max(0, slices.Index(g.views, g.selected))
+		}, configurationPanelFill, func(kind string) {
+			switch kind {
 			case "agents", "background":
-				v.sessionWorkBody(c, t, g.selected, works, width)
+				v.sessionWorkBody(t, kind, works, width)
 			default:
-				var unused *app.InspectorLayout
-				v.inspectorPane(c, t, state, plan, "body-"+slot, g.selected, nil, false, 0, width, &unused)
+				v.inspectorPane(t, state, plan, "body-"+slot, kind, nil, false, 0, width, nil)
 			}
 		}, false)
 	})

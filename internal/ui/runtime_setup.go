@@ -2,6 +2,7 @@ package ui
 
 import (
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 	"strconv"
@@ -33,21 +34,28 @@ func runtimeSetupLabel(info domain.HarnessInfo, connected bool) string {
 	return "未就绪"
 }
 func shellArgument(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-func (v *View) agentGuidance(c *n.Context, key string, info domain.HarnessInfo) {
+func (v *View) agentGuidance(key string, info domain.HarnessInfo) {
+	c := n.Current()
 	install := info.Installation
 	if install == nil {
 		return
 	}
-	n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-		n.Text(c, install.Guide).Grow(1).MinWidth(0).FontSize(11).FixedLineHeight(18).TextColor(c.Theme().TextMuted)
-		if len(install.SignInCommand) > 0 && (install.Issue == domain.RuntimeSignInRequired || install.Issue == domain.RuntimeAuthenticationExpired) && configurationAction(c, "复制登录命令").Shrink(0).Clicked() {
-			command := v.agentLoginCommand(key, install.SignInCommand)
-			c.WriteClipboard(command)
+	n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Baseline)).Children(func() {
+		n.Text(install.Guide).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+		if len(install.SignInCommand) > 0 && (install.Issue == domain.RuntimeSignInRequired || install.Issue == domain.RuntimeAuthenticationExpired) {
+			configurationAction("复制登录命令").Style(s.NoShrink(true)).OnClick(func() {
+				command := v.agentLoginCommand(key, install.SignInCommand)
+				c.WriteClipboard(command)
+			})
 		}
-		if install.Documentation != "" && configurationAction(c, "安装说明").Shrink(0).Clicked() {
-			if err := mygo.Shell.OpenExternal(install.Documentation); err != nil {
-				v.Model.Error = err.Error()
-			}
+		if install.Documentation != "" {
+			configurationAction("安装说明").Style(s.NoShrink(true)).OnClick(func() {
+				if err := mygo.Shell.OpenExternal(install.Documentation); err != nil {
+					v.Model.Error = err.Error()
+					v.bump(v.signals().devicesRev)
+					v.Sync()
+				}
+			})
 		}
 	})
 }

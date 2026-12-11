@@ -3,13 +3,15 @@ package ui
 import (
 	"encoding/json"
 	"errors"
-	n "github.com/egoist/mygo/ui"
 	"math"
-	"shioji/internal/app"
-	"shioji/internal/protocol"
 	"strconv"
 	"strings"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/protocol"
 )
 
 var serviceSpinnerIcon = svg("M10 2a8 8 0 1 1-8 8")
@@ -17,21 +19,27 @@ var serviceSpinnerIcon = svg("M10 2a8 8 0 1 1-8 8")
 // The element key and clock belong to the loading run, never to its caption.
 // Paint rotates around the actual inline glyph center rather than rotating a
 // line-height box (which also moves the icon up and down relative to CJK ink).
-func serviceSpinner(c *n.Context, label string, font n.Font, color n.Color) n.Element {
+func serviceSpinner(label string, font n.Font, color s.Color) n.Element {
+	c := n.Current()
 	m := inlineFontMetrics(label, font)
-	e := n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: 14, ObjectHeight: m.ascent, ObjectDescent: m.descent}).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).Role(n.RoleNone)
-	started := *n.Local(e, "service-spin-start", func() time.Time { return c.Now() })
+	started := c.Now()
 	reduced := c.Preferences().ReduceMotion
-	return e.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		r.Y += m.ascent - (7 + m.center)
-		r.H = 14
-		angle := float32(0)
-		if !reduced {
-			angle = float32(math.Mod(p.Now().Sub(started).Seconds()/1.3, 1) * 360)
-			p.AnimationFrameRate(60)
-		}
-		p.Transform(n.Rotation(angle), r.X+r.W/2, r.Y+r.H/2, func() { p.Icon(serviceSpinnerIcon, r, color) })
-	})
+	return n.RichText(func() {
+		n.Box().Style(
+			s.Width(14),
+			s.Height(14),
+			s.BaselineShift(m.center-7),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			angle := float32(0)
+			if !reduced {
+				angle = float32(math.Mod(p.Now().Sub(started).Seconds()/1.3, 1) * 360)
+				p.AnimationFrameRate(60)
+			}
+			p.Transform(n.Rotation(angle).Around(r.X+r.W/2, r.Y+r.H/2), func() {
+				p.Icon(serviceSpinnerIcon, r, color)
+			})
+		})
+	}).Style(fontStyleAttr(font), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true)).Role(n.RoleNone)
 }
 
 func (v *View) servicePreparationVisible(p *app.ServicePreparation) bool {
@@ -55,6 +63,7 @@ func (v *View) preparationUI(p *app.ServicePreparation) *servicePreparationUI {
 	}
 	return state
 }
+
 func (v *View) currentServicePreparation() *app.ServicePreparation {
 	for _, p := range v.Model.ServicePreparations {
 		if p.SSH.Target == strings.TrimSpace(v.sshTarget) && p.SSH.Port == migrationPort(v.sshPort) {
@@ -63,6 +72,7 @@ func (v *View) currentServicePreparation() *app.ServicePreparation {
 	}
 	return nil
 }
+
 func (v *View) acceptServicePreparation(p *app.ServicePreparation) {
 	if v.Model.ServicePreparations == nil {
 		v.Model.ServicePreparations = map[string]*app.ServicePreparation{}
@@ -83,10 +93,16 @@ func (v *View) acceptServicePreparation(p *app.ServicePreparation) {
 	v.sshError = ""
 	v.sshCheck = sshPreparing
 	v.retireSSHSetupTerminal()
-	v.preparationUI(p).next = v.frameTime
+	now := v.frameTime
+	if c := n.Current(); c != nil {
+		now = c.Now()
+	}
+	v.preparationUI(p).next = now
 	if v.Saver != nil {
 		v.queueState()
 	}
+	v.Sync()
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 }
 
 func servicePreparationCaption(p *app.ServicePreparation) string {
@@ -108,6 +124,7 @@ func servicePreparationCaption(p *app.ServicePreparation) string {
 	}
 	return "正在检查设备服务"
 }
+
 func servicePreparationAction(p *app.ServicePreparation) (string, bool) {
 	if p.Phase == app.ServiceInterrupted {
 		return "重新连接", false
@@ -120,6 +137,7 @@ func servicePreparationAction(p *app.ServicePreparation) (string, bool) {
 	}
 	return "正在准备", true
 }
+
 func (v *View) retryServicePreparation() {
 	p := v.currentServicePreparation()
 	if p == nil || v.preparationUI(p).pending {
@@ -133,14 +151,23 @@ func (v *View) retryServicePreparation() {
 			v.queueState()
 		}
 		v.checkSSHDevice()
+		v.Sync()
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 		return
 	}
 	p.Message = ""
-	v.preparationUI(p).next = v.frameTime
+	now := v.frameTime
+	if c := n.Current(); c != nil {
+		now = c.Now()
+	}
+	v.preparationUI(p).next = now
 	if v.Saver != nil {
 		v.queueState()
 	}
+	v.Sync()
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 }
+
 func (v *View) requestServicePreparation(p *app.ServicePreparation, action string) {
 	if p == nil || v.preparationUI(p).pending || v.Controller == nil {
 		return
@@ -158,11 +185,17 @@ func (v *View) requestServicePreparation(p *app.ServicePreparation, action strin
 		prepare = v.Saver.FlushLatest
 	}
 	u.pending = true
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 	job := app.Job{Method: "$device.prepare-service", Input: app.PrepareService{Action: action, Preparation: in}, Prepare: prepare, Apply: func(m *app.Model, b json.RawMessage, err error) {
 		u.pending = false
-		u.next = v.frameTime.Add(time.Second)
+		now := v.frameTime
+		if c := n.Current(); c != nil {
+			now = c.Now()
+		}
+		u.next = now.Add(time.Second)
 		current := m.ServicePreparations[in.Info.DeviceID]
 		if current == nil || current.ID != in.ID {
+			v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 			return
 		}
 		if err != nil {
@@ -201,6 +234,8 @@ func (v *View) requestServicePreparation(p *app.ServicePreparation, action strin
 		if v.Saver != nil {
 			v.queueState()
 		}
+		v.Sync()
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 	}}
 	if !v.Controller.Do(job) {
 		u.pending = false
@@ -213,10 +248,17 @@ func (v *View) requestServicePreparation(p *app.ServicePreparation, action strin
 		if v.Saver != nil {
 			v.queueState()
 		}
+		v.Sync()
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
 	}
 }
 
-func (v *View) syncServicePreparation(c *n.Context) {
+func (v *View) syncServicePreparation() {
+	c := n.Current()
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
 	if !v.servicePreparationRestored {
 		v.servicePreparationRestored = true
 		if p := v.Model.ServicePreparations[v.Model.ServicePreparationDeviceID]; p != nil && v.Model.FirstRun && v.setupFlow().step == welcomeDevice {
@@ -245,67 +287,96 @@ func (v *View) syncServicePreparation(c *n.Context) {
 		if action == "" {
 			continue
 		}
-		if c.Now().Before(u.next) {
-			c.After(u.next.Sub(c.Now()))
+		if now.Before(u.next) {
+			if c != nil {
+				c.After(u.next.Sub(now), func() {
+					v.syncServicePreparation()
+					v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+				})
+			}
 			continue
 		}
 		v.requestServicePreparation(p, action)
 	}
 }
 
-func (v *View) sshServiceContent(c *n.Context, t *n.Theme) {
-	caption, message := "", ""
-	loading := false
-	failed := false
-	if p := v.currentServicePreparation(); v.servicePreparationVisible(p) && v.sshCheck == sshPreparing {
-		caption = servicePreparationCaption(p)
-		if v.preparationUI(p).pending && v.preparationUI(p).from == app.ServiceWaiting {
-			caption = "设备仍有任务或待处理请求"
-		}
-		message = p.Message
-		loading = p.NextAction() != ""
-		failed = p.Phase == app.ServiceFailed
-	} else if v.sshCheck == sshChecking {
-		caption = "正在检查设备服务"
-		loading = true
-	} else if flow := v.setupMigration(); flow != nil && (v.sshCheck == sshLegacyUpgrade || v.sshCheck == sshMigrating) {
-		caption = migrationCaption(flow)
-		message = migrationMessage(flow)
-		loading = flow.phase == migrationViewInspecting || flow.phase == migrationViewFollowing || flow.phase == migrationViewRechecking
-		if flow.target.Status != nil && !flow.target.Status.Phase.Active() {
-			loading = false
-		}
+func (v *View) sshServiceContent(t *n.Theme) {
+	type sshServiceState struct {
+		caption, message string
+		loading, failed  bool
 	}
-	frame := n.Column(c.Key("ssh-service-progress")).FillWidth().Clip()
+	compute := func() sshServiceState {
+		v.signals().devicesRev.Get()
+		v.signals().welcomeRev.Get()
+		var st sshServiceState
+		if p := v.currentServicePreparation(); v.servicePreparationVisible(p) && v.sshCheck == sshPreparing {
+			st.caption = servicePreparationCaption(p)
+			if v.preparationUI(p).pending && v.preparationUI(p).from == app.ServiceWaiting {
+				st.caption = "设备仍有任务或待处理请求"
+			}
+			st.message = p.Message
+			st.loading = p.NextAction() != ""
+			st.failed = p.Phase == app.ServiceFailed
+		} else if v.sshCheck == sshChecking {
+			st.caption = "正在检查设备服务"
+			st.loading = true
+		} else if flow := v.setupMigration(); flow != nil && (v.sshCheck == sshLegacyUpgrade || v.sshCheck == sshMigrating) {
+			st.caption = migrationCaption(flow)
+			st.message = migrationMessage(flow)
+			st.loading = flow.phase == migrationViewInspecting || flow.phase == migrationViewFollowing || flow.phase == migrationViewRechecking
+			if flow.target.Status != nil && !flow.target.Status.Phase.Active() {
+				st.loading = false
+			}
+		}
+		return st
+	}
+
+	initState := n.Untrack(compute)
+	retained := n.NewSignal(initState.caption)
+	retainedMessage := n.NewSignal(initState.message)
+	retainedFailed := n.NewSignal(initState.failed)
+	loadingSig := n.NewSignal(initState.loading)
+	visibleSig := n.NewSignal(initState.caption != "")
+
+	n.Effect(func() {
+		st := compute()
+		loadingSig.Set(st.loading)
+		visibleSig.Set(st.caption != "")
+		if st.caption != "" {
+			retained.Set(st.caption)
+			retainedMessage.Set(st.message)
+			retainedFailed.Set(st.failed)
+		}
+	})
+
+	frame := n.Column().Key("ssh-service-progress").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 	// Keep the row alive while height closes, without replaying its entrance
 	// when another loading phase follows the current one.
-	retained := n.Local(frame, "caption", func() string { return caption })
-	retainedMessage := n.Local(frame, "message", func() string { return message })
-	retainedFailed := n.Local(frame, "failed", func() bool { return failed })
-	if caption != "" {
-		*retained = caption
-		*retainedMessage = message
-		*retainedFailed = failed
-	}
-	animatedContentHeight(c, frame, caption != "", 240*time.Millisecond, func() float32 {
-		if *retainedFailed {
-			n.Column(c).FillWidth().Padding(12, 0, 0).Children(func() {
-				configurationInlineError(c.Key("progress-error"), *retained, *retainedMessage, "", nil)
+	animatedContentHeight(frame, visibleSig.Get, 240*time.Millisecond, func() {
+		n.Show(retainedFailed.Get, func() {
+			n.Column().Style(s.Width(s.Fill), s.Padding(12, 0, 0)).Children(func() {
+				n.DynamicOn(func() [2]string {
+					return [2]string{retained.Get(), retainedMessage.Get()}
+				}, func(pair [2]string) {
+					configurationInlineError(pair[0], pair[1], "", nil).Key("ssh-service-error")
+				})
 			})
-			return 0
-		}
-		n.Column(c).FillWidth().Padding(12, 0, 0).Gap(4).Children(func() {
-			n.Row(c.Key("progress-line")).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-				font := n.Font{Family: t.Font, Size: 13, Weight: 400}
-				if loading {
-					serviceSpinner(c.Key("spinner"), *retained, font, t.TextMuted).Label("服务准备进度图标")
-				}
-				n.Text(c.Key("progress-caption"), *retained).FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted).MinWidth(0).Grow(1).Tooltip(*retainedMessage).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+		}, func() {
+			n.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(12, 0, 0)).Children(func() {
+				n.Row().Key("progress-line").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+					font := n.Font{Family: t.Font, Size: 13, Weight: 400}
+					n.Show(loadingSig.Get, func() {
+						serviceSpinner(retained.Peek(), font, s.Palette.TextMuted).Key("ssh-service-spinner").Label("服务准备进度图标")
+					})
+					n.Text(retained).Key("progress-caption").Style(s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.MinWidth(0), s.Grow(1)).Tooltip(retainedMessage).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				})
+				n.Show(func() bool {
+					msg := retainedMessage.Get()
+					return msg != "" && msg != retained.Get()
+				}, func() {
+					n.Text(retainedMessage).Key("progress-detail").Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).Selectable().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				})
 			})
-			if *retainedMessage != "" && *retainedMessage != *retained {
-				n.Text(c.Key("progress-detail"), *retainedMessage).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).Selectable().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			}
 		})
-		return 0
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -45,8 +46,44 @@ type conversationFeedback struct {
 	replaying         string
 	focusRecent       bool
 	toastPaused       bool
+	toastHovered      bool
 	copiedActionKey   string
 	copiedActionUntil time.Time
+
+	revSig           *n.Signal[uint64]
+	openSig          *n.Signal[bool]
+	copiedCancel     func()
+	submissionTimers map[string]func()
+	clearCancel      func()
+	toastCancel      func()
+}
+
+func (s *conversationFeedback) revSignal() *n.Signal[uint64] {
+	if s.revSig == nil {
+		s.revSig = n.NewSignal(uint64(0))
+	}
+	return s.revSig
+}
+
+func (s *conversationFeedback) bump() {
+	if s.revSig != nil {
+		s.revSig.Set(s.revSig.Peek() + 1)
+	}
+}
+
+func (s *conversationFeedback) openSignal() *n.Signal[bool] {
+	if s.openSig == nil {
+		s.openSig = n.NewSignal(s.open)
+	}
+	return s.openSig
+}
+
+func (s *conversationFeedback) setOpen(open bool) {
+	s.open = open
+	if s.openSig != nil && s.openSig.Peek() != open {
+		s.openSig.Set(open)
+	}
+	s.bump()
 }
 
 func (v *View) feedbackState() *conversationFeedback {
@@ -57,13 +94,37 @@ func (v *View) feedbackState() *conversationFeedback {
 	return root.feedback
 }
 
+func (v *View) bumpFeedback() {
+	v.feedbackState().bump()
+	v.bump(v.signals().feedbackRev)
+	if v.parent != nil {
+		v.splitRoot().bump(v.splitRoot().signals().feedbackRev)
+	}
+}
+
 func (v *View) markActionCopied(key string, now time.Time) {
 	s := v.feedbackState()
 	s.copiedActionKey = key
 	s.copiedActionUntil = now.Add(1800 * time.Millisecond)
+	if s.copiedCancel != nil {
+		s.copiedCancel()
+		s.copiedCancel = nil
+	}
+	if c := n.Current(); c != nil {
+		s.copiedCancel = c.After(1800*time.Millisecond, func() {
+			s.copiedCancel = nil
+			if s.copiedActionKey == key {
+				s.copiedActionKey = ""
+				s.copiedActionUntil = time.Time{}
+			}
+			v.bumpFeedback()
+		})
+	}
+	v.bumpFeedback()
 }
 
-func (v *View) actionCopied(c *n.Context, key string) bool {
+func (v *View) actionCopied(key string) bool {
+	c := n.Current()
 	s := v.feedbackState()
 	if s.copiedActionKey != key || s.copiedActionUntil.IsZero() {
 		return false
@@ -74,7 +135,16 @@ func (v *View) actionCopied(c *n.Context, key string) bool {
 		s.copiedActionUntil = time.Time{}
 		return false
 	}
-	c.After(remaining)
+	if s.copiedCancel == nil {
+		s.copiedCancel = c.After(remaining, func() {
+			s.copiedCancel = nil
+			if s.copiedActionKey == key {
+				s.copiedActionKey = ""
+				s.copiedActionUntil = time.Time{}
+			}
+			v.bumpFeedback()
+		})
+	}
 	return true
 }
 
@@ -110,6 +180,7 @@ func (s *conversationFeedback) put(f app.Feedback, now time.Time, waiting bool) 
 				return
 			}
 			s.messages[i] = conversationMessage{Feedback: f, remaining: lifetime, tick: now, waiting: waiting, dismissed: old.dismissed && old.Kind == f.Kind, details: old.details}
+			s.bump()
 			return
 		}
 	}
@@ -117,6 +188,7 @@ func (s *conversationFeedback) put(f app.Feedback, now time.Time, waiting bool) 
 	if len(s.messages) > 30 {
 		s.messages = append([]conversationMessage(nil), s.messages[len(s.messages)-30:]...)
 	}
+	s.bump()
 }
 
 func (s *conversationFeedback) replay(key string, now time.Time) {
@@ -127,7 +199,8 @@ func (s *conversationFeedback) replay(key string, now time.Time) {
 		}
 		entry.dismissed, entry.details = false, false
 		entry.remaining, entry.tick = feedbackLifetime(entry.Feedback), now
-		s.replaying, s.open, s.focusRecent = key, false, false
+		s.replaying, s.focusRecent = key, false
+		s.setOpen(false)
 		return
 	}
 }
@@ -145,6 +218,7 @@ func (v *View) reportFeedback(f app.Feedback) {
 		f.ID = domain.NewID()
 	}
 	v.feedbackState().put(f, v.frameTime, false)
+	v.bumpFeedback()
 }
 
 // Redact diagnostics before they are used in either the visible message or
@@ -240,7 +314,8 @@ func feedbackCopy(f app.Feedback) (title, body, details string) {
 	return
 }
 
-func (v *View) syncConversationFeedback(c *n.Context) {
+func (v *View) syncConversationFeedback() {
+	c := n.Current()
 	m := v.Model
 	s := v.feedbackState()
 	source := v.feedbackSource()
@@ -325,25 +400,30 @@ type statusAction struct {
 	label              string
 	accessibilityLabel string
 	disabled           bool
-	run                func(*n.Context)
+	run                func()
 }
 
 func (v *View) showFeedbackDevice() {
 	v.deviceSelected = v.Model.ConnectionID()
 	v.deviceList = false
 	v.devices = true
+	v.Sync()
+	v.bump(v.signals().devicesRev, v.signals().overlayRev)
 }
-func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
+func (v *View) conversationStatuses() []conversationStatus {
+	c := n.Current()
 	m := v.Model
 	source := v.feedbackSource()
+	state := v.feedbackState()
 	var out []conversationStatus
-	device := statusAction{label: "设备详情", run: func(*n.Context) { v.showFeedbackDevice() }}
+	device := statusAction{label: "设备详情", run: func() { v.showFeedbackDevice() }}
 	if v.splitRoot().draftSaveError != "" {
 		copyLabel := "复制草稿"
-		if v.actionCopied(c, "save-draft") {
+		if v.actionCopied("save-draft") {
 			copyLabel = "已复制"
 		}
-		out = append(out, conversationStatus{id: "save", title: "草稿尚未保存", body: "本次修改仍保留在当前窗口，请重试保存，或先复制草稿。", details: v.splitRoot().draftSaveError, icon: fileAttachmentIcon, priority: 0, actions: []statusAction{{label: "重试保存", disabled: v.splitRoot().Saver == nil, run: func(*n.Context) { root := v.splitRoot(); root.lastQueued = nil; root.queueState() }}, {label: copyLabel, accessibilityLabel: "复制草稿", run: func(c *n.Context) {
+		out = append(out, conversationStatus{id: "save", title: "草稿尚未保存", body: "本次修改仍保留在当前窗口，请重试保存，或先复制草稿。", details: v.splitRoot().draftSaveError, icon: fileAttachmentIcon, priority: 0, actions: []statusAction{{label: "重试保存", disabled: v.splitRoot().Saver == nil, run: func() { root := v.splitRoot(); root.lastQueued = nil; root.queueState(); v.bumpFeedback() }}, {label: copyLabel, accessibilityLabel: "复制草稿", run: func() {
+			c := n.Current()
 			v.collectBindings()
 			c.WriteClipboard(referencePlainText(referenceDocumentText(v.composerContent(m.DraftKey()))))
 			v.markActionCopied("save-draft", c.Now())
@@ -361,30 +441,41 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
+		id := id
 		// Fast receipts can settle during the automatic lookup. Keep the
 		// warning out of the way while that first lookup catches up.
 		if m.Connected && v.submissionCheckError[id] == "" {
 			if remaining := v.submissionWarningDelay(c.Now(), id, source); remaining > 0 {
-				c.After(remaining)
+				if state.submissionTimers == nil {
+					state.submissionTimers = map[string]func(){}
+				}
+				if _, armed := state.submissionTimers[id]; !armed {
+					state.submissionTimers[id] = c.After(remaining, func() {
+						delete(state.submissionTimers, id)
+						v.bumpFeedback()
+					})
+				}
 				continue
 			}
 		}
-		out = append(out, conversationStatus{id: "submit:" + id, title: "消息是否送达仍待确认", body: submissionCheckMessage(m.Connected, v.submissionCheckError[id]), details: v.submissionCheckError[id], icon: feedbackInfo, priority: 1, actions: []statusAction{{label: "查看发送结果", disabled: !m.Connected || v.Controller == nil, run: func(*n.Context) { v.querySubmission(id, source) }}, {label: "查看原文", run: func(*n.Context) { v.feedbackOriginal = !v.feedbackOriginal }}}})
+		out = append(out, conversationStatus{id: "submit:" + id, title: "消息是否送达仍待确认", body: submissionCheckMessage(m.Connected, v.submissionCheckError[id]), details: v.submissionCheckError[id], icon: feedbackInfo, priority: 1, actions: []statusAction{{label: "查看发送结果", disabled: !m.Connected || v.Controller == nil, run: func() { v.querySubmission(id, source) }}, {label: "查看原文", run: func() { v.feedbackOriginal = !v.feedbackOriginal; v.bumpFeedback() }}}})
 	}
 	if !m.HasPendingInput() {
 		if notice := v.submissionFailure(); notice != nil {
 			out = append(out, conversationStatus{id: "send-error:" + notice.ID, title: notice.Title, details: notice.Details, icon: feedbackInfo, priority: 1,
-				actions: []statusAction{{label: "返回草稿", disabled: m.HasRetainedHomeDraft(notice.ID) && m.HasDraftContent("home"), run: func(*n.Context) {
+				actions: []statusAction{{label: "返回草稿", disabled: m.HasRetainedHomeDraft(notice.ID) && m.HasDraftContent("home"), run: func() {
 					m.RestoreRetainedHomeDraft(notice.ID)
 					v.dismissSubmissionFailure()
 					v.focusComposer = true
+					v.bump(v.signals().composerRev)
+					v.bumpFeedback()
 				}}}})
 		}
 	}
 	if status := v.stopConversationStatus(); status != nil {
 		out = append(out, *status)
 	}
-	if status := v.historyConversationStatus(c); status != nil {
+	if status := v.historyConversationStatus(); status != nil {
 		out = append(out, *status)
 	}
 	if status := v.importedConversationStatus(); status != nil {
@@ -400,11 +491,16 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 			title = "当前操作无法继续"
 			body = "执行状态需要核对，草稿与队列已保留。"
 		}
-		out = append(out, conversationStatus{id: "context", title: title, body: body, details: d.Session.ExecutionGuard, icon: branchIcon, priority: 3, actions: []statusAction{{label: "查看分支", disabled: !m.Connected, run: func(*n.Context) { v.branchOpen = true; v.branchSearch = ""; v.requestGit(true) }}, device}})
+		out = append(out, conversationStatus{id: "context", title: title, body: body, details: d.Session.ExecutionGuard, icon: branchIcon, priority: 3, actions: []statusAction{{label: "查看分支", disabled: !m.Connected, run: func() {
+			v.branchOpen = true
+			v.branchSearch = ""
+			v.requestGit(true)
+			v.bump(v.signals().branchRev)
+		}}, device}})
 	}
 	for _, a := range m.Attachments[m.DraftKey()] {
 		if a.Error != "" && a.Attachment.Kind != domain.PathAttachmentResource {
-			out = append(out, conversationStatus{id: "attachments", title: "附件暂时无法用于发送", body: "部分附件或引用尚未完成准备，正文和其他附件已保留。", details: a.Error, icon: fileAttachmentIcon, priority: 4, actions: []statusAction{{label: "重试准备", disabled: v.Controller == nil || !m.Connected, run: func(*n.Context) {
+			out = append(out, conversationStatus{id: "attachments", title: "附件暂时无法用于发送", body: "部分附件或引用尚未完成准备，正文和其他附件已保留。", details: a.Error, icon: fileAttachmentIcon, priority: 4, actions: []statusAction{{label: "重试准备", disabled: v.Controller == nil || !m.Connected, run: func() {
 				key := m.DraftKey()
 				for i, a := range m.Attachments[key] {
 					if a.Error != "" && a.Attachment.Kind != domain.PathAttachmentResource {
@@ -413,6 +509,8 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 						v.uploadDraft(key, i)
 					}
 				}
+				v.bump(v.signals().composerRev)
+				v.bumpFeedback()
 			}}}})
 			break
 		}
@@ -427,7 +525,7 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 		case app.ConnectionWorkerUnavailable:
 			compact = true
 			if key := source.connection; v.canOpenRemoteTerminal(key) {
-				actions = append(actions, statusAction{label: "打开终端", run: func(*n.Context) {
+				actions = append(actions, statusAction{label: "打开终端", run: func() {
 					v.openRemoteTerminal(key, v.currentRemoteWorkdir(key))
 				}})
 			}
@@ -443,13 +541,15 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 	if title, details := v.agentBlocker(); title != "" {
 		var actions []statusAction
 		if m.SessionHarnessMissing(m.SessionID) && m.CanSwitchHarness() {
-			actions = append(actions, statusAction{label: "切换 Agent", run: func(*n.Context) {
+			actions = append(actions, statusAction{label: "切换 Agent", run: func() {
 				v.runMenu = runMenuHarnesses
+				v.bump(v.signals().composerRev, v.signals().overlayRev)
 			}})
 		}
-		actions = append(actions, statusAction{label: "打开 Agent 设置", run: func(*n.Context) {
+		actions = append(actions, statusAction{label: "打开 Agent 设置", run: func() {
 			v.showFeedbackDevice()
 			v.deviceTab = "agents"
+			v.bump(v.signals().devicesRev)
 		}})
 		out = append(out, conversationStatus{id: "runtime", title: title, details: details, icon: feedbackInfo, priority: 5, actions: actions})
 	}
@@ -463,7 +563,7 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 		if pending != nil {
 			label = pending.label()
 		}
-		out = append(out, conversationStatus{id: "archived", title: kind + "已归档", icon: feedbackInfo, compact: true, priority: 6, actions: []statusAction{{label: label, disabled: pending != nil || !v.canManage(source.connection), run: func(*n.Context) { v.restoreArchivedContext(kind) }}}})
+		out = append(out, conversationStatus{id: "archived", title: kind + "已归档", icon: feedbackInfo, compact: true, priority: 6, actions: []statusAction{{label: label, disabled: pending != nil || !v.canManage(source.connection), run: func() { v.restoreArchivedContext(kind) }}}})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].priority < out[j].priority })
 	return out
@@ -482,8 +582,13 @@ func (v *View) submissionFailure() *conversationMessage {
 }
 
 func (v *View) dismissSubmissionFailure() {
+	changed := false
 	for f := v.submissionFailure(); f != nil; f = v.submissionFailure() {
 		f.dismissed = true
+		changed = true
+	}
+	if changed {
+		v.bumpFeedback()
 	}
 }
 
@@ -540,6 +645,7 @@ func (v *View) querySubmission(id string, source feedbackSource) {
 	}
 	delete(v.submissionCheckError, id)
 	if !v.do(app.Job{Method: "operation", Input: m.SubmissionReceiptQuery(id), Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer v.bumpFeedback()
 		if _, ok := m.Pending[id]; !ok {
 			return
 		}
@@ -557,8 +663,9 @@ func (v *View) querySubmission(id string, source feedbackSource) {
 	}}) {
 		v.submissionCheckError[id] = "设备操作繁忙"
 	}
+	v.bumpFeedback()
 }
-func (v *View) renderConversationStatus(c *n.Context, t *n.Theme, s conversationStatus, count, index int) {
+func (v *View) renderConversationStatus(t *n.Theme, s conversationStatus, count, index int) {
 	source := v.feedbackSource()
 	foldKey := "feedback:" + source.connection + ":" + source.workspace + ":" + source.session
 	folded := v.Model.Collapsed[foldKey] && !s.compact
@@ -567,24 +674,31 @@ func (v *View) renderConversationStatus(c *n.Context, t *n.Theme, s conversation
 	if folded {
 		top, bottom = processingPanelFoldedDisclosureInset, processingPanelFoldedDisclosureInset
 	}
-	panel := processingPanelSurface(n.Column(c.Key("status:"+s.id)).FillWidth().
-		Padding(top, processingPanelInset, bottom, processingPanelInset).Label("会话状态面板"), t)
-	if s.compact {
-		panel.Height(44).Padding(7, processingPanelInset)
+	panelStyle := []style.Attr{
+		style.Width(style.Fill),
+		style.Padding(top, processingPanelInset, bottom, processingPanelInset),
 	}
+	if s.compact {
+		panelStyle = []style.Attr{
+			style.Width(style.Fill),
+			style.Height(44),
+			style.Padding(7, processingPanelInset),
+		}
+	}
+	panel := processingPanelSurface(n.Column().Key("status:"+s.id).Style(panelStyle...).Label("会话状态面板"), t)
 	panel.Children(func() {
-		n.Row(c).FillWidth().Height(processingPanelHeadingRow).Gap(4).AlignItems(n.Center).Children(func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(processingPanelHeadingRow), style.Gap(4), style.Align(style.Center)).Children(func() {
 			heading := func(disclosure bool) {
-				n.Row(c).Gap(processingPanelIconGap).AlignItems(n.Baseline).Children(func() {
+				n.Row().Style(style.Gap(processingPanelIconGap), style.Align(style.Baseline)).Children(func() {
 					font := n.Font{Family: t.Font, Size: 13, Weight: 500}
-					inlineSymbol(c, s.icon, s.title, font, processingPanelIconSize, t.TextMuted)
-					n.Text(c, s.title).FontSize(13).FixedLineHeight(processingPanelHeadingLine).FontWeight(500)
+					inlineSymbol(s.icon, s.title, font, processingPanelIconSize, style.Palette.TextMuted)
+					n.Text(s.title).Style(style.FontSize(13), style.FixedLineHeight(processingPanelHeadingLine), style.FontWeight(500))
 					if disclosure {
 						angle := float32(0)
 						if folded {
 							angle = -90
 						}
-						inlineSymbol(c, disclosureDown, s.title, font, 11, t.TextMuted, angle)
+						inlineSymbol(disclosureDown, s.title, font, 11, style.Palette.TextMuted, angle)
 					}
 				})
 			}
@@ -595,120 +709,184 @@ func (v *View) renderConversationStatus(c *n.Context, t *n.Theme, s conversation
 				if folded {
 					label = "展开会话状态"
 				}
-				if processingPanelDisclosure(c).Label(label).Children(func() { heading(true) }).Clicked() {
+				processingPanelDisclosure().Label(label).Children(func() { heading(true) }).OnClick(func() {
 					v.Model.Collapsed[foldKey] = !folded
-				}
+					v.bumpFeedback()
+				})
 			}
-			n.Row(c).Grow(1).MinWidth(0)
-			v.feedbackStatusPager(c, t, count, index)
+			n.Row().Style(style.Grow(1), style.MinWidth(0))
+			v.feedbackStatusPager(t, count, index)
 			if s.compact {
-				for i, a := range s.actions {
-					if ghost(c.Key(i), a.label).Height(processingPanelActionHeight).FontSize(12).Disabled(a.disabled).Clicked() {
-						a.run(c)
-					}
+				for _, a := range s.actions {
+					a := a
+					ghost(a.label).Style(style.Height(processingPanelActionHeight), style.FontSize(12)).Disabled(a.disabled).OnClick(func() {
+						a.run()
+						v.bumpFeedback()
+					})
 				}
 			}
 		})
 		if folded || s.compact {
 			return
 		}
-		n.Column(c).FillWidth().Padding(8, 0, 0, processingPanelTextInset).Gap(12).Children(func() {
+		n.Column().Style(style.Width(style.Fill), style.Padding(8, 0, 0, processingPanelTextInset), style.Gap(12)).Children(func() {
 			if s.body != "" {
-				n.Text(c, s.body).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+				n.Text(s.body).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 			}
-			n.Row(c).FillWidth().Wrap().Gap(messageFooterGap).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(messageFooterGap)).Children(func() {
 				for i, a := range s.actions {
-					action := ghost(c, a.label).Height(processingPanelActionHeight).FontSize(12).Disabled(a.disabled)
+					a := a
+					attrs := []style.Attr{style.Height(processingPanelActionHeight), style.FontSize(12)}
+					if i == 0 {
+						attrs = append(attrs, style.Background(style.Palette.Border), style.Padding(0, 10))
+					}
+					action := ghost(a.label).Style(attrs...).Disabled(a.disabled)
 					if a.accessibilityLabel != "" {
 						action.Label(a.accessibilityLabel)
 					}
-					if i == 0 {
-						action.Background(t.Border).PaddingX(10)
-					}
-					if action.Clicked() && source == v.feedbackSource() {
-						a.run(c)
-					}
+					action.OnClick(func() {
+						if source == v.feedbackSource() {
+							a.run()
+							v.bumpFeedback()
+						}
+					})
 				}
 				if s.details != "" {
-					if ghost(c, "查看详情").FontSize(12).Height(processingPanelActionHeight).Clicked() {
+					ghost("查看详情").Style(style.FontSize(12), style.Height(processingPanelActionHeight)).OnClick(func() {
 						v.feedbackDetail = !v.feedbackDetail
-					}
+						v.bumpFeedback()
+					})
 				}
 			})
 			if v.feedbackDetail && s.details != "" {
-				processingPanelDivider(c, t)
-				n.Text(c, feedbackDetails(s.details)).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
+				processingPanelDivider(t)
+				n.Text(feedbackDetails(s.details)).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Selectable()
 			}
 			if v.feedbackOriginal && strings.HasPrefix(s.id, "submit:") {
 				if in, ok := v.Model.Pending[strings.TrimPrefix(s.id, "submit:")]; ok {
-					n.Text(c, in.Text).FillWidth().FontSize(12).FixedLineHeight(20).Selectable()
+					n.Text(in.Text).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20)).Selectable()
 				}
 			}
 		})
 	})
 }
-func (v *View) conversationStatusPanel(c *n.Context, t *n.Theme) {
-	v.syncConversationFeedback(c)
-	statuses := v.conversationStatuses(c)
-	scope := v.feedbackSource()
-	if scope != v.feedbackScope {
-		v.feedbackScope = scope
-		v.feedbackSelection = 0
-		v.feedbackPinnedID = ""
-		v.feedbackDetail = false
-		v.feedbackOriginal = false
-	}
-	v.feedbackStatuses = statuses
-	if v.feedbackPinnedID != "" {
-		found := false
-		for i, s := range statuses {
-			if s.id == v.feedbackPinnedID {
-				v.feedbackSelection = i
-				found = true
-				break
+func (v *View) conversationStatusPanel(t *n.Theme) {
+	sig := v.signals()
+	state := v.feedbackState()
+
+	var retained conversationStatus
+	activeSig := n.NewSignal(false)
+	dockGapSig := n.NewSignal(float32(0))
+	renderSeq := n.NewSignal(uint64(0))
+	countSig := n.NewSignal(0)
+	indexSig := n.NewSignal(0)
+	gapAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
+
+	evaluate := func() (scope feedbackSource, selected conversationStatus, active bool) {
+		v.syncConversationFeedback()
+		statuses := v.conversationStatuses()
+		scope = v.feedbackSource()
+		if scope != v.feedbackScope {
+			v.feedbackScope = scope
+			v.feedbackSelection = 0
+			v.feedbackPinnedID = ""
+			v.feedbackDetail = false
+			v.feedbackOriginal = false
+		}
+		v.feedbackStatuses = statuses
+		if v.feedbackPinnedID != "" {
+			found := false
+			for i, s := range statuses {
+				if s.id == v.feedbackPinnedID {
+					v.feedbackSelection = i
+					found = true
+					break
+				}
+			}
+			if !found {
+				v.feedbackPinnedID = ""
+				v.feedbackSelection = 0
 			}
 		}
-		if !found {
-			v.feedbackPinnedID = ""
-			v.feedbackSelection = 0
+		v.feedbackSelection = min(max(0, v.feedbackSelection), max(0, len(statuses)-1))
+		if len(statuses) > 0 {
+			selected = statuses[v.feedbackSelection]
 		}
-	}
-	v.feedbackSelection = min(max(0, v.feedbackSelection), max(0, len(statuses)-1))
-	frame := n.Column(c.Key("conversation-status:" + scope.connection + ":" + scope.workspace + ":" + scope.session)).FillWidth().MaxWidth(768).Clip()
-	var selected conversationStatus
-	if len(statuses) > 0 {
-		selected = statuses[v.feedbackSelection]
-	}
-	if selected.id != v.feedbackStatusID {
-		v.feedbackDetail, v.feedbackOriginal = false, false
-		if v.requestBeingEdited() {
-			v.Model.Collapsed["feedback:"+scope.connection+":"+scope.workspace+":"+scope.session] = true
+		if selected.id != v.feedbackStatusID {
+			v.feedbackDetail, v.feedbackOriginal = false, false
+			if v.requestBeingEdited() {
+				v.Model.Collapsed["feedback:"+scope.connection+":"+scope.workspace+":"+scope.session] = true
+			}
+			v.feedbackStatusID = selected.id
 		}
-		v.feedbackStatusID = selected.id
+		active = selected.id != "" && selected.id != "recovery"
+		if active {
+			retained = selected
+		}
+		activeSig.Set(active)
+		countSig.Set(len(statuses))
+		indexSig.Set(v.feedbackSelection)
+		if scope.session != "" {
+			dockGapSig.Set(8)
+		} else {
+			dockGapSig.Set(0)
+		}
+		if active {
+			gapAnim.Set(8)
+		} else {
+			gapAnim.Set(0)
+		}
+		renderSeq.Set(renderSeq.Peek() + 1)
+		return scope, selected, active
 	}
-	active := selected.id != "" && selected.id != "recovery"
-	retained := n.Local(frame, "status", func() conversationStatus { return selected })
-	if active {
-		*retained = selected
+
+	// Prime initial state so initial frame reflects active status immediately.
+	_, _, initActive := evaluate()
+	if initActive {
+		gapAnim.Jump(8)
+	} else {
+		gapAnim.Jump(0)
 	}
-	gap := frame.AnimateTo("gap", map[bool]float32{true: 8, false: 0}[active], motionAnimation(c, 240*time.Millisecond))
-	dockGap := float32(0)
-	if scope.session != "" {
-		dockGap = 8
-	}
-	frame.Margin(0, 0, gap-dockGap, 0)
-	animatedContentHeight(c, frame, active, 240*time.Millisecond, func() float32 {
-		v.renderConversationStatus(c, t, *retained, len(statuses), v.feedbackSelection)
-		return 0
+
+	n.Effect(func() {
+		_ = state.revSignal().Get()
+		_ = sig.feedbackRev.Get()
+		_ = sig.bannerRev.Get()
+		_ = sig.composerRev.Get()
+		_ = sig.requestsRev.Get()
+		_ = sig.activeSessionID.Get()
+		_ = sig.activeWorkspaceID.Get()
+		_ = sig.activeDeviceID.Get()
+		evaluate()
 	})
-	d := v.Model.Details[v.Model.SessionID]
-	if selected.id != "recovery" {
-		d.Session.Status = "completed"
-		d.Session.Recovery = nil
-	}
-	if scope.session != "" {
-		v.recovery(c, t, d)
-	}
+
+	frame := n.Column().Key("conversation-status").Style(
+		style.Width(style.Fill),
+		style.MaxWidth(768),
+		style.Overflow(style.Clip),
+		style.MarginBottom(func() float32 { return gapAnim.Get() - dockGapSig.Get() }),
+	)
+	animatedContentHeight(frame, func() bool { return activeSig.Get() }, 240*time.Millisecond, func() {
+		n.DynamicOn(func() uint64 { return renderSeq.Get() }, func(_ uint64) {
+			if retained.id == "" {
+				return
+			}
+			v.renderConversationStatus(t, retained, countSig.Peek(), indexSig.Peek())
+		})
+	})
+
+	n.DynamicOn(func() uint64 { return renderSeq.Get() }, func(_ uint64) {
+		scope := v.feedbackSource()
+		if scope.session == "" {
+			return
+		}
+		d := v.Model.Details[v.Model.SessionID]
+		if v.feedbackStatusID != "recovery" {
+			d.Session.Status = "completed"
+			d.Session.Recovery = nil
+		}
+		v.recovery(t, d)
+	})
 }
 
 func (v *View) feedbackScopeLabel(f app.Feedback) string {
@@ -735,102 +913,183 @@ func (v *View) feedbackScopeLabel(f app.Feedback) string {
 	}
 	return strings.Join(append(parts, name), " · ")
 }
-func (v *View) feedbackButton(c *n.Context, t *n.Theme) {
+func (v *View) feedbackButton(t *n.Theme) {
+	c := n.Current()
 	root := v.splitRoot()
 	state := root.feedbackState()
-	button := iconButton(c, feedbackBell, "最近消息").Tooltip("最近消息")
-	if button.Clicked() {
-		state.open = !state.open
-		state.focusRecent = state.open
-	}
+	openSig := state.openSignal()
 	const clearFade = 120 * time.Millisecond
-	if !state.open || c.Preferences().ReduceMotion || c.Now().Sub(state.clearStarted) >= clearFade {
-		state.clearing = nil
-	}
-	popover(c.Key("recent-feedback"), button, &state.open, func(panel n.Element) {
-		panel.Width(360).MaxWidth(360).Padding(4).Radius(10).Border(1, t.Border).Background(raised(t)).Children(func() {
-			n.Row(c).FillWidth().Height(28).PaddingStart(8).AlignItems(n.Center).Children(func() {
-				n.Text(c, "最近消息").FontSize(13).FixedLineHeight(20).Grow(1)
-				empty := !slices.ContainsFunc(state.messages, func(message conversationMessage) bool { return !message.waiting && !message.Ephemeral })
-				if iconButton(c, feedbackTrash, "清空所有消息").Disabled(empty).Clicked() {
-					if !c.Preferences().ReduceMotion {
+
+	clearAlpha := n.NewAnimated(float32(1), motionAnimation(clearFade))
+	listHeight := n.NewAnimated(float32(36), motionAnimation(180*time.Millisecond))
+
+	n.Watch(openSig.Get, func(open, _ bool) {
+		state.open = open
+		if !open {
+			state.clearing = nil
+			if state.clearCancel != nil {
+				state.clearCancel()
+				state.clearCancel = nil
+			}
+		}
+		state.bump()
+		root.bump(root.signals().feedbackRev)
+	})
+	n.OnCleanup(func() {
+		if state.clearCancel != nil {
+			state.clearCancel()
+			state.clearCancel = nil
+		}
+	})
+
+	button := iconButton(feedbackBell, "最近消息").Tooltip("最近消息")
+	button.OnClick(func() {
+		next := !openSig.Peek()
+		state.focusRecent = next
+		state.setOpen(next)
+		root.bump(root.signals().feedbackRev)
+	})
+
+	popover(button, openSig, func(panel n.Element) {
+		panel.Style(
+			style.Width(360),
+			style.MaxWidth(360),
+			style.Padding(4),
+			style.Radius(10),
+			style.BorderWidth(1),
+			style.BorderColor(style.Palette.Border),
+			style.Background(raised(t)),
+		).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Height(28), style.PaddingStart(8), style.Align(style.Center)).Children(func() {
+				n.Text("最近消息").Style(style.FontSize(13), style.FixedLineHeight(20), style.Grow(1))
+				iconButton(feedbackTrash, "清空所有消息").Disabled(func() bool {
+					_ = state.revSignal().Get()
+					_ = root.signals().feedbackRev.Get()
+					return !slices.ContainsFunc(state.messages, func(message conversationMessage) bool { return !message.waiting && !message.Ephemeral })
+				}).OnClick(func() {
+					now := n.Current().Now()
+					if !n.Current().Preferences().ReduceMotion {
 						state.clearing = slices.DeleteFunc(slices.Clone(state.messages), func(message conversationMessage) bool { return message.waiting || message.Ephemeral })
-						state.clearStarted = c.Now()
+						state.clearStarted = now
+						clearAlpha.Jump(1)
+						clearAlpha.Set(0)
+						if state.clearCancel != nil {
+							state.clearCancel()
+						}
+						state.clearCancel = n.Current().After(clearFade, func() {
+							state.clearCancel = nil
+							state.clearing = nil
+							state.bump()
+							root.bump(root.signals().feedbackRev)
+						})
+					} else {
+						state.clearing = nil
 					}
 					state.messages = slices.DeleteFunc(state.messages, func(message conversationMessage) bool { return !message.waiting })
 					state.replaying, state.focusRecent = "", false
+					state.bump()
+					root.bump(root.signals().feedbackRev)
+				})
+			})
+
+			countVisible := func() int {
+				count := 0
+				for _, message := range state.clearing {
+					if !message.waiting && !message.Ephemeral {
+						count++
+					}
+				}
+				for _, message := range state.messages {
+					if !message.waiting && !message.Ephemeral {
+						count++
+					}
+				}
+				return count
+			}
+
+			// Jump height immediately when popover mounts, then animate updates.
+			initH := float32(min(400, max(36, countVisible()*44)))
+			listHeight.Jump(initH)
+			n.Effect(func() {
+				_ = state.revSignal().Get()
+				_ = root.signals().feedbackRev.Get()
+				target := float32(min(400, max(36, countVisible()*44)))
+				if c.Preferences().ReduceMotion {
+					listHeight.Jump(target)
+				} else {
+					listHeight.Set(target)
 				}
 			})
-			// Retain only a noninteractive painting copy during the fade. The
-			// authoritative history is already empty, so new results stay independent.
-			messages := state.messages
-			alpha := float32(1)
-			if len(state.clearing) > 0 {
-				messages = slices.Concat(state.clearing, state.messages)
-				alpha = 1 - n.EaseOut(float32(c.Now().Sub(state.clearStarted))/float32(clearFade))
-				c.AnimationFrame()
-			}
-			count := 0
-			for _, message := range messages {
-				if !message.waiting && !message.Ephemeral {
-					count++
-				}
-			}
-			scroll := n.Scroll(c.Key("recent-list")).FillWidth().Label("最近消息列表")
-			animation := motionAnimation(c, 180*time.Millisecond)
-			if c.Preferences().ReduceMotion {
-				animation.Duration = 0
-			}
-			scroll.Height(scroll.AnimateTo("height", float32(min(400, max(36, count*44))), animation)).Children(func() {
-				n.Column(c).FillWidth().Gap(0).FocusGroup(n.Vertical).Children(func() {
-					empty := true
-					for i := len(messages) - 1; i >= 0; i-- {
-						message := messages[i]
-						if message.waiting || message.Ephemeral {
-							continue
+
+			scroll := n.ScrollView().Key("recent-list").Style(style.Width(style.Fill), style.Height(listHeight.Get)).Label("最近消息列表")
+			scroll.Children(func() {
+				n.Column().Style(style.Width(style.Fill), style.Gap(0)).FocusGroup(n.Vertical).Children(func() {
+					n.DynamicOn(func() uint64 {
+						return state.revSignal().Get() + root.signals().feedbackRev.Get()
+					}, func(_ uint64) {
+						messages := state.messages
+						if len(state.clearing) > 0 {
+							messages = slices.Concat(state.clearing, state.messages)
 						}
-						key := feedbackKey(message.Feedback)
-						clearing := i < len(state.clearing)
-						if clearing {
-							key = "cleared:" + key
-						}
-						source := root.feedbackScopeLabel(message.Feedback)
-						title, body, _ := feedbackCopy(message.Feedback)
-						summary := strings.Join(strings.Fields(body), " ")
-						if summary == "" {
-							summary = source
-						}
-						row := control(c.Key(key), 6).FillWidth().Height(44).Padding(4, 8).Label(title).Description(source).Tooltip(source)
-						n.Inert(row, clearing)
-						if clearing {
-							row.Opacity(alpha)
-						}
-						if empty && state.focusRecent && !clearing {
-							row.AutoFocus()
-							state.focusRecent = false
-						}
-						empty = false
-						row.Children(func() {
-							n.Column(c).FillWidth().Children(func() {
-								n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-									icon := feedbackInfo
-									if message.Kind == app.FeedbackSuccess {
-										icon = check
-									}
-									inlineSymbol(c, icon, title, n.Font{Family: t.Font, Size: 13, Weight: 400}, 14, t.TextMuted)
-									n.Text(c, title).FontSize(13).FixedLineHeight(18).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						empty := true
+						for i := len(messages) - 1; i >= 0; i-- {
+							message := messages[i]
+							if message.waiting || message.Ephemeral {
+								continue
+							}
+							key := feedbackKey(message.Feedback)
+							clearing := i < len(state.clearing)
+							rowKey := key
+							if clearing {
+								rowKey = "cleared:" + key
+							}
+							source := root.feedbackScopeLabel(message.Feedback)
+							title, body, _ := feedbackCopy(message.Feedback)
+							summary := strings.Join(strings.Fields(body), " ")
+							if summary == "" {
+								summary = source
+							}
+							rowAttrs := []style.Attr{style.Width(style.Fill), style.Height(44), style.Padding(4, 8)}
+							if clearing {
+								rowAttrs = append(rowAttrs, style.Opacity(clearAlpha.Get))
+							}
+							row := control(6).Key(rowKey).Style(rowAttrs...).Label(title).Description(source).Tooltip(source)
+							row.IgnoreInput(clearing).AccessHidden(clearing)
+							if empty && state.focusRecent && !clearing {
+								row.AutoFocus()
+								state.focusRecent = false
+							}
+							empty = false
+							row.Children(func() {
+								n.Column().Style(style.Width(style.Fill)).Children(func() {
+									n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+										icon := feedbackInfo
+										if message.Kind == app.FeedbackSuccess {
+											icon = check
+										}
+										inlineSymbol(icon, title, n.Font{Family: t.Font, Size: 13, Weight: 400}, 14, style.Palette.TextMuted)
+										n.Text(title).Style(style.FontSize(13), style.FixedLineHeight(18), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+									})
+									n.Text(summary).Style(style.Width(style.Fill), style.PaddingStart(0), style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 								})
-								n.Text(c, summary).FillWidth().PaddingStart(0).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 							})
-						})
-						if row.Clicked() {
-							state.replay(key, c.Now())
-							button.Focus()
+							replayKey := key
+							row.OnClick(func() {
+								state.replay(replayKey, n.Current().Now())
+								root.bump(root.signals().feedbackRev)
+								button.Focus()
+							})
 						}
-					}
-					if empty {
-						n.Text(c.Key("empty"), "暂无消息").Padding(8).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Transition(fadeMotion(c, 120*time.Millisecond))
-					}
+						if empty {
+							n.Text("暂无消息").Key("empty").Style(
+								style.Padding(8),
+								style.FontSize(12),
+								style.FixedLineHeight(20),
+								style.TextColor(style.Palette.TextMuted),
+								fadeStyle(120*time.Millisecond),
+							)
+						}
+					})
 				})
 			})
 		})
@@ -845,165 +1104,299 @@ func (v *View) openFeedbackSource(f app.Feedback) {
 		}
 	}
 }
-func (v *View) conversationMessageOverlay(c *n.Context, t *n.Theme) {
+func (v *View) conversationMessageOverlay(t *n.Theme) {
 	if v.parent != nil {
 		return
 	}
-	v.renderMessageOverlay(c, t, v.feedbackState(), "")
+	v.renderMessageOverlay(t, v.feedbackState(), "")
 }
 
-func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversationFeedback, windowLabel string) {
-	now := c.Now()
-	n.Overlay(c.Key("conversation-feedback"), func() {
-		state.messages = slices.DeleteFunc(state.messages, func(entry conversationMessage) bool {
-			return entry.Ephemeral && entry.dismissed
-		})
-		active := -1
-		for i := len(state.messages) - 1; i >= 0; i-- {
-			if !state.messages[i].dismissed && (!state.messages[i].inline || feedbackKey(state.messages[i].Feedback) == state.replaying) {
-				if active < 0 {
-					active = i
-				}
-				if feedbackKey(state.messages[i].Feedback) == state.replaying {
-					active = i
-					break
-				}
+func (v *View) renderMessageOverlay(t *n.Theme, state *conversationFeedback, windowLabel string) {
+	c := n.Current()
+	sig := v.signals()
+	size := c.Size()
+
+	computeTop := func() float32 {
+		if v.findState().mode == findLocal {
+			return 104
+		}
+		return 56
+	}
+	topAnim := n.NewAnimated(computeTop(), motionAnimation(160*time.Millisecond))
+
+	n.Effect(func() {
+		_ = sig.findRev.Get()
+		target := computeTop()
+		if c.Preferences().ReduceMotion {
+			topAnim.Jump(target)
+		} else {
+			topAnim.Set(target)
+		}
+	})
+	n.OnCleanup(func() {
+		if state.toastCancel != nil {
+			state.toastCancel()
+			state.toastCancel = nil
+		}
+	})
+
+	cancelToastTimer := func() {
+		if state.toastCancel != nil {
+			state.toastCancel()
+			state.toastCancel = nil
+		}
+	}
+
+	n.Overlay(func() {
+		n.DynamicOn(func() uint64 {
+			return state.revSignal().Get() + sig.feedbackRev.Get() + sig.overlayRev.Get()
+		}, func(_ uint64) {
+			if windowLabel == "" {
+				v.syncConversationFeedback()
 			}
-		}
-		if active < 0 {
-			state.replaying = ""
-			return
-		}
-		message := &state.messages[active]
-		title, body, details := feedbackCopy(message.Feedback)
-		if feedbackKey(message.Feedback) != state.replaying {
-			state.replaying = ""
-		}
-		paused := state.open || state.toastPaused
-		for i := range state.messages {
-			entry := &state.messages[i]
-			if !entry.waiting && !entry.dismissed && feedbackLifetime(entry.Feedback) > 0 {
-				shouldTick := !state.open && (i != active || !paused)
-				if shouldTick && !entry.tick.IsZero() {
-					entry.remaining -= now.Sub(entry.tick)
-				}
-				if entry.remaining <= 0 {
-					entry.dismissed = true
-				}
-				entry.tick = now
-			}
-		}
-		if message.dismissed || state.open {
-			state.toastPaused = false
+			now := n.Current().Now()
 			state.messages = slices.DeleteFunc(state.messages, func(entry conversationMessage) bool {
 				return entry.Ephemeral && entry.dismissed
 			})
-			return
-		}
-		width, _ := c.Size()
-		top := float32(56)
-		if v.findState().mode == findLocal {
-			top = 104
-		}
-		toastRight := float32(16)
-		if v.floatingInspectorRailVisible(width - v.resolvedSidebarWidth(width)) {
-			toastRight = floatingRailClearance
-		}
-		toast := n.Column(c.Key("toast:"+feedbackKey(message.Feedback))).Absolute().Right(toastRight).Width(min(336, max(200, width-toastRight-16))).Padding(8, 12).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 6, 18, 0, n.RGBA(0, 0, 0, .08)).Gap(8).Label("弹出消息").Transition(fadeMotion(c, 180*time.Millisecond))
-		if c.Preferences().ReduceMotion {
-			toast.Top(toast.Jump("toast-top", top))
-		} else {
-			toast.Top(toast.AnimateTo("toast-top", top, motionAnimation(c, 160*time.Millisecond)))
-		}
-		state.toastPaused = toast.Hovered() || toast.FocusWithin()
-		if !state.toastPaused && !message.waiting && feedbackLifetime(message.Feedback) > 0 {
-			c.After(max(time.Millisecond, message.remaining))
-		}
-		toast.Children(func() {
-			n.Row(c).FillWidth().Gap(8).AlignItems(n.Start).Children(func() {
-				icon := feedbackInfo
-				if message.Kind == app.FeedbackSuccess {
-					icon = check
+			active := -1
+			for i := len(state.messages) - 1; i >= 0; i-- {
+				if !state.messages[i].dismissed && (!state.messages[i].inline || feedbackKey(state.messages[i].Feedback) == state.replaying) {
+					if active < 0 {
+						active = i
+					}
+					if feedbackKey(state.messages[i].Feedback) == state.replaying {
+						active = i
+						break
+					}
 				}
-				n.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					sourceLabel := windowLabel
-					if sourceLabel == "" {
-						sourceLabel = v.feedbackScopeLabel(message.Feedback)
+			}
+			if active < 0 {
+				state.replaying = ""
+				state.toastPaused = false
+				state.toastHovered = false
+				cancelToastTimer()
+				return
+			}
+			message := &state.messages[active]
+			title, body, details := feedbackCopy(message.Feedback)
+			if feedbackKey(message.Feedback) != state.replaying {
+				state.replaying = ""
+			}
+			paused := state.open || state.toastPaused
+			for i := range state.messages {
+				entry := &state.messages[i]
+				if !entry.waiting && !entry.dismissed && feedbackLifetime(entry.Feedback) > 0 {
+					shouldTick := !state.open && (i != active || !paused)
+					if shouldTick && !entry.tick.IsZero() {
+						entry.remaining -= now.Sub(entry.tick)
 					}
-					n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-						font := n.Font{Family: t.Font, Size: 11, Weight: 400}
-						inlineSymbol(c, icon, sourceLabel, font, 14, t.TextMuted).Label("消息来源图标")
-						n.Text(c, sourceLabel).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted).FillWidth()
-					})
-					heading := n.Text(c, title).PaddingStart(0).FontSize(13).FixedLineHeight(20).FontWeight(500).FillWidth()
-					if title != message.Title {
-						heading.Selectable()
+					if entry.remaining <= 0 {
+						entry.dismissed = true
 					}
+					entry.tick = now
+				}
+			}
+			if message.dismissed || state.open {
+				state.toastPaused = false
+				state.toastHovered = false
+				cancelToastTimer()
+				state.messages = slices.DeleteFunc(state.messages, func(entry conversationMessage) bool {
+					return entry.Ephemeral && entry.dismissed
 				})
-				if iconButton(c, closeIcon, "关闭消息").Size(24, 24).Clicked() {
-					message.dismissed = true
+				return
+			}
+
+			msgKey := feedbackKey(message.Feedback)
+			var toast n.Element
+			toastReady := false
+
+			armTimer := func() {
+				cancelToastTimer()
+				if state.toastPaused || state.open || message.waiting || feedbackLifetime(message.Feedback) <= 0 {
+					return
 				}
-			})
-			canNavigate := windowLabel == "" && message.SessionID != "" && message.SessionID != v.Model.SessionID
-			if body != "" || details != "" || canNavigate {
-				n.Column(c).FillWidth().PaddingStart(0).Gap(8).Children(func() {
-					if body != "" {
-						n.Scroll(c.Key("message-body")).FillWidth().MaxHeight(80).Label("消息说明").Children(func() {
-							n.Text(c, body).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
-						})
+				rem := max(time.Millisecond, message.remaining)
+				state.toastCancel = n.Current().After(rem, func() {
+					state.toastCancel = nil
+					if toastReady && (state.toastHovered || toast.FocusWithin()) {
+						state.toastPaused = true
+						return
 					}
-					if message.details && details != "" {
-						n.Column(c.Key("message-details")).FillWidth().Transition(disclosureMotion(c, 180*time.Millisecond)).Children(func() {
-							n.Scroll(c).FillWidth().MaxHeight(120).Children(func() {
-								n.Text(c, details).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
-							})
-						})
-					}
-					if canNavigate || details != "" {
-						n.Row(c).FillWidth().Wrap().Gap(12).AlignItems(n.Center).Children(func() {
-							if canNavigate && ghost(c, "查看会话").Label("查看会话").PaddingX(0).FontSize(12).Height(24).Clicked() {
-								v.openFeedbackSource(message.Feedback)
-							}
-							if details != "" {
-								label, accessibility := "详细信息", "查看消息详情"
-								angle := float32(0)
-								if message.details {
-									label, accessibility, angle = "收起详情", "收起消息详情", 180
-								}
-								disclosure := control(c.Key("message-details-action"), 4).Height(24).Padding(0).Label(accessibility)
-								disclosure.Children(func() {
-									n.Row(c).Gap(4).AlignItems(n.Baseline).Children(func() {
-										n.Text(c, label).FontSize(12).FixedLineHeight(20)
-										inlineSymbol(c, disclosureDown, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, t.TextMuted, angle)
-									})
-								})
-								if disclosure.Clicked() {
-									message.details = !message.details
-								}
-							}
-						})
-					}
+					state.bump()
+					v.bump(sig.feedbackRev)
 				})
 			}
+
+			toastRight := func() float32 {
+				_ = sig.inspectorOpen.Get()
+				_ = sig.inspectorRev.Get()
+				_ = sig.sidebarOpen.Get()
+				_ = sig.sidebarRev.Get()
+				w := size.Get().Width
+				if v.floatingInspectorRailVisible(w - v.resolvedSidebarWidth(w)) {
+					return floatingRailClearance
+				}
+				return 16
+			}
+			toastWidth := func() float32 {
+				w := size.Get().Width
+				return min(336, max(200, w-toastRight()-16))
+			}
+
+			toast = n.Column().Key("toast:"+msgKey).Style(
+				style.Position(style.Absolute),
+				style.Top(topAnim.Get),
+				style.Right(toastRight),
+				style.Width(toastWidth),
+				style.Padding(8, 12),
+				style.Radius(10),
+				style.Background(raised(t)),
+				style.BorderWidth(1),
+				style.BorderColor(style.Palette.Border),
+				style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: style.RGBA(0, 0, 0, .08)}),
+				style.Gap(8),
+				fadeStyle(180*time.Millisecond),
+			).Label("弹出消息")
+			toastReady = true
+
+			updatePause := func() {
+				now := n.Current().Now()
+				wasPaused := state.toastPaused
+				nowPaused := state.toastHovered || (toastReady && toast.FocusWithin())
+				if wasPaused == nowPaused {
+					return
+				}
+				if !wasPaused && !message.tick.IsZero() && !message.waiting && feedbackLifetime(message.Feedback) > 0 {
+					message.remaining -= now.Sub(message.tick)
+				}
+				message.tick = now
+				state.toastPaused = nowPaused
+				if nowPaused {
+					cancelToastTimer()
+				} else {
+					armTimer()
+				}
+			}
+			toast.OnHover(func(in bool) {
+				state.toastHovered = in
+				updatePause()
+			})
+			toast.OnFocus(func(_ bool) { updatePause() })
+			toast.OnFocusLeave(func() { updatePause() })
+
+			armTimer()
+
+			detailsSig := n.NewSignal(message.details)
+			feedbackVal := message.Feedback
+			toast.Children(func() {
+				n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Start)).Children(func() {
+					icon := feedbackInfo
+					if message.Kind == app.FeedbackSuccess {
+						icon = check
+					}
+					n.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+						sourceLabel := windowLabel
+						if sourceLabel == "" {
+							sourceLabel = v.feedbackScopeLabel(feedbackVal)
+						}
+						n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+							font := n.Font{Family: t.Font, Size: 11, Weight: 400}
+							inlineSymbol(icon, sourceLabel, font, 14, style.Palette.TextMuted).Label("消息来源图标")
+							n.Text(sourceLabel).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.Width(style.Fill))
+						})
+						heading := n.Text(title).Style(style.PaddingStart(0), style.FontSize(13), style.FixedLineHeight(20), style.FontWeight(500), style.Width(style.Fill))
+						if title != message.Title {
+							heading.Selectable()
+						}
+					})
+					iconButton(closeIcon, "关闭消息").Style(style.Width(24), style.Height(24)).OnClick(func() {
+						message.dismissed = true
+						cancelToastTimer()
+						state.bump()
+						v.bump(sig.feedbackRev)
+					})
+				})
+				canNavigate := windowLabel == "" && feedbackVal.SessionID != "" && feedbackVal.SessionID != v.Model.SessionID
+				if body != "" || details != "" || canNavigate {
+					n.Column().Style(style.Width(style.Fill), style.PaddingStart(0), style.Gap(8)).Children(func() {
+						if body != "" {
+							n.ScrollView().Key("message-body").Style(style.Width(style.Fill), style.MaxHeight(80)).Label("消息说明").Children(func() {
+								n.Text(body).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Selectable()
+							})
+						}
+						if details != "" {
+							n.Show(detailsSig, func() {
+								n.Column().Key("message-details").Style(style.Width(style.Fill), disclosureStyle(180*time.Millisecond)).Children(func() {
+									n.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(120)).Children(func() {
+										n.Text(details).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Selectable()
+									})
+								})
+							})
+						}
+						if canNavigate || details != "" {
+							n.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Children(func() {
+								if canNavigate {
+									ghost("查看会话").Label("查看会话").Style(style.Padding(0, 0, 0, 0), style.FontSize(12), style.Height(24)).OnClick(func() {
+										v.openFeedbackSource(feedbackVal)
+									})
+								}
+								if details != "" {
+									disclosure := control(4).Key("toggle-details").Style(style.Height(24), style.Padding(0)).Label("查看消息详情")
+									disclosure.Children(func() {
+										n.Row().Style(style.Gap(4), style.Align(style.Baseline)).Children(func() {
+											n.Text(func() string {
+												if detailsSig.Get() {
+													return "收起详情"
+												}
+												return "详细信息"
+											}).Style(style.FontSize(12), style.FixedLineHeight(20))
+											inlineSymbolRotated(
+												disclosureDown,
+												"详细信息",
+												n.Font{Family: t.Font, Size: 12, Weight: 400},
+												12,
+												style.Palette.TextMuted,
+												motionAnimation(160*time.Millisecond),
+												func() float32 {
+													if detailsSig.Get() {
+														return 180
+													}
+													return 0
+												},
+											)
+										})
+									})
+									disclosure.OnClick(func() {
+										next := !detailsSig.Peek()
+										message.details = next
+										detailsSig.Set(next)
+									})
+								}
+							})
+						}
+					})
+				}
+			})
 		})
 	})
 }
 
-func (v *View) feedbackStatusPager(c *n.Context, t *n.Theme, count, index int) {
+func (v *View) feedbackStatusPager(t *n.Theme, count, index int) {
 	if count < 2 {
 		return
 	}
-	n.Text(c, fmt.Sprintf("%d / %d", index+1, count)).FontSize(11).TextColor(t.TextMuted)
+	n.Textf("%d / %d", index+1, count).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 	for _, step := range []int{-1, 1} {
 		label, text := "上一个状态", "‹"
 		if step > 0 {
 			label, text = "下一个状态", "›"
 		}
 		next := index + step
-		if ghost(c, text).Size(28, 28).Padding(0).Justify(n.Center).Label(label).Tooltip(label).Disabled(next < 0 || next >= count).Clicked() {
+		ghost(text).Style(style.Width(28), style.Height(28), style.Padding(0), style.Justify(style.Center)).Label(label).Tooltip(label).Disabled(next < 0 || next >= count).OnClick(func() {
 			v.feedbackSelection = next
 			v.feedbackPinnedID = v.feedbackStatuses[next].id
-		}
+			v.bumpFeedback()
+		})
 	}
 }
 func (v *View) requestBeingEdited() bool {

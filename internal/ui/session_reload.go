@@ -70,14 +70,15 @@ func (v *View) sessionReloadMenu(menu *n.Menu, s domain.Session) {
 	if pending != nil && !pending.busy && time.Now().After(pending.queryAfter) && v.splitRoot().canManage(v.persistenceModel().WorkspaceConnection(s.WorkspaceID)) {
 		v.sendSessionReload(s, pending, true)
 	}
-	if menu.Item("重新加载").Disabled(v.sessionReloadReason(s) != "" || pending != nil).Chosen() {
+	menu.Item("重新加载").Disabled(v.sessionReloadReason(s) != "" || pending != nil).OnClick(func() {
 		if root.sessionReloads == nil {
 			root.sessionReloads = map[string]*sessionReloadUI{}
 		}
 		pending = &sessionReloadUI{in: domain.SessionReloadRequest{OperationID: domain.NewID(), SessionID: s.ID, Revision: s.Revision}}
 		root.sessionReloads[s.ID] = pending
 		v.sendSessionReload(s, pending, false)
-	}
+		root.Sync()
+	})
 }
 
 func (v *View) sendSessionReload(s domain.Session, pending *sessionReloadUI, query bool) {

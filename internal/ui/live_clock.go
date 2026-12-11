@@ -5,59 +5,63 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
-// liveClockText paints a locally advancing elapsed or countdown label on the GPU
-// without rebuilding the enclosing View on every tick. It triggers a layout
-// invalidation only when the shaped width actually changes (e.g. "59 秒" -> "1 分 0 秒").
+// liveClockText renders a locally advancing elapsed or countdown label via a
+// dedicated signal and c.After timer, updating only this Text node on each tick
+// without waking or rebuilding any enclosing view.
 func liveClockText(
-	c *n.Context,
 	font n.Font,
 	lineHeight float32,
-	color n.Color,
+	color s.Color,
 	alignRight bool,
-	sampleGlyph string,
+	_ string,
 	format func(now time.Time) (text string, next time.Duration),
 ) n.Element {
+	c := n.Current()
 	if font.Features == "" {
 		font.Features = "tnum"
 	}
-	sample, _ := format(c.Now())
-	width, _ := n.ShapeText(sample, font, 0).Size()
-	if sampleGlyph == "" {
-		sampleGlyph = "秒"
+	initial, next := format(c.Now())
+	textSig := n.NewSignal(initial)
+
+	var cancel func()
+	stop := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
 	}
-	m := inlineFontMetrics(sampleGlyph, font)
-	clock := n.RichText(c, n.Span{Text: "￼", ObjectWidth: width, ObjectHeight: m.ascent, ObjectDescent: m.descent}).
-		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FontFeatures(font.Features).
-		FixedLineHeight(lineHeight).TextColor(color).Height(lineHeight).Shrink(0).SingleLine().Label(sample)
-	invalidate := c.Services().Invalidate
-	var text string
-	var layout *n.TextLayout
-	clock.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		now := p.Now()
-		value, next := format(now)
-		if value != text || layout == nil {
-			layout = n.ShapeText(value, font, 0)
-			text = value
-			if actual, _ := layout.Size(); math.Abs(float64(actual-width)) > .5 {
-				invalidate()
-			}
+	var schedule func(time.Duration)
+	schedule = func(wait time.Duration) {
+		if wait <= 0 {
+			return
 		}
-		if layout != nil && len(layout.Lines()) > 0 {
-			x := r.X
-			if alignRight {
-				actualW, _ := layout.Size()
-				x = r.X + r.W - actualW
-			}
-			p.TextLayout(layout, x, r.Y+m.ascent-layout.Lines()[0].Ascent, color)
-		}
-		if next > 0 {
-			p.After(next)
-		}
-	})
-	return clock
+		cancel = c.After(wait, func() {
+			cancel = nil
+			val, nextWait := format(c.Now())
+			textSig.Set(val)
+			schedule(nextWait)
+		})
+	}
+	schedule(next)
+	n.OnCleanup(stop)
+
+	align := s.Start
+	if alignRight {
+		align = s.End
+	}
+	return n.Text(textSig).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(lineHeight),
+		s.TextColor(color),
+		s.Height(lineHeight),
+		s.NoShrink(true),
+		s.SingleLine(true),
+		s.TextAlign(align),
+	).Label(textSig)
 }
 
 func nextSecondTick(elapsed time.Duration) time.Duration {

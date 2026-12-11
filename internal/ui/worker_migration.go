@@ -24,11 +24,20 @@ const (
 )
 
 type workerMigrationUI struct {
-	target  app.WorkerMigrationTarget
-	phase   migrationViewPhase
-	pending bool
-	next    time.Time
-	err     string
+	target      app.WorkerMigrationTarget
+	phase       migrationViewPhase
+	pending     bool
+	next        time.Time
+	timerAt     time.Time
+	timerCancel func()
+	err         string
+}
+
+func migrationNow() time.Time {
+	if c := n.Current(); c != nil {
+		return c.Now()
+	}
+	return time.Now()
 }
 
 func (v *View) migrationFlows() map[string]*workerMigrationUI {
@@ -111,8 +120,12 @@ func (v *View) inspectMigration(flow *workerMigrationUI) {
 	flow.err = ""
 	target := flow.target
 	if !v.Controller.Do(app.Job{ConnectionID: target.ConnectionID, Method: "$worker.migration.inspect", Input: app.WorkerMigrationAction{Action: "inspect", Target: target}, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+			v.Sync()
+		}()
 		flow.pending = false
-		flow.next = v.frameTime.Add(time.Second)
+		flow.next = migrationNow().Add(time.Second)
 		if err != nil {
 			flow.phase = migrationViewError
 			flow.err = err.Error()
@@ -195,10 +208,14 @@ func (v *View) requestMigration(flow *workerMigrationUI, action string) {
 	flow.pending = true
 	flow.phase = migrationViewFollowing
 	flow.err = ""
-	flow.next = v.frameTime.Add(time.Second)
+	flow.next = migrationNow().Add(time.Second)
 	job := app.Job{ConnectionID: target.ConnectionID, Method: "$worker.migration", Input: app.WorkerMigrationAction{Action: action, Target: target}, Prepare: prepare, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+			v.Sync()
+		}()
 		flow.pending = false
-		flow.next = v.frameTime.Add(time.Second)
+		flow.next = migrationNow().Add(time.Second)
 		if flow.target.Input.ID != target.Input.ID {
 			return
 		}
@@ -247,6 +264,8 @@ func (v *View) requestMigration(flow *workerMigrationUI, action string) {
 	if v.migrationVisible(flow) && flow.phase == migrationViewFollowing {
 		v.sshCheck = sshMigrating
 	}
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+	v.Sync()
 }
 func migrationCaption(flow *workerMigrationUI) string {
 	if flow == nil {
@@ -352,7 +371,8 @@ func migrationMessage(flow *workerMigrationUI) string {
 	}
 	return ""
 }
-func (v *View) syncWorkerMigrations(c *n.Context) {
+func (v *View) syncWorkerMigrations() {
+	c := n.Current()
 	if !v.workerMigrationRestored {
 		v.workerMigrationRestored = true
 		for id, target := range v.Model.WorkerMigrations {
@@ -403,7 +423,20 @@ func (v *View) syncWorkerMigrations(c *n.Context) {
 			continue
 		}
 		if c.Now().Before(flow.next) {
-			c.After(flow.next.Sub(c.Now()))
+			if !flow.timerAt.Equal(flow.next) {
+				if flow.timerCancel != nil {
+					flow.timerCancel()
+				}
+				flow.timerAt = flow.next
+				f := flow
+				flow.timerCancel = c.After(flow.next.Sub(c.Now()), func() {
+					f.timerAt = time.Time{}
+					f.timerCancel = nil
+					v.syncWorkerMigrations()
+					v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+					v.Sync()
+				})
+			}
 			continue
 		}
 		if flow.phase == migrationViewFollowing && flow.target.Input.ID != "" {

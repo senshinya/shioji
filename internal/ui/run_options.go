@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -9,12 +10,13 @@ var fastModeIcon = svg("M11.5 2 4.5 11h5l-1 7 7-10h-5z")
 
 // One native switch owns the full menu row, including keyboard activation.
 // Its indicator reuses the settings capsule without a nested focus target.
-func runOptionToggle(c *n.Context, label string, icon *n.SVG, value *bool) n.Element {
-	e := controlFeedback(c, n.SwitchBase(c, value).FillWidth().Height(28).PaddingX(8).Radius(4).Label(label+" 开关"), 4)
+func runOptionToggle(label string, icon *n.SVG, value *n.Signal[bool]) n.Element {
+	c := n.Current()
+	e := controlFeedback(n.SwitchBase(value).Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 8, 0, 8), s.Radius(4)).Label(label+" 开关"), 4)
 	e.Children(func() {
-		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-			inlineIconText(c, icon, label, n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, 8, c.Theme().Text).Grow(1)
-			configurationSwitchIndicator(c, n.Column(c).Size(34, 20).IgnoreInput(true), *value)
+		n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			inlineIconText(icon, label, n.Font{Family: c.Theme().Font, Size: 13, Weight: 400}, 14, 8, s.Palette.Text).Style(s.Grow(1))
+			configurationSwitchIndicator(n.Column().Style(s.Width(34), s.Height(20)).IgnoreInput(true), value.Get)
 		})
 	})
 	return e

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"path"
 	"shioji/internal/app"
@@ -13,13 +14,21 @@ import (
 
 type workspaceEditor struct {
 	Tab, Harness            string
-	GeneralScroll           n.ScrollState
+	GeneralScroll           *n.ScrollState
 	Workspace               domain.Workspace
 	HookSession             domain.Session
 	Main, Connection, Error string
 	Busy                    bool
 	Worktree                *workspaceWorktreeState
 }
+
+func (e *workspaceEditor) generalScroll() *n.ScrollState {
+	if e.GeneralScroll == nil {
+		e.GeneralScroll = n.NewScrollState()
+	}
+	return e.GeneralScroll
+}
+
 type sessionRename struct {
 	Session                  domain.Session
 	Title, Connection, Error string
@@ -56,7 +65,8 @@ func (s *navVisibility) retarget(now time.Time, target float32) float32 {
 	return value
 }
 
-func (v *View) navigationPresence(c *n.Context, key string, visible bool) float32 {
+func (v *View) navigationPresence(key string, visible bool) float32 {
+	c := n.Current()
 	if v.navVisibility == nil {
 		v.navVisibility = map[string]*navVisibility{}
 	}
@@ -75,81 +85,90 @@ func (v *View) navigationPresence(c *n.Context, key string, visible bool) float3
 	}
 	value := state.retarget(c.Now(), target)
 	if value != target {
-		c.AnimationFrame()
+		c.After(16*time.Millisecond, func() {
+			v.bump(v.signals().sidebarRev)
+		})
 	}
 	return value
 }
 
-func (v *View) toolbarWorkspace(c *n.Context, t *n.Theme) {
-	var workspace domain.Workspace
-	for _, w := range v.Model.Snapshot.Workspaces {
-		if w.ID == v.Model.WorkspaceID {
-			workspace = w
-			break
+func (v *View) toolbarWorkspace(t *n.Theme) {
+	trigger := control().Key("toolbar-workspace").Style(style.Height(26), style.Padding(0, 4, 0, 4), style.Radius(5)).Label("工作区目录").Children(func() {
+		n.Text(func() string {
+			_ = v.signals().sidebarRev.Get()
+			_ = v.signals().route.Get()
+			return v.workspaceName()
+		}).Style(style.SingleLine(true), style.MaxWidth(150), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	})
+	openSig := v.menuOpenSignal("workspace-directories")
+	trackPopupOpen(openSig)
+	n.Watch(openSig.Get, func(on, was bool) {
+		if was && !on && trigger.Valid() {
+			trigger.Focus()
 		}
-	}
-	trigger := control(c.Key("workspace-directories")).Height(26).PaddingX(4).Radius(5).Label("工作区目录").Children(func() { n.Text(c, v.workspaceName()).SingleLine().MaxWidth(150).FontSize(12).TextColor(t.TextMuted) })
-	if v.menuOpen == nil {
-		v.menuOpen = map[string]bool{}
-	}
-	open := v.menuOpen["workspace-directories"]
-	if trigger.Clicked() {
-		open = !open
-	}
-	panel := n.PopoverBase(c.Key("workspace-directories-popover"), trigger, &open, func(panel n.Element) {
-		panel.Transition(workspacePopupMotion(c))
-		compactMenuSurface(panel, t).Width(280).Children(func() {
-			n.Scroll(c).FillWidth().MaxHeight(320).Children(func() {
-				n.Column(c).FillWidth().Gap(0).Children(func() {
-					const iconGap = 7
-					font := n.Font{Family: t.Font, Size: compactMenuFontSize, Weight: 400}
-					for i, folder := range workspace.Folders {
-						n.Row(c.Key(folder)).FillWidth().Height(compactMenuRowHeight).PaddingX(compactMenuRowInset).
-							Gap(iconGap).AlignItems(n.Baseline).Tooltip(folder).Children(func() {
-							inlineSymbol(c, workspaceIcon, folder, font, compactMenuIconSize, t.TextMuted)
-							n.Text(c, path.Base(folder)).SingleLine().FontSize(compactMenuFontSize).FixedLineHeight(20).Grow(1)
-							if i == 0 {
-								n.Text(c, "主目录").FontSize(11).TextColor(t.TextMuted)
-							}
+	})
+	trigger.OnClick(func() {
+		openSig.Set(!openSig.Peek())
+	})
+	n.PopoverBase(trigger, openSig, func(panel n.Element) {
+		panel.Key("workspace-directories-popover").Style(workspacePopupStyle())
+		compactMenuSurface(panel, t).Style(style.Width(280)).Children(func() {
+			n.DynamicOn(func() any {
+				return [3]any{v.signals().sidebarRev.Get(), v.signals().devicesRev.Get(), v.signals().route.Get()}
+			}, func(_ any) {
+				var workspace domain.Workspace
+				for _, w := range v.Model.Snapshot.Workspaces {
+					if w.ID == v.Model.WorkspaceID {
+						workspace = w
+						break
+					}
+				}
+				n.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(320)).Children(func() {
+					n.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
+						const iconGap = 7
+						font := n.Font{Family: t.Font, Size: compactMenuFontSize, Weight: 400}
+						for i, folder := range workspace.Folders {
+							n.Row().Key(folder).Style(style.Width(style.Fill), style.Height(compactMenuRowHeight), style.Padding(0, compactMenuRowInset, 0, compactMenuRowInset), style.Gap(iconGap), style.Align(style.Baseline)).Tooltip(folder).Children(func() {
+								inlineSymbol(workspaceIcon, folder, font, compactMenuIconSize, style.Palette.TextMuted)
+								n.Text(path.Base(folder)).Style(style.SingleLine(true), style.FontSize(compactMenuFontSize), style.FixedLineHeight(20), style.Grow(1))
+								if i == 0 {
+									n.Text("主目录").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
+								}
+							})
+						}
+						if len(workspace.Folders) > 0 {
+							n.Column().Style(style.Height(1), style.Width(style.Fill), style.Background(style.Palette.Border), style.Margin(3, 0, 3, 0))
+						}
+						action := func(key, label string, icon *n.SVG, disabled bool, onClick func()) {
+							control(compactMenuRowRadius).Key(key).Style(style.Width(style.Fill), style.Height(compactMenuRowHeight), style.Padding(0, compactMenuRowInset, 0, compactMenuRowInset), style.Radius(compactMenuRowRadius), style.Justify(style.Start)).Label(label).Disabled(disabled).Children(func() {
+								inlineIconText(icon, label, font, compactMenuIconSize, iconGap, style.Palette.Text)
+							}).OnClick(onClick)
+						}
+						action("ws-settings", "工作区设置", settingsIcon, workspace.ID == "", func() {
+							v.editWorkspace(workspace)
+							openSig.Set(false)
 						})
-					}
-					if len(workspace.Folders) > 0 {
-						n.Column(c).Height(1).FillWidth().Background(t.Border).MarginY(3)
-					}
-					action := func(label string, icon *n.SVG, disabled bool) n.Element {
-						return control(c.Key(label), compactMenuRowRadius).FillWidth().Height(compactMenuRowHeight).
-							PaddingX(compactMenuRowInset).Radius(compactMenuRowRadius).Justify(n.Start).Label(label).Disabled(disabled).Children(func() {
-							inlineIconText(c, icon, label, font, compactMenuIconSize, iconGap, t.Text)
-						})
-					}
-					if action("工作区设置", settingsIcon, workspace.ID == "").Clicked() {
-						v.editWorkspace(workspace)
-						open = false
-					}
-					if v.Model.SessionID != "" && v.Model.ArchivedContext() != "" {
-						for _, s := range v.Model.Snapshot.Sessions {
-							if s.ID == v.Model.SessionID && v.canInspectSessionHooks(s) && action("会话 Hooks", settingsIcon, false).Clicked() {
-								v.openSessionHooks(s)
-								open = false
+						if v.Model.SessionID != "" && v.Model.ArchivedContext() != "" {
+							for _, s := range v.Model.Snapshot.Sessions {
+								s := s
+								if s.ID == v.Model.SessionID && v.canInspectSessionHooks(s) {
+									action("ws-hooks", "会话 Hooks", settingsIcon, false, func() {
+										v.openSessionHooks(s)
+										openSig.Set(false)
+									})
+								}
 							}
 						}
-					}
-					key := v.Model.WorkspaceConnection(workspace.ID)
-					if action("导入会话…", conversationImportIcon, workspace.ID == "" || workspace.Archived || !v.canImportConversations(key)).Clicked() {
-						v.openConversationImport(key, workspace, false)
-						open = false
-					}
+						key := v.Model.WorkspaceConnection(workspace.ID)
+						action("ws-import", "导入会话…", conversationImportIcon, workspace.ID == "" || workspace.Archived || !v.canImportConversations(key), func() {
+							v.openConversationImport(key, workspace, false)
+							openSig.Set(false)
+						})
+					})
 				})
 			})
 		})
 	})
-	if panel.Dismissed() {
-		trigger.Focus()
-	}
-	if open {
-		notePopupOpen(c)
-	}
-	v.menuOpen["workspace-directories"] = open
 }
 
 func (v *View) canManage(key string) bool {
@@ -165,30 +184,31 @@ func (v *View) canManage(key string) bool {
 func (v *View) workspaceMenu(menu *n.Menu, w domain.Workspace) {
 	key := v.Model.WorkspaceConnection(w.ID)
 	ready := v.canManage(key)
-	if menu.Item("新建会话").Disabled(w.Archived).Chosen() {
+	menu.Item("新建会话").Disabled(w.Archived).OnClick(func() {
 		v.Model.WorkspaceID = w.ID
 		v.home()
-	}
-	if menu.Item("打开终端").Disabled(!v.canOpenWorkspaceTerminal(w)).Chosen() {
+		v.Sync()
+	})
+	menu.Item("打开终端").Disabled(!v.canOpenWorkspaceTerminal(w)).OnClick(func() {
 		v.openWorkspaceTerminal(w)
-	}
+	})
 	menu.Submenu("在外部应用中打开", func(sub *n.Menu) {
 		v.populateOpenInMenu(sub, w, "", 0, 0)
 	})
-	if menu.Item("工作区设置").Chosen() {
+	menu.Item("工作区设置").OnClick(func() {
 		v.editWorkspace(w)
-	}
-	if menu.Item("导入会话…").Disabled(w.Archived || !v.canImportConversations(key)).Chosen() {
+	})
+	menu.Item("导入会话…").Disabled(w.Archived || !v.canImportConversations(key)).OnClick(func() {
 		v.openConversationImport(key, w, false)
-	}
+	})
 	menu.Separator()
 	label := "归档工作区"
 	if w.Archived {
 		label = "恢复工作区"
 	}
-	if menu.Item(label).Disabled(!ready || v.pendingArchiveChange(w.ID, "") != nil).Chosen() {
+	menu.Item(label).Disabled(!ready || v.pendingArchiveChange(w.ID, "") != nil).OnClick(func() {
 		v.archiveWorkspace(w, !w.Archived)
-	}
+	})
 	if !ready {
 		menu.Separator()
 		menu.Item("需要连接并更新执行服务").Disabled(true)
@@ -198,70 +218,81 @@ func (v *View) sessionMenu(menu *n.Menu, s domain.Session, ref app.SessionLocati
 	v.navigationMenu(menu, s, ref)
 	m := v.persistenceModel()
 	caps := m.SessionReadiness(s).Capabilities
-	if menu.Item("分叉会话").Disabled(!v.historyReady(s) || !m.Details[s.ID].CanForkSession(caps) || v.historyBusy[s.ID]).Chosen() {
+	menu.Item("分叉会话").Disabled(!v.historyReady(s) || !m.Details[s.ID].CanForkSession(caps) || v.historyBusy[s.ID]).OnClick(func() {
 		v.forkSession(s, "")
-	}
-	if menu.Item("旁路追问 (/btw)").Disabled(s.Archived || s.ID != v.Model.SessionID).Chosen() {
+	})
+	menu.Item("旁路追问 (/btw)").Disabled(s.Archived || s.ID != v.Model.SessionID).OnClick(func() {
 		v.openSideChatDrawer("")
-	}
-	if menu.Item("迁移到其他工作区…").Disabled(!v.canMigrateSession(s)).Chosen() {
+	})
+	menu.Item("迁移到其他工作区…").Disabled(!v.canMigrateSession(s)).OnClick(func() {
 		v.openSessionMigrationDialog(s)
-	}
+	})
 	v.sessionReloadMenu(menu, s)
-	if s.ForkedFrom != "" && menu.Item("查看来源会话").Chosen() {
-		for _, origin := range v.Model.Snapshot.Sessions {
-			if origin.ID == s.ForkedFrom {
-				v.navigateSession(origin.ID, origin.WorkspaceID)
-				break
+	if s.ForkedFrom != "" {
+		menu.Item("查看来源会话").OnClick(func() {
+			for _, origin := range v.Model.Snapshot.Sessions {
+				if origin.ID == s.ForkedFrom {
+					v.navigateSession(origin.ID, origin.WorkspaceID)
+					v.Sync()
+					break
+				}
 			}
-		}
+		})
 	}
 	menu.Separator()
 	key := v.Model.WorkspaceConnection(s.WorkspaceID)
 	ready := v.canManage(key)
 
-	if v.canInspectSessionHooks(s) && menu.Item("会话 Hooks").Chosen() {
-		v.openSessionHooks(s)
+	if v.canInspectSessionHooks(s) {
+		menu.Item("会话 Hooks").OnClick(func() {
+			v.openSessionHooks(s)
+		})
 	}
-	if menu.Item("重命名").Disabled(!ready).Chosen() {
+	menu.Item("重命名").Disabled(!ready).OnClick(func() {
 		v.rename = &sessionRename{Session: s, Title: s.Title, Connection: key, Open: true}
-	}
+		v.bump(v.signals().overlayRev)
+		v.Sync()
+	})
 	titleGenerating := v.sessionTitleGenerating(s)
 	canRegen := ready && !s.Archived && !titleGenerating && v.deviceState(key).WorkerMinor >= protocol.TitleRegenerateMinor
 	regenLabel := "重新生成标题"
 	if titleGenerating {
 		regenLabel = "正在重新生成标题…"
 	}
-	if menu.Item(regenLabel).Disabled(!canRegen).Chosen() {
+	menu.Item(regenLabel).Disabled(!canRegen).OnClick(func() {
 		v.regenerateSessionTitle(s)
-	}
+	})
 	if s.TitleOverride && s.SourceTitle != "" {
-		if menu.Item("使用来源名称").Disabled(!ready).Chosen() {
+		menu.Item("使用来源名称").Disabled(!ready).OnClick(func() {
 			v.sessionChange("session.reset-title", s, "")
-		}
+		})
 	}
-	if menu.Item("在右侧查看").Disabled(s.ID == v.splitRoot().Model.SessionID).Chosen() {
+	menu.Item("在右侧查看").Disabled(s.ID == v.splitRoot().Model.SessionID).OnClick(func() {
 		v.openParallel(s.ID)
-	}
-	if s.ID == v.splitRoot().Model.SecondarySessionID && menu.Item("关闭并排会话").Chosen() {
-		v.closeParallel()
+	})
+	if s.ID == v.splitRoot().Model.SecondarySessionID {
+		menu.Item("关闭并排会话").OnClick(func() {
+			v.closeParallel()
+		})
 	}
 	muteLabel := "静音此会话通知"
 	muted := m.SessionMuted(s.ID)
 	if muted {
 		muteLabel = "取消静音通知"
 	}
-	if menu.Item(muteLabel).Chosen() {
+	menu.Item(muteLabel).OnClick(func() {
 		m.SetSessionMuted(s.ID, !muted)
-	}
+		v.bump(v.signals().sidebarRev)
+		v.Sync()
+	})
 	menu.Separator()
 	label := "归档会话"
 	if s.Archived {
 		label = "恢复会话"
 	}
-	if menu.Item(label).Disabled(!ready || v.pendingArchiveChange(s.WorkspaceID, s.ID) != nil).Chosen() {
+	menu.Item(label).Disabled(!ready || v.pendingArchiveChange(s.WorkspaceID, s.ID) != nil).OnClick(func() {
 		v.sessionChange("session.archive", s, "")
-	}
+	})
 	if !ready {
 		menu.Separator()
 		menu.Item("需要连接并更新执行服务").Disabled(true)
@@ -286,6 +317,8 @@ func (v *View) editWorkspace(w domain.Workspace) {
 	}
 	v.workspaceEditor = &workspaceEditor{Workspace: w, Main: main, Connection: v.Model.WorkspaceConnection(w.ID)}
 	v.devices = false
+	v.bump(v.signals().workspaceEditorRev, v.signals().devicesRev)
+	v.Sync()
 }
 func (v *View) archiveWorkspace(w domain.Workspace, archived bool) {
 	v.changeArchive(w.ID, "", archived, w.Revision)
@@ -310,7 +343,7 @@ func (v *View) sessionTitleRegenStarted(sessionID string) time.Time {
 	if st := root.titleRegen[sessionID]; st != nil && !st.started.IsZero() {
 		return st.started
 	}
-	return v.frameTime
+	return migrationNow()
 }
 
 func (v *View) regenerateSessionTitle(s domain.Session) {
@@ -323,9 +356,10 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 		connection:   conn,
 		workspace:    s.WorkspaceID,
 		baseRevision: s.TitleRevision,
-		started:      v.frameTime,
+		started:      migrationNow(),
 	}
 	root.titleRegen[s.ID] = st
+	v.bump(v.signals().sidebarRev)
 	if !v.do(app.Job{
 		ConnectionID: conn,
 		Method:       "session.regenerate-title",
@@ -347,6 +381,7 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 					Title:        "重新生成标题失败",
 					Body:         err.Error(),
 				})
+				v.bump(v.signals().sidebarRev)
 				return
 			}
 			st.submitted = true
@@ -354,9 +389,11 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 			if len(raw) > 0 && json.Unmarshal(raw, &updated) == nil && updated.ID == s.ID {
 				st.baseRevision = updated.TitleRevision
 			}
+			v.bump(v.signals().sidebarRev)
 		},
 	}) {
 		delete(root.titleRegen, s.ID)
+		v.bump(v.signals().sidebarRev)
 	}
 }
 
@@ -365,6 +402,7 @@ func (v *View) syncTitleRegenFeedback() {
 	if len(root.titleRegen) == 0 {
 		return
 	}
+	now := migrationNow()
 	sessions := make(map[string]domain.Session, len(v.Model.Snapshot.Sessions))
 	for _, s := range v.Model.Snapshot.Sessions {
 		sessions[s.ID] = s
@@ -395,7 +433,7 @@ func (v *View) syncTitleRegenFeedback() {
 			}
 			continue
 		}
-		if st.submitted && !st.started.IsZero() && v.frameTime.Sub(st.started) >= 75*time.Second {
+		if st.submitted && !st.started.IsZero() && now.Sub(st.started) >= 75*time.Second {
 			delete(root.titleRegen, id)
 			root.reportFeedback(app.Feedback{
 				ID:           "title-regen:" + id,
@@ -422,66 +460,137 @@ func (v *View) sessionChange(method string, s domain.Session, title string) {
 		}
 	}})
 }
-func (v *View) managementDialogs(c *n.Context, t *n.Theme) {
-	r := v.rename
-	if r == nil {
-		return
-	}
-	dialog := compactDialog(c.Key("rename-session:"+r.Session.ID), t, &r.Open, 380, func(panel n.Element) {
-		if r.NaturalHeight > 0 {
-			panel.Height(panel.AnimateTo("rename-height", r.NaturalHeight+compactDialogVerticalChrome, motionAnimation(c, 180*time.Millisecond)))
+func (v *View) managementDialogs(t *n.Theme) {
+	n.DynamicOn(func() *sessionRename {
+		_ = v.signals().overlayRev.Get()
+		return v.rename
+	}, func(r *sessionRename) {
+		if r == nil {
+			return
 		}
-		panel.Children(func() {
-			content := compactDialogContent(c, "重命名会话", func() {
-				n.Column(c).FillWidth().Gap(8).Children(func() {
-					input := n.TextAreaBase(c.Key("title"), &r.Title).FillWidth().Lines(1, 4).MinHeight(32).Padding(6, configurationFieldInset).FontSize(13).FixedLineHeight(20).Radius(configurationFieldRadius).Background(t.Surface).Border(1, t.Border).Label("新的会话名称").AutoFocus().Disabled(r.Busy).OnTextKey(func(k n.TextKey) bool {
-						if k.Key == n.KeyEnter && k.Mods == 0 {
-							r.Title = k.Text()
-							v.saveSessionName(r)
-							return true
-						}
-						return false
+		openSig := v.boolSignal("session-rename-open:"+r.Session.ID, &r.Open)
+		titleSig := v.stringSignal("session-rename-title:"+r.Session.ID, &r.Title)
+		naturalHeight := n.NewSignal(r.NaturalHeight)
+		heightAnim := n.AnimateTo(func() float32 {
+			h := naturalHeight.Get()
+			if h <= 0 {
+				return 0
+			}
+			return h + compactDialogVerticalChrome
+		}, motionAnimation(180*time.Millisecond))
+		n.Watch(openSig.Get, func(on, was bool) {
+			if was && !on {
+				r.Open = false
+				v.bump(v.signals().overlayRev)
+				v.Sync()
+			}
+		})
+		compactDialog(t, openSig, 380, func(panel n.Element) {
+			panel.Style(style.Dynamic(func() style.Attr {
+				if naturalHeight.Get() <= 0 {
+					return style.Of()
+				}
+				return style.Height(heightAnim.Get())
+			}))
+			panel.Children(func() {
+				content := compactDialogContent("重命名会话", func() {
+					n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+						input := n.TextAreaBase(titleSig).Lines(1, 4).OnTextKey(func(k n.TextKey) bool {
+							if k.Key == n.KeyEnter && k.Mods == 0 {
+								text := k.Text()
+								r.Title = text
+								titleSig.Set(text)
+								v.saveSessionName(r)
+								return true
+							}
+							return false
+						})
+						input.Key("title").Style(
+							style.Width(style.Fill),
+							style.MinHeight(32),
+							style.Padding(6, configurationFieldInset),
+							style.FontSize(13),
+							style.FixedLineHeight(20),
+							style.Radius(configurationFieldRadius),
+							style.Background(style.Palette.Surface),
+							style.BorderWidth(1),
+							style.BorderColor(style.Palette.Border),
+						).Label("新的会话名称").AutoFocus().Disabled(func() bool {
+							_ = v.signals().overlayRev.Get()
+							return r.Busy
+						})
+						fieldFeedback(input.Element)
+						n.DynamicOn(func() string {
+							_ = v.signals().overlayRev.Get()
+							return r.Error
+						}, func(errText string) {
+							if errText != "" {
+								n.Text(errText).Key("rename-error").Style(
+									style.Width(style.Fill),
+									style.FontSize(12),
+									style.FixedLineHeight(20),
+									style.TextColor(style.Palette.TextMuted),
+									disclosureStyle(160*time.Millisecond),
+								)
+							}
+						})
 					})
-					fieldFeedback(c, input)
-					if r.Error != "" {
-						n.Text(c.Key("rename-error"), r.Error).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Transition(disclosureMotion(c, 160*time.Millisecond))
+				}, func() {
+					n.Show(func() bool {
+						_ = v.signals().overlayRev.Get()
+						return r.Error != ""
+					}, func() {
+						compactDialogLeadingAction("重新载入").Label("重新载入会话名称").Disabled(func() bool {
+							_ = v.signals().overlayRev.Get()
+							return r.Busy
+						}).OnClick(func() {
+							for _, current := range v.Model.Snapshot.Sessions {
+								if current.ID == r.Session.ID {
+									r.Session = current
+									r.Title = current.Title
+									r.Error = ""
+									titleSig.Set(current.Title)
+									v.bump(v.signals().overlayRev)
+									break
+								}
+							}
+						})
+					})
+					n.Spacer().Style(style.Grow(1))
+					configurationAction("取消").Label("取消重命名").OnClick(func() {
+						r.Open = false
+						openSig.Set(false)
+						v.bump(v.signals().overlayRev)
+					})
+					n.DynamicOn(func() bool {
+						_ = v.signals().overlayRev.Get()
+						return r.Busy
+					}, func(busy bool) {
+						label := "保存"
+						if busy {
+							label = "正在保存"
+						}
+						compactDialogPrimary(label).Key("save-name").Style(style.MinWidth(78)).Label("保存名称").Disabled(func() bool {
+							_ = v.signals().overlayRev.Get()
+							_ = v.signals().devicesRev.Get()
+							return r.Busy || strings.TrimSpace(titleSig.Get()) == "" || !v.canManage(r.Connection)
+						}).OnClick(func() {
+							v.saveSessionName(r)
+						})
+					})
+				})
+				content.DrawOver(func(_ *n.Painter, bounds n.Rect) {
+					if content.Valid() && r.NaturalHeight != bounds.H {
+						r.NaturalHeight = bounds.H
+						h := bounds.H
+						v.post(func() {
+							naturalHeight.Set(h)
+						})
 					}
 				})
-			}, func() {
-				if r.Error != "" && compactDialogLeadingAction(c, "重新载入").Label("重新载入会话名称").Disabled(r.Busy).Clicked() {
-					for _, current := range v.Model.Snapshot.Sessions {
-						if current.ID == r.Session.ID {
-							r.Session = current
-							r.Title = current.Title
-							r.Error = ""
-							break
-						}
-					}
-				}
-				n.Spacer(c).Grow(1)
-				if configurationAction(c, "取消").Label("取消重命名").Clicked() {
-					r.Open = false
-				}
-				label := "保存"
-				if r.Busy {
-					label = "正在保存"
-				}
-				if compactDialogPrimary(c.Key("save-name"), label).MinWidth(78).Label("保存名称").Disabled(r.Busy || strings.TrimSpace(r.Title) == "" || !v.canManage(r.Connection)).Clicked() {
-					v.saveSessionName(r)
-				}
-			})
-			invalidate := c.Services().Invalidate
-			content.DrawOver(func(_ *n.Painter, bounds n.Rect) {
-				if content.Valid() && r.NaturalHeight != bounds.H {
-					r.NaturalHeight = bounds.H
-					invalidate()
-				}
 			})
 		})
 	})
-	if dialog.Dismissed() {
-		r.Open = false
-	}
 }
 func (v *View) saveSessionName(r *sessionRename) {
 	if r.Busy || !v.canManage(r.Connection) || strings.TrimSpace(r.Title) == "" {
@@ -490,6 +599,7 @@ func (v *View) saveSessionName(r *sessionRename) {
 	r.Busy = true
 	r.attempt++
 	attempt := r.attempt
+	v.bump(v.signals().overlayRev)
 	if !v.do(app.Job{ConnectionID: r.Connection, Method: "session.rename", Input: protocol.SessionChangeInput{SessionID: r.Session.ID, Revision: r.Session.Revision, TitleRevision: r.Session.TitleRevision, Title: strings.TrimSpace(r.Title)}, Apply: func(m *app.Model, _ json.RawMessage, err error) {
 		if v.rename != r || !r.Open || !r.Busy || attempt != r.attempt {
 			return
@@ -497,122 +607,179 @@ func (v *View) saveSessionName(r *sessionRename) {
 		r.Busy = false
 		if err != nil {
 			r.Error = err.Error()
+			v.bump(v.signals().overlayRev)
 			return
 		}
 		r.Open = false
+		v.bump(v.signals().overlayRev, v.signals().sidebarRev)
+		v.Sync()
 	}}) {
 		r.Busy = false
 		r.Error = "操作繁忙，请重试"
+		v.bump(v.signals().overlayRev)
 	}
 }
-func (v *View) workspaceSettingsView(c *n.Context, t *n.Theme) {
-	e := v.workspaceEditor
-	if e == nil {
-		return
-	}
-	n.Column(c).FillWidth().FillHeight().Grow(1).Padding(0, configurationInset, 20).Children(func() {
-		if s := e.HookSession; s.ID != "" {
-			v.managedHooksView(c, t, v.hookManagementFor(e.Connection, s.HarnessID, e.Workspace.ID, s.ID))
+func (v *View) workspaceSettingsView(t *n.Theme) {
+	n.DynamicOn(func() *workspaceEditor {
+		_ = v.signals().workspaceEditorRev.Get()
+		_ = v.signals().route.Get()
+		return v.workspaceEditor
+	}, func(e *workspaceEditor) {
+		if e == nil {
 			return
 		}
-		n.Column(c).FillWidth().FillHeight().Grow(1).Children(func() {
-			tabs := []configurationTabItem{{ID: "", Label: "常规"}, {ID: "Worktree", Label: "Worktree"}, {ID: "Skills", Label: "Skills"}, {ID: "MCP", Label: "MCP"}, {ID: "Hooks", Label: "Hooks"}}
-			e.Tab = configurationTabs(c.Key("workspace-tabs"), e.Tab, tabs, configurationUnderline, e.Busy)
-			index := configurationTabIndex(tabs, e.Tab)
-			n.Column(c).AlignSelf(n.Stretch).MarginEnd(-workspaceDirectoryScrollInset).
-				FillHeight().Grow(1).Padding(12, 0, 0).Children(func() {
-				configurationTabPanel(c.Key("workspace-tab-panel"), e.Tab, index, configurationPanelFill, func() {
-					if index == 0 {
-						v.workspaceSettingsForm(c, t)
-						return
-					}
-					if e.Tab == "Worktree" {
-						v.workspaceWorktreeTab(c, t, e)
-						return
-					}
-					n.Column(c).Fill().Padding(0, workspaceDirectoryScrollInset, 0, 0).Children(func() {
-						switch e.Tab {
-						case "Skills":
-							v.workspaceSkills(c, t, e)
-						case "Hooks":
-							v.workspaceHooks(c, t, e)
-						case "MCP":
-							v.workspaceToolsView(c, t, e)
+		n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1), style.Padding(0, configurationInset, 20, configurationInset)).Children(func() {
+			if s := e.HookSession; s.ID != "" {
+				v.managedHooksView(t, v.hookManagementFor(e.Connection, s.HarnessID, e.Workspace.ID, s.ID))
+				return
+			}
+			n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).Children(func() {
+				tabs := []configurationTabItem{{ID: "", Label: "常规"}, {ID: "Worktree", Label: "Worktree"}, {ID: "Skills", Label: "Skills"}, {ID: "MCP", Label: "MCP"}, {ID: "Hooks", Label: "Hooks"}}
+				tabSig := v.stringSignal("ws-editor-tab:"+e.Workspace.ID, &e.Tab)
+				configurationTabs(tabSig, tabs, configurationUnderline, false).Key("ws-settings-tabs")
+				n.Column().Style(style.AlignSelf(style.Stretch), style.MarginEnd(-workspaceDirectoryScrollInset), style.Height(style.Fill), style.Grow(1), style.Padding(12, 0, 0, 0)).Children(func() {
+					configurationTabPanel(func() (string, int) {
+						tab := tabSig.Get()
+						return tab, configurationTabIndex(tabs, tab)
+					}, configurationPanelFill, func(tab string) {
+						if tab == "" {
+							v.workspaceSettingsForm(t)
+							return
 						}
-					})
-				}, false)
+						if tab == "Worktree" {
+							v.workspaceWorktreeTab(t, e)
+							return
+						}
+						n.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, workspaceDirectoryScrollInset, 0, 0)).Children(func() {
+							switch tab {
+							case "Skills":
+								v.workspaceSkills(t, e)
+							case "Hooks":
+								v.workspaceHooks(t, e)
+							case "MCP":
+								v.workspaceToolsView(t, e)
+							}
+						})
+					}, false)
+				})
 			})
 		})
 	})
 }
 
-func (v *View) workspaceSettingsForm(c *n.Context, t *n.Theme) {
+func (v *View) workspaceSettingsForm(t *n.Theme) {
 	e := v.workspaceEditor
 	if e == nil {
 		return
 	}
-	rowMotion := disclosureMotion(c, 180*time.Millisecond)
-	rowMotion.Position = true
-	positionMotion := n.ElementTransition{Position: true, Duration: motionAnimation(c, 180*time.Millisecond).Duration, Ease: n.EaseOut}
-	n.Scroll(c.Key("workspace-settings:" + e.Workspace.ID)).Fill().Grow(1).TrackScroll(&e.GeneralScroll).Children(func() {
-		n.Column(c).FillWidth().Padding(8, workspaceDirectoryScrollInset, 8, 0).AlignItems(n.Start).Children(func() {
-			n.Column(c).FillWidth().Gap(20).Children(func() {
-				n.Column(c).FillWidth().Gap(6).Children(func() {
-					n.Text(c, "名称").FontSize(12).TextColor(t.TextMuted)
-					configurationTextField(c.Key("workspace-name"), &e.Workspace.Name).Height(32).FontSize(13).Label("工作区名称").Disabled(e.Busy)
+	nameSig := v.stringSignal("ws-editor-name:"+e.Workspace.ID, &e.Workspace.Name)
+	mainSig := v.stringSignal("ws-editor-main:"+e.Workspace.ID, &e.Main)
+	busyFn := func() bool {
+		_ = v.signals().workspaceEditorRev.Get()
+		return e.Busy
+	}
+	rowAnim := style.Of(
+		disclosureStyle(180*time.Millisecond),
+		n.Animate(&n.Transition{Position: true, Opacity: true, Size: true, Animation: motionAnimation(180 * time.Millisecond)}),
+	)
+	positionAnim := n.Animate(&n.Transition{Position: true, Animation: motionAnimation(180 * time.Millisecond)})
+	n.ScrollView().Key("workspace-settings:"+e.Workspace.ID).Style(style.Width(style.Fill), style.Height(style.Fill), style.Grow(1)).TrackScroll(e.generalScroll()).Children(func() {
+		n.Column().Style(style.Width(style.Fill), style.Padding(8, workspaceDirectoryScrollInset, 8, 0), style.Align(style.Start)).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(20)).Children(func() {
+				n.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					n.Text("名称").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					nameField := configurationTextField(nameSig)
+					nameField.Key("ws-name").Style(style.Height(32), style.FontSize(13)).Label("工作区名称").Disabled(busyFn)
 				})
-				n.Column(c).FillWidth().Gap(8).Children(func() {
-					n.Text(c, "目录").FontSize(13)
-					for _, folder := range append([]string(nil), e.Workspace.Folders...) {
-						n.Row(c.Key(folder)).FillWidth().MinHeight(32).Gap(8).AlignItems(n.Center).Transition(rowMotion).Children(func() {
-							n.Radio(c, &e.Main, folder, "").Size(18, 20).MarginStart(workspaceDirectoryChoiceInset).MarginEnd(-workspaceDirectoryChoiceInset).Label("设为主目录：" + folder).Disabled(e.Busy)
-							n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset(folder, n.Font{Family: t.Font, Size: 12, Weight: 400}))).Children(func() {
-								n.Text(c, folder).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).FontSize(12).TooltipWhenTruncated(folder)
-								if folder == e.Main {
-									n.Text(c.Key("main-folder"), "主目录").FontSize(11).TextColor(t.TextMuted).Transition(fadeMotion(c, 160*time.Millisecond))
-								}
-							})
-							if iconButton(c, closeIcon, "移除目录："+folder).MarginEnd(-workspaceDirectoryActionOutset).
-								Disabled(e.Busy || len(e.Workspace.Folders) == 1).Clicked() {
-								folders := []string{}
-								for _, p := range e.Workspace.Folders {
-									if p != folder {
-										folders = append(folders, p)
+				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					n.Text("目录").Style(style.FontSize(13))
+					n.DynamicOn(func() string {
+						_ = v.signals().workspaceEditorRev.Get()
+						return strings.Join(e.Workspace.Folders, "\x00")
+					}, func(_ string) {
+						folders := append([]string(nil), e.Workspace.Folders...)
+						for _, folder := range folders {
+							folder := folder
+							n.Row().Key(folder).Style(style.Width(style.Fill), style.MinHeight(32), style.Gap(8), style.Align(style.Center), rowAnim).Children(func() {
+								n.Radio(mainSig, folder, "").Style(style.Width(18), style.Height(20), style.MarginStart(workspaceDirectoryChoiceInset), style.MarginEnd(-workspaceDirectoryChoiceInset)).Label("设为主目录：" + folder).Disabled(busyFn)
+								n.Row().Style(
+									style.Grow(1),
+									style.MinWidth(0),
+									style.Gap(8),
+									style.Align(style.Baseline),
+									style.Y(inlineCenterOffset(folder, n.Font{Family: t.Font, Size: 12, Weight: 400})),
+								).Children(func() {
+									n.Text(folder).Style(style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1), style.FontSize(12)).TooltipTruncated()
+									n.Show(func() bool { return mainSig.Get() == folder }, func() {
+										n.Text("主目录").Key("main-folder").Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), fadeStyle(160*time.Millisecond))
+									})
+								})
+								iconButton(closeIcon, "移除目录："+folder).Style(style.MarginEnd(-workspaceDirectoryActionOutset)).
+									Disabled(func() bool {
+										_ = v.signals().workspaceEditorRev.Get()
+										return e.Busy || len(e.Workspace.Folders) == 1
+									}).OnClick(func() {
+									next := []string{}
+									for _, p := range e.Workspace.Folders {
+										if p != folder {
+											next = append(next, p)
+										}
 									}
-								}
-								e.Workspace.Folders = folders
-								if e.Main == folder {
-									e.Main = folders[0]
+									e.Workspace.Folders = next
+									if e.Main == folder && len(next) > 0 {
+										e.Main = next[0]
+										mainSig.Set(next[0])
+									}
+									v.bump(v.signals().workspaceEditorRev)
+								})
+							})
+						}
+					})
+					n.Row().Key("add-directory").Style(style.Width(style.Fill), style.Justify(style.End), positionAnim).Children(func() {
+						iconButton(plus, "添加目录").Style(style.MarginEnd(-workspaceDirectoryActionOutset)).
+							Tooltip("添加文件夹").Disabled(busyFn).OnClick(func() {
+							v.chooseWorkspaceDirectory(e.Connection, "选择附加目录", e.Main, true, func() bool { return v.workspaceEditor == e && !e.Busy }, func(paths []string) { v.addWorkspaceFolders(e, paths) }, func(err error) {
+								e.Error = err.Error()
+								v.bump(v.signals().workspaceEditorRev)
+							})
+						})
+					})
+				})
+				n.DynamicOn(func() string {
+					_ = v.signals().workspaceEditorRev.Get()
+					return e.Error
+				}, func(errText string) {
+					if errText != "" {
+						n.Text(errText).Key("workspace-error").Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), rowAnim)
+					}
+				})
+				n.Row().Key("workspace-actions").Style(style.Width(style.Fill), style.Gap(8), positionAnim).Children(func() {
+					ghost("取消").Label("取消工作区编辑").OnClick(func() {
+						v.workspaceEditor = nil
+						v.bump(v.signals().workspaceEditorRev)
+						v.Sync()
+					})
+					n.Show(func() bool {
+						_ = v.signals().workspaceEditorRev.Get()
+						return e.Error != ""
+					}, func() {
+						ghost("重新载入").Disabled(busyFn).OnClick(func() {
+							for _, w := range v.Model.Snapshot.Workspaces {
+								if w.ID == e.Workspace.ID {
+									v.editWorkspace(w)
+									break
 								}
 							}
 						})
-					}
-					n.Row(c.Key("add-directory")).FillWidth().Justify(n.End).Transition(positionMotion).Children(func() {
-						if iconButton(c, plus, "添加目录").MarginEnd(-workspaceDirectoryActionOutset).
-							Tooltip("添加文件夹").Disabled(e.Busy).Clicked() {
-							v.chooseWorkspaceDirectory(e.Connection, "选择附加目录", e.Main, true, func() bool { return v.workspaceEditor == e && !e.Busy }, func(paths []string) { v.addWorkspaceFolders(e, paths) }, func(err error) { e.Error = err.Error() })
-						}
 					})
-				})
-				if e.Error != "" {
-					n.Text(c.Key("workspace-error"), e.Error).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Transition(rowMotion)
-				}
-				n.Row(c.Key("workspace-actions")).FillWidth().Gap(8).Transition(positionMotion).Children(func() {
-					if ghost(c, "取消").Label("取消工作区编辑").Clicked() {
-						v.workspaceEditor = nil
-					}
-					if e.Error != "" && ghost(c, "重新载入").Disabled(e.Busy).Clicked() {
-						for _, w := range v.Model.Snapshot.Workspaces {
-							if w.ID == e.Workspace.ID {
-								v.editWorkspace(w)
-								break
-							}
-						}
-					}
-					n.Spacer(c).Grow(1)
-					if n.PrimaryButton(c, "保存").Label("保存工作区").Height(28).FontSize(12).Radius(6).Disabled(e.Busy || strings.TrimSpace(e.Workspace.Name) == "" || !v.canManage(e.Connection)).Clicked() {
+					n.Spacer().Style(style.Grow(1))
+					n.PrimaryButton("保存").Label("保存工作区").Style(style.Height(28), style.FontSize(12), style.Radius(6)).Disabled(func() bool {
+						_ = v.signals().workspaceEditorRev.Get()
+						_ = v.signals().devicesRev.Get()
+						return e.Busy || strings.TrimSpace(nameSig.Get()) == "" || !v.canManage(e.Connection)
+					}).OnClick(func() {
 						v.saveWorkspace(e)
-					}
+					})
 				})
 			})
 		})
@@ -628,6 +795,8 @@ func (v *View) addWorkspaceFolders(e *workspaceEditor, folders []string) {
 			e.Workspace.Folders = append(e.Workspace.Folders, folder)
 		}
 	}
+	v.bump(v.signals().workspaceEditorRev)
+	v.Sync()
 }
 func (v *View) saveWorkspace(e *workspaceEditor) {
 	if e.Busy || !v.canManage(e.Connection) {
@@ -643,6 +812,7 @@ func (v *View) saveWorkspace(e *workspaceEditor) {
 	}
 	e.Busy = true
 	e.Error = ""
+	v.bump(v.signals().workspaceEditorRev)
 	if !v.do(app.Job{ConnectionID: e.Connection, Method: "workspace.update", Input: w, Apply: func(m *app.Model, _ json.RawMessage, err error) {
 		e.Busy = false
 		if v.workspaceEditor != e {
@@ -650,11 +820,15 @@ func (v *View) saveWorkspace(e *workspaceEditor) {
 		}
 		if err != nil {
 			e.Error = err.Error()
+			v.bump(v.signals().workspaceEditorRev)
 			return
 		}
 		v.workspaceEditor = nil
+		v.bump(v.signals().workspaceEditorRev, v.signals().sidebarRev)
+		v.Sync()
 	}}) {
 		e.Busy = false
 		e.Error = "操作繁忙，请重试"
+		v.bump(v.signals().workspaceEditorRev)
 	}
 }

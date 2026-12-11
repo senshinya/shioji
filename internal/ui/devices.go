@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -79,208 +80,374 @@ func (v *View) deviceState(key string) *app.DeviceState {
 	}
 	return &app.DeviceState{}
 }
-func (v *View) deviceView(c *n.Context, t *n.Theme) {
+func (v *View) deviceView(t *n.Theme) {
+	c := n.Current()
+	size := c.Size()
 	m := v.Model
-	width, _ := c.Size()
-	narrow := width < 900
 	if v.deviceSelected == "" {
 		v.deviceSelected = m.ConnectionID()
 	}
-	n.Row(c).Fill().Children(func() {
-		if !narrow || v.deviceList {
-			collection := n.Column(c.Key("device-collection")).Width(232).FillHeight().Padding(mainWindowTopInset, 8, 8).Label("设备列表")
-			if narrow {
-				collection.FillWidth().Grow(1)
-			}
-			collection.Children(func() {
-				surface := t.Surface
-				if t.Dark {
-					surface = n.Hex("#1c1c1c")
-				}
-				n.Column(c).Fill().Radius(14).Padding(sidebarHeaderTopInset, 8, 8).Background(surface).Border(1, t.Border).Gap(sidebarHeaderGap).Children(func() {
-					n.Row(c).FillWidth().Height(sidebarTitlebarHeight).DragWindow()
-					if navButton(c, deviceBackIcon, "返回会话", t.TextMuted).Clicked() {
-						v.devices = false
+	searchSig := v.stringSignal("device-search", &v.deviceSearch)
+	listOpenSig := v.boolSignal("device-list", &v.deviceList)
+	selectedSig := v.stringSignal("device-selected", &v.deviceSelected)
+	deviceSidebarBg := style.LightDark(style.Palette.Surface, style.Hex("#1c1c1c"))
+
+	n.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		n.Show(func() bool {
+			return size.Get().Width >= 900 || listOpenSig.Get()
+		}, func() {
+			n.Column().Key("device-collection").Style(
+				style.Width(func() style.Length {
+					if size.Get().Width < 900 {
+						return style.Fill
 					}
-					n.Row(c).FillWidth().Padding(8, 4).Gap(4).AlignItems(n.Center).Children(func() {
-						textField(c.Key("device-search"), &v.deviceSearch).MinWidth(0).Grow(1).Height(28).FontSize(12).Label("搜索设备").Placeholder("搜索设备").Background(t.Background)
-						add := iconButton(c, plus, "添加设备")
-						v.choiceMenu(c, t, "add-device", add, []menuChoice{{id: "ssh", name: "通过 SSH", icon: commandTerminalIcon, choose: func() {
+					return style.Px(232)
+				}),
+				style.Grow(func() float32 {
+					if size.Get().Width < 900 {
+						return 1
+					}
+					return 0
+				}),
+				style.Height(style.Fill),
+				style.Padding(mainWindowTopInset, 8, 8, 8),
+			).Label("设备列表").Children(func() {
+				n.Column().Style(
+					style.Width(style.Fill),
+					style.Height(style.Fill),
+					style.Radius(14),
+					style.Background(deviceSidebarBg),
+					style.BorderWidth(1),
+					style.BorderColor(style.Palette.Border),
+					style.Gap(sidebarHeaderGap),
+					style.Padding(sidebarHeaderTopInset, 8, 8, 8),
+				).Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Height(sidebarTitlebarHeight)).DragWindow()
+					navButton(deviceBackIcon, "返回会话", style.Palette.TextMuted).OnClick(func() {
+						v.devices = false
+						v.Sync()
+					})
+					n.Row().Style(style.Width(style.Fill), style.Padding(8, 4), style.Gap(4), style.Align(style.Center)).Children(func() {
+						ed := textField(searchSig).Placeholder("搜索设备")
+						ed.Style(style.MinWidth(0), style.Grow(1), style.Height(28), style.FontSize(12), style.Background(style.Palette.Background)).Label("搜索设备")
+						add := iconButton(plus, "添加设备")
+						v.choiceMenu(t, "add-device", add, []menuChoice{{id: "ssh", name: "通过 SSH", icon: commandTerminalIcon, choose: func() {
 							v.dismissDeviceSetup()
 							v.sshCheck = v.sshCheck.show()
-						}}, {id: "tailnet", name: "通过 Tailnet", icon: tailscaleMark, choose: func() { v.dismissDeviceSetup(); v.beginTailnet() }}})
+							v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().welcomeRev)
+							v.Sync()
+						}}, {id: "tailnet", name: "通过 Tailnet", icon: tailscaleMark, choose: func() {
+							v.dismissDeviceSetup()
+							v.beginTailnet()
+							v.bump(v.signals().devicesRev, v.signals().tailnetRev, v.signals().overlayRev)
+							v.Sync()
+						}}})
 					})
-					n.Scroll(c).FillWidth().Grow(1).Children(func() {
-						row := func(key, name, address string) {
-							if q := strings.ToLower(strings.TrimSpace(v.deviceSearch)); q != "" && !strings.Contains(strings.ToLower(name+" "+address), q) {
-								return
+					n.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
+						n.DynamicOn(func() struct {
+							rev     uint64
+							tnRev   uint64
+							query   string
+							current string
+						} {
+							return struct {
+								rev     uint64
+								tnRev   uint64
+								query   string
+								current string
+							}{
+								rev:     v.signals().devicesRev.Get(),
+								tnRev:   v.signals().tailnetRev.Get(),
+								query:   searchSig.Get(),
+								current: selectedSig.Get(),
 							}
-							state := v.deviceState(key)
-							btn := control(c.Key("device:"+key), 6).FillWidth().Height(52).Padding(6, 10).Radius(7).Label("选择设备：" + name)
-							if key == v.deviceSelected {
-								btn.Background(t.SurfacePressed)
-							}
-							btn.Children(func() {
-								n.Row(c).FillWidth().Gap(10).AlignItems(n.Baseline).Children(func() {
-									inlineSymbol(c, v.deviceGlyph(key), name, n.Font{Family: t.Font, Size: 13, Weight: 400}, 16, t.TextMuted)
-									n.Column(c).Grow(1).Children(func() {
-										weight := 400
-										if key == v.deviceSelected {
-											weight = 500
-										}
-										n.Text(c, name).FontSize(13).FontWeight(weight).FixedLineHeight(20).SingleLine().TooltipWhenTruncated(name)
-										n.Row(c).Gap(5).AlignItems(n.Baseline).Children(func() {
-											label := "这台 Mac"
-											if key == "local" && state.WorkerUnavailable() {
-												label = "这台 Mac · 服务未就绪"
-											} else if key != "local" {
-												transportName := "直连 SSH"
-												if _, ok := v.connectionPeer(key); ok {
-													transportName = "Tailnet"
-												}
-												if state.WorkerUnavailable() {
-													label = transportName + " · 仅 SSH"
-												} else {
-													label = transportName + " · " + deviceLatency(state, c.Now())
-												}
+						}, func(snap struct {
+							rev     uint64
+							tnRev   uint64
+							query   string
+							current string
+						}) {
+							theme := c.Theme()
+							q := strings.ToLower(strings.TrimSpace(snap.query))
+							row := func(key, name, address string) {
+								if q != "" && !strings.Contains(strings.ToLower(name+" "+address), q) {
+									return
+								}
+								state := v.deviceState(key)
+								isSelected := key == snap.current
+								btnAttrs := []style.Attr{style.Width(style.Fill), style.Height(52), style.Padding(6, 10), style.Radius(7)}
+								if isSelected {
+									btnAttrs = append(btnAttrs, style.Background(style.Palette.SurfacePressed))
+								}
+								btn := control(6).Key(key).Style(btnAttrs...).Label("选择设备：" + name)
+								btn.Children(func() {
+									n.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Baseline)).Children(func() {
+										inlineSymbol(v.deviceGlyph(key), name, n.Font{Family: theme.Font, Size: 13, Weight: 400}, 16, style.Palette.TextMuted)
+										n.Column().Style(style.Grow(1)).Children(func() {
+											weight := style.Weight(400)
+											if isSelected {
+												weight = 500
 											}
-											color := t.TextMuted
-											if state.Connected {
-												color = t.Success
-											} else if state.WorkerUnavailable() {
-												color = t.Warning
-											}
-											statusDot(c, label, n.Font{Family: t.Font, Size: 11, Weight: 400}, color, false)
-											n.Text(c, label).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
+											n.Text(name).Style(style.FontSize(13), style.FontWeight(weight), style.FixedLineHeight(20), style.SingleLine(true)).TooltipTruncated()
+											n.Row().Style(style.Gap(5), style.Align(style.Baseline)).Children(func() {
+												label := "这台 Mac"
+												if key == "local" && state.WorkerUnavailable() {
+													label = "这台 Mac · 服务未就绪"
+												} else if key != "local" {
+													transportName := "直连 SSH"
+													if _, ok := v.connectionPeer(key); ok {
+														transportName = "Tailnet"
+													}
+													if state.WorkerUnavailable() {
+														label = transportName + " · 仅 SSH"
+													} else {
+														label = transportName + " · " + deviceLatency(state, c.Now())
+													}
+												}
+												color := style.Palette.TextMuted
+												if state.Connected {
+													color = style.Palette.Success
+												} else if state.WorkerUnavailable() {
+													color = style.Palette.Warning
+												}
+												statusDot(label, n.Font{Family: theme.Font, Size: 11, Weight: 400}, color, false)
+												n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
+											})
 										})
 									})
 								})
-							})
-							if btn.Clicked() {
-								if v.deviceSelected == key {
-									v.deviceTab = ""
-								}
-								v.deviceSelected = key
-								v.deviceList = false
+								btn.OnClick(func() {
+									if v.deviceSelected == key {
+										v.deviceTab = ""
+									}
+									v.deviceSelected = key
+									v.deviceList = false
+									selectedSig.Set(key)
+									listOpenSig.Set(false)
+									v.bump(v.signals().devicesRev)
+									v.Sync()
+								})
 							}
-						}
-						row("local", m.LocalName(), "")
-						for _, connection := range m.Connections {
-							row(connection.ID, connection.Name, connection.ActiveSSH().Target)
-						}
-					})
-					deviceDivider(c)
-					tailnetBtn := control(c, 6).FillWidth().Height(32).PaddingX(10).Radius(7).Label("Tailnet")
-					tailnetSelected := v.deviceSelected == "tailnet"
-					if tailnetSelected {
-						tailnetBtn.Background(t.SurfacePressed)
-					}
-					tailnetColor, tailnetWeight := t.TextMuted, 400
-					if tailnetSelected {
-						tailnetColor, tailnetWeight = t.Text, 500
-					}
-					tailnetDot := tailnetStatusColor(t, m.Tailnet)
-					if tailnetBtn.Children(func() {
-						n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-							inlineIconText(c, tailscaleMark, "Tailnet", n.Font{Family: t.Font, Size: 12, Weight: tailnetWeight}, 14, 8, tailnetColor).Grow(1)
-							statusDot(c, "Tailnet", n.Font{Family: t.Font, Size: 12, Weight: tailnetWeight}, tailnetDot, m.Tailnet.State == "Starting")
+							row("local", m.LocalName(), "")
+							for _, connection := range m.Connections {
+								row(connection.ID, connection.Name, connection.ActiveSSH().Target)
+							}
 						})
-					}).Clicked() {
-						v.deviceSelected = "tailnet"
-						v.deviceList = false
-					}
+					})
+					deviceDivider()
+					n.DynamicOn(func() struct {
+						tnRev    uint64
+						selected bool
+					} {
+						return struct {
+							tnRev    uint64
+							selected bool
+						}{
+							tnRev:    v.signals().tailnetRev.Get(),
+							selected: selectedSig.Get() == "tailnet",
+						}
+					}, func(snap struct {
+						tnRev    uint64
+						selected bool
+					}) {
+						theme := c.Theme()
+						btnAttrs := []style.Attr{style.Width(style.Fill), style.Height(32), style.Padding(0, 10, 0, 10), style.Radius(7)}
+						if snap.selected {
+							btnAttrs = append(btnAttrs, style.Background(style.Palette.SurfacePressed))
+						}
+						tailnetColor, tailnetWeight := style.Palette.TextMuted, 400
+						if snap.selected {
+							tailnetColor, tailnetWeight = style.Palette.Text, 500
+						}
+						tailnetDot := tailnetStatusColor(theme, m.Tailnet)
+						control(6).Style(btnAttrs...).Label("Tailnet").Children(func() {
+							n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+								inlineIconText(tailscaleMark, "Tailnet", n.Font{Family: theme.Font, Size: 12, Weight: tailnetWeight}, 14, 8, tailnetColor).Style(style.Grow(1))
+								statusDot("Tailnet", n.Font{Family: theme.Font, Size: 12, Weight: tailnetWeight}, tailnetDot, m.Tailnet.State == "Starting")
+							})
+						}).OnClick(func() {
+							v.deviceSelected = "tailnet"
+							v.deviceList = false
+							selectedSig.Set("tailnet")
+							listOpenSig.Set(false)
+							v.bump(v.signals().devicesRev, v.signals().tailnetRev)
+							v.Sync()
+						})
+					})
 				})
 			})
-		}
-		if !narrow || !v.deviceList {
-			n.Column(c.Key("device-pane")).FillHeight().Grow(1).Children(func() {
-				v.deviceDetail(c.Key("device-detail:"+v.deviceSelected), t, v.deviceSelected)
+		})
+		n.Show(func() bool {
+			return size.Get().Width >= 900 || !listOpenSig.Get()
+		}, func() {
+			n.Column().Key("device-pane").Style(style.Height(style.Fill), style.Grow(1)).Children(func() {
+				n.DynamicOn(func() string {
+					v.signals().devicesRev.Get()
+					return selectedSig.Get()
+				}, func(sel string) {
+					if sel == "" {
+						sel = m.ConnectionID()
+					}
+					v.deviceDetail(c.Theme(), sel)
+				})
 			})
-		}
+		})
 	})
 }
 
-func (v *View) deviceDialogs(c *n.Context, t *n.Theme) {
-	dialog := func(open *bool, key string, body func()) n.Element {
+func (v *View) deviceDialogs(t *n.Theme) {
+	c := n.Current()
+	size := c.Size()
+	dialog := func(open *n.Signal[bool], key string, body func()) {
 		panelWidth := float32(420)
 		if key == "ssh-setup-dialog" {
 			panelWidth = 520
 		}
-		return compactDialog(c.Key(key), t, open, panelWidth, func(panel n.Element) {
-			panel.Gap(12).Children(body)
+		compactDialog(t, open, panelWidth, func(panel n.Element) {
+			panel.Key(key).Style(style.Gap(12)).Children(body)
 		})
 	}
 
-	if !v.Model.FirstRun {
-		open := v.sshCheck.open()
-		panel := dialog(&open, "ssh-setup-dialog", func() { v.sshDeviceForm(c.Key("ssh-setup"), t) })
-		if panel.Dismissed() || !open && v.sshCheck.open() {
-			v.dismissDeviceSetup()
+	sshOpenSig := v.dialogOpenSignal("ssh-setup-dialog")
+	n.Effect(func() {
+		v.signals().devicesRev.Get()
+		v.signals().overlayRev.Get()
+		v.signals().welcomeRev.Get()
+		want := !v.Model.FirstRun && v.sshCheck.open()
+		if sshOpenSig.Peek() != want {
+			sshOpenSig.Set(want)
 		}
-	}
-	dialog(&v.remoteWorkspaceOpen, "remote-workspace-dialog", func() {
-		n.Column(c).FillWidth().Gap(2).Children(func() {
-			n.Text(c, "新建工作区").FontSize(14).FontWeight(500).FixedLineHeight(22)
-			name := v.Model.DeviceName(v.Model.ConnectionDeviceID(v.remoteWorkspaceConnection))
-			n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
-				inlineIconText(c, v.deviceGlyph(v.remoteWorkspaceConnection), name, n.Font{Family: t.Font, Size: 12, Weight: 400}, 13, 6, t.TextMuted)
+	})
+	n.Watch(sshOpenSig.Get, func(open, prev bool) {
+		if !open && prev && !v.Model.FirstRun && v.sshCheck.open() {
+			v.dismissDeviceSetup()
+			v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().welcomeRev)
+			v.Sync()
+		}
+	})
+	dialog(sshOpenSig, "ssh-setup-dialog", func() {
+		n.DynamicOn(func() uint64 {
+			return v.signals().devicesRev.Get() + v.signals().welcomeRev.Get() + v.signals().tailnetRev.Get()
+		}, func(uint64) {
+			if !v.Model.FirstRun && v.sshCheck.open() {
+				v.sshDeviceForm(c.Theme())
+			}
+		})
+	})
+
+	remoteOpenSig := v.boolSignal("remote-workspace-open", &v.remoteWorkspaceOpen)
+	remotePathSig := v.stringSignal("remote-workspace-path", &v.remoteWorkspacePath)
+	remoteNameSig := v.stringSignal("remote-workspace-name", &v.remoteWorkspaceName)
+	dialog(remoteOpenSig, "remote-workspace-dialog", func() {
+		n.DynamicOn(func() struct {
+			conn string
+			rev  uint64
+		} {
+			return struct {
+				conn string
+				rev  uint64
+			}{conn: v.remoteWorkspaceConnection, rev: v.signals().devicesRev.Get()}
+		}, func(struct {
+			conn string
+			rev  uint64
+		}) {
+			theme := c.Theme()
+			n.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				n.Text("新建工作区").Style(style.FontSize(14), style.FontWeight(500), style.FixedLineHeight(22))
+				name := v.Model.DeviceName(v.Model.ConnectionDeviceID(v.remoteWorkspaceConnection))
+				n.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+					inlineIconText(v.deviceGlyph(v.remoteWorkspaceConnection), name, n.Font{Family: theme.Font, Size: 12, Weight: 400}, 13, 6, style.Palette.TextMuted)
+				})
 			})
 		})
-		_, height := c.Size()
-		n.Scroll(c.Key("workspace-fields")).FillWidth().MaxHeight(max(0, height-140)).Children(func() {
-			n.Column(c).FillWidth().Gap(12).Children(func() {
-				n.Column(c).FillWidth().Gap(4).Children(func() {
-					n.Text(c, "主目录").FontSize(12).TextColor(t.TextMuted)
-					n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-						configurationTextField(c.Key("remote-main"), &v.remoteWorkspacePath).MinWidth(0).Grow(1).Height(32).FontSize(13).Label("远程主目录").Placeholder("该 Mac 上的绝对路径").Disabled(v.remoteWorkspaceBusy)
-						choose := iconButton(c, workspaceIcon, "选择主目录").MarginEnd(-6).Disabled(v.remoteWorkspaceBusy)
-						if choose.Clicked() {
+		busyFn := func() bool {
+			v.signals().overlayRev.Get()
+			v.signals().devicesRev.Get()
+			return v.remoteWorkspaceBusy
+		}
+		n.ScrollView().Key("workspace-fields").Style(
+			style.Width(style.Fill),
+			style.MaxHeight(func() style.Length { return style.Px(max(0, size.Get().Height-140)) }),
+		).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+				n.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+					n.Text("主目录").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ed := configurationTextField(remotePathSig).Placeholder("该 Mac 上的绝对路径")
+						ed.Style(style.MinWidth(0), style.Grow(1), style.Height(32), style.FontSize(13)).Label("远程主目录").Disabled(busyFn)
+						choose := iconButton(workspaceIcon, "选择主目录").Style(style.MarginEnd(-6)).Disabled(busyFn)
+						choose.OnClick(func() {
 							v.chooseRemoteWorkspaceDirectory(false)
-						}
+						})
 					})
 				})
-				n.Column(c).FillWidth().Gap(4).Children(func() {
-					n.Text(c, "名称").FontSize(12).TextColor(t.TextMuted)
-					configurationTextField(c.Key("remote-name"), &v.remoteWorkspaceName).Height(32).FontSize(13).Label("工作区名称").Placeholder("使用目录名称").Disabled(v.remoteWorkspaceBusy)
+				n.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+					n.Text("名称").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					ed := configurationTextField(remoteNameSig).Placeholder("使用目录名称")
+					ed.Style(style.Height(32), style.FontSize(13)).Label("工作区名称").Disabled(busyFn)
 				})
-				n.Row(c).FillWidth().AlignItems(n.Center).Children(func() {
-					n.Text(c, "附加目录").FontSize(12).TextColor(t.TextMuted).Grow(1)
-					if iconButton(c, plus, "添加文件夹").Tooltip("添加文件夹").MarginEnd(-6).Disabled(v.remoteWorkspaceBusy).Clicked() {
+				n.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					n.Text("附加目录").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1))
+					iconButton(plus, "添加文件夹").Tooltip("添加文件夹").Style(style.MarginEnd(-6)).Disabled(busyFn).OnClick(func() {
 						v.chooseRemoteWorkspaceDirectory(true)
+					})
+				})
+				n.DynamicOn(func() struct {
+					extra string
+					err   string
+					busy  bool
+				} {
+					v.signals().overlayRev.Get()
+					v.signals().devicesRev.Get()
+					return struct {
+						extra string
+						err   string
+						busy  bool
+					}{extra: v.remoteWorkspaceExtra, err: v.remoteWorkspaceError, busy: v.remoteWorkspaceBusy}
+				}, func(snap struct {
+					extra string
+					err   string
+					busy  bool
+				}) {
+					for _, raw := range strings.Split(snap.extra, "\n") {
+						folder := strings.TrimSpace(raw)
+						if folder == "" {
+							continue
+						}
+						n.Row().Key("extra:"+folder).Style(style.Width(style.Fill), style.MinHeight(32), style.Gap(8), style.Align(style.Center), disclosureStyle(180*time.Millisecond)).Children(func() {
+							n.Text(folder).Style(style.SingleLine(true), style.Grow(1), style.FontSize(12)).TooltipTruncated()
+							iconButton(closeIcon, "移除附加目录："+folder).Style(style.MarginEnd(-6)).Disabled(snap.busy).OnClick(func() {
+								remaining := []string{}
+								for _, old := range strings.Split(v.remoteWorkspaceExtra, "\n") {
+									if strings.TrimSpace(old) != folder {
+										remaining = append(remaining, old)
+									}
+								}
+								v.remoteWorkspaceExtra = strings.Join(remaining, "\n")
+								v.bump(v.signals().overlayRev)
+							})
+						})
+					}
+					if snap.err != "" {
+						n.Column().Key("remote-workspace-error").Style(style.Width(style.Fill), style.Padding(8, 0, 0, 0)).Children(func() {
+							configurationInlineError("", snap.err, "", nil)
+						})
 					}
 				})
-				for _, folder := range strings.Split(v.remoteWorkspaceExtra, "\n") {
-					folder = strings.TrimSpace(folder)
-					if folder == "" {
-						continue
-					}
-					n.Row(c.Key("extra:" + folder)).FillWidth().MinHeight(32).Gap(8).AlignItems(n.Center).Transition(disclosureMotion(c, 180*time.Millisecond)).Children(func() {
-						n.Text(c, folder).SingleLine().Grow(1).FontSize(12).TooltipWhenTruncated(folder)
-						if iconButton(c, closeIcon, "移除附加目录："+folder).MarginEnd(-6).Disabled(v.remoteWorkspaceBusy).Clicked() {
-							remaining := []string{}
-							for _, old := range strings.Split(v.remoteWorkspaceExtra, "\n") {
-								if strings.TrimSpace(old) != folder {
-									remaining = append(remaining, old)
-								}
-							}
-							v.remoteWorkspaceExtra = strings.Join(remaining, "\n")
-						}
-					})
-				}
-				if v.remoteWorkspaceError != "" {
-					n.Column(c.Key("remote-workspace-error")).FillWidth().Padding(8, 0, 0).Children(func() {
-						configurationInlineError(c, "", v.remoteWorkspaceError, "", nil)
-					})
-				}
 			})
 		})
-		n.Row(c).FillWidth().Gap(8).Justify(n.End).Children(func() {
-			if ghost(c, "取消").Disabled(v.remoteWorkspaceBusy).Clicked() {
+		n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Justify(style.End)).Children(func() {
+			ghost("取消").Disabled(busyFn).OnClick(func() {
 				v.remoteWorkspaceOpen = false
-			}
-			if n.PrimaryButton(c, "创建").Label("创建远程工作区").Height(28).Radius(6).FontSize(13).Disabled(v.remoteWorkspaceBusy || strings.TrimSpace(v.remoteWorkspacePath) == "").Clicked() {
+				remoteOpenSig.Set(false)
+				v.bump(v.signals().overlayRev)
+				v.Sync()
+			})
+			n.PrimaryButton("创建").Label("创建远程工作区").Style(style.Height(28), style.Radius(6), style.FontSize(13)).Disabled(func() bool {
+				return busyFn() || strings.TrimSpace(remotePathSig.Get()) == ""
+			}).OnClick(func() {
 				v.submitRemoteWorkspace()
-			}
+			})
 		})
 	})
 }
@@ -355,6 +522,10 @@ func (v *View) checkSSHDevice() {
 		name = ssh.Target
 	}
 	if !v.Controller.Do(app.Job{Method: "$device.check", Input: app.CheckSSHDevice{Name: name, SSH: ssh, Trust: trust}, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().welcomeRev)
+			v.Sync()
+		}()
 		if v.sshRequest != request {
 			return
 		}
@@ -519,6 +690,10 @@ func (v *View) createWorkspaceOn(key string, input protocol.WorkspaceInput) {
 	request := v.remoteWorkspaceRequest
 	device, epoch := v.Model.ConnectionDeviceID(key), v.deviceState(key).ConnectionEpoch
 	if !v.do(app.Job{ConnectionID: key, Method: "workspace.create", Input: input, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().overlayRev, v.signals().sidebarRev)
+			v.Sync()
+		}()
 		current := v.remoteWorkspaceRequest == request && (v.remoteWorkspaceOpen && v.remoteWorkspaceConnection == key || key == "local" && v.workspaceCreation != nil && v.workspaceCreation.localPending)
 		if m.ConnectionDeviceID(key) != device || v.deviceState(key).ConnectionEpoch != epoch {
 			if current {
@@ -578,7 +753,7 @@ func (v *View) createWorkspaceOn(key string, input protocol.WorkspaceInput) {
 			m.RefreshDevices()
 			if v.devices {
 				v.createdWorkspaceID, v.createdWorkspaceName, v.createdWorkspaceKey = w.ID, w.Name, key
-				v.pathNotice = devicePathNotice{text: "已创建工作区「" + w.Name + "」", at: v.frameTime}
+				v.pathNotice = devicePathNotice{text: "已创建工作区「" + w.Name + "」", at: migrationNow()}
 			} else {
 				m.WorkspaceID = w.ID
 				m.ActiveConnection = key

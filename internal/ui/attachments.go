@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/richtext"
@@ -46,9 +47,9 @@ type attachmentPreview struct {
 // Retain the actual compact presentation while the reader comes and goes.
 // Content captures immutable values, never a frame's Context or Element.
 type attachmentPreviewOrigin struct {
-	Surface             n.Color
+	Surface             s.Color
 	Radius, BorderWidth float32
-	Content             func(*n.Context)
+	Content             func()
 }
 
 // Presence owns the close snapshot until the native size interpolation ends.
@@ -300,6 +301,7 @@ func (v *View) appendAttachments(key string, added []app.DraftAttachment) {
 	}
 	m.Attachments[key] = append(files, added...)
 }
+
 var (
 	clipboardReadFiles = func() ([]string, error) { return mygo.Clipboard.ReadFiles() }
 	clipboardReadImage = func() []byte { return mygo.Clipboard.ReadImage() }
@@ -419,129 +421,274 @@ func (v *View) uploadDraft(key string, index int) {
 		}
 	})
 }
-func (v *View) draftAttachmentStrip(c *n.Context, t *n.Theme) float32 {
-	return v.draftAttachmentStripFor(c, t, v.Model.DraftKey(), 4)
+func (v *View) draftAttachmentStrip(t *n.Theme) float32 {
+	return v.draftAttachmentStripFor(t, v.Model.DraftKey(), 4)
 }
-func (v *View) draftAttachmentStripFor(c *n.Context, t *n.Theme, key string, gap float32) float32 {
-	m := v.Model
-	drafts := v.composerAttachments(key, v.composerDocuments[key])
-	regular := 0
-	for _, a := range drafts {
-		if !a.Attachment.InlineReference() {
-			regular++
+func (v *View) draftAttachmentStripFor(t *n.Theme, key string, gap float32) float32 {
+	sig := v.signals()
+	currentDrafts := func() ([]app.DraftAttachment, int, bool) {
+		drafts := v.composerAttachments(key, v.composerDocuments[key])
+		regular := 0
+		for _, a := range drafts {
+			if !a.Attachment.InlineReference() {
+				regular++
+			}
+		}
+		preparing := v.attachmentPreparing[v.attachmentPreparationKey(key)] > 0 && (v.fileMention == nil || v.fileMention.key != key || v.fileMention.phase != mentionCapturing)
+		return drafts, regular, preparing
+	}
+	initDrafts, initRegular, initPreparing := currentDrafts()
+	initTarget := float32(0)
+	if initRegular > 0 || initPreparing {
+		initTarget = 1
+	}
+	initContentTarget := float32(0)
+	if initRegular > 0 {
+		initContentTarget = 1
+	}
+	presenceAnim := n.NewAnimated(initTarget, n.Animation{Duration: 360 * time.Millisecond, Ease: composerDescentEase})
+	contentOpacity := n.NewAnimated(initContentTarget, motionAnimation(180*time.Millisecond))
+	retained := n.NewSignalFunc(slices.Clone(initDrafts), func(_, _ []app.DraftAttachment) bool { return false })
+
+	triggerUploads := func(drafts []app.DraftAttachment, regular int) {
+		if regular == 0 {
+			return
+		}
+		m := v.Model
+		for i, a := range drafts {
+			if a.Attachment.InlineReference() {
+				continue
+			}
+			ready := a.Ready && a.WorkspaceID == m.WorkspaceID
+			if target, err := m.AttachmentTarget(v.ControllerDirectory(), m.WorkspaceID); err == nil {
+				ready = ready && a.DeviceID == target.DeviceID
+			}
+			if !ready {
+				v.uploadDraft(key, i)
+			}
 		}
 	}
-	preparing := v.attachmentPreparing[v.attachmentPreparationKey(key)] > 0 && (v.fileMention == nil || v.fileMention.key != key || v.fileMention.phase != mentionCapturing)
-	strip := n.ScrollHorizontal(c.Key("draft-attachments:" + key)).FillWidth().MarginX(9)
-	target := float32(0)
-	if regular > 0 || preparing {
-		target = 1
+	triggerUploads(initDrafts, initRegular)
+
+	n.Watch(sig.composerRev.Get, func(_, _ uint64) {
+		drafts, regular, preparing := currentDrafts()
+		target := float32(0)
+		if regular > 0 || preparing {
+			target = 1
+		}
+		presenceAnim.Animate(target, n.Animation{Duration: 360 * time.Millisecond, Ease: composerDescentEase})
+		ct := float32(0)
+		if regular > 0 {
+			ct = 1
+		}
+		contentOpacity.Animate(ct, motionAnimation(180*time.Millisecond))
+		if regular > 0 {
+			retained.Set(slices.Clone(drafts))
+			triggerUploads(drafts, regular)
+		}
+	})
+	n.Watch(func() bool { return presenceAnim.Settled() && presenceAnim.Get() <= 0.001 }, func(empty, _ bool) {
+		if empty {
+			_, regular, _ := currentDrafts()
+			if regular == 0 && len(retained.Peek()) > 0 {
+				retained.Set(nil)
+			}
+		}
+	})
+
+	inactive := func() bool {
+		_ = sig.composerRev.Get()
+		_, regular, preparing := currentDrafts()
+		return regular == 0 && !preparing
 	}
-	presence := strip.AnimateTo("presence", target, n.Animation{Duration: 360 * time.Millisecond, Ease: composerDescentEase})
-	retained := n.Local(strip, "departing-attachments", func() []app.DraftAttachment { return nil })
-	if regular > 0 {
-		*retained = append((*retained)[:0], drafts...)
-	} else if presence > 0 {
-		drafts = *retained
-	} else {
-		*retained = nil
-	}
-	contentTarget := float32(0)
-	if regular > 0 {
-		contentTarget = 1
-	}
-	contentOpacity := strip.AnimateTo("contents", contentTarget, motionAnimation(c, 180*time.Millisecond))
-	removeID := ""
-	// Include the containing column's gap in the same continuous collapse.
-	strip.Height(76*presence).Margin(0, 9, -gap*(1-presence), 9).Clip().Hidden(presence == 0)
-	n.Inert(strip, regular == 0 && !preparing)
+	strip := n.ScrollView().Key("draft-attachments:"+key).
+		Hidden(func() bool { return presenceAnim.Get() <= 0.001 }).
+		IgnoreInput(inactive).
+		AccessHidden(inactive).
+		Style(
+			s.Direction(s.Horizontal),
+			s.Overflow(s.ScrollX),
+			s.Width(s.Fill),
+			s.Margin(0, 9, 0, 9),
+			s.MarginBottom(func() float32 { return -gap * (1 - presenceAnim.Get()) }),
+			s.Height(func() s.Length { return s.Px(76 * presenceAnim.Get()) }),
+		)
+
 	strip.Children(func() {
-		n.Row(c).Gap(8).AlignItems(n.Center).Children(func() {
-			for i, a := range drafts {
-				if a.Attachment.InlineReference() {
-					continue
-				}
-				ready := a.Ready && a.WorkspaceID == m.WorkspaceID
-				if target, err := m.AttachmentTarget(v.ControllerDirectory(), m.WorkspaceID); err == nil {
-					ready = ready && a.DeviceID == target.DeviceID
-				}
-				if !ready && regular > 0 {
-					v.uploadDraft(key, i)
-				}
-				motion := fadeMotion(c, 180*time.Millisecond)
-				motion.Position = true
-				tile := n.Column(c.Key(a.Attachment.ID)).Size(136, 64).Radius(8).Background(codeSurface(t)).Border(1, t.Border).Opacity(contentOpacity).Transition(motion)
-				tile.Children(func() {
-					var source n.Rect
-					label := attachmentSize(a.Attachment.Size)
-					if a.Error != "" {
-						label = "上传失败"
-					} else if !ready {
-						label = "准备中…"
+		n.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			regularIDs := func() []string {
+				_ = sig.composerRev.Get()
+				drafts, regular, _ := currentDrafts()
+				list := drafts
+				if regular == 0 {
+					if presenceAnim.Get() <= 0.001 {
+						return nil
 					}
-					tooltip := a.Attachment.Name
-					if a.Attachment.Name == "粘贴文本.txt" {
+					list = retained.Get()
+				}
+				var ids []string
+				for _, a := range list {
+					if !a.Attachment.InlineReference() {
+						ids = append(ids, a.Attachment.ID)
+					}
+				}
+				return ids
+			}
+
+			n.For(regularIDs, func(id string) string { return id }, func(attID string) {
+				draftOf := func() (app.DraftAttachment, int) {
+					_ = sig.composerRev.Get()
+					drafts, regular, _ := currentDrafts()
+					list := drafts
+					if regular == 0 {
+						list = retained.Get()
+					}
+					for i, a := range list {
+						if a.Attachment.ID == attID {
+							return a, i
+						}
+					}
+					return app.DraftAttachment{}, -1
+				}
+				initDraft, _ := draftOf()
+				labelOf := func() string {
+					a, _ := draftOf()
+					m := v.Model
+					ready := a.Ready && a.WorkspaceID == m.WorkspaceID
+					if target, err := m.AttachmentTarget(v.ControllerDirectory(), m.WorkspaceID); err == nil {
+						ready = ready && a.DeviceID == target.DeviceID
+					}
+					if a.Error != "" {
+						return "上传失败"
+					}
+					if !ready {
+						return "准备中…"
+					}
+					return attachmentSize(a.Attachment.Size)
+				}
+				tile := n.Column().Key(attID).Style(
+					s.Width(136),
+					s.Height(64),
+					s.Radius(8),
+					s.Background(colorCodeSurface),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+					s.Opacity(contentOpacity.Get),
+					s.Enter(s.Opacity(0)),
+					s.Exit(s.Opacity(0)),
+					n.Animate(&n.Transition{Animation: motionAnimation(180 * time.Millisecond), Position: true, Opacity: true, Colors: true}),
+				)
+				tile.Children(func() {
+					var thumbEl n.Element
+					tooltip := initDraft.Attachment.Name
+					if initDraft.Attachment.Name == "粘贴文本.txt" {
 						tooltip = "粘贴文本.txt（按 Cmd+Shift+V 可直接粘贴纯文本）"
 					}
-					button := control(c).Fill().Padding(7).Label("预览附件：" + a.Attachment.Name).Tooltip(tooltip).Children(func() {
-						source = v.draftAttachmentContents(c, t, a.Attachment, m.WorkspaceID, label).Bounds()
-					})
-					if button.Clicked() {
+					var button n.Element
+					button = control().Ref(&button).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(7)).
+						Label("预览附件：" + initDraft.Attachment.Name).
+						Tooltip(tooltip).
+						Children(func() {
+							thumbEl = v.draftAttachmentContentsDyn(t, initDraft.Attachment, v.Model.WorkspaceID, labelOf)
+						})
+					button.OnClick(func() {
+						a, _ := draftOf()
+						curLabel := labelOf()
+						var source n.Rect
+						if thumbEl.Valid() {
+							source = thumbEl.Bounds()
+						}
 						origin := attachmentPreviewOrigin{Radius: 5}
 						if !strings.HasPrefix(a.Attachment.MIME, "image/") {
 							source = button.Bounds()
-							theme, attachment, workspace := *t, a.Attachment, m.WorkspaceID
-							origin = attachmentPreviewOrigin{Surface: codeSurface(t), Radius: 8, BorderWidth: 1, Content: func(c *n.Context) {
-								n.Column(c).Fill().Padding(7).Children(func() { v.draftAttachmentContents(c, &theme, attachment, workspace, label) })
-								n.Column(c).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(&theme)).AlignItems(n.Center).Justify(n.Center).Children(func() { n.Icon(c, queueRemoveIcon).Size(11, 11).TextColor(theme.TextMuted) })
+							theme, attachment, workspace := *t, a.Attachment, v.Model.WorkspaceID
+							origin = attachmentPreviewOrigin{Surface: codeSurface(t), Radius: 8, BorderWidth: 1, Content: func() {
+								n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(7)).Children(func() { v.draftAttachmentContents(&theme, attachment, workspace, curLabel) })
+								n.Column().Style(s.Position(s.Absolute), s.Right(1), s.Top(1), s.Width(18), s.Height(18), s.Radius(9), s.Background(colorRaised), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+									n.Icon(queueRemoveIcon).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.TextMuted))
+								})
 							}}
 						}
-						v.openAttachment(a.Attachment, m.WorkspaceID, source, origin)
-					}
-					if control(c, 9).Absolute().Right(1).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Label("移除附件："+a.Attachment.Name).Tooltip("移除附件："+a.Attachment.Name).TextColor(t.TextMuted).Children(func() { n.Icon(c, queueRemoveIcon).Size(11, 11) }).Clicked() {
-						removeID = a.Attachment.ID
-					}
-					if strings.HasPrefix(a.Attachment.MIME, "image/") {
-						annotateLabel := "标注图片：" + a.Attachment.Name
-						if v.imageMarkups != nil && v.imageMarkups[a.Attachment.ID] != nil {
-							annotateLabel = "继续编辑标注：" + a.Attachment.Name
+						v.openAttachment(a.Attachment, v.Model.WorkspaceID, source, origin)
+					})
+					control(9).Style(s.Position(s.Absolute), s.Right(1), s.Top(1), s.Width(18), s.Height(18), s.Radius(9), s.Background(colorRaised), s.TextColor(s.Palette.TextMuted)).
+						Label("移除附件：" + initDraft.Attachment.Name).
+						Tooltip("移除附件：" + initDraft.Attachment.Name).
+						Children(func() { n.Icon(queueRemoveIcon).Style(s.Width(11), s.Height(11)) }).
+						OnClick(func() {
+							var kept []app.DraftAttachment
+							for _, a := range v.Model.Attachments[key] {
+								if a.Attachment.ID != attID {
+									kept = append(kept, a)
+								}
+							}
+							v.Model.Attachments[key] = kept
+							v.bump(sig.composerRev)
+						})
+					if strings.HasPrefix(initDraft.Attachment.MIME, "image/") {
+						annotateLabel := func() string {
+							_ = sig.overlayRev.Get()
+							_ = sig.composerRev.Get()
+							if v.imageMarkups != nil && v.imageMarkups[attID] != nil {
+								return "继续编辑标注：" + initDraft.Attachment.Name
+							}
+							return "标注图片：" + initDraft.Attachment.Name
 						}
-						if control(c.Key("annotate:"+a.Attachment.ID), 9).Absolute().Right(21).Top(1).Size(18, 18).Radius(9).Background(raised(t)).Label(annotateLabel).Tooltip(annotateLabel).TextColor(t.TextMuted).Children(func() { n.Icon(c, markupAnnotateIcon).Size(11, 11) }).Clicked() {
-							v.openImageMarkupEditor(key, a.Attachment)
-						}
+						control(9).Style(s.Position(s.Absolute), s.Right(21), s.Top(1), s.Width(18), s.Height(18), s.Radius(9), s.Background(colorRaised), s.TextColor(s.Palette.TextMuted)).
+							Label(annotateLabel).
+							Tooltip(annotateLabel).
+							Children(func() { n.Icon(markupAnnotateIcon).Style(s.Width(11), s.Height(11)) }).
+							OnClick(func() {
+								a, _ := draftOf()
+								v.openImageMarkupEditor(key, a.Attachment)
+							})
 					}
 				})
-				if a.Error != "" {
-					if ghost(c, "重试").FontSize(11).Tooltip(a.Error).Clicked() {
-						a.Error = ""
-						m.Attachments[key][i] = a
-					}
-				}
-			}
-			if preparing {
-				n.Text(c, "准备附件…").FontSize(12).TextColor(t.TextMuted)
-			}
+				n.Show(func() bool {
+					a, _ := draftOf()
+					return a.Error != ""
+				}, func() {
+					ghost("重试").Style(s.FontSize(11)).
+						Tooltip(func() string {
+							a, _ := draftOf()
+							return a.Error
+						}).
+						OnClick(func() {
+							for idx, item := range v.Model.Attachments[key] {
+								if item.Attachment.ID == attID {
+									item.Error = ""
+									v.Model.Attachments[key][idx] = item
+									v.uploadDraft(key, idx)
+									break
+								}
+							}
+							v.bump(sig.composerRev)
+						})
+				})
+			})
+			n.Show(func() bool {
+				_ = sig.composerRev.Get()
+				_, _, preparing := currentDrafts()
+				return preparing
+			}, func() {
+				n.Text("准备附件…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
 		})
 	})
-	if removeID != "" {
-		var kept []app.DraftAttachment
-		for _, a := range m.Attachments[key] {
-			if a.Attachment.ID != removeID {
-				kept = append(kept, a)
-			}
-		}
-		m.Attachments[key] = kept
-	}
-	return (76 + gap) * presence
+	return (76 + gap) * presenceAnim.Peek()
 }
 
-func (v *View) draftAttachmentContents(c *n.Context, t *n.Theme, a domain.Attachment, workspace, label string) n.Element {
+func (v *View) draftAttachmentContents(t *n.Theme, a domain.Attachment, workspace, label string) n.Element {
+	return v.draftAttachmentContentsDyn(t, a, workspace, func() string { return label })
+}
+
+func (v *View) draftAttachmentContentsDyn(t *n.Theme, a domain.Attachment, workspace string, label func() string) n.Element {
 	var thumbnail n.Element
-	n.Row(c).FillWidth().Gap(7).AlignItems(n.Center).Children(func() {
-		thumbnail = v.attachmentThumbnail(c, t, a, workspace, 36)
-		n.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			n.Text(c, a.Name).SingleLine().Ellipsis("…").FontSize(12)
-			n.Text(c, label).FontSize(11).TextColor(t.TextMuted)
+	n.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+		thumbnail = v.attachmentThumbnail(t, a, workspace, 36)
+		n.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			n.Text(a.Name).Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(12))
+			n.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 	return thumbnail
@@ -586,28 +733,48 @@ func decodeAttachmentImage(path string, maximum int) (n.ImageSource, error) {
 	draw.ApproxBiLinear.Scale(small, small.Bounds(), img, b, draw.Over, nil)
 	return n.NewBitmap(small), nil
 }
-func (v *View) attachmentThumbnail(c *n.Context, t *n.Theme, a domain.Attachment, workspace string, size float32) n.Element {
+func (v *View) attachmentThumbnail(t *n.Theme, a domain.Attachment, workspace string, size float32) n.Element {
 	if !strings.HasPrefix(a.MIME, "image/") {
-		return n.Column(c).Size(size, size).AlignItems(n.Center).Justify(n.Center).Children(func() { n.Icon(c, fileAttachmentIcon).Size(22, 22).TextColor(t.TextMuted) })
+		return n.Column().Style(s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			n.Icon(fileAttachmentIcon).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.TextMuted))
+		})
 	}
+	sig := v.signals()
 	cached := v.loadAttachmentImage(a, workspace, 256)
-	thumbnail := n.Column(c.Key("thumbnail:"+a.ID)).Size(size, size).Radius(5).Clip().Background(t.Border.Alpha(.35))
+	var thumbnail n.Element
+	thumbnail = n.Column().Ref(&thumbnail).Key("thumbnail:"+a.ID).Style(s.Width(size), s.Height(size), s.Radius(5), s.Overflow(s.Clip), s.Background(s.Palette.Border.Alpha(.35)))
 	return thumbnail.Children(func() {
-		if cached != nil {
-			cached.Used = v.replyFrame
-			if cached.Image != nil {
-				picture := n.Image(c.Key("loaded-image"), cached.Image).Size(size, size).Fit(n.Cover).Radius(5).Transition(fadeMotion(c, 160*time.Millisecond))
-				if v.previewOwnsThumbnail(c, a.ID, thumbnail.Bounds()) {
-					picture.Opacity(0)
-				}
+		imageOf := func() n.ImageSource {
+			_ = sig.composerRev.Get()
+			_ = sig.overlayRev.Get()
+			if cached != nil {
+				cached.Used = v.replyFrame
+				return cached.Image
 			}
+			return nil
 		}
+		n.Show(func() bool { return imageOf() != nil }, func() {
+			n.Image(imageOf).Fit(n.Cover).Key("loaded-image").Style(
+				s.Width(size),
+				s.Height(size),
+				s.Radius(5),
+				fadeStyle(160*time.Millisecond),
+				s.Opacity(func() float32 {
+					_ = sig.overlayRev.Get()
+					if thumbnail.Valid() && v.previewOwnsThumbnail(a.ID, thumbnail.Bounds()) {
+						return 0
+					}
+					return 1
+				}),
+			)
+		})
 	})
 }
 
 // Keep the source node mounted, but let the opaque moving image own its ink.
 // Match the clicked box too: the same attachment can occur elsewhere on screen.
-func (v *View) previewOwnsThumbnail(c *n.Context, id string, source n.Rect) bool {
+func (v *View) previewOwnsThumbnail(id string, source n.Rect) bool {
+	c := n.Current()
 	p := v.attachmentPreview
 	return p != nil && p.visible() && p.Attachment.ID == id && p.Image != nil &&
 		!c.Preferences().ReduceMotion && p.Source.W > 0 && p.Source.H > 0 && p.Source == source &&
@@ -680,6 +847,7 @@ func (v *View) openAttachment(a domain.Attachment, workspace string, source n.Re
 		p.Thumbnail = cached.Image
 	}
 	v.attachmentPreview = p
+	v.bump(v.signals().overlayRev)
 	if a.Kind == domain.PathAttachmentResource {
 		p.Loading = false
 		device := "远程设备"
@@ -687,6 +855,7 @@ func (v *View) openAttachment(a domain.Attachment, workspace string, source n.Re
 			device = v.remoteDeviceName(target.DeviceID)
 		}
 		p.Text = remoteUploadMetadata(device, a)
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	target, err := v.Model.AttachmentTarget(v.Controller.Directory, workspace)
@@ -723,241 +892,481 @@ func (v *View) openAttachment(a domain.Attachment, workspace string, source n.Re
 		}
 	})
 }
-func (v *View) attachmentDialog(c *n.Context, t *n.Theme) {
-	p := v.attachmentPreview
-	if p == nil || !p.visible() {
-		return
-	}
-	if (p.LocalPath != "" || p.SourceSessionID != "" || p.SourceEpoch != "") && (v.Model.SessionID != p.SourceSessionID || v.Model.ConnectionEpoch != p.SourceEpoch || v.parent != nil && v.parent.Model.SecondarySessionID != p.SourceSessionID) {
-		p.releaseMarkdown()
-		p.presence = previewHidden
-		return
-	}
-	isImage := strings.HasPrefix(p.Attachment.MIME, "image/")
-	isMarkdown := p.isMarkdown()
-	reduce := c.Preferences().ReduceMotion
-	hasSource := p.Source.W > 0 && p.Source.H > 0
-	cardMorph := !reduce && hasSource && p.Origin != nil && p.Origin.Content != nil
-	morph := isImage && !reduce && hasSource && !cardMorph
-	visible := true
-	if reduce || (isImage && !morph && !cardMorph) {
-		visible = p.open()
-	}
-	dialog := n.DialogBase(c.Key("attachment-preview:"+p.Attachment.ID), &visible, func(backdrop, panel n.Element) {
-		const contentGap, panelChrome = 12, 30
-		w, h := c.Size()
-		panelWidth := min(float32(840), w-48)
-		if p.Attachment.Kind == domain.PathAttachmentResource {
-			panelWidth = min(float32(440), w-48)
+func (v *View) attachmentDialog(t *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+
+	n.DynamicOn(func() *attachmentPreview {
+		_ = sig.overlayRev.Get()
+		_ = sig.activeSessionID.Get()
+		p := v.attachmentPreview
+		if p == nil || !p.visible() {
+			return nil
 		}
-		panelHeight := float32(86)
-		fileHeight := min(min(float32(580), h-160), max(float32(120), float32(strings.Count(p.Text, "\n")+1)*18+16))
-		if isMarkdown {
-			fileHeight = min(float32(688), h-96) - 70
+		if (p.LocalPath != "" || p.SourceSessionID != "" || p.SourceEpoch != "") &&
+			(v.Model.SessionID != p.SourceSessionID || v.Model.ConnectionEpoch != p.SourceEpoch || v.parent != nil && v.parent.Model.SecondarySessionID != p.SourceSessionID) {
+			p.releaseMarkdown()
+			p.presence = previewHidden
+			return nil
 		}
-		imageAvailable := p.Loading || p.Image != nil || p.LoadedImage != nil
-		if isImage && imageAvailable {
-			panelHeight = min(580, h-160) + toolbarActionSize + contentGap + panelChrome
+		return p
+	}, func(p *attachmentPreview) {
+		if p == nil {
+			return
 		}
-		if !isImage && !p.Loading && p.Error == "" {
-			panelHeight = fileHeight + 66
+		isImage := strings.HasPrefix(p.Attachment.MIME, "image/")
+		isMarkdown := p.isMarkdown()
+		reduce := c.Preferences().ReduceMotion
+		hasSource := p.Source.W > 0 && p.Source.H > 0
+		cardMorph := !reduce && hasSource && p.Origin != nil && p.Origin.Content != nil
+		morph := isImage && !reduce && hasSource && !cardMorph
+
+		openSig := n.NewSignal(true)
+		imageViewRev := n.NewSignal(uint64(0))
+		naturalHeightSig := n.NewSignal(p.NaturalHeight)
+
+		closePreview := func() {
+			p.close()
+			if reduce {
+				p.presence = previewHidden
+				p.releaseMarkdown()
+				openSig.Set(false)
+			}
+			v.bump(sig.overlayRev)
 		}
-		if p.NaturalHeight > 0 {
-			panelHeight = p.NaturalHeight + panelChrome
+
+		n.Watch(openSig.Get, func(on, was bool) {
+			if was && !on {
+				p.close()
+				if reduce || (isImage && !morph && !cardMorph) {
+					p.presence = previewHidden
+					p.releaseMarkdown()
+				} else {
+					openSig.Set(true)
+				}
+				v.bump(sig.overlayRev)
+			}
+		})
+
+		const contentGap, panelChrome = float32(12), float32(30)
+
+		panelWidthOf := func() float32 {
+			w := c.Size().Get().Width
+			if p.Attachment.Kind == domain.PathAttachmentResource {
+				return min(float32(440), w-48)
+			}
+			return min(float32(840), w-48)
 		}
-		panelHeight = panel.AnimateTo("preview-height", panelHeight, motionAnimation(c, 180*time.Millisecond))
-		dialogSurface(panel, t).Width(panelWidth).Height(panelHeight).MaxHeight(h - 64).Padding(14).Clip().Label("附件预览")
-		if !p.motionReady() {
-			panel.Jump("preview-open", 0)
+		fileHeightOf := func() float32 {
+			_ = sig.overlayRev.Get()
+			h := c.Size().Get().Height
+			if isMarkdown {
+				return min(float32(688), h-96) - 70
+			}
+			return min(min(float32(580), h-160), max(float32(120), float32(strings.Count(p.Text, "\n")+1)*18+16))
+		}
+		targetPanelHeight := func() float32 {
+			_ = sig.overlayRev.Get()
+			h := c.Size().Get().Height
+			ph := float32(86)
+			imageAvailable := p.Loading || p.Image != nil || p.LoadedImage != nil
+			if isImage && imageAvailable {
+				ph = min(580, h-160) + toolbarActionSize + contentGap + panelChrome
+			}
+			if !isImage && !p.Loading && p.Error == "" {
+				ph = fileHeightOf() + 66
+			}
+			if nh := naturalHeightSig.Get(); nh > 0 {
+				ph = nh + panelChrome
+			}
+			return ph
+		}
+
+		panelHeightAnim := n.NewAnimated(targetPanelHeight(), motionAnimation(180*time.Millisecond))
+		n.Watch(targetPanelHeight, func(h, _ float32) {
+			panelHeightAnim.Animate(h, motionAnimation(180*time.Millisecond))
+		})
+
+		openAnim := motionAnimation(280 * time.Millisecond)
+		openAnim.Ease = composerDescentEase
+		initProgress := float32(1)
+		if !p.motionReady() && !reduce {
+			initProgress = 0
 			p.measured()
 		}
-		target := float32(0)
-		if p.open() {
-			target = 1
+		progressAnim := n.NewAnimated(initProgress, openAnim)
+		if p.open() && initProgress == 0 {
+			progressAnim.Animate(1, openAnim)
 		}
-		animation := motionAnimation(c, 280*time.Millisecond)
-		animation.Ease = composerDescentEase
-		progress := panel.AnimateTo("preview-open", target, animation)
-		panel.Shadow(0, 8, 28, 0, n.RGBA(0, 0, 0, dialogBackdropOpacity*progress))
-		if p.open() && progress >= 1 && p.LoadedImage != nil {
-			p.Image = p.LoadedImage
-			p.LoadedImage = nil
-		}
-		if !p.open() && progress <= 0 {
-			p.presence = previewHidden
-			if p.Thumbnail != nil {
-				p.Image = p.Thumbnail
-			}
-			c.Services().Invalidate()
-		}
-		if isImage {
-			// Image pixels stay opaque. Only their crop and geometry change.
-			alpha := float32(dialogBackdropOpacity)
-			if !reduce {
-				alpha *= progress
-			}
-			backdrop.Background(n.RGBA(0, 0, 0, alpha))
-			if morph {
-				panel.Opacity(progress)
-			}
-		} else {
-			backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity*progress))
-			if reduce {
-				backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).Transition(fadeMotion(c, 60*time.Millisecond))
-			} else if p.Source.W <= 0 || p.Source.H <= 0 {
-				panel.Opacity(progress)
-			}
-		}
-		if !reduce && hasSource {
-			// Both endpoints match the whole originating card/thumbnail. A
-			// uniform fit loses most of a wide file row and looks like a point.
-			sx := p.Source.W/panelWidth + (1-p.Source.W/panelWidth)*progress
-			sy := p.Source.H/panelHeight + (1-p.Source.H/panelHeight)*progress
-			x := (p.Source.X + p.Source.W/2 - w/2) * (1 - progress)
-			y := (p.Source.Y + p.Source.H/2 - h/2) * (1 - progress)
-			if cardMorph {
-				panel.Width(p.Source.W+(panelWidth-p.Source.W)*progress).Height(p.Source.H+(panelHeight-p.Source.H)*progress).Padding(0).
-					Transform(n.Translation(x, y)).Background(p.Origin.Surface.Mix(raised(t), progress)).
-					Radius(p.Origin.Radius+(compactDialogRadius-p.Origin.Radius)*progress).
-					Border(p.Origin.BorderWidth+(compactDialogBorder-p.Origin.BorderWidth)*progress, t.Border)
+
+		n.Watch(sig.overlayRev.Get, func(_, _ uint64) {
+			if p.open() {
+				progressAnim.Animate(1, openAnim)
 			} else {
-				panel.Transform(n.Scaling(sx, sy).Then(n.Translation(x, y)))
+				progressAnim.Animate(0, openAnim)
 			}
-			if isImage && progress < 1 {
-				panel.IgnoreInput(true)
+		})
+
+		n.Watch(func() float32 { return progressAnim.Get() }, func(prog, _ float32) {
+			if p.open() && prog >= 0.999 && p.LoadedImage != nil {
+				p.Image = p.LoadedImage
+				p.LoadedImage = nil
+				v.bump(sig.overlayRev)
 			}
-		}
-		if !p.open() {
-			panel.IgnoreInput(true)
-		}
-		if isImage {
-			// The window's scroll handler runs ahead of modal and child input.
-			// Use the panel's painted bounds, including its opening transform.
-			var bounds n.Rect
-			panel.DrawOver(func(_ *n.Painter, _ n.Rect) { bounds = panel.Bounds() })
-			root := v.splitRoot()
-			root.imagePreviewScroll = func(ev n.InputEvent) bool {
-				if ev.Mods != n.Cmd || ev.DY == 0 || !bounds.Contains(ev.X, ev.Y) {
-					return false
+			if !p.open() && progressAnim.Settled() && prog <= 0.001 {
+				p.presence = previewHidden
+				if p.Thumbnail != nil {
+					p.Image = p.Thumbnail
 				}
-				if p.open() && progress >= 1 && (p.Image != nil || p.LoadedImage != nil) && !ev.Momentum {
-					p.imageView.scroll(ev.DY)
-				}
-				return true
+				p.releaseMarkdown()
+				openSig.Set(false)
+				v.bump(sig.overlayRev)
 			}
-		}
-		previewImage := p.Image
-		if previewImage == nil {
-			previewImage = p.LoadedImage
-		}
-		var imageSlot n.Element
-		panel.Children(func() {
-			if cardMorph && progress < 1 {
-				n.Column(c.Key("preview-compact")).Absolute().Left(0).Top(0).Width(p.Source.W).Height(p.Source.H).Opacity(1 - progress).Clip().IgnoreInput(true).Label("预览缩略内容").Children(func() { p.Origin.Content(c) })
-			}
-			expanded := n.Column(c.Key("preview-expanded")).FillWidth()
-			if cardMorph {
-				expanded.Absolute().Left(14).Top(14).Width(panelWidth - 28).Opacity(progress)
-			}
-			expanded.Children(func() {
-				content := n.Column(c.Key("preview-content")).FillWidth().Shrink(0).Gap(contentGap)
-				invalidate := c.Services().Invalidate
-				content.DrawOver(func(_ *n.Painter, r n.Rect) {
-					if content.Valid() && p.NaturalHeight != r.H {
-						p.NaturalHeight = r.H
-						invalidate()
+		})
+
+		n.DialogBase(openSig, func(backdrop, panel n.Element) {
+			backdrop.Style(
+				s.Background(func() s.Color {
+					if reduce {
+						return s.RGBA(0, 0, 0, dialogBackdropOpacity)
 					}
+					return s.RGBA(0, 0, 0, dialogBackdropOpacity*progressAnim.Get())
+				}),
+			)
+			if reduce {
+				backdrop.Style(fadeStyle(60 * time.Millisecond))
+			}
+
+			dialogSurface(panel, t).Key("attachment-preview:"+p.Attachment.ID).
+				IgnoreInput(func() bool {
+					_ = sig.overlayRev.Get()
+					return !p.open() || (isImage && !reduce && hasSource && progressAnim.Get() < 1)
+				}).
+				Style(
+					s.Width(func() s.Length {
+						pw := panelWidthOf()
+						if cardMorph {
+							prog := progressAnim.Get()
+							return s.Px(p.Source.W + (pw-p.Source.W)*prog)
+						}
+						return s.Px(pw)
+					}),
+					s.Height(func() s.Length {
+						ph := panelHeightAnim.Get()
+						if cardMorph {
+							prog := progressAnim.Get()
+							return s.Px(p.Source.H + (ph-p.Source.H)*prog)
+						}
+						return s.Px(ph)
+					}),
+					s.MaxHeight(func() s.Length { return s.Px(c.Size().Get().Height - 64) }),
+					s.Padding(func() float32 {
+						if cardMorph {
+							return 0
+						}
+						return 14
+					}),
+					s.Overflow(s.Clip),
+					s.Shadow(func() s.BoxShadow {
+						return s.BoxShadow{X: 0, Y: 8, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, dialogBackdropOpacity*progressAnim.Get())}
+					}),
+					s.Opacity(func() float32 {
+						if morph || (!isImage && !reduce && !hasSource) {
+							return progressAnim.Get()
+						}
+						return 1
+					}),
+					s.X(func() float32 {
+						if reduce || !hasSource {
+							return 0
+						}
+						return (p.Source.X + p.Source.W/2 - c.Size().Get().Width/2) * (1 - progressAnim.Get())
+					}),
+					s.Y(func() float32 {
+						if reduce || !hasSource {
+							return 0
+						}
+						return (p.Source.Y + p.Source.H/2 - c.Size().Get().Height/2) * (1 - progressAnim.Get())
+					}),
+					s.ScaleX(func() float32 {
+						if reduce || !hasSource || cardMorph {
+							return 1
+						}
+						pw := max(1, panelWidthOf())
+						prog := progressAnim.Get()
+						return p.Source.W/pw + (1-p.Source.W/pw)*prog
+					}),
+					s.ScaleY(func() float32 {
+						if reduce || !hasSource || cardMorph {
+							return 1
+						}
+						ph := max(1, panelHeightAnim.Get())
+						prog := progressAnim.Get()
+						return p.Source.H/ph + (1-p.Source.H/ph)*prog
+					}),
+				).Label("附件预览")
+
+			if cardMorph {
+				panel.Style(
+					s.Background(func() s.Color {
+						return p.Origin.Surface.Mix(raised(c.Theme()), progressAnim.Get())
+					}),
+					s.Radius(func() float32 {
+						prog := progressAnim.Get()
+						return p.Origin.Radius + (compactDialogRadius-p.Origin.Radius)*prog
+					}),
+					s.BorderWidth(func() float32 {
+						prog := progressAnim.Get()
+						return p.Origin.BorderWidth + (compactDialogBorder-p.Origin.BorderWidth)*prog
+					}),
+				)
+			}
+
+			if isImage {
+				var bounds n.Rect
+				panel.DrawOver(func(_ *n.Painter, _ n.Rect) { bounds = panel.Bounds() })
+				root := v.splitRoot()
+				root.setImagePreviewScroll(func(ev n.ScrollEvent) bool {
+					if ev.Mods != n.Cmd || ev.DY == 0 || !bounds.Contains(n.Point{X: ev.X, Y: ev.Y}) {
+						return false
+					}
+					if p.open() && progressAnim.Peek() >= 0.999 && (p.Image != nil || p.LoadedImage != nil) && !ev.Momentum {
+						p.imageView.scroll(ev.DY)
+						imageViewRev.Set(imageViewRev.Peek() + 1)
+					}
+					return true
 				})
-				content.Children(func() {
-					n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-						if iconButton(c, queueRemoveIcon, "关闭附件预览").Clicked() {
-							p.close()
-						}
-						n.Text(c, p.Attachment.Name).FontSize(13).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").TooltipWhenTruncated(p.Attachment.Name)
-						if isMarkdown {
-							p.markdownTabs(c)
-						}
-						if isImage {
-							if draftKey, ok := v.isDraftImageAttachment(p.Attachment.ID); ok {
-								if iconButton(c.Key("annotate-preview"), markupAnnotateIcon, "标注图片").Clicked() {
-									att := p.Attachment
-									p.close()
-									v.openImageMarkupEditor(draftKey, att)
-								}
-							}
-						}
-						if isImage && iconButton(c.Key("rotate-preview"), rotatePreviewIcon, "逆时针旋转 90°").Disabled(previewImage == nil).Clicked() {
-							p.imageView.quarterTurns = (p.imageView.quarterTurns + 1) % 4
-						}
-						if iconButton(c, saveAttachmentIcon, "另存到本机").Disabled(p.Saving).Clicked() {
-							v.saveAttachment(p)
+				n.OnCleanup(func() {
+					root.setImagePreviewScroll(nil)
+				})
+			}
+
+			previewImageOf := func() n.ImageSource {
+				_ = sig.overlayRev.Get()
+				if p.Image != nil {
+					return p.Image
+				}
+				return p.LoadedImage
+			}
+
+			var imageSlot n.Element
+			panel.Children(func() {
+				if cardMorph {
+					n.Show(func() bool { return progressAnim.Get() < 0.999 }, func() {
+						n.Column().Key("preview-compact").Style(
+							s.Position(s.Absolute), s.Left(0), s.Top(0),
+							s.Width(p.Source.W), s.Height(p.Source.H),
+							s.Opacity(func() float32 { return 1 - progressAnim.Get() }),
+							s.Overflow(s.Clip),
+						).IgnoreInput(true).Label("预览缩略内容").Children(func() { p.Origin.Content() })
+					})
+				}
+
+				expanded := n.Column().Key("preview-expanded").Style(s.Width(s.Fill))
+				if cardMorph {
+					expanded.Style(
+						s.Position(s.Absolute),
+						s.Left(14), s.Top(14),
+						s.Width(func() s.Length { return s.Px(panelWidthOf() - 28) }),
+						s.Opacity(progressAnim.Get),
+					)
+				}
+				expanded.Children(func() {
+					var content n.Element
+					content = n.Column().Ref(&content).Key("preview-content").Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(contentGap))
+					content.DrawOver(func(_ *n.Painter, r n.Rect) {
+						if content.Valid() && p.NaturalHeight != r.H {
+							p.NaturalHeight = r.H
+							naturalHeightSig.Set(r.H)
 						}
 					})
-					if p.SaveError != "" {
-						n.Text(c, p.SaveError).FontSize(12).TextColor(t.TextMuted)
-					}
-					if isImage && imageAvailable {
-						imageSlot = n.Column(c.Key("image-slot")).FillWidth().Height(min(580, h-160)).Children(func() {
-							if !morph {
-								if previewImage != nil {
-									n.Column(c.Key("image")).Fill().Role(n.RoleImage).Label("图片预览内容").Draw(func(painter *n.Painter, r n.Rect) {
-										clip, draw := p.imageView.geometry(n.Rect{}, r, previewImage, 1)
-										p.imageView.paint(painter, previewImage, clip, draw, 0, 1)
-									})
-								} else {
-									n.Text(c, "加载中…").FontSize(12).TextColor(t.TextMuted)
-								}
+					content.Children(func() {
+						n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							iconButton(queueRemoveIcon, "关闭附件预览").OnClick(closePreview)
+							n.Text(p.Attachment.Name).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated()
+							if isMarkdown {
+								p.markdownTabs()
 							}
-							if p.Error != "" {
-								n.Text(c, p.Error).FontSize(12).TextColor(t.TextMuted)
+							if isImage {
+								if draftKey, ok := v.isDraftImageAttachment(p.Attachment.ID); ok {
+									iconButton(markupAnnotateIcon, "标注图片").OnClick(func() {
+										att := p.Attachment
+										closePreview()
+										v.openImageMarkupEditor(draftKey, att)
+									})
+								}
+								iconButton(rotatePreviewIcon, "逆时针旋转 90°").
+									Disabled(func() bool { return previewImageOf() == nil }).
+									OnClick(func() {
+										p.imageView.quarterTurns = (p.imageView.quarterTurns + 1) % 4
+										imageViewRev.Set(imageViewRev.Peek() + 1)
+									})
+							}
+							iconButton(saveAttachmentIcon, "另存到本机").
+								Disabled(func() bool {
+									_ = sig.overlayRev.Get()
+									return p.Saving
+								}).
+								OnClick(func() {
+									v.saveAttachment(p)
+									v.bump(sig.overlayRev)
+								})
+						})
+
+						n.Show(func() bool {
+							_ = sig.overlayRev.Get()
+							return p.SaveError != ""
+						}, func() {
+							n.Text(func() string {
+								_ = sig.overlayRev.Get()
+								return p.SaveError
+							}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						})
+
+						type bodyMode uint8
+						const (
+							bodyImage bodyMode = iota
+							bodyLoading
+							bodyError
+							bodyFallbackImage
+							bodyPathResource
+							bodyMarkdown
+							bodySource
+						)
+						modeOf := func() bodyMode {
+							_ = sig.overlayRev.Get()
+							imageAvailable := p.Loading || p.Image != nil || p.LoadedImage != nil
+							switch {
+							case isImage && imageAvailable:
+								return bodyImage
+							case p.Loading:
+								return bodyLoading
+							case p.Error != "":
+								return bodyError
+							case p.Image != nil:
+								return bodyFallbackImage
+							case p.Attachment.Kind == domain.PathAttachmentResource:
+								return bodyPathResource
+							case isMarkdown:
+								return bodyMarkdown
+							default:
+								return bodySource
+							}
+						}
+						n.DynamicOn(modeOf, func(mode bodyMode) {
+							switch mode {
+							case bodyImage:
+								imageSlot = n.Column().Ref(&imageSlot).Key("image-slot").Style(
+									s.Width(s.Fill),
+									s.Height(func() s.Length { return s.Px(min(580, c.Size().Get().Height-160)) }),
+								).Children(func() {
+									if !morph {
+										n.Show(func() bool { return previewImageOf() != nil }, func() {
+											var imgEl n.Element
+											imgEl = n.Column().Ref(&imgEl).Key("image").Style(s.Width(s.Fill), s.Height(s.Fill)).
+												Role(n.RoleImage).Label("图片预览内容").
+												Draw(func(painter *n.Painter, r n.Rect) {
+													img := previewImageOf()
+													if img == nil {
+														return
+													}
+													clip, draw := p.imageView.geometry(n.Rect{}, r, img, 1)
+													p.imageView.paint(painter, img, clip, draw, 0, 1)
+												})
+											n.Watch(func() uint64 { return imageViewRev.Get() + sig.overlayRev.Get() }, func(_, _ uint64) {
+												if imgEl.Valid() {
+													imgEl.Repaint()
+												}
+											})
+										})
+										n.Show(func() bool { return previewImageOf() == nil }, func() {
+											n.Text("加载中…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+										})
+									}
+									n.Show(func() bool {
+										_ = sig.overlayRev.Get()
+										return p.Error != ""
+									}, func() {
+										n.Text(func() string {
+											_ = sig.overlayRev.Get()
+											return p.Error
+										}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+									})
+								})
+							case bodyLoading:
+								n.Text("加载中…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							case bodyError:
+								n.Text(func() string {
+									_ = sig.overlayRev.Get()
+									return p.Error
+								}).Style(s.FontSize(12))
+							case bodyFallbackImage:
+								n.Image(previewImageOf).Fit(n.Contain).Style(
+									s.Width(s.Fill),
+									s.Height(func() s.Length { return s.Px(min(580, c.Size().Get().Height-160)) }),
+								)
+							case bodyPathResource:
+								n.Text(func() string {
+									_ = sig.overlayRev.Get()
+									return p.Text
+								}).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Selectable()
+							case bodyMarkdown:
+								v.markdownPreviewContent(t, p, fileHeightOf())
+							case bodySource:
+								v.previewSource(t, p).Style(s.Height(func() s.Length { return s.Px(fileHeightOf()) }))
 							}
 						})
-					} else if p.Loading {
-						n.Text(c, "加载中…").FontSize(12).TextColor(t.TextMuted)
-					} else if p.Error != "" {
-						n.Text(c, p.Error).FontSize(12)
-					} else if p.Image != nil {
-						n.Image(c, p.Image).FillWidth().Height(min(580, h-160)).Fit(n.Contain)
-					} else if p.Attachment.Kind == domain.PathAttachmentResource {
-						n.Text(c, p.Text).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
-					} else if isMarkdown {
-						v.markdownPreviewContent(c, t, p, fileHeight)
-					} else {
-						v.previewSource(c, t, p).Height(fileHeight)
-					}
+					})
 				})
 			})
-		})
-		if morph && p.Image != nil {
-			destination := imageSlot.LayoutBounds()
-			if destination.W <= 0 {
-				destination = n.Rect{X: (w-panelWidth)/2 + 15, Y: (h-panelHeight)/2 + 55, W: panelWidth - 30, H: min(580, h-160)}
+
+			if morph {
+				n.Show(func() bool { return previewImageOf() != nil }, func() {
+					n.Overlay(func() {
+						radius := float32(5)
+						if p.Origin != nil {
+							radius = p.Origin.Radius
+						}
+						geomOf := func() (n.Rect, n.Rect, n.ImageSource, float32) {
+							_ = imageViewRev.Get()
+							img := previewImageOf()
+							prog := progressAnim.Get()
+							sz := c.Size().Get()
+							pw, ph := panelWidthOf(), panelHeightAnim.Get()
+							var destination n.Rect
+							if imageSlot.Valid() {
+								destination = imageSlot.LayoutBounds()
+							}
+							if destination.W <= 0 {
+								destination = n.Rect{X: (sz.Width-pw)/2 + 15, Y: (sz.Height-ph)/2 + 55, W: pw - 30, H: min(580, sz.Height-160)}
+							}
+							clip, draw := p.imageView.geometry(p.Source, destination, img, prog)
+							return clip, draw, img, prog
+						}
+						var morphEl n.Element
+						morphEl = n.Column().Ref(&morphEl).Key("preview-image-layer").Style(
+							s.Position(s.Absolute),
+							s.Left(func() s.Length { clip, _, _, _ := geomOf(); return s.Px(clip.X) }),
+							s.Top(func() s.Length { clip, _, _, _ := geomOf(); return s.Px(clip.Y) }),
+							s.Width(func() s.Length { clip, _, _, _ := geomOf(); return s.Px(clip.W) }),
+							s.Height(func() s.Length { clip, _, _, _ := geomOf(); return s.Px(clip.H) }),
+						).IgnoreInput(true).Role(n.RoleImage).Label("图片预览内容").Draw(func(painter *n.Painter, _ n.Rect) {
+							clip, draw, img, prog := geomOf()
+							if img == nil {
+								return
+							}
+							p.imageView.paint(painter, img, clip, draw, radius*(1-prog), prog)
+						})
+						n.Watch(func() uint64 { return imageViewRev.Get() + sig.overlayRev.Get() }, func(_, _ uint64) {
+							if morphEl.Valid() {
+								morphEl.Repaint()
+							}
+						})
+					})
+				})
 			}
-			clip, draw := p.imageView.geometry(p.Source, destination, p.Image, progress)
-			image := p.Image
-			n.Overlay(c.Key("preview-image-layer"), func() {
-				radius := float32(5)
-				if p.Origin != nil {
-					radius = p.Origin.Radius
-				}
-				n.Column(c).Absolute().Left(clip.X).Top(clip.Y).Width(clip.W).Height(clip.H).IgnoreInput(true).Role(n.RoleImage).Label("图片预览内容").Draw(func(painter *n.Painter, _ n.Rect) {
-					// Element.Clip clips children, not its own Draw callback.
-					// Apply the interpolated thumbnail crop to the image ink too.
-					p.imageView.paint(painter, image, clip, draw, radius*(1-progress), progress)
-				})
-			})
-		}
+		})
 	})
-	if dialog.Dismissed() {
-		p.close()
-		c.Services().Invalidate()
-	}
-	if reduce && !p.open() {
-		p.presence = previewHidden
-	}
-	if p.presence == previewHidden {
-		p.releaseMarkdown()
-	}
 }
 
 func (v *View) ControllerDirectory() string {

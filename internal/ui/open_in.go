@@ -327,8 +327,8 @@ func (v *View) populateOpenInMenu(menu *n.Menu, w domain.Workspace, relFile stri
 		if req.Remote && !target.SupportsRemote {
 			label += "（仅限本机）"
 		}
-		if menu.Item(label).Disabled(disabled).Chosen() {
+		menu.Item(label).Disabled(disabled).OnClick(func() {
 			v.launchOpenIn(target, req)
-		}
+		})
 	}
 }

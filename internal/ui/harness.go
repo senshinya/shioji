@@ -3,6 +3,7 @@ package ui
 import (
 	_ "embed"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -38,7 +39,7 @@ func harnessIcon(d domain.HarnessDescriptor) *n.SVG {
 // renderColoredHarnessIcon draws a harness icon in its official native brand
 // color, optically scaled and centered inside a slotSize×slotSize box so
 // Claude, OpenAI, DeepSeek and Antigravity share identical visual weight.
-func renderColoredHarnessIcon(c *n.Context, t *n.Theme, token string, slotSize float32) n.Element {
+func renderColoredHarnessIcon(t *n.Theme, token string, slotSize float32) n.Element {
 	iconW, iconH := slotSize*0.84, slotSize*0.84
 	switch token {
 	case "deepseek":
@@ -48,18 +49,22 @@ func renderColoredHarnessIcon(c *n.Context, t *n.Theme, token string, slotSize f
 	}
 	left := (slotSize - iconW) / 2
 	top := (slotSize - iconH) / 2
-	box := n.Box(c).Size(slotSize, slotSize).Shrink(0).Role(n.RoleNone)
+	box := n.Box().Style(style.Width(slotSize), style.Height(slotSize), style.NoShrink(true)).Role(n.RoleNone)
 	box.Children(func() {
 		if token == "antigravity" {
-			n.Image(c, assets.AntigravityColor).Absolute().Left(left).Top(top).Size(iconW, iconH).Role(n.RoleNone)
+			n.Image(assets.AntigravityColor).Style(style.Position(style.Absolute), style.Left(left), style.Top(top), style.Width(iconW), style.Height(iconH)).Role(n.RoleNone)
 			return
 		}
 		icon := harnessIcon(domain.HarnessDescriptor{Icon: token})
-		ink := t.TextMuted
-		if brand, ok := assets.HarnessBrandColor(token, t.Dark); ok {
+		ink := style.Palette.TextMuted
+		if t != nil {
+			if brand, ok := assets.HarnessBrandColor(token, t.Dark); ok {
+				ink = brand
+			}
+		} else if brand, ok := assets.HarnessBrandColor(token, false); ok {
 			ink = brand
 		}
-		n.Icon(c, icon).Absolute().Left(left).Top(top).Size(iconW, iconH).TextColor(ink).Role(n.RoleNone)
+		n.Icon(icon).Style(style.Position(style.Absolute), style.Left(left), style.Top(top), style.Width(iconW), style.Height(iconH), style.TextColor(ink)).Role(n.RoleNone)
 	})
 	return box
 }
@@ -92,12 +97,17 @@ func isSystemAgentProfile(info domain.HarnessInfo) bool {
 	return info.ID != "" && info.Profile == nil
 }
 
-func systemProfileBadge(c *n.Context, info domain.HarnessInfo) {
+func systemProfileBadge(info domain.HarnessInfo) {
 	if isSystemAgentProfile(info) {
-		t := c.Theme()
-		n.Text(c, systemProfileLabel).FontSize(11).FixedLineHeight(16).PaddingX(4).Radius(4).
-			TextColor(t.TextMuted).Background(t.Text.Alpha(.065)).Shrink(0).
-			Description(systemProfileHelp).Tooltip(systemProfileHelp)
+		n.Text(systemProfileLabel).Style(
+			style.FontSize(11),
+			style.FixedLineHeight(16),
+			style.Padding(0, 4, 0, 4),
+			style.Radius(4),
+			style.TextColor(style.Palette.TextMuted),
+			style.Background(style.Palette.Text.Alpha(.065)),
+			style.NoShrink(true),
+		).Description(systemProfileHelp).Tooltip(systemProfileHelp)
 	}
 }
 

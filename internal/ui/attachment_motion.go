@@ -55,7 +55,7 @@ func (v previewImageView) paint(p *n.Painter, image n.ImageSource, clip, draw n.
 	}
 	angle := -90 * float32(turns) * progress
 	p.Clip(clip, radius, func() {
-		p.Transform(n.Rotation(angle), draw.X+draw.W/2, draw.Y+draw.H/2, func() {
+		p.Transform(n.Rotation(angle).Around(draw.X+draw.W/2, draw.Y+draw.H/2), func() {
 			p.Image(image, draw, n.Contain)
 		})
 	})

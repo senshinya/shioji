@@ -336,10 +336,12 @@ func (p *transcriptProjection) toolGroupOpacity(groupKey string) float32 {
 	return 1
 }
 
-func (p *transcriptProjection) appendReveals(v *View, c *n.Context, state *n.ListState) {
+func (p *transcriptProjection) appendReveals(v *View, state *transcriptList) {
 	if p == nil || (p.allOpaque && len(p.animatingSpans) == 0) {
+		state.SetReveals(nil)
 		return
 	}
+	var reveals []n.ListReveal
 	for _, idx := range p.animatingSpans {
 		span := p.groupSpans[idx]
 		if span.opacity >= 1 {
@@ -350,12 +352,12 @@ func (p *transcriptProjection) appendReveals(v *View, c *n.Context, state *n.Lis
 		if motion := v.toolMotions[span.key]; motion != nil {
 			maxHeight = motion.maxHeight
 			if maxHeight <= 0 {
-				maxHeight = v.toolRevealBudget(c, state, n.Rect{}, false)
+				maxHeight = v.toolRevealBudget(state, n.Rect{}, false)
 			}
 			fromEnd = motion.fromEnd
 		}
 		if span.endChild > span.firstChild {
-			state.Reveals = append(state.Reveals, n.ListReveal{
+			reveals = append(reveals, n.ListReveal{
 				First:     span.firstChild + 1,
 				End:       span.endChild + 1,
 				Progress:  span.opacity,
@@ -365,16 +367,16 @@ func (p *transcriptProjection) appendReveals(v *View, c *n.Context, state *n.Lis
 		}
 		if span.statusRow >= 0 {
 			if span.key == v.runningGroup {
-				state.Reveals = append(state.Reveals, n.ListReveal{
+				reveals = append(reveals, n.ListReveal{
 					First:      span.statusRow + 1,
 					End:        span.statusRow + 2,
 					Progress:   span.opacity,
 					LayoutOnly: true,
 				})
-			} else if len(state.Reveals) > 0 && state.Reveals[len(state.Reveals)-1].End == span.statusRow+1 && !state.Reveals[len(state.Reveals)-1].LayoutOnly {
-				state.Reveals[len(state.Reveals)-1].End = span.statusRow + 2
+			} else if len(reveals) > 0 && reveals[len(reveals)-1].End == span.statusRow+1 && !reveals[len(reveals)-1].LayoutOnly {
+				reveals[len(reveals)-1].End = span.statusRow + 2
 			} else {
-				state.Reveals = append(state.Reveals, n.ListReveal{
+				reveals = append(reveals, n.ListReveal{
 					First:     span.statusRow + 1,
 					End:       span.statusRow + 2,
 					Progress:  span.opacity,
@@ -384,6 +386,7 @@ func (p *transcriptProjection) appendReveals(v *View, c *n.Context, state *n.Lis
 			}
 		}
 	}
+	state.SetReveals(reveals)
 }
 
 func (p *transcriptProjection) matchesBase(v *View, detail domain.SessionDetail, stamp transcriptProjectionStamp) bool {
@@ -698,7 +701,7 @@ func (v *View) makeTranscriptProjectionStamp(detail domain.SessionDetail) transc
 	return stamp
 }
 
-func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDetail, reopening bool, heldSteer *domain.Item) ([]domain.Item, []transcriptRow, map[string]domain.Turn, *transcriptProjection) {
+func (v *View) buildTranscriptProjection(detail domain.SessionDetail, reopening bool, heldSteer *domain.Item) ([]domain.Item, []transcriptRow, map[string]domain.Turn, *transcriptProjection) {
 	canCacheForMotion := v.canCacheTranscriptProjectionForToolMotion(reopening, heldSteer)
 	stamp := v.makeTranscriptProjectionStamp(detail)
 	if canCacheForMotion && v.transcriptCache != nil {
@@ -718,7 +721,7 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 	detail.Items = orderedItems
 	rows := v.transcriptRows(orderedItems, absorbedReports)
 	rows = v.contextRows(rows)
-	v.syncRunningGroup(c, rows, detail)
+	v.syncRunningGroup(rows, detail)
 	rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {
 		return row.toolStatus && row.toolParent != v.runningGroup && v.toolMotions[row.toolParent] == nil && v.outgoingSteerTool(row.toolParent) == nil
 	})
@@ -750,7 +753,7 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 		}
 	}
 	rows = v.historyBridgeRows(rows)
-	rows = v.historyRunningRows(c, rows, turns)
+	rows = v.historyRunningRows(rows, turns)
 	rows = v.homeSendRows(rows)
 	rows = v.queuedSendStatusRows(rows)
 	rows = v.startingSessionStatusRows(rows, detail, turns)

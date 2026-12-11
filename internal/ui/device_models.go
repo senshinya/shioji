@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -41,159 +42,232 @@ func modelName(m domain.Model) string {
 	return m.ID
 }
 
-func (v *View) deviceModels(c *n.Context, t *n.Theme, key string, info domain.HarnessInfo, setupDevice ...string) {
+func (v *View) deviceModels(t *n.Theme, key string, info domain.HarnessInfo, setupDevice ...string) {
+	c := n.Current()
 	device := v.Model.ConnectionDeviceID(key)
 	if len(setupDevice) > 0 {
 		device = setupDevice[0]
 	}
-	pref := v.Model.ModelPreference(device, info.ID)
 	stale := info.State == domain.RuntimeUnavailable || info.State == domain.RuntimeRefreshing
-	// Management retains manual order; only the send menu groups favorites.
-	ordering := pref
-	models := ordering.Ordered(info.Models, false)
-	header := n.Row(c).FillWidth().Height(configurationSectionHeader).AlignItems(n.Start)
+	headerAttrs := []s.Attr{s.Width(s.Fill), s.Height(configurationSectionHeader), s.Align(s.Start)}
 	if len(setupDevice) > 0 {
-		header.Height(28).AlignItems(n.Baseline)
+		headerAttrs = []s.Attr{s.Width(s.Fill), s.Height(28), s.Align(s.Baseline)}
 	}
-	header.Children(func() {
-		size, line, weight := float32(14), float32(28), 500
+	n.Row().Style(headerAttrs...).Children(func() {
+		size, line, weight := float32(14), float32(28), s.Weight(500)
 		if len(setupDevice) > 0 {
 			size, line, weight = 13, 20, 400
 		}
-		n.Text(c, "模型").FontSize(size).FontWeight(weight).FixedLineHeight(line).Grow(1)
+		n.Text("模型").Style(s.FontSize(size), s.FontWeight(weight), s.FixedLineHeight(line), s.Grow(1))
 		if stale {
-			n.Text(c, "上次读取").FontSize(12).FixedLineHeight(line).TextColor(t.TextMuted).MarginEnd(8)
+			n.Text("上次读取").Style(s.FontSize(12), s.FixedLineHeight(line), s.TextColor(s.Palette.TextMuted), s.MarginEnd(8))
 		}
 		connected := v.deviceState(key).Connected
 		if len(setupDevice) > 0 && key == "" {
 			connected = v.sshCheck == sshSelecting || v.sshCheck == sshSaving
 		}
-		refresh := configurationAction(c, "刷新").Disabled(v.Controller == nil || !connected)
+		refresh := configurationAction("刷新").Disabled(v.Controller == nil || !connected)
 		if len(setupDevice) == 0 {
-			refresh.MarginEnd(-configurationHoverInset)
+			refresh.Style(s.MarginEnd(-configurationHoverInset))
 		}
-		if refresh.Clicked() {
+		refresh.OnClick(func() {
 			if len(setupDevice) > 0 {
 				v.recheckWelcomeAgent(key, info.ID)
 			} else {
 				v.recheckAgent(key, info.ID)
 			}
-		}
+		})
 	})
-	var viewport n.Element
-	height := float32(len(models)) * configurationRowHeight
-	if len(setupDevice) > 0 {
-		viewport = n.Scroll(c.Key("model-list-scroll")).FillWidth().Label("模型列表滚动区")
-		height = min(float32(configurationListHeight), height)
-	} else {
-		viewport = n.Column(c.Key("model-list-scroll")).AlignSelf(n.Stretch).MarginX(-configurationHoverInset).Shrink(0).Clip().Label("模型列表区域")
-	}
-	if !c.Preferences().ReduceMotion {
-		height = viewport.AnimateTo("catalog-height", height, motionAnimation(c, 180*time.Millisecond))
-	}
-	viewport.Height(height).Children(func() {
-		list := n.Column(c.Key("model-list")).FillWidth().Label("模型列表")
-		dragged, over := n.DragOver[deviceModelDrag](list)
-		dropped, released := n.Drop[deviceModelDrag](list)
-		if stale {
-			over = false
-			released = false
+
+	preview := n.NewSignalFunc([]string(nil), slices.Equal)
+	modelRev := n.NewSignal(uint64(0))
+	orderedModels := func() []domain.Model {
+		pref := v.Model.ModelPreference(device, info.ID)
+		if order := preview.Peek(); len(order) > 0 {
+			return (app.ModelMenuPreferences{Order: order}).Ordered(info.Models, false)
 		}
-		preview := n.Local(list, "preview", func() []string { return nil })
-		valid := over && dragged.device == device && dragged.harness == info.ID
-		if valid {
-			_, y, _ := list.PointerPosition()
-			*preview = modelOrderAt(models, dragged.id, int(y/40))
-			models = (app.ModelMenuPreferences{Order: *preview}).Ordered(info.Models, false)
-		} else if released && dropped.device == device && dropped.harness == info.ID {
-			_, y, _ := list.PointerPosition()
-			pref.Order = modelOrderAt(models, dropped.id, int(y/40))
+		return pref.Ordered(info.Models, false)
+	}
+	targetHeight := func() float32 {
+		h := float32(len(info.Models)) * configurationRowHeight
+		if len(setupDevice) > 0 {
+			h = min(float32(configurationListHeight), h)
+		}
+		return h
+	}
+	heightAnim := n.AnimateTo(targetHeight, motionAnimation(180*time.Millisecond))
+	var viewport n.Element
+	if len(setupDevice) > 0 {
+		viewport = n.ScrollView().Key("model-list-scroll").Style(
+			s.Width(s.Fill),
+			s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
+		).Label("模型列表滚动区")
+	} else {
+		viewport = n.Column().Key("model-list-scroll").Style(
+			s.AlignSelf(s.Stretch),
+			s.Margin(0, -configurationHoverInset, 0, -configurationHoverInset),
+			s.NoShrink(true),
+			s.Overflow(s.Clip),
+			s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
+		).Label("模型列表区域")
+	}
+	rowMoveAnim := n.Animate(&n.Transition{
+		Position:  true,
+		Animation: motionAnimation(160 * time.Millisecond),
+	})
+	rowStyle := s.Of(
+		s.Width(s.Fill),
+		s.Padding(0, configurationHoverInset, 0, configurationHoverInset),
+		s.Height(40),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Radius(5),
+		s.Hover(s.Background(s.Palette.Text.Alpha(.035))),
+		s.FocusWithin(s.Background(s.Palette.Text.Alpha(.035))),
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		rowMoveAnim,
+	)
+	viewport.Children(func() {
+		list := n.Column().Key("model-list").Style(s.Width(s.Fill)).Label("模型列表")
+		list.OnDragOver(func(d deviceModelDrag, over bool) {
+			if !over {
+				preview.Set(nil)
+			}
+		})
+		list.OnDrop(func(dropped deviceModelDrag, at n.Point) {
+			if stale || dropped.device != device || dropped.harness != info.ID {
+				preview.Set(nil)
+				return
+			}
+			cur := orderedModels()
+			pref := v.Model.ModelPreference(device, info.ID)
+			ordering := pref
+			y := at.Y - list.Bounds().Y
+			pref.Order = modelOrderAt(cur, dropped.id, int(y/40))
 			for _, id := range ordering.Order {
 				if !slices.Contains(pref.Order, id) {
 					pref.Order = append(pref.Order, id)
 				}
 			}
 			v.Model.SetModelPreferences(device, info.ID, pref)
-			*preview = nil
-			c.AnimationFrame()
-		} else {
-			*preview = nil
-		}
+			preview.Set(nil)
+			modelRev.Set(modelRev.Peek() + 1)
+			v.bump(v.signals().devicesRev, v.signals().composerRev)
+		})
 		list.Children(func() {
-			for index, model := range models {
-				row := n.Row(c.Key(model.ID)).FillWidth().PaddingX(configurationHoverInset).Height(40).Gap(8).AlignItems(n.Center).Radius(5).Label("模型：" + modelName(model)).Transition(n.ElementTransition{Position: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}})
-				if row.Hovered() || row.FocusWithin() {
-					row.Background(t.Text.Alpha(.035))
+			n.DynamicOn(func() struct {
+				rev     uint64
+				preview string
+			} {
+				order := preview.Get()
+				sig := ""
+				for _, id := range order {
+					sig += id + "\x00"
 				}
-				row.Children(func() {
-					starred := slices.Contains(pref.Favorites, model.ID)
-					icon := modelStar
-					if starred {
-						icon = modelStarFilled
-					}
-					star := iconButton(c, icon, "收藏 "+modelName(model)).Disabled(stale).TextColor(func() n.Color {
+				return struct {
+					rev     uint64
+					preview string
+				}{rev: modelRev.Get(), preview: sig}
+			}, func(struct {
+				rev     uint64
+				preview string
+			}) {
+				pref := v.Model.ModelPreference(device, info.ID)
+				ordering := pref
+				models := orderedModels()
+				_ = c
+				for index, model := range models {
+					index, model := index, model
+					row := n.Row().Key(model.ID).Group().Style(rowStyle).Label("模型：" + modelName(model))
+					row.OnDragOver(func(d deviceModelDrag, over bool) {
+						if !stale && over && d.device == device && d.harness == info.ID {
+							preview.Set(modelOrderAt(models, d.id, index))
+						}
+					})
+					row.Children(func() {
+						starred := slices.Contains(pref.Favorites, model.ID)
+						icon := modelStar
+						starColor := s.Palette.TextMuted
 						if starred {
-							return t.Text
+							icon = modelStarFilled
+							starColor = s.Palette.Text
 						}
-						return t.TextMuted
-					}())
-					if len(setupDevice) == 0 {
-						star.MarginStart(-6)
-					}
-					if star.Clicked() {
-						pref.Favorites = toggleModelValue(pref.Favorites, model.ID)
-						v.Model.SetModelPreferences(device, info.ID, pref)
-					}
-					name := n.Text(c, modelName(model)).FontSize(12).FixedLineHeight(20).SingleLine().Grow(1).TextColor(func() n.Color {
+						starAttrs := []s.Attr{s.TextColor(starColor)}
+						if len(setupDevice) == 0 {
+							starAttrs = append(starAttrs, s.MarginStart(-6))
+						}
+						star := iconButton(icon, "收藏 "+modelName(model)).Disabled(stale).Style(starAttrs...)
+						star.OnClick(func() {
+							curPref := v.Model.ModelPreference(device, info.ID)
+							curPref.Favorites = toggleModelValue(curPref.Favorites, model.ID)
+							v.Model.SetModelPreferences(device, info.ID, curPref)
+							modelRev.Set(modelRev.Peek() + 1)
+							v.bump(v.signals().devicesRev, v.signals().composerRev)
+						})
+						nameColor := s.Palette.Text
 						if stale || slices.Contains(pref.Hidden, model.ID) {
-							return t.TextMuted
+							nameColor = s.Palette.TextMuted
 						}
-						return t.Text
-					}())
-					if model.ID != modelName(model) {
-						name.Tooltip(model.ID)
-					} else {
-						name.TooltipWhenTruncated(model.ID)
-					}
-					if ctxLabel := domain.FormatContextWindow(model.ContextWindow); ctxLabel != "" {
-						_, manual := info.ContextWindowOverrides[model.ID]
-						tip := "上下文窗口 " + strconv.FormatInt(model.ContextWindow, 10) + " tokens（自动探测）"
-						fg := t.TextMuted
-						if manual {
-							tip = "上下文窗口 " + strconv.FormatInt(model.ContextWindow, 10) + " tokens（手工配置）"
-							fg = t.Text
+						name := n.Text(modelName(model)).Style(s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true), s.Grow(1), s.TextColor(nameColor))
+						if model.ID != modelName(model) {
+							name.Tooltip(model.ID)
+						} else {
+							name.TooltipTruncated()
 						}
-						n.Text(c.Key("ctx-badge"), ctxLabel).FontSize(11).FixedLineHeight(18).PaddingX(6).Radius(4).
-							Background(t.Text.Alpha(.06)).TextColor(fg).Shrink(0).Tooltip(tip)
-					}
-					grip := iconButton(c, modelGrip, "调整 "+modelName(model)+" 顺序").Disabled(stale).Cursor(n.CursorGrab).Drag(deviceModelDrag{device, info.ID, model.ID}).Tooltip("拖动排序，或使用上下方向键")
-					if !row.Hovered() && !row.FocusWithin() && !grip.Dragging() {
-						grip.Opacity(0)
-					}
-					target := index
-					if grip.Shortcut(0, n.KeyUp) {
-						target--
-					}
-					if grip.Shortcut(0, n.KeyDown) {
-						target++
-					}
-					if target != index && target >= 0 && target < len(models) {
-						pref.Order = modelOrderAt(models, model.ID, target)
-						for _, id := range ordering.Order {
-							if !slices.Contains(pref.Order, id) {
-								pref.Order = append(pref.Order, id)
+						if ctxLabel := domain.FormatContextWindow(model.ContextWindow); ctxLabel != "" {
+							_, manual := info.ContextWindowOverrides[model.ID]
+							tip := "上下文窗口 " + strconv.FormatInt(model.ContextWindow, 10) + " tokens（自动探测）"
+							fg := s.Palette.TextMuted
+							if manual {
+								tip = "上下文窗口 " + strconv.FormatInt(model.ContextWindow, 10) + " tokens（手工配置）"
+								fg = s.Palette.Text
 							}
+							n.Text(ctxLabel).Key("ctx-badge").Style(s.FontSize(11), s.FixedLineHeight(18), s.Padding(0, 6, 0, 6), s.Radius(4), s.Background(s.Palette.Text.Alpha(.06)), s.TextColor(fg), s.NoShrink(true)).Tooltip(tip)
 						}
-						v.Model.SetModelPreferences(device, info.ID, pref)
-						c.AnimationFrame()
-					}
-					shown := !slices.Contains(pref.Hidden, model.ID)
-					if configurationSwitch(c, &shown).Disabled(stale).Label("在模型菜单显示 " + modelName(model)).Tooltip("在模型菜单显示").Changed() {
-						pref.Hidden = toggleModelValue(pref.Hidden, model.ID)
-						v.Model.SetModelPreferences(device, info.ID, pref)
-					}
-				})
-			}
+						dragging := n.NewSignal(false)
+						moveModel := func(delta int) {
+							target := index + delta
+							if target < 0 || target >= len(models) {
+								return
+							}
+							curPref := v.Model.ModelPreference(device, info.ID)
+							curPref.Order = modelOrderAt(models, model.ID, target)
+							for _, id := range ordering.Order {
+								if !slices.Contains(curPref.Order, id) {
+									curPref.Order = append(curPref.Order, id)
+								}
+							}
+							v.Model.SetModelPreferences(device, info.ID, curPref)
+							modelRev.Set(modelRev.Peek() + 1)
+							v.bump(v.signals().devicesRev, v.signals().composerRev)
+						}
+						grip := iconButton(modelGrip, "调整 "+modelName(model)+" 顺序").
+							Disabled(stale).
+							Style(
+								s.Cursor(s.CursorGrab),
+								s.Opacity(0),
+								s.GroupHover(s.Opacity(1)),
+								s.GroupFocusWithin(s.Opacity(1)),
+								s.When(dragging.Get, s.Opacity(1)),
+							).
+							Drag(deviceModelDrag{device, info.ID, model.ID}).
+							OnDragging(dragging.Set).
+							Tooltip("拖动排序，或使用上下方向键").
+							OnShortcut(0, n.KeyUp, func() { moveModel(-1) }).
+							OnShortcut(0, n.KeyDown, func() { moveModel(1) })
+						_ = grip
+						shownSig := n.NewSignal(!slices.Contains(pref.Hidden, model.ID))
+						configurationSwitch(shownSig).Disabled(stale).Label("在模型菜单显示 " + modelName(model)).Tooltip("在模型菜单显示").OnChange(func() {
+							curPref := v.Model.ModelPreference(device, info.ID)
+							curPref.Hidden = toggleModelValue(curPref.Hidden, model.ID)
+							v.Model.SetModelPreferences(device, info.ID, curPref)
+							modelRev.Set(modelRev.Peek() + 1)
+							v.bump(v.signals().devicesRev, v.signals().composerRev)
+						})
+					})
+				}
+			})
 		})
 	})
 }
@@ -201,6 +275,10 @@ func (v *View) deviceModels(c *n.Context, t *n.Theme, key string, info domain.Ha
 func (v *View) recheckAgent(key, id string) {
 	epoch := v.deviceState(key).ConnectionEpoch
 	v.do(app.Job{ConnectionID: key, Method: "runtime.check", Input: protocol.RuntimeConfiguration{HarnessID: id}, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().composerRev)
+			v.Sync()
+		}()
 		current := m.DeviceStates[key]
 		if current == nil || current.ConnectionEpoch != epoch {
 			return

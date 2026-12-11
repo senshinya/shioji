@@ -25,6 +25,7 @@ type historyFind struct {
 	occurrence                                int
 	started                                   time.Time
 	queryAt                                   time.Time
+	debounceCancel                            func()
 	cancel                                    context.CancelFunc
 	error                                     string
 	dirty                                     bool
@@ -159,13 +160,19 @@ func (v *View) syncHistoryFindSelection(s *conversationFind, r *historyFind, d d
 	}
 }
 
-func (v *View) refreshHistoryFind(c *n.Context) bool {
+func (v *View) refreshHistoryFind() bool {
+	c := n.Current()
 	s := v.findState()
 	m := v.Model
 	d := m.Details[m.SessionID]
 	if s.mode != findLocal || d.History == nil || m.WorkerMinor < 37 || v.Controller == nil {
-		if s.remote != nil && s.remote.cancel != nil {
-			s.remote.cancel()
+		if s.remote != nil {
+			if s.remote.debounceCancel != nil {
+				s.remote.debounceCancel()
+			}
+			if s.remote.cancel != nil {
+				s.remote.cancel()
+			}
 		}
 		s.remote = nil
 		return false
@@ -173,8 +180,13 @@ func (v *View) refreshHistoryFind(c *n.Context) bool {
 	query := strings.TrimSpace(s.query)
 	changed := s.remote == nil || s.remote.session != m.SessionID || s.remote.epoch != m.ConnectionEpoch || s.remote.source != d.Session.ThreadID || s.remote.query != query
 	if changed {
-		if s.remote != nil && s.remote.cancel != nil {
-			s.remote.cancel()
+		if s.remote != nil {
+			if s.remote.debounceCancel != nil {
+				s.remote.debounceCancel()
+			}
+			if s.remote.cancel != nil {
+				s.remote.cancel()
+			}
 		}
 		s.remote = &historyFind{
 			session:    m.SessionID,
@@ -221,8 +233,21 @@ func (v *View) refreshHistoryFind(c *n.Context) bool {
 	if !r.loading && !r.done && r.error == "" && m.Connected {
 		if !r.queryAt.IsZero() {
 			if remaining := remoteFindDebounce - v.frameTime.Sub(r.queryAt); remaining > 0 {
-				c.After(remaining)
+				if r.debounceCancel == nil {
+					r.debounceCancel = c.After(remaining, func() {
+						r.debounceCancel = nil
+						if s.remote == r && !r.loading && !r.done && r.error == "" && v.Model.Connected {
+							r.queryAt = time.Time{}
+							v.readHistoryMatches(r)
+							v.bump(v.signals().findRev)
+						}
+					})
+				}
 			} else {
+				if r.debounceCancel != nil {
+					r.debounceCancel()
+					r.debounceCancel = nil
+				}
 				r.queryAt = time.Time{}
 				v.readHistoryMatches(r)
 			}

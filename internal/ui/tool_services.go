@@ -3,13 +3,15 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
+	"time"
+
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
-	"slices"
-	"strconv"
-	"time"
 )
 
 type toolServiceLoad uint8
@@ -56,6 +58,7 @@ func (v *View) toolServicesFor(key, id string, e *deviceAgentEditor) *toolServic
 	u.editor = e
 	return u
 }
+
 func (v *View) toolServiceCurrent(u *toolServicesUI) bool {
 	if v.toolServices[u.device+"/"+u.harness] != u || v.signInDevice(u.key) != u.device {
 		return false
@@ -66,6 +69,7 @@ func (v *View) toolServiceCurrent(u *toolServicesUI) bool {
 	}
 	return v.deviceState(u.key).ConnectionEpoch == u.epoch
 }
+
 func toolServiceConfiguration(e *deviceAgentEditor, id string) (string, domain.RuntimeOptions) {
 	if e != nil {
 		for _, info := range e.catalog {
@@ -76,11 +80,13 @@ func toolServiceConfiguration(e *deviceAgentEditor, id string) (string, domain.R
 	}
 	return "", domain.RuntimeOptions{}
 }
+
 func toolServiceDraftCurrent(e *deviceAgentEditor, id string) bool {
 	options, err := e.draft.options()
 	path, accepted := toolServiceConfiguration(e, id)
 	return err == nil && e.openID == id && e.path == path && runtimeOptionsEqual(options, accepted)
 }
+
 func (v *View) toolServiceVisible(u *toolServicesUI) bool {
 	if !v.toolServiceCurrent(u) || u.editor == nil || !toolServiceDraftCurrent(u.editor, u.harness) {
 		return false
@@ -90,14 +96,15 @@ func (v *View) toolServiceVisible(u *toolServicesUI) bool {
 	}
 	return v.devices && v.deviceSelected == u.key && u.editor.pageID == u.harness && u.editor.tab == "MCP"
 }
+
 func (v *View) toolServiceJob(u *toolServicesUI, method string, in protocol.ToolServiceInput, apply func(*app.Model, json.RawMessage, error)) bool {
 	if v.Controller == nil {
 		return false
 	}
 	job := app.Job{ConnectionID: u.key, Method: method, Input: in, Apply: apply}
-
 	return v.do(job)
 }
+
 func (v *View) queryToolServices(u *toolServicesUI, refresh bool) {
 	if u.phase == toolServiceLoading || v.Controller == nil {
 		return
@@ -116,6 +123,7 @@ func (v *View) queryToolServices(u *toolServicesUI, refresh bool) {
 		u.message = checkMessage
 	}
 	u.reload = false
+	v.bump(v.signals().toolsRev)
 	method := "runtime.tools.list"
 	if refresh {
 		method = "runtime.tools.refresh"
@@ -130,6 +138,7 @@ func (v *View) queryToolServices(u *toolServicesUI, refresh bool) {
 			if u.saved {
 				u.message = checkFailure
 			}
+			v.bump(v.signals().toolsRev)
 			return
 		}
 		var result domain.ToolServiceCatalog
@@ -139,6 +148,7 @@ func (v *View) queryToolServices(u *toolServicesUI, refresh bool) {
 			if u.saved {
 				u.message = checkFailure
 			}
+			v.bump(v.signals().toolsRev)
 			return
 		}
 		u.catalog = result
@@ -154,14 +164,17 @@ func (v *View) queryToolServices(u *toolServicesUI, refresh bool) {
 		if result.Authorization != nil && result.Authorization.HarnessID == u.harness {
 			v.applyToolAuthorization(u, *result.Authorization)
 		}
+		v.bump(v.signals().toolsRev)
 	}) {
 		u.phase = toolServiceLoadFailed
 		u.message = "设备操作繁忙，请重试"
 		if u.saved {
 			u.message = checkFailure
 		}
+		v.bump(v.signals().toolsRev)
 	}
 }
+
 func (v *View) applyToolAuthorization(u *toolServicesUI, status domain.ToolServiceAuthorization) {
 	wasActive := u.authorization != nil && u.authorization.Phase.Active()
 	u.authorization = &status
@@ -171,7 +184,9 @@ func (v *View) applyToolAuthorization(u *toolServicesUI, status domain.ToolServi
 	if !status.Phase.Active() {
 		u.autoOpen = false
 	}
+	v.bump(v.signals().toolsRev)
 }
+
 func (v *View) startToolAuthorization(u *toolServicesUI, service domain.ToolService) {
 	if u.authorization != nil && u.authorization.Phase.Active() || u.authPending {
 		return
@@ -179,8 +194,10 @@ func (v *View) startToolAuthorization(u *toolServicesUI, service domain.ToolServ
 	status := domain.ToolServiceAuthorization{ID: domain.NewID(), HarnessID: u.harness, ServiceID: service.ID, Phase: domain.SignInStarting}
 	u.authorization = &status
 	u.autoOpen = true
+	v.bump(v.signals().toolsRev)
 	v.sendToolAuthorization(u, "start")
 }
+
 func (v *View) sendToolAuthorization(u *toolServicesUI, action string) {
 	if u.authPending || u.authorization == nil {
 		return
@@ -188,10 +205,16 @@ func (v *View) sendToolAuthorization(u *toolServicesUI, action string) {
 	u.authPending = true
 	expected := *u.authorization
 	in := protocol.ToolServiceInput{ID: expected.ID, HarnessID: u.harness, ServiceID: expected.ServiceID}
+	v.bump(v.signals().toolsRev)
 	if !v.toolServiceJob(u, "runtime.tools.auth."+action, in, func(_ *app.Model, b json.RawMessage, err error) {
 		u.authPending = false
-		u.next = v.frameTime.Add(time.Second)
+		now := v.frameTime
+		if c := n.Current(); c != nil {
+			now = c.Now()
+		}
+		u.next = now.Add(time.Second)
 		if !v.toolServiceCurrent(u) || u.authorization == nil || u.authorization.ID != expected.ID {
+			v.bump(v.signals().toolsRev)
 			return
 		}
 		if err != nil {
@@ -201,10 +224,12 @@ func (v *View) sendToolAuthorization(u *toolServicesUI, action string) {
 				u.authorization.Phase = domain.SignInFailed
 				u.authorization.Message = remote.Message
 			}
+			v.bump(v.signals().toolsRev)
 			return
 		}
 		var status domain.ToolServiceAuthorization
 		if json.Unmarshal(b, &status) != nil || status.ID != expected.ID || status.HarnessID != u.harness || status.ServiceID != expected.ServiceID {
+			v.bump(v.signals().toolsRev)
 			return
 		}
 		v.applyToolAuthorization(u, status)
@@ -212,9 +237,16 @@ func (v *View) sendToolAuthorization(u *toolServicesUI, action string) {
 		u.authPending = false
 		u.authorization.Phase = domain.SignInFailed
 		u.authorization.Message = "设备操作繁忙，请重试"
+		v.bump(v.signals().toolsRev)
 	}
 }
-func (v *View) syncToolServiceAuthorizations(c *n.Context) {
+
+func (v *View) syncToolServiceAuthorizations() {
+	c := n.Current()
+	now := time.Now()
+	if c != nil {
+		now = c.Now()
+	}
 	for _, u := range v.toolServices {
 		if !v.toolServiceCurrent(u) {
 			continue
@@ -225,12 +257,18 @@ func (v *View) syncToolServiceAuthorizations(c *n.Context) {
 				u.autoOpen = false
 				if openToolServiceLink(status.Challenge.URL) != nil {
 					status.Message = "无法打开浏览器，可再次打开授权页"
+					v.bump(v.signals().toolsRev)
 				}
 			}
 			connected := v.deviceState(u.key).Connected
 			if !u.authPending && connected {
-				if c.Now().Before(u.next) {
-					c.After(u.next.Sub(c.Now()))
+				if now.Before(u.next) {
+					if c != nil {
+						c.After(u.next.Sub(now), func() {
+							v.syncToolServiceAuthorizations()
+							v.bump(v.signals().toolsRev)
+						})
+					}
 				} else {
 					v.sendToolAuthorization(u, "status")
 				}
@@ -241,6 +279,7 @@ func (v *View) syncToolServiceAuthorizations(c *n.Context) {
 		}
 	}
 }
+
 func toolServiceLabel(service domain.ToolService) string {
 	switch service.State {
 	case domain.ToolServiceConnecting:
@@ -260,30 +299,45 @@ func toolServiceLabel(service domain.ToolService) string {
 		return "待检查"
 	}
 }
-func (v *View) agentToolServices(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+
+func (v *View) agentToolServices(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
 	u := v.toolServicesFor(key, info.ID, e)
-	valid := toolServiceDraftCurrent(e, info.ID)
-	if valid && u.phase == toolServiceIdle {
+	if toolServiceDraftCurrent(e, info.ID) && u.phase == toolServiceIdle {
 		v.queryToolServices(u, false)
 	}
-	if !valid {
-		n.Text(c, "保存配置后查看 MCP 服务").FontSize(12).FixedLineHeight(20).PaddingX(configurationHoverInset).TextColor(t.TextMuted)
-		return
-	}
-	n.Column(c.Key("tool-services")).FillWidth().FillHeight().Grow(1).Children(func() {
-		page, index := "list", 0
-		if u.draft != nil {
-			page, index = "editor", 1
+	n.Effect(func() {
+		v.signals().toolsRev.Get()
+		v.signals().devicesRev.Get()
+		if toolServiceDraftCurrent(e, info.ID) && u.phase == toolServiceIdle {
+			v.queryToolServices(u, false)
 		}
-		configurationTabPanel(c.Key("service-page"), page, index, configurationPanelFill, func() {
-			n.Column(c).FillWidth().FillHeight().Grow(1).PaddingX(configurationHoverInset).Children(func() {
+	})
+
+	n.Show(func() bool {
+		v.signals().toolsRev.Get()
+		v.signals().devicesRev.Get()
+		return toolServiceDraftCurrent(e, info.ID)
+	}, func() {
+		n.Column().Key("tool-services").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
+			selectedPage := func() (string, int) {
+				v.signals().toolsRev.Get()
 				if u.draft != nil {
-					v.toolConfigurationEditor(c, t, u, disabled)
-					return
+					return "editor", 1
 				}
-				v.toolServiceList(c, t, u, disabled)
-			})
-		}, false)
+				return "list", 0
+			}
+			configurationTabPanel(selectedPage, configurationPanelFill, func(page string) {
+				n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.Padding(0, configurationHoverInset, 0, configurationHoverInset)).Children(func() {
+					if page == "editor" {
+						v.toolConfigurationEditor(t, u, disabled)
+						return
+					}
+					v.toolServiceList(t, u, disabled)
+				})
+			}, false).Key("tool-services-panel:" + u.device + ":" + u.harness)
+		})
+	}, func() {
+		n.Text("保存配置后查看 MCP 服务").Style(s.FontSize(12), s.FixedLineHeight(20), s.Padding(0, configurationHoverInset, 0, configurationHoverInset), s.TextColor(s.Palette.TextMuted))
 	})
 }
 

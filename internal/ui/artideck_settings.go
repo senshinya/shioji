@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/protocol"
@@ -13,7 +14,7 @@ import (
 )
 
 var (
-	artideckTabIcon        = svg("M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z")
+	artideckTabIcon          = svg("M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z")
 	artideckDocIcon          = svg("M5 3h7l4 4v10H5zM12 3v4h4M8 10h6M8 13.5h4")
 	artideckWhiteboardIcon   = svg("M3 4h14v10H3zM7 18l3-4 3 4M6.5 8.5h3v2.5h-3zM11.5 9.5h2.5")
 	artideckVerifyIcon       = svg("M10 2.5l6 2.5v4.5c0 3.7-2.6 6.8-6 8-3.4-1.2-6-4.3-6-8V5zM7.5 10l1.8 1.8 3.5-3.6")
@@ -21,6 +22,8 @@ var (
 )
 
 type artideckDeviceState struct {
+	rev        *n.Signal[uint64]
+	modeSig    *n.Signal[string]
 	epoch      string
 	loaded     bool
 	fullLoaded bool
@@ -36,6 +39,39 @@ type artideckDeviceState struct {
 	diagOpen   bool
 	logOpen    bool
 	proxyPort  int
+}
+
+func (st *artideckDeviceState) signal() *n.Signal[uint64] {
+	if st.rev == nil {
+		st.rev = n.NewSignal(uint64(0))
+	}
+	return st.rev
+}
+
+func (st *artideckDeviceState) modeSignal() *n.Signal[string] {
+	if st.modeSig == nil {
+		if st.mode == "" {
+			st.mode = "artifacts"
+		}
+		st.modeSig = n.NewSignal(st.mode)
+	}
+	return st.modeSig
+}
+
+func (st *artideckDeviceState) bump() {
+	if st.modeSig != nil && st.mode != "" && st.modeSig.Peek() != st.mode {
+		st.modeSig.Set(st.mode)
+	}
+	sig := st.signal()
+	sig.Set(sig.Peek() + 1)
+}
+
+func (v *View) bumpArtideckDevice(st *artideckDeviceState) {
+	if st != nil {
+		st.bump()
+	}
+	root := v.splitRoot()
+	root.bump(root.signals().artideckRev, root.signals().devicesRev, root.signals().welcomeRev)
 }
 
 func (v *View) artideckDeviceFor(key string) *artideckDeviceState {
@@ -98,6 +134,7 @@ func (v *View) refreshArtideckStatusMode(key string, quick bool) {
 	epoch := ds.ConnectionEpoch
 	st.loading = true
 	st.error = ""
+	v.bumpArtideckDevice(st)
 	var input any
 	if quick {
 		input = protocol.ArtideckStatusQuery{Quick: true}
@@ -113,6 +150,7 @@ func (v *View) refreshArtideckStatusMode(key string, quick bool) {
 			st.loading = false
 			if err != nil {
 				st.error = err.Error()
+				v.bumpArtideckDevice(st)
 				return
 			}
 			var res protocol.ArtideckStatus
@@ -135,9 +173,11 @@ func (v *View) refreshArtideckStatusMode(key string, quick bool) {
 					st.status.CloudOrigin = res.CloudOrigin
 				}
 			}
+			v.bumpArtideckDevice(st)
 		},
 	}) {
 		st.loading = false
+		v.bumpArtideckDevice(st)
 	}
 }
 
@@ -170,6 +210,7 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 	if mode != "full" {
 		mode = "artifacts"
 	}
+	v.bumpArtideckDevice(st)
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "artideck.install",
@@ -198,6 +239,7 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 					st.error = res.Error
 				}
 				st.logOpen = st.installLog != ""
+				v.bumpArtideckDevice(st)
 				return
 			}
 			if update {
@@ -208,6 +250,7 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 			if res.Warning != "" {
 				st.notice += "（" + res.Warning + "）"
 			}
+			v.bumpArtideckDevice(st)
 			if onDone != nil {
 				onDone()
 			}
@@ -215,6 +258,7 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 	}) {
 		st.installing = false
 		st.error = "设备操作繁忙，请重试"
+		v.bumpArtideckDevice(st)
 	}
 }
 
@@ -227,6 +271,7 @@ func (v *View) restartArtideckHub(key string, restart bool) {
 	epoch := ds.ConnectionEpoch
 	st.busy = true
 	st.error = ""
+	v.bumpArtideckDevice(st)
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "$artideck.open",
@@ -242,6 +287,7 @@ func (v *View) restartArtideckHub(key string, restart bool) {
 			st.busy = false
 			if err != nil {
 				st.error = err.Error()
+				v.bumpArtideckDevice(st)
 				return
 			}
 			var res app.ArtideckOpenResult
@@ -253,10 +299,12 @@ func (v *View) restartArtideckHub(key string, restart bool) {
 					st.status.HubVersion = res.Version
 				}
 			}
+			v.bumpArtideckDevice(st)
 		},
 	}) {
 		st.busy = false
 		st.error = "设备操作繁忙，请重试"
+		v.bumpArtideckDevice(st)
 	}
 }
 
@@ -269,6 +317,7 @@ func (v *View) setArtideckAutoPublish(key string, on bool) {
 	epoch := ds.ConnectionEpoch
 	st.busy = true
 	st.error = ""
+	v.bumpArtideckDevice(st)
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "artideck.config",
@@ -280,6 +329,7 @@ func (v *View) setArtideckAutoPublish(key string, on bool) {
 			st.busy = false
 			if err != nil {
 				st.error = err.Error()
+				v.bumpArtideckDevice(st)
 				return
 			}
 			var res protocol.ArtideckStatus
@@ -288,9 +338,11 @@ func (v *View) setArtideckAutoPublish(key string, on bool) {
 				st.fullLoaded = true
 				st.status = res
 			}
+			v.bumpArtideckDevice(st)
 		},
 	}) {
 		st.busy = false
+		v.bumpArtideckDevice(st)
 	}
 }
 
@@ -308,175 +360,194 @@ func (v *View) connectionDeviceID(key string) string {
 
 // deviceArtideckTabAction renders the right-aligned action in the Device Details
 // tab bar, matching sibling tabs (设备设置 / Profile / 工作区 / Team Skills).
-func (v *View) deviceArtideckTabAction(c *n.Context, key string, state *app.DeviceState) {
+func (v *View) deviceArtideckTabAction(key string, state *app.DeviceState) {
+	c := n.Current()
 	ad := v.ensureArtideckFullStatusLoaded(key)
-	if ad.status.Installed || !ad.fullLoaded {
-		label := "重新检测"
-		if ad.loading {
-			label = "检测中…"
-		}
-		if deviceTabAction(c.Key("recheck-artideck"), label).Disabled(!state.Connected || ad.loading || ad.installing).Clicked() {
-			v.refreshArtideckStatus(key)
-		}
-		return
-	}
-	if deviceTabAction(c.Key("copy-artideck-cmd"), "复制命令").Disabled(ad.status.InstallTargets == nil).Clicked() {
-		c.WriteClipboard(artideckInstallCommand(ad.mode, ad.status.InstallTargets))
-		ad.notice = "已复制安装命令"
-	}
-}
-
-// deviceArtideck renders the Device Details -> Artideck tab with the same
-// flat 40-DIP row rhythm and minimal dividers used across sibling tabs.
-func (v *View) deviceArtideck(c *n.Context, t *n.Theme, key string, state *app.DeviceState) {
-	ad := v.ensureArtideckFullStatusLoaded(key)
-	n.Column(c.Key("device-artideck:" + key)).FillWidth().Gap(0).Label("设备 Artideck 设置").Children(func() {
-		if ad.error != "" {
-			action := ""
-			var onAction func()
-			if !ad.fullLoaded && state.Connected && !ad.loading {
-				action = "重新检测"
-				onAction = func() { v.refreshArtideckStatus(key) }
+	n.Dynamic(func() {
+		ad.signal().Get()
+		if ad.status.Installed || !ad.fullLoaded {
+			label := "重新检测"
+			if ad.loading {
+				label = "检测中…"
 			}
-			n.Column(c).FillWidth().Padding(0, 0, 12).Children(func() {
-				configurationInlineError(c.Key("artideck-error"), "", ad.error, action, onAction)
-			})
-		}
-
-		if ad.loading && !ad.fullLoaded {
-			n.Row(c).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Center).Children(func() {
-				n.Text(c, "正在检测 Artideck 状态…").FontSize(12).TextColor(t.TextMuted)
+			deviceTabAction(label).Key("artideck-redetect").Disabled(!state.Connected || ad.loading || ad.installing).OnClick(func() {
+				v.refreshArtideckStatus(key)
 			})
 			return
 		}
-
-		if !ad.fullLoaded {
-			return
-		}
-
-		if !ad.status.Installed {
-			v.deviceArtideckUninstalled(c, t, key, state, ad)
-			return
-		}
-
-		// Installed state: 5 concise single-line rows, zero per-row dividers,
-		// followed by 1 hairline divider and the collapsible tunnel diagnostics.
-		versionText := ad.status.CLIVersion
-		if versionText == "" {
-			versionText = "已安装"
-		} else if !strings.HasPrefix(versionText, "v") {
-			versionText = "v" + versionText
-		}
-		deviceConfigRow(c, "版本", func() {
-			n.Row(c).FillWidth().Justify(n.End).AlignItems(n.Center).Gap(12).Children(func() {
-				n.Text(c, versionText).FontSize(12).FixedLineHeight(20).Selectable()
-				act := "检查更新"
-				if ad.installing {
-					act = "更新中…"
-				}
-				if configurationAction(c.Key("update-artideck"), act).MarginEnd(-configurationHoverInset).Disabled(!state.Connected || ad.installing || ad.busy).Clicked() {
-					v.installArtideck(key, true, nil)
-				}
-			})
-		})
-
-		deviceConfigRow(c, "本地服务", func() {
-			n.Row(c).FillWidth().Justify(n.End).AlignItems(n.Center).Gap(12).Children(func() {
-				if ad.status.HubRunning {
-					n.Row(c).AlignItems(n.Baseline).Gap(6).Children(func() {
-						statusDot(c, "运行中", n.Font{Family: t.Font, Size: 12, Weight: 400}, t.Success, false)
-						n.Text(c, "运行中").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-					})
-					act := "重启"
-					if ad.busy {
-						act = "重启中…"
-					}
-					if configurationAction(c.Key("restart-hub"), act).MarginEnd(-configurationHoverInset).Disabled(!state.Connected || ad.busy).Clicked() {
-						v.restartArtideckHub(key, true)
-					}
-				} else {
-					n.Text(c, "未启动").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-					act := "启动"
-					if ad.busy {
-						act = "启动中…"
-					}
-					if configurationAction(c.Key("start-hub"), act).MarginEnd(-configurationHoverInset).Disabled(!state.Connected || ad.busy).Clicked() {
-						v.restartArtideckHub(key, false)
-					}
-				}
-			})
-		})
-
-		deviceConfigRow(c, "无头检查", func() {
-			n.Row(c).FillWidth().Justify(n.End).AlignItems(n.Center).Gap(12).Children(func() {
-				if ad.status.AgentBrowser {
-					n.Text(c, "agent-browser 已就绪").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-				} else {
-					n.Text(c, "未安装 agent-browser").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-					if configurationAction(c.Key("copy-browser-cmd"), "复制安装命令").MarginEnd(-configurationHoverInset).Clicked() {
-						c.WriteClipboard("npm i -g agent-browser && agent-browser install")
-						ad.notice = "已复制 agent-browser 安装命令"
-					}
-				}
-			})
-		})
-
-		autoPub := ad.status.AutoPublish
-		deviceConfigRow(c, "自动发布到 Cloud", func() {
-			n.Row(c).FillWidth().Justify(n.End).AlignItems(n.Center).Children(func() {
-				sw := confirmedConfigurationSwitch(c.Key("artideck-autopublish"), &autoPub, ad.status.AutoPublish).Label("自动发布到 Artideck Cloud").Disabled(!state.Connected || ad.busy)
-				if sw.Changed() {
-					v.setArtideckAutoPublish(key, autoPub)
-				}
-			})
-		})
-
-		if ad.notice != "" {
-			n.Row(c).FillWidth().Padding(4, 0, 8).Children(func() {
-				n.Text(c, ad.notice).FontSize(12).TextColor(t.TextMuted)
-			})
-		}
-
-		n.Column(c).FillWidth().Padding(8, 0, 4).Children(func() {
-			deviceDivider(c)
-		})
-
-		deviceDisclosure(c.Key("artideck-diag"), "隧道与诊断", &ad.diagOpen, func() {
-			if ad.proxyPort > 0 && ad.status.HubPort > 0 {
-				deviceMeta(c, "本机环回代理", fmt.Sprintf("127.0.0.1:%d → 127.0.0.1:%d", ad.proxyPort, ad.status.HubPort))
-			} else if ad.status.HubPort > 0 {
-				deviceMeta(c, "远端 Hub 端口", fmt.Sprintf("127.0.0.1:%d（打开产物时自动建隧道）", ad.status.HubPort))
-			}
-			if ad.status.CLIPath != "" {
-				deviceMeta(c, "CLI 路径", ad.status.CLIPath)
-			}
-			if ad.status.NodeVersion != "" {
-				deviceMeta(c, "Node.js", ad.status.NodeVersion)
-			}
+		deviceTabAction("复制命令").Key("artideck-copy-cmd").Disabled(ad.status.InstallTargets == nil).OnClick(func() {
+			c.WriteClipboard(artideckInstallCommand(ad.mode, ad.status.InstallTargets))
+			ad.notice = "已复制安装命令"
+			v.bumpArtideckDevice(ad)
 		})
 	})
 }
 
-func (v *View) deviceArtideckUninstalled(c *n.Context, t *n.Theme, key string, state *app.DeviceState, ad *artideckDeviceState) {
+// deviceArtideck renders the Device Details -> Artideck tab with the same
+// flat 40-DIP row rhythm and minimal dividers used across sibling tabs.
+func (v *View) deviceArtideck(t *n.Theme, key string, state *app.DeviceState) {
+	c := n.Current()
+	ad := v.ensureArtideckFullStatusLoaded(key)
+	n.Column().Key("device-artideck:"+key).Style(s.Width(s.Fill), s.Gap(0)).Label("设备 Artideck 设置").Children(func() {
+		n.Dynamic(func() {
+			ad.signal().Get()
+			if ad.error != "" {
+				var trailing func()
+				if !ad.fullLoaded && state.Connected && !ad.loading {
+					trailing = func() {
+						configurationAction("重新检测").OnClick(func() {
+							v.refreshArtideckStatus(key)
+						})
+					}
+				}
+				n.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 12)).Children(func() {
+					configurationInlineError("", ad.error, "", trailing)
+				})
+			}
+
+			if ad.loading && !ad.fullLoaded {
+				n.Row().Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Align(s.Center)).Children(func() {
+					n.Text("正在检测 Artideck 状态…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				})
+				return
+			}
+
+			if !ad.fullLoaded {
+				return
+			}
+
+			if !ad.status.Installed {
+				v.deviceArtideckUninstalled(t, key, state, ad)
+				return
+			}
+
+			// Installed state: 5 concise single-line rows, zero per-row dividers,
+			// followed by 1 hairline divider and the collapsible tunnel diagnostics.
+			versionText := ad.status.CLIVersion
+			if versionText == "" {
+				versionText = "已安装"
+			} else if !strings.HasPrefix(versionText, "v") {
+				versionText = "v" + versionText
+			}
+			deviceConfigRow("版本", func() {
+				n.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(12)).Children(func() {
+					n.Text(versionText).Style(s.FontSize(12), s.FixedLineHeight(20)).Selectable()
+					act := "检查更新"
+					if ad.installing {
+						act = "更新中…"
+					}
+					configurationAction(act).Key("artideck-update").Style(s.MarginEnd(-configurationHoverInset)).Disabled(!state.Connected || ad.installing || ad.busy).OnClick(func() {
+						v.installArtideck(key, true, nil)
+					})
+				})
+			})
+
+			deviceConfigRow("本地服务", func() {
+				n.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(12)).Children(func() {
+					if ad.status.HubRunning {
+						n.Row().Style(s.Align(s.Baseline), s.Gap(6)).Children(func() {
+							statusDot("运行中", n.Font{Family: t.Font, Size: 12, Weight: 400}, s.Palette.Success, false)
+							n.Text("运行中").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+						})
+						act := "重启"
+						if ad.busy {
+							act = "重启中…"
+						}
+						configurationAction(act).Key("artideck-restart").Style(s.MarginEnd(-configurationHoverInset)).Disabled(!state.Connected || ad.busy).OnClick(func() {
+							v.restartArtideckHub(key, true)
+						})
+					} else {
+						n.Text("未启动").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+						act := "启动"
+						if ad.busy {
+							act = "启动中…"
+						}
+						configurationAction(act).Key("artideck-start").Style(s.MarginEnd(-configurationHoverInset)).Disabled(!state.Connected || ad.busy).OnClick(func() {
+							v.restartArtideckHub(key, false)
+						})
+					}
+				})
+			})
+
+			deviceConfigRow("无头检查", func() {
+				n.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(12)).Children(func() {
+					if ad.status.AgentBrowser {
+						n.Text("agent-browser 已就绪").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+					} else {
+						n.Text("未安装 agent-browser").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+						configurationAction("复制安装命令").Key("artideck-copy-ab").Style(s.MarginEnd(-configurationHoverInset)).OnClick(func() {
+							c.WriteClipboard("npm i -g agent-browser && agent-browser install")
+							ad.notice = "已复制 agent-browser 安装命令"
+							v.bumpArtideckDevice(ad)
+						})
+					}
+				})
+			})
+
+			autoPubSig := n.NewSignal(ad.status.AutoPublish)
+			deviceConfigRow("自动发布到 Cloud", func() {
+				n.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+					sw := confirmedConfigurationSwitch(autoPubSig, func() bool {
+						ad.signal().Get()
+						return ad.status.AutoPublish
+					}).Key("artideck-auto-publish").Label("自动发布到 Artideck Cloud").Disabled(!state.Connected || ad.busy)
+					sw.OnChange(func() {
+						v.setArtideckAutoPublish(key, autoPubSig.Peek())
+					})
+				})
+			})
+
+			if ad.notice != "" {
+				n.Row().Style(s.Width(s.Fill), s.Padding(4, 0, 8)).Children(func() {
+					n.Text(ad.notice).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				})
+			}
+
+			n.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 4)).Children(func() {
+				deviceDivider()
+			})
+
+			deviceDisclosure("隧道与诊断", &ad.diagOpen, func() {
+				if ad.proxyPort > 0 && ad.status.HubPort > 0 {
+					deviceMeta("本机环回代理", fmt.Sprintf("127.0.0.1:%d → 127.0.0.1:%d", ad.proxyPort, ad.status.HubPort))
+				} else if ad.status.HubPort > 0 {
+					deviceMeta("远端 Hub 端口", fmt.Sprintf("127.0.0.1:%d（打开产物时自动建隧道）", ad.status.HubPort))
+				}
+				if ad.status.CLIPath != "" {
+					deviceMeta("CLI 路径", ad.status.CLIPath)
+				}
+				if ad.status.NodeVersion != "" {
+					deviceMeta("Node.js", ad.status.NodeVersion)
+				}
+			})
+		})
+	})
+}
+
+func (v *View) deviceArtideckUninstalled(t *n.Theme, key string, state *app.DeviceState, ad *artideckDeviceState) {
 	// Concise flat rows matching Shioji sibling tabs, with only 1 divider before status/log.
-	n.Row(c.Key("artideck-uninstalled-head")).FillWidth().MinHeight(configurationRowHeight).PaddingY(6).Gap(16).AlignItems(n.Center).Children(func() {
-		n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			n.Text(c, "尚未安装 Artideck").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine)
-			n.Text(c, "建议安装以开启端内画板、设计文档与验收能力，仅在本地运行。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+	n.Row().Key("artideck-uninstalled-head").Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Padding(6, 0, 6, 0), s.Gap(16), s.Align(s.Center)).Children(func() {
+		n.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			n.Text("尚未安装 Artideck").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine))
+			n.Text("建议安装以开启端内画板、设计文档与验收能力，仅在本地运行。").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 		})
 		btnLabel := "一键安装"
 		if ad.installing {
 			btnLabel = "安装中…"
 		}
-		if n.PrimaryButton(c.Key("install-artideck"), btnLabel).Height(configurationControlHeight).PaddingX(12).Radius(6).FontSize(12).Disabled(!state.Connected || ad.installing || (ad.loaded && ad.status.NodeVersion != "" && !ad.status.NodeOK)).Clicked() {
+		n.PrimaryButton(btnLabel).Key("install-artideck").Style(s.Height(configurationControlHeight), s.Padding(0, 12, 0, 12), s.Radius(6), s.FontSize(12)).Disabled(!state.Connected || ad.installing || (ad.loaded && ad.status.NodeVersion != "" && !ad.status.NodeOK)).OnClick(func() {
 			v.installArtideck(key, false, nil)
-		}
+		})
 	})
 
-	deviceConfigRow(c, "安装模式", func() {
-		n.Row(c).FillWidth().Justify(n.End).AlignItems(n.Center).Children(func() {
-			n.Column(c).Width(200).Children(func() {
-				ad.mode = configurationTabs(c.Key("artideck-mode"), ad.mode, []configurationTabItem{
+	modeSig := ad.modeSignal()
+	n.Watch(modeSig.Get, func(mode, _ string) {
+		ad.mode = mode
+	})
+	deviceConfigRow("安装模式", func() {
+		n.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+			n.Column().Style(s.Width(200)).Children(func() {
+				configurationTabs(modeSig, []configurationTabItem{
 					{ID: "artifacts", Label: "仅 Artifacts"},
 					{ID: "full", Label: "完整工作流"},
 				}, configurationSegmented, ad.installing)
@@ -485,45 +556,45 @@ func (v *View) deviceArtideckUninstalled(c *n.Context, t *n.Theme, key string, s
 	})
 
 	envSummary := app.ArtideckInstallEnvironment(ad.status, ad.loaded)
-	configurationFormRow(c, "运行环境", configurationDeviceForm, func() {
-		n.Text(c, envSummary).FillWidth().PaddingY(4).FontSize(12).FixedLineHeight(20).TextAlign(n.End).Selectable()
+	configurationFormRow("运行环境", configurationDeviceForm, func() {
+		n.Text(envSummary).Style(s.Width(s.Fill), s.Padding(4, 0, 4, 0), s.FontSize(12), s.FixedLineHeight(20), s.TextAlign(s.End)).Selectable()
 	}, true)
 
 	if ad.installing || ad.notice != "" || ad.installLog != "" {
-		n.Column(c).FillWidth().Padding(8, 0, 4).Children(func() {
-			deviceDivider(c)
+		n.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 4)).Children(func() {
+			deviceDivider()
 		})
 		if ad.installing {
-			n.Row(c).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Baseline).Gap(8).Children(func() {
-				statusDot(c, "正在目标设备上安装", n.Font{Family: t.Font, Size: 12, Weight: 400}, t.Success, true)
-				n.Text(c, "正在目标设备上安装 Artideck…").FontSize(12).TextColor(t.TextMuted)
+			n.Row().Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Align(s.Baseline), s.Gap(8)).Children(func() {
+				statusDot("正在目标设备上安装", n.Font{Family: t.Font, Size: 12, Weight: 400}, s.Palette.Success, true)
+				n.Text("正在目标设备上安装 Artideck…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 		} else if ad.notice != "" {
-			n.Row(c).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Center).Children(func() {
-				n.Text(c, ad.notice).FontSize(12).TextColor(t.TextMuted)
+			n.Row().Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Align(s.Center)).Children(func() {
+				n.Text(ad.notice).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 		}
 		if ad.installLog != "" {
-			deviceDisclosure(c.Key("artideck-install-log"), "安装日志", &ad.logOpen, func() {
-				n.Text(c, ad.installLog).FillWidth().FontSize(11).Font(v.Model.Preferences.CodeFont).TextColor(t.TextMuted).Selectable()
+			deviceDisclosure("安装日志", &ad.logOpen, func() {
+				n.Text(ad.installLog).Style(s.Width(s.Fill), s.FontSize(11), s.Font(v.Model.Preferences.CodeFont), s.TextColor(s.Palette.TextMuted)).Selectable()
 			})
 		}
 	}
 }
 
-type welcomeArtideckCarouselState struct {
-	index       int
-	lastAdvance time.Time
-	initialized bool
-}
+var (
+	colorArtideckCarouselBg  = s.LightDark(s.Hex("#f7f7f7"), s.Hex("#141414"))
+	colorArtideckCarouselBtn = s.LightDark(s.Hex("#ffffff").Alpha(.88), s.Hex("#1a1a1a").Alpha(.88))
+)
 
 // welcomeArtideck renders Welcome flow Step 3: official Artideck showcase
 // image carousel, install mode selection, and one-click install / skip footer.
-func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
+func (v *View) welcomeArtideck(t *n.Theme, f *welcomeFlow) {
+	c := n.Current()
 	ad := v.ensureArtideckFullStatusLoaded(f.key)
-	v.welcomeHeading(c, t, "接入 Artideck 交互画板", f.key, false)
-	n.Text(c, "让 Agent 把方案画出来，而不是堆成大段 Markdown。直接在端内点选、批注、共绘并验收，所有反馈自动回流会话。").
-		FillWidth().FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted).Margin(0, 0, 14)
+	v.welcomeHeading(t, "接入 Artideck 交互画板", f.key, false)
+	n.Text("让 Agent 把方案画出来，而不是堆成大段 Markdown。直接在端内点选、批注、共绘并验收，所有反馈自动回流会话。").
+		Style(s.Width(s.Fill), s.FontSize(13), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.Margin(0, 0, 14))
 
 	slides := []struct {
 		id, short, title, desc string
@@ -538,170 +609,205 @@ func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
 		{id: "verify", short: "验收", title: "Verify · 实机对照与裁决", desc: "设计基准与实机截图、命令输出证据并排核对，一键 Pass / Reject。"},
 	}
 
-	carouselBox := n.Column(c.Key("welcome-artideck-carousel")).FillWidth().Radius(10).
-		Background(t.Surface).Border(1, t.Border).Clip().Margin(0, 0, 14)
-	car := n.Local(carouselBox, "carousel-state", func() welcomeArtideckCarouselState {
-		return welcomeArtideckCarouselState{}
-	})
-	if !car.initialized {
-		car.initialized = true
-		car.lastAdvance = c.Now()
-	}
-
-	// Auto-advance every 4.5s unless hovered or Reduce Motion is enabled.
-	hovered := carouselBox.Hovered()
-	if !c.Preferences().ReduceMotion && !hovered {
-		const interval = 4500 * time.Millisecond
-		elapsed := c.Now().Sub(car.lastAdvance)
-		if elapsed >= interval {
-			car.index = (car.index + 1) % len(slides)
-			car.lastAdvance = c.Now()
-			c.After(interval)
-		} else {
-			c.After(interval - elapsed)
+	idxSig := n.NewSignal(0)
+	hoveredSig := n.NewSignal(false)
+	var cancelAuto func()
+	var scheduleAuto func(delay time.Duration)
+	scheduleAuto = func(delay time.Duration) {
+		if cancelAuto != nil {
+			cancelAuto()
+			cancelAuto = nil
 		}
+		if c.Preferences().ReduceMotion {
+			return
+		}
+		cancelAuto = c.After(delay, func() {
+			if !hoveredSig.Peek() && !c.Preferences().ReduceMotion {
+				idxSig.Set((idxSig.Peek() + 1) % len(slides))
+			}
+			scheduleAuto(4500 * time.Millisecond)
+		})
 	}
+	scheduleAuto(4500 * time.Millisecond)
+	n.OnCleanup(func() {
+		if cancelAuto != nil {
+			cancelAuto()
+		}
+	})
 
-	active := slides[car.index]
-	imgSurface := n.Hex("#f7f7f7")
-	if t.Dark {
-		imgSurface = n.Hex("#141414")
-	}
+	carouselBox := n.Column().Key("welcome-artideck-carousel").Style(
+		s.Width(s.Fill), s.Radius(10), s.Background(s.Palette.Surface),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip), s.Margin(0, 0, 14),
+	).OnHover(func(in bool) {
+		hoveredSig.Set(in)
+	})
 
 	carouselBox.Children(func() {
 		// Top image stage with smooth horizontal slide transition (260ms EaseOut).
-		n.Box(c.Key("carousel-stage")).FillWidth().Height(220).Background(imgSurface).Clip().Children(func() {
-			configurationTabPanel(c.Key("carousel-panel"), active.id, car.index, configurationPanelFill, func() {
-				if img := assets.ArtideckShowcaseImage(active.id, t.Dark); img != nil {
-					n.Image(c.Key("slide-img:"+active.id), img).Fill().Fit(n.Contain)
+		n.Box().Key("carousel-stage").Style(s.Width(s.Fill), s.Height(220), s.Background(colorArtideckCarouselBg), s.Overflow(s.Clip)).Children(func() {
+			configurationTabPanel(func() (string, int) {
+				idx := idxSig.Get()
+				return slides[idx].id, idx
+			}, configurationPanelFill, func(slideID string) {
+				if img := assets.ArtideckShowcaseImage(slideID, c.Theme().Dark); img != nil {
+					n.Image(func() n.ImageSource { return img }).Fit(n.Contain).Key("slide-img:"+slideID).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}
 			}, false)
 
 			// Subtle prev / next overlay buttons.
-			prevBtn := control(c.Key("carousel-prev"), 14).Absolute().Left(10).Top(96).Size(28, 28).Radius(14).
-				Background(t.Background.Alpha(.88)).Border(1, t.Border).AlignItems(n.Center).Justify(n.Center).Label("上一张")
+			prevBtn := control(14).Key("carousel-prev").Style(
+				s.Position(s.Absolute), s.Left(10), s.Top(96), s.Width(28), s.Height(28), s.Radius(14),
+				s.Background(colorArtideckCarouselBtn), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Align(s.Center), s.Justify(s.Center),
+			).Label("上一张")
 			prevBtn.Children(func() {
-				n.Icon(c, deviceBackIcon).Size(13, 13).TextColor(t.Text).Role(n.RoleNone)
+				n.Icon(deviceBackIcon).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text)).Role(n.RoleNone)
 			})
-			if prevBtn.Clicked() {
-				car.index = (car.index + len(slides) - 1) % len(slides)
-				car.lastAdvance = c.Now().Add(4 * time.Second)
-			}
+			prevBtn.OnClick(func() {
+				idxSig.Set((idxSig.Peek() + len(slides) - 1) % len(slides))
+				scheduleAuto(8500 * time.Millisecond)
+			})
 
-			nextBtn := control(c.Key("carousel-next"), 14).Absolute().Right(10).Top(96).Size(28, 28).Radius(14).
-				Background(t.Background.Alpha(.88)).Border(1, t.Border).AlignItems(n.Center).Justify(n.Center).Label("下一张")
+			nextBtn := control(14).Key("carousel-next").Style(
+				s.Position(s.Absolute), s.Right(10), s.Top(96), s.Width(28), s.Height(28), s.Radius(14),
+				s.Background(colorArtideckCarouselBtn), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				s.Align(s.Center), s.Justify(s.Center),
+			).Label("下一张")
 			nextBtn.Children(func() {
-				n.Icon(c, disclosureRight).Size(13, 13).TextColor(t.Text).Role(n.RoleNone)
+				n.Icon(disclosureRight).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text)).Role(n.RoleNone)
 			})
-			if nextBtn.Clicked() {
-				car.index = (car.index + 1) % len(slides)
-				car.lastAdvance = c.Now().Add(4 * time.Second)
-			}
+			nextBtn.OnClick(func() {
+				idxSig.Set((idxSig.Peek() + 1) % len(slides))
+				scheduleAuto(8500 * time.Millisecond)
+			})
 		})
 
 		// Caption + 8-component selector strip below image.
-		n.Column(c.Key("carousel-caption")).FillWidth().Padding(10, 14, 10).Gap(8).
-			BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			n.Row(c).FillWidth().AlignItems(n.Baseline).Justify(n.SpaceBetween).Gap(8).Children(func() {
-				n.Text(c.Key("slide-title"), active.title).FontSize(12).FontWeight(500).FixedLineHeight(18).SingleLine().
-					ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-				n.Text(c.Key("slide-counter"), fmt.Sprintf("%d / %d", car.index+1, len(slides))).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Shrink(0)
+		n.Column().Key("carousel-caption").Style(
+			s.Width(s.Fill), s.Gap(8), s.BorderColor(s.Palette.Border), s.BorderWidth(1, 0, 0, 0), s.Padding(10, 14, 10),
+		).Children(func() {
+			n.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				n.Text(func() string { return slides[idxSig.Get()].title }).Key("slide-title").Style(s.FontSize(12), s.FontWeight(500), s.FixedLineHeight(18), s.SingleLine(true)).
+					ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				n.Text(func() string { return fmt.Sprintf("%d / %d", idxSig.Get()+1, len(slides)) }).Key("slide-counter").Style(s.FontSize(11), s.FixedLineHeight(16), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			})
-			n.Text(c.Key("slide-desc"), active.desc).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").
-				ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			n.Row(c.Key("carousel-dots")).FillWidth().Gap(4).AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
+			n.Text(func() string { return slides[idxSig.Get()].desc }).Key("slide-desc").Style(s.FontSize(11), s.FixedLineHeight(16), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).
+				ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			n.Row().Key("carousel-dots").Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 				for i, sl := range slides {
 					i, sl := i, sl
-					btn := control(c.Key("dot:"+sl.id), 5).Height(22).Grow(1).AlignItems(n.Center).Justify(n.Center).Label("查看 " + sl.short).TextColor(t.TextMuted)
-					if i == car.index {
-						btn.Background(t.SurfacePressed).TextColor(t.Text)
-					}
+					btn := control(5).Key("carousel-dot:"+sl.id).Style(
+						s.Height(22), s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
+						s.TextColor(s.Palette.TextMuted),
+						s.Dynamic(func() s.Attr {
+							if idxSig.Get() == i {
+								return s.Of(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text))
+							}
+							return s.Of()
+						}),
+					).Label("查看 " + sl.short)
 					btn.Children(func() {
-						n.Text(c, sl.short).FontSize(11).FixedLineHeight(16).SingleLine()
+						n.Text(sl.short).Style(s.FontSize(11), s.FixedLineHeight(16), s.SingleLine(true))
 					})
-					if btn.Clicked() {
-						car.index = i
-						car.lastAdvance = c.Now().Add(4 * time.Second)
-					}
+					btn.OnClick(func() {
+						idxSig.Set(i)
+						scheduleAuto(8500 * time.Millisecond)
+					})
 				}
 			})
 		})
 	})
 
-	if ad.error != "" {
-		action := ""
-		var onAction func()
-		if !ad.fullLoaded && !ad.loading {
-			action = "重新检测"
-			onAction = func() { v.refreshArtideckStatus(f.key) }
-		}
-		n.Column(c).FillWidth().Padding(0, 0, 10).Children(func() {
-			configurationInlineError(c.Key("welcome-artideck-error"), "", ad.error, action, onAction)
-		})
-	}
-
-	// Clean divider-free flat rows matching Settings/Device rhythm.
-	if !ad.status.Installed {
-		n.Row(c.Key("welcome-artideck-mode")).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
-			n.Text(c, "安装模式").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine)
-			n.Column(c).Width(200).Children(func() {
-				ad.mode = configurationTabs(c.Key("welcome-mode-tabs"), ad.mode, []configurationTabItem{
-					{ID: "artifacts", Label: "仅 Artifacts"},
-					{ID: "full", Label: "完整工作流"},
-				}, configurationSegmented, ad.installing)
-			})
-		})
-	}
-
-	envText := "正在检测环境…"
-	if ad.fullLoaded {
-		if ad.status.Installed {
-			ver := ad.status.CLIVersion
-			if ver != "" && !strings.HasPrefix(ver, "v") {
-				ver = "v" + ver
+	n.Dynamic(func() {
+		ad.signal().Get()
+		if ad.error != "" {
+			var trailing func()
+			if !ad.fullLoaded && !ad.loading {
+				trailing = func() {
+					configurationAction("重新检测").OnClick(func() {
+						v.refreshArtideckStatus(f.key)
+					})
+				}
 			}
-			envText = "已安装 Artideck " + ver + " · 仅本地运行"
-		} else if ad.status.NodeVersion != "" {
-			envText = "Node.js " + ad.status.NodeVersion + " · 仅本地运行，关闭自动上云"
-		} else {
-			envText = "未检测到 Node.js（需要 ≥ 20.12），可跳过后手动安装"
+			n.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 10)).Children(func() {
+				configurationInlineError("", ad.error, "", trailing)
+			})
 		}
-	} else if ad.error != "" {
-		envText = "环境检测失败，可重新检测或稍后安装"
-	}
-	n.Row(c.Key("welcome-artideck-env")).FillWidth().MinHeight(36).AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
-		n.Text(c, "接入环境").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine)
-		n.Text(c, envText).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+
+		if !ad.status.Installed {
+			modeSig := ad.modeSignal()
+			n.Watch(modeSig.Get, func(mode, _ string) { ad.mode = mode })
+			n.Row().Key("welcome-artideck-mode").Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				n.Text("安装模式").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine))
+				n.Column().Style(s.Width(200)).Children(func() {
+					configurationTabs(modeSig, []configurationTabItem{
+						{ID: "artifacts", Label: "仅 Artifacts"},
+						{ID: "full", Label: "完整工作流"},
+					}, configurationSegmented, ad.installing)
+				})
+			})
+		}
+
+		envText := "正在检测环境…"
+		if ad.fullLoaded {
+			if ad.status.Installed {
+				ver := ad.status.CLIVersion
+				if ver != "" && !strings.HasPrefix(ver, "v") {
+					ver = "v" + ver
+				}
+				envText = "已安装 Artideck " + ver + " · 仅本地运行"
+			} else if ad.status.NodeVersion != "" {
+				envText = "Node.js " + ad.status.NodeVersion + " · 仅本地运行，关闭自动上云"
+			} else {
+				envText = "未检测到 Node.js（需要 ≥ 20.12），可跳过后手动安装"
+			}
+		} else if ad.error != "" {
+			envText = "环境检测失败，可重新检测或稍后安装"
+		}
+		n.Row().Key("welcome-artideck-env").Style(s.Width(s.Fill), s.MinHeight(36), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			n.Text("接入环境").Style(s.FontSize(configurationLabelSize), s.FixedLineHeight(configurationTextLine))
+			n.Text(envText).Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+		})
 	})
 
 	// Unified bottom footer with ONE primary button.
 	renderFooter := func() {
-		n.Row(c.Key("welcome-artideck-footer")).FillWidth().MinHeight(32).Margin(configurationSectionGap, 0, 0).Justify(n.SpaceBetween).AlignItems(n.Center).Children(func() {
-			if configurationAction(c.Key("back"), "上一步").MarginStart(-8).Disabled(ad.installing).Clicked() {
+		n.Row().Key("welcome-artideck-footer").Style(s.Width(s.Fill), s.MinHeight(32), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Margin(configurationSectionGap, 0, 0)).Children(func() {
+			configurationAction("上一步").Style(s.MarginStart(-8)).Disabled(func() bool {
+				ad.signal().Get()
+				return ad.installing
+			}).OnClick(func() {
 				v.welcomeStep(welcomeAgents, -1)
-			}
-			n.Row(c).Gap(10).AlignItems(n.Center).Children(func() {
-				if !ad.status.Installed {
-					if configurationAction(c.Key("skip"), "稍后安装").Disabled(ad.installing).Clicked() {
-						v.welcomeStep(welcomeWorkspace, 1)
-					}
-					primaryLabel := "一键安装并继续"
-					if ad.installing {
-						primaryLabel = "正在安装…"
-					}
-					disabled := ad.installing || (ad.fullLoaded && !ad.status.NodeOK)
-					if n.PrimaryButton(c.Key("install-continue"), primaryLabel).Height(32).PaddingX(14).Radius(6).FontSize(13).Disabled(disabled).Clicked() {
-						v.installArtideck(f.key, false, func() {
-							if v.welcome == f && f.step == welcomeArtideck {
-								v.welcomeStep(welcomeWorkspace, 1)
-							}
+				v.Sync()
+			})
+			n.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				n.Dynamic(func() {
+					ad.signal().Get()
+					if !ad.status.Installed {
+						configurationAction("稍后安装").Disabled(ad.installing).OnClick(func() {
+							v.welcomeStep(welcomeWorkspace, 1)
+							v.Sync()
+						})
+						primaryLabel := "一键安装并继续"
+						if ad.installing {
+							primaryLabel = "正在安装…"
+						}
+						disabled := ad.installing || (ad.fullLoaded && !ad.status.NodeOK)
+						n.PrimaryButton(primaryLabel).Key("install-continue").Style(s.Height(32), s.Padding(0, 14, 0, 14), s.Radius(6), s.FontSize(13)).Disabled(disabled).OnClick(func() {
+							v.installArtideck(f.key, false, func() {
+								if v.welcome == f && f.step == welcomeArtideck {
+									v.welcomeStep(welcomeWorkspace, 1)
+									v.Sync()
+								}
+							})
+						})
+					} else {
+						n.PrimaryButton("下一步").Key("next").Style(s.Height(32), s.Padding(0, 14, 0, 14), s.Radius(6), s.FontSize(13)).OnClick(func() {
+							v.welcomeStep(welcomeWorkspace, 1)
+							v.Sync()
 						})
 					}
-				} else {
-					if n.PrimaryButton(c.Key("next"), "下一步").Height(32).PaddingX(14).Radius(6).FontSize(13).Clicked() {
-						v.welcomeStep(welcomeWorkspace, 1)
-					}
-				}
+				})
 			})
 		})
 	}

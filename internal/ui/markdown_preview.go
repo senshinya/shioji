@@ -10,18 +10,40 @@ import (
 
 	"shioji/internal/domain"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
 type markdownPreview struct {
-	mode     string
-	options  markdown.Options
-	diagrams *mermaidCache
-	scroll   n.ScrollState
-	error    string
-	cancel   context.CancelFunc
+	mode      string
+	modeSig   *n.Signal[string]
+	options   markdown.Options
+	diagrams  *mermaidCache
+	scroll    *n.ScrollState
+	error     string
+	errorSig  *n.Signal[string]
+	anchorSig *n.Signal[string]
+	cancel    context.CancelFunc
+}
+
+func (m *markdownPreview) ensureSignals() {
+	if m.mode == "" {
+		m.mode = "preview"
+	}
+	if m.modeSig == nil {
+		m.modeSig = n.NewSignal(m.mode)
+	}
+	if m.scroll == nil {
+		m.scroll = n.NewScrollState()
+	}
+	if m.errorSig == nil {
+		m.errorSig = n.NewSignal(m.error)
+	}
+	if m.anchorSig == nil {
+		m.anchorSig = n.NewSignal("")
+	}
 }
 
 func (p *attachmentPreview) isMarkdown() bool {
@@ -39,16 +61,20 @@ func markdownFileName(name string) bool {
 	return false
 }
 
-func (p *attachmentPreview) markdownTabs(c *n.Context) {
+func (p *attachmentPreview) markdownTabs() {
 	if p.Markdown == nil {
 		p.Markdown = &markdownPreview{mode: "preview"}
 	}
-	n.Column(c.Key("markdown-modes")).Width(108).Children(func() {
-		p.Markdown.mode = configurationTabs(c, p.Markdown.mode, []configurationTabItem{{ID: "preview", Label: "预览"}, {ID: "source", Label: "源码"}}, configurationSegmented, p.Loading || p.Error != "")
+	p.Markdown.ensureSignals()
+	n.Watch(p.Markdown.modeSig.Get, func(mode, _ string) {
+		p.Markdown.mode = mode
+	})
+	n.Column().Key("markdown-modes").Style(s.Width(108)).Children(func() {
+		configurationTabs(p.Markdown.modeSig, []configurationTabItem{{ID: "preview", Label: "预览"}, {ID: "source", Label: "源码"}}, configurationSegmented, p.Loading || p.Error != "")
 	})
 }
 
-func (v *View) previewSource(c *n.Context, t *n.Theme, p *attachmentPreview) n.Element {
+func (v *View) previewSource(t *n.Theme, p *attachmentPreview) n.Element {
 	if p.Reader == nil {
 		p.Reader = &editor.State{Buffer: editor.NewBuffer(p.Text), ReadOnly: true, SoftWrap: true, NoActiveLine: true, NoScrollPastEnd: true, NoIndentGuides: true, Label: "文件内容：" + p.Attachment.Name}
 		p.Reader.Buffer.SetLanguage(editor.LanguageFor(p.Attachment.Name))
@@ -57,7 +83,7 @@ func (v *View) previewSource(c *n.Context, t *n.Theme, p *attachmentPreview) n.E
 			p.Reader.GoTo(editor.Pos{Line: line, Col: max(0, p.Position.Column-1)})
 		}
 	}
-	p.Reader.Font = n.Font{Family: v.Model.Preferences.CodeFont, Size: 12}
+	p.Reader.Font = editor.Font{Family: v.Model.Preferences.CodeFont, Size: 12}
 	p.Reader.Theme = editor.DefaultTheme(t)
 	p.Reader.Theme.Background = raised(t)
 	if p.Position.Line > 0 {
@@ -65,11 +91,16 @@ func (v *View) previewSource(c *n.Context, t *n.Theme, p *attachmentPreview) n.E
 		last := min(max(line, p.Position.LastLine-1), p.Reader.Buffer.LineCount()-1)
 		p.Reader.LineBackgrounds = []editor.LineBackground{{First: line, Last: last, Color: raised(t).Mix(t.Text, .08)}}
 	}
-	return editor.View(c.Key("file-reader"), p.Reader).FillWidth()
+	p.Reader.Refresh()
+	return editor.View(p.Reader).Key("file-reader").Style(s.Width(s.Fill))
 }
 
-func (v *View) markdownPreviewContent(c *n.Context, t *n.Theme, p *attachmentPreview, height float32) {
+func (v *View) markdownPreviewContent(t *n.Theme, p *attachmentPreview, height float32) {
+	if p.Markdown == nil {
+		p.Markdown = &markdownPreview{mode: "preview"}
+	}
 	m := p.Markdown
+	m.ensureSignals()
 	th := markdown.DefaultTheme(t)
 	th.Font, th.CodeFont = v.Model.Preferences.InterfaceFont, v.Model.Preferences.CodeFont
 	th.FontSize, th.LineHeight, th.BlockSpacing, th.CodeSize = 14, 24.0/14, 1, 12.0/14
@@ -77,27 +108,29 @@ func (v *View) markdownPreviewContent(c *n.Context, t *n.Theme, p *attachmentPre
 	th.Headings[0] = markdown.HeadingStyle{Size: 26.0 / 14, Weight: 600, Top: 0, Bottom: 16.0 / 14}
 	th.Headings[1] = markdown.HeadingStyle{Size: 18.0 / 14, Weight: 600, Top: 2, Bottom: 10.0 / 14}
 	m.options.Theme = th
-	v.bindPreviewMarkdown(c, p)
-	if m.error != "" {
-		n.Text(c, m.error).FontSize(12).TextColor(t.TextMuted)
-	}
-	n.Column(c.Key("markdown-body")).FillWidth().Height(height).Children(func() {
-		index := 0
-		if m.mode == "source" {
-			index = 1
-		}
-		configurationTabPanel(c.Key("markdown-panel"), m.mode, index, configurationPanelFill, func() {
-			if m.mode == "source" {
-				v.previewSource(c, t, p).FillHeight().Grow(1)
+	v.bindPreviewMarkdown(p)
+	n.Show(func() bool { return m.errorSig.Get() != "" }, func() {
+		n.Text(m.errorSig).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	})
+	n.Column().Key("markdown-body").Style(s.Width(s.Fill), s.Height(height)).Children(func() {
+		configurationTabPanel(func() (string, int) {
+			mode := m.modeSig.Get()
+			if mode == "source" {
+				return mode, 1
+			}
+			return "preview", 0
+		}, configurationPanelFill, func(key string) {
+			if key == "source" {
+				v.previewSource(t, p).Style(s.Height(s.Fill), s.Grow(1))
 				return
 			}
-			n.Scroll(c.Key("markdown-scroll")).FillWidth().FillHeight().MinHeight(0).TrackScroll(&m.scroll).Label("Markdown 预览").Children(func() {
-				n.Column(c).FillWidth().MaxWidth(688).AlignSelf(n.Center).Padding(14, 0, 44, 0).Children(func() {
+			n.ScrollView().Key("markdown-scroll").Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).TrackScroll(m.scroll).Label("Markdown 预览").Children(func() {
+				n.Column().Style(s.Width(s.Fill), s.MaxWidth(688), s.AlignSelf(s.Center), s.Padding(14, 0, 44, 0)).Children(func() {
 					if strings.TrimSpace(p.Text) == "" {
-						n.Text(c, "文件为空").FontSize(13).TextColor(t.TextMuted)
+						n.Text("文件为空").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 						return
 					}
-					markdown.View(c.Key("markdown"), p.Text, &m.options).FillWidth()
+					markdown.View(p.Text, &m.options).Key("markdown").Style(s.Width(s.Fill))
 				})
 			})
 		}, false)
@@ -139,20 +172,23 @@ func (p *attachmentPreview) markdownTarget(dest string) (string, fileLinkPositio
 	return path, position, nil
 }
 
-func (v *View) bindPreviewMarkdown(c *n.Context, p *attachmentPreview) {
+func (v *View) bindPreviewMarkdown(p *attachmentPreview) {
+	c := n.Current()
 	m := p.Markdown
-	bindMermaid(c, &m.options, &m.diagrams, p.SourceSessionID+"|"+p.SourceEpoch, false)
-	services := c.Services()
+	m.ensureSignals()
+	bindMermaid(&m.options, &m.diagrams, p.SourceSessionID+"|"+p.SourceEpoch, false)
 	session := v.Model.Details[p.SourceSessionID].Session
+	m.options.Anchor = m.anchorSig.Get
 	m.options.OnLink = func(dest string) {
 		if n.SafeToOpen(dest) {
-			services.OpenURL(dest)
+			c.OpenURL(dest)
 			return
 		}
 		if strings.HasPrefix(dest, "#") {
-			m.options.Anchor = dest
-			m.options.AnchorVersion++
-			services.Invalidate()
+			if m.anchorSig.Peek() == dest {
+				m.anchorSig.Set("")
+			}
+			m.anchorSig.Set(dest)
 			return
 		}
 		path, position, err := p.markdownTarget(dest)
@@ -161,13 +197,13 @@ func (v *View) bindPreviewMarkdown(c *n.Context, p *attachmentPreview) {
 		}
 		if err != nil {
 			m.error = err.Error()
-			services.Invalidate()
+			m.errorSig.Set(m.error)
 			return
 		}
-		v.startFileLink(session, path, services, position)
+		v.startFileLink(session, path, position)
 	}
-	menu := v.forwardLinkMenu(c, session)
-	m.options.LinkContextMenu = func(menuView *n.Menu, dest string) {
+	menu := v.forwardLinkMenu(session)
+	m.options.LinkMenu = func(menuView *n.Menu, dest string) {
 		if menu == nil {
 			return
 		}

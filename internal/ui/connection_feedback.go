@@ -36,7 +36,8 @@ func (v *View) transientDisconnectMap() map[string]time.Time {
 	return root.transientDisconnect
 }
 
-func (v *View) deviceTransientDeferred(c *n.Context, key string, connected bool, rawPhase app.ConnectionPhase, paths []app.DevicePathStatus) bool {
+func (v *View) deviceTransientDeferred(key string, connected bool, rawPhase app.ConnectionPhase, paths []app.DevicePathStatus) bool {
+	c := n.Current()
 	if connected {
 		delete(v.transientDisconnectMap(), key)
 		return false
@@ -67,27 +68,29 @@ func (v *View) deviceTransientDeferred(c *n.Context, key string, connected bool,
 		return false
 	}
 	if c != nil {
-		c.After(remaining)
+		c.After(remaining, func() {
+			v.Sync()
+		})
 	}
 	return true
 }
 
-func (v *View) currentPresentationConnected(c *n.Context) bool {
+func (v *View) currentPresentationConnected() bool {
 	m := v.Model
 	if m.Connected {
 		delete(v.transientDisconnectMap(), m.ConnectionID())
 		return true
 	}
-	return v.deviceTransientDeferred(c, m.ConnectionID(), m.Connected, m.ConnectionPhase, m.DevicePaths)
+	return v.deviceTransientDeferred(m.ConnectionID(), m.Connected, m.ConnectionPhase, m.DevicePaths)
 }
 
-func (v *View) devicePresentationConnected(c *n.Context, key string) bool {
+func (v *View) devicePresentationConnected(key string) bool {
 	state := v.deviceState(key)
 	if state.Connected {
 		delete(v.transientDisconnectMap(), key)
 		return true
 	}
-	return v.deviceTransientDeferred(c, key, state.Connected, state.ConnectionPhase, state.Paths)
+	return v.deviceTransientDeferred(key, state.Connected, state.ConnectionPhase, state.Paths)
 }
 
 func connectionPhase(connected bool, phase app.ConnectionPhase, paths []app.DevicePathStatus) app.ConnectionPhase {
@@ -142,18 +145,23 @@ func connectionPhaseLabel(phase app.ConnectionPhase) string {
 
 func (v *View) connectionRecoveryAction() statusAction {
 	if v.currentConnectionPhase() == app.ConnectionSyncFailed {
-		return statusAction{label: "设备详情", run: func(*n.Context) { v.showFeedbackDevice() }}
+		return statusAction{label: "设备详情", run: func() {
+			v.showFeedbackDevice()
+			v.Sync()
+		}}
 	}
 	if v.currentConnectionPhase() == app.ConnectionWorkerUnavailable {
-		return statusAction{label: "检查服务", run: func(*n.Context) {
+		return statusAction{label: "检查服务", run: func() {
 			if v.Controller != nil {
 				v.do(app.Job{ConnectionID: v.Model.ConnectionID(), Method: "$worker.check"})
 			}
 			v.showFeedbackDevice()
+			v.Sync()
 		}}
 	}
-	return statusAction{label: "重试连接", disabled: v.Controller == nil, run: func(*n.Context) {
+	return statusAction{label: "重试连接", disabled: v.Controller == nil, run: func() {
 		v.do(app.Job{Method: "$reconnect"})
+		v.Sync()
 	}}
 }
 

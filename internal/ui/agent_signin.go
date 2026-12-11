@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"net/url"
 	"reflect"
@@ -29,6 +30,8 @@ type agentSignInUI struct {
 	status          domain.SignInStatus
 	pending         bool
 	next            time.Time
+	timerAt         time.Time
+	timerCancel     func()
 	autoOpen        bool
 	editor          *deviceAgentEditor
 	manualCode      string
@@ -43,7 +46,8 @@ func (v *View) signInDevice(key string) string {
 func (v *View) agentSignIn(key, id string) *agentSignInUI {
 	return v.agentSignIns[v.signInDevice(key)+"/"+id]
 }
-func (v *View) syncAgentSignIns(c *n.Context) {
+func (v *View) syncAgentSignIns() {
+	c := n.Current()
 	if v.agentSignIns == nil {
 		v.agentSignIns = map[string]*agentSignInUI{}
 	}
@@ -80,7 +84,20 @@ func (v *View) syncAgentSignIns(c *n.Context) {
 			}
 		}
 		if !entry.next.IsZero() && c.Now().Before(entry.next) {
-			c.After(entry.next.Sub(c.Now()))
+			if !entry.timerAt.Equal(entry.next) {
+				if entry.timerCancel != nil {
+					entry.timerCancel()
+				}
+				entry.timerAt = entry.next
+				e := entry
+				entry.timerCancel = c.After(entry.next.Sub(c.Now()), func() {
+					e.timerAt = time.Time{}
+					e.timerCancel = nil
+					v.syncAgentSignIns()
+					v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+					v.Sync()
+				})
+			}
 			continue
 		}
 		v.sendSignIn(entry, "status", nil)
@@ -176,8 +193,12 @@ func (v *View) sendSignIn(u *agentSignInUI, action string, input *protocol.SignI
 		job.Input = app.SignInSSHDevice{SSH: *u.ssh, DeviceID: u.device, Action: action, Input: in}
 	}
 	job.Apply = func(m *app.Model, body json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+			v.Sync()
+		}()
 		u.pending = false
-		u.next = v.frameTime.Add(time.Second)
+		u.next = migrationNow().Add(time.Second)
 		if v.agentSignIns[u.device+"/"+u.status.HarnessID] != u {
 			return
 		}
@@ -248,6 +269,8 @@ func (v *View) sendSignIn(u *agentSignInUI, action string, input *protocol.SignI
 		u.status.Phase = domain.SignInFailed
 		u.status.Message = "设备操作繁忙，请重试"
 	}
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+	v.Sync()
 }
 func openSignInLink(target string) error {
 	parsed, err := url.Parse(target)
@@ -260,26 +283,27 @@ func accountAuthenticated(account *domain.RuntimeAccount) bool {
 	return account != nil && (account.State == "authenticated" || account.Mode != "api" && account.State == "configured")
 }
 
-func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+func (v *View) agentAuthentication(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+	c := n.Current()
 	u := v.agentSignIn(key, info.ID)
 	initialActive := u != nil && u.initial && u.status.Phase.Active()
 	if info.Account != nil && info.Account.Mode == "api" && !initialActive {
-		v.agentSystemAPI(c, t, key, e, info, disabled)
+		v.agentSystemAPI(t, key, e, info, disabled)
 		return
 	}
 	if agentSignInMethod(key, e, v.agentSignInMethods(key, info)) == domain.SignInAPI {
-		v.agentAPIConfiguration(c, t, key, e, info, disabled)
+		v.agentAPIConfiguration(t, key, e, info, disabled)
 		return
 	}
 	if slices.Contains(v.agentSignInMethods(key, info), domain.SignInAPI) {
-		v.agentInitialAccount(c, t, key, e, info, disabled)
+		v.agentInitialAccount(t, key, e, info, disabled)
 		return
 	}
 	if u != nil {
 		u.editor = e
 	}
 
-	n.Column(c.Key("account-authentication")).FillWidth().Children(func() {
+	n.Column().Key("account-authentication").Style(s.Width(s.Fill)).Children(func() {
 		identity := ""
 		if info.Account != nil {
 			identity = info.Account.Identity
@@ -301,7 +325,7 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 		noReSignIn := accountAuthenticated(info.Account) && info.Installation != nil && info.Installation.NoReSignIn
 		canRepair := info.Installation != nil && minor >= 19 && info.Installation.Issue == domain.RuntimeMissing && info.CanRepairRuntime()
 		supported := info.Installation != nil && minor >= 19 && slices.Contains(methods, method) && !noReSignIn
-		n.Row(c.Key("auth-actions")).FillWidth().MinHeight(28).Gap(6).AlignItems(n.Center).Children(func() {
+		n.Row().Key("auth-actions").Style(s.Width(s.Fill), s.MinHeight(28), s.Gap(6), s.Align(s.Center)).Children(func() {
 			caption := identity
 			tooltip := ""
 			if info.Account != nil {
@@ -331,57 +355,66 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 				tooltip = u.status.Message
 			}
 			status := func(inset bool) {
-				text := n.Text(c.Key("auth-status"), caption).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+				attrs := []s.Attr{s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0), s.SingleLine(true)}
 				if inset {
-					text.MarginStart(configurationFieldInset)
+					attrs = append(attrs, s.MarginStart(configurationFieldInset))
 				}
+				text := n.Text(caption).Key("auth-status").Style(attrs...).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 				if tooltip != caption {
 					text.Tooltip(tooltip)
 				} else {
-					text.TooltipWhenTruncated(caption)
+					text.TooltipTruncated()
 				}
 			}
 			if active || !supported || canRepair {
 				if active {
-					serviceSpinner(c.Key("auth-spinner"), caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted).MarginStart(configurationFieldInset)
+					serviceSpinner(caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, s.Palette.TextMuted).Style(s.MarginStart(configurationFieldInset))
 				}
 				status(!active)
 			}
 
 			if active {
-				if u.status.Challenge.URL != "" && configurationAction(c.Key("open-authorization"), "打开授权页").Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(disabled).Clicked() {
-					if err := openSignInLink(u.status.Challenge.URL); err != nil {
-						u.status.Message = "无法打开授权页"
-					}
+				if u.status.Challenge.URL != "" {
+					configurationAction("打开授权页").Style(fadeStyle(160 * time.Millisecond)).Disabled(disabled).OnClick(func() {
+						if err := openSignInLink(u.status.Challenge.URL); err != nil {
+							u.status.Message = "无法打开授权页"
+							v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+						}
+					})
 				}
-				if (method != domain.SignInAPI || u.repair) && configurationAction(c.Key("cancel-authorization"), func() string {
+				if method != domain.SignInAPI || u.repair {
+					cancelLabel := "取消登录"
 					if u.repair || u.status.Setup != nil && u.status.Phase == domain.SignInStarting {
-						return "取消安装"
+						cancelLabel = "取消安装"
 					}
-					return "取消登录"
-				}()).Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(u.pending).Clicked() {
-					v.sendSignIn(u, "cancel", nil)
+					configurationAction(cancelLabel).Style(fadeStyle(160 * time.Millisecond)).Disabled(u.pending).OnClick(func() {
+						v.sendSignIn(u, "cancel", nil)
+					})
 				}
 			} else {
 				if canRepair {
-					if configurationAction(c.Key("repair-runtime"), "安装运行环境").Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(disabled || v.Controller == nil).Clicked() {
+					configurationAction("安装运行环境").Style(fadeStyle(160 * time.Millisecond)).Disabled(disabled || v.Controller == nil).OnClick(func() {
 						v.startAgentRuntimeRepair(key, e, info)
-					}
+					})
 				} else if supported {
-					n.Row(c.Key("sign-in-method-control")).Grow(1).MinWidth(0).Height(28).Gap(6).AlignItems(n.Center).Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
+					n.Row().Key("sign-in-method-control").Style(s.Grow(1), s.MinWidth(0), s.Height(28), s.Gap(6), s.Align(s.Center), fadeStyle(160*time.Millisecond)).Children(func() {
 						name := signInMethodLabel(method)
 						if len(methods) > 1 {
-							trigger := configurationChoiceField(c.Key("login-method"), "选择登录方式", name, disabled).Width(104)
+							trigger := configurationChoiceField("选择登录方式", name, disabled).Style(s.Width(104))
 							var choices []menuChoice
 							for _, value := range []domain.SignInMethod{domain.SignInBrowser, domain.SignInDeviceCode} {
+								value := value
 								if slices.Contains(methods, value) {
 									label := signInMethodLabel(value)
-									choices = append(choices, menuChoice{id: string(value), name: label, checked: method == value, choose: func() { e.signInMethod = value }})
+									choices = append(choices, menuChoice{id: string(value), name: label, checked: method == value, choose: func() {
+										e.signInMethod = value
+										v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+									}})
 								}
 							}
-							v.choiceMenu(c, t, "sign-in-method:"+key+":"+info.ID, trigger, choices)
+							v.choiceMenu(t, "sign-in-method:"+key+":"+info.ID, trigger, choices)
 						} else {
-							n.Text(c, name).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(configurationFieldInset)
+							n.Text(name).Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.MarginStart(configurationFieldInset))
 						}
 						status(false)
 						label := "登录"
@@ -396,83 +429,137 @@ func (v *View) agentAuthentication(c *n.Context, t *n.Theme, key string, e *devi
 							label = "保存"
 							actionLabel = "保存 API 配置"
 						}
-						if configurationAction(c.Key("begin-authorization"), "").Label(actionLabel).Disabled(disabled).Children(func() {
-							n.Text(c, label).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-						}).Clicked() {
+						configurationAction("").Label(actionLabel).Disabled(disabled).Children(func() {
+							n.Text(label).Style(s.SingleLine(true)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+						}).OnClick(func() {
 							v.startAgentSignIn(key, e, info)
-						}
+						})
 					})
 				} else if !noReSignIn && info.Installation != nil && len(info.Installation.SignInCommand) > 0 {
-					copyLabel := "复制登录命令"
-					if c.Now().Before(e.draft.copiedUntil) {
-						copyLabel = "已复制"
-						c.After(e.draft.copiedUntil.Sub(c.Now()))
-					}
-					if configurationAction(c.Key("copy-login-command"), "").Label("复制登录命令").Width(88).Justify(n.Center).Disabled(disabled).Children(func() {
-						n.Text(c, copyLabel).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-					}).Clicked() {
+					copiedSig := n.NewSignal(c.Now().Before(e.draft.copiedUntil))
+					var copyCancel func()
+					n.OnCleanup(func() {
+						if copyCancel != nil {
+							copyCancel()
+						}
+					})
+					configurationAction("").Label("复制登录命令").Style(s.Width(88), s.Justify(s.Center)).Disabled(disabled).Children(func() {
+						n.Text(func() string {
+							if copiedSig.Get() {
+								return "已复制"
+							}
+							return "复制登录命令"
+						}).Style(s.SingleLine(true)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+					}).OnClick(func() {
 						c.WriteClipboard(v.agentLoginCommand(key, info.Installation.SignInCommand))
 						e.draft.copiedUntil = c.Now().Add(2 * time.Second)
-					}
+						copiedSig.Set(true)
+						if copyCancel != nil {
+							copyCancel()
+						}
+						copyCancel = c.After(2*time.Second, func() {
+							copiedSig.Set(false)
+						})
+					})
 				}
 				if !slices.Contains(methods, domain.SignInAPI) {
-					if configurationAction(c.Key("recheck-account"), "重新检测").Transition(fadeMotion(c, 160*time.Millisecond)).Disabled(disabled || v.Controller == nil).Clicked() {
+					configurationAction("重新检测").Style(fadeStyle(160 * time.Millisecond)).Disabled(disabled || v.Controller == nil).OnClick(func() {
 						if e.setup {
 							v.recheckWelcomeAgent(key, info.ID)
 						} else {
 							v.recheckAgent(key, info.ID)
 						}
-					}
+					})
 				}
 			}
 		})
 		if active && u.status.Setup != nil && u.status.Setup.Phase == "downloading" && u.status.Setup.Total > 0 {
-			n.Progress(c.Key("auth-download"), float64(u.status.Setup.Downloaded)/float64(u.status.Setup.Total)).FillWidth().Height(4).Margin(6, 0, 2, 0)
+			n.ProgressBar(float64(u.status.Setup.Downloaded)/float64(u.status.Setup.Total)).Key("auth-download").Style(s.Width(s.Fill), s.Height(4), s.Margin(6, 0, 2, 0))
 		}
-		v.agentManualAuthorization(c, u, disabled)
-		body := n.Column(c.Key("auth-code")).FillWidth().Clip()
+		v.agentManualAuthorization(u, disabled)
+		body := n.Column().Key("auth-code").Style(s.Width(s.Fill), s.Overflow(s.Clip))
 		var challenge domain.SignInChallenge
 		if u != nil {
 			challenge = u.status.Challenge
 		}
-		last := n.Local(body, "code", func() string { return challenge.Code })
-		if challenge.Code != "" {
-			*last = challenge.Code
-		}
-		animatedContentHeight(c, body, active && challenge.Code != "", 180*time.Millisecond, func() float32 {
-			n.Row(c).FillWidth().MinHeight(28).Margin(8, 0, 0).Gap(8).AlignItems(n.Baseline).Children(func() {
-				n.Text(c, *last).Font(v.Model.Preferences.CodeFont).FontSize(13).FixedLineHeight(20).Grow(1).Selectable()
-				copyLabel := "复制验证码"
-				if c.Now().Before(e.draft.copiedUntil) {
-					copyLabel = "已复制"
-					c.After(e.draft.copiedUntil.Sub(c.Now()))
-				}
-				if configurationAction(c.Key("copy-login-code"), "").Label("复制验证码").Width(76).Justify(n.Center).Disabled(!active || challenge.Code == "").Children(func() {
-					n.Text(c, copyLabel).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-				}).Clicked() {
-					c.WriteClipboard(challenge.Code)
-					e.draft.copiedUntil = c.Now().Add(2 * time.Second)
+		lastCode := n.NewSignal(challenge.Code)
+		n.Watch(func() string {
+			v.signals().devicesRev.Get()
+			v.signals().welcomeRev.Get()
+			curU := v.agentSignIn(key, info.ID)
+			if curU != nil {
+				return curU.status.Challenge.Code
+			}
+			return ""
+		}, func(code, _ string) {
+			if code != "" {
+				lastCode.Set(code)
+			}
+		})
+		animatedContentHeight(body, func() bool {
+			v.signals().devicesRev.Get()
+			v.signals().welcomeRev.Get()
+			curU := v.agentSignIn(key, info.ID)
+			curActive := curU != nil && curU.status.Phase.Active()
+			return curActive && curU.status.Challenge.Code != ""
+		}, 180*time.Millisecond, func() {
+			copiedSig := n.NewSignal(c.Now().Before(e.draft.copiedUntil))
+			var copyCancel func()
+			n.OnCleanup(func() {
+				if copyCancel != nil {
+					copyCancel()
 				}
 			})
-			return 0
+			n.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Gap(8), s.Align(s.Baseline), s.Margin(8, 0, 0, 0)).Children(func() {
+				n.Text(lastCode.Get).Style(s.Font(func() string { return v.signals().appearanceSig.Get().CodeFont }), s.FontSize(13), s.FixedLineHeight(20), s.Grow(1)).Selectable()
+				configurationAction("").Label("复制验证码").Style(s.Width(76), s.Justify(s.Center)).Disabled(func() bool {
+					return lastCode.Get() == ""
+				}).Children(func() {
+					n.Text(func() string {
+						if copiedSig.Get() {
+							return "已复制"
+						}
+						return "复制验证码"
+					}).Style(s.SingleLine(true)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				}).OnClick(func() {
+					code := lastCode.Peek()
+					if code == "" {
+						return
+					}
+					c.WriteClipboard(code)
+					e.draft.copiedUntil = c.Now().Add(2 * time.Second)
+					copiedSig.Set(true)
+					if copyCancel != nil {
+						copyCancel()
+					}
+					copyCancel = c.After(2*time.Second, func() {
+						copiedSig.Set(false)
+					})
+				})
+			})
 		})
 	})
 }
 
-func (v *View) agentManualAuthorization(c *n.Context, u *agentSignInUI, disabled bool) {
+func (v *View) agentManualAuthorization(u *agentSignInUI, disabled bool) {
 	if u == nil || u.status.Phase != domain.SignInWaiting || !u.status.Challenge.ManualCode {
 		return
 	}
-	n.Row(c.Key("manual-google-auth")).FillWidth().Margin(8, 0, 0).Gap(8).AlignItems(n.Center).Children(func() {
-		textField(c, &u.manualCode).Grow(1).Basis(0).MinWidth(0).Height(configurationControlHeight).Padding(4, configurationFieldInset).
-			Radius(configurationFieldRadius).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).Background(c.Theme().Background).
-			Label("授权码").Placeholder("粘贴授权码或回调地址").Password().Disabled(disabled || u.pending)
-		if configurationAction(c, "提交授权").Shrink(0).Disabled(disabled || u.pending || strings.TrimSpace(u.manualCode) == "").Clicked() {
-			v.sendSignIn(u, "code", &protocol.SignInInput{ID: u.status.ID, HarnessID: u.status.HarnessID, AuthorizationCode: u.manualCode})
+	codeSig := v.stringSignal("signin-manual:"+u.device+":"+u.status.ID, &u.manualCode)
+	n.Row().Key("manual-google-auth").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Margin(8, 0, 0, 0)).Children(func() {
+		ed := textField(codeSig).Placeholder("粘贴授权码或回调地址").Password(true)
+		ed.Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(configurationControlHeight), s.Padding(4, configurationFieldInset), s.Radius(configurationFieldRadius), s.FontSize(configurationValueSize), s.FixedLineHeight(configurationTextLine), s.Background(s.Palette.Background)).
+			Label("授权码").Disabled(disabled || u.pending)
+		configurationAction("提交授权").Style(s.NoShrink(true)).Disabled(func() bool {
+			return disabled || u.pending || strings.TrimSpace(codeSig.Get()) == ""
+		}).OnClick(func() {
+			code := codeSig.Peek()
+			v.sendSignIn(u, "code", &protocol.SignInInput{ID: u.status.ID, HarnessID: u.status.HarnessID, AuthorizationCode: code})
 			if u.pending {
 				u.manualCode = ""
+				codeSig.Set("")
 			}
-		}
+		})
 	})
 }
 
@@ -553,7 +640,7 @@ func signInMethodLabel(method domain.SignInMethod) string {
 		return "浏览器授权"
 	}
 }
-func (v *View) agentSystemAPI(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+func (v *View) agentSystemAPI(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
 	row := deviceConfigRow
 	if e.setup {
 		row = setupRow
@@ -568,25 +655,25 @@ func (v *View) agentSystemAPI(c *n.Context, t *n.Theme, key string, e *deviceAge
 		if field.value == "" {
 			continue
 		}
-		row(c, field.label, func() {
-			n.Text(c, field.value).FillWidth().Padding(4, 8).FontSize(12).FixedLineHeight(20).SingleLine().TooltipWhenTruncated(field.value)
+		row(field.label, func() {
+			n.Text(field.value).Style(s.Width(s.Fill), s.Padding(4, 8), s.FontSize(12), s.FixedLineHeight(20), s.SingleLine(true)).TooltipTruncated()
 		})
 	}
-	row(c, "", func() {
-		n.Row(c).FillWidth().AlignItems(n.Baseline).Children(func() {
-			n.Text(c, info.Error).Grow(1).MinWidth(0).SingleLine().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Tooltip(info.Error)
-			if configurationAction(c, "重新检测").Disabled(disabled || v.Controller == nil).Clicked() {
+	row("", func() {
+		n.Row().Style(s.Width(s.Fill), s.Align(s.Baseline)).Children(func() {
+			n.Text(info.Error).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Tooltip(info.Error)
+			configurationAction("重新检测").Disabled(disabled || v.Controller == nil).OnClick(func() {
 				if e.setup {
 					v.recheckWelcomeAgent(key, info.ID)
 				} else {
 					v.recheckAgent(key, info.ID)
 				}
-			}
+			})
 		})
 	})
 }
 
-func (v *View) agentAPIConfiguration(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+func (v *View) agentAPIConfiguration(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
 	row := deviceConfigRow
 	if e.setup {
 		row = setupRow
@@ -596,9 +683,11 @@ func (v *View) agentAPIConfiguration(c *n.Context, t *n.Theme, key string, e *de
 	if u != nil {
 		u.editor = e
 	}
-	agentAPIFields(c, row, &e.draft, disabled || active)
-	row(c, "", func() {
-		n.Row(c.Key("api-connection-status")).FillWidth().Height(28).AlignItems(n.Baseline).Gap(8).Children(func() {
+	fieldKey := "agent-api:" + key + ":" + info.ID
+	endpointSig := v.stringSignal(fieldKey+":endpoint", &e.draft.apiEndpoint)
+	v.agentAPIFields(fieldKey, row, &e.draft, disabled || active)
+	row("", func() {
+		n.Row().Key("api-connection-status").Style(s.Width(s.Fill), s.Height(28), s.Align(s.Baseline), s.Gap(8)).Children(func() {
 			caption := ""
 			if active {
 				caption = "正在连接"
@@ -607,49 +696,73 @@ func (v *View) agentAPIConfiguration(c *n.Context, t *n.Theme, key string, e *de
 				caption = u.status.Message
 			}
 			if active {
-				serviceSpinner(c.Key("spinner"), caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
+				serviceSpinner(caption, n.Font{Family: t.Font, Size: 12, Weight: 400}, s.Palette.TextMuted)
 			}
-			n.Text(c.Key("caption"), caption).FontSize(12).FixedLineHeight(20).Grow(1).MinWidth(0).SingleLine().TextColor(t.TextMuted).TooltipWhenTruncated(caption).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			if configurationAction(c.Key("connect-api"), "连接").Label("连接 API").MinWidth(64).Justify(n.Center).Disabled(disabled || active || strings.TrimSpace(e.draft.apiEndpoint) == "").Clicked() {
+			n.Text(caption).Key("caption").Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).TooltipTruncated().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			configurationAction("连接").Label("连接 API").Style(s.MinWidth(64), s.Justify(s.Center)).Disabled(func() bool {
+				return disabled || active || strings.TrimSpace(endpointSig.Get()) == ""
+			}).OnClick(func() {
 				v.startAgentSignIn(key, e, info)
-			}
+			})
 		})
 	})
 }
 
-func agentAPIFields(c *n.Context, row func(*n.Context, string, func()), draft *runtimeOptionDraft, disabled bool) (submit bool) {
-	row(c, "服务地址", func() {
-		field := setupField(c, "API 地址", &draft.apiEndpoint, "https://api.example.com/v1", disabled)
-		submit = field.Submitted() && !field.Composing()
+func (v *View) agentAPIFields(key string, row func(string, func()), draft *runtimeOptionDraft, disabled bool, onSubmit ...func()) {
+	var submitFn func()
+	if len(onSubmit) > 0 {
+		submitFn = onSubmit[0]
+	}
+	endpointSig := v.stringSignal(key+":endpoint", &draft.apiEndpoint)
+	row("服务地址", func() {
+		var field *n.TextInputElement
+		field = setupField("API 地址", endpointSig, "https://api.example.com/v1", disabled).OnSubmit(func() {
+			if !field.Composing() && submitFn != nil {
+				submitFn()
+			}
+		})
 	})
-	return agentAPIKeyField(c, row, draft, disabled, false) || submit
+	v.agentAPIKeyField(key, row, draft, disabled, false, onSubmit...)
 }
 
-func agentAPIKeyField(c *n.Context, row func(*n.Context, string, func()), draft *runtimeOptionDraft, disabled, required bool) (submit bool) {
+func (v *View) agentAPIKeyField(key string, row func(string, func()), draft *runtimeOptionDraft, disabled, required bool, onSubmit ...func()) {
+	var submitFn func()
+	if len(onSubmit) > 0 {
+		submitFn = onSubmit[0]
+	}
 	placeholder := "可选"
 	if required {
 		placeholder = "输入 API Key"
 	}
-	row(c, "API Key", func() {
-		n.Column(c).FillWidth().Height(configurationControlHeight).Children(func() {
-			field := configurationTextField(c, &draft.apiCredential).Padding(4, 36, 4, 8).Label("输入 API Key").Placeholder(placeholder).Disabled(disabled)
-			if !draft.apiReveal {
-				field.Password()
-			}
-			submit = submit || field.Submitted() && !field.Composing()
-			label := "显示 API Key"
-			if draft.apiReveal {
-				label = "隐藏 API Key"
-			}
-			if iconButton(c, modelEye, label).Absolute().Right(0).Top(0).Disabled(disabled).Clicked() {
-				draft.apiReveal = !draft.apiReveal
-			}
+	credSig := v.stringSignal(key+":cred", &draft.apiCredential)
+	revealSig := v.boolSignal(key+":reveal", &draft.apiReveal)
+	row("API Key", func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(configurationControlHeight)).Children(func() {
+			var field *n.TextInputElement
+			field = configurationTextField(credSig).
+				Placeholder(placeholder).
+				Password(func() bool { return !revealSig.Get() }).
+				OnSubmit(func() {
+					if !field.Composing() && submitFn != nil {
+						submitFn()
+					}
+				})
+			field.Style(s.Padding(4, 36, 4, 8)).Label("输入 API Key").Disabled(disabled)
+			iconButton(modelEye, "显示 API Key").Label(func() string {
+				if revealSig.Get() {
+					return "隐藏 API Key"
+				}
+				return "显示 API Key"
+			}).Style(s.Position(s.Absolute), s.Right(0), s.Top(0)).Disabled(disabled).OnClick(func() {
+				next := !revealSig.Peek()
+				draft.apiReveal = next
+				revealSig.Set(next)
+			})
 		})
 	})
-	return submit
 }
 
-func (v *View) agentConnectionMode(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+func (v *View) agentConnectionMode(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
 	method := agentSignInMethod(key, e, v.agentSignInMethods(key, info))
 	u := v.agentSignIn(key, info.ID)
 	active := u != nil && u.status.Phase.Active()
@@ -657,18 +770,24 @@ func (v *View) agentConnectionMode(c *n.Context, t *n.Theme, key string, e *devi
 	if method == domain.SignInAPI {
 		selected = "api"
 	}
-	next := configurationTabs(c, selected, []configurationTabItem{{ID: "account", Label: "账号授权"}, {ID: "api", Label: "自定义 API"}}, configurationSegmented, disabled || active)
-	if next != selected {
+	modeSig := n.NewSignal(selected)
+	n.Watch(modeSig.Get, func(next, prev string) {
+		if next == prev {
+			return
+		}
 		e.signInMethod = ""
 		if next == "api" {
 			e.signInMethod = domain.SignInAPI
 		}
 		e.draft.login = true
-	}
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+	})
+	configurationTabs(modeSig, []configurationTabItem{{ID: "account", Label: "账号授权"}, {ID: "api", Label: "自定义 API"}}, configurationSegmented, disabled || active)
 }
 
 // Initial setup retains its method row while authorization progresses below.
-func (v *View) agentInitialAccount(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+func (v *View) agentInitialAccount(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool) {
+	c := n.Current()
 	methods := v.agentSignInMethods(key, info)
 	method := agentSignInMethod(key, e, methods)
 	u := v.agentSignIn(key, info.ID)
@@ -676,80 +795,146 @@ func (v *View) agentInitialAccount(c *n.Context, t *n.Theme, key string, e *devi
 		u.editor = e
 	}
 	active := u != nil && u.status.Phase.Active()
-	n.Column(c).FillWidth().Children(func() {
-		n.Row(c).FillWidth().Height(28).Gap(8).AlignItems(n.Baseline).Children(func() {
+	n.Column().Style(s.Width(s.Fill)).Children(func() {
+		n.Row().Style(s.Width(s.Fill), s.Height(28), s.Gap(8), s.Align(s.Baseline)).Children(func() {
 			name := signInMethodLabel(method)
-			trigger := configurationChoiceField(c.Key("login-method"), "选择登录方式", name, disabled || active).Width(112)
+			trigger := configurationChoiceField("选择登录方式", name, disabled || active).Style(s.Width(112))
 			var choices []menuChoice
 			for _, value := range []domain.SignInMethod{domain.SignInBrowser, domain.SignInDeviceCode} {
+				value := value
 				if slices.Contains(methods, value) {
-					choices = append(choices, menuChoice{id: string(value), name: signInMethodLabel(value), checked: value == method, choose: func() { e.signInMethod = value }})
+					choices = append(choices, menuChoice{id: string(value), name: signInMethodLabel(value), checked: value == method, choose: func() {
+						e.signInMethod = value
+						v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+					}})
 				}
 			}
-			v.choiceMenu(c, t, "sign-in-method:"+key+":"+info.ID, trigger, choices)
-			n.Spacer(c).Grow(1)
-			if configurationAction(c, "登录").Label("登录账号").Disabled(disabled || active).Clicked() {
+			v.choiceMenu(t, "sign-in-method:"+key+":"+info.ID, trigger, choices)
+			n.Spacer().Style(s.Grow(1))
+			configurationAction("登录").Label("登录账号").Disabled(disabled || active).OnClick(func() {
 				v.startAgentSignIn(key, e, info)
+			})
+		})
+		body := n.Column().Key("initial-auth-progress").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+		lastMsg := n.NewSignal("")
+		lastCode := n.NewSignal("")
+		readAuth := func() (bool, string, domain.SignInChallenge, *agentSignInUI) {
+			v.signals().devicesRev.Get()
+			v.signals().welcomeRev.Get()
+			curU := v.agentSignIn(key, info.ID)
+			curActive := curU != nil && curU.status.Phase.Active()
+			msg := ""
+			if curActive {
+				msg = "正在准备登录"
+				if curU.status.Phase == domain.SignInWaiting {
+					msg = "等待授权"
+				}
+			}
+			if curU != nil && curU.status.Message != "" {
+				msg = curU.status.Message
+			}
+			ch := domain.SignInChallenge{}
+			if curU != nil {
+				ch = curU.status.Challenge
+			}
+			return curActive, msg, ch, curU
+		}
+		n.Watch(func() [2]string {
+			_, msg, ch, _ := readAuth()
+			return [2]string{msg, ch.Code}
+		}, func(vals, _ [2]string) {
+			if vals[0] != "" {
+				lastMsg.Set(vals[0])
+			}
+			if vals[1] != "" {
+				lastCode.Set(vals[1])
 			}
 		})
-		body := n.Column(c.Key("initial-auth-progress")).FillWidth().Clip()
-		message := ""
-		if active {
-			message = "正在准备登录"
-			if u.status.Phase == domain.SignInWaiting {
-				message = "等待授权"
-			}
-		}
-		if u != nil && u.status.Message != "" {
-			message = u.status.Message
-		}
-		last := n.Local(body, "message", func() string { return message })
-		if message != "" {
-			*last = message
-		}
-		challenge := domain.SignInChallenge{}
-		if u != nil {
-			challenge = u.status.Challenge
-		}
-		code := n.Local(body, "code", func() string { return challenge.Code })
-		if challenge.Code != "" {
-			*code = challenge.Code
-		}
-		animatedContentHeight(c, body, active || message != "", 180*time.Millisecond, func() float32 {
-			n.Row(c).FillWidth().MinHeight(28).Margin(8, 0, 0).Gap(8).AlignItems(n.Baseline).Children(func() {
-				if active {
-					serviceSpinner(c.Key("spinner"), *last, n.Font{Family: t.Font, Size: 12, Weight: 400}, t.TextMuted)
-				}
-				n.Text(c.Key("caption"), *last).FontSize(12).FixedLineHeight(20).Grow(1).MinWidth(0).SingleLine().TooltipWhenTruncated(*last).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-				if active {
-					if challenge.URL != "" && configurationAction(c, "打开授权页").Disabled(disabled).Clicked() {
-						if openSignInLink(challenge.URL) != nil {
-							u.status.Message = "无法打开授权页"
+		animatedContentHeight(body, func() bool {
+			curActive, msg, _, _ := readAuth()
+			return curActive || msg != ""
+		}, 180*time.Millisecond, func() {
+			n.DynamicOn(func() struct {
+				rev uint64
+				msg string
+			} {
+				return struct {
+					rev uint64
+					msg string
+				}{rev: v.signals().devicesRev.Get() + v.signals().welcomeRev.Get(), msg: lastMsg.Get()}
+			}, func(struct {
+				rev uint64
+				msg string
+			}) {
+				var curActive bool
+				var ch domain.SignInChallenge
+				var curU *agentSignInUI
+				n.Untrack(func() bool {
+					curActive, _, ch, curU = readAuth()
+					return true
+				})
+				theme := c.Theme()
+				n.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Gap(8), s.Align(s.Baseline), s.Margin(8, 0, 0, 0)).Children(func() {
+					if curActive {
+						serviceSpinner(lastMsg.Peek(), n.Font{Family: theme.Font, Size: 12, Weight: 400}, s.Palette.TextMuted)
+					}
+					n.Text(lastMsg.Get).Key("caption").Style(s.FontSize(12), s.FixedLineHeight(20), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(s.Palette.TextMuted)).TooltipTruncated().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+					if curActive && curU != nil {
+						if ch.URL != "" {
+							configurationAction("打开授权页").Disabled(disabled).OnClick(func() {
+								if openSignInLink(ch.URL) != nil {
+									curU.status.Message = "无法打开授权页"
+									v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+								}
+							})
 						}
-					}
-					if configurationAction(c, "取消登录").Disabled(u.pending).Clicked() {
-						v.sendSignIn(u, "cancel", nil)
-					}
-				}
-			})
-			v.agentManualAuthorization(c, u, disabled)
-			challengeBody := n.Column(c.Key("initial-auth-code")).FillWidth().Clip()
-			animatedContentHeight(c, challengeBody, active && challenge.Code != "", 180*time.Millisecond, func() float32 {
-				n.Row(c).FillWidth().Height(32).Gap(8).AlignItems(n.Baseline).Children(func() {
-					n.Text(c, *code).Font(v.Model.Preferences.CodeFont).FontSize(13).FixedLineHeight(20).Grow(1).Selectable()
-					caption := "复制"
-					if c.Now().Before(e.draft.copiedUntil) {
-						caption = "已复制"
-						c.After(e.draft.copiedUntil.Sub(c.Now()))
-					}
-					if configurationAction(c, caption).Label("复制验证码").Disabled(!active).Clicked() {
-						c.WriteClipboard(challenge.Code)
-						e.draft.copiedUntil = c.Now().Add(2 * time.Second)
+						configurationAction("取消登录").Disabled(curU.pending).OnClick(func() {
+							v.sendSignIn(curU, "cancel", nil)
+						})
 					}
 				})
-				return 0
+				v.agentManualAuthorization(curU, disabled)
 			})
-			return 0
+			challengeBody := n.Column().Key("initial-auth-code").Style(s.Width(s.Fill), s.Overflow(s.Clip))
+			animatedContentHeight(challengeBody, func() bool {
+				curActive, _, ch, _ := readAuth()
+				return curActive && ch.Code != ""
+			}, 180*time.Millisecond, func() {
+				copiedSig := n.NewSignal(c.Now().Before(e.draft.copiedUntil))
+				var copyCancel func()
+				n.OnCleanup(func() {
+					if copyCancel != nil {
+						copyCancel()
+					}
+				})
+				n.Row().Style(s.Width(s.Fill), s.Height(32), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+					n.Text(lastCode.Get).Style(s.Font(func() string { return v.signals().appearanceSig.Get().CodeFont }), s.FontSize(13), s.FixedLineHeight(20), s.Grow(1)).Selectable()
+					configurationAction("").Label("复制验证码").Disabled(func() bool {
+						return lastCode.Get() == ""
+					}).Children(func() {
+						n.Text(func() string {
+							if copiedSig.Get() {
+								return "已复制"
+							}
+							return "复制"
+						}).Style(s.SingleLine(true))
+					}).OnClick(func() {
+						code := lastCode.Peek()
+						if code == "" {
+							return
+						}
+						c.WriteClipboard(code)
+						e.draft.copiedUntil = c.Now().Add(2 * time.Second)
+						copiedSig.Set(true)
+						if copyCancel != nil {
+							copyCancel()
+						}
+						copyCancel = c.After(2*time.Second, func() {
+							copiedSig.Set(false)
+						})
+					})
+				})
+			})
 		})
 	})
 }

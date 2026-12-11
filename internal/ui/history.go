@@ -36,9 +36,11 @@ func (v *View) beginHistoryEdit(item domain.Item) {
 	v.collectBindings()
 	if err := v.Model.BeginHistoryEdit(item); err != nil {
 		v.Model.Error = err.Error()
+		v.Sync()
 		return
 	}
 	v.historyFocus = item.ID
+	v.Sync()
 }
 func (v *View) forkSession(source domain.Session, turn string) {
 	root := v.splitRoot()
@@ -100,6 +102,7 @@ func (v *View) restartHistory() {
 	}
 	in := domain.HistoryChange{References: refs, OperationID: domain.NewID(), SessionID: sid, Revision: source.Revision, ItemID: edit.ItemID, Restart: true, Text: text, Config: m.Config()}
 	v.beginHistoryMotion(in)
+	v.Sync()
 }
 func (v *View) historyCommand(in domain.HistoryChange, query bool) {
 	m := v.persistenceModel()

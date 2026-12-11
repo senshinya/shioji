@@ -55,7 +55,7 @@ func (v *View) cancelHiddenWorkHistory() {
 				u.cancelHistoryRead()
 				v.Model.ReleaseWorkHistory(app.WorkKey{DeviceID: key.DeviceID, SessionID: key.SessionID, ID: id})
 				u.history, u.streams = nil, nil
-				u.phase, u.hydrated, u.list = workUnread, false, n.ListState{}
+				u.phase, u.hydrated, u.list = workUnread, false, nil
 			}
 		}
 	}
@@ -95,6 +95,7 @@ func (v *View) readWorkHistory(w domain.WorkActivity, u *workDetailUI, force boo
 	u.generation++
 	generation, p := u.generation, u.history
 	p.before, p.direction = before, 0
+	v.bump(v.signals().orchestrationRev)
 	q := domain.WorkHistoryQuery{ID: w.ID, HistoryQuery: domain.HistoryQuery{SessionID: sid, ThreadID: source, Generation: m.Snapshot.Generation, Rounds: m.Preferences.Normalized().HistoryPageRounds, Before: before}}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -108,10 +109,12 @@ func (v *View) readWorkHistory(w domain.WorkActivity, u *workDetailUI, force boo
 		if err == nil {
 			if json.Unmarshal(body, &d) != nil || d.SessionID != sid || d.Work.ID != w.ID || d.ThreadID != source || d.History == nil {
 				u.phase, u.error = workReadFailed, "子 Agent 历史与会话不匹配"
+				v.bump(v.signals().orchestrationRev)
 				return
 			}
 		} else {
 			u.phase, u.error = workReadFailed, err.Error()
+			v.bump(v.signals().orchestrationRev)
 			return
 		}
 		observed := map[string]bool{}
@@ -131,32 +134,41 @@ func (v *View) readWorkHistory(w domain.WorkActivity, u *workDetailUI, force boo
 			u.seedHistory(m.WorkDetails[m.WorkKey(sid, w.ID)], observed, epoch)
 		}
 		u.hydrated, u.phase = true, workRead
+		v.bump(v.signals().orchestrationRev)
 	}}) {
 		cancel()
 		p.cancel = nil
 		u.phase, u.error = workReadFailed, "设备忙，请重试加载历史"
+		v.bump(v.signals().orchestrationRev)
 	}
 }
 
-func (v *View) workHistoryScroll(c *n.Context, port n.Element, w domain.WorkActivity, u *workDetailUI, d domain.WorkDetail) {
+func (v *View) workHistoryScroll(port n.Element, w domain.WorkActivity, u *workDetailUI, d domain.WorkDetail) {
+	c := n.Current()
 	p := u.history
 	if p == nil || d.History == nil {
 		return
 	}
-	port.HandleInput(func(ev n.InputEvent) bool {
-		if ev.Kind == n.InputScroll && ev.DY != 0 {
-			p.direction, p.directionAt = ev.DY, ev.Time
-			c.Services().Invalidate()
-		}
-		return false
-	})
-	port.DrawOver(func(_ *n.Painter, _ n.Rect) {
+	checkOlder := func(viewportH float32) {
 		if !d.History.Older || u.phase == workReading || u.error != "" || p.direction >= 0 || c.Now().Sub(p.directionAt) > 350*time.Millisecond {
 			return
 		}
+		if u.list == nil {
+			return
+		}
 		before, _ := u.list.ScrollEdges()
-		if before <= max(float32(240), u.list.Bounds(c).H*.75) {
+		if before <= max(float32(240), viewportH*.75) {
 			v.readWorkHistory(w, u, true, d.History.First)
 		}
+	}
+	port.OnScroll(func(ev n.ScrollEvent) bool {
+		if ev.DY != 0 {
+			p.direction, p.directionAt = ev.DY, c.Now()
+			checkOlder(port.Bounds().H)
+		}
+		return false
+	})
+	port.DrawOver(func(_ *n.Painter, bounds n.Rect) {
+		checkOlder(bounds.H)
 	})
 }

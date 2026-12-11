@@ -3,14 +3,15 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
-	"shioji/internal/app"
-	"shioji/internal/domain"
-	"shioji/internal/protocol"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
+	"shioji/internal/protocol"
 )
 
 const archiveRowHeight float32 = 40
@@ -19,10 +20,17 @@ const archiveActionWidth float32 = 60 // two 28-DIP targets and their 4-DIP gap
 var archiveBoxIcon = svg("M3.5 3.75h13a.75.75 0 0 1 .75.75v2a.75.75 0 0 1-.75.75h-13a.75.75 0 0 1-.75-.75v-2a.75.75 0 0 1 .75-.75ZM4.25 7.25v7.75a1.25 1.25 0 0 0 1.25 1.25h9a1.25 1.25 0 0 0 1.25-1.25V7.25M8.25 11h3.5")
 var archiveDeleteIcon = svg("M4 5h12M8 2h4l1 3M5 5l1 13h8l1-13M8 8v7M12 8v7")
 
+var archiveRowFeedbackStyle = style.Of(
+	style.Hover(style.Background(style.Palette.Surface)),
+	style.FocusWithin(style.Background(style.Palette.Surface)),
+	style.Pressed(style.Background(style.Palette.SurfacePressed)),
+	controlTransition,
+)
+
 type archiveUI struct {
 	open                       bool
 	tab, scope, query, viewing string
-	lists                      map[string]*n.ListState
+	scrolls                    map[string]*n.ScrollState
 	sessionRestores            map[archiveChangeKey]*archiveSessionRestore
 	deletion                   *archiveDeleteUI
 	queries                    map[string]string
@@ -41,6 +49,18 @@ func (a *archiveUI) selectList(tab, scope string) {
 	a.queries[a.tab+":"+a.scope] = a.query
 	a.tab, a.scope = tab, scope
 	a.query = a.queries[tab+":"+scope]
+}
+
+func (a *archiveUI) scrollFor(key string) *n.ScrollState {
+	if a.scrolls == nil {
+		a.scrolls = map[string]*n.ScrollState{}
+	}
+	scroll := a.scrolls[key]
+	if scroll == nil {
+		scroll = n.NewScrollState()
+		a.scrolls[key] = scroll
+	}
+	return scroll
 }
 
 type archiveDeleteUI struct {
@@ -74,6 +94,18 @@ type archiveChange struct {
 type archiveSessionRestore struct {
 	source domain.Session
 	motion navVisibility
+}
+
+type archiveListItem struct {
+	id            string
+	workspace     domain.Workspace
+	session       domain.Session
+	title         string
+	metadata      string
+	presence      float32
+	isWorkspace   bool
+	metadataWidth float32
+	gap           float32
 }
 
 func (v *View) pendingArchiveChange(workspace, session string) *archiveChange {
@@ -112,6 +144,8 @@ func (v *View) changeArchive(workspace, session string, archived bool, revision 
 				m.Error = err.Error()
 			}
 		}
+		root.Sync()
+		root.bump(root.signals().archivesRev)
 	}
 	submitted := v.do(job)
 	if !submitted {
@@ -136,7 +170,8 @@ func (v *View) changeArchive(workspace, session string, archived bool, revision 
 		root.selectAdjacentAfterArchive(session)
 		root.showUndoArchive(key.connection, workspace, session, title, revision+1, ref)
 	}
-	root.services.Invalidate()
+	root.Sync()
+	root.bump(root.signals().archivesRev)
 	return submitted
 }
 
@@ -161,10 +196,18 @@ func (v *View) syncArchiveChanges() {
 	}
 }
 
-func (v *View) archiveSessionRows(c *n.Context, a *archiveUI, scope string) ([]app.ArchivedSession, map[string]float32, bool) {
+func (v *View) archiveSessionRows(a *archiveUI, scope string) ([]app.ArchivedSession, map[string]float32, bool, bool) {
+	c := n.Current()
+	now := time.Now()
+	reduceMotion := false
+	if c != nil {
+		now = c.Now()
+		reduceMotion = c.Preferences().ReduceMotion
+	}
 	m := v.Model
 	var projection *app.Model
 	progress := make(map[string]float32, len(a.sessionRestores))
+	movingAny := false
 	for key, exit := range a.sessionRestores {
 		i := slices.IndexFunc(m.Snapshot.Sessions, func(s domain.Session) bool { return s.ID == key.session && s.WorkspaceID == key.workspace })
 		if i < 0 || m.WorkspaceConnection(key.workspace) != key.connection {
@@ -177,8 +220,8 @@ func (v *View) archiveSessionRows(c *n.Context, a *archiveUI, scope string) ([]a
 		if confirmed || pending != nil && !pending.archived {
 			target = 0
 		}
-		p := exit.motion.retarget(c.Now(), target)
-		if c.Preferences().ReduceMotion {
+		p := exit.motion.retarget(now, target)
+		if reduceMotion {
 			exit.motion.From, exit.motion.To = target, target
 			p = target
 		}
@@ -187,7 +230,7 @@ func (v *View) archiveSessionRows(c *n.Context, a *archiveUI, scope string) ([]a
 			continue
 		}
 		if p != target {
-			c.AnimationFrame()
+			movingAny = true
 		}
 		progress[key.session] = p
 		if !confirmed {
@@ -217,13 +260,17 @@ func (v *View) archiveSessionRows(c *n.Context, a *archiveUI, scope string) ([]a
 		}
 		return false
 	})
-	return rows, progress, restoring
+	return rows, progress, restoring, movingAny
 }
 
 func (v *View) archiveState() *archiveUI {
 	root := v.splitRoot()
 	if root.archive == nil {
-		root.archive = &archiveUI{tab: "sessions", lists: map[string]*n.ListState{}, sessionRestores: map[archiveChangeKey]*archiveSessionRestore{}}
+		root.archive = &archiveUI{
+			tab:             "sessions",
+			scrolls:         map[string]*n.ScrollState{},
+			sessionRestores: map[archiveChangeKey]*archiveSessionRestore{},
+		}
 	}
 	return root.archive
 }
@@ -242,6 +289,8 @@ func (v *View) openArchive() {
 	root.skillReturn = nil
 	root.devices = false
 	root.searchOpen = false
+	root.Sync()
+	root.bump(root.signals().archivesRev)
 }
 
 func (v *View) closeArchive() {
@@ -278,6 +327,8 @@ func (v *View) closeArchive() {
 		m.FocusSecondary = source.focusSecondary && source.session != "" && source.secondary != ""
 		a.returnTo = nil
 	}
+	root.Sync()
+	root.bump(root.signals().archivesRev)
 }
 
 func (v *View) openArchivedSession(session domain.Session) {
@@ -287,6 +338,8 @@ func (v *View) openArchivedSession(session domain.Session) {
 	a := root.archiveState()
 	a.open = false
 	a.viewing = session.ID
+	root.Sync()
+	root.bump(root.signals().archivesRev)
 }
 
 func (v *View) archiveSettings() {
@@ -299,223 +352,396 @@ func (v *View) archiveSettings() {
 	}
 }
 
-func (v *View) archivePage(c *n.Context, t *n.Theme) {
+func (v *View) archiveScopeWorkspace(a *archiveUI) domain.Workspace {
+	if a.scope == "" {
+		return domain.Workspace{}
+	}
+	for _, w := range v.Model.Snapshot.Workspaces {
+		if w.ID == a.scope && w.Archived {
+			return w
+		}
+	}
+	a.selectList(a.tab, "")
+	return domain.Workspace{}
+}
+
+func (v *View) archivePage(t *n.Theme) {
+	c := n.Current()
 	a := v.archiveState()
 	m := v.Model
-	var scope domain.Workspace
-	if a.scope != "" {
-		for _, w := range m.Snapshot.Workspaces {
-			if w.ID == a.scope && w.Archived {
-				scope = w
-				break
-			}
+	size := c.Size()
+	tabSig := n.NewSignal(a.tab)
+	n.Effect(func() {
+		v.signals().archivesRev.Get()
+		if tabSig.Peek() != a.tab {
+			tabSig.Set(a.tab)
 		}
-		if scope.ID == "" {
-			a.selectList(a.tab, "")
+	})
+	n.Watch(tabSig.Get, func(next, _ string) {
+		if next != a.tab {
+			a.selectList(next, "")
+			v.bump(v.signals().archivesRev)
 		}
-	}
-	inset := float32(configurationInset)
-	if v.viewportWidth <= 1000 {
-		inset = 24
-	}
-	n.Column(c.Key("archive-page")).FillHeight().Grow(1).MinWidth(0).AlignItems(n.Center).Children(func() {
-		n.Column(c.Key("archive-content")).FillWidth().MaxWidth(912).Grow(1).MinHeight(0).Padding(0, inset, 24, inset).Children(func() {
-			n.Row(c).FillWidth().Height(mainPageHeaderHeight).Padding(mainPageTopInset, 0, mainToolbarBottomInset, 0).
-				Gap(8).AlignItems(n.Center).Margin(0, 0, 12, 0).DragWindow().Children(func() {
-				title := "已归档"
-				font := n.Font{Family: t.Font, Size: 20, Weight: 500}
+	})
+
+	n.Column().Key("archive-page").Style(style.Height(style.Fill), style.Grow(1), style.MinWidth(0), style.Align(style.Center)).Children(func() {
+		n.Column().Key("archive-content").Style(
+			style.Width(style.Fill),
+			style.MaxWidth(912),
+			style.Grow(1),
+			style.MinHeight(0),
+			style.Padding(func() style.Edges {
+				inset := float32(configurationInset)
+				if size.Get().Width <= 1000 {
+					inset = 24
+				}
+				return style.Pad(0, inset, 24, inset)
+			}),
+		).Children(func() {
+			n.DynamicOn(func() string {
+				v.signals().archivesRev.Get()
+				v.signals().sidebarRev.Get()
+				scope := v.archiveScopeWorkspace(a)
+				pending := ""
 				if scope.ID != "" {
-					title = scope.Name
-					const backLabel = "返回已归档工作区"
-					back := control(c.Key("archive-back")).Size(28, 28).MarginStart(-5).Label(backLabel).Tooltip(backLabel).Children(func() {
-						inlineSymbol(c, conversationBackIcon, title, font, 16, t.TextMuted).FixedLineHeight(28)
-					})
-					if back.Clicked() {
-						a.selectList("workspaces", "")
+					if p := v.pendingArchiveChange(scope.ID, ""); p != nil {
+						pending = p.label()
 					}
 				}
-				n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Baseline).Children(func() {
-					n.Text(c, title).SingleLine().Ellipsis("…").Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(28).MinWidth(0).TooltipWhenTruncated(title)
+				return scope.ID + "|" + scope.Name + "|" + pending
+			}, func(_ string) {
+				scope := v.archiveScopeWorkspace(a)
+				n.Row().Style(style.Width(style.Fill), style.Height(mainPageHeaderHeight), style.Padding(mainPageTopInset, 0, mainToolbarBottomInset, 0), style.Gap(8), style.Align(style.Center), style.Margin(0, 0, 12, 0)).DragWindow().Children(func() {
+					title := "已归档"
+					font := n.Font{Family: t.Font, Size: 20, Weight: 500}
 					if scope.ID != "" {
-						name := m.DeviceName(scope.DeviceID)
-						n.Text(c, name).SingleLine().Ellipsis("…").MaxWidth(120).Shrink(0).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).TooltipWhenTruncated(name)
+						title = scope.Name
+						const backLabel = "返回已归档工作区"
+						back := control().Key("archive-back").Style(style.Width(28), style.Height(28), style.MarginStart(-5)).Label(backLabel).Tooltip(backLabel).Children(func() {
+							inlineSymbol(conversationBackIcon, title, font, 16, style.Palette.TextMuted).Style(style.FixedLineHeight(28))
+						})
+						back.OnClick(func() {
+							a.selectList("workspaces", "")
+							v.bump(v.signals().archivesRev)
+						})
 					}
+					n.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+						n.Text(title).Style(style.SingleLine(true), style.Ellipsis("…"), style.Font(font.Family), style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.FixedLineHeight(28), style.MinWidth(0)).TooltipTruncated()
+						if scope.ID != "" {
+							name := m.DeviceName(scope.DeviceID)
+							n.Text(name).Style(style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(120), style.NoShrink(true), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
+						}
+					})
+					button := control().Key("archive-retention-btn").Style(style.Height(28), style.Padding(0, 8, 0, 8), style.Radius(6)).Label("归档保留设置").Tooltip("查看和调整各设备的归档保留期。").Children(func() {
+						inlineIconText(settingsIcon, archiveRetentionTitle, n.Font{Family: t.Font, Size: 12}, 14, 6, style.Palette.TextMuted)
+					})
+					button.OnClick(func() {
+						v.archiveSettings()
+					})
 				})
-				button := control(c.Key("archive-retention")).Height(28).PaddingX(8).Radius(6).Label("归档保留设置").Tooltip("查看和调整各设备的归档保留期。").Children(func() {
-					inlineIconText(c, settingsIcon, archiveRetentionTitle, n.Font{Family: t.Font, Size: 12}, 14, 6, t.TextMuted)
-				})
-				if button.Clicked() {
-					v.archiveSettings()
+				if scope.ID == "" {
+					configurationTabs(tabSig, []configurationTabItem{{ID: "sessions", Label: "会话"}, {ID: "workspaces", Label: "工作区"}}, configurationUnderline, false).Key("archive-tabs")
+				} else {
+					n.Row().Style(style.Width(style.Fill), style.Height(36), style.Gap(8), style.Align(style.Center)).Children(func() {
+						n.Text("工作区已归档").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						n.Spacer().Style(style.Grow(1))
+						label := "恢复工作区"
+						pending := v.pendingArchiveChange(scope.ID, "")
+						if pending != nil {
+							label = pending.label()
+						}
+						configurationAction(label).Key("archive-restore-workspace").Disabled(pending != nil || !v.canManage(m.WorkspaceConnection(scope.ID))).OnClick(func() {
+							v.archiveWorkspace(scope, false)
+						})
+					})
 				}
 			})
-			if scope.ID == "" {
-				if next := configurationTabs(c.Key("archive-tabs"), a.tab, []configurationTabItem{{ID: "sessions", Label: "会话"}, {ID: "workspaces", Label: "工作区"}}, configurationUnderline, false); next != a.tab {
-					a.selectList(next, "")
+
+			selectedPanel := func() (string, int) {
+				v.signals().archivesRev.Get()
+				v.signals().sidebarRev.Get()
+				scope := v.archiveScopeWorkspace(a)
+				index := 0
+				if a.tab == "workspaces" {
+					index = 1
 				}
-			} else {
-				n.Row(c).FillWidth().Height(36).Gap(8).AlignItems(n.Center).Children(func() {
-					n.Text(c, "工作区已归档").FontSize(12).TextColor(t.TextMuted)
-					n.Spacer(c).Grow(1)
-					label := "恢复工作区"
-					pending := v.pendingArchiveChange(scope.ID, "")
-					if pending != nil {
-						label = pending.label()
-					}
-					if configurationAction(c.Key("restore-archive-scope"), label).Disabled(pending != nil || !v.canManage(m.WorkspaceConnection(scope.ID))).Clicked() {
-						v.archiveWorkspace(scope, false)
-					}
+				if scope.ID != "" {
+					index = 2
+				}
+				return a.tab + ":" + scope.ID, index
+			}
+			configurationTabPanel(selectedPanel, configurationPanelFill, func(panelKey string) {
+				scope := v.archiveScopeWorkspace(a)
+				n.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Margin(16, 0, 0, 0)).Children(func() {
+					v.archiveTable(t, a, scope, panelKey)
 				})
-			}
-			index := 0
-			if a.tab == "workspaces" {
-				index = 1
-			}
-			if a.scope != "" {
-				index = 2
-			}
-			key := a.tab + ":" + a.scope
-			configurationTabPanel(c.Key("archive-panels"), key, index, configurationPanelFill, func() {
-				n.Column(c).FillWidth().Grow(1).MinHeight(0).Margin(16, 0, 0, 0).Children(func() { v.archiveTable(c, t, a, scope, key) })
-			}, false)
+			}, false).Key("archive-panel")
 		})
 	})
 }
 
-func (v *View) archiveTable(c *n.Context, t *n.Theme, a *archiveUI, scope domain.Workspace, key string) {
+func (v *View) archiveTable(t *n.Theme, a *archiveUI, scope domain.Workspace, key string) {
+	c := n.Current()
 	m := v.Model
+	size := c.Size()
 	workspaceRows := a.tab == "workspaces" && scope.ID == ""
-	var sessions []app.ArchivedSession
-	var progress map[string]float32
-	restoring := false
-	if !workspaceRows {
-		sessions, progress, restoring = v.archiveSessionRows(c, a, scope.ID)
-	}
-	workspaces := m.ArchivedWorkspaces(a.query)
-	count := len(sessions)
 	kind := "会话"
 	placeholder := "搜索标题或工作区"
 	if workspaceRows {
-		count = len(workspaces)
 		kind = "工作区"
 		placeholder = "搜索归档工作区"
 	}
-	list := a.lists[key]
-	if list == nil {
-		list = &n.ListState{KeepOffset: true}
-		a.lists[key] = list
-	}
-	n.Row(c).FillWidth().Height(28).Gap(12).AlignItems(n.Center).Margin(0, 0, 8, 0).Children(func() {
-		field := fieldFeedback(c, n.Row(c).Grow(1).MaxWidth(300).Height(28).PaddingX(8).Gap(8).AlignItems(n.Center).Radius(6).Border(1, t.Border).Background(t.Background))
-		field.Children(func() {
-			n.Icon(c, searchIcon).Size(14, 14).TextColor(t.TextMuted)
-			input := n.TextInputBase(c.Key("archive-search"), &a.query).Grow(1).MinWidth(0).Height(26).FontSize(12).FixedLineHeight(20).Placeholder(placeholder).Label(placeholder)
-			if input.Changed() {
-				list.ScrollTo(0, n.Start)
-			}
-			if a.query != "" && control(c, 4).Size(20, 20).Label("清除归档搜索").Tooltip("清除归档搜索").TextColor(t.TextMuted).Children(func() { n.Icon(c, closeIcon).Size(12, 12) }).Clicked() {
-				a.query = ""
-				list.ScrollTo(0, n.Start)
-				input.Focus()
-			}
-		})
-		n.Spacer(c).Grow(1)
-		n.Text(c, fmt.Sprintf("%d 个%s", count, kind)).FontSize(12).FontFeatures("tnum").TextColor(t.TextMuted)
-		if d := a.deletion; d != nil && d.busy {
-			status := "删除中"
-			if d.batch {
-				status = fmt.Sprintf("删除中 %d/%d", max(0, d.next-1), len(d.targets))
-			}
-			n.Text(c.Key("archive-delete-progress"), status).PaddingX(configurationHoverInset).SingleLine().Shrink(0).
-				FontSize(12).FixedLineHeight(20).FontFeatures("tnum").TextColor(t.TextMuted)
-			return
-		}
-		canDeleteAll := slices.ContainsFunc(m.ArchivedSessions("", a.scope), func(row app.ArchivedSession) bool {
-			return v.pendingArchiveChange(row.Workspace.ID, row.Session.ID) == nil
-		})
-		if workspaceRows {
-			canDeleteAll = len(m.ArchivedWorkspaces("")) > 0
-		}
-		if configurationAction(c, "删除全部").Disabled(!canDeleteAll).Tooltip("删除此列表的全部归档" + kind + "，包含搜索未显示的内容").Clicked() {
-			all := v.archiveDeleteTargets(a)
-			a.deletion = &archiveDeleteUI{batch: true, workspaces: workspaceRows, targets: all, count: len(all), open: true}
+	scroll := a.scrollFor(key)
+	querySig := v.stringSignal("archive-query:"+key, &a.query)
+
+	itemsSig := n.NewSignalFunc([]archiveListItem(nil), nil)
+	revealsSig := n.NewSignalFunc([]n.ListReveal(nil), nil)
+	restoringSig := n.NewSignal(false)
+	restoreTick := n.NewSignal(uint64(0))
+	var frameLoop *n.FrameLoop
+	n.OnCleanup(func() {
+		if frameLoop != nil {
+			frameLoop.Stop()
+			frameLoop = nil
 		}
 	})
-	if d := a.deletion; d != nil && !d.open && !d.busy && d.error != "" {
-		n.Row(c.Key("archive-delete-status")).FillWidth().MinHeight(28).Gap(8).AlignItems(n.Center).Margin(0, 0, 8, 0).Children(func() {
-			n.Text(c, d.error).FontSize(12).FixedLineHeight(20).TextColor(t.Danger).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").TooltipWhenTruncated(d.error)
-			if configurationAction(c, "重试失败项").Clicked() {
-				v.deleteArchive(d)
+
+	refreshList := func() {
+		metadataWidth := float32(160)
+		gap := float32(16)
+		if size.Get().Width <= 1000 {
+			metadataWidth = 112
+			gap = 8
+		}
+		if workspaceRows {
+			workspaces := m.ArchivedWorkspaces(a.query)
+			items := make([]archiveListItem, 0, len(workspaces))
+			for _, w := range workspaces {
+				items = append(items, archiveListItem{
+					id:            w.ID,
+					workspace:     w,
+					title:         w.Name,
+					metadata:      m.DeviceName(w.DeviceID),
+					presence:      1,
+					isWorkspace:   true,
+					metadataWidth: metadataWidth,
+					gap:           gap,
+				})
 			}
+			itemsSig.Set(items)
+			revealsSig.Set(nil)
+			restoringSig.Set(false)
+			return
+		}
+		sessions, progress, restoring, moving := v.archiveSessionRows(a, scope.ID)
+		items := make([]archiveListItem, 0, len(sessions))
+		var reveals []n.ListReveal
+		for i, row := range sessions {
+			p := float32(1)
+			if val, ok := progress[row.Session.ID]; ok {
+				p = val
+				reveals = append(reveals, n.ListReveal{First: i, End: i + 1, Progress: val})
+			}
+			items = append(items, archiveListItem{
+				id:            row.Session.ID,
+				workspace:     row.Workspace,
+				session:       row.Session,
+				title:         row.Session.Title,
+				metadata:      row.Workspace.Name,
+				presence:      p,
+				isWorkspace:   false,
+				metadataWidth: metadataWidth,
+				gap:           gap,
+			})
+		}
+		itemsSig.Set(items)
+		revealsSig.Set(reveals)
+		restoringSig.Set(restoring)
+		if moving {
+			if frameLoop == nil {
+				frameLoop = n.OnFrame(func(_ n.Frame) bool {
+					if len(a.sessionRestores) == 0 {
+						return false
+					}
+					restoreTick.Set(restoreTick.Peek() + 1)
+					return len(a.sessionRestores) > 0
+				})
+			} else {
+				frameLoop.Start()
+			}
+		}
+	}
+
+	n.Effect(func() {
+		v.signals().archivesRev.Get()
+		v.signals().sidebarRev.Get()
+		v.signals().devicesRev.Get()
+		querySig.Get()
+		restoreTick.Get()
+		size.Get()
+		refreshList()
+	})
+
+	n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(12), style.Align(style.Center), style.Margin(0, 0, 8, 0)).Children(func() {
+		field := fieldFeedback(n.Row().Style(style.Grow(1), style.MaxWidth(300), style.Height(28), style.Padding(0, 8, 0, 8), style.Gap(8), style.Align(style.Center), style.Radius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background)))
+		field.Children(func() {
+			n.Icon(searchIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+			input := n.TextInputBase(querySig).Placeholder(placeholder).OnChange(func() {
+				scroll.ScrollTo(0, 0)
+				v.bump(v.signals().archivesRev)
+			})
+			input.Key("archive-search").Style(style.Grow(1), style.MinWidth(0), style.Height(26), style.FontSize(12), style.FixedLineHeight(20)).Label(placeholder)
+			n.Show(func() bool { return querySig.Get() != "" }, func() {
+				control(4).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted)).Label("清除归档搜索").Tooltip("清除归档搜索").Children(func() {
+					n.Icon(closeIcon).Style(style.Width(12), style.Height(12))
+				}).OnClick(func() {
+					a.query = ""
+					querySig.Set("")
+					scroll.ScrollTo(0, 0)
+					input.Focus()
+					v.bump(v.signals().archivesRev)
+				})
+			})
 		})
-	}
-	metadataWidth := float32(160)
-	gap := float32(16)
-	if v.viewportWidth <= 1000 {
-		metadataWidth = 112
-		gap = 8
-	}
-	n.Row(c.Key("archive-table-header")).FillWidth().Height(28).PaddingX(8).Gap(gap).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		n.Spacer().Style(style.Grow(1))
+		n.Text(func() string {
+			return fmt.Sprintf("%d 个%s", len(itemsSig.Get()), kind)
+		}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+		n.Show(func() bool {
+			v.signals().archivesRev.Get()
+			return a.deletion != nil && a.deletion.busy
+		}, func() {
+			n.Text(func() string {
+				v.signals().archivesRev.Get()
+				d := a.deletion
+				if d == nil {
+					return ""
+				}
+				if d.batch {
+					return fmt.Sprintf("删除中 %d/%d", max(0, d.next-1), len(d.targets))
+				}
+				return "删除中"
+			}).Key("archive-delete-progress").Style(style.Padding(0, configurationHoverInset, 0, configurationHoverInset), style.SingleLine(true), style.NoShrink(true), style.FontSize(12), style.FixedLineHeight(20), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+		}, func() {
+			configurationAction("删除全部").Disabled(func() bool {
+				v.signals().archivesRev.Get()
+				v.signals().sidebarRev.Get()
+				if workspaceRows {
+					return len(m.ArchivedWorkspaces("")) == 0
+				}
+				return !slices.ContainsFunc(m.ArchivedSessions("", a.scope), func(row app.ArchivedSession) bool {
+					return v.pendingArchiveChange(row.Workspace.ID, row.Session.ID) == nil
+				})
+			}).Tooltip("删除此列表的全部归档" + kind + "，包含搜索未显示的内容").OnClick(func() {
+				all := v.archiveDeleteTargets(a)
+				a.deletion = &archiveDeleteUI{batch: true, workspaces: workspaceRows, targets: all, count: len(all), open: true}
+				v.bump(v.signals().archivesRev)
+			})
+		})
+	})
+
+	n.Show(func() bool {
+		v.signals().archivesRev.Get()
+		d := a.deletion
+		return d != nil && !d.open && !d.busy && d.error != ""
+	}, func() {
+		n.Row().Key("archive-delete-status").Style(style.Width(style.Fill), style.MinHeight(28), style.Gap(8), style.Align(style.Center), style.Margin(0, 0, 8, 0)).Children(func() {
+			n.Text(func() string {
+				v.signals().archivesRev.Get()
+				if a.deletion == nil {
+					return ""
+				}
+				return a.deletion.error
+			}).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.Danger), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
+			configurationAction("重试失败项").OnClick(func() {
+				if a.deletion != nil {
+					v.deleteArchive(a.deletion)
+				}
+			})
+		})
+	})
+
+	n.Row().Key("archive-table-header").Style(
+		style.Width(style.Fill),
+		style.Height(28),
+		style.Padding(0, 8, 0, 8),
+		style.Gap(func() float32 {
+			if size.Get().Width <= 1000 {
+				return 8
+			}
+			return 16
+		}),
+		style.Align(style.Center),
+		style.BorderColor(style.Palette.Border),
+		style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
 		title, metadata := "标题", "工作区"
 		if workspaceRows {
 			title, metadata = "工作区", "设备"
 		}
-		n.Text(c, title).Grow(1).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-		column := n.Text(c, metadata).Width(metadataWidth).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+		n.Text(title).Style(style.Grow(1), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+		column := n.Text(metadata).Style(
+			style.Width(func() style.Length {
+				if size.Get().Width <= 1000 {
+					return style.Px(112)
+				}
+				return style.Px(160)
+			}),
+			style.FontSize(12),
+			style.FixedLineHeight(20),
+			style.TextColor(style.Palette.TextMuted),
+		)
 		if !workspaceRows {
 			column.Label("归档工作区列")
 		}
-		n.Spacer(c).Width(archiveActionWidth).Grow(0).Shrink(0)
+		n.Spacer().Style(style.Width(archiveActionWidth), style.Grow(0), style.NoShrink(true))
 	})
-	if count == 0 {
-		message := "没有已归档的" + kind
-		if restoring {
-			message = "正在恢复…"
-		} else if a.query != "" {
-			message = "没有匹配的归档内容"
-		}
-		n.Text(c, message).FillWidth().TextAlign(n.Center).PaddingY(84).FontSize(13).TextColor(t.TextMuted)
-		n.Spacer(c).Grow(1)
-		return
-	}
-	list.Key = func(i int) any {
-		if workspaceRows {
-			return workspaces[i].ID
-		}
-		return sessions[i].Session.ID
-	}
-	list.Reveals = list.Reveals[:0]
-	for i, row := range sessions {
-		if p, ok := progress[row.Session.ID]; ok {
-			list.Reveals = append(list.Reveals, n.ListReveal{First: i, End: i + 1, Progress: p})
-		}
-	}
-	n.List(c.Key("archive-list:"+key), list, count, func(i int) {
-		var session domain.Session
-		var w domain.Workspace
-		title, metadata := "", ""
-		if workspaceRows {
-			w = workspaces[i]
-			title, metadata = w.Name, m.DeviceName(w.DeviceID)
-		} else {
-			session = sessions[i].Session
-			w = sessions[i].Workspace
-			title, metadata = session.Title, w.Name
-		}
-		p := float32(1)
-		if v, ok := progress[session.ID]; ok {
-			p = v
-		}
-		v.archiveRow(c, t, a, w, session, title, metadata, metadataWidth, gap, p, workspaceRows)
-	}).FillWidth().Grow(1).MinHeight(0).Label("已归档" + kind + "列表")
+
+	n.Show(func() bool { return len(itemsSig.Get()) == 0 }, func() {
+		n.Text(func() string {
+			v.signals().archivesRev.Get()
+			if restoringSig.Get() {
+				return "正在恢复…"
+			}
+			if querySig.Get() != "" {
+				return "没有匹配的归档内容"
+			}
+			return "没有已归档的" + kind
+		}).Style(style.Width(style.Fill), style.TextAlign(style.Center), style.Padding(84, 0, 84, 0), style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+		n.Spacer().Style(style.Grow(1))
+	}, func() {
+		list := n.List(itemsSig, func(it archiveListItem) string { return it.id }, func(it archiveListItem, _ n.ListRow) {
+			v.archiveRow(t, a, it)
+		}).KeepOffset(true).Reveals(revealsSig).Label("已归档" + kind + "列表")
+		list.TrackScroll(scroll)
+		list.Key("archive-list:"+key).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+	})
 }
 
-func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Workspace, s domain.Session, title, metadata string, metadataWidth, gap, presence float32, isWorkspace bool) {
+func (v *View) archiveRow(t *n.Theme, a *archiveUI, item archiveListItem) {
+	c := n.Current()
+	w, s, title, metadata, metadataWidth, gap, presence, isWorkspace := item.workspace, item.session, item.title, item.metadata, item.metadataWidth, item.gap, item.presence, item.isWorkspace
 	connection := v.Model.WorkspaceConnection(w.ID)
-	pending := v.pendingArchiveChange(w.ID, s.ID)
-	exit := a.sessionRestores[archiveChangeKey{connection, w.ID, s.ID}]
-	locked := pending != nil || exit != nil && exit.motion.To == 0
-	row := n.Row(c).FillWidth().Height(archiveRowHeight).PaddingX(8).Gap(gap).AlignItems(n.Center).BorderWidth(0, 0, .5, 0).BorderColor(t.Border).Opacity(presence)
-	show := row.Hovered() || row.FocusWithin()
+	isLocked := func() bool {
+		v.signals().archivesRev.Get()
+		pending := v.pendingArchiveChange(w.ID, s.ID)
+		exit := a.sessionRestores[archiveChangeKey{connection, w.ID, s.ID}]
+		return pending != nil || exit != nil && exit.motion.To == 0
+	}
+	hovered := n.NewSignal(false)
+	row := n.Row().Style(
+		style.Width(style.Fill),
+		style.Height(archiveRowHeight),
+		style.Padding(0, 8, 0, 8),
+		style.Gap(gap),
+		style.Align(style.Center),
+		style.BorderColor(style.Palette.Border),
+		style.Opacity(presence),
+		style.BorderWidth(0, 0, .5, 0),
+		archiveRowFeedbackStyle,
+	)
+	row.OnHover(hovered.Set)
+	show := func() bool { return hovered.Get() || row.FocusWithin() }
 	row.Children(func() {
 		label := "查看归档会话：" + title
 		if isWorkspace {
@@ -523,10 +749,12 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 		}
 		// Both text columns share one native baseline; actions use the same
 		// measured glyph center while keeping their own 28-DIP hit rectangles.
-		button := n.ButtonBase(c.Key("archive-title")).Grow(1).MinWidth(0).Height(archiveRowHeight).Justify(n.Start).Label(label).Disabled(!isWorkspace && locked).Children(func() {
-			n.Row(c).FillWidth().Gap(gap).AlignItems(n.Baseline).Children(func() {
-				n.Text(c, title).SingleLine().Ellipsis("…").Grow(1).FontSize(13).FixedLineHeight(20).TooltipWhenTruncated(title)
-				n.Text(c.Key("archive-metadata"), metadata).Width(metadataWidth).SingleLine().Ellipsis("…").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).TooltipWhenTruncated(metadata).Label("归档归属：" + title)
+		button := n.ButtonBase().Key("archive-title").Style(style.Grow(1), style.MinWidth(0), style.Height(archiveRowHeight), style.Justify(style.Start)).Label(label).Disabled(func() bool {
+			return !isWorkspace && isLocked()
+		}).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Gap(gap), style.Align(style.Baseline)).Children(func() {
+				n.Text(title).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.FontSize(13), style.FixedLineHeight(20)).TooltipTruncated()
+				n.Text(metadata).Key("archive-metadata").Style(style.Width(metadataWidth), style.SingleLine(true), style.Ellipsis("…"), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).TooltipTruncated().Label("归档归属：" + title)
 			})
 		})
 		metadataLabel := "工作区："
@@ -534,46 +762,57 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 			metadataLabel = "设备："
 		}
 		button.Description(metadataLabel + metadata)
-		button.FocusRing(button.FocusVisible())
-		targetBg := n.Transparent
-		if button.Pressed() {
-			targetBg = t.SurfacePressed
-		} else if show {
-			targetBg = t.Surface
-		}
-		row.Background(row.AnimateColor("row-bg", targetBg, nonMotionAnimation(c, 120*time.Millisecond)))
-		if button.Clicked() {
+		button.OnClick(func() {
 			if isWorkspace {
 				a.selectList("workspaces", w.ID)
+				v.bump(v.signals().archivesRev)
 			} else {
 				v.openArchivedSession(s)
 			}
-		}
+		})
 		font := n.Font{Family: t.Font, Size: 13}
-		targetOp := float32(0)
-		if show {
-			targetOp = 1
-		}
-		actions := n.Row(c.Key("archive-actions")).Width(archiveActionWidth).Height(28).Gap(4).AlignItems(n.Center).Transform(n.Translation(0, -inlineCenterOffset(title, font)))
-		actions.Opacity(actions.AnimateTo("actions-op", targetOp, nonMotionAnimation(c, 120*time.Millisecond)))
+		actionsOp := n.AnimateTo(func() float32 {
+			if show() {
+				return 1
+			}
+			return 0
+		}, nonMotionAnimation(120*time.Millisecond))
+		actions := n.Row().Key("archive-actions").Style(
+			style.Width(archiveActionWidth),
+			style.Height(28),
+			style.Gap(4),
+			style.Align(style.Center),
+			style.Y(-inlineCenterOffset(title, font)),
+			n.LiveOpacity(actionsOp),
+		).IgnoreInput(func() bool { return !show() })
 		actions.Children(func() {
-			ready := v.canManage(connection)
-			restorable := ready && (isWorkspace || !w.Archived)
-			if a.deletion != nil && a.deletion.busy {
-				ready = false
-				restorable = false
+			isReady := func() bool {
+				v.signals().archivesRev.Get()
+				v.signals().devicesRev.Get()
+				if a.deletion != nil && a.deletion.busy {
+					return false
+				}
+				return v.canManage(connection)
+			}
+			isRestorable := func() bool {
+				return isReady() && (isWorkspace || !w.Archived)
 			}
 			restoreLabel := "恢复会话：" + title
 			if isWorkspace {
 				restoreLabel = "恢复工作区：" + title
 			}
-			restore := iconButton(c, recoveryIcon, restoreLabel).Disabled(!show || !restorable || locked)
-			if !ready {
-				restore.Tooltip("连接所属设备后可恢复")
-			} else if !isWorkspace && w.Archived {
-				restore.Tooltip("请先恢复所属工作区")
-			}
-			if restore.Clicked() {
+			restore := iconButton(recoveryIcon, restoreLabel).Disabled(func() bool {
+				return !show() || !isRestorable() || isLocked()
+			}).Tooltip(func() string {
+				if !isReady() {
+					return "连接所属设备后可恢复"
+				}
+				if !isWorkspace && w.Archived {
+					return "请先恢复所属工作区"
+				}
+				return restoreLabel
+			})
+			restore.OnClick(func() {
 				if isWorkspace {
 					v.archiveWorkspace(w, false)
 				} else if v.changeArchive(w.ID, s.ID, false, s.Revision) {
@@ -584,19 +823,25 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 					} else {
 						a.sessionRestores[key] = &archiveSessionRestore{source: s, motion: navVisibility{From: 1, To: 0, Started: c.Now()}}
 					}
+					v.bump(v.signals().archivesRev)
 				}
-			}
+			})
 			deleteLabel := "彻底删除会话：" + title
 			if isWorkspace {
 				deleteLabel = "彻底删除工作区：" + title
 			}
-			remove := iconButton(c, archiveDeleteIcon, deleteLabel).Disabled(!show || !ready || locked || !v.canDeleteArchive(connection))
-			if !ready {
-				remove.Tooltip("连接所属设备后可彻底删除")
-			} else if !v.canDeleteArchive(connection) {
-				remove.Tooltip("更新所属设备的 worker 后可彻底删除")
-			}
-			if remove.Clicked() {
+			remove := iconButton(archiveDeleteIcon, deleteLabel).Disabled(func() bool {
+				return !show() || !isReady() || isLocked() || !v.canDeleteArchive(connection)
+			}).Tooltip(func() string {
+				if !isReady() {
+					return "连接所属设备后可彻底删除"
+				}
+				if !v.canDeleteArchive(connection) {
+					return "更新所属设备的 worker 后可彻底删除"
+				}
+				return deleteLabel
+			})
+			remove.OnClick(func() {
 				a.deletion = &archiveDeleteUI{connection: connection, workspace: w, session: s, open: true}
 				if isWorkspace {
 					for _, member := range v.Model.Snapshot.Sessions {
@@ -605,11 +850,21 @@ func (v *View) archiveRow(c *n.Context, t *n.Theme, a *archiveUI, w domain.Works
 						}
 					}
 				}
-			}
+				v.bump(v.signals().archivesRev)
+			})
 		})
-		if isWorkspace && pending != nil {
-			n.Text(c.Key("archive-action-pending"), pending.label()).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
-		}
+		n.Show(func() bool {
+			v.signals().archivesRev.Get()
+			return isWorkspace && v.pendingArchiveChange(w.ID, s.ID) != nil
+		}, func() {
+			n.Text(func() string {
+				v.signals().archivesRev.Get()
+				if p := v.pendingArchiveChange(w.ID, s.ID); p != nil {
+					return p.label()
+				}
+				return ""
+			}).Key("archive-action-pending").Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+		})
 	})
 }
 
@@ -624,56 +879,74 @@ func (v *View) canDeleteArchive(key string) bool {
 	return state != nil && state.WorkerMinor >= 40
 }
 
-func (v *View) archiveDialogs(c *n.Context, t *n.Theme) {
-	a := v.archive
-	if a == nil || a.deletion == nil {
-		return
-	}
-	d := a.deletion
-	compactDialog(c.Key("delete-archive"), t, &d.open, 380, func(panel n.Element) {
-		kind := "会话"
-		message := "“" + d.session.Title + "”将无法恢复。"
-		if d.session.ID == "" {
-			kind = "工作区"
-			message = fmt.Sprintf("“%s”及其中的 %d 个会话将无法恢复。", d.workspace.Name, d.count)
-		}
-		if d.batch {
-			kind = "全部归档会话"
-			message = fmt.Sprintf("全部 %d 个归档会话将无法恢复。", d.count)
-			if d.workspaces {
-				kind = "全部归档工作区"
-				message = fmt.Sprintf("全部 %d 个归档工作区及其中的会话将无法恢复。", d.count)
+func (v *View) archiveDialogs(t *n.Theme) {
+	openSig := v.dialogOpenSignal("archive-delete")
+	n.Effect(func() {
+		v.signals().archivesRev.Get()
+		a := v.archive
+		open := a != nil && a.deletion != nil && a.deletion.open
+		openSig.Set(open)
+	})
+	n.Watch(openSig.Get, func(on, _ bool) {
+		a := v.archive
+		if !on && a != nil && a.deletion != nil {
+			a.deletion.open = false
+			if !a.deletion.busy && a.deletion.error == "" {
+				a.deletion = nil
 			}
+			v.bump(v.signals().archivesRev)
 		}
-		panel.Children(func() {
-			compactDialogContent(c, "彻底删除"+kind+"？", func() {
-				n.Column(c).FillWidth().Gap(8).Children(func() {
-					n.Text(c, message).FillWidth().FontSize(13).FixedLineHeight(20)
-					n.Text(c, "中止会话任务，移除记录与附件；未完成的回收在后台重试。\n原项目文件和 Git 仓库不会删除。\n自建 worktree 备份到分支后回收，不备份被忽略的文件。").FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-					if d.error != "" {
-						n.Text(c, d.error).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.Danger)
+	})
+	compactDialog(t, openSig, 380, func(panel n.Element) {
+		panel.Key("archive-delete-dialog").Children(func() {
+			n.DynamicOn(func() uint64 { return v.signals().archivesRev.Get() }, func(_ uint64) {
+				a := v.archive
+				if a == nil || a.deletion == nil {
+					return
+				}
+				d := a.deletion
+				kind := "会话"
+				message := "“" + d.session.Title + "”将无法恢复。"
+				if d.session.ID == "" {
+					kind = "工作区"
+					message = fmt.Sprintf("“%s”及其中的 %d 个会话将无法恢复。", d.workspace.Name, d.count)
+				}
+				if d.batch {
+					kind = "全部归档会话"
+					message = fmt.Sprintf("全部 %d 个归档会话将无法恢复。", d.count)
+					if d.workspaces {
+						kind = "全部归档工作区"
+						message = fmt.Sprintf("全部 %d 个归档工作区及其中的会话将无法恢复。", d.count)
 					}
+				}
+				compactDialogContent("彻底删除"+kind+"？", func() {
+					n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+						n.Text(message).Style(style.Width(style.Fill), style.FontSize(13), style.FixedLineHeight(20))
+						n.Text("中止会话任务，移除记录与附件；未完成的回收在后台重试。\n原项目文件和 Git 仓库不会删除。\n自建 worktree 备份到分支后回收，不备份被忽略的文件。").Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+						if d.error != "" {
+							n.Text(d.error).Style(style.Width(style.Fill), style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.Danger))
+						}
+					})
+				}, func() {
+					n.Spacer().Style(style.Grow(1))
+					configurationAction("取消").Disabled(d.busy).OnClick(func() {
+						d.open = false
+						openSig.Set(false)
+						v.bump(v.signals().archivesRev)
+					})
+					label := "彻底删除"
+					if d.busy {
+						label = "删除中"
+					} else if d.batch && d.error != "" {
+						label = "重试失败项"
+					}
+					compactDialogPrimary(label).Disabled(d.busy || !d.batch && !v.canDeleteArchive(d.connection)).OnClick(func() {
+						v.deleteArchive(d)
+					})
 				})
-			}, func() {
-				n.Spacer(c).Grow(1)
-				if configurationAction(c, "取消").Disabled(d.busy).Clicked() {
-					d.open = false
-				}
-				label := "彻底删除"
-				if d.busy {
-					label = "删除中"
-				} else if d.batch && d.error != "" {
-					label = "重试失败项"
-				}
-				if compactDialogPrimary(c, label).Disabled(d.busy || !d.batch && !v.canDeleteArchive(d.connection)).Clicked() {
-					v.deleteArchive(d)
-				}
 			})
 		})
 	})
-	if !d.open && !d.busy && d.error == "" {
-		a.deletion = nil
-	}
 }
 
 func (v *View) deleteArchive(d *archiveDeleteUI) {
@@ -683,6 +956,7 @@ func (v *View) deleteArchive(d *archiveDeleteUI) {
 	if d.batch {
 		d.busy, d.open, d.error, d.next = true, false, "", 0
 		d.failed = nil
+		v.bump(v.signals().archivesRev)
 		v.deleteNextArchive(d)
 		return
 	}
@@ -699,15 +973,18 @@ func (v *View) deleteArchive(d *archiveDeleteUI) {
 	d.busy = true
 	d.open = false
 	d.error = ""
+	v.bump(v.signals().archivesRev)
 	if !v.do(app.Job{ConnectionID: d.connection, Method: method, Input: input, Apply: func(m *app.Model, body json.RawMessage, err error) {
 		d.busy = false
 		if err != nil {
 			d.error = err.Error()
+			v.bump(v.signals().archivesRev)
 			return
 		}
 		var deletion domain.ArchiveDeletion
 		if json.Unmarshal(body, &deletion) != nil {
 			d.error = "设备返回了无效的删除回执"
+			v.bump(v.signals().archivesRev)
 			return
 		}
 		m.ApplyArchiveDeletion(deletion)
@@ -715,10 +992,16 @@ func (v *View) deleteArchive(d *archiveDeleteUI) {
 			m.ReportFeedback(app.Feedback{ID: "archive-delete-warning", Title: "归档已删除", Body: deletion.Warning, Kind: app.FeedbackInformation})
 		}
 		d.open = false
+		if v.archive != nil && v.archive.deletion == d {
+			v.archive.deletion = nil
+		}
+		v.Sync()
+		v.bump(v.signals().archivesRev)
 	}}) {
 		d.busy = false
 		d.error = "操作队列繁忙，请重试"
 		d.open = true
+		v.bump(v.signals().archivesRev)
 	}
 }
 
@@ -762,6 +1045,7 @@ func (v *View) deleteNextArchive(d *archiveDeleteUI) {
 			continue
 		}
 		target.input.CloseRuntime = v.archiveCanCloseRuntime(target.connection)
+		v.bump(v.signals().archivesRev)
 		if !v.do(app.Job{ConnectionID: target.connection, Method: target.method, Input: target.input, Apply: func(m *app.Model, body json.RawMessage, err error) {
 			var deletion domain.ArchiveDeletion
 			if err != nil {
@@ -793,7 +1077,11 @@ func (v *View) deleteNextArchive(d *archiveDeleteUI) {
 	if len(d.failed) > 0 {
 		d.error = fmt.Sprintf("%d 项未删除。%s", len(d.failed), d.error)
 		d.targets = d.failed
+	} else if v.archive != nil && v.archive.deletion == d {
+		v.archive.deletion = nil
 	}
+	v.Sync()
+	v.bump(v.signals().archivesRev)
 }
 
 func (v *View) syncArchivePolicies() {
@@ -824,9 +1112,7 @@ func (v *View) syncArchivePolicies() {
 				delete(v.archivePolicyPending, key)
 			}
 			apply(m, b, err)
-			if v.settings != nil {
-				v.settings.services.Invalidate()
-			}
+			v.syncSettings()
 		}
 		if v.Controller.Do(job) {
 			v.archivePolicyPending[key] = token

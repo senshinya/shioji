@@ -2,13 +2,15 @@ package ui
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
-	"slices"
-	"strings"
-	"time"
 )
 
 func (v *View) resetSearchRequest() {
@@ -18,22 +20,25 @@ func (v *View) resetSearchRequest() {
 	v.searchCursor = ""
 }
 
-func (v *View) toggleSearch(c *n.Context) {
+func (v *View) toggleSearch() {
 	v.searchOpen = !v.searchOpen
 	v.resetSearchRequest()
-	if v.searchOpen {
-		v.searchInput.Focus(c)
-	} else {
-		v.searchInput.CancelFocus(c)
+	sig := v.signals()
+	sig.searchOpen.Set(v.searchOpen)
+	if v.searchOpen && v.searchInput != nil && v.searchInput.Valid() {
+		v.searchInput.Focus()
 	}
+	v.Sync()
 }
 
-func (v *View) requestSearch(c *n.Context, query string) {
+func (v *View) requestSearch(query string) {
+	c := n.Current()
 	v.resetSearchRequest()
 	v.searchSent = query
 	v.searchResultsQuery, v.searchResults = "", nil
 	if v.Controller == nil {
 		v.searchProblem = "没有可搜索的设备"
+		v.Sync()
 		return
 	}
 	request := v.searchRequest
@@ -62,34 +67,66 @@ func (v *View) requestSearch(c *n.Context, query string) {
 		v.searchSent = ""
 		v.searchPending = 0
 		v.searchProblem = "搜索繁忙"
-		c.After(100 * time.Millisecond)
+		if c != nil {
+			c.After(100*time.Millisecond, func() {
+				if v.searchOpen && strings.TrimSpace(v.searchText) == query && v.searchSent != query {
+					v.requestSearch(query)
+				}
+			})
+		}
 	}
+	v.Sync()
 }
 
-func (v *View) searchControl(c *n.Context, t *n.Theme) {
-	trigger := iconButton(c, searchIcon, "搜索")
-	if trigger.Clicked() {
-		v.toggleSearch(c)
-	}
-	panel := n.PopoverBase(c.Key("search-panel"), trigger, &v.searchOpen, func(panel n.Element) {
-		width, height := c.Size()
-		panel.Width(min(560, width-40)).Padding(10).Gap(6).Radius(10).Background(raised(t)).Border(1, t.Border).Shadow(0, 5, 18, 0, n.RGBA(0, 0, 0, .14)).Transition(popupMotion(c)).Children(func() {
-			field := textField(c.Key("search-input"), &v.searchText).FillWidth().Height(32).Label("搜索会话").Placeholder("搜索会话与对话内容…").FontSize(13).Bind(&v.searchInput)
-			field.Changed()
-			query := strings.TrimSpace(v.searchText)
+func (v *View) searchControl(_ *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+	openSig := sig.searchOpen
+	trackPopupOpen(openSig)
+
+	n.Watch(openSig.Get, func(on, was bool) {
+		v.searchOpen = on
+		if was && !on {
+			v.resetSearchRequest()
+			v.searchInput = nil
+			v.searchList = nil
+			v.Sync()
+		}
+	})
+
+	trigger := iconButton(searchIcon, "搜索")
+	trigger.OnClick(func() {
+		v.toggleSearch()
+	})
+
+	n.PopoverBase(trigger, openSig, func(panel n.Element) {
+		size := c.Size()
+		querySig := v.stringSignal("search-query", &v.searchText)
+		cursorSig := n.NewSignal(v.searchCursor)
+		inputFocused := n.NewSignal(true)
+
+		runQuery := func(raw string) {
+			v.searchText = raw
+			query := strings.TrimSpace(raw)
 			if query == "" {
 				if v.searchSent != "" {
 					v.resetSearchRequest()
+					v.Sync()
 				}
 			} else if v.searchSent != query && (v.Controller != nil || v.searchResultsQuery != query) {
-				v.requestSearch(c, query)
+				v.requestSearch(query)
 			}
-			var results []domain.SearchResult
-			if v.searchResultsQuery == query {
-				results = v.searchResults
-			}
+		}
+
+		// Trigger initial query when popover opens if searchText is non-empty.
+		runQuery(querySig.Peek())
+
+		resultsFn := func() []domain.SearchResult {
+			sig.searchRev.Get()
+			sig.sidebarRev.Get()
+			query := strings.TrimSpace(querySig.Get())
 			if query == "" {
-				results = nil
+				var results []domain.SearchResult
 				for i := len(v.Model.Snapshot.Sessions) - 1; i >= 0; i-- {
 					s := v.Model.Snapshot.Sessions[i]
 					archived := s.Archived
@@ -98,54 +135,23 @@ func (v *View) searchControl(c *n.Context, t *n.Theme) {
 							archived = archived || w.Archived
 						}
 					}
-					results = append(results, domain.SearchResult{SessionID: s.ID, WorkspaceID: s.WorkspaceID, Title: s.Title, Archived: archived})
+					results = append(results, domain.SearchResult{
+						SessionID:   s.ID,
+						WorkspaceID: s.WorkspaceID,
+						Title:       s.Title,
+						Archived:    archived,
+					})
 				}
+				return results
 			}
-			field.OnTextKey(func(key n.TextKey) bool {
-				if key.Mods != 0 || !v.searchOpen || len(results) == 0 || strings.TrimSpace(key.Text()) != query {
-					return false
-				}
-				index := slices.IndexFunc(results, func(r domain.SearchResult) bool { return r.SessionID == v.searchCursor })
-				switch key.Key {
-				case n.KeyDown:
-					index = min(index+1, len(results)-1)
-				case n.KeyUp:
-					if index < 0 {
-						index = len(results)
-					}
-					index = max(0, index-1)
-				case n.KeyEnter:
-					v.openSearchResult(results[max(0, index)])
-					return true
-				default:
-					return false
-				}
-				v.searchCursor = results[index].SessionID
-				v.searchList.ScrollIntoView(index)
-				return true
-			})
-			status := v.searchProblem
-			if v.searchFailed > 0 && status == "" {
-				status = "部分设备搜索失败，结果可能不完整"
+			if v.searchResultsQuery == query {
+				return v.searchResults
 			}
-			if v.searchPending > 0 {
-				if len(results) == 0 {
-					status = "正在搜索…"
-				} else {
-					status = "正在搜索其他设备…"
-				}
-			}
-			if len(results) == 0 && status == "" {
-				status = "没有匹配的会话"
-			}
-			if status != "" {
-				n.Row(c).FillWidth().Padding(4, 8).AlignItems(n.Center).Gap(8).Children(func() {
-					n.Text(c, status).FontSize(12).TextColor(t.TextMuted).Grow(1).Role(n.RoleStatus)
-					if v.searchPending == 0 && (v.searchProblem != "" || v.searchFailed > 0) && configurationAction(c, "重试搜索").Clicked() {
-						v.requestSearch(c, query)
-					}
-				})
-			}
+			return nil
+		}
+
+		targetHeightFn := func() float32 {
+			results := resultsFn()
 			resultHeight := float32(0)
 			for _, result := range results {
 				resultHeight += 52
@@ -153,61 +159,150 @@ func (v *View) searchControl(c *n.Context, t *n.Theme) {
 					resultHeight += 20
 				}
 			}
-			targetHeight := min(resultHeight, 360, max(52, height-mainToolbarHeight-90))
-			initialized := n.Local(panel, "search-height-init", func() bool { return false })
-			listHeight := targetHeight
-			if !*initialized || c.Preferences().ReduceMotion {
-				*initialized = true
-				listHeight = panel.Jump("search-results-height", targetHeight)
-			} else {
-				listHeight = panel.AnimateTo("search-results-height", targetHeight, n.Animation{Duration: 160 * time.Millisecond, Ease: n.EaseOut})
+			height := size.Get().Height
+			return min(resultHeight, 360, max(52, height-mainToolbarHeight-90))
+		}
+		heightAnim := n.AnimateTo(targetHeightFn, motionAnimation(160*time.Millisecond))
+
+		panel.Key("search-panel").Style(
+			style.Width(func() style.Length { return style.Px(min(560, max(240, size.Get().Width-40))) }),
+			style.Padding(10),
+			style.Gap(6),
+			style.Radius(10),
+			style.Background(colorRaised),
+			style.BorderWidth(1),
+			style.BorderColor(style.Palette.Border),
+			style.Shadow(style.BoxShadow{X: 0, Y: 5, Blur: 18, Spread: 0, Color: style.RGBA(0, 0, 0, .14)}),
+			popupMotionStyle(),
+		).Children(func() {
+			field := textField(querySig).
+				Placeholder("搜索会话与对话内容…").
+				OnChange(func() {
+					cursorSig.Set("")
+					v.searchCursor = ""
+					runQuery(querySig.Peek())
+				}).
+				OnTextKey(func(key n.TextKey) bool {
+					query := strings.TrimSpace(querySig.Peek())
+					results := n.Untrack(resultsFn)
+					if key.Mods != 0 || !v.searchOpen || len(results) == 0 || strings.TrimSpace(key.Text()) != query {
+						return false
+					}
+					index := slices.IndexFunc(results, func(r domain.SearchResult) bool { return r.SessionID == v.searchCursor })
+					switch key.Key {
+					case n.KeyDown:
+						index = min(index+1, len(results)-1)
+					case n.KeyUp:
+						if index < 0 {
+							index = len(results)
+						}
+						index = max(0, index-1)
+					case n.KeyEnter:
+						v.openSearchResult(results[max(0, index)])
+						return true
+					default:
+						return false
+					}
+					v.searchCursor = results[index].SessionID
+					cursorSig.Set(v.searchCursor)
+					if v.searchList != nil {
+						v.searchList.ScrollTo(index, 0)
+					}
+					return true
+				})
+			field.Style(style.Width(style.Fill), style.Height(32), style.FontSize(13)).
+				Label("搜索会话").
+				AutoFocus().
+				OnFocus(func(on bool) { inputFocused.Set(on) })
+			v.searchInput = field
+
+			statusFn := func() string {
+				sig.searchRev.Get()
+				results := resultsFn()
+				status := v.searchProblem
+				if v.searchFailed > 0 && status == "" {
+					status = "部分设备搜索失败，结果可能不完整"
+				}
+				if v.searchPending > 0 {
+					if len(results) == 0 {
+						status = "正在搜索…"
+					} else {
+						status = "正在搜索其他设备…"
+					}
+				}
+				if len(results) == 0 && status == "" {
+					status = "没有匹配的会话"
+				}
+				return status
 			}
-			v.searchList.Key = func(i int) any { return results[i].SessionID }
-			n.List(c, &v.searchList, len(results), func(i int) {
-				r := results[i]
+
+			n.Show(func() bool { return statusFn() != "" }, func() {
+				n.Row().Style(style.Width(style.Fill), style.Padding(4, 8), style.Align(style.Center), style.Gap(8)).Children(func() {
+					n.Text(statusFn).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.Grow(1)).Role(n.RoleStatus)
+					n.Show(func() bool {
+						sig.searchRev.Get()
+						return v.searchPending == 0 && (v.searchProblem != "" || v.searchFailed > 0)
+					}, func() {
+						configurationAction("重试搜索").OnClick(func() {
+							v.requestSearch(strings.TrimSpace(querySig.Peek()))
+						})
+					})
+				})
+			})
+
+			v.searchList = n.List(resultsFn, func(r domain.SearchResult) string { return r.SessionID }, func(r domain.SearchResult, _ n.ListRow) {
 				workspace, device := "", ""
 				for _, w := range v.Model.Snapshot.Workspaces {
 					if w.ID == r.WorkspaceID {
 						workspace = w.Name
 						device = v.Model.DeviceName(w.DeviceID)
+						break
 					}
 				}
-				selected := field.Focused() && r.SessionID == v.searchCursor
-				row := control(c).FillWidth().Padding(8).Radius(6).Label("搜索结果：" + r.Title + "，" + workspace).AccessSelected(selected)
-				if selected {
-					row.Background(t.Selection)
+				isSelected := func() bool {
+					return inputFocused.Get() && cursorSig.Get() == r.SessionID
 				}
+				row := control().Style(
+					style.Width(style.Fill),
+					style.Padding(8),
+					style.Radius(6),
+					style.Background(func() style.Color {
+						if isSelected() {
+							return style.Palette.Selection
+						}
+						return style.Transparent
+					}),
+				).Label("搜索结果：" + r.Title + "，" + workspace).AccessSelected(isSelected)
 				row.Children(func() {
-					n.Column(c).FillWidth().Gap(4).Children(func() {
-						n.Text(c, r.Title).SingleLine().FontSize(13)
+					n.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						n.Text(r.Title).Style(style.SingleLine(true), style.FontSize(13))
 						metadata := workspace + " · " + device
 						if r.Archived {
 							metadata += " · 已归档"
 						}
-						n.Text(c, metadata).FontSize(11).TextColor(t.TextMuted)
+						n.Text(metadata).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted))
 						if r.Snippet != "" {
-							n.Text(c, r.Snippet).SingleLine().FontSize(12).TextColor(t.TextMuted)
+							n.Text(r.Snippet).Style(style.SingleLine(true), style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 						}
 					})
 				})
-				if row.Clicked() {
+				row.OnClick(func() {
 					v.openSearchResult(r)
-				}
-			}).FillWidth().Height(listHeight)
+				})
+			}).Style(
+				style.Width(style.Fill),
+				style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
+			)
 		})
 	})
-	if panel.Dismissed() {
-		v.resetSearchRequest()
-	}
-	if v.searchOpen {
-		notePopupOpen(c)
-	}
 }
 
 func (v *View) openSearchResult(r domain.SearchResult) {
 	v.workspaceEditor = nil
 	v.navigateSession(r.SessionID, r.WorkspaceID)
 	v.devices, v.searchOpen, v.branchOpen = false, false, false
+	v.signals().searchOpen.Set(false)
+	v.signals().branchOpen.Set(false)
 	v.splitRoot().prepareSecondary()
 	pane := v.focusedView()
 	pane.focusComposer = true
@@ -218,4 +313,5 @@ func (v *View) openSearchResult(r domain.SearchResult) {
 		s.query, s.compiled, s.cache = v.searchResultsQuery, "", nil
 		s.result, s.target = r, findTarget{}
 	}
+	v.Sync()
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -87,47 +88,98 @@ func (v *View) openRequestWork(r domain.PendingRequest) {
 	p.selected = r.WorkID
 	p.requested = r.WorkID
 	v.readSessionWork(v.requestWork(r.WorkID), p.detail(r.WorkID), true)
+	v.bump(v.signals().inspectorRev, v.signals().requestsRev)
 }
-func (v *View) requestOrigin(c *n.Context, t *n.Theme, r domain.PendingRequest) {
-	slot := n.Column(c.Key("request-origin-slot")).MinWidth(0).MaxWidth(180).Shrink(1).Height(24).Clip().Label("请求来源区域")
-	saved := n.Local(slot, "source", func() domain.PendingRequest { return r })
-	if r.WorkID != "" {
-		*saved = r
-	}
-	source := *saved
-	title := v.requestWork(source.WorkID).Title
-	textWidth, _ := c.MeasureText(0, n.Span{Text: title, Font: t.Font, Size: 11, Weight: 400})
+func (v *View) requestOrigin(t *n.Theme, r domain.PendingRequest) {
+	v.requestOriginDyn(t, func() domain.PendingRequest { return r })
+}
+func (v *View) requestOriginDyn(t *n.Theme, reqFn func() domain.PendingRequest) {
+	initReq := reqFn()
+	savedReq := initReq
 	const iconSize float32 = 12
-	contentWidth := min(float32(180), textWidth+8+5+iconSize)
-	target := float32(0)
-	if r.WorkID != "" {
-		target = contentWidth
-	}
-	width := slot.AnimateTo("source-width", target, motionAnimation(c, 180*time.Millisecond))
-	slot.Width(width)
-	slot.Children(func() {
-		if source.WorkID == "" {
-			return
+	measureWidth := func(r domain.PendingRequest) (string, float32) {
+		if r.WorkID == "" {
+			return "", 0
 		}
-		button := n.ButtonBase(c.Key("request-origin")).Width(contentWidth).Height(24).MinWidth(0).Shrink(0).PaddingX(4).Label("查看来源：" + title)
-		n.Inert(button, r.WorkID == "")
-		color := textHoverColor(c, button, t.TextMuted)
-		button.Children(func() {
-			n.Row(c).FillWidth().Gap(5).MinWidth(0).AlignItems(n.Baseline).Children(func() {
-				n.Text(c, title).SingleLine().MinWidth(0).Grow(1).FontSize(11).FontWeight(400).FixedLineHeight(20).TextColor(color).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)}).TooltipWhenTruncated(title)
-				inlineSymbol(c, referenceExternalIcon, title, n.Font{Family: t.Font, Size: 11, Weight: 400}, iconSize, color)
-			})
-		})
-		if button.Clicked() && r.WorkID != "" {
-			v.openRequestWork(r)
+		title := v.requestWork(r.WorkID).Title
+		textWidth := n.ShapeText(title, style.Of(style.Font(t.Font), style.FontSize(11), style.FontWeight(400)), 0).Width
+		return title, min(float32(180), textWidth+8+5+iconSize)
+	}
+	initTitle, initContentWidth := measureWidth(initReq)
+	initTarget := float32(0)
+	if initReq.WorkID != "" {
+		initTarget = initContentWidth
+	}
+	widthAnim := n.NewAnimated(initTarget, motionAnimation(180*time.Millisecond))
+	titleSig := n.NewSignal(initTitle)
+	contentWidthSig := n.NewSignal(initContentWidth)
+	hasWorkSig := n.NewSignal(initReq.WorkID != "")
+
+	n.Watch(func() string { return reqFn().WorkID }, func(workID, _ string) {
+		r := reqFn()
+		if workID != "" {
+			savedReq = r
+			title, cw := measureWidth(r)
+			titleSig.Set(title)
+			contentWidthSig.Set(cw)
+			hasWorkSig.Set(true)
+			widthAnim.Animate(cw, motionAnimation(180*time.Millisecond))
+		} else {
+			hasWorkSig.Set(false)
+			widthAnim.Animate(0, motionAnimation(180*time.Millisecond))
 		}
 	})
+
+	slot := n.Column().Key("request-origin-slot").Style(
+		style.MinWidth(0),
+		style.MaxWidth(180),
+		style.Shrink(1),
+		style.Height(24),
+		style.Width(func() style.Length { return style.Px(widthAnim.Get()) }),
+		style.Overflow(style.Clip),
+	).Label("请求来源区域")
+	slot.Children(func() {
+		n.Show(func() bool { return titleSig.Get() != "" }, func() {
+			inactive := func() bool { return !hasWorkSig.Get() }
+			button := n.ButtonBase().Key("request-origin").
+				IgnoreInput(inactive).
+				AccessHidden(inactive).
+				Style(
+					style.Width(func() style.Length { return style.Px(contentWidthSig.Get()) }),
+					style.Height(24),
+					style.MinWidth(0),
+					style.NoShrink(true),
+					style.Padding(0, 4, 0, 4),
+					textHoverStyle(style.Palette.TextMuted),
+				).
+				Label(func() string { return "查看来源：" + titleSig.Get() }).
+				OnClick(func() {
+					if hasWorkSig.Peek() && savedReq.WorkID != "" {
+						v.openRequestWork(savedReq)
+					}
+				})
+			button.Children(func() {
+				n.Row().Style(style.Width(style.Fill), style.Gap(5), style.MinWidth(0), style.Align(style.Baseline)).Children(func() {
+					n.Text(titleSig.Get).Style(
+						style.SingleLine(true),
+						style.MinWidth(0),
+						style.Grow(1),
+						style.FontSize(11),
+						style.FontWeight(400),
+						style.FixedLineHeight(20),
+					).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)}).TooltipTruncated()
+					inlineSymbol(referenceExternalIcon, titleSig.Peek(), n.Font{Family: t.Font, Size: 11, Weight: 400}, iconSize, t.TextMuted)
+				})
+			})
+		})
+	})
 }
-func (v *View) requestSource(c *n.Context, t *n.Theme, item domain.Item, child bool, stream *replyStream) {
-	row := n.Column(c.Key("request-source")).FillWidth().MinWidth(0)
+func (v *View) requestSource(t *n.Theme, item domain.Item, child bool, stream *replyStream) {
+	sig := v.signals()
+	row := n.Column().Key("request-source").Style(style.Width(style.Fill), style.MinWidth(0))
 	if item.Status == "answered" && item.Presentation == "questions" && len(item.Parts) > 0 {
-		progress := v.requestStatusProgress(c, row, "answered-question")
-		row.Children(func() { v.answeredQuestion(c, t, item, child, progress) })
+		progress := v.requestStatusProgress(func() string { return "answered-question" })
+		row.Children(func() { v.answeredQuestion(t, item, child, progress) })
 		return
 	}
 	label := item.Text
@@ -184,7 +236,7 @@ func (v *View) requestSource(c *n.Context, t *n.Theme, item domain.Item, child b
 		detailKey += "/child"
 	}
 	showDetails := len(details) > 0
-	expanded := showDetails && v.Model.Collapsed[detailKey]
+	expandedSig := n.NewSignal(showDetails && v.Model.Collapsed[detailKey])
 	name := label
 	if suffix != "" {
 		name += " " + suffix
@@ -192,68 +244,76 @@ func (v *View) requestSource(c *n.Context, t *n.Theme, item domain.Item, child b
 	if child {
 		name = "子 Agent 请求来源：" + name
 	}
-	progress := v.requestStatusProgress(c, row, suffix)
+	progress := v.requestStatusProgress(func() string { return suffix })
 	row.Children(func() {
 		var source n.Element
 		if active {
-			source = control(c.Key("source-action")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start).Label(name)
+			source = control().Style(style.AlignSelf(style.Start), style.MinHeight(20), style.Justify(style.Start)).Label(name)
 		} else if showDetails {
-			source = control(c.Key("source-record")).AlignSelf(n.Start).MinHeight(20).Justify(n.Start).Label(name).Expanded(expanded)
+			source = control().Style(style.AlignSelf(style.Start), style.MinHeight(20), style.Justify(style.Start)).Label(name).Expanded(expandedSig.Get)
 		} else {
-			source = n.Row(c.Key("source-record")).FillWidth().MinHeight(20).Label(name)
+			source = n.Row().Key("source-record").Style(style.Width(style.Fill), style.MinHeight(20)).Label(name)
 		}
 		source.Children(func() {
-			n.Row(c).Gap(7).AlignItems(n.Baseline).Children(func() {
+			n.Row().Style(style.Gap(7), style.Align(style.Baseline)).Children(func() {
 				font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
-				transcriptSymbol(c, icon, label, font, subtle(t))
-				n.Row(c.Key("source-title")).MinWidth(0).Gap(3).AlignItems(n.Baseline).Children(func() {
-					v.requestSourceLabel(c, t, label, stream)
+				transcriptSymbol(icon, label, font, subtle(t))
+				n.Row().Key("source-title").Style(style.MinWidth(0), style.Gap(3), style.Align(style.Baseline)).Children(func() {
+					v.requestSourceLabel(t, label, stream)
 					if suffix != "" {
-						text := n.Text(c.Key("status"), suffix).SingleLine().Shrink(0).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted)
+						text := n.Text(suffix).Key("status").Style(style.SingleLine(true), style.NoShrink(true), style.FontSize(transcriptCaptionSize), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
 						requestStatusText(text, progress)
 					}
 				})
 				if active {
-					inlineSymbol(c.Key("pending-disclosure"), transcriptChevron, label, font, 14, subtle(t), -90).Transition(fadeMotion(c, 180*time.Millisecond))
+					inlineSymbol(transcriptChevron, label, font, 14, subtle(t), -90).Style(fadeStyle(180 * time.Millisecond))
 				} else if showDetails {
-					angle := float32(-90)
-					if expanded {
-						angle = 0
-					}
-					inlineSymbol(c.Key("decision-disclosure"), transcriptChevron, label, font, 14, subtle(t), angle)
+					inlineSymbolRotated(transcriptChevron, label, font, 14, subtle(t), motionAnimation(180*time.Millisecond), func() float32 {
+						if expandedSig.Get() {
+							return 0
+						}
+						return -90
+					})
 				}
 			})
 		})
-		if source.Clicked() {
+		source.OnClick(func() {
 			if active {
 				v.openSourceRequest(item)
 			} else if showDetails {
-				if expanded {
-					delete(v.Model.Collapsed, detailKey)
-				} else {
+				next := !expandedSig.Peek()
+				if next {
 					v.Model.Collapsed[detailKey] = true
+				} else {
+					delete(v.Model.Collapsed, detailKey)
 				}
+				expandedSig.Set(next)
+				v.bump(sig.requestsRev)
 			}
-		}
-		if expanded {
-			requestReceiptDetails(c, t, details)
-		}
+		})
+		n.Show(expandedSig.Get, func() {
+			requestReceiptDetails(t, details)
+		})
 	})
 }
-func (v *View) workRequestLink(c *n.Context, t *n.Theme, w domain.WorkActivity) {
+func (v *View) workRequestLink(t *n.Theme, w domain.WorkActivity) {
 	r := v.pendingWorkRequest(w)
 	if r == nil {
 		return
 	}
 	label := v.workLabel(w)
-	button := n.ButtonBase(c.Key("work-request:" + r.ID)).Height(20).Shrink(0).Label("处理子 Agent 请求：" + w.Title).Transition(resultBlockMotion(c))
-	color := textHoverColor(c, button, t.TextMuted)
+	button := n.ButtonBase().Key("work-request:"+r.ID).Style(
+		style.Height(20),
+		style.NoShrink(true),
+		textHoverStyle(style.Palette.TextMuted),
+		liftFadeStyle(180*time.Millisecond, 140*time.Millisecond, 4, 4),
+	).Label("处理子 Agent 请求：" + w.Title)
 	button.Children(func() {
-		n.Text(c, label).FontSize(transcriptCaptionSize).FontWeight(400).FixedLineHeight(20).TextColor(color).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+		n.Text(label).Style(style.FontSize(transcriptCaptionSize), style.FontWeight(400), style.FixedLineHeight(20)).ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 	})
-	if button.Clicked() {
+	button.OnClick(func() {
 		v.openSourceRequest(domain.Item{ID: "request:" + r.ID})
-	}
+	})
 }
 func (v *View) pruneRequestActions(detail domain.SessionDetail) {
 	for key := range v.requestActionsState {
@@ -281,7 +341,8 @@ func (v *View) pruneRequestActions(detail domain.SessionDetail) {
 
 // Each open child detail owns a bounded presentation clock. Historical reads
 // seed it settled; a live receipt gates only its own later output.
-func (u *workDetailUI) syncStreams(c *n.Context, d domain.WorkDetail, epoch string) {
+func (u *workDetailUI) syncStreams(d domain.WorkDetail, epoch string) {
+	c := n.Current()
 	reset := u.streams == nil || u.streamEpoch != epoch
 	if reset {
 		u.streams = map[string]*replyStream{}

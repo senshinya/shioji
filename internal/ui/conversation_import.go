@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -39,20 +40,72 @@ type conversationImportUI struct {
 	arrived                        map[string]time.Time
 	selected                       map[string]bool
 	failures                       map[string]string
-	list                           n.ListState
 	previewSource                  string
 	preview                        *domain.ConversationPreview
-	previewScroll                  n.ScrollState
+	previewScroll                  *n.ScrollState
 	markdown                       markdown.Options
 	listRequest, previewRequest    uint64
 	seenCursors                    map[string]bool
 	queue                          []domain.ConversationCandidate
 	total, done, imported          int
 	closed                         time.Time
+
+	rev         *n.Signal[uint64]
+	querySig    *n.Signal[string]
+	filterSig   *n.Signal[string]
+	closeCancel func()
+}
+
+func (u *conversationImportUI) revSignal() *n.Signal[uint64] {
+	if u.rev == nil {
+		u.rev = n.NewSignal(uint64(0))
+	}
+	return u.rev
+}
+
+func (u *conversationImportUI) bump() {
+	if u.rev != nil {
+		u.rev.Set(u.rev.Peek() + 1)
+	}
+}
+
+func (u *conversationImportUI) querySignal() *n.Signal[string] {
+	if u.querySig == nil {
+		u.querySig = n.NewSignal(u.query)
+	}
+	return u.querySig
+}
+
+func (u *conversationImportUI) filterSignal() *n.Signal[string] {
+	if u.filterSig == nil {
+		if u.filter == "" {
+			u.filter = "all"
+		}
+		u.filterSig = n.NewSignal(u.filter)
+	}
+	return u.filterSig
+}
+
+func (u *conversationImportUI) previewScrollState() *n.ScrollState {
+	if u.previewScroll == nil {
+		u.previewScroll = n.NewScrollState()
+	}
+	return u.previewScroll
 }
 
 var conversationImportIcon = svg("M10 2v10m-4-4 4 4 4-4M3 13v5h14v-5")
 var conversationBackIcon = svg("m12 5-5 5 5 5")
+
+func (v *View) bumpImport(u *conversationImportUI) {
+	if u != nil {
+		u.bump()
+	}
+	sig := v.signals()
+	v.bump(sig.importRev, sig.overlayRev)
+	if u != nil && u.welcome {
+		v.bump(sig.welcomeRev)
+	}
+}
 
 func (v *View) importHarnesses(key string) []domain.HarnessInfo {
 	state := v.deviceState(key)
@@ -75,8 +128,20 @@ func (v *View) openConversationImport(key string, w domain.Workspace, welcome bo
 		return
 	}
 	state := v.deviceState(key)
-	u := &conversationImportUI{key: key, device: v.Model.ConnectionDeviceID(key), epoch: state.ConnectionEpoch, workspace: w, welcome: welcome, phase: conversationReady, filter: "all", selected: map[string]bool{}, failures: map[string]string{}, seenCursors: map[string]bool{}}
-	u.arrived = map[string]time.Time{}
+	u := &conversationImportUI{
+		key:           key,
+		device:        v.Model.ConnectionDeviceID(key),
+		epoch:         state.ConnectionEpoch,
+		workspace:     w,
+		welcome:       welcome,
+		phase:         conversationReady,
+		filter:        "all",
+		selected:      map[string]bool{},
+		failures:      map[string]string{},
+		seenCursors:   map[string]bool{},
+		arrived:       map[string]time.Time{},
+		previewScroll: n.NewScrollState(),
+	}
 	for _, h := range v.importHarnesses(key) {
 		if u.harness == "" || h.ID == v.Model.HarnessID() {
 			u.harness = h.ID
@@ -86,9 +151,11 @@ func (v *View) openConversationImport(key string, w domain.Workspace, welcome bo
 	if u.harness == "" {
 		u.phase = conversationFailed
 		u.message = "当前 Agent 不支持导入历史"
+		v.bumpImport(u)
 		return
 	}
 	v.readConversations(u, false)
+	v.bumpImport(u)
 }
 func (v *View) conversationImportCurrent(u *conversationImportUI) bool {
 	if v.conversationImport != u || u.phase == conversationClosing || !v.deviceState(u.key).Connected || v.Model.ConnectionDeviceID(u.key) != u.device || v.deviceState(u.key).ConnectionEpoch != u.epoch {
@@ -113,7 +180,6 @@ func (v *View) readConversations(u *conversationImportUI, more bool) {
 		u.cursor = ""
 		u.unindexedScan = false
 		u.seenCursors = map[string]bool{}
-		u.list = n.ListState{}
 	}
 	u.phase = conversationLoading
 	u.message = ""
@@ -125,6 +191,7 @@ func (v *View) readConversations(u *conversationImportUI, more bool) {
 		if !v.conversationImportCurrent(u) || request != u.listRequest {
 			return
 		}
+		defer v.bumpImport(u)
 		if err != nil {
 			u.phase = conversationFailed
 			u.message = err.Error()
@@ -176,6 +243,7 @@ func (v *View) readConversations(u *conversationImportUI, more bool) {
 		u.phase = conversationFailed
 		u.message = "设备操作繁忙，请重试"
 	}
+	v.bumpImport(u)
 }
 func (v *View) previewConversation(u *conversationImportUI, candidate domain.ConversationCandidate) {
 	if !v.conversationImportCurrent(u) || u.phase == conversationImporting {
@@ -183,7 +251,7 @@ func (v *View) previewConversation(u *conversationImportUI, candidate domain.Con
 	}
 	u.previewSource = candidate.SourceRef
 	u.preview = nil
-	u.previewScroll = n.ScrollState{}
+	u.previewScroll = n.NewScrollState()
 	u.previewRequest++
 	request := u.previewRequest
 	u.phase = conversationPreviewLoading
@@ -192,6 +260,7 @@ func (v *View) previewConversation(u *conversationImportUI, candidate domain.Con
 		if !v.conversationImportCurrent(u) || request != u.previewRequest || u.previewSource != candidate.SourceRef {
 			return
 		}
+		defer v.bumpImport(u)
 		u.phase = conversationPreviewReady
 		if err != nil {
 			u.message = err.Error()
@@ -207,6 +276,7 @@ func (v *View) previewConversation(u *conversationImportUI, candidate domain.Con
 		u.phase = conversationPreviewReady
 		u.message = "设备操作繁忙，请重试"
 	}
+	v.bumpImport(u)
 }
 func (v *View) importConfiguration(u *conversationImportUI) domain.RunConfig {
 	ready, _ := v.deviceState(u.key).Readiness.ForHarness(u.harness)
@@ -246,6 +316,7 @@ func (v *View) beginConversationImport(u *conversationImportUI) {
 	u.phase = conversationImporting
 	u.message = ""
 	v.importNextConversation(u)
+	v.bumpImport(u)
 }
 func (v *View) importNextConversation(u *conversationImportUI) {
 	if !v.conversationImportCurrent(u) {
@@ -260,8 +331,10 @@ func (v *View) importNextConversation(u *conversationImportUI) {
 			u.message = fmt.Sprintf("已导入 %d 个会话", u.imported)
 			if u.welcome {
 				v.closeConversationImport(u, true)
+				return
 			}
 		}
+		v.bumpImport(u)
 		return
 	}
 	candidate := u.queue[0]
@@ -296,6 +369,7 @@ func (v *View) importNextConversation(u *conversationImportUI) {
 				state.Snapshot.Sessions[index] = s
 			}
 			m.RefreshDevices()
+			v.bump(v.signals().sidebarRev)
 		}
 		v.importNextConversation(u)
 	}}) {
@@ -303,6 +377,7 @@ func (v *View) importNextConversation(u *conversationImportUI) {
 		u.done++
 		v.importNextConversation(u)
 	}
+	v.bumpImport(u)
 }
 func (v *View) closeConversationImport(u *conversationImportUI, finish bool) {
 	if v.conversationImport != u || u.phase == conversationImporting {
@@ -310,6 +385,10 @@ func (v *View) closeConversationImport(u *conversationImportUI, finish bool) {
 	}
 	u.listRequest++
 	u.previewRequest++
+	if u.closeCancel != nil {
+		u.closeCancel()
+		u.closeCancel = nil
+	}
 	if u.welcome {
 		v.conversationImport = nil
 		if finish {
@@ -317,10 +396,29 @@ func (v *View) closeConversationImport(u *conversationImportUI, finish bool) {
 		} else {
 			v.welcomeStep(welcomeWorkspace, -1)
 		}
+		v.bumpImport(u)
+		return
+	}
+	c := n.Current()
+	if c != nil && c.Preferences().ReduceMotion {
+		v.conversationImport = nil
+		v.bumpImport(u)
 		return
 	}
 	u.phase = conversationClosing
 	u.closed = v.frameTime
+	if c != nil {
+		u.closeCancel = c.After(180*time.Millisecond, func() {
+			u.closeCancel = nil
+			if v.conversationImport == u {
+				v.conversationImport = nil
+				v.bumpImport(u)
+			}
+		})
+	} else {
+		v.conversationImport = nil
+	}
+	v.bumpImport(u)
 }
 func (u *conversationImportUI) shown() []domain.ConversationCandidate {
 	var out []domain.ConversationCandidate
@@ -332,131 +430,267 @@ func (u *conversationImportUI) shown() []domain.ConversationCandidate {
 	return out
 }
 
-func (v *View) conversationImportDialog(c *n.Context, t *n.Theme) {
-	u := v.conversationImport
-	if u == nil || u.welcome {
-		return
-	}
-	closing := u.phase == conversationClosing
-	if closing && (c.Preferences().ReduceMotion || c.Now().Sub(u.closed) >= 180*time.Millisecond) {
-		v.conversationImport = nil
-		return
-	}
-	open := true
-	n.DialogBase(c.Key("conversation-import-dialog"), &open, func(backdrop, panel n.Element) {
-		backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).Transition(fadeMotion(c, 180*time.Millisecond))
-		w, h := c.Size()
-		dialogSurface(panel, t).Width(min(624, w-48)).Height(min(690, h-72)).Padding(configurationDialogInset).
-			Clip().Label("导入已有会话").Transition(popupMotion(c))
-		n.Inert(panel, closing)
-		panel.Children(func() {
-			n.Row(c).FillWidth().Height(28).Margin(0, 0, 20).Gap(8).AlignItems(n.Baseline).Children(func() {
-				n.Text(c, "导入会话").FontSize(18).FontWeight(400).FixedLineHeight(28).Grow(1)
-				inlineIconText(c, monitor, v.welcomeDeviceName(u.key), n.Font{Family: t.Font, Size: 12}, 14, 8, t.TextMuted)
-				if iconButton(c, closeIcon, "关闭会话导入").AlignSelf(n.Center).MarginEnd(-8).Disabled(u.phase == conversationImporting).Clicked() {
-					v.closeConversationImport(u, false)
-				}
-			})
-			v.conversationImportBody(c, t, u)
+func (v *View) conversationImportDialog(t *n.Theme) {
+	sig := v.signals()
+	n.DynamicOn(func() *conversationImportUI {
+		_ = sig.importRev.Get()
+		_ = sig.overlayRev.Get()
+		u := v.conversationImport
+		if u == nil || u.welcome {
+			return nil
+		}
+		return u
+	}, func(u *conversationImportUI) {
+		if u == nil {
+			return
+		}
+		c := n.Current()
+		size := c.Size()
+		openSig := n.NewSignal(true)
+		visibleAnim := n.NewAnimated(float32(0), motionAnimation(180*time.Millisecond))
+
+		updateVisible := func() {
+			target := float32(1)
+			if u.phase == conversationClosing {
+				target = 0
+			}
+			if c.Preferences().ReduceMotion {
+				visibleAnim.Jump(target)
+			} else {
+				visibleAnim.Set(target)
+			}
+		}
+		updateVisible()
+
+		n.Effect(func() {
+			_ = u.revSignal().Get()
+			_ = sig.importRev.Get()
+			updateVisible()
 		})
-		instance := n.Local(panel, "import-instance", func() *conversationImportUI { return nil })
-		if *instance != u {
-			*instance = u
-			panel.Jump("import-visible", 0)
+		n.Watch(openSig.Get, func(open, _ bool) {
+			if !open {
+				if u.phase == conversationImporting {
+					openSig.Set(true)
+					return
+				}
+				v.closeConversationImport(u, false)
+			}
+		})
+		n.OnCleanup(func() {
+			if u.closeCancel != nil {
+				u.closeCancel()
+				u.closeCancel = nil
+			}
+		})
+
+		isClosing := func() bool {
+			_ = u.revSignal().Get()
+			return u.phase == conversationClosing
 		}
-		target := float32(1)
-		if closing {
-			target = 0
-			c.After(180*time.Millisecond - c.Now().Sub(u.closed))
-		}
-		alpha := panel.AnimateTo("import-visible", target, motionAnimation(c, 180*time.Millisecond))
-		panel.Opacity(alpha)
-		backdrop.Opacity(alpha)
+
+		n.DialogBase(openSig, func(backdrop, panel n.Element) {
+			backdrop.Style(
+				style.Background(style.RGBA(0, 0, 0, dialogBackdropOpacity)),
+				style.Opacity(visibleAnim.Get),
+			)
+			dialogSurface(panel, t).Style(
+				style.Width(func() float32 { return min(624, size.Get().Width-48) }),
+				style.Height(func() float32 { return min(690, size.Get().Height-72) }),
+				style.Padding(configurationDialogInset),
+				style.Overflow(style.Clip),
+				style.Opacity(visibleAnim.Get),
+				popupMotionStyle(),
+			).Label("导入已有会话")
+			panel.IgnoreInput(isClosing).AccessHidden(isClosing)
+			panel.Children(func() {
+				n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(8), style.Align(style.Baseline), style.Margin(0, 0, 20, 0)).Children(func() {
+					n.Text("导入会话").Style(style.FontSize(18), style.FontWeight(400), style.FixedLineHeight(28), style.Grow(1))
+					inlineIconText(monitor, v.welcomeDeviceName(u.key), n.Font{Family: t.Font, Size: 12}, 14, 8, style.Palette.TextMuted)
+					iconButton(closeIcon, "关闭会话导入").Style(style.AlignSelf(style.Center), style.MarginEnd(-8)).Disabled(func() bool {
+						_ = u.revSignal().Get()
+						return u.phase == conversationImporting
+					}).OnClick(func() {
+						v.closeConversationImport(u, false)
+					})
+				})
+				v.conversationImportBody(t, u)
+			})
+		})
 	})
-	if !open {
-		v.closeConversationImport(u, false)
-	}
 }
 
-func (v *View) conversationImportBody(c *n.Context, t *n.Theme, u *conversationImportUI) {
+func (v *View) conversationImportValid(u *conversationImportUI) bool {
 	valid := v.conversationImportCurrent(u) && v.deviceState(u.key).Connected
 	if !valid && u.phase != conversationClosing {
 		u.message = "设备或工作区已变化，请重新打开导入"
 		u.phase = conversationFailed
 		u.queue = nil
 	}
-	n.Column(c.Key("conversation-import-module")).FillWidth().MinHeight(0).Grow(1).Children(func() {
-		n.Row(c.Key("scope")).FillWidth().Height(28).Margin(0, 0, 16).Gap(8).AlignItems(n.Baseline).Children(func() {
-			inlineIconText(c, workspaceIcon, u.workspace.Name, n.Font{Family: t.Font, Size: 13}, 16, 8, t.Text).Grow(1).MinWidth(0)
-			var choices []menuChoice
-			for _, h := range v.importHarnesses(u.key) {
-				h := h
-				choices = append(choices, menuChoice{id: h.ID, name: h.Name, checked: h.ID == u.harness, choose: func() {
-					u.harness = h.ID
-					u.selected = map[string]bool{}
-					u.previewSource = ""
-					u.previewRequest++
-					u.failures = map[string]string{}
-					v.readConversations(u, false)
-				}})
-			}
-			label := u.harness
-			for _, h := range v.importHarnesses(u.key) {
-				if h.ID == u.harness {
-					label = h.Name
+	return valid
+}
+
+func (v *View) conversationImportBody(t *n.Theme, u *conversationImportUI) {
+	sig := v.signals()
+	valid := func() bool {
+		_ = u.revSignal().Get()
+		_ = sig.importRev.Get()
+		_ = sig.devicesRev.Get()
+		return v.conversationImportValid(u)
+	}
+
+	n.Column().Key("conversation-import-module").Style(style.Width(style.Fill), style.MinHeight(0), style.Grow(1)).Children(func() {
+		n.Row().Key("scope").Style(style.Width(style.Fill), style.Height(28), style.Gap(8), style.Align(style.Baseline), style.Margin(0, 0, 16, 0)).Children(func() {
+			inlineIconText(workspaceIcon, u.workspace.Name, n.Font{Family: t.Font, Size: 13}, 16, 8, style.Palette.Text).Style(style.Grow(1), style.MinWidth(0))
+			n.DynamicOn(func() string {
+				_ = u.revSignal().Get()
+				_ = sig.devicesRev.Get()
+				return fmt.Sprintf("%s:%d", u.harness, len(v.importHarnesses(u.key)))
+			}, func(_ string) {
+				harnesses := v.importHarnesses(u.key)
+				label := u.harness
+				for _, h := range harnesses {
+					if h.ID == u.harness {
+						label = h.Name
+					}
 				}
-			}
-			if len(choices) > 1 {
-				trigger := configurationAction(c, label).MarginEnd(-8).Label("导入来源 Agent").TextColor(t.TextMuted).Disabled(u.phase == conversationImporting || !valid)
-				v.choiceMenu(c, t, "import-harness", trigger, choices)
-			} else {
-				n.Text(c, label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
-			}
+				if len(harnesses) > 1 {
+					trigger := configurationAction(label).Style(style.MarginEnd(-8), style.TextColor(style.Palette.TextMuted)).Label("导入来源 Agent").Disabled(func() bool {
+						return !valid() || u.phase == conversationImporting
+					})
+					v.choiceMenuDyn(t, "import-harness", trigger, func() []menuChoice {
+						var choices []menuChoice
+						for _, h := range v.importHarnesses(u.key) {
+							h := h
+							choices = append(choices, menuChoice{id: h.ID, name: h.Name, checked: h.ID == u.harness, choose: func() {
+								u.harness = h.ID
+								u.selected = map[string]bool{}
+								u.previewSource = ""
+								u.previewRequest++
+								u.failures = map[string]string{}
+								v.readConversations(u, false)
+							}})
+						}
+						return choices
+					})
+				} else {
+					n.Text(label).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted))
+				}
+			})
 		})
-		page, index := "list", 0
-		if u.previewSource != "" {
-			page = "preview:" + u.previewSource
-			index = 1
-		}
-		configurationTabPanel(c.Key("import-page"), page, index, configurationPanelFill, func() {
+		configurationTabPanel(func() (string, int) {
+			_ = u.revSignal().Get()
+			_ = sig.importRev.Get()
 			if u.previewSource != "" {
-				v.conversationPreviewView(c, t, u)
+				return "preview:" + u.previewSource, 1
+			}
+			return "list", 0
+		}, configurationPanelFill, func(page string) {
+			if strings.HasPrefix(page, "preview:") {
+				v.conversationPreviewView(t, u)
 			} else {
-				v.conversationImportList(c, t, u, valid)
+				v.conversationImportList(t, u)
 			}
-		}, false)
-		n.Row(c.Key("import-feedback")).FillWidth().Height(28).AlignItems(n.Baseline).Children(func() {
-			caption := u.message
-			if caption != "" {
-				n.Text(c.Key("message"), caption).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Grow(1).TooltipWhenTruncated(caption).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			}
+		}, false).Key("import-pages")
+		n.Row().Key("import-feedback").Style(style.Width(style.Fill), style.Height(28), style.Align(style.Baseline)).Children(func() {
+			n.Show(func() bool {
+				_ = u.revSignal().Get()
+				_ = sig.importRev.Get()
+				_ = valid()
+				return u.message != ""
+			}, func() {
+				n.Text(func() string {
+					_ = u.revSignal().Get()
+					_ = sig.importRev.Get()
+					return u.message
+				}).Key("message").Style(
+					style.FontSize(12),
+					style.FixedLineHeight(20),
+					style.TextColor(style.Palette.TextMuted),
+					style.SingleLine(true),
+					style.Grow(1),
+				).TooltipTruncated().ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			})
 		})
-		v.conversationImportFooter(c, t, u, valid)
+		v.conversationImportFooter(t, u)
 	})
 }
-func (v *View) conversationImportList(c *n.Context, t *n.Theme, u *conversationImportUI, valid bool) {
-	busy := u.phase == conversationImporting
-	n.Row(c).FillWidth().Height(28).Margin(0, 0, 16).Gap(8).AlignItems(n.Center).Children(func() {
-		textField(c.Key("search"), &u.query).Height(28).MinWidth(0).Grow(1).FontSize(12).Placeholder("搜索会话").Label("搜索导入会话").Disabled(busy).Background(t.Background).AutoFocus()
-		refresh := control(c.Key("refresh"), 5).Size(28, 28).MarginEnd(-6).Label("重新扫描会话").Disabled(busy || !valid || u.phase == conversationLoading).Children(func() {
-			if u.phase == conversationLoading {
-				serviceSpinner(c.Key("spinner"), "重新扫描", n.Font{Family: t.Font, Size: 12}, t.TextMuted)
-			} else {
-				n.Icon(c, refreshIcon).Size(14, 14).TextColor(t.TextMuted)
-			}
-		})
-		if refresh.Clicked() {
-			v.readConversations(u, false)
+func (v *View) conversationImportList(t *n.Theme, u *conversationImportUI) {
+	sig := v.signals()
+	querySig := u.querySignal()
+	filterSig := u.filterSignal()
+	if querySig.Peek() != u.query {
+		querySig.Set(u.query)
+	}
+	if filterSig.Peek() != u.filter {
+		filterSig.Set(u.filter)
+	}
+	n.Watch(filterSig.Get, func(next, _ string) {
+		if u.filter != next {
+			u.filter = next
+			v.bumpImport(u)
 		}
 	})
-	u.filter = configurationTabs(c, u.filter, []configurationTabItem{{ID: "all", Label: "全部"}, {ID: "available", Label: "可导入"}, {ID: "imported", Label: "已导入"}}, configurationUnderline, busy)
-	filterIndex := slices.Index([]string{"all", "available", "imported"}, u.filter)
-	configurationTabPanel(c.Key("import-filter"), u.filter, filterIndex, configurationPanelFill, func() { v.conversationImportFilteredList(c, t, u, valid, busy) }, false)
+
+	isBusy := func() bool {
+		_ = u.revSignal().Get()
+		return u.phase == conversationImporting
+	}
+	isLoading := func() bool {
+		_ = u.revSignal().Get()
+		return u.phase == conversationLoading
+	}
+	isValid := func() bool {
+		_ = u.revSignal().Get()
+		_ = sig.importRev.Get()
+		_ = sig.devicesRev.Get()
+		return v.conversationImportValid(u)
+	}
+
+	n.Row().Style(style.Width(style.Fill), style.Height(28), style.Gap(8), style.Align(style.Center), style.Margin(0, 0, 16, 0)).Children(func() {
+		search := textField(querySig).Placeholder("搜索会话")
+		search.Key("import-search").Style(style.Height(28), style.MinWidth(0), style.Grow(1), style.FontSize(12), style.Background(style.Palette.Background)).Label("搜索导入会话").Disabled(isBusy).AutoFocus()
+		search.OnChange(func() {
+			u.query = querySig.Peek()
+			v.bumpImport(u)
+		})
+		refresh := control(5).Key("import-refresh").Style(style.Width(28), style.Height(28), style.MarginEnd(-6)).Label("重新扫描会话").Disabled(func() bool {
+			return isBusy() || !isValid() || isLoading()
+		}).Children(func() {
+			n.DynamicOn(isLoading, func(loading bool) {
+				if loading {
+					serviceSpinner("重新扫描", n.Font{Family: t.Font, Size: 12}, style.Palette.TextMuted)
+				} else {
+					n.Icon(refreshIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+				}
+			})
+		})
+		refresh.OnClick(func() {
+			v.readConversations(u, false)
+		})
+	})
+
+	n.DynamicOn(isBusy, func(busy bool) {
+		configurationTabs(filterSig, []configurationTabItem{
+			{ID: "all", Label: "全部"},
+			{ID: "available", Label: "可导入"},
+			{ID: "imported", Label: "已导入"},
+		}, configurationUnderline, busy).Key("import-filter-tabs")
+	})
+
+	configurationTabPanel(func() (string, int) {
+		f := filterSig.Get()
+		return f, max(0, slices.Index([]string{"all", "available", "imported"}, f))
+	}, configurationPanelFill, func(_ string) {
+		v.conversationImportFilteredList(t, u)
+	}, false).Key("import-filter-panel")
 }
-func (v *View) conversationImportFilteredList(c *n.Context, t *n.Theme, u *conversationImportUI, valid, busy bool) {
-	shown := u.shown()
-	n.Row(c).FillWidth().Height(36).Gap(8).AlignItems(n.Center).Children(func() {
-		all, available := true, 0
+func (v *View) conversationImportFilteredList(t *n.Theme, u *conversationImportUI) {
+	sig := v.signals()
+	selectAllSig := n.NewSignal(false)
+
+	computeSelectAll := func() (all bool, available int) {
+		shown := u.shown()
+		all = true
 		for _, s := range shown {
 			if s.ImportedSessionID == "" {
 				available++
@@ -464,267 +698,427 @@ func (v *View) conversationImportFilteredList(c *n.Context, t *n.Theme, u *conve
 			}
 		}
 		all = all && available > 0
-		selectAll := configurationCheckbox(c, &all, "选择当前显示", n.Font{Family: t.Font, Size: 12}).Disabled(busy || !valid || available == 0)
-		if selectAll.Changed() {
-			for _, s := range shown {
+		return all, available
+	}
+
+	initAll, _ := computeSelectAll()
+	selectAllSig.Set(initAll)
+	n.Effect(func() {
+		_ = u.revSignal().Get()
+		_ = sig.importRev.Get()
+		all, _ := computeSelectAll()
+		if selectAllSig.Peek() != all {
+			selectAllSig.Set(all)
+		}
+	})
+
+	n.Row().Style(style.Width(style.Fill), style.Height(36), style.Gap(8), style.Align(style.Center)).Children(func() {
+		selectAll := configurationCheckbox(selectAllSig, "选择当前显示", n.Font{Family: t.Font, Size: 12}).Disabled(func() bool {
+			_ = u.revSignal().Get()
+			_ = sig.importRev.Get()
+			_ = sig.devicesRev.Get()
+			_, available := computeSelectAll()
+			return u.phase == conversationImporting || !v.conversationImportValid(u) || available == 0
+		})
+		selectAll.OnChange(func() {
+			want := selectAllSig.Peek()
+			for _, s := range u.shown() {
 				if s.ImportedSessionID == "" {
-					if all {
+					if want {
 						u.selected[s.SourceRef] = true
 					} else {
 						delete(u.selected, s.SourceRef)
 					}
 				}
 			}
-		}
-		n.Spacer(c).Grow(1)
-		count := ""
-		if len(u.selected) > 0 {
-			count = fmt.Sprintf("已选 %d 个", len(u.selected))
-		}
-		n.Text(c.Key("selected-count"), count).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-	})
-	if len(shown) == 0 {
-		n.Column(c.Key("empty")).FillWidth().Grow(1).Justify(n.Center).AlignItems(n.Center).Gap(12).Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
-			caption := "没有找到已有会话"
-			if u.query != "" {
-				caption = "没有匹配的会话"
-			} else if u.phase == conversationLoading {
-				caption = "正在查找会话"
-			} else if u.phase == conversationFailed {
-				caption = "暂时无法读取会话"
-			} else if u.cursor != "" {
-				caption = "暂未找到已有会话"
-			}
-			if u.phase == conversationLoading {
-				serviceSpinner(c, "正在查找会话", n.Font{Family: t.Font, Size: 13}, t.TextMuted)
-			} else {
-				n.Icon(c, searchIcon).Size(20, 20).TextColor(t.TextMuted)
-			}
-			n.Text(c.Key("empty-caption"), caption).FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			v.bumpImport(u)
 		})
-	} else {
-		u.list.Key = func(i int) any { return shown[i].SourceRef }
-		n.List(c.Key("source-list:"+u.filter), &u.list, len(shown), func(i int) { v.conversationImportRow(c, t, u, shown[i], busy || !valid) }).FillWidth().Grow(1).MinHeight(0).Label("可导入的会话列表")
+		n.Spacer().Style(style.Grow(1))
+		n.Text(func() string {
+			_ = u.revSignal().Get()
+			if len(u.selected) > 0 {
+				return fmt.Sprintf("已选 %d 个", len(u.selected))
+			}
+			return ""
+		}).Key("selected-count").Style(
+			style.FontSize(12),
+			style.FixedLineHeight(20),
+			style.TextColor(style.Palette.TextMuted),
+		).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+	})
+
+	hasItems := func() bool {
+		_ = u.revSignal().Get()
+		_ = sig.importRev.Get()
+		return len(u.shown()) > 0
 	}
-	if u.cursor != "" {
-		label := "继续扫描"
-		if u.unindexedScan {
-			label = "扫描未索引历史"
+
+	n.DynamicOn(hasItems, func(nonEmpty bool) {
+		if !nonEmpty {
+			n.Column().Key("empty").Style(
+				style.Width(style.Fill),
+				style.Grow(1),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.Gap(12),
+				fadeStyle(160*time.Millisecond),
+			).Children(func() {
+				n.DynamicOn(func() bool {
+					_ = u.revSignal().Get()
+					return u.phase == conversationLoading
+				}, func(loading bool) {
+					if loading {
+						serviceSpinner("正在查找会话", n.Font{Family: t.Font, Size: 13}, style.Palette.TextMuted)
+					} else {
+						n.Icon(searchIcon).Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.TextMuted))
+					}
+				})
+				n.Text(func() string {
+					_ = u.revSignal().Get()
+					if u.query != "" {
+						return "没有匹配的会话"
+					}
+					if u.phase == conversationLoading {
+						return "正在查找会话"
+					}
+					if u.phase == conversationFailed {
+						return "暂时无法读取会话"
+					}
+					if u.cursor != "" {
+						return "暂未找到已有会话"
+					}
+					return "没有找到已有会话"
+				}).Key("empty-caption").Style(
+					style.FontSize(13),
+					style.FixedLineHeight(20),
+					style.TextColor(style.Palette.TextMuted),
+				).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+			})
+			return
 		}
-		if configurationAction(c, label).Label(label).AlignSelf(n.Center).Disabled(busy || u.phase == conversationLoading || !valid || len(u.items) >= 1000).Clicked() {
-			v.readConversations(u, true)
-		}
-	}
+		n.List(func() []domain.ConversationCandidate {
+			_ = u.revSignal().Get()
+			_ = sig.importRev.Get()
+			return u.shown()
+		}, func(it domain.ConversationCandidate) string {
+			return it.SourceRef
+		}, func(it domain.ConversationCandidate, _ n.ListRow) {
+			v.conversationImportRow(t, u, it)
+		}).Key("source-list:"+u.filter).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label("可导入的会话列表")
+	})
+
+	n.Show(func() bool {
+		_ = u.revSignal().Get()
+		return u.cursor != ""
+	}, func() {
+		n.DynamicOn(func() bool {
+			_ = u.revSignal().Get()
+			return u.unindexedScan
+		}, func(unindexed bool) {
+			label := "继续扫描"
+			if unindexed {
+				label = "扫描未索引历史"
+			}
+			configurationAction(label).Label(label).Style(style.AlignSelf(style.Center)).Disabled(func() bool {
+				_ = u.revSignal().Get()
+				_ = sig.devicesRev.Get()
+				return u.phase == conversationImporting || u.phase == conversationLoading || !v.conversationImportValid(u) || len(u.items) >= 1000
+			}).OnClick(func() {
+				v.readConversations(u, true)
+			})
+		})
+	})
 }
-func (v *View) conversationImportRow(c *n.Context, t *n.Theme, u *conversationImportUI, s domain.ConversationCandidate, disabled bool) {
-	alpha := float32(1)
-	if at, ok := u.arrived[s.SourceRef]; ok && !c.Preferences().ReduceMotion {
-		alpha = n.EaseOut(min(1, max(0, float32(c.Now().Sub(at))/float32(180*time.Millisecond))))
-		if alpha < 1 {
-			c.AnimationFrame()
-		}
-	}
-	n.Row(c.Key(s.SourceRef)).FillWidth().Height(60).Opacity(alpha).PaddingY(8).Gap(12).BorderWidth(0, 0, .5, 0).BorderColor(t.Border).AlignItems(n.Start).Children(func() {
-		checked := u.selected[s.SourceRef] || s.ImportedSessionID != ""
-		if configurationCheckbox(c, &checked, "", n.Font{Family: t.Font, Size: 13}, s.Title).Label("选择会话：" + s.Title).Disabled(disabled || s.ImportedSessionID != "").Changed() {
-			if checked {
-				u.selected[s.SourceRef] = true
-			} else {
-				delete(u.selected, s.SourceRef)
+func (v *View) conversationImportRow(t *n.Theme, u *conversationImportUI, initial domain.ConversationCandidate) {
+	sig := v.signals()
+	sourceRef := initial.SourceRef
+
+	currentItem := func() domain.ConversationCandidate {
+		for _, item := range u.items {
+			if item.SourceRef == sourceRef {
+				return item
 			}
 		}
-		trigger := control(c.Key("preview"), 4).Grow(1).MinWidth(0).Height(44).MarginX(-8).Padding(0, 8).AlignItems(n.Start).Label("预览会话：" + s.Title).Disabled(disabled).Children(func() {
-			n.Column(c).FillWidth().Gap(2).Children(func() {
-				n.Text(c, s.Title).FillWidth().SingleLine().FontSize(13).FixedLineHeight(20).TooltipWhenTruncated(s.Title)
+		return initial
+	}
+	rowDisabled := func() bool {
+		_ = u.revSignal().Get()
+		_ = sig.devicesRev.Get()
+		return u.phase == conversationImporting || !v.conversationImportValid(u)
+	}
+
+	checkedSig := n.NewSignal(u.selected[sourceRef] || initial.ImportedSessionID != "")
+	n.Effect(func() {
+		_ = u.revSignal().Get()
+		cur := currentItem()
+		want := u.selected[sourceRef] || cur.ImportedSessionID != ""
+		if checkedSig.Peek() != want {
+			checkedSig.Set(want)
+		}
+	})
+
+	n.Row().Key(sourceRef).Style(
+		style.Width(style.Fill),
+		style.Height(60),
+		style.Padding(8, 0, 8, 0),
+		style.Gap(12),
+		style.BorderColor(style.Palette.Border),
+		style.Align(style.Start),
+		style.BorderWidth(0, 0, .5, 0),
+		fadeStyle(180*time.Millisecond),
+	).Children(func() {
+		cb := configurationCheckbox(checkedSig, "", n.Font{Family: t.Font, Size: 13}, initial.Title).Label("选择会话：" + initial.Title).Disabled(func() bool {
+			return rowDisabled() || currentItem().ImportedSessionID != ""
+		})
+		cb.OnChange(func() {
+			if checkedSig.Peek() {
+				u.selected[sourceRef] = true
+			} else {
+				delete(u.selected, sourceRef)
+			}
+			v.bumpImport(u)
+		})
+		trigger := control(4).Key("preview:"+sourceRef).Style(style.Grow(1), style.MinWidth(0), style.Height(44), style.Margin(0, -8, 0, -8), style.Padding(0, 8), style.Align(style.Start)).Label("预览会话：" + initial.Title).Disabled(rowDisabled).Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				n.Text(initial.Title).Style(style.Width(style.Fill), style.SingleLine(true), style.FontSize(13), style.FixedLineHeight(20)).TooltipTruncated()
 				date := "时间未知"
-				if !s.UpdatedAt.IsZero() {
-					date = s.UpdatedAt.Local().Format("1 月 2 日 15:04")
+				if !initial.UpdatedAt.IsZero() {
+					date = initial.UpdatedAt.Local().Format("1 月 2 日 15:04")
 				}
-				n.Text(c, date).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
+				n.Text(date).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
 			})
 		})
-		if trigger.Clicked() {
-			v.previewConversation(u, s)
+		trigger.OnClick(func() {
+			v.previewConversation(u, currentItem())
+		})
+
+		type rowStatus struct {
+			text     string
+			imported bool
+			failure  string
 		}
-		status := ""
-		if s.ImportedSessionID != "" {
-			status = "已导入"
-		} else if s.Active {
-			status = "外部运行中"
-		} else if u.failures[s.SourceRef] != "" {
-			status = "导入失败"
-		}
-		if status != "" {
-			n.Row(c.Key("source-status")).Gap(5).AlignItems(n.Baseline).Transition(fadeMotion(c, 160*time.Millisecond)).Children(func() {
-				if s.ImportedSessionID != "" {
-					inlineSymbol(c, check, status, n.Font{Family: t.Font, Size: 11}, 12, t.TextMuted)
+		n.DynamicOn(func() rowStatus {
+			_ = u.revSignal().Get()
+			cur := currentItem()
+			if cur.ImportedSessionID != "" {
+				return rowStatus{text: "已导入", imported: true}
+			}
+			if cur.Active {
+				return rowStatus{text: "外部运行中"}
+			}
+			if fail := u.failures[sourceRef]; fail != "" {
+				return rowStatus{text: "导入失败", failure: fail}
+			}
+			return rowStatus{}
+		}, func(st rowStatus) {
+			if st.text == "" {
+				return
+			}
+			n.Row().Key("source-status").Style(style.Gap(5), style.Align(style.Baseline), fadeStyle(160*time.Millisecond)).Children(func() {
+				if st.imported {
+					inlineSymbol(check, st.text, n.Font{Family: t.Font, Size: 11}, 12, style.Palette.TextMuted)
 				}
-				n.Text(c, status).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted).Tooltip(u.failures[s.SourceRef]).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+				n.Text(st.text).Style(style.FontSize(11), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Tooltip(st.failure).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
 			})
-		}
-		if iconButton(c, disclosureRight, "查看会话："+s.Title).Margin(-4, 0, 0, 0).TextColor(t.TextMuted).Disabled(disabled).Clicked() {
-			v.previewConversation(u, s)
-		}
+		})
+		iconButton(disclosureRight, "查看会话："+initial.Title).Style(style.Margin(-4, 0, 0, 0), style.TextColor(style.Palette.TextMuted)).Disabled(rowDisabled).OnClick(func() {
+			v.previewConversation(u, currentItem())
+		})
 	})
 }
-func (v *View) conversationPreviewView(c *n.Context, t *n.Theme, u *conversationImportUI) {
+func (v *View) conversationPreviewView(t *n.Theme, u *conversationImportUI) {
 	var candidate domain.ConversationCandidate
 	for _, s := range u.items {
 		if s.SourceRef == u.previewSource {
 			candidate = s
 		}
 	}
-	n.Row(c).FillWidth().MinHeight(28).Margin(0, 0, 16).Gap(6).AlignItems(n.Baseline).Children(func() {
-		if iconButton(c, conversationBackIcon, "返回列表").AlignSelf(n.Center).MarginStart(-7).Clicked() {
+	n.Row().Style(style.Width(style.Fill), style.MinHeight(28), style.Gap(6), style.Align(style.Baseline), style.Margin(0, 0, 16, 0)).Children(func() {
+		iconButton(conversationBackIcon, "返回列表").Style(style.AlignSelf(style.Center), style.MarginStart(-7)).OnClick(func() {
 			u.previewSource = ""
 			u.previewRequest++
 			u.preview = nil
 			u.phase = conversationReady
 			u.message = ""
-		}
-		n.Text(c, candidate.Title).Grow(1).MinWidth(0).SingleLine().FontSize(14).FixedLineHeight(20)
-	})
-	if u.preview == nil {
-		n.Column(c.Key("preview-placeholder")).FillWidth().Grow(1).MinHeight(0).Center().Children(func() {
-			if u.phase == conversationPreviewLoading {
-				n.Row(c).Gap(6).AlignItems(n.Baseline).Children(func() {
-					serviceSpinner(c, "正在读取历史", n.Font{Family: t.Font, Size: 13}, t.TextMuted)
-					n.Text(c, "正在读取历史").FontSize(13).TextColor(t.TextMuted)
-				})
-			}
+			v.bumpImport(u)
 		})
-		n.Spacer(c).Height(32)
-		return
+		n.Text(candidate.Title).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.FontSize(14), style.FixedLineHeight(20))
+	})
+
+	type previewState struct {
+		loaded  bool
+		loading bool
+		count   int
 	}
-	u.markdown.Theme = &markdown.Theme{Font: t.Font, FontSize: 13, LineHeight: 22.0 / 13, BlockSpacing: 8.0 / 13, LinkWeight: 500, LinkUnderline: true}
-	u.markdown.WrapCode = true
-	n.Scroll(c.Key("preview-scroll")).TrackScroll(&u.previewScroll).FillWidth().Grow(1).MinHeight(0).Label("会话历史预览").Children(func() {
-		n.Column(c).FillWidth().Gap(20).PaddingY(4).Children(func() {
-			for _, item := range u.preview.Items {
-				if domain.HookNotice(item) {
-					continue
+	n.DynamicOn(func() previewState {
+		_ = u.revSignal().Get()
+		count := 0
+		if u.preview != nil {
+			count = len(u.preview.Items)
+		}
+		return previewState{
+			loaded:  u.preview != nil,
+			loading: u.phase == conversationPreviewLoading,
+			count:   count,
+		}
+	}, func(ps previewState) {
+		if !ps.loaded {
+			n.Column().Key("preview-placeholder").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				if ps.loading {
+					n.Row().Style(style.Gap(6), style.Align(style.Baseline)).Children(func() {
+						serviceSpinner("正在读取历史", n.Font{Family: t.Font, Size: 13}, style.Palette.TextMuted)
+						n.Text("正在读取历史").Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+					})
 				}
-				item := item
-				n.Column(c.Key(item.ID)).FillWidth().Children(func() {
-					if item.Kind == "user" {
-						n.Column(c).MaxWidth(480).AlignSelf(n.End).Padding(10, 14).Radius(14).Background(t.Surface).Children(func() { n.Text(c, item.Text).FontSize(13).FixedLineHeight(22).Selectable() })
-					} else if item.Kind == "assistant" {
-						markdown.View(c, item.Text, &u.markdown).FillWidth().FontSize(13)
-					} else {
-						n.Text(c, strings.TrimSpace(item.Name+"\n"+item.Text)).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Selectable()
+			})
+			n.Spacer().Style(style.Height(32))
+			return
+		}
+		preview := u.preview
+		u.markdown.Theme = &markdown.Theme{Font: t.Font, FontSize: 13, LineHeight: 22.0 / 13, BlockSpacing: 8.0 / 13, LinkWeight: 500, LinkUnderline: true}
+		u.markdown.WrapCode = true
+		n.ScrollView().Key("preview-scroll").TrackScroll(u.previewScrollState()).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label("会话历史预览").Children(func() {
+			n.Column().Style(style.Width(style.Fill), style.Gap(20), style.Padding(4, 0, 4, 0)).Children(func() {
+				for _, item := range preview.Items {
+					if domain.HookNotice(item) {
+						continue
 					}
-				})
+					item := item
+					n.Column().Key(item.ID).Style(style.Width(style.Fill)).Children(func() {
+						if item.Kind == "user" {
+							n.Column().Style(style.MaxWidth(480), style.AlignSelf(style.End), style.Padding(10, 14), style.Radius(14), style.Background(style.Palette.Surface)).Children(func() {
+								n.Text(item.Text).Style(style.FontSize(13), style.FixedLineHeight(22)).Selectable()
+							})
+						} else if item.Kind == "assistant" {
+							markdown.View(item.Text, &u.markdown).Style(style.Width(style.Fill), style.FontSize(13))
+						} else {
+							n.Text(strings.TrimSpace(item.Name+"\n"+item.Text)).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Selectable()
+						}
+					})
+				}
+			})
+		})
+		caption := "可接续"
+		reason := preview.Reason
+		if preview.ResumeRef == "" {
+			caption = "仅查看"
+		}
+		if preview.Truncated && v.deviceState(u.key).WorkerMinor >= 42 {
+			caption = "导入时完整读取"
+			reason = "当前预览仅显示部分历史；导入时完整读取，并核对来源是否可接续。"
+		}
+		n.Row().Style(style.Width(style.Fill), style.Height(32), style.BorderColor(style.Palette.Border), style.Align(style.Baseline), style.BorderWidth(.5, 0, 0, 0)).Children(func() {
+			n.Text(caption).Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Tooltip(reason)
+			n.Spacer().Style(style.Grow(1))
+			if preview.Truncated {
+				n.Text("部分历史").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 			}
 		})
-	})
-	caption := "可接续"
-	reason := u.preview.Reason
-	if u.preview.ResumeRef == "" {
-		caption = "仅查看"
-	}
-	if u.preview.Truncated && v.deviceState(u.key).WorkerMinor >= 42 {
-		caption = "导入时完整读取"
-		reason = "当前预览仅显示部分历史；导入时完整读取，并核对来源是否可接续。"
-	}
-	n.Row(c).FillWidth().Height(32).BorderWidth(.5, 0, 0, 0).BorderColor(t.Border).AlignItems(n.Baseline).Children(func() {
-		n.Text(c, caption).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Tooltip(reason)
-		n.Spacer(c).Grow(1)
-		if u.preview.Truncated {
-			n.Text(c, "部分历史").FontSize(12).TextColor(t.TextMuted)
-		}
 	})
 }
-func (v *View) conversationImportFooter(c *n.Context, t *n.Theme, u *conversationImportUI, valid bool) {
-	busy := u.phase == conversationImporting
-	n.Row(c.Key("import-footer")).FillWidth().Height(52).Padding(20, 0, 0).Gap(12).AlignItems(n.Center).Children(func() {
-		if u.previewSource != "" {
-			if configurationAction(c, "返回列表").MarginStart(-8).Clicked() {
-				u.previewSource = ""
-				u.previewRequest++
-				u.preview = nil
-				u.phase = conversationReady
-				u.message = ""
-			}
-			n.Spacer(c).Grow(1)
-			var candidate domain.ConversationCandidate
-			for _, s := range u.items {
-				if s.SourceRef == u.previewSource {
-					candidate = s
-				}
-			}
-			if candidate.ImportedSessionID != "" {
-				if n.PrimaryButton(c, "打开已导入会话").Height(32).PaddingX(14).Radius(6).FontSize(13).Disabled(!valid).Clicked() {
-					id := candidate.ImportedSessionID
-					v.closeConversationImport(u, true)
-					v.navigateSession(id, u.workspace.ID)
-				}
-			} else {
-				label := "选择此会话"
-				if u.selected[u.previewSource] {
-					label = "取消选择"
-				}
-				if n.PrimaryButton(c, label).Height(32).PaddingX(14).Radius(6).FontSize(13).Disabled(u.preview == nil || !valid).Clicked() {
-					if u.selected[u.previewSource] {
-						delete(u.selected, u.previewSource)
-					} else {
-						u.selected[u.previewSource] = true
-					}
+func (v *View) conversationImportFooter(t *n.Theme, u *conversationImportUI) {
+	sig := v.signals()
+	n.Row().Key("import-footer").Style(style.Width(style.Fill), style.Height(52), style.Gap(12), style.Align(style.Center), style.Padding(20, 0, 0, 0)).Children(func() {
+		n.DynamicOn(func() uint64 {
+			return u.revSignal().Get() + sig.importRev.Get() + sig.devicesRev.Get()
+		}, func(_ uint64) {
+			valid := v.conversationImportValid(u)
+			busy := u.phase == conversationImporting
+			if u.previewSource != "" {
+				configurationAction("返回列表").Style(style.MarginStart(-8)).OnClick(func() {
 					u.previewSource = ""
 					u.previewRequest++
 					u.preview = nil
 					u.phase = conversationReady
 					u.message = ""
+					v.bumpImport(u)
+				})
+				n.Spacer().Style(style.Grow(1))
+				var candidate domain.ConversationCandidate
+				for _, s := range u.items {
+					if s.SourceRef == u.previewSource {
+						candidate = s
+					}
 				}
+				if candidate.ImportedSessionID != "" {
+					importedID := candidate.ImportedSessionID
+					n.PrimaryButton("打开已导入会话").Style(style.Height(32), style.Padding(0, 14, 0, 14), style.Radius(6), style.FontSize(13)).Disabled(!valid).OnClick(func() {
+						v.closeConversationImport(u, true)
+						v.navigateSession(importedID, u.workspace.ID)
+					})
+				} else {
+					label := "选择此会话"
+					if u.selected[u.previewSource] {
+						label = "取消选择"
+					}
+					n.PrimaryButton(label).Style(style.Height(32), style.Padding(0, 14, 0, 14), style.Radius(6), style.FontSize(13)).Disabled(u.preview == nil || !valid).OnClick(func() {
+						if u.selected[u.previewSource] {
+							delete(u.selected, u.previewSource)
+						} else {
+							u.selected[u.previewSource] = true
+						}
+						u.previewSource = ""
+						u.previewRequest++
+						u.preview = nil
+						u.phase = conversationReady
+						u.message = ""
+						v.bumpImport(u)
+					})
+				}
+				return
 			}
-			return
-		}
-		back := "取消"
-		if u.welcome {
-			back = "返回"
-		}
-		if configurationAction(c, back).Label("取消导入").MarginStart(-8).Disabled(busy).Clicked() {
-			v.closeConversationImport(u, false)
-		}
-		n.Spacer(c).Grow(1)
-		if u.welcome {
-			if configurationAction(c, "跳过").Label("跳过导入").TextColor(t.TextMuted).Disabled(busy).Clicked() {
-				v.closeConversationImport(u, true)
-			}
-		}
-		label := "导入"
-		if u.welcome {
-			label = "导入并开始"
-		}
-		if len(u.selected) > 0 {
-			label = fmt.Sprintf("导入 %d 个", len(u.selected))
+			back := "取消"
 			if u.welcome {
-				label += "并开始"
+				back = "返回"
 			}
-		}
-		if u.phase == conversationPartial {
-			label = fmt.Sprintf("重试 %d 个会话", len(u.selected))
-		}
-		if u.phase == conversationFinished {
-			label = "完成"
-		}
-		if busy {
-			label = fmt.Sprintf("正在导入 %d/%d", u.done, u.total)
-		}
-		button := n.PrimaryButton(c, "").Height(32).PaddingX(14).Radius(6).Label("导入所选会话").Disabled(busy || !valid || len(u.selected) == 0 && u.phase != conversationFinished).Children(func() {
-			n.Row(c).Gap(7).AlignItems(n.Baseline).Children(func() {
-				if busy {
-					serviceSpinner(c.Key("import-spinner"), label, n.Font{Family: t.Font, Size: 13}, t.AccentText).Transition(fadeMotion(c, 160*time.Millisecond))
+			configurationAction(back).Label("取消导入").Style(style.MarginStart(-8)).Disabled(busy).OnClick(func() {
+				v.closeConversationImport(u, false)
+			})
+			n.Spacer().Style(style.Grow(1))
+			if u.welcome {
+				configurationAction("跳过").Label("跳过导入").Style(style.TextColor(style.Palette.TextMuted)).Disabled(busy).OnClick(func() {
+					v.closeConversationImport(u, true)
+				})
+			}
+			label := "导入"
+			if u.welcome {
+				label = "导入并开始"
+			}
+			if len(u.selected) > 0 {
+				label = fmt.Sprintf("导入 %d 个", len(u.selected))
+				if u.welcome {
+					label += "并开始"
 				}
-				n.Text(c.Key("import-caption"), label).FontSize(13).FixedLineHeight(20).SingleLine().ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+			}
+			if u.phase == conversationPartial {
+				label = fmt.Sprintf("重试 %d 个会话", len(u.selected))
+			}
+			if u.phase == conversationFinished {
+				label = "完成"
+			}
+			if busy {
+				label = fmt.Sprintf("正在导入 %d/%d", u.done, u.total)
+			}
+			button := n.PrimaryButton("").Style(
+				style.Height(32),
+				style.Padding(0, 14, 0, 14),
+				style.Radius(6),
+				n.Animate(&n.Transition{Position: true, Size: true, Animation: motionAnimation(160 * time.Millisecond)}),
+			).Label("导入所选会话").Disabled(busy || !valid || len(u.selected) == 0 && u.phase != conversationFinished).Children(func() {
+				n.Row().Style(style.Gap(7), style.Align(style.Baseline)).Children(func() {
+					if busy {
+						serviceSpinner(label, n.Font{Family: t.Font, Size: 13}, style.Palette.AccentText).Style(fadeStyle(160 * time.Millisecond))
+					}
+					n.Text(label).Key("import-caption").Style(style.FontSize(13), style.FixedLineHeight(20), style.SingleLine(true)).ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+				})
+			})
+			button.OnClick(func() {
+				if u.phase == conversationFinished {
+					v.closeConversationImport(u, true)
+				} else {
+					v.beginConversationImport(u)
+				}
 			})
 		})
-		button.Transition(n.ElementTransition{Position: true, Size: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut})
-		if button.Clicked() {
-			if u.phase == conversationFinished {
-				v.closeConversationImport(u, true)
-			} else {
-				v.beginConversationImport(u)
-			}
-		}
 	})
 }

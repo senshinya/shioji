@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 )
@@ -91,82 +92,117 @@ type requestStatusMotion struct {
 	started       time.Time
 }
 
-func (v *View) requestStatusProgress(c *n.Context, row n.Element, status string) float32 {
+func (v *View) requestStatusProgress(statusFn func() string) func() float32 {
+	c := n.Current()
 	epoch := v.Model.ConnectionEpoch
-	state := n.Local(row, "request-status", func() requestStatusMotion {
-		return requestStatusMotion{status: status, epoch: epoch}
-	})
-	if status == "" || state.epoch != epoch || c.Preferences().ReduceMotion {
-		*state = requestStatusMotion{status: status, epoch: epoch}
-	} else if state.status != status {
-		state.status, state.started = status, c.Now()
-	}
-	if !state.started.IsZero() {
-		if elapsed := c.Now().Sub(state.started); elapsed < receiptEntranceDuration {
-			c.AnimationFrame()
-			return n.EaseOut(max(0, float32(elapsed)/float32(receiptEntranceDuration)))
+	lastStatus := statusFn()
+	progAnim := n.NewAnimated(float32(1), n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
+	n.Watch(statusFn, func(next, _ string) {
+		curEpoch := v.Model.ConnectionEpoch
+		if next == "" || curEpoch != epoch || c.Preferences().ReduceMotion {
+			epoch = curEpoch
+			lastStatus = next
+			progAnim.Jump(1)
+			return
 		}
-		state.started = time.Time{}
-	}
-	return 1
+		if next != lastStatus {
+			lastStatus = next
+			progAnim.Jump(0)
+			progAnim.Animate(1, n.Animation{Duration: receiptEntranceDuration, Ease: n.EaseOut})
+		}
+	})
+	return progAnim.Get
 }
 
-func requestStatusText(text n.Element, progress float32) {
-	if progress < 1 {
-		text.Opacity(.3 + .7*progress).Transform(n.Translation(0, 4*(1-progress)))
-	}
+func requestStatusText(text n.Element, progress func() float32) {
+	text.Style(
+		style.Opacity(func() float32 { return .3 + .7*progress() }),
+		style.Y(func() float32 { return 4 * (1 - progress()) }),
+	)
 }
 
-func (v *View) pendingBody(c *n.Context, t *n.Theme, current requestPage, index int, expandedOptions map[string]bool, collapsed, entering bool) float32 {
-	frame := n.Column(c.Key("request-body")).FillWidth().Clip().Label("请求内容区域")
-	state := n.Local(frame, requestPageMotionKey{}, func() requestPageMotion {
-		return requestPageMotion{current: current, index: index, direction: 1, immediate: v.dockHeight == 0 || entering}
-	})
-	if state.current.key() != current.key() {
-		old := state.current
-		state.previous = old
-		state.direction = 1
-		if index < state.index {
-			state.direction = -1
-		}
-		state.current, state.index = current, index
-		state.phase = pageMeasuringSwitch
-		state.started = time.Time{}
-	}
-	state.current, state.index = current, index
-	animation := motionAnimation(c, 240*time.Millisecond)
-	progress := float32(1)
-	if state.hasPrevious() {
-		if !state.measured() {
-			progress = 0
-		} else {
-			if state.phase == pageReadyToSlide {
-				state.started = c.Now()
-				state.phase = pageSliding
+func (v *View) pendingBody(
+	t *n.Theme,
+	currentFn func() (requestPage, int),
+	expandedOptions map[string]bool,
+	expandedRev *n.Signal[uint64],
+	collapsedFn func() bool,
+	enteringFn func() bool,
+) func() float32 {
+	c := n.Current()
+	sig := v.signals()
+
+	initPage, initIndex := currentFn()
+	activePageSig := n.NewSignalFunc(initPage, func(a, b requestPage) bool { return a.key() == b.key() })
+	prevPageSig := n.NewSignalFunc(requestPage{}, func(a, b requestPage) bool { return a.key() == b.key() })
+	slideDir := float32(1)
+	lastIndex := initIndex
+	measuredH := n.NewSignal(float32(0))
+	slideAnim := n.NewAnimated(float32(1), motionAnimation(240*time.Millisecond))
+	heightAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
+	immediateFirst := v.dockHeight == 0 || enteringFn()
+
+	var frame n.Element
+	frame = n.Column().Ref(&frame).Key("request-body").Style(
+		style.Width(style.Fill),
+		style.Overflow(style.Clip),
+		style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
+	).Label("请求内容区域").IgnoreInput(collapsedFn).Disabled(collapsedFn)
+
+	n.Watch(func() string {
+		p, _ := currentFn()
+		return p.key()
+	}, func(nextKey, _ string) {
+		p, idx := currentFn()
+		cur := activePageSig.Peek()
+		if cur.key() != nextKey {
+			prevPageSig.Set(cur)
+			slideDir = 1
+			if idx < lastIndex {
+				slideDir = -1
 			}
-			progress = min(1, float32(c.Now().Sub(state.started))/float32(animation.Duration))
+			activePageSig.Set(p)
+			lastIndex = idx
 			if c.Preferences().ReduceMotion {
-				progress = 1
+				slideAnim.Jump(1)
+				prevPageSig.Set(requestPage{})
+			} else {
+				slideAnim.Jump(0)
+				slideAnim.Animate(1, motionAnimation(240*time.Millisecond))
 			}
-			progress = animation.Ease(max(0, progress))
-		}
-		if progress >= 1 {
-			state.previous = requestPage{}
-			state.phase = pageSettled
 		} else {
-			c.AnimationFrame()
+			lastIndex = idx
+		}
+	})
+
+	n.Watch(func() bool { return slideAnim.Settled() && slideAnim.Get() >= 0.999 }, func(done, _ bool) {
+		if done && prevPageSig.Peek().key() != "" {
+			prevPageSig.Set(requestPage{})
+		}
+	})
+
+	updateTargetHeight := func() {
+		target := measuredH.Peek()
+		if collapsedFn() {
+			target = 0
+		}
+		if immediateFirst && heightAnim.Peek() == 0 && target > 0 && !collapsedFn() {
+			immediateFirst = false
+			heightAnim.Jump(target)
+		} else {
+			heightAnim.Animate(target, motionAnimation(240*time.Millisecond))
 		}
 	}
-	target := state.height
-	if collapsed {
-		target = 0
+	n.Watch(measuredH.Get, func(_, _ float32) { updateTargetHeight() })
+	n.Watch(collapsedFn, func(_, _ bool) { updateTargetHeight() })
+
+	distanceOf := func() float32 {
+		if c.Preferences().ReduceMotion || !frame.Valid() {
+			return 0
+		}
+		return frame.LayoutBounds().W * slideDir
 	}
-	shown := frame.AnimateTo("request-height", target, animation)
-	frame.Height(shown).IgnoreInput(collapsed).Disabled(collapsed)
-	distance := frame.LayoutBounds().W * state.direction
-	if c.Preferences().ReduceMotion {
-		distance = 0
-	}
+
 	build := func(page requestPage, old bool) {
 		key := "page:" + page.key()
 		if old {
@@ -176,64 +212,103 @@ func (v *View) pendingBody(c *n.Context, t *n.Theme, current requestPage, index 
 		if page.question >= 0 || page.request.Kind == "form" || page.request.Kind == "permissions" {
 			inset = 0
 		}
-		content := n.Column(c.Key(key)).FillWidth().Shrink(0).Padding(8, 0, 0, inset).Gap(10)
+		var content n.Element
+		content = n.Column().Ref(&content).Key(key).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 0, 0, inset), style.Gap(10))
 		if old {
-			content.Absolute().Left(0).Right(0).Top(0).IgnoreInput(true).Disabled(true).Transform(n.Translation(-distance*progress, 0))
-		} else if state.hasPrevious() {
-			content.Transform(n.Translation(distance*(1-progress), 0))
+			content.IgnoreInput(true).Disabled(true).Style(
+				style.Position(style.Absolute),
+				style.Left(0), style.Right(0), style.Top(0),
+				style.X(func() float32 { return -distanceOf() * slideAnim.Get() }),
+			)
+		} else {
+			content.Style(
+				style.X(func() float32 {
+					if prevPageSig.Get().key() == "" {
+						return 0
+					}
+					return distanceOf() * (1 - slideAnim.Get())
+				}),
+			)
 		}
 		content.Children(func() {
-			scroll := n.Scroll(c.Key("fields:" + page.key())).FillWidth().MaxHeight(questionBodyHeight(c)).Label("问题选项内容")
-			position := n.Local(scroll, questionOptionScrollKey{}, func() n.ScrollState { return n.ScrollState{} })
+			position := n.NewScrollState()
+			scroll := n.ScrollView().Key("fields:"+page.key()).Style(style.Width(style.Fill), style.MaxHeight(questionBodyHeight())).Label("问题选项内容")
 			scroll.TrackScroll(position).Children(func() {
-				n.Column(c).FillWidth().Gap(8).Children(func() { v.requestBody(c, t, page.request, page.question, expandedOptions[page.key()]) })
+				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					v.requestBody(t, page.request, page.question, func() bool {
+						_ = expandedRev.Get()
+						return expandedOptions[page.key()]
+					})
+				})
 			})
-			v.requestActions(c, t, page, expandedOptions, position, !old && !collapsed && content.FocusWithin())
-			if message := v.requestAction(page.request).err; message != "" {
-				n.Text(c, message).FontSize(11).TextColor(t.Danger).Role(n.RoleStatus).Transition(resultBlockMotion(c))
-			} else if page.request.Kind == "form" {
-				if _, err := domain.FormContent(page.request.Fields, v.formAnswers(page.request)); err != nil {
-					n.Text(c, err.Error()).FontSize(11).TextColor(t.Danger).Role(n.RoleStatus)
+			v.requestActions(t, page, expandedOptions, expandedRev, position, func() bool {
+				return !old && !collapsedFn() && content.Valid() && content.FocusWithin()
+			})
+			statusKind := func() (string, bool) {
+				_ = sig.requestsRev.Get()
+				if msg := v.requestAction(page.request).err; msg != "" {
+					return msg, true
 				}
-			} else if page.question >= 0 {
-				missing := 0
-				for _, q := range page.request.Questions {
-					if len(v.questionValues(page.request, q)) == 0 {
-						missing++
+				if page.request.Kind == "form" {
+					if _, err := domain.FormContent(page.request.Fields, v.formAnswers(page.request)); err != nil {
+						return err.Error(), true
+					}
+				} else if page.question >= 0 {
+					missing := 0
+					for _, q := range page.request.Questions {
+						if len(v.questionValues(page.request, q)) == 0 {
+							missing++
+						}
+					}
+					if missing > 0 {
+						return fmt.Sprintf("还有 %d 个问题未回答", missing), false
 					}
 				}
-				if missing > 0 {
-					n.Text(c, fmt.Sprintf("还有 %d 个问题未回答", missing)).FontSize(11).TextColor(t.TextMuted).Role(n.RoleStatus)
-				}
+				return "", false
 			}
+			n.Show(func() bool {
+				msg, _ := statusKind()
+				return msg != ""
+			}, func() {
+				n.Text(func() string {
+					msg, _ := statusKind()
+					return msg
+				}).Style(
+					style.FontSize(11),
+					style.TextColor(func() style.Color {
+						_, danger := statusKind()
+						if danger {
+							return style.Palette.Danger
+						}
+						return style.Palette.TextMuted
+					}),
+					liftFadeStyle(180*time.Millisecond, 140*time.Millisecond, 4, 4),
+				).Role(n.RoleStatus)
+			})
 		})
-		if old {
-			return
-		}
-		// Read the untransformed, unclipped natural box. Unlike an element
-		// transition, this actual height participates in the dock's layout.
-		height := content.LayoutBounds().H
-		if height > 0 {
-			if !state.measured() || math.Abs(float64(height-state.height)) > .5 {
-				if state.immediate && state.height == 0 && !collapsed {
-					frame.Jump("request-height", height)
-					shown = height
-					frame.Height(shown)
+		if !old {
+			content.DrawOver(func(_ *n.Painter, r n.Rect) {
+				if r.H > 0 && math.Abs(float64(r.H-measuredH.Peek())) > .5 {
+					measuredH.Set(r.H)
 				}
-				state.acceptMeasurement(height)
-				c.Services().Invalidate()
-			}
-		} else {
-			c.Services().Invalidate()
+			})
 		}
 	}
+
 	frame.Children(func() {
-		if state.hasPrevious() {
-			build(state.previous, true)
-		}
-		build(current, false)
+		n.DynamicOn(func() string { return prevPageSig.Get().key() }, func(k string) {
+			if k != "" {
+				build(prevPageSig.Peek(), true)
+			}
+		})
+		n.DynamicOn(func() string { return activePageSig.Get().key() }, func(k string) {
+			if k != "" {
+				build(activePageSig.Peek(), false)
+			}
+		})
 	})
-	return shown
+
+	return heightAnim.Get
 }
 
 // Keep the keyed card mounted while its actual dock height closes. Snapshot
@@ -257,276 +332,566 @@ const (
 	requestCardClosing
 )
 
-type requestCardMotionKey struct{}
+func (v *View) pending(t *n.Theme, detail domain.SessionDetail) {
+	c := n.Current()
+	sig := v.signals()
 
-func (v *View) pending(c *n.Context, t *n.Theme, detail domain.SessionDetail) {
-	v.pruneSecretAnswers(detail)
-	v.pruneRequestActions(detail)
-	var pages []requestPage
-	for _, r := range detail.Requests {
-		if !r.State.AwaitingResolution() {
-			continue
+	sessionKey := func() string {
+		if sid := sig.activeSessionID.Get(); sid != "" {
+			return sid
 		}
-		if len(r.Questions) == 0 {
-			pages = append(pages, requestPage{approvalPresentation(r, detail.Items), -1})
-		} else {
-			for i := range r.Questions {
-				pages = append(pages, requestPage{r, i})
+		return detail.Session.ID
+	}
+
+	n.DynamicOn(sessionKey, func(sid string) {
+		currentDetail := func() domain.SessionDetail {
+			if d, ok := v.Model.Details[sid]; ok && (len(d.Requests) > 0 || d.Session.ID != "") {
+				return d
 			}
+			return detail
 		}
-	}
-	m := v.Model
-	card := processingPanelSurface(n.Column(c.Key("pending:"+m.SessionID)).FillWidth().MaxWidth(768).Label("待处理请求卡片"), t).Clip()
-	state := n.Local(card, requestCardMotionKey{}, func() requestCardMotion {
-		known := map[string]bool{}
-		for _, page := range pages {
-			known[page.key()] = true
-		}
-		state := requestCardMotion{known: known, unread: map[string]bool{}, expandedOptions: map[string]bool{}}
-		if len(pages) > 0 {
-			state.presence = requestCardActive
-		}
-		return state
-	})
-	active := len(pages) > 0
-	if active && state.presence != requestCardActive {
-		list := v.lists[m.SessionID]
-		composing := v.composerHadFocus && (strings.TrimSpace(m.Drafts[m.DraftKey()]) != "" || len(m.Attachments[m.DraftKey()]) > 0)
-		// New requests remain available without opening over history reading
-		// or an ordinary draft. Empty, bottom-following composers may open.
-		if composing || list != nil && !list.FollowingEnd() {
-			m.Collapsed[m.SessionID] = true
-		}
-	}
-	if active {
-		index := min(max(0, m.Pager[m.SessionID]), len(pages)-1)
-		// Removal of an earlier request must not move the reader to a different
-		// question. An explicit pager action still takes priority.
-		if len(state.pages) > 0 && m.Pager[m.SessionID] == state.index {
-			for i, page := range pages {
-				if page.key() == state.pages[state.index].key() {
-					index = i
-					break
+		buildPages := func(d domain.SessionDetail) []requestPage {
+			v.pruneSecretAnswers(d)
+			v.pruneRequestActions(d)
+			var pages []requestPage
+			for _, r := range d.Requests {
+				if !r.State.AwaitingResolution() {
+					continue
+				}
+				if len(r.Questions) == 0 {
+					pages = append(pages, requestPage{approvalPresentation(r, d.Items), -1})
+				} else {
+					for i := range r.Questions {
+						pages = append(pages, requestPage{r, i})
+					}
 				}
 			}
+			return pages
 		}
-		known := map[string]bool{}
-		for _, page := range pages {
-			key := page.key()
-			known[key] = true
-			if state.presence == requestCardActive && !state.known[key] {
-				state.unread[key] = true
-				state.noticeUntil = c.Now().Add(4 * time.Second)
+
+		initPages := buildPages(currentDetail())
+		initKnown := map[string]bool{}
+		for _, p := range initPages {
+			initKnown[p.key()] = true
+		}
+		state := &requestCardMotion{
+			pages:           initPages,
+			expandedOptions: map[string]bool{},
+			known:           initKnown,
+			unread:          map[string]bool{},
+		}
+		if len(initPages) > 0 {
+			state.presence = requestCardActive
+			state.index = min(max(0, v.Model.Pager[sid]), len(initPages)-1)
+			v.Model.Pager[sid] = state.index
+		}
+
+		stateRev := n.NewSignal(uint64(0))
+		expandedRev := n.NewSignal(uint64(0))
+		activeSig := n.NewSignal(len(initPages) > 0)
+
+		reduceMotion := c.Preferences().ReduceMotion
+		presenceMotion := n.Animation{Duration: 320 * time.Millisecond, Ease: n.CubicBezier(.2, 0, 0, 1)}
+		if reduceMotion {
+			presenceMotion = n.Animation{}
+		}
+		initPresence := float32(0)
+		if len(initPages) > 0 {
+			initPresence = 1
+		}
+		presenceAnim := n.NewAnimated(initPresence, presenceMotion)
+		reduceOpacityAnim := n.NewAnimated(initPresence, nonMotionAnimation(100*time.Millisecond))
+		noticeWidthAnim := n.NewAnimated(float32(0), motionAnimation(240*time.Millisecond))
+
+		initPad := float32(processingPanelExpandedDisclosureInset)
+		if v.Model.Collapsed[sid] {
+			initPad = processingPanelFoldedDisclosureInset
+		}
+		paddingAnim := n.NewAnimated(initPad, motionAnimation(240*time.Millisecond))
+
+		var noticeCancel func()
+		stopNoticeTimer := func() {
+			if noticeCancel != nil {
+				noticeCancel()
+				noticeCancel = nil
 			}
 		}
-		for key := range state.unread {
-			if !known[key] {
-				delete(state.unread, key)
+		n.OnCleanup(stopNoticeTimer)
+
+		syncState := func() {
+			m := v.Model
+			pages := buildPages(currentDetail())
+			active := len(pages) > 0
+			if active && state.presence != requestCardActive {
+				list := v.lists[sid]
+				composing := v.composerHadFocus && (strings.TrimSpace(m.Drafts[m.DraftKey()]) != "" || len(m.Attachments[m.DraftKey()]) > 0)
+				if composing || list != nil && !list.FollowingEnd() {
+					m.Collapsed[sid] = true
+				}
 			}
-		}
-		for key := range state.expandedOptions {
-			if !known[key] {
-				delete(state.expandedOptions, key)
-			}
-		}
-		if !m.Collapsed[m.SessionID] {
-			delete(state.unread, pages[index].key())
-		}
-		state.known, state.pages, state.index = known, pages, index
-		m.Pager[m.SessionID] = index
-	} else {
-		clear(state.unread)
-		clear(state.known)
-	}
-	if active {
-		state.presence = requestCardActive
-	} else if state.presence == requestCardActive {
-		state.presence = requestCardClosing
-	}
-	target := float32(0)
-	if active {
-		target = 1
-	}
-	reduceMotion := c.Preferences().ReduceMotion
-	animation := n.Animation{Duration: 320 * time.Millisecond, Ease: n.CubicBezier(.2, 0, 0, 1)}
-	if reduceMotion {
-		animation = n.Animation{}
-	}
-	presence := card.AnimateTo("presence", target, animation)
-	if !reduceMotion {
-		card.Transform(n.Translation(0, 8*(1-presence)))
-	}
-	n.Inert(card, !active)
-	// The dock owns an 8px gap. Include it in this same progress so there is
-	// no last-frame jump when the closed card leaves the layout. Keep the first
-	// active frame unhidden at height 0 so pendingBody measures before opening.
-	var reduceOpacity float32
-	if reduceMotion {
-		reduceOpacity = card.AnimateTo("presence-op", target, nonMotionAnimation(c, 100*time.Millisecond))
-	}
-	hidden := !active && presence == 0 && (!reduceMotion || reduceOpacity <= .001)
-	card.Margin(0, 0, -8*(1-presence), 0).Hidden(hidden)
-	if reduceMotion {
-		card.Opacity(reduceOpacity)
-	} else if presence == 0 {
-		card.Opacity(0)
-	}
-	if len(state.pages) == 0 || hidden {
-		state.pages = nil
-		state.presence = requestCardHidden
-		card.Height(0)
-		return
-	}
-	current, index := state.pages[state.index], state.index
-	r := current.request
-	unread, first := 0, -1
-	kind := "问题"
-	for i, page := range state.pages {
-		if state.unread[page.key()] {
-			unread++
-			if page.question < 0 {
-				kind = "请求"
-			}
-			if first == -1 {
-				first = i
-			}
-		}
-	}
-	noticeTarget := float32(0)
-	if unread > 0 {
-		state.noticeCount, state.noticeKind = unread, kind
-		if c.Now().Before(state.noticeUntil) {
-			noticeTarget = 92
-			c.After(state.noticeUntil.Sub(c.Now()))
-		}
-	}
-	noticeWidth := card.AnimateTo("notice-width", noticeTarget, motionAnimation(c, 240*time.Millisecond))
-	if noticeTarget == 0 && noticeWidth == 0 {
-		clear(state.unread)
-		state.noticeCount = 0
-	}
-	bodyHeight := float32(0)
-	var content n.Element
-	card.Children(func() {
-		content = n.Column(c.Key("request-card-content")).FillWidth().Shrink(0)
-		content.Children(func() {
-			n.Row(c.Key("request-header")).FillWidth().Height(processingPanelHeadingRow).Shrink(0).Gap(4).AlignItems(n.Center).Children(func() {
-				titleText, summary := r.Title, ""
-				if m.Collapsed[m.SessionID] {
-					summary = fmt.Sprintf("%d 个问题", len(state.pages))
-					for _, page := range state.pages {
-						if page.question < 0 {
-							titleText, summary = "待处理", fmt.Sprintf("%d 项", len(state.pages))
+			if active {
+				index := min(max(0, m.Pager[sid]), len(pages)-1)
+				if len(state.pages) > 0 && m.Pager[sid] == state.index && state.index < len(state.pages) {
+					for i, page := range pages {
+						if page.key() == state.pages[state.index].key() {
+							index = i
 							break
 						}
 					}
 				}
-				title := processingPanelDisclosure(c).MinWidth(0).Shrink(1).Label(r.Title).Description(titleText + " " + summary).Children(func() {
-					n.Row(c).MinWidth(0).Gap(processingPanelIconGap).AlignItems(n.Baseline).Children(func() {
-						icon := questionIcon
-						if r.Kind == "approval" || r.Kind == "permissions" {
-							icon = shieldIcon
-						}
-						font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 500}
-						inlineSymbol(c, icon, titleText, font, processingPanelIconSize, t.TextMuted).Shrink(0)
-						n.Text(c, titleText).SingleLine().MinWidth(0).Ellipsis("…").TooltipWhenTruncated(titleText).
-							FontSize(13).FontWeight(500).FixedLineHeight(processingPanelHeadingLine)
-						angle := float32(0)
-						if m.Collapsed[m.SessionID] {
-							angle = -90
-						}
-						inlineSymbol(c, disclosureDown, r.Title, font, 11, t.TextMuted, angle).Shrink(0)
-					})
-				})
-				if title.Clicked() {
-					m.Collapsed[m.SessionID] = !m.Collapsed[m.SessionID]
-				}
-				v.requestOrigin(c, t, r)
-				n.Row(c).Grow(1).MinWidth(0)
-				notice := n.Column(c.Key("request-arrival")).Width(noticeWidth).Height(24).Shrink(0).Clip().Hidden(noticeWidth == 0)
-				n.Inert(notice, unread == 0)
-				notice.Children(func() {
-					label := fmt.Sprintf("新增 %d 个%s", state.noticeCount, state.noticeKind)
-					button := n.ButtonBase(c).Width(92).Height(24).Shrink(0).Justify(n.End).Label("查看新增" + state.noticeKind)
-					color := textHoverColor(c, button, t.TextMuted)
-					button.Children(func() {
-						n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(color).SingleLine()
-					})
-					if button.Clicked() && first >= 0 {
-						m.Pager[m.SessionID], m.Collapsed[m.SessionID] = first, false
-					}
-				})
-				unit := " 个问题"
-				for _, page := range state.pages {
-					if page.question < 0 {
-						unit = " 项"
-						break
+				known := map[string]bool{}
+				for _, page := range pages {
+					key := page.key()
+					known[key] = true
+					if state.presence == requestCardActive && !state.known[key] {
+						state.unread[key] = true
+						state.noticeUntil = c.Now().Add(4 * time.Second)
 					}
 				}
-				v.requestPager(c, t, index, len(state.pages), unit)
-			})
-			bodyHeight = v.pendingBody(c, t, current, index, state.expandedOptions, m.Collapsed[m.SessionID], presence < 1)
-			if !m.Collapsed[m.SessionID] && content.FocusWithin() {
-				if index > 0 && c.Shortcut(n.Cmd|n.Alt, n.KeyLeft) {
-					m.Pager[m.SessionID] = index - 1
+				for key := range state.unread {
+					if !known[key] {
+						delete(state.unread, key)
+					}
 				}
-				if index+1 < len(state.pages) && c.Shortcut(n.Cmd|n.Alt, n.KeyRight) {
-					m.Pager[m.SessionID] = index + 1
+				for key := range state.expandedOptions {
+					if !known[key] {
+						delete(state.expandedOptions, key)
+					}
+				}
+				if !m.Collapsed[sid] {
+					delete(state.unread, pages[index].key())
+				}
+				state.known, state.pages, state.index = known, pages, index
+				m.Pager[sid] = index
+				state.presence = requestCardActive
+			} else {
+				clear(state.unread)
+				clear(state.known)
+				if state.presence == requestCardActive {
+					state.presence = requestCardClosing
 				}
 			}
+			activeSig.Set(active)
+			target := float32(0)
+			if active {
+				target = 1
+			}
+			rm := c.Preferences().ReduceMotion
+			if rm {
+				presenceAnim.Jump(target)
+				reduceOpacityAnim.Animate(target, nonMotionAnimation(100*time.Millisecond))
+			} else {
+				presenceAnim.Animate(target, n.Animation{Duration: 320 * time.Millisecond, Ease: n.CubicBezier(.2, 0, 0, 1)})
+			}
+
+			unread := 0
+			kind := "问题"
+			for _, page := range state.pages {
+				if state.unread[page.key()] {
+					unread++
+					if page.question < 0 {
+						kind = "请求"
+					}
+				}
+			}
+			noticeTarget := float32(0)
+			if unread > 0 {
+				state.noticeCount, state.noticeKind = unread, kind
+				if c.Now().Before(state.noticeUntil) {
+					noticeTarget = 92
+					stopNoticeTimer()
+					noticeCancel = c.After(state.noticeUntil.Sub(c.Now()), func() {
+						noticeCancel = nil
+						noticeWidthAnim.Animate(0, motionAnimation(240*time.Millisecond))
+						stateRev.Set(stateRev.Peek() + 1)
+					})
+				}
+			} else {
+				stopNoticeTimer()
+			}
+			noticeWidthAnim.Animate(noticeTarget, motionAnimation(240*time.Millisecond))
+
+			padTarget := float32(processingPanelExpandedDisclosureInset)
+			if m.Collapsed[sid] {
+				padTarget = processingPanelFoldedDisclosureInset
+			}
+			paddingAnim.Animate(padTarget, motionAnimation(240*time.Millisecond))
+			stateRev.Set(stateRev.Peek() + 1)
+		}
+
+		n.Watch(sig.requestsRev.Get, func(_, _ uint64) { syncState() })
+		n.Watch(func() bool {
+			return noticeWidthAnim.Settled() && noticeWidthAnim.Get() <= 0.001
+		}, func(done, _ bool) {
+			if done && len(state.unread) > 0 && !c.Now().Before(state.noticeUntil) {
+				clear(state.unread)
+				state.noticeCount = 0
+			}
+		})
+
+		isHidden := func() bool {
+			if activeSig.Get() {
+				return false
+			}
+			if c.Preferences().ReduceMotion {
+				return presenceAnim.Get() <= 0.001 && reduceOpacityAnim.Get() <= .001
+			}
+			return presenceAnim.Get() <= 0.001
+		}
+
+		n.Watch(isHidden, func(hid, _ bool) {
+			if hid && !activeSig.Peek() {
+				state.pages = nil
+				state.presence = requestCardHidden
+				stateRev.Set(stateRev.Peek() + 1)
+			}
+		})
+
+		bodyHeightFn := func() float32 { return 0 }
+		card := processingPanelSurface(
+			n.Column().Key("pending:"+sid).Style(style.Width(style.Fill), style.MaxWidth(768)).Label("待处理请求卡片"),
+			t,
+		).Hidden(isHidden).
+			IgnoreInput(func() bool { return !activeSig.Get() }).
+			AccessHidden(func() bool { return !activeSig.Get() }).
+			Style(
+				style.Overflow(style.Clip),
+				style.MarginBottom(func() float32 { return -8 * (1 - presenceAnim.Get()) }),
+				style.Y(func() float32 {
+					if c.Preferences().ReduceMotion {
+						return 0
+					}
+					return 8 * (1 - presenceAnim.Get())
+				}),
+				style.Opacity(func() float32 {
+					if c.Preferences().ReduceMotion {
+						return reduceOpacityAnim.Get()
+					}
+					if presenceAnim.Get() <= 0.001 {
+						return 0
+					}
+					return 1
+				}),
+				style.Height(func() style.Length {
+					_ = stateRev.Get()
+					if len(state.pages) == 0 || isHidden() {
+						return style.Px(0)
+					}
+					return style.Px((2*processingPanelBorder + processingPanelHeadingRow + 2*paddingAnim.Get() + bodyHeightFn()) * presenceAnim.Get())
+				}),
+			)
+
+		card.Children(func() {
+			n.Show(func() bool {
+				_ = stateRev.Get()
+				return len(state.pages) > 0 && !isHidden()
+			}, func() {
+				currentPageOf := func() (requestPage, int) {
+					_ = stateRev.Get()
+					if len(state.pages) == 0 {
+						return requestPage{}, 0
+					}
+					idx := min(max(0, state.index), len(state.pages)-1)
+					return state.pages[idx], idx
+				}
+				collapsedOf := func() bool {
+					_ = stateRev.Get()
+					_ = sig.requestsRev.Get()
+					return v.Model.Collapsed[sid]
+				}
+				contentInset := float32(processingPanelInset - processingPanelBorder)
+				var content n.Element
+				content = n.Column().Ref(&content).Key("request-card-content").Style(
+					style.Width(style.Fill),
+					style.NoShrink(true),
+					style.Padding(func() style.Edges {
+						pad := paddingAnim.Get()
+						prog := (pad - processingPanelFoldedDisclosureInset) / (processingPanelExpandedDisclosureInset - processingPanelFoldedDisclosureInset)
+						shift := processingPanelDisclosureShift * prog
+						return style.Pad(pad-shift, contentInset, pad+shift, contentInset)
+					}),
+				)
+				content.Children(func() {
+					n.Row().Key("request-header").Style(style.Width(style.Fill), style.Height(processingPanelHeadingRow), style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Children(func() {
+						headerTitleOf := func() (string, string, domain.PendingRequest) {
+							page, _ := currentPageOf()
+							r := page.request
+							titleText, summary := r.Title, ""
+							if collapsedOf() {
+								summary = fmt.Sprintf("%d 个问题", len(state.pages))
+								for _, p := range state.pages {
+									if p.question < 0 {
+										titleText, summary = "待处理", fmt.Sprintf("%d 项", len(state.pages))
+										break
+									}
+								}
+							}
+							return titleText, summary, r
+						}
+						title := processingPanelDisclosure().Style(style.MinWidth(0), style.Shrink(1)).
+							Label(func() string { _, _, r := headerTitleOf(); return r.Title }).
+							Description(func() string { t1, sum, _ := headerTitleOf(); return t1 + " " + sum }).
+							OnClick(func() {
+								v.Model.Collapsed[sid] = !v.Model.Collapsed[sid]
+								v.bump(sig.requestsRev)
+							})
+						title.Children(func() {
+							n.Row().Style(style.MinWidth(0), style.Gap(processingPanelIconGap), style.Align(style.Baseline)).Children(func() {
+								font := n.Font{Family: c.Theme().Font, Size: 13, Weight: 500}
+								n.DynamicOn(func() bool {
+									_, _, r := headerTitleOf()
+									return r.Kind == "approval" || r.Kind == "permissions"
+								}, func(isShield bool) {
+									icon := questionIcon
+									if isShield {
+										icon = shieldIcon
+									}
+									t1, _, _ := headerTitleOf()
+									inlineSymbol(icon, t1, font, processingPanelIconSize, t.TextMuted).Style(style.NoShrink(true))
+								})
+								n.Text(func() string { t1, _, _ := headerTitleOf(); return t1 }).Style(
+									style.SingleLine(true),
+									style.MinWidth(0),
+									style.Ellipsis("…"),
+									style.FontSize(13),
+									style.FontWeight(500),
+									style.FixedLineHeight(processingPanelHeadingLine),
+								).TooltipTruncated()
+								initTitle, _, _ := headerTitleOf()
+								inlineSymbolRotated(disclosureDown, initTitle, font, 11, t.TextMuted, motionAnimation(180*time.Millisecond), func() float32 {
+									if collapsedOf() {
+										return -90
+									}
+									return 0
+								}).Style(style.NoShrink(true))
+							})
+						})
+
+						v.requestOriginDyn(t, func() domain.PendingRequest {
+							p, _ := currentPageOf()
+							return p.request
+						})
+						n.Row().Style(style.Grow(1), style.MinWidth(0))
+
+						firstUnread := func() int {
+							_ = stateRev.Get()
+							for i, page := range state.pages {
+								if state.unread[page.key()] {
+									return i
+								}
+							}
+							return -1
+						}
+						noticeHidden := func() bool { return noticeWidthAnim.Get() <= 0.001 }
+						noticeInactive := func() bool { return firstUnread() < 0 }
+						notice := n.Column().Key("request-arrival").
+							Hidden(noticeHidden).
+							IgnoreInput(noticeInactive).
+							AccessHidden(noticeInactive).
+							Style(
+								style.Width(func() style.Length { return style.Px(noticeWidthAnim.Get()) }),
+								style.Height(24),
+								style.NoShrink(true),
+								style.Overflow(style.Clip),
+							)
+						notice.Children(func() {
+							button := n.ButtonBase().Style(
+								style.Width(92),
+								style.Height(24),
+								style.NoShrink(true),
+								style.Justify(style.End),
+								textHoverStyle(style.Palette.TextMuted),
+							).Label(func() string {
+								_ = stateRev.Get()
+								return "查看新增" + state.noticeKind
+							}).OnClick(func() {
+								if idx := firstUnread(); idx >= 0 {
+									v.Model.Pager[sid] = idx
+									v.Model.Collapsed[sid] = false
+									v.bump(sig.requestsRev)
+								}
+							})
+							button.Children(func() {
+								n.Text(func() string {
+									_ = stateRev.Get()
+									return fmt.Sprintf("新增 %d 个%s", state.noticeCount, state.noticeKind)
+								}).Style(style.FontSize(11), style.FixedLineHeight(18), style.SingleLine(true))
+							})
+						})
+
+						unitOf := func() string {
+							_ = stateRev.Get()
+							for _, page := range state.pages {
+								if page.question < 0 {
+									return " 项"
+								}
+							}
+							return " 个问题"
+						}
+						v.requestPager(
+							t,
+							sid,
+							func() int { _, idx := currentPageOf(); return idx },
+							func() int { _ = stateRev.Get(); return len(state.pages) },
+							unitOf,
+							collapsedOf,
+						)
+					})
+
+					bodyHeightFn = v.pendingBody(
+						t,
+						currentPageOf,
+						state.expandedOptions,
+						expandedRev,
+						collapsedOf,
+						func() bool { return presenceAnim.Peek() < 1 },
+					)
+
+					n.Shortcut(n.Cmd|n.Alt, n.KeyLeft, func() {
+						if !collapsedOf() && content.Valid() && content.FocusWithin() {
+							if _, idx := currentPageOf(); idx > 0 {
+								v.Model.Pager[sid] = idx - 1
+								v.bump(sig.requestsRev)
+							}
+						}
+					})
+					n.Shortcut(n.Cmd|n.Alt, n.KeyRight, func() {
+						if !collapsedOf() && content.Valid() && content.FocusWithin() {
+							if _, idx := currentPageOf(); idx+1 < len(state.pages) {
+								v.Model.Pager[sid] = idx + 1
+								v.bump(sig.requestsRev)
+							}
+						}
+					})
+				})
+			})
 		})
 	})
-	paddingTarget := float32(processingPanelExpandedDisclosureInset)
-	if m.Collapsed[m.SessionID] {
-		paddingTarget = processingPanelFoldedDisclosureInset
-	}
-	padding := card.AnimateTo("request-padding", paddingTarget, motionAnimation(c, 240*time.Millisecond))
-	progress := (padding - processingPanelFoldedDisclosureInset) / (processingPanelExpandedDisclosureInset - processingPanelFoldedDisclosureInset)
-	shift := processingPanelDisclosureShift * progress
-	// Measure the horizontal inset from the outside of the card, including its border.
-	contentInset := float32(processingPanelInset - processingPanelBorder)
-	content.Padding(padding-shift, contentInset, padding+shift, contentInset)
-	card.Height((2*processingPanelBorder + processingPanelHeadingRow + 2*padding + bodyHeight) * presence)
 }
 
 // Keep one total glyph mounted while its surrounding words become a pager.
-func (v *View) requestPager(c *n.Context, t *n.Theme, index, total int, unit string) {
-	collapsed := v.Model.Collapsed[v.Model.SessionID]
-	target := float32(0)
-	if !collapsed && total > 1 {
-		target = 1
+func (v *View) requestPager(t *n.Theme, sid string, indexFn, totalFn func() int, unitFn func() string, collapsedFn func() bool) {
+	sig := v.signals()
+	targetOf := func() float32 {
+		if !collapsedFn() && totalFn() > 1 {
+			return 1
+		}
+		return 0
 	}
-	row := n.Row(c.Key("request-pager")).Height(24).Shrink(0).Gap(0).AlignItems(n.Center).TextColor(t.TextMuted)
-	progress := row.AnimateTo("expansion", target, motionAnimation(c, 240*time.Millisecond))
-	label := fmt.Sprintf("%d%s", total, unit)
-	if target == 1 {
-		label = fmt.Sprintf("%d / %d", index+1, total)
+	progressAnim := n.NewAnimated(targetOf(), motionAnimation(240*time.Millisecond))
+	n.Watch(targetOf, func(tgt, _ float32) {
+		progressAnim.Animate(tgt, motionAnimation(240*time.Millisecond))
+	})
+
+	prefixOf := func() string { return fmt.Sprintf("%d /", indexFn()+1) }
+	prefixWidthOf := func() float32 {
+		return n.ShapeText(prefixOf(), style.Of(style.Font("system-ui"), style.FontSize(11), style.FontWeight(400), style.FontFeatures("tnum")), 0).Width
 	}
-	row.Label(label)
-	prefix := fmt.Sprintf("%d /", index+1)
-	prefixWidth, _ := c.MeasureText(0, n.Span{Text: prefix, Font: "system-ui", Size: 11, Weight: 400, Features: "tnum"})
-	suffixWidth, _ := c.MeasureText(0, n.Span{Text: unit, Font: "system-ui", Size: 11, Weight: 400})
+	suffixWidthOf := func() float32 {
+		return n.ShapeText(unitFn(), style.Of(style.Font("system-ui"), style.FontSize(11), style.FontWeight(400)), 0).Width
+	}
+
+	row := n.Row().Key("request-pager").Style(
+		style.Height(24),
+		style.NoShrink(true),
+		style.Gap(0),
+		style.Align(style.Center),
+		style.TextColor(style.Palette.TextMuted),
+	).Label(func() string {
+		if targetOf() == 1 {
+			return fmt.Sprintf("%d / %d", indexFn()+1, totalFn())
+		}
+		return fmt.Sprintf("%d%s", totalFn(), unitFn())
+	})
+
+	inactive := func() bool { return targetOf() == 0 }
 	row.Children(func() {
-		previous := n.Column(c.Key("previous")).Width(28 * progress).Height(24).Shrink(0).Clip().Hidden(progress == 0)
-		n.Inert(previous, target == 0)
+		previous := n.Column().Key("previous").
+			Hidden(func() bool { return progressAnim.Get() <= 0.001 }).
+			IgnoreInput(inactive).
+			AccessHidden(inactive).
+			Style(
+				style.Width(func() style.Length { return style.Px(28 * progressAnim.Get()) }),
+				style.Height(24),
+				style.NoShrink(true),
+				style.Overflow(style.Clip),
+			)
 		previous.Children(func() {
-			if ghost(c, "‹", requestRadius).Size(24, 24).Padding(0).Justify(n.Center).Label("上一个请求").Tooltip("上一个请求 ⌘⌥←").Disabled(index == 0).Clicked() {
-				v.Model.Pager[v.Model.SessionID]--
-			}
+			ghost("‹", requestRadius).Style(style.Width(24), style.Height(24), style.Padding(0), style.Justify(style.Center)).
+				Label("上一个请求").Tooltip("上一个请求 ⌘⌥←").
+				Disabled(func() bool { return indexFn() == 0 }).
+				OnClick(func() {
+					if v.Model.Pager[sid] > 0 {
+						v.Model.Pager[sid]--
+						v.bump(sig.requestsRev)
+					}
+				})
 		})
-		n.Column(c.Key("prefix")).Width((prefixWidth + 4) * progress).Height(24).Shrink(0).Justify(n.Center).Clip().Hidden(progress == 0).Children(func() {
-			n.Text(c, prefix).Width(prefixWidth).Shrink(0).FontSize(11).FontWeight(400).FontFeatures("tnum").FixedLineHeight(20).SingleLine()
+		n.Column().Key("prefix").
+			Hidden(func() bool { return progressAnim.Get() <= 0.001 }).
+			Style(
+				style.Width(func() style.Length { return style.Px((prefixWidthOf() + 4) * progressAnim.Get()) }),
+				style.Height(24),
+				style.NoShrink(true),
+				style.Justify(style.Center),
+				style.Overflow(style.Clip),
+			).Children(func() {
+			n.Text(prefixOf).Style(
+				style.Width(func() style.Length { return style.Px(prefixWidthOf()) }),
+				style.NoShrink(true),
+				style.FontSize(11),
+				style.FontWeight(400),
+				style.FontFeatures("tnum"),
+				style.FixedLineHeight(20),
+				style.SingleLine(true),
+			)
 		})
-		n.Text(c.Key("total"), fmt.Sprint(total)).Shrink(0).FontSize(11).FontWeight(400).FontFeatures("tnum").FixedLineHeight(20).Label("待处理总数")
-		n.Column(c.Key("suffix")).Width(suffixWidth * (1 - progress)).Height(24).Shrink(0).Justify(n.Center).Clip().Hidden(progress == 1).Children(func() {
-			n.Text(c, unit).Width(suffixWidth).Shrink(0).FontSize(11).FontWeight(400).FixedLineHeight(20).SingleLine()
+		n.Text(func() string { return fmt.Sprint(totalFn()) }).Key("total").Style(
+			style.NoShrink(true),
+			style.FontSize(11),
+			style.FontWeight(400),
+			style.FontFeatures("tnum"),
+			style.FixedLineHeight(20),
+		).Label("待处理总数")
+		n.Column().Key("suffix").
+			Hidden(func() bool { return progressAnim.Get() >= 0.999 }).
+			Style(
+				style.Width(func() style.Length { return style.Px(suffixWidthOf() * (1 - progressAnim.Get())) }),
+				style.Height(24),
+				style.NoShrink(true),
+				style.Justify(style.Center),
+				style.Overflow(style.Clip),
+			).Children(func() {
+			n.Text(unitFn).Style(
+				style.Width(func() style.Length { return style.Px(suffixWidthOf()) }),
+				style.NoShrink(true),
+				style.FontSize(11),
+				style.FontWeight(400),
+				style.FixedLineHeight(20),
+				style.SingleLine(true),
+			)
 		})
-		next := n.Column(c.Key("next")).Width(28 * progress).Height(24).Shrink(0).AlignItems(n.End).Clip().Hidden(progress == 0)
-		n.Inert(next, target == 0)
+		next := n.Column().Key("next").
+			Hidden(func() bool { return progressAnim.Get() <= 0.001 }).
+			IgnoreInput(inactive).
+			AccessHidden(inactive).
+			Style(
+				style.Width(func() style.Length { return style.Px(28 * progressAnim.Get()) }),
+				style.Height(24),
+				style.NoShrink(true),
+				style.Align(style.End),
+				style.Overflow(style.Clip),
+			)
 		next.Children(func() {
-			if ghost(c, "›", requestRadius).Size(24, 24).Padding(0).Justify(n.Center).Label("下一个请求").Tooltip("下一个请求 ⌘⌥→").Disabled(index == total-1).Clicked() {
-				v.Model.Pager[v.Model.SessionID]++
-			}
+			ghost("›", requestRadius).Style(style.Width(24), style.Height(24), style.Padding(0), style.Justify(style.Center)).
+				Label("下一个请求").Tooltip("下一个请求 ⌘⌥→").
+				Disabled(func() bool { return indexFn() >= totalFn()-1 }).
+				OnClick(func() {
+					if v.Model.Pager[sid] < totalFn()-1 {
+						v.Model.Pager[sid]++
+						v.bump(sig.requestsRev)
+					}
+				})
 		})
 	})
 }

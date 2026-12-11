@@ -1,9 +1,11 @@
 package ui
 
 import (
-	n "github.com/egoist/mygo/ui"
 	"math"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	n "github.com/egoist/mygo/ui"
 )
 
 const configurationTabDuration = 260 * time.Millisecond
@@ -12,6 +14,7 @@ type configurationTabItem struct {
 	ID, Label string
 	Icon      *n.SVG
 }
+
 type configurationTabStyle uint8
 
 const (
@@ -30,107 +33,141 @@ func configurationTabIndex(items []configurationTabItem, selected string) int {
 }
 
 // One tab list owns one moving selection, including native arrow-key navigation.
-func configurationTabs(c *n.Context, selected string, items []configurationTabItem, style configurationTabStyle, disabled bool) string {
-	index := configurationTabIndex(items, selected)
-	parts := n.TabsBase(c, &index, len(items))
-	list := parts.List.FillWidth()
-	switch style {
-	case configurationSidebar:
-		list.Column().Gap(4).FocusGroup(n.Vertical)
-	case configurationSegmented:
-		list.Height(configurationControlHeight).Padding(2).Gap(2).Radius(5).Background(c.Theme().Text.Alpha(.045))
-	default:
-		list.Height(configurationTabHeight).Gap(configurationSectionGap).BorderWidth(0, 0, 1, 0).BorderColor(c.Theme().Border)
-	}
-	animation := n.Animation{Duration: configurationTabDuration, Ease: n.EaseOut}
-	position := float32(configurationTabIndex(items, selected))
-	if style != configurationSidebar {
-		position = list.AnimateTo("selection-index", position, animation)
-	}
-	if c.Preferences().ReduceMotion {
-		position = list.Jump("selection-index", float32(configurationTabIndex(items, selected)))
-	}
-	x, width := float32(0), float32(0)
-	if style == configurationUnderline {
-		for _, item := range items {
-			w, _ := n.ShapeText(item.Label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}, 0).Size()
-			if item.Icon != nil {
-				w += 16 + 8
-			}
-			if item.ID == selected {
-				width = w
-				break
-			}
-			x += w + configurationSectionGap
-		}
-		if c.Preferences().ReduceMotion {
-			x = list.Jump("selection-x", x)
-			width = list.Jump("selection-width", width)
-		} else {
-			x = list.AnimateTo("selection-x", x, animation)
-			width = list.AnimateTo("selection-width", width, animation)
-		}
-	}
-	ink, selection, background, border := c.Theme().Text, c.Theme().Selection, c.Theme().Background, c.Theme().Border
-	// Paint the shared marker before every label; absolute child overlays would
-	// cover the selected text while the marker travels between controls.
-	list.Draw(func(p *n.Painter, r n.Rect) {
-		switch style {
-		case configurationSidebar:
-			p.Fill(n.Rect{X: r.X, Y: r.Y + position*36, W: r.W, H: 32}, selection, 6)
-		case configurationSegmented:
-			count := float32(len(items))
-			w := (r.W - 4 - 2*(count-1)) / count
-			rect := n.Rect{X: r.X + 2 + position*(w+2), Y: r.Y + 2, W: w, H: r.H - 4}
-			p.Fill(rect, border, 4)
-			p.Fill(n.Rect{X: rect.X + 1, Y: rect.Y + 1, W: rect.W - 2, H: rect.H - 2}, background, 3)
-		default:
-			p.Fill(n.Rect{X: r.X + x, Y: r.Y + r.H - 1, W: width, H: 1}, ink, 0)
+// Sidebar tabs switch immediately without position animation; horizontal
+// underline and segmented tabs animate their shared marker over 260 ms EaseOut.
+func configurationTabs(selected *n.Signal[string], items []configurationTabItem, tabStyle configurationTabStyle, disabled bool) n.Element {
+	c := n.Current()
+	indexSig := n.NewSignal(configurationTabIndex(items, selected.Peek()))
+	n.Watch(selected.Get, func(id, _ string) {
+		idx := configurationTabIndex(items, id)
+		if idx != indexSig.Peek() {
+			indexSig.Set(idx)
 		}
 	})
-	list.Children(func() {
-		for i, item := range items {
-			tab := parts.Tab(i).Label(item.Label).Disabled(disabled)
-			on := item.ID == selected
-			color := c.Theme().TextMuted
-			if on {
-				color = c.Theme().Text
-			}
-			switch style {
-			case configurationSidebar:
-				tab.FillWidth().Height(32).PaddingX(8).Radius(6)
-			case configurationSegmented:
-				tab.Grow(1).Height(24).Radius(4).Justify(n.Center)
-			default:
-				tab.Height(configurationTabHeight).PaddingX(8).MarginX(-8)
-			}
-			controlFeedback(c, tab, func() float32 {
-				if style == configurationSidebar {
-					return 6
-				}
-				if style == configurationSegmented {
-					return 4
-				}
-				return 0
-			}())
-			tab.TextColor(color).Children(func() {
+	n.Watch(indexSig.Get, func(idx, _ int) {
+		if idx >= 0 && idx < len(items) && items[idx].ID != selected.Peek() {
+			selected.Set(items[idx].ID)
+		}
+	})
+
+	parts := n.TabsBase(indexSig)
+	list := parts.List
+	switch tabStyle {
+	case configurationSidebar:
+		list.Style(s.Width(s.Fill), s.Direction(s.Vertical), s.Gap(4)).FocusGroup(n.Vertical)
+	case configurationSegmented:
+		list.Style(s.Width(s.Fill), s.Height(configurationControlHeight), s.Padding(2), s.Gap(2), s.Radius(5), s.Background(s.Palette.Text.Alpha(.045)))
+	default:
+		list.Style(s.Width(s.Fill), s.Height(configurationTabHeight), s.Gap(configurationSectionGap), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
+	}
+
+	animation := n.Animation{Duration: configurationTabDuration, Ease: n.EaseOut}
+	var posAnim, xAnim, wAnim *n.Animated
+
+	switch tabStyle {
+	case configurationSidebar:
+		n.Effect(func() {
+			indexSig.Get()
+			list.Repaint()
+		})
+	case configurationSegmented:
+		posAnim = n.AnimateTo(func() float32 { return float32(indexSig.Get()) }, animation)
+		n.Effect(func() {
+			posAnim.Get()
+			list.Repaint()
+		})
+	default:
+		underlineMetrics := func(idx int) (x, width float32) {
+			fontAttr := s.Of(s.Font(c.Theme().Font), s.FontSize(configurationLabelSize), s.FontWeight(400))
+			for i, item := range items {
+				w := n.ShapeText(item.Label, fontAttr, 0).Width
 				if item.Icon != nil {
-					inlineIconText(c, item.Icon, item.Label, n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}, 16, 8, color)
+					w += 16 + 8
+				}
+				if i == idx {
+					return x, w
+				}
+				x += w + configurationSectionGap
+			}
+			return 0, 0
+		}
+		xAnim = n.AnimateTo(func() float32 {
+			x, _ := underlineMetrics(indexSig.Get())
+			return x
+		}, animation)
+		wAnim = n.AnimateTo(func() float32 {
+			_, w := underlineMetrics(indexSig.Get())
+			return w
+		}, animation)
+		n.Effect(func() {
+			xAnim.Get()
+			wAnim.Get()
+			list.Repaint()
+		})
+	}
+
+	// Paint the shared marker below every label so text remains crisp as the
+	// marker travels between controls.
+	list.Draw(func(p *n.Painter, r n.Rect) {
+		switch tabStyle {
+		case configurationSidebar:
+			pos := float32(indexSig.Peek())
+			p.Fill(n.Rect{X: r.X, Y: r.Y + pos*36, W: r.W, H: 32}, s.Palette.Selection, 6)
+		case configurationSegmented:
+			if len(items) == 0 {
+				return
+			}
+			pos := posAnim.Peek()
+			count := float32(len(items))
+			w := (r.W - 4 - 2*(count-1)) / count
+			rect := n.Rect{X: r.X + 2 + pos*(w+2), Y: r.Y + 2, W: w, H: r.H - 4}
+			p.Fill(rect, s.Palette.Border, 4)
+			p.Fill(n.Rect{X: rect.X + 1, Y: rect.Y + 1, W: rect.W - 2, H: rect.H - 2}, s.Palette.Background, 3)
+		default:
+			p.Fill(n.Rect{X: r.X + xAnim.Peek(), Y: r.Y + r.H - 1, W: wAnim.Peek(), H: 1}, s.Palette.Text, 0)
+		}
+	})
+
+	tabTextStyle := s.Of(
+		s.TextColor(s.Palette.TextMuted),
+		s.Checked(s.TextColor(s.Palette.Text)),
+	)
+	list.Children(func() {
+		for _, item := range items {
+			it := item
+			tab := parts.Tab().Label(it.Label).Disabled(disabled)
+			radius := float32(0)
+			switch tabStyle {
+			case configurationSidebar:
+				radius = 6
+				tab.Style(s.Width(s.Fill), s.Height(32), s.Padding(0, 8), s.Radius(6), tabTextStyle)
+			case configurationSegmented:
+				radius = 4
+				tab.Style(s.Grow(1), s.Height(24), s.Radius(4), s.Justify(s.Center), tabTextStyle)
+			default:
+				tab.Style(s.Height(configurationTabHeight), s.Padding(0, 8), s.Margin(0, -8), tabTextStyle)
+			}
+			controlFeedback(tab, radius)
+			tab.Children(func() {
+				if it.Icon != nil {
+					font := n.Font{Family: c.Theme().Font, Size: configurationLabelSize, Weight: 400}
+					inlineIconTextColor(it.Icon, it.Label, font, 16, 8, func() s.Color {
+						if selected.Get() == it.ID {
+							return s.Palette.Text
+						}
+						return s.Palette.TextMuted
+					})
 				} else {
 					size := float32(configurationLabelSize)
-					if style == configurationSegmented {
+					if tabStyle == configurationSegmented {
 						size = configurationValueSize
 					}
-					n.Text(c, item.Label).FontSize(size).FixedLineHeight(configurationTextLine).SingleLine()
+					n.Text(it.Label).Style(s.FontSize(size), s.FixedLineHeight(configurationTextLine), s.SingleLine(true))
 				}
 			})
 		}
 	})
-	if list.Changed() && len(items) > 0 {
-		c.Services().Invalidate()
-		return items[index].ID
-	}
-	return selected
+	return list
 }
 
 type configurationPanelLayout uint8
@@ -140,93 +177,156 @@ const (
 	configurationPanelFit
 )
 
-type configurationPanelMotion struct {
-	selected  string
-	index     int
-	direction float32
-	changed   time.Time
-	exits     map[string]*n.Motion
-	resizing  bool
-	height    float32
+type configurationTabSelection struct {
+	key   string
+	index int
 }
 
-// Only the selected page is live; native exit snapshots cannot receive input.
-// Each leaving page retains its own exit direction during rapid reversals.
-func configurationTabPanel(c *n.Context, key string, index int, layout configurationPanelLayout, build func(), initialMotion ...bool) n.Element {
-	frame := n.Column(c).FillWidth().MinWidth(0).MinHeight(0).Clip()
-	if layout == configurationPanelFill {
-		frame.FillHeight().Grow(1)
+// configurationTabPanel slides horizontal tab content by item order over 260 ms
+// EaseOut without crossfading. Initial mount does not animate unless
+// initialMotion is true; rapid reversals carry in-flight position, and exiting
+// pages are non-interactive.
+func configurationTabPanel(selected func() (key string, index int), layout configurationPanelLayout, build func(key string), initialMotion ...bool) n.Element {
+	c := n.Current()
+	readSel := func() configurationTabSelection {
+		k, idx := selected()
+		return configurationTabSelection{key: k, index: idx}
 	}
-	state := n.Local(frame, "tab-motion", func() configurationPanelMotion {
-		return configurationPanelMotion{selected: key, index: index, direction: 1, exits: map[string]*n.Motion{}}
-	})
-	distance := frame.Bounds().W
-	if distance == 0 {
-		distance, _ = c.Size()
-	}
-	if state.selected != key {
-		state.direction = 1
-		if index < state.index {
-			state.direction = -1
-		}
-		if previous := state.exits[state.selected]; previous != nil {
-			previous.X = -state.direction * distance
-		}
-		state.selected, state.index, state.changed = key, index, c.Now()
-		state.resizing = true
-	} else {
-		state.index = index
-	}
-	exit := state.exits[key]
-	if exit == nil {
-		exit = &n.Motion{Opacity: 1}
-		state.exits[key] = exit
-	}
-	if c.Preferences().ReduceMotion {
-		distance = 0
-	}
-	buildPage := func() {
-		current := n.Column(c.Key(key)).FillWidth().MinWidth(0).MinHeight(0)
-		if layout == configurationPanelFill {
-			current.FillHeight().Grow(1)
-		}
-		enterDistance := distance
-		if len(initialMotion) > 0 && !initialMotion[0] && state.changed.IsZero() {
-			enterDistance = 0
-		}
-		current.Transition(n.ElementTransition{Position: true, Duration: configurationTabDuration, Ease: n.EaseOut, Enter: &n.Motion{X: state.direction * enterDistance, Opacity: 1}, Exit: exit})
+	initial := n.Untrack(readSel)
+	shown := n.NewSignal(initial)
 
-		current.DrawOver(func(_ *n.Painter, r n.Rect) {
-			if key == state.selected {
-				if math.Abs(float64(state.height-r.H)) > .5 {
-					state.height = r.H
-					c.Services().Invalidate()
+	frameAttrs := []s.Attr{s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Overflow(s.Clip)}
+	if layout == configurationPanelFill {
+		frameAttrs = append(frameAttrs, s.Height(s.Fill), s.Grow(1))
+	}
+	frame := n.Column().Style(frameAttrs...)
+
+	panelDistance := func() float32 {
+		if c.Preferences().ReduceMotion {
+			return 0
+		}
+		if w := frame.Bounds().W; w > 0 {
+			return w
+		}
+		return c.Size().Peek().Width
+	}
+
+	var activePage n.Element
+	enterDir := float32(1)
+	switched := len(initialMotion) > 0 && initialMotion[0]
+
+	// For configurationPanelFit, animate frame height only while transitioning
+	// between pages so intra-page disclosures stay in synchronous natural flow.
+	resizing := n.NewSignal(false)
+	heightAnim := n.NewAnimated(0, n.Animation{Duration: configurationTabDuration, Ease: n.EaseOut})
+	var lastHeight float32
+	var resizeCancel func()
+	stopResize := func() {
+		if resizeCancel != nil {
+			resizeCancel()
+			resizeCancel = nil
+		}
+	}
+	n.OnCleanup(stopResize)
+
+	n.Watch(readSel, func(next, prev configurationTabSelection) {
+		if next.key == prev.key {
+			return
+		}
+		dir := float32(1)
+		if next.index < prev.index {
+			dir = -1
+		}
+		enterDir = dir
+		switched = true
+		if activePage.Valid() {
+			dist := panelDistance()
+			activePage.Style(s.Exit(s.X(-dir * dist)))
+		}
+		if layout == configurationPanelFit && !c.Preferences().ReduceMotion && lastHeight > 0 {
+			heightAnim.Jump(lastHeight)
+			resizing.Set(true)
+			stopResize()
+			resizeCancel = c.After(configurationTabDuration, func() {
+				resizeCancel = nil
+				if heightAnim.Settled() {
+					resizing.Set(false)
 				}
+			})
+		}
+		shown.Set(next)
+	})
+
+	buildPage := func() {
+		n.DynamicOn(func() string { return shown.Get().key }, func(key string) {
+			dist := panelDistance()
+			attrs := []s.Attr{
+				s.Width(s.Fill),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Exit(s.X(-enterDir * dist)),
+				n.Animate(&n.Transition{
+					Animation: n.Animation{Duration: configurationTabDuration, Ease: n.EaseOut},
+					Pose:      true,
+				}),
+			}
+			if switched && dist > 0 {
+				attrs = append(attrs, s.Enter(s.X(enterDir*dist)))
+			}
+			if layout == configurationPanelFill {
+				attrs = append(attrs, s.Height(s.Fill), s.Grow(1))
+			}
+			page := n.Column().Key(key).Style(attrs...)
+			activePage = page
+			page.Children(func() {
+				build(key)
+			})
+		})
+	}
+
+	if layout == configurationPanelFit {
+		frame.Style(s.Height(func() s.Length {
+			if !resizing.Get() {
+				return s.Auto
+			}
+			return s.Px(max(0, heightAnim.Get()))
+		}))
+		var content n.Element
+		frame.Children(func() {
+			content = n.Column().Key("natural-content").Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					if !resizing.Get() {
+						return s.Position(s.Relative)
+					}
+					return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0))
+				}),
+			).Children(buildPage)
+		})
+		contentSize := content.Size()
+		n.Watch(func() n.Size { return contentSize.Get() }, func(sz, _ n.Size) {
+			if sz.Height <= 0 {
+				return
+			}
+			if math.Abs(float64(sz.Height-lastHeight)) <= .5 {
+				return
+			}
+			lastHeight = sz.Height
+			if resizing.Peek() {
+				heightAnim.Animate(sz.Height, motionAnimation(configurationTabDuration))
+			} else {
+				heightAnim.Jump(sz.Height)
 			}
 		})
-		current.Children(build)
-	}
-	if layout == configurationPanelFit {
-		if state.resizing && c.Now().Sub(state.changed) >= configurationTabDuration && math.Abs(float64(frame.Bounds().H-state.height)) < .5 {
-			state.resizing = false
-		}
-		// When the selected page changes, animate the height between pages.
-		// Inside one page, disclosures already animate their real layout height;
-		// leave it natural so their following controls move in the same frame.
-		if state.resizing {
-			frame.Height(frame.AnimateTo("height", state.height, motionAnimation(c, configurationTabDuration)))
-		} else {
-			frame.Jump("height", state.height)
-		}
-		frame.Children(func() {
-			content := n.Column(c.Key("natural-content")).FillWidth().Shrink(0)
-			if state.resizing {
-				content.Absolute().Left(0).Right(0).Top(0)
+		n.Watch(heightAnim.Settled, func(settled, _ bool) {
+			if settled && resizing.Peek() && resizeCancel == nil {
+				resizing.Set(false)
 			}
-			content.Children(buildPage)
 		})
 	} else {
 		frame.Children(buildPage)
 	}
+
 	return frame
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -78,7 +79,7 @@ type queuedArrivalMotion struct {
 func (v *View) beginQueueArrival(in domain.Submission) *queuedArrivalMotion {
 	a := &queuedArrivalMotion{input: in, provisional: true}
 	v.queueArrivals = append(v.queueArrivals, a)
-	v.services.Invalidate()
+	v.notify()
 	return a
 }
 
@@ -97,12 +98,12 @@ func (a *queuedArrivalMotion) animating(now time.Time) bool {
 
 // The arriving row's allocated height grows with the queue. The same
 // progress pushes its existing rows up and reveals the new row at the bottom.
-func (a *queuedArrivalMotion) progress(c *n.Context) float32 {
+func (a *queuedArrivalMotion) progress() float32 {
+	c := n.Current()
 	if !a.animating(c.Now()) {
 		return 1
 	}
 	p := max(float32(c.Now().Sub(a.started))/float32(queueArrivalDuration), 0)
-	c.AnimationFrame()
 	return composerDescentEase(p)
 }
 func (v *View) cancelQueuedEdit() {
@@ -114,6 +115,7 @@ func (v *View) cancelQueuedEdit() {
 	}
 	m.CancelQueueEdit(sid)
 	v.focusComposer = true
+	v.bump(v.signals().queueRev, v.signals().composerRev)
 }
 
 func (v *View) rememberQueuedSource(item domain.QueueItem, bounds n.Rect) {
@@ -284,9 +286,20 @@ func (v *View) queuedSendStatusRows(rows []transcriptRow) []transcriptRow {
 	return rows
 }
 
-func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
+type queueViewSnapshot struct {
+	q           domain.QueueState
+	workerQueue domain.QueueState
+	edit        app.QueueEdit
+	pending     *queueCommandState
+	recoverable bool
+	provisional bool
+	present     bool
+	arriving    bool
+	departure   *sentMessageMotion
+}
+
+func (v *View) queueSnapshot(sid string, now time.Time) queueViewSnapshot {
 	m := v.Model
-	sid := m.SessionID
 	q := m.Queue()
 	if slices.ContainsFunc(q.Items, domain.IsOrchestrationWakeupQueueItem) {
 		q.Items = slices.DeleteFunc(slices.Clone(q.Items), domain.IsOrchestrationWakeupQueueItem)
@@ -297,12 +310,6 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 	recoverable := m.QueueEdits[sid].Submitted != nil && (pending == nil || pending.epoch != m.ConnectionEpoch)
 	if v.queueDrag != nil && (v.queueDrag.session != sid || v.queueDrag.epoch != m.ConnectionEpoch) {
 		v.queueDrag = nil
-	}
-
-	if sid == "" {
-		v.queueDisplay = domain.QueueState{}
-		v.queueDrag = nil
-		return
 	}
 	provisional := false
 	if pending != nil && pending.method == "queue.remove" {
@@ -322,7 +329,6 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 			q.Items = append(q.Items, domain.QueueItem{ID: a.input.OperationID, Input: a.input})
 		}
 	}
-	held := false
 	present := len(q.Items) > 0
 	if present {
 		if _, saved := m.QueueExpanded[sid]; !saved {
@@ -333,38 +339,12 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 		q = v.queueDisplay
 		v.queueDrag = nil
 	}
-	if recoverable && !present {
-		if ghost(c.Key("resume-queue-edit-standalone"), "恢复待发编辑").Disabled(m.HasPendingInput() || m.HistoryEdits[sid].ItemID != "").Clicked() {
-			v.editQueued(m.QueueEdits[sid].ID)
-		}
-	}
-
-	bg := raised(t)
-	if t.Dark {
-		bg = t.Surface
-	}
-	const backplateOverlap, bottomMargin = 16, -17
-	root := n.Column(c.Key("queued-turns:"+sid)).Label("待发送队列").FillWidth().Gap(0).Background(bg).Border(1, t.Border).Radius(16, 16, 0, 0).Margin(0, 0, bottomMargin, 0).Clip()
-	opacity := float32(1)
-	if edit.ID != "" {
-		opacity = .45
-	}
-	// Dim the contents while keeping the backplate opaque over the transcript.
-	contentOpacity := root.AnimateTo("queue-edit-opacity", opacity, motionAnimation(c, 180*time.Millisecond))
-	rowHeight := float32(0)
 	arriving := false
 	for _, item := range q.Items {
-		a := v.queueArrival(item.ID)
-		rowHeight += 32 * a.progress(c)
-		arriving = arriving || a.animating(c.Now())
-	}
-	targetPresence := float32(0)
-	if present {
-		targetPresence = 1
-	}
-	presenceMotion := motionAnimation(c, 160*time.Millisecond)
-	if arriving {
-		presenceMotion = n.Animation{Duration: queueArrivalDuration, Ease: composerDescentEase}
+		if v.queueArrival(item.ID).animating(now) {
+			arriving = true
+			break
+		}
 	}
 	var departure *sentMessageMotion
 	if !present && len(q.Items) == 1 && !v.reduceMotion && m.Connected {
@@ -375,255 +355,650 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 			departure = motion
 		}
 	}
-	var presence float32
-	if departure != nil {
-		// Keep the source dock in place through a reply-footer handoff,
-		// then let the lifted message and panel use the same clock.
-		presence = root.Jump("queue-presence", 1-departure.progress(c))
-	} else {
-		presence = root.AnimateTo("queue-presence", targetPresence, presenceMotion)
+	return queueViewSnapshot{
+		q:           q,
+		workerQueue: workerQueue,
+		edit:        edit,
+		pending:     pending,
+		recoverable: recoverable,
+		provisional: provisional,
+		present:     present,
+		arriving:    arriving,
+		departure:   departure,
 	}
-	if !present && presence <= .001 {
-		v.queueDisplay = domain.QueueState{}
-		root.Height(0).Hidden(true).Margin(0).Border(0, n.Transparent)
-		return
-	}
-	root.IgnoreInput(!present).Children(func() {
-		n.Row(c).FillWidth().Height(32).Shrink(0).PaddingX(14).AlignItems(n.Center).Gap(8).Opacity(contentOpacity).Children(func() {
-			// Retain the queue-to-message animation's source width while only
-			// the intrinsic title button handles disclosure clicks.
-			heading := n.Row(c.Key("queue-heading")).Height(32).Grow(1).MinWidth(0)
-			heading.DrawOver(func(_ *n.Painter, r n.Rect) {
-				for _, item := range q.Items {
-					if a := v.queueArrival(item.ID); present && !m.QueueExpanded[sid] && (a == nil || !a.provisional) {
-						v.rememberQueuedSource(item, n.Rect{X: r.X + 20, Y: r.Y + 6, W: r.W - 20, H: 20})
-					}
-				}
-			})
-			heading.Children(func() {
-				label := fmt.Sprintf("待发送 %d", len(q.Items))
-				trigger := n.ButtonBase(c.Key("queue-disclosure")).Height(32).MinWidth(0).Justify(n.Start).Label(label)
-				color := textHoverColor(c, trigger, t.Text.Alpha(.86))
-				trigger.Children(func() {
-					font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 500}
-					n.Row(c).Gap(3).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset("待发送", font))).Children(func() {
-						angle := float32(-90)
-						if m.QueueExpanded[sid] {
-							angle = 0
-						}
-						inlineSymbol(c.Key("queue-chevron"), chevron, "待发送", font, 14, subtle(t), angle).Width(16)
-						n.Text(c, "待发送").FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(color)
-						n.Text(c, fmt.Sprint(len(q.Items))).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
-					})
-				})
-				if trigger.Clicked() && present {
-					m.QueueExpanded[sid] = !m.QueueExpanded[sid]
-				}
-			})
-			if recoverable {
-				if ghost(c.Key("resume-queue-edit-header"), "恢复待发编辑").FontSize(11).Disabled(m.HasPendingInput() || m.HistoryEdits[sid].ItemID != "").Clicked() {
-					v.editQueued(m.QueueEdits[sid].ID)
-				}
+}
+
+var queueSurfaceBg = s.LightDark(s.RGB(255, 255, 255), s.Palette.Surface)
+
+func (v *View) queueDisclosure(t *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+
+	n.DynamicOn(func() string {
+		return sig.activeSessionID.Get()
+	}, func(sid string) {
+		if sid == "" {
+			v.queueDisplay = domain.QueueState{}
+			v.queueDrag = nil
+			return
+		}
+		const backplateOverlap, bottomMargin = float32(16), float32(-17)
+
+		snap := n.NewMemoFunc(func() queueViewSnapshot {
+			_ = sig.queueRev.Get()
+			_ = sig.composerRev.Get()
+			return v.queueSnapshot(sid, c.Now())
+		}, func(_, _ queueViewSnapshot) bool { return false })
+
+		initSnap := snap.Peek()
+		initOpacity := float32(1)
+		if initSnap.edit.ID != "" {
+			initOpacity = .45
+		}
+		initPresence := float32(0)
+		if initSnap.present {
+			initPresence = 1
+		}
+		calcFull := func(sn queueViewSnapshot) float32 {
+			wh := c.Size().Get().Height
+			if wh <= 0 {
+				wh = 600
 			}
-			if q.Paused {
-				font := n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}
-				n.Row(c).Height(26).Gap(8).AlignItems(n.Baseline).Transform(n.Translation(0, inlineCenterOffset("已暂停", font))).Children(func() {
-					n.Text(c, "已暂停").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Tooltip(q.Reason)
-					label := "继续队列"
-					if pending != nil && pending.method == "queue.continue" {
-						label = "正在恢复队列"
-					}
-					if ghost(c.Key("continue-queue"), label).Font(c.Theme().Font).FontSize(11).FixedLineHeight(18).Height(26).Disabled(!m.Connected || pending != nil).Clicked() && present {
-						v.queueCommand("queue.continue", protocol.QueueInput{SessionID: sid, Revision: q.Revision})
-					}
-				})
+			rowH := float32(len(sn.q.Items)) * 32
+			return min(rowH, min(float32(96), wh*.22)) + 4
+		}
+		initFull := calcFull(initSnap)
+		initExpanded := float32(0)
+		if v.Model.QueueExpanded[sid] {
+			initExpanded = 1
+		}
+
+		contentOpacity := n.NewAnimated(initOpacity, motionAnimation(180*time.Millisecond))
+		presenceAnim := n.NewAnimated(initPresence, motionAnimation(160*time.Millisecond))
+		extentAnim := n.NewAnimated(initFull, motionAnimation(160*time.Millisecond))
+		expandedAnim := n.NewAnimated(initExpanded, motionAnimation(160*time.Millisecond))
+		dragPreview := n.NewSignal(-1)
+
+		lastExtent := initFull
+		n.Watch(func() uint64 {
+			_ = sig.queueRev.Get()
+			_ = sig.composerRev.Get()
+			_ = c.Size().Get()
+			return sig.queueRev.Peek() + sig.composerRev.Peek()
+		}, func(_, _ uint64) {
+			sn := snap.Peek()
+			targetOp := float32(1)
+			if sn.edit.ID != "" {
+				targetOp = .45
+			}
+			contentOpacity.Animate(targetOp, motionAnimation(180*time.Millisecond))
+
+			targetPresence := float32(0)
+			if sn.present {
+				targetPresence = 1
+			}
+			presenceMotion := motionAnimation(160 * time.Millisecond)
+			if sn.arriving {
+				presenceMotion = n.Animation{Duration: queueArrivalDuration, Ease: composerDescentEase}
+			}
+			if sn.departure != nil {
+				presenceAnim.Jump(1 - sn.departure.progress())
+			} else {
+				presenceAnim.Animate(targetPresence, presenceMotion)
+			}
+
+			full := calcFull(sn)
+			if !sn.present {
+				extentAnim.Jump(lastExtent)
+			} else if sn.arriving {
+				extentAnim.Jump(full)
+				lastExtent = full
+			} else {
+				extentAnim.Animate(full, motionAnimation(160*time.Millisecond))
+				lastExtent = full
+			}
+
+			targetExp := float32(0)
+			if v.Model.QueueExpanded[sid] {
+				targetExp = 1
+			}
+			expandedAnim.Animate(targetExp, motionAnimation(160*time.Millisecond))
+		})
+
+		n.Watch(func() bool {
+			return !snap.Get().present && presenceAnim.Settled() && presenceAnim.Get() <= .001
+		}, func(collapsed, _ bool) {
+			if collapsed {
+				v.queueDisplay = domain.QueueState{}
 			}
 		})
-		_, windowHeight := c.Size()
-		full := min(rowHeight, min(float32(96), windowHeight*.22)) + 4
-		body := n.Column(c.Key("queue-body")).FillWidth().Gap(0).Shrink(0).Clip().Opacity(contentOpacity)
-		lastExtent := n.Local(body, "last-extent", func() float32 { return full })
-		extent := full
-		if !present {
-			extent = body.Jump("queue-content-height", *lastExtent)
-		} else if arriving {
-			body.Jump("queue-content-height", full)
-			*lastExtent = full
-		} else {
-			extent = body.AnimateTo("queue-content-height", full, motionAnimation(c, 160*time.Millisecond))
-			*lastExtent = extent
-		}
-		expansion := float32(0)
-		if m.QueueExpanded[sid] {
-			expansion = 1
-		}
-		height := extent * body.AnimateTo("queue-expanded", expansion, motionAnimation(c, 160*time.Millisecond))
-		// Continue the backplate behind the composer's 16 px top corners.
-		surfaceHeight := (32 + height) * presence
-		if arriving {
-			surfaceHeight = 32*presence + height
-		}
-		root.Height(surfaceHeight + backplateOverlap).Transform(n.Translation(0, backplateOverlap*(1-presence)))
-		if departure != nil && departure.phase == sentAnimating {
-			if state := v.lists[sid]; state != nil {
-				// Include the height and negative bottom margin that overlap
-				// the editor, so the scroll targets the dock without the queue.
-				state.EndOverlayRelease = max(0, surfaceHeight+backplateOverlap+bottomMargin)
+
+		surfaceHeightOf := func() float32 {
+			sn := snap.Get()
+			p := presenceAnim.Get()
+			h := extentAnim.Get() * expandedAnim.Get()
+			if sn.arriving {
+				return 32*p + h
 			}
+			return (32 + h) * p
 		}
-		body.Height(height).Children(func() {
-			if height <= .1 {
-				return
+
+		n.Watch(func() float32 {
+			sn := snap.Get()
+			if sn.departure != nil && sn.departure.phase == sentAnimating {
+				return max(0, surfaceHeightOf()+backplateOverlap+bottomMargin)
 			}
-			n.Column(c).Absolute().Left(0).Right(0).Top(0).Height(extent).Gap(0).Children(func() {
-				scroll := n.Scroll(c.Key("queue-scroll")).FillWidth().Height(extent).Padding(0, 4).Label("待发送消息列表")
-				scroll.Children(func() {
-					list := n.Column(c.Key("queue-rows")).FillWidth().Gap(0)
-					items := q.Items
-					if !provisional {
-						items = v.previewQueueRows(c, list, q)
+			return -1
+		}, func(rel, _ float32) {
+			if rel >= 0 {
+				if state := v.lists[sid]; state != nil {
+					state.SetEndOverlayRelease(rel)
+				}
+			}
+		})
+
+		n.Show(func() bool {
+			sn := snap.Get()
+			return sn.recoverable && !sn.present
+		}, func() {
+			ghost("恢复待发编辑").
+				Disabled(func() bool {
+					_ = sig.queueRev.Get()
+					_ = sig.composerRev.Get()
+					return v.Model.HasPendingInput() || v.Model.HistoryEdits[sid].ItemID != ""
+				}).
+				OnClick(func() {
+					v.editQueued(v.Model.QueueEdits[sid].ID)
+				})
+		})
+
+		visible := func() bool {
+			return snap.Get().present || presenceAnim.Get() > .001
+		}
+
+		root := n.Column().Key("queued-turns:"+sid).Label("待发送队列").
+			Hidden(func() bool { return !visible() }).
+			IgnoreInput(func() bool { return !snap.Get().present }).
+			Style(
+				s.Width(s.Fill),
+				s.Gap(0),
+				s.Background(queueSurfaceBg),
+				s.BorderWidth(func() float32 {
+					if !visible() {
+						return 0
 					}
-					list.Children(func() {
-						for i, item := range items {
-							i, item := i, item
-							a := v.queueArrival(item.ID)
-							local := a != nil && a.provisional
-							progress := a.progress(c)
-							motion := n.ElementTransition{Position: !c.Preferences().ReduceMotion && !arriving, Colors: true, Duration: motionAnimation(c, 160*time.Millisecond).Duration, Ease: n.EaseOut}
-							slot := n.Column(c.Key("queue-slot:" + item.ID)).FillWidth().Height(32 * progress).Shrink(0).Transition(motion)
-							if departure != nil && departure.phase == sentAnimating {
-								// The transcript bubble now paints the departing text.
-								slot.Invisible()
-							}
-							if progress < 1 {
-								slot.Clip()
-							}
-							slot.Children(func() {
-								row := n.Row(c.Key(item.ID)).Absolute().Left(0).Right(0).Top(0).FillWidth().Height(32).PaddingX(10).Gap(3).Radius(5).AlignItems(n.Center)
+					return 1
+				}),
+				s.BorderColor(func() s.Color {
+					if !visible() {
+						return s.Transparent
+					}
+					return s.Palette.Border
+				}),
+				s.MarginBottom(func() float32 {
+					if !visible() {
+						return 0
+					}
+					return bottomMargin
+				}),
+				s.Height(func() s.Length {
+					if !visible() {
+						return s.Px(0)
+					}
+					return s.Px(surfaceHeightOf() + backplateOverlap)
+				}),
+				s.Y(func() float32 {
+					if !visible() {
+						return 0
+					}
+					return backplateOverlap * (1 - presenceAnim.Get())
+				}),
+				s.Overflow(s.Clip),
+				s.Radius(16, 16, 0, 0),
+			)
 
-								if present && !provisional {
-									held = v.queueRowGestures(c, row, q, item) || held
+		root.Children(func() {
+			n.Show(visible, func() {
+				n.Row().Style(
+					s.Width(s.Fill),
+					s.Height(32),
+					s.NoShrink(true),
+					s.Padding(0, 14, 0, 14),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Opacity(contentOpacity.Get),
+				).Children(func() {
+					heading := n.Row().Key("queue-heading").Style(s.Height(32), s.Grow(1), s.MinWidth(0))
+					heading.DrawOver(func(_ *n.Painter, r n.Rect) {
+						sn := snap.Peek()
+						for _, item := range sn.q.Items {
+							if a := v.queueArrival(item.ID); sn.present && !v.Model.QueueExpanded[sid] && (a == nil || !a.provisional) {
+								v.rememberQueuedSource(item, n.Rect{X: r.X + 20, Y: r.Y + 6, W: r.W - 20, H: 20})
+							}
+						}
+					})
+					heading.Children(func() {
+						trigger := n.ButtonBase().Key("queue-disclosure").
+							Style(s.Height(32), s.MinWidth(0), s.Justify(s.Start), textHoverStyle(s.Palette.Text.Alpha(.86))).
+							Label(func() string { return fmt.Sprintf("待发送 %d", len(snap.Get().q.Items)) }).
+							OnClick(func() {
+								if snap.Peek().present {
+									v.Model.QueueExpanded[sid] = !v.Model.QueueExpanded[sid]
+									v.bump(sig.queueRev)
 								}
-								hover := n.Transparent
-								if row.Hovered() || row.FocusWithin() {
-									hover = t.Text.Alpha(.04)
+							})
+						trigger.Children(func() {
+							font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 500}
+							n.Row().Style(s.Gap(3), s.Align(s.Baseline), s.Y(inlineCenterOffset("待发送", font))).Children(func() {
+								inlineSymbolRotated(chevron, "待发送", font, 14, subtle(t), motionAnimation(160*time.Millisecond), func() float32 {
+									_ = sig.queueRev.Get()
+									if v.Model.QueueExpanded[sid] {
+										return 0
+									}
+									return -90
+								}).Style(s.Width(16))
+								n.Text("待发送").Style(s.FontSize(12), s.FontWeight(500), s.FixedLineHeight(18))
+								n.Text(func() string { return fmt.Sprint(len(snap.Get().q.Items)) }).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+							})
+						})
+					})
+					n.Show(func() bool { return snap.Get().recoverable }, func() {
+						ghost("恢复待发编辑").Style(s.FontSize(11)).
+							Disabled(func() bool {
+								_ = sig.queueRev.Get()
+								_ = sig.composerRev.Get()
+								return v.Model.HasPendingInput() || v.Model.HistoryEdits[sid].ItemID != ""
+							}).
+							OnClick(func() {
+								v.editQueued(v.Model.QueueEdits[sid].ID)
+							})
+					})
+					n.Show(func() bool { return snap.Get().q.Paused }, func() {
+						font := n.Font{Family: c.Theme().Font, Size: 11, Weight: 400}
+						n.Row().Style(s.Height(26), s.Gap(8), s.Align(s.Baseline), s.Y(inlineCenterOffset("已暂停", font))).Children(func() {
+							n.Text("已暂停").Style(s.FontSize(11), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted)).Tooltip(func() string { return snap.Get().q.Reason })
+							controlFeedback(n.Button(func() string {
+								if p := snap.Get().pending; p != nil && p.method == "queue.continue" {
+									return "正在恢复队列"
 								}
-								row.Background(row.AnimateColor("queue-row-hover", hover, motionAnimation(c, 120*time.Millisecond)))
-								if row.Dragging() {
-									row.Background(t.SurfaceHover).Shadow(0, 2, 6, 0, n.RGBA(0, 0, 0, .08))
-								}
+								return "继续队列"
+							}), c.Theme().Radius).Style(
+								s.FontWeight(400),
+								s.Justify(s.Start),
+								s.Background(s.Transparent),
+								s.BorderWidth(0),
+								s.BorderColor(s.Transparent),
+								s.FontSize(11),
+								s.FixedLineHeight(18),
+								s.Height(26),
+							).
+								Disabled(func() bool {
+									sn := snap.Get()
+									return !v.Model.Connected || sn.pending != nil
+								}).
+								OnClick(func() {
+									sn := snap.Peek()
+									if sn.present {
+										v.queueCommand("queue.continue", protocol.QueueInput{SessionID: sid, Revision: sn.q.Revision})
+										v.bump(sig.queueRev)
+									}
+								})
+						})
+					})
+				})
 
-								row.Children(func() {
-									n.Text(c, fmt.Sprint(i+1)).Width(16).TextAlign(n.Center).Font("Menlo").FontSize(11).FixedLineHeight(18).TextColor(subtle(t))
-									preview := item.Input.Text
-									status := map[string]string{"dispatching": "正在发送", "failed": "未发送", "unknown": "待核实"}[string(item.State)]
-									if edit.ID == item.ID {
-										preview = m.Drafts["session:"+sid]
-									}
-									if pending != nil && pending.input.ID == item.ID && !pending.observed(workerQueue) {
-										switch pending.method {
-										case "queue.edit":
-											preview, status = pending.input.Text, "正在保存"
-										case "queue.send":
-											status = "正在发送"
+				bodyHeight := func() float32 { return extentAnim.Get() * expandedAnim.Get() }
+				body := n.Column().Key("queue-body").Style(
+					s.Width(s.Fill),
+					s.Gap(0),
+					s.NoShrink(true),
+					s.Overflow(s.Clip),
+					s.Opacity(contentOpacity.Get),
+					s.Height(func() s.Length { return s.Px(bodyHeight()) }),
+				)
+				body.Children(func() {
+					n.Show(func() bool { return bodyHeight() > .1 }, func() {
+						n.Column().Style(
+							s.Position(s.Absolute),
+							s.Left(0), s.Right(0), s.Top(0),
+							s.Height(func() s.Length { return s.Px(extentAnim.Get()) }),
+							s.Gap(0),
+						).Children(func() {
+							scroll := n.ScrollView().Key("queue-scroll").Style(
+								s.Width(s.Fill),
+								s.Height(func() s.Length { return s.Px(extentAnim.Get()) }),
+								s.Padding(0, 4),
+							).Label("待发送消息列表")
+							scroll.Children(func() {
+								n.Column().Key("queue-rows").Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+									itemsMemo := n.NewMemoFunc(func() []domain.QueueItem {
+										sn := snap.Get()
+										if sn.provisional {
+											return sn.q.Items
 										}
-									}
-									text := strings.ReplaceAll(strings.TrimSpace(preview), "\n", " ")
-									if len(item.Input.Attachments) > 0 {
-										if text != "" {
-											text += " · "
+										return v.previewQueueRows(sn.q)
+									}, func(_, _ []domain.QueueItem) bool { return false })
+									itemIDs := func() []string {
+										list := itemsMemo.Get()
+										ids := make([]string, len(list))
+										for i, it := range list {
+											ids[i] = it.ID
 										}
-										text += fmt.Sprintf("%d 个附件", len(item.Input.Attachments))
+										return ids
 									}
-									if len(item.Input.Skills) > 0 {
-										if text != "" {
-											text += " · "
-										}
-										for i, skill := range item.Input.Skills {
-											if i > 0 {
-												text += ", "
+									type queueRowInfo struct {
+										text    string
+										preview string
+										status  string
+										local   bool
+									}
+									n.For(itemIDs, func(id string) string { return id }, func(itemID string) {
+										idx := func() int {
+											for i, it := range itemsMemo.Get() {
+												if it.ID == itemID {
+													return i
+												}
 											}
-											text += "/" + skill.Name
+											return -1
 										}
-									}
-									queuedText := n.Text(c, text).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").FontSize(14).FixedLineHeight(20).TextColor(t.Text.Alpha(.86)).Tooltip(preview)
-									queuedText.DrawOver(func(_ *n.Painter, r n.Rect) {
-										if present && !local {
-											v.rememberQueuedSource(item, r)
+										itemVal := func() domain.QueueItem {
+											for _, it := range itemsMemo.Get() {
+												if it.ID == itemID {
+													return it
+												}
+											}
+											return domain.QueueItem{ID: itemID}
 										}
+										isArriving := v.queueArrival(itemID) != nil
+										var slotAnim n.Transition
+										if isArriving {
+											slotAnim = n.Transition{
+												Animation: n.Animation{Duration: queueArrivalDuration, Ease: composerDescentEase},
+												Size:      true,
+												Position:  !c.Preferences().ReduceMotion,
+												Pose:      true,
+												Opacity:   true,
+												Colors:    true,
+												Lift:      true,
+											}
+										} else {
+											slotAnim = n.Transition{
+												Animation: motionAnimation(160 * time.Millisecond),
+												Position:  !c.Preferences().ReduceMotion,
+												Size:      true,
+												Pose:      true,
+												Opacity:   true,
+												Colors:    true,
+											}
+										}
+										slot := n.Column().Key("queue-slot:"+itemID).Style(
+											s.Width(s.Fill),
+											s.Height(32),
+											s.NoShrink(true),
+											s.Enter(s.Collapse(true), s.Opacity(0)),
+											s.Exit(s.Collapse(true), s.Opacity(0)),
+											s.Invisible(func() bool {
+												sn := snap.Get()
+												return sn.departure != nil && sn.departure.phase == sentAnimating
+											}),
+											s.Y(func() float32 {
+												to := dragPreview.Get()
+												d := v.queueDrag
+												if to < 0 || d == nil || d.phase != queueDragging || d.id == itemID {
+													return 0
+												}
+												i := idx()
+												if d.from < to && i > d.from && i <= to {
+													return -32
+												}
+												if d.from > to && i >= to && i < d.from {
+													return 32
+												}
+												return 0
+											}),
+											n.Animate(&slotAnim),
+										)
+										slot.Children(func() {
+											row := n.Row().Key(itemID).Group().Style(
+												s.Position(s.Absolute),
+												s.Left(0), s.Right(0), s.Top(0),
+												s.Width(s.Fill),
+												s.Height(32),
+												s.Padding(0, 10, 0, 10),
+												s.Gap(3),
+												s.Radius(5),
+												s.Align(s.Center),
+												s.Background(s.Transparent),
+												s.Hover(s.Background(colorControlHover)),
+												s.FocusWithin(s.Background(colorControlHover)),
+												n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true, Shadow: true}),
+											)
+											draggingSig := v.queueRowGestures(row, itemID, func() domain.QueueState { return snap.Peek().q }, idx, dragPreview)
+											row.Style(
+												s.Dynamic(func() s.Attr {
+													if draggingSig.Get() {
+														return s.Of(
+															s.Background(s.Palette.SurfaceHover),
+															s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: 0, Color: s.RGBA(0, 0, 0, .08)}),
+														)
+													}
+													return s.Attr{}
+												}),
+											)
+
+											row.Children(func() {
+												n.Text(func() string { return fmt.Sprint(idx() + 1) }).Style(
+													s.Width(16),
+													s.TextAlign(s.Center),
+													s.Font("Menlo"),
+													s.FontSize(11),
+													s.FixedLineHeight(18),
+													s.TextColor(colorSubtle),
+												)
+
+												rowInfo := n.NewMemo(func() queueRowInfo {
+													sn := snap.Get()
+													item := itemVal()
+													a := v.queueArrival(item.ID)
+													local := a != nil && a.provisional
+													preview := item.Input.Text
+													status := map[string]string{"dispatching": "正在发送", "failed": "未发送", "unknown": "待核实"}[string(item.State)]
+													if sn.edit.ID == item.ID {
+														preview = v.Model.Drafts["session:"+sid]
+													}
+													if sn.pending != nil && sn.pending.input.ID == item.ID && !sn.pending.observed(sn.workerQueue) {
+														switch sn.pending.method {
+														case "queue.edit":
+															preview, status = sn.pending.input.Text, "正在保存"
+														case "queue.send":
+															status = "正在发送"
+														}
+													}
+													text := strings.ReplaceAll(strings.TrimSpace(preview), "\n", " ")
+													if len(item.Input.Attachments) > 0 {
+														if text != "" {
+															text += " · "
+														}
+														text += fmt.Sprintf("%d 个附件", len(item.Input.Attachments))
+													}
+													if len(item.Input.Skills) > 0 {
+														if text != "" {
+															text += " · "
+														}
+														for i, skill := range item.Input.Skills {
+															if i > 0 {
+																text += ", "
+															}
+															text += "/" + skill.Name
+														}
+													}
+													return queueRowInfo{text: text, preview: preview, status: status, local: local}
+												})
+
+												queuedText := n.Text(func() string {
+													return rowInfo.Get().text
+												}).Style(
+													s.Grow(1),
+													s.MinWidth(0),
+													s.SingleLine(true),
+													s.Ellipsis("…"),
+													s.FontSize(14),
+													s.FixedLineHeight(20),
+													s.TextColor(s.Palette.Text.Alpha(.86)),
+												).Tooltip(func() string {
+													return rowInfo.Get().preview
+												})
+												queuedText.DrawOver(func(_ *n.Painter, r n.Rect) {
+													sn := snap.Peek()
+													item := itemVal()
+													a := v.queueArrival(item.ID)
+													if sn.present && (a == nil || !a.provisional) {
+														v.rememberQueuedSource(item, r)
+													}
+												})
+
+												n.Show(func() bool {
+													return rowInfo.Get().status != ""
+												}, func() {
+													n.Text(func() string {
+														return rowInfo.Get().status
+													}).Key("queue-status").Style(s.FontSize(11), s.TextColor(colorSubtle))
+												})
+
+												const actionsWidth = float32(3*25 + 2)
+												alwaysShow := func() bool { return c.Size().Get().Width < 720 }
+												n.Column().Key("queue-action-space").Style(
+													s.NoShrink(true),
+													s.Margin(0, 0, 0, -3),
+													s.Width(func() s.Length {
+														if alwaysShow() {
+															return s.Px(actionsWidth + 3)
+														}
+														return s.Px(0)
+													}),
+													s.GroupHover(s.Width(actionsWidth+3)),
+													s.GroupFocusWithin(s.Width(actionsWidth+3)),
+													n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Width: true}),
+												)
+												n.Row().Key("queue-actions-group").Style(
+													s.Position(s.Absolute),
+													s.Right(10), s.Top(3),
+													s.Width(actionsWidth),
+													s.Height(26),
+													s.Gap(1),
+													s.Opacity(func() float32 {
+														if alwaysShow() {
+															return 1
+														}
+														return 0
+													}),
+													s.GroupHover(s.Opacity(1)),
+													s.GroupFocusWithin(s.Opacity(1)),
+													n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Opacity: true}),
+												).Children(func() {
+													control(5).Style(s.Width(25), s.Height(26)).
+														Label(func() string { return fmt.Sprintf("立即发送待发消息 %d", idx()+1) }).
+														Tooltip(func() string { return fmt.Sprintf("立即发送待发消息 %d", idx()+1) }).
+														Disabled(func() bool {
+															sn := snap.Get()
+															item := itemVal()
+															locked := rowInfo.Get().local || !v.Model.Connected || sn.pending != nil || item.State.Reserved()
+															return locked || (v.Model.Active() && (v.Model.ActiveTurn() == "" || !v.Model.RunReadiness().Capabilities.Steer)) || item.State != ""
+														}).
+														OnClick(func() {
+															sn := snap.Peek()
+															if sn.present {
+																v.queueCommand("queue.send", protocol.QueueInput{SessionID: sid, ID: itemID, Revision: sn.q.Revision, TurnID: v.Model.ActiveTurn()})
+																v.bump(sig.queueRev)
+															}
+														}).
+														Children(func() { n.Icon(arrow).Style(s.Width(12), s.Height(12)) })
+
+													control(5).Style(s.Width(25), s.Height(26)).
+														Label(func() string { return fmt.Sprintf("编辑待发消息 %d", idx()+1) }).
+														Tooltip(func() string { return fmt.Sprintf("编辑待发消息 %d", idx()+1) }).
+														Disabled(func() bool {
+															sn := snap.Get()
+															item := itemVal()
+															locked := rowInfo.Get().local || !v.Model.Connected || sn.pending != nil || item.State.Reserved()
+															return locked || sn.edit.ID != "" || v.Model.HasPendingInput()
+														}).
+														OnClick(func() {
+															if snap.Peek().present {
+																v.editQueued(itemID)
+															}
+														}).
+														Children(func() { n.Icon(queueEditIcon).Style(s.Width(12), s.Height(12)) })
+
+													control(5).Style(s.Width(25), s.Height(26)).
+														Label(func() string { return fmt.Sprintf("移除待发消息 %d", idx()+1) }).
+														Tooltip(func() string { return fmt.Sprintf("移除待发消息 %d", idx()+1) }).
+														Disabled(func() bool {
+															sn := snap.Get()
+															item := itemVal()
+															return rowInfo.Get().local || !v.Model.Connected || sn.pending != nil || item.State == "dispatching" || sn.edit.ID == item.ID
+														}).
+														OnClick(func() {
+															sn := snap.Peek()
+															if sn.present {
+																v.queueCommand("queue.remove", protocol.QueueInput{SessionID: sid, ID: itemID, Revision: sn.q.Revision})
+																v.bump(sig.queueRev)
+															}
+														}).
+														Children(func() { n.Icon(queueRemoveIcon).Style(s.Width(12), s.Height(12)) })
+												})
+											})
+										})
 									})
-									if status != "" {
-										n.Text(c.Key("queue-status"), status).FontSize(11).TextColor(subtle(t))
-									}
-									visible := float32(0)
-									width, _ := c.Size()
-									if row.Hovered() || row.FocusWithin() || width < 720 {
-										visible = 1
-									}
-									shown := row.AnimateTo("queue-actions", visible, motionAnimation(c, 120*time.Millisecond))
-									const actionsWidth = 3*25 + 2
-									// Share one clock for the fade and reserved text width. The
-									// controls keep their original size and right-edge position.
-									n.Column(c.Key("queue-action-space")).Width((actionsWidth+3)*shown).Shrink(0).Margin(0, 0, 0, -3)
-									n.Row(c.Key("queue-actions-group")).Absolute().Right(10).Top(3).Width(actionsWidth).Height(26).Gap(1).Opacity(shown).Children(func() {
-										locked := local || !m.Connected || pending != nil || item.State.Reserved()
-										for _, action := range []struct {
-											label    string
-											icon     *n.SVG
-											disabled bool
-											run      func()
-										}{
-											{fmt.Sprintf("立即发送待发消息 %d", i+1), arrow, locked || (m.Active() && (m.ActiveTurn() == "" || !m.RunReadiness().Capabilities.Steer)) || item.State != "", func() {
-												v.queueCommand("queue.send", protocol.QueueInput{SessionID: sid, ID: item.ID, Revision: q.Revision, TurnID: m.ActiveTurn()})
-											}},
-											{fmt.Sprintf("编辑待发消息 %d", i+1), queueEditIcon, locked || edit.ID != "" || m.HasPendingInput(), func() {
-												v.editQueued(item.ID)
-											}},
-											{fmt.Sprintf("移除待发消息 %d", i+1), queueRemoveIcon, local || !m.Connected || pending != nil || item.State == "dispatching" || edit.ID == item.ID, func() {
-												v.queueCommand("queue.remove", protocol.QueueInput{SessionID: sid, ID: item.ID, Revision: q.Revision})
-											}},
-										} {
-											if control(c.Key(action.label), 5).Size(25, 26).Label(action.label).Tooltip(action.label).Disabled(action.disabled).Children(func() { n.Icon(c, action.icon).Size(12, 12) }).Clicked() && present {
-												action.run()
-											}
+									end := n.Column().Key("queue-end").Style(s.Height(4), s.NoShrink(true))
+									n.Watch(func() bool {
+										sn := snap.Get()
+										return v.Model.QueueExpanded[sid] && sn.arriving
+									}, func(arriving, _ bool) {
+										if arriving {
+											end.ScrollIntoView(n.ScrollIntoViewOptions{})
 										}
 									})
 								})
 							})
-						}
-						end := n.Column(c.Key("queue-end")).Height(4).Shrink(0)
-						if m.QueueExpanded[sid] {
-							for _, item := range q.Items {
-								if v.queueArrival(item.ID).animating(c.Now()) {
-									end.ScrollIntoView()
-									break
-								}
-							}
-						}
+						})
 					})
 				})
 			})
 		})
 	})
-	if !held && v.queueDrag != nil && v.queueDrag.phase != queueDragSaving {
-		v.queueDrag = nil
-		c.AnimationFrame()
-	}
 }
 
-func (v *View) queueEditBar(c *n.Context, t *n.Theme) {
-	m := v.Model
-	sid := m.SessionID
-	if m.ActiveQueueEdit(sid).ID == "" {
-		return
+func (v *View) queueEditBar(t *n.Theme) {
+	sig := v.signals()
+	active := func() bool {
+		_ = sig.queueRev.Get()
+		_ = sig.composerRev.Get()
+		sid := sig.activeSessionID.Get()
+		return sid != "" && v.Model.ActiveQueueEdit(sid).ID != ""
 	}
-	n.Row(c.Key("queue-edit-bar")).Transition(n.ElementTransition{Colors: true, Duration: motionAnimation(c, 180*time.Millisecond).Duration, Enter: &n.Motion{Opacity: 0}, Exit: &n.Motion{Opacity: 0}}).Absolute().Left(6).Right(14).Top(10).Height(28).Padding(0, 0, 6, 10).Gap(5).AlignItems(n.Center).Children(func() {
-		n.Icon(c, queueEditIcon).Size(12, 12).TextColor(t.TextMuted)
-		n.Text(c, "编辑待发消息").FontSize(11).FixedLineHeight(22).TextColor(t.TextMuted)
-		n.Spacer(c).Grow(1)
-		if ghost(c, "取消编辑").Padding(0, 4).Height(22).FontSize(11).Disabled(v.pendingQueueCommand(sid) != nil).Clicked() {
-			v.cancelQueuedEdit()
-		}
+	n.Show(active, func() {
+		n.Row().Key("queue-edit-bar").Style(
+			s.Position(s.Absolute),
+			s.Left(6), s.Right(14), s.Top(10),
+			s.Height(28),
+			s.Padding(0, 0, 6, 10),
+			s.Gap(5),
+			s.Align(s.Center),
+			fadeStyle(motionAnimation(180*time.Millisecond).Duration),
+		).Children(func() {
+			n.Icon(queueEditIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+			n.Text("编辑待发消息").Style(s.FontSize(11), s.FixedLineHeight(22), s.TextColor(s.Palette.TextMuted))
+			n.Spacer().Style(s.Grow(1))
+			ghost("取消编辑").Style(s.Padding(0, 4), s.Height(22), s.FontSize(11)).
+				Disabled(func() bool {
+					_ = sig.queueRev.Get()
+					return v.pendingQueueCommand(v.Model.SessionID) != nil
+				}).
+				OnClick(func() {
+					v.cancelQueuedEdit()
+				})
+		})
 	})
 }
 func (v *View) queueCommand(method string, in protocol.QueueInput) {
@@ -661,7 +1036,7 @@ func (v *View) queueCommand(method string, in protocol.QueueInput) {
 				v.queueSources = make(map[string]queuedMessageSource)
 			}
 			v.queueSources[in.ID], v.sent = source, source.motion
-			v.services.Invalidate()
+			v.notify()
 		}
 	}
 	finish := func(m *app.Model, b json.RawMessage, err error) {

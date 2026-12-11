@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/conversationui"
 )
@@ -36,26 +37,35 @@ func indicatorCrossfadeWidth(outW, inW, u float32) float32 {
 // renderIndicatorHandoffLabel crossfades an outgoing status label into the
 // incoming label inside a non-clipping animated width box so any adjacent
 // elapsed clock stays opaque and glides smoothly to its new x position.
-func (v *View) renderIndicatorHandoffLabel(c *n.Context, t *n.Theme, outLabel string, u float32, incomingLabel string, incoming func()) {
+func (v *View) renderIndicatorHandoffLabel(t *n.Theme, outLabel string, u float32, incomingLabel string, incoming func()) {
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	outW := v.singleLineTextWidth(outLabel, font)
 	inW := v.singleLineTextWidth(incomingLabel, font)
-	v.renderIndicatorHandoffBox(c, t, outLabel, outW, inW, u, incoming)
+	v.renderIndicatorHandoffBox(t, outLabel, outW, inW, u, incoming)
 }
 
 // renderIndicatorHandoffBox crossfades outLabel into an arbitrary incoming
 // single-line subtree of width inW using the unified cross-platform
 // conversationui.IndicatorCrossfadeBox component.
-func (v *View) renderIndicatorHandoffBox(c *n.Context, t *n.Theme, outLabel string, outW, inW, u float32, incoming func()) {
-	conversationui.IndicatorCrossfadeBox(c, 20, outW, inW, u, incoming, func(outAlpha float32) {
-		n.Text(c.Key("handoff-out"), outLabel).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().MinWidth(outW + 1).
-			Absolute().Left(0).Top(0).Opacity(outAlpha)
+func (v *View) renderIndicatorHandoffBox(_ *n.Theme, outLabel string, outW, inW, u float32, incoming func()) {
+	conversationui.IndicatorCrossfadeBox(20, outW, inW, func() float32 { return u }, incoming, func(outAlpha func() float32) {
+		n.Text(outLabel).Key("handoff-out").Style(
+			s.FontSize(transcriptCaptionSize),
+			s.FixedLineHeight(20),
+			s.TextColor(s.Palette.TextMuted),
+			s.SingleLine(true),
+			s.MinWidth(outW+1),
+			s.Position(s.Absolute),
+			s.Left(0),
+			s.Top(0),
+			s.Opacity(outAlpha),
+		)
 	})
 }
 
 // animatedStatusLabelSlot renders a single-line status caption using the
 // unified cross-platform conversationui.IndicatorAnimatedLabelSlot component.
-func (v *View) animatedStatusLabelSlot(c *n.Context, t *n.Theme, boxKey, textKey, label string, textColor n.Color, animDuration time.Duration, handoffKey string, fh *indicatorHandoff, fhU float32) (settled bool) {
+func (v *View) animatedStatusLabelSlot(t *n.Theme, boxKey, textKey, label string, textColor s.Color, animDuration time.Duration, handoffKey string, fh *indicatorHandoff, fhU float32) (settled bool) {
 	fromLabel := fh.FromLabel()
 	hasLabelHandoff := fh != nil && fromLabel != "" && fromLabel != label && fhU < 1
 	if fh != nil && fromLabel == label {
@@ -67,39 +77,48 @@ func (v *View) animatedStatusLabelSlot(c *n.Context, t *n.Theme, boxKey, textKey
 	}
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	if hasLabelHandoff {
-		v.renderIndicatorHandoffLabel(c, t, fromLabel, fhU, label, func() {
-			n.Text(c.Key(textKey), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).SingleLine().Shrink(0).TextColor(textColor)
+		v.renderIndicatorHandoffLabel(t, fromLabel, fhU, label, func() {
+			n.Text(label).Key(textKey).Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true), s.TextColor(textColor))
 		})
 		return true
 	}
 	naturalW := v.singleLineTextWidth(label, font)
-	return conversationui.IndicatorAnimatedLabelSlot(c.Key(boxKey), 20, label, naturalW, animDuration, false, func(_ n.Element, _ float32, _ bool, _ n.ElementTransition) {
-		n.Text(c.Key(textKey), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).SingleLine().Shrink(0).MinWidth(naturalW + 1).TextColor(textColor).
-			ContentTransition(n.ContentTransition{Animation: animationPointer(c, animDuration)})
+	slot, settledFn := conversationui.IndicatorAnimatedLabelSlot(20, func() (string, float32) {
+		return label, naturalW
+	}, animDuration, false, func(r conversationui.IndicatorLabelSlotRender) {
+		n.Text(r.Label).Key(textKey).Style(
+			s.FontSize(transcriptCaptionSize),
+			s.FixedLineHeight(20),
+			s.SingleLine(true),
+			s.NoShrink(true),
+			s.MinWidth(r.NaturalWidth+1),
+			s.TextColor(textColor),
+		).ContentTransition(n.ContentTransition{Animation: motionAnimation(animDuration)})
 	})
+	slot.Key(boxKey)
+	return settledFn()
 }
 
 // indicatorIconCrossfade renders a settled icon and live green dot in the same
 // marker slot via the unified conversationui.IndicatorIconCrossfadeSlot.
-func indicatorIconCrossfade(c *n.Context, settledIcon *n.SVG, label string, font n.Font, iconColor, dotColor n.Color, settledAlpha, liveWeight float32, pulse bool, phase time.Time, glideFn ...func(n.Rect) n.Transform) {
-	var fn func(n.Rect) n.Transform
+func indicatorIconCrossfade(settledIcon *n.SVG, label string, font n.Font, iconColor, dotColor s.Color, settledAlpha, liveWeight float32, pulse bool, phase time.Time, glideFn ...func(n.Rect) s.Transform) {
+	var fn func(n.Rect) s.Transform
 	if len(glideFn) > 0 {
 		fn = glideFn[0]
 	}
 	conversationui.IndicatorIconCrossfadeSlot(
-		c,
 		transcriptGlyphSlot,
 		20,
 		6,
-		settledAlpha,
-		0,
-		liveWeight,
-		func(a float32) {
-			transcriptSymbol(c.Key("summary-icon"), settledIcon, label, font, iconColor).Opacity(a)
+		func() float32 { return settledAlpha },
+		nil,
+		func() float32 { return liveWeight },
+		func(a func() float32) {
+			transcriptSymbol(settledIcon, label, font, iconColor).Style(s.Opacity(a))
 		},
 		nil,
-		func(a float32) n.Element {
-			return transcriptStatusDot(c.Key("dot"), label, font, dotColor, pulse, phase).Opacity(a)
+		func(a func() float32) n.Element {
+			return transcriptStatusDot(label, font, dotColor, pulse, phase).Style(s.Opacity(a))
 		},
 		fn,
 	)
@@ -108,17 +127,25 @@ func indicatorIconCrossfade(c *n.Context, settledIcon *n.SVG, label string, font
 // smoothedIndicatorShimmer suspends the offscreen sweep shader immediately
 // while layout/disclosure/glide is moving and ramps it back over 140ms from 0
 // via the turn-level IndicatorShimmerGate (immune to first-mount AnimateTo jumps).
-func (v *View) smoothedIndicatorShimmer(c *n.Context, line n.Element, started time.Time, highlight n.Color, weight float32, suspend bool) {
+func (v *View) smoothedIndicatorShimmer(line n.Element, started time.Time, highlight s.Color, weight float32, suspend bool) {
+	c := n.Current()
 	if c.Preferences().ReduceMotion || weight <= 0 {
 		return
 	}
-	gain, animating := v.indicatorState.Shimmer.Sample(c.Now(), suspend, c.Preferences().ReduceMotion)
-	if animating {
-		c.AnimationFrame()
+	apply := func(now time.Time) bool {
+		gain, animating := v.indicatorState.Shimmer.Sample(now, suspend, c.Preferences().ReduceMotion)
+		effective := weight * gain
+		if effective > 0.01 {
+			shimmerToolStatus(line, started, highlight, effective)
+		} else {
+			line.Effect(nil)
+		}
+		return animating
 	}
-	effective := weight * gain
-	if effective > 0.01 {
-		shimmerToolStatus(c, line, started, highlight, effective)
+	if apply(c.Now()) {
+		n.OnFrame(func(f n.Frame) bool {
+			return apply(f.Now)
+		})
 	}
 }
 
@@ -135,13 +162,13 @@ type closingToolOffset struct {
 // indicatorGlideTransformFunc returns a post-layout TransformFunc that glides
 // an indicator element from (originX, originY @ originScrollY) to its exact
 // Frame 0 laid-out position with zero 1-frame lag and zero hardcoded clamps.
-func (v *View) indicatorGlideTransformFunc(originY, originScrollY, originX, u float32, includeX bool, closing ...*closingToolOffset) func(n.Rect) n.Transform {
+func (v *View) indicatorGlideTransformFunc(originY, originScrollY, originX, u float32, includeX bool, closing ...*closingToolOffset) func(n.Rect) s.Transform {
 	if originY <= 0 || u >= 1 || v.reduceMotion {
 		return nil
 	}
 	list := v.lists[v.Model.SessionID]
 	vp := v.historyViewport
-	return func(r n.Rect) n.Transform {
+	return func(r n.Rect) s.Transform {
 		scrollY := v.historyScrollY
 		if list != nil {
 			scrollY, _ = list.ScrollEdges()
@@ -155,19 +182,19 @@ func (v *View) indicatorGlideTransformFunc(originY, originScrollY, originX, u fl
 			if !offset.measured {
 				dx, dy, valid := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, xOff, r.Y, vp.Y, vp.Y+vp.H, 0)
 				if !valid {
-					return n.Transform{}
+					return s.Transform{}
 				}
 				offset.dx, offset.dy, offset.measured = dx, dy, true
 			}
 			// Remove the measured offset at the same rate as the tool body
 			// shrinks. Retargeting against every moving footer makes the dot
 			// overshoot the final footer before it settles.
-			return n.Translation(offset.dx*offset.remaining, offset.dy*offset.remaining)
+			return s.Transform{X: offset.dx * offset.remaining, Y: offset.dy * offset.remaining}
 		}
 		dx, dy, valid := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, xOff, r.Y, vp.Y, vp.Y+vp.H, u)
 		if !valid {
-			return n.Transform{}
+			return s.Transform{}
 		}
-		return n.Translation(dx, dy)
+		return s.Transform{X: dx, Y: dy}
 	}
 }

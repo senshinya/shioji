@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -34,9 +35,18 @@ type schedulePageState struct {
 	detailRequest             uint64
 	draft                     *scheduleDraft
 	deleteTarget              domain.Schedule
-	list                      n.ListState
-	history, form             n.ScrollState
+	history, form             *n.ScrollState
 	unconfirmedRuns           map[scheduleKey]string
+}
+
+func (g *schedulePageState) scrollStates() (*n.ScrollState, *n.ScrollState) {
+	if g.history == nil {
+		g.history = n.NewScrollState()
+	}
+	if g.form == nil {
+		g.form = n.NewScrollState()
+	}
+	return g.history, g.form
 }
 
 type scheduleKey struct{ device, id string }
@@ -98,7 +108,11 @@ func (v *View) schedulePageOpen() bool { return v.schedules != nil && v.schedule
 
 func (v *View) openSchedulePage() {
 	if v.schedules == nil {
-		v.schedules = &schedulePageState{sources: make(map[string]*scheduleSource)}
+		v.schedules = &schedulePageState{
+			sources: make(map[string]*scheduleSource),
+			history: n.NewScrollState(),
+			form:    n.NewScrollState(),
+		}
 	}
 	g := v.schedules
 	g.open, g.session, g.refreshAt = true, "", time.Time{}
@@ -107,6 +121,8 @@ func (v *View) openSchedulePage() {
 	if v.archive != nil {
 		v.archive.open, v.archive.viewing = false, ""
 	}
+	v.Sync()
+	v.bump(v.signals().schedulesRev)
 }
 
 func (v *View) closeSchedulePage() {
@@ -115,6 +131,8 @@ func (v *View) closeSchedulePage() {
 		if g.timer != nil {
 			g.timer.Stop()
 		}
+		v.Sync()
+		v.bump(v.signals().schedulesRev)
 	}
 }
 
@@ -122,7 +140,7 @@ func (g *schedulePageState) pick(key scheduleKey) {
 	g.selected, g.message, g.detail = key, "", domain.ScheduleDetail{}
 	g.detailLoading = false
 	g.detailRequest++
-	g.history = n.ScrollState{}
+	g.history = n.NewScrollState()
 	g.refreshAt = time.Time{}
 }
 
@@ -143,7 +161,11 @@ func scheduleRoute(m *app.Model, device string) scheduleConnection {
 	return scheduleConnection{}
 }
 
-func (v *View) loadSchedules(c *n.Context, g *schedulePageState) {
+func (v *View) loadSchedules(g *schedulePageState) {
+	now := time.Now()
+	if c := n.Current(); c != nil {
+		now = c.Now()
+	}
 	connections := scheduleConnections(v.Model)
 	for key, source := range g.sources {
 		if !slices.ContainsFunc(connections, func(conn scheduleConnection) bool {
@@ -161,7 +183,6 @@ func (v *View) loadSchedules(c *n.Context, g *schedulePageState) {
 			g.sources[conn.key] = &scheduleSource{device: conn.device, epoch: conn.epoch, tasks: slices.Clone(state.ScheduleSummaries)}
 		}
 	}
-	now := c.Now()
 	if v.Controller == nil || !g.open || v.devices || g.draft != nil || now.Before(g.refreshAt) {
 		return
 	}
@@ -170,8 +191,16 @@ func (v *View) loadSchedules(c *n.Context, g *schedulePageState) {
 	if g.timer != nil {
 		g.timer.Stop()
 	}
-	g.timer = time.AfterFunc(refresh, c.Services().Invalidate)
+	g.timer = time.AfterFunc(refresh, func() {
+		v.post(func() {
+			if g.open {
+				v.loadSchedules(g)
+				v.bump(v.signals().schedulesRev)
+			}
+		})
+	})
 	for _, conn := range connections {
+		conn := conn
 		if !conn.online || conn.needsUpgrade() {
 			continue
 		}
@@ -190,6 +219,7 @@ func (v *View) loadSchedules(c *n.Context, g *schedulePageState) {
 			cache.busy = false
 			current := scheduleRoute(m, conn.device)
 			if !current.online || current.epoch != conn.epoch || g.sources[conn.key] != cache {
+				v.bump(v.signals().schedulesRev)
 				return
 			}
 			var tasks []domain.Schedule
@@ -198,11 +228,13 @@ func (v *View) loadSchedules(c *n.Context, g *schedulePageState) {
 			}
 			if err != nil {
 				cache.err = err.Error()
+				v.bump(v.signals().schedulesRev)
 				return
 			}
 			for _, task := range tasks {
 				if task.ID == "" || task.DeviceID != conn.device || task.Text != "" {
 					cache.err = "设备返回了无效的定时任务列表"
+					v.bump(v.signals().schedulesRev)
 					return
 				}
 			}
@@ -213,6 +245,7 @@ func (v *View) loadSchedules(c *n.Context, g *schedulePageState) {
 			if task, ok := g.task(g.selected); ok && task.DeviceID == conn.device {
 				v.loadScheduleDetail(g, task, conn)
 			}
+			v.bump(v.signals().schedulesRev)
 		}})
 	}
 }
@@ -248,6 +281,7 @@ func (v *View) loadScheduleDetail(g *schedulePageState, task domain.Schedule, so
 			g.detailLoading = false
 			current := scheduleRoute(m, source.device)
 			if !current.online || current.epoch != source.epoch {
+				v.bump(v.signals().schedulesRev)
 				return
 			}
 			var detail domain.ScheduleDetail
@@ -256,13 +290,16 @@ func (v *View) loadScheduleDetail(g *schedulePageState, task domain.Schedule, so
 			}
 			if err != nil {
 				g.message = err.Error()
+				v.bump(v.signals().schedulesRev)
 				return
 			}
 			if detail.Schedule.ID != task.ID || detail.Schedule.DeviceID != source.device || detail.Schedule.WorkspaceID != task.WorkspaceID {
 				g.message = "设备返回了无效的任务详情"
+				v.bump(v.signals().schedulesRev)
 				return
 			}
 			g.detail = detail
+			v.bump(v.signals().schedulesRev)
 		}})
 }
 
@@ -281,150 +318,256 @@ func (v *View) scheduleCommand(g *schedulePageState, source scheduleConnection, 
 		}
 		if err != nil {
 			g.message = err.Error()
+			v.bump(v.signals().schedulesRev)
 			return
 		}
 		current := scheduleRoute(m, source.device)
 		if !current.online || current.epoch != source.epoch {
 			g.message = "设备连接已改变，请重新核对任务状态"
+			v.bump(v.signals().schedulesRev)
 			return
 		}
 		done(body)
+		v.bump(v.signals().schedulesRev)
 	}})
 	if !g.busy {
 		g.message = "操作队列繁忙，请重试"
 	}
+	v.bump(v.signals().schedulesRev)
 }
 
-func (v *View) schedulePage(c *n.Context, t *n.Theme) {
+func (v *View) schedulePage(t *n.Theme) {
+	c := n.Current()
 	g := v.schedules
-	v.loadSchedules(c, g)
-	width, _ := c.Size()
-	task, selected := g.task(g.selected)
-	if g.workspace != "" {
-		if w, ok := scheduleWorkspace(v.Model, g.workspace); !ok || w.Archived || scheduleRoute(v.Model, w.DeviceID).key == "" {
-			g.workspace = ""
-		}
-	}
-	inset := float32(configurationInset)
-	if width <= 1000 {
-		inset = 24
-	}
-	n.Row(c.Key("schedule-page")).FillHeight().Grow(1).MinWidth(0).Children(func() {
-		switch {
-		case g.draft != nil:
-			v.scheduleEditor(c, t, g, inset)
-		case width <= 1000:
-			page, depth := "catalog", 0
-			if selected {
-				page, depth = "detail", 1
+	v.loadSchedules(g)
+	n.Effect(func() {
+		v.signals().schedulesRev.Get()
+		v.signals().devicesRev.Get()
+		if g.workspace != "" {
+			if w, ok := scheduleWorkspace(v.Model, g.workspace); !ok || w.Archived || scheduleRoute(v.Model, w.DeviceID).key == "" {
+				g.workspace = ""
 			}
-			configurationTabPanel(c.Key("schedule-compact-navigation"), page, depth, configurationPanelFill, func() {
-				if selected {
-					v.scheduleInspector(c, t, g, task, inset, true)
-				} else {
-					v.scheduleCatalog(c, t, g, inset).FillWidth()
+		}
+		v.loadSchedules(g)
+	})
+
+	size := c.Size()
+	isCompact := n.NewMemo(func() bool {
+		return size.Get().Width <= 1000
+	})
+	insetFor := func(compact bool) float32 {
+		if compact {
+			return 24
+		}
+		return configurationInset
+	}
+
+	modeKey := func() string {
+		v.signals().schedulesRev.Get()
+		if g.draft != nil {
+			return "editor"
+		}
+		if isCompact.Get() {
+			return "compact"
+		}
+		return "wide"
+	}
+
+	n.Row().Key("schedule-page").Style(s.Height(s.Fill), s.Grow(1), s.MinWidth(0)).Children(func() {
+		n.DynamicOn(modeKey, func(mode string) {
+			inset := insetFor(isCompact.Peek())
+			switch mode {
+			case "editor":
+				v.scheduleEditor(t, g, inset)
+			case "compact":
+				selectedPanel := func() (string, int) {
+					v.signals().schedulesRev.Get()
+					v.signals().devicesRev.Get()
+					if _, ok := g.task(g.selected); ok {
+						return "detail", 1
+					}
+					return "catalog", 0
 				}
-			}, false)
-		default:
-			motion := columnMotion(c, scheduleInspectorWidth)
-			v.scheduleCatalog(c, t, g, inset).Transition(n.ElementTransition{Duration: motion.Duration, Ease: motion.Ease, Size: motion.Size})
-			if selected {
-				n.Column(c.Key("schedule-inspector-column")).FillHeight().Shrink(0).Clip().Transition(motion).Children(func() {
-					v.scheduleInspector(c, t, g, task, 16, false)
+				configurationTabPanel(selectedPanel, configurationPanelFill, func(page string) {
+					if page == "detail" {
+						v.scheduleInspector(t, g, inset, true)
+					} else {
+						v.scheduleCatalog(t, g, inset).Style(s.Width(s.Fill))
+					}
+				}, false).Key("schedule-compact-panel")
+			default:
+				v.scheduleCatalog(t, g, inset).Style(n.Animate(&n.Transition{
+					Animation: n.Animation{Duration: 200 * time.Millisecond, Ease: n.EaseOut},
+					Size:      true,
+				}))
+				n.Show(func() bool {
+					v.signals().schedulesRev.Get()
+					v.signals().devicesRev.Get()
+					_, ok := g.task(g.selected)
+					return ok
+				}, func() {
+					n.Column().Key("schedule-inspector-column").Style(s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip), columnMotionStyle(scheduleInspectorWidth)).Children(func() {
+						v.scheduleInspector(t, g, 16, false)
+					})
 				})
 			}
-		}
+		})
 	})
-	if g.confirmDelete {
-		v.scheduleDeleteDialog(c, t, g, g.deleteTarget)
-	}
+
+	v.scheduleDeleteDialog(t, g)
 }
 
-func scheduleTitle(c *n.Context, heading string, navigation, trailing func()) {
-	n.Row(c.Key("schedule-heading")).FillWidth().Height(mainPageHeaderHeight).Padding(mainPageTopInset, 0, mainToolbarBottomInset, 0).
-		Gap(6).AlignItems(n.Center).DragWindow().Children(func() {
+func scheduleTitle(heading string, navigation, trailing func()) {
+	n.Row().Key("schedule-heading").Style(s.Width(s.Fill), s.Height(mainPageHeaderHeight), s.Padding(mainPageTopInset, 0, mainToolbarBottomInset, 0), s.Gap(6), s.Align(s.Center)).DragWindow().Children(func() {
 		if navigation != nil {
 			navigation()
 		}
-		n.Text(c, heading).FontSize(20).FontWeight(500).FixedLineHeight(28).SingleLine().Ellipsis("…").Grow(1)
+		n.Text(heading).Style(s.FontSize(20), s.FontWeight(500), s.FixedLineHeight(28), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1))
 		if trailing != nil {
 			trailing()
 		}
 	})
 }
 
-func (v *View) scheduleCatalog(c *n.Context, t *n.Theme, g *schedulePageState, inset float32) n.Element {
-	return n.Column(c.Key("schedule-catalog")).FillHeight().Grow(1).MinWidth(0).AlignItems(n.Center).Children(func() {
-		n.Column(c).FillWidth().MaxWidth(912).Grow(1).MinHeight(0).Padding(0, inset, 24, inset).Children(func() {
-			scheduleTitle(c, "定时任务", nil, func() {
-				if scheduleAction(c, t, "新建任务", plus).MarginEnd(-scheduleActionInset).Clicked() {
+func (v *View) scheduleCatalog(t *n.Theme, g *schedulePageState, inset float32) n.Element {
+	rowsSig := n.NewSignalFunc(v.scheduleRows(g), nil)
+	n.Effect(func() {
+		v.signals().schedulesRev.Get()
+		v.signals().devicesRev.Get()
+		rowsSig.Set(v.scheduleRows(g))
+	})
+
+	return n.Column().Key("schedule-catalog").Style(s.Height(s.Fill), s.Grow(1), s.MinWidth(0), s.Align(s.Center)).Children(func() {
+		n.Column().Style(s.Width(s.Fill), s.MaxWidth(912), s.Grow(1), s.MinHeight(0), s.Padding(0, inset, 24, inset)).Children(func() {
+			scheduleTitle("定时任务", nil, func() {
+				scheduleAction(t, "新建任务", plus).Style(s.MarginEnd(-scheduleActionInset)).OnClick(func() {
 					v.newSchedule(g)
-				}
+				})
 			})
-			rows := v.scheduleRows(g)
-			n.Row(c.Key("schedule-filters")).Height(40).Margin(8, 0, 0, 0).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-				workspaces := []menuChoice{{id: "all", name: "全部工作区", checked: g.workspace == "", choose: func() { g.workspace = "" }}}
-				workspaceLabel := "全部工作区"
-				for _, w := range v.Model.Snapshot.Workspaces {
-					if w.Archived || scheduleRoute(v.Model, w.DeviceID).key == "" {
-						continue
+			n.Row().Key("schedule-filters").Style(s.Height(40), s.Margin(8, 0, 0, 0), s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				v.choiceMenuDyn(t, "schedule-workspace-filter", configurationChoiceFieldDyn("工作区筛选", func() string {
+					v.signals().schedulesRev.Get()
+					v.signals().devicesRev.Get()
+					if w, ok := scheduleWorkspace(v.Model, g.workspace); ok && !w.Archived {
+						return w.Name
 					}
-					active := g.workspace == w.ID
-					if active {
-						workspaceLabel = w.Name
+					return "全部工作区"
+				}, nil).Style(s.Width(128)), func() []menuChoice {
+					v.signals().schedulesRev.Get()
+					v.signals().devicesRev.Get()
+					workspaces := []menuChoice{{id: "all", name: "全部工作区", checked: g.workspace == "", choose: func() {
+						g.workspace = ""
+						v.bump(v.signals().schedulesRev)
+					}}}
+					for _, w := range v.Model.Snapshot.Workspaces {
+						w := w
+						if w.Archived || scheduleRoute(v.Model, w.DeviceID).key == "" {
+							continue
+						}
+						workspaces = append(workspaces, menuChoice{id: w.ID, name: w.Name, detail: v.Model.DeviceName(w.DeviceID), checked: g.workspace == w.ID, choose: func() {
+							g.workspace = w.ID
+							v.bump(v.signals().schedulesRev)
+						}})
 					}
-					workspaces = append(workspaces, menuChoice{id: w.ID, name: w.Name, detail: v.Model.DeviceName(w.DeviceID), checked: active, choose: func() { g.workspace = w.ID }})
-				}
-				v.choiceMenu(c, t, "schedule-workspace-filter", configurationChoiceField(c, "工作区筛选", workspaceLabel, false).Width(128), workspaces)
+					return workspaces
+				})
 				states := []struct{ id, label string }{{"", "全部状态"}, {"active", "已启用"}, {"paused", "已暂停"}, {"offline", "设备离线"}}
-				choices := []menuChoice{}
-				statusLabel := states[0].label
-				for _, state := range states {
-					active := g.filter == state.id
-					if active {
-						statusLabel = state.label
+				v.choiceMenuDyn(t, "schedule-status-filter", configurationChoiceFieldDyn("状态筛选", func() string {
+					v.signals().schedulesRev.Get()
+					for _, state := range states {
+						if g.filter == state.id {
+							return state.label
+						}
 					}
-					choices = append(choices, menuChoice{id: state.id, name: state.label, checked: active, choose: func() { g.filter = state.id }})
-				}
-				v.choiceMenu(c, t, "schedule-status-filter", configurationChoiceField(c, "状态筛选", statusLabel, false).Width(102), choices)
-				if len(rows) > 0 {
-					n.Spacer(c).Grow(1)
-					n.Text(c, fmt.Sprintf("%d 个任务", len(rows))).FontSize(12).TextColor(t.TextMuted)
-				}
+					return states[0].label
+				}, nil).Style(s.Width(102)), func() []menuChoice {
+					v.signals().schedulesRev.Get()
+					choices := make([]menuChoice, 0, len(states))
+					for _, state := range states {
+						state := state
+						choices = append(choices, menuChoice{id: state.id, name: state.label, checked: g.filter == state.id, choose: func() {
+							g.filter = state.id
+							v.bump(v.signals().schedulesRev)
+						}})
+					}
+					return choices
+				})
+				n.Show(func() bool { return len(rowsSig.Get()) > 0 }, func() {
+					n.Spacer().Style(s.Grow(1))
+					n.Text(func() string {
+						return fmt.Sprintf("%d 个任务", len(rowsSig.Get()))
+					}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				})
 			})
-			if g.message != "" && g.selected.id == "" {
-				n.Text(c, g.message).FontSize(12).TextColor(t.Danger)
-			}
-			loading, incomplete := v.scheduleCatalogNotices(c, t, g)
-			if len(rows) == 0 {
-				label := "还没有定时任务"
-				switch {
-				case loading:
-					label = "正在载入定时任务…"
-				case incomplete:
-					return
-				case g.workspace != "" || g.filter != "":
-					label = "此筛选下没有定时任务"
-				}
-				n.Text(c, label).Margin(24, 0, 0, 0).FontSize(13).TextColor(t.TextMuted)
-				return
-			}
-			n.Row(c.Key("schedule-table-title")).Height(28).FillWidth().PaddingX(8).Gap(8).AlignItems(n.Center).
-				BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-				n.Text(c, "任务").FontSize(12).TextColor(t.TextMuted).Grow(1.55).MinWidth(0)
-				n.Text(c, "工作区").FontSize(12).TextColor(t.TextMuted).Grow(1).MinWidth(0)
-				n.Text(c, "下一次").FontSize(12).TextColor(t.TextMuted).Width(96).Shrink(0)
-				n.Text(c, "最近一次").FontSize(12).TextColor(t.TextMuted).Width(68).Shrink(0)
+			n.Show(func() bool {
+				v.signals().schedulesRev.Get()
+				return g.message != "" && g.selected.id == ""
+			}, func() {
+				n.Text(func() string {
+					v.signals().schedulesRev.Get()
+					return g.message
+				}).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 			})
-			g.list.Key = func(i int) any { return scheduleIdentity(rows[i]) }
-			n.List(c.Key("schedule-list"), &g.list, len(rows), func(i int) {
-				v.scheduleRow(c, t, g, rows[i])
-			}).FillWidth().Grow(1).MinHeight(0).Label("定时任务列表")
+			n.DynamicOn(func() [2]uint64 {
+				return [2]uint64{v.signals().schedulesRev.Get(), v.signals().devicesRev.Get()}
+			}, func(_ [2]uint64) {
+				v.scheduleCatalogNotices(t, g)
+			})
+			n.Show(func() bool { return len(rowsSig.Get()) == 0 }, func() {
+				n.DynamicOn(func() [2]uint64 {
+					return [2]uint64{v.signals().schedulesRev.Get(), v.signals().devicesRev.Get()}
+				}, func(_ [2]uint64) {
+					loading, incomplete := v.scheduleCatalogNoticeState(g)
+					label := "还没有定时任务"
+					switch {
+					case loading:
+						label = "正在载入定时任务…"
+					case incomplete:
+						return
+					case g.workspace != "" || g.filter != "":
+						label = "此筛选下没有定时任务"
+					}
+					n.Text(label).Style(s.Margin(24, 0, 0, 0), s.FontSize(13), s.TextColor(s.Palette.TextMuted))
+				})
+			}, func() {
+				n.Row().Key("schedule-table-title").Style(s.Height(28), s.Width(s.Fill), s.Padding(0, 8, 0, 8), s.Gap(8), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+					n.Text("任务").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1.55), s.MinWidth(0))
+					n.Text("工作区").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0))
+					n.Text("下一次").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(96), s.NoShrink(true))
+					n.Text("最近一次").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(68), s.NoShrink(true))
+				})
+				n.List(rowsSig, scheduleIdentity, func(task domain.Schedule, _ n.ListRow) {
+					v.scheduleRow(t, g, task)
+				}).Key("schedule-list").
+					Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("定时任务列表")
+			})
 		})
 	})
 }
 
-func (v *View) scheduleCatalogNotices(c *n.Context, t *n.Theme, g *schedulePageState) (loading, incomplete bool) {
+func (v *View) scheduleCatalogNoticeState(g *schedulePageState) (loading, incomplete bool) {
+	workspace, _ := scheduleWorkspace(v.Model, g.workspace)
+	var hasUpgrade, hasFailures bool
+	for _, conn := range scheduleConnections(v.Model) {
+		if !conn.online || (workspace.ID != "" && conn.device != workspace.DeviceID) {
+			continue
+		}
+		if conn.needsUpgrade() {
+			hasUpgrade = true
+			continue
+		}
+		if source := g.sources[conn.key]; source != nil && source.epoch == conn.epoch {
+			if source.err != "" {
+				hasFailures = true
+			} else if source.busy && source.tasks == nil {
+				loading = true
+			}
+		}
+	}
+	return loading, hasUpgrade || hasFailures
+}
+
+func (v *View) scheduleCatalogNotices(t *n.Theme, g *schedulePageState) (loading, incomplete bool) {
 	workspace, _ := scheduleWorkspace(v.Model, g.workspace)
 	var upgrade, failures []string
 	first := ""
@@ -450,32 +593,31 @@ func (v *View) scheduleCatalogNotices(c *n.Context, t *n.Theme, g *schedulePageS
 	}
 	if len(upgrade) > 0 {
 		names := strings.Join(upgrade, "、")
-		n.Row(c.Key("schedule-service-notice")).FillWidth().Shrink(0).Margin(8, 0, 8, 0).Padding(8, 12).Gap(8).
-			AlignItems(n.Start).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+		n.Row().Key("schedule-service-notice").Style(s.Width(s.Fill), s.NoShrink(true), s.Margin(8, 0, 8, 0), s.Padding(8, 12), s.Gap(8), s.Align(s.Start), s.Radius(8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
 			const title = "需更新执行服务"
 			font := n.Font{Family: t.Font, Size: 13, Weight: 500}
-			inlineSymbol(c, workerUpdateIcon, title, font, 14, t.TextMuted).Shrink(0)
-			n.Column(c).Grow(1).MinWidth(0).Children(func() {
-				n.Text(c, title).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20)
-				n.Text(c, names).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).
-					SingleLine().Ellipsis("…").TooltipWhenTruncated(names)
+			inlineSymbol(workerUpdateIcon, title, font, 14, s.Palette.TextMuted).Style(s.NoShrink(true))
+			n.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				n.Text(title).Style(s.FontSize(font.Size), s.FontWeight(s.Weight(font.Weight)), s.FixedLineHeight(20))
+				n.Text(names).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated()
 			})
 			const action = "查看设备"
-			button := control(c.Key("device-settings")).Height(28).PaddingX(8).Shrink(0).AlignSelf(n.Center).Label(action)
+			button := control().Key("schedule-upgrade-action").Style(s.Height(28), s.Padding(0, 8, 0, 8), s.NoShrink(true), s.AlignSelf(s.Center)).Label(action)
 			button.Children(func() {
-				n.Row(c).Gap(4).AlignItems(n.Baseline).Children(func() {
-					n.Text(c, action).FontSize(12).FixedLineHeight(20)
-					inlineSymbol(c, disclosureRight, action, n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, t.TextMuted)
+				n.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
+					n.Text(action).Style(s.FontSize(12), s.FixedLineHeight(20))
+					inlineSymbol(disclosureRight, action, n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, s.Palette.TextMuted)
 				})
 			})
-			if button.Clicked() {
+			button.OnClick(func() {
 				v.deviceSelected, v.deviceTab = first, "settings"
 				v.devices, v.deviceList = true, len(upgrade) > 1
-			}
+				v.Sync()
+			})
 		})
 	}
 	for _, message := range failures {
-		n.Text(c, message).FillWidth().Margin(4, 0, 0, 0).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+		n.Text(message).Style(s.Width(s.Fill), s.Margin(4, 0, 0, 0), s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 	}
 	return loading, len(upgrade) > 0 || len(failures) > 0
 }
@@ -503,7 +645,7 @@ func (v *View) scheduleRows(g *schedulePageState) []domain.Schedule {
 	return tasks
 }
 
-func (v *View) scheduleRow(c *n.Context, t *n.Theme, g *schedulePageState, task domain.Schedule) {
+func (v *View) scheduleRow(t *n.Theme, g *schedulePageState, task domain.Schedule) {
 	source := scheduleRoute(v.Model, task.DeviceID)
 	w, _ := scheduleWorkspace(v.Model, task.WorkspaceID)
 	next := scheduleNext(task, source.online, w.Archived)
@@ -516,30 +658,43 @@ func (v *View) scheduleRow(c *n.Context, t *n.Theme, g *schedulePageState, task 
 		latest = task.Latest.State
 	}
 	key := scheduleIdentity(task)
-	row := control(c.Key(key), 0).FillWidth().Height(44).PaddingX(8).Radius(0).
-		Background(n.Transparent).Label(task.Name)
-	if key == g.selected {
-		row.Background(t.SurfacePressed)
-	}
-	row.BorderWidth(0, 0, .5, 0).BorderColor(t.Border).Children(func() {
-		n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-			n.Text(c, task.Name).Grow(1.55).MinWidth(0).FontSize(13).SingleLine().Ellipsis("…").TooltipWhenTruncated(task.Name)
-			n.Column(c).Grow(1).MinWidth(0).Children(func() {
-				scheduleCell(c, w.Name, v.Model.DeviceName(task.DeviceID), t)
+	row := control(0).Key("schedule-row:"+key.device+":"+key.id).Style(
+		s.Width(s.Fill),
+		s.Height(44),
+		s.Padding(0, 8, 0, 8),
+		s.Radius(0),
+		s.BorderWidth(0, 0, .5, 0),
+		s.BorderColor(s.Palette.Border),
+		s.Background(func() s.Color {
+			v.signals().schedulesRev.Get()
+			if key == g.selected {
+				return s.Palette.SurfacePressed
+			}
+			return s.Transparent
+		}),
+	).Label(task.Name)
+	row.Children(func() {
+		n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			n.Text(task.Name).Style(s.Grow(1.55), s.MinWidth(0), s.FontSize(13), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated()
+			n.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				scheduleCell(w.Name, v.Model.DeviceName(task.DeviceID), t)
 			})
-			n.Column(c).Width(96).Shrink(0).Children(func() { scheduleCell(c, next, nextNote, t) })
-			n.Row(c).Width(68).Shrink(0).AlignItems(n.Center).Children(func() { scheduleStatus(c, t, latest) })
+			n.Column().Style(s.Width(96), s.NoShrink(true)).Children(func() { scheduleCell(next, nextNote, t) })
+			n.Row().Style(s.Width(68), s.NoShrink(true), s.Align(s.Center)).Children(func() { scheduleStatus(t, latest) })
 		})
 	})
-	if row.Clicked() && key != g.selected {
-		g.pick(key)
-		v.loadScheduleDetail(g, task, source)
-	}
+	row.OnClick(func() {
+		if key != g.selected {
+			g.pick(key)
+			v.loadScheduleDetail(g, task, source)
+			v.bump(v.signals().schedulesRev)
+		}
+	})
 }
 
-func scheduleCell(c *n.Context, title, subtitle string, t *n.Theme) {
-	n.Text(c, title).FontSize(12).FixedLineHeight(18).SingleLine().Ellipsis("…").TooltipWhenTruncated(title)
-	n.Text(c, subtitle).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").TooltipWhenTruncated(subtitle)
+func scheduleCell(title, subtitle string, _ *n.Theme) {
+	n.Text(title).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated()
+	n.Text(subtitle).Style(s.FontSize(11), s.FixedLineHeight(16), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).TooltipTruncated()
 }
 
 func scheduleNext(task domain.Schedule, online, archived bool) string {
@@ -592,19 +747,19 @@ func scheduleRuleLabel(rule domain.ScheduleRule) string {
 	return "—"
 }
 
-func scheduleStatus(c *n.Context, t *n.Theme, state domain.ScheduleRunState) {
-	label, glyph, color := "未运行", scheduleMinusIcon, t.TextMuted
+func scheduleStatus(t *n.Theme, state domain.ScheduleRunState) {
+	label, glyph, color := "未运行", scheduleMinusIcon, s.Palette.TextMuted
 	switch state {
 	case domain.ScheduleQueued:
 		label, glyph = "待运行", scheduleClockIcon
 	case domain.ScheduleStarting, domain.ScheduleRunning:
-		label, glyph, color = "执行中", scheduleClockIcon, t.Text
+		label, glyph, color = "执行中", scheduleClockIcon, s.Palette.Text
 	case domain.ScheduleApproval:
 		label, glyph = "待处理", attentionIcon
 	case domain.ScheduleCompleted:
 		label, glyph = "已完成", check
 	case domain.ScheduleFailed:
-		label, glyph, color = "已失败", attentionIcon, t.Danger
+		label, glyph, color = "已失败", attentionIcon, s.Palette.Danger
 	case domain.ScheduleInterrupted:
 		label, glyph = "已停止", schedulePauseIcon
 	case domain.ScheduleMissed:
@@ -612,28 +767,43 @@ func scheduleStatus(c *n.Context, t *n.Theme, state domain.ScheduleRunState) {
 	case domain.ScheduleUnknown:
 		label, glyph = "待核对", attentionIcon
 	}
-	inlineIconText(c, glyph, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, 5, color)
+	inlineIconText(glyph, label, n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, 5, color)
 }
 
-func (v *View) scheduleDeleteDialog(c *n.Context, t *n.Theme, g *schedulePageState, task domain.Schedule) {
-	compactDialog(c.Key("schedule-delete"), t, &g.confirmDelete, 380, func(panel n.Element) {
-		panel.Children(func() {
-			compactDialogContent(c, "删除定时任务？", func() {
-				n.Text(c, "「"+task.Name+"」将停止触发。已创建的会话保留在工作区。").FontSize(13)
+func (v *View) scheduleDeleteDialog(t *n.Theme, g *schedulePageState) {
+	openSig := v.dialogOpenSignal("schedule-delete")
+	n.Effect(func() {
+		v.signals().schedulesRev.Get()
+		openSig.Set(g.confirmDelete)
+	})
+	n.Watch(openSig.Get, func(on, _ bool) {
+		if !on && g.confirmDelete {
+			g.confirmDelete = false
+			v.bump(v.signals().schedulesRev)
+		}
+	})
+	compactDialog(t, openSig, 380, func(panel n.Element) {
+		panel.Key("schedule-delete-dialog").Children(func() {
+			task := g.deleteTarget
+			compactDialogContent("删除定时任务？", func() {
+				n.Text("「" + task.Name + "」将停止触发。已创建的会话保留在工作区。").Style(s.FontSize(13))
 			}, func() {
-				n.Spacer(c).Grow(1)
-				if configurationAction(c, "取消").Clicked() {
+				n.Spacer().Style(s.Grow(1))
+				configurationAction("取消").OnClick(func() {
 					g.confirmDelete = false
-				}
-				if compactDialogPrimary(c, "删除任务").Label("确认删除任务").Clicked() {
+					openSig.Set(false)
+					v.bump(v.signals().schedulesRev)
+				})
+				compactDialogPrimary("删除任务").Label("确认删除任务").OnClick(func() {
 					g.confirmDelete = false
+					openSig.Set(false)
 					v.scheduleCommand(g, scheduleRoute(v.Model, task.DeviceID), "schedule.delete", protocol.ScheduleCommand{ID: task.ID, Revision: task.Revision}, func(_ json.RawMessage) {
 						if cache := g.sources[scheduleRoute(v.Model, task.DeviceID).key]; cache != nil {
 							cache.tasks = slices.DeleteFunc(cache.tasks, func(row domain.Schedule) bool { return row.ID == task.ID })
 						}
 						g.pick(scheduleKey{})
 					})
-				}
+				})
 			})
 		})
 	})

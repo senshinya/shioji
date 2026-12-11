@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"math"
+
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -9,8 +12,7 @@ import (
 type queuedRowDrag struct {
 	session, id, epoch string
 	revision           int64
-	grabY              float32
-	to                 int
+	from, to           int
 	phase              queueDragPhase
 }
 
@@ -31,27 +33,21 @@ func (v *View) editQueued(id string) {
 		m.ResumeQueueEdit(m.SessionID, edit.Revision)
 	} else if err := m.EditQueued(id); err != nil {
 		v.Model.Error = err.Error()
+		v.bump(v.signals().bannerRev)
 		return
 	}
 	v.focusComposer = true
 	if a := v.queueArrival(id); a != nil {
 		a.started = v.frameTime.Add(-queueArrivalDuration)
 	}
+	v.bump(v.signals().queueRev, v.signals().composerRev)
 }
 
-// Preview order stays local until the worker acknowledges the drop. The rows'
-// existing position transitions make room while native Drag follows the pointer.
-func (v *View) previewQueueRows(c *n.Context, list n.Element, q domain.QueueState) []domain.QueueItem {
-	dropped, hasDrop := n.Drop[queuedRowDrag](list)
-	_, y, over := list.PointerPosition()
+// previewQueueRows reflects an in-flight reorder save until the worker replies.
+func (v *View) previewQueueRows(q domain.QueueState) []domain.QueueItem {
 	d := v.queueDrag
-	if d == nil || d.session != q.SessionID || d.epoch != v.Model.ConnectionEpoch || d.revision != q.Revision || d.phase == queueDragArmed {
+	if d == nil || d.session != q.SessionID || d.epoch != v.Model.ConnectionEpoch || d.revision != q.Revision || d.phase != queueDragSaving {
 		return q.Items
-	}
-	if d.phase == queueDragging {
-		if over {
-			d.to = max(0, min(len(q.Items)-1, int((y-d.grabY+16)/32)))
-		}
 	}
 	from := -1
 	for i, item := range q.Items {
@@ -60,22 +56,7 @@ func (v *View) previewQueueRows(c *n.Context, list n.Element, q domain.QueueStat
 			break
 		}
 	}
-	if hasDrop && dropped.id == d.id && dropped.session == q.SessionID && dropped.epoch == v.Model.ConnectionEpoch && dropped.revision == q.Revision && from >= 0 && from != d.to {
-		before := ""
-		index := 0
-		for _, item := range q.Items {
-			if item.ID == d.id {
-				continue
-			}
-			if index == d.to {
-				before = item.ID
-			}
-			index++
-		}
-		d.phase = queueDragSaving
-		v.queueCommand("queue.reorder", protocol.QueueInput{SessionID: q.SessionID, ID: d.id, BeforeID: before, Revision: d.revision})
-	}
-	if from < 0 || from == d.to {
+	if from < 0 || from == d.to || d.to < 0 || d.to >= len(q.Items) {
 		return q.Items
 	}
 	items := append([]domain.QueueItem(nil), q.Items...)
@@ -89,56 +70,142 @@ func (v *View) previewQueueRows(c *n.Context, list n.Element, q domain.QueueStat
 	return items
 }
 
-// Native Drag owns pointer capture, the following copy, cancellation and edge
-// scrolling. Keep the press-time revision even while dispatch temporarily locks.
-func (v *View) queueRowGestures(c *n.Context, row n.Element, q domain.QueueState, item domain.QueueItem) bool {
+func (v *View) queueCanReorder(q domain.QueueState) bool {
 	m := v.Model
-	pressed, dragging := row.Pressed(), row.Dragging()
-	d := v.queueDrag
-	if d != nil && d.session == q.SessionID && d.id == item.ID && d.phase != queueDragSaving && (d.phase == queueDragging) != dragging {
-		d.phase = queueDragArmed
-		if dragging {
-			d.phase = queueDragging
-		}
-		c.AnimationFrame()
+	if !m.Connected || v.pendingQueueCommand(q.SessionID) != nil || m.ActiveQueueEdit(q.SessionID).ID != "" || len(q.Items) <= 1 {
+		return false
 	}
-	unlocked := m.Connected && v.pendingQueueCommand(q.SessionID) == nil && m.ActiveQueueEdit(q.SessionID).ID == ""
-	if row.DoubleClicked() && unlocked && !m.HasPendingInput() && !item.State.Reserved() {
-		v.editQueued(item.ID)
-	}
-	reorder := unlocked && len(q.Items) > 1
 	for _, queued := range q.Items {
 		if queued.State.Reserved() {
-			reorder = false
+			return false
 		}
 	}
-	if !reorder {
-		if d != nil && d.session == q.SessionID && d.id == item.ID && (pressed || dragging) {
-			row.Drag(*d)
-		}
-		if dragging {
-			row.Opacity(0).Cursor(n.CursorGrabbing)
-		}
-		return pressed || dragging
-	}
-	payload := queuedRowDrag{session: q.SessionID, id: item.ID, epoch: m.ConnectionEpoch, revision: q.Revision}
-	if pressed && v.queueDrag == nil {
-		_, payload.grabY, _ = row.PointerPosition()
-		for i, queued := range q.Items {
-			if queued.ID == item.ID {
-				payload.to = i
-				break
+	return true
+}
+
+// queueRowGestures attaches double-click edit and vertical Draggable reorder
+// gestures to a retained queue row element.
+func (v *View) queueRowGestures(
+	row n.Element,
+	itemID string,
+	currentQueue func() domain.QueueState,
+	currentIndex func() int,
+	dragPreview *n.Signal[int],
+) *n.Signal[bool] {
+	offsetSig := n.NewSignal(n.Point{})
+	draggingSig := n.NewSignal(false)
+
+	row.OnPointer(func(ev n.PointerEvent) {
+		if ev.Kind == n.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
+			q := currentQueue()
+			m := v.Model
+			unlocked := m.Connected && v.pendingQueueCommand(q.SessionID) == nil && m.ActiveQueueEdit(q.SessionID).ID == ""
+			if item, ok := queueItem(q, itemID); ok && unlocked && !m.HasPendingInput() && !item.State.Reserved() {
+				v.editQueued(item.ID)
 			}
 		}
-		v.queueDrag = &payload
-	}
-	d = v.queueDrag
-	if d != nil && d.session == q.SessionID && d.id == item.ID {
-		payload = *d
-	}
-	row.Drag(payload).Cursor(n.CursorGrab)
-	if dragging {
-		row.Opacity(0).Cursor(n.CursorGrabbing)
-	}
-	return pressed || dragging
+	})
+
+	row.Draggable(offsetSig, n.DraggableOptions{
+		Axis:     s.Vertical,
+		Dragging: draggingSig,
+		Snap:     func(n.Point) n.Point { return n.Point{} },
+		OnDragEnd: func(n.Point) {
+			d := v.queueDrag
+			q := currentQueue()
+			if d == nil || d.id != itemID || d.session != q.SessionID || d.epoch != v.Model.ConnectionEpoch || d.revision != q.Revision {
+				if d != nil && d.id == itemID && d.phase != queueDragSaving {
+					v.queueDrag = nil
+					dragPreview.Set(-1)
+				}
+				return
+			}
+			if d.from == d.to || d.to < 0 || d.to >= len(q.Items) {
+				v.queueDrag = nil
+				dragPreview.Set(-1)
+				v.bump(v.signals().queueRev)
+				return
+			}
+			before := ""
+			index := 0
+			for _, item := range q.Items {
+				if item.ID == d.id {
+					continue
+				}
+				if index == d.to {
+					before = item.ID
+				}
+				index++
+			}
+			d.phase = queueDragSaving
+			dragPreview.Set(-1)
+			v.queueCommand("queue.reorder", protocol.QueueInput{SessionID: q.SessionID, ID: d.id, BeforeID: before, Revision: d.revision})
+			v.bump(v.signals().queueRev)
+		},
+	})
+
+	n.Watch(draggingSig.Get, func(dragging, was bool) {
+		if dragging && !was {
+			q := currentQueue()
+			if !v.queueCanReorder(q) {
+				offsetSig.Set(n.Point{})
+				return
+			}
+			from := currentIndex()
+			if from < 0 {
+				return
+			}
+			v.queueDrag = &queuedRowDrag{
+				session:  q.SessionID,
+				id:       itemID,
+				epoch:    v.Model.ConnectionEpoch,
+				revision: q.Revision,
+				from:     from,
+				to:       from,
+				phase:    queueDragging,
+			}
+			dragPreview.Set(from)
+		} else if !dragging && was {
+			if d := v.queueDrag; d != nil && d.id == itemID && d.phase == queueDragging {
+				v.queueDrag = nil
+				dragPreview.Set(-1)
+			}
+		}
+	})
+
+	n.Watch(offsetSig.Get, func(pt, _ n.Point) {
+		d := v.queueDrag
+		if d == nil || d.id != itemID || d.phase != queueDragging {
+			return
+		}
+		q := currentQueue()
+		if len(q.Items) <= 1 || !v.queueCanReorder(q) {
+			return
+		}
+		to := max(0, min(len(q.Items)-1, d.from+int(math.Round(float64(pt.Y)/32))))
+		if to != d.to {
+			d.to = to
+			dragPreview.Set(to)
+		}
+	})
+
+	row.Style(
+		s.Cursor(func() s.CursorShape {
+			if draggingSig.Get() {
+				return s.CursorGrabbing
+			}
+			if v.queueCanReorder(currentQueue()) {
+				return s.CursorGrab
+			}
+			return s.CursorDefault
+		}),
+		s.ZIndex(func() int {
+			if draggingSig.Get() {
+				return 10
+			}
+			return 0
+		}),
+	)
+
+	return draggingSig
 }

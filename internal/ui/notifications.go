@@ -48,12 +48,9 @@ func (v *View) pumpUpdates() {
 drained:
 	v.syncArchivePolicies()
 	v.readVisibleCompletedReplies()
-	if updated && v.settings != nil {
-		v.settings.services.Invalidate()
-	}
-	if updated && v.remoteTerminal != nil {
-		v.remoteTerminal.Invalidate()
-	}
+	// Sync reconciles only the reactive signals whose slice changed and only
+	// wakes Settings or RemoteTerminal when their relevant data changed.
+	v.Sync()
 	if v.nativeWindow != nil && !v.nativeWindow.IsDestroyed() {
 		v.deliverNotifications()
 	}
@@ -141,7 +138,7 @@ func (v *View) deliverNotifications() {
 			}
 			v.nativeWindow.Show()
 			v.nativeWindow.Focus()
-			v.nativeWindow.Invalidate()
+			v.Sync()
 			note.Close()
 		})
 		go func() {

@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -18,44 +19,84 @@ const (
 	dialogBackdropOpacity       = .16
 )
 
-func dialogSurface(panel n.Element, t *n.Theme) n.Element {
-	return panel.Radius(compactDialogRadius).Background(raised(t)).Border(compactDialogBorder, t.Border).
-		Shadow(0, 8, 28, 0, n.RGBA(0, 0, 0, dialogBackdropOpacity))
+var (
+	dialogSurfaceStyle = s.Of(
+		s.Radius(compactDialogRadius),
+		s.Background(colorRaised),
+		s.BorderWidth(compactDialogBorder),
+		s.BorderColor(s.Palette.Border),
+		s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, dialogBackdropOpacity)}),
+	)
+	dialogBackdropStyle = s.Of(
+		s.Background(s.RGBA(0, 0, 0, dialogBackdropOpacity)),
+		fadeStyle(180*time.Millisecond),
+	)
+)
+
+func dialogSurface(panel n.Element, _ *n.Theme) n.Element {
+	return panel.Style(dialogSurfaceStyle)
 }
 
-func compactDialog(c *n.Context, t *n.Theme, open *bool, width float32, build func(n.Element)) n.Element {
-	panel := n.DialogBase(c, open, func(backdrop, panel n.Element) {
-		w, h := c.Size()
-		backdrop.Background(n.RGBA(0, 0, 0, dialogBackdropOpacity)).Transition(fadeMotion(c, 180*time.Millisecond))
-		dialogSurface(panel, t).Width(min(width, w-2*compactDialogWindowInset)).MaxHeight(h - 2*compactDialogWindowInset).
-			Padding(configurationDialogInset).Clip().Transition(popupMotion(c))
+func compactDialog(t *n.Theme, open *n.Signal[bool], width float32, build func(n.Element)) {
+	c := n.Current()
+	trackPopupOpen(open)
+	n.DialogBase(open, func(backdrop, panel n.Element) {
+		size := c.Size()
+		backdrop.Style(dialogBackdropStyle)
+		dialogSurface(panel, t).Style(
+			s.Width(func() s.Length { return s.Px(min(width, max(0, size.Get().Width-2*compactDialogWindowInset))) }),
+			s.MaxHeight(func() s.Length { return s.Px(max(0, size.Get().Height-2*compactDialogWindowInset)) }),
+			s.Padding(configurationDialogInset),
+			s.Overflow(s.Clip),
+			popupMotionStyle(),
+		)
 		build(panel)
 	})
-	if open != nil && *open {
-		notePopupOpen(c)
-	}
-	return panel
 }
 
-func compactDialogContent(c *n.Context, title string, body, footer func()) n.Element {
-	_, h := c.Size()
+func compactDialogContent(title string, body, footer func()) n.Element {
+	size := n.Current().Size()
 	reserved := float32(2*compactDialogWindowInset + compactDialogVerticalChrome + compactDialogTitleHeight +
 		compactDialogTitleGap + compactDialogFooterGap + configurationControlHeight)
-	return n.Column(c).FillWidth().Shrink(0).Children(func() {
-		n.Text(c, title).FillWidth().MinWidth(0).FontSize(configurationSectionSize).FontWeight(500).
-			FixedLineHeight(compactDialogTitleHeight).Height(compactDialogTitleHeight).
-			SingleLine().Ellipsis("…").TooltipWhenTruncated(title).Margin(0, 0, compactDialogTitleGap, 0)
-		n.Scroll(c.Key("dialog-body")).FillWidth().MaxHeight(max(0, h-reserved)).Children(body)
-		n.Row(c.Key("dialog-footer")).FillWidth().Height(configurationControlHeight).AlignItems(n.Center).
-			Gap(compactDialogButtonGap).Margin(compactDialogFooterGap, 0, 0, 0).Children(footer)
+	return n.Column().Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
+		n.Text(title).Style(
+			s.Width(s.Fill),
+			s.MinWidth(0),
+			s.FontSize(configurationSectionSize),
+			s.FontWeight(500),
+			s.FixedLineHeight(compactDialogTitleHeight),
+			s.Height(compactDialogTitleHeight),
+			s.SingleLine(true),
+			s.Ellipsis("…"),
+			s.Margin(0, 0, compactDialogTitleGap, 0),
+		).TooltipTruncated()
+		n.ScrollView().Key("dialog-body").Style(
+			s.Width(s.Fill),
+			s.MaxHeight(func() s.Length { return s.Px(max(0, size.Get().Height-reserved)) }),
+		).Children(body)
+		n.Row().Key("dialog-footer").Style(
+			s.Width(s.Fill),
+			s.Height(configurationControlHeight),
+			s.Align(s.Center),
+			s.Gap(compactDialogButtonGap),
+			s.Margin(compactDialogFooterGap, 0, 0, 0),
+		).Children(footer)
 	})
 }
 
-func compactDialogPrimary(c *n.Context, label string) n.Element {
-	return controlFeedback(c, n.PrimaryButton(c, label).Height(configurationControlHeight).
-		PaddingX(12).Radius(6).FontSize(configurationValueSize), 6, true)
+func compactDialogPrimary(label string) n.Element {
+	return controlFeedback(
+		n.PrimaryButton(label).Style(
+			s.Height(configurationControlHeight),
+			s.Padding(0, 12),
+			s.Radius(6),
+			s.FontSize(configurationValueSize),
+		),
+		6,
+		true,
+	)
 }
 
-func compactDialogLeadingAction(c *n.Context, label string) n.Element {
-	return configurationAction(c, label).MarginStart(-configurationHoverInset)
+func compactDialogLeadingAction(label string) n.Element {
+	return configurationAction(label).Style(s.MarginStart(-configurationHoverInset))
 }

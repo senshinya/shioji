@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -107,7 +108,8 @@ func (v *View) refreshAllQuotas(force bool, now time.Time) {
 
 // syncQuotaScheduler runs scheduled polls and countdown refreshes strictly while
 // the window is visible and the left-sidebar quota drawer is open.
-func (v *View) syncQuotaScheduler(c *n.Context) {
+func (v *View) syncQuotaScheduler() {
+	c := n.Current()
 	s := v.quickUI()
 	pm := v.persistenceModel()
 	prefs := pm.QuotaPanel.Normalized()
@@ -169,23 +171,24 @@ func (v *View) syncQuotaScheduler(c *n.Context) {
 			s.quotaTimer.Stop()
 		}
 		s.quotaTimerAt = targetAt
-		invalidate := c.Services().Invalidate
 		s.quotaTimer = time.AfterFunc(nextDelay, func() {
-			invalidate()
+			v.post(func() {
+				v.bump(v.signals().quotaRev)
+			})
 		})
 	}
 }
 
-func (v *View) trackQuickQuotaHeight(c *n.Context, content n.Element, precedingHeight float32) {
+func (v *View) trackQuickQuotaHeight(content n.Element, precedingHeight float32) {
 	s := v.quickUI()
-	invalidate := c.Services().Invalidate
+	sig := v.signals()
 	// Measure the natural content inside the scrollport. The quick panel owns
 	// the height animation and caps the viewport when the content is taller.
-	content.Shrink(0).DrawOver(func(_ *n.Painter, bounds n.Rect) {
+	content.Style(style.Shrink(0)).DrawOver(func(_ *n.Painter, bounds n.Rect) {
 		height := quickPanelHeaderHeight + precedingHeight + bounds.H
 		if s.selected == "quota" && s.quotaHeight != height {
 			s.quotaHeight = height
-			invalidate()
+			v.bump(sig.quotaRev, sig.sidebarRev)
 		}
 	})
 }
@@ -222,267 +225,396 @@ func (v *View) quickQuotaHeadingStatus(now time.Time) string {
 	return ""
 }
 
-func (v *View) quickQuota(c *n.Context, t *n.Theme) {
+func (v *View) quickQuota(t *n.Theme) {
 	s := v.quickUI()
-	pm := v.persistenceModel()
-	prefs := pm.QuotaPanel.Normalized()
-	if s.quotaPickerOpen {
-		v.quickQuotaPicker(c, t, pm, prefs)
-		return
-	}
-	if len(prefs.Targets) == 0 {
-		v.quickQuotaEmpty(c, t)
-		return
-	}
+	sig := v.signals()
 
-	profiles := make([]app.QuotaProfileDescriptor, len(prefs.Targets))
-	for i, target := range prefs.Targets {
-		profiles[i] = pm.ResolveQuotaProfile(target)
-	}
-	tabLabels := app.QuotaTabLabels(profiles)
-
-	type quotaTab struct {
-		key     string
-		label   string
-		profile *app.QuotaProfileDescriptor
-	}
-	var tabs []quotaTab
-	if len(profiles) >= 2 {
-		tabs = append(tabs, quotaTab{key: "all", label: fmt.Sprintf("全部 %d", len(profiles))})
-	}
-	for i := range profiles {
-		p := profiles[i]
-		tabs = append(tabs, quotaTab{key: p.Target.Key(), label: tabLabels[i], profile: &p})
-	}
-
-	activeTab := prefs.ActiveTab
-	if len(profiles) == 1 {
-		activeTab = profiles[0].Target.Key()
-	} else if activeTab == "" {
-		activeTab = "all"
-	}
-	activeIdx := 0
-	found := false
-	for i, tab := range tabs {
-		if tab.key == activeTab {
-			activeIdx = i
-			found = true
-			break
+	type quotaMode uint8
+	const (
+		quotaModeEmpty quotaMode = iota
+		quotaModePicker
+		quotaModeContent
+	)
+	modeOf := func() quotaMode {
+		_ = sig.quotaRev.Get()
+		if s.quotaPickerSig.Get() || s.quotaPickerOpen {
+			return quotaModePicker
 		}
-	}
-	if !found && len(tabs) > 0 {
-		activeTab = tabs[0].key
-		activeIdx = 0
+		if len(v.persistenceModel().QuotaPanel.Normalized().Targets) == 0 {
+			return quotaModeEmpty
+		}
+		return quotaModeContent
 	}
 
-	body := n.Column(c.Key("quota-body")).Grow(1).FillWidth().MinHeight(0)
-	if s.selected == "quota" && len(tabs) >= 2 {
-		if body.Shortcut(0, n.KeyLeft) && activeIdx > 0 {
-			next := tabs[activeIdx-1].key
-			pm.SetQuotaActiveTab(next)
+	n.DynamicOn(modeOf, func(mode quotaMode) {
+		pm := v.persistenceModel()
+		switch mode {
+		case quotaModePicker:
+			v.quickQuotaPicker(t, pm)
+			return
+		case quotaModeEmpty:
+			v.quickQuotaEmpty(t)
+			return
+		}
+
+		type quotaTab struct {
+			key     string
+			label   string
+			profile *app.QuotaProfileDescriptor
+		}
+		buildTabs := func() ([]app.QuotaProfileDescriptor, []string, []quotaTab, string, int) {
+			prefs := pm.QuotaPanel.Normalized()
+			profiles := make([]app.QuotaProfileDescriptor, len(prefs.Targets))
+			for i, target := range prefs.Targets {
+				profiles[i] = pm.ResolveQuotaProfile(target)
+			}
+			tabLabels := app.QuotaTabLabels(profiles)
+			var tabs []quotaTab
+			if len(profiles) >= 2 {
+				tabs = append(tabs, quotaTab{key: "all", label: fmt.Sprintf("全部 %d", len(profiles))})
+			}
+			for i := range profiles {
+				p := profiles[i]
+				tabs = append(tabs, quotaTab{key: p.Target.Key(), label: tabLabels[i], profile: &p})
+			}
+			activeTab := prefs.ActiveTab
+			if len(profiles) == 1 {
+				activeTab = profiles[0].Target.Key()
+			} else if activeTab == "" {
+				activeTab = "all"
+			}
+			activeIdx := 0
+			found := false
+			for i, tab := range tabs {
+				if tab.key == activeTab {
+					activeIdx = i
+					found = true
+					break
+				}
+			}
+			if !found && len(tabs) > 0 {
+				activeTab = tabs[0].key
+				activeIdx = 0
+			}
+			return profiles, tabLabels, tabs, activeTab, activeIdx
+		}
+
+		_, _, initTabs, initActiveTab, initActiveIdx := buildTabs()
+		idxSig := n.NewSignal(initActiveIdx)
+		activeTabSig := n.NewSignal(initActiveTab)
+
+		n.Watch(sig.quotaRev.Get, func(_, _ uint64) {
+			_, _, _, tab, idx := buildTabs()
+			activeTabSig.Set(tab)
+			idxSig.Set(idx)
+		})
+
+		selectTab := func(nextKey string, nextIdx int) {
+			pm.SetQuotaActiveTab(nextKey)
 			v.saveQuotaState()
-			activeTab, activeIdx = next, activeIdx-1
+			s.quotaLastTab = nextKey
+			activeTabSig.Set(nextKey)
+			idxSig.Set(nextIdx)
+			v.bump(sig.quotaRev)
 		}
-		if body.Shortcut(0, n.KeyRight) && activeIdx+1 < len(tabs) {
-			next := tabs[activeIdx+1].key
-			pm.SetQuotaActiveTab(next)
-			v.saveQuotaState()
-			activeTab, activeIdx = next, activeIdx+1
+
+		body := n.Column().Key("quota-body").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+		body.OnShortcut(0, n.KeyLeft, func() {
+			if s.selected != "quota" {
+				return
+			}
+			_, _, tabs, _, idx := buildTabs()
+			if len(tabs) >= 2 && idx > 0 {
+				selectTab(tabs[idx-1].key, idx-1)
+			}
+		})
+		body.OnShortcut(0, n.KeyRight, func() {
+			if s.selected != "quota" {
+				return
+			}
+			_, _, tabs, _, idx := buildTabs()
+			if len(tabs) >= 2 && idx+1 < len(tabs) {
+				selectTab(tabs[idx+1].key, idx+1)
+			}
+		})
+
+		tabSignature := func() string {
+			_ = sig.quotaRev.Get()
+			_ = sig.devicesRev.Get()
+			_, _, tabs, _, _ := buildTabs()
+			var b strings.Builder
+			for _, tab := range tabs {
+				b.WriteString(tab.key)
+				b.WriteByte('=')
+				b.WriteString(tab.label)
+				b.WriteByte(';')
+			}
+			return b.String()
 		}
-	}
 
-	tabChanged := s.quotaLastTab != activeTab
-	s.quotaLastTab = activeTab
-
-	body.Children(func() {
-		tabHeight := float32(0)
-		if len(tabs) >= 2 {
-			tabHeight = quickQuotaTabHeight
-			// Tight bottom spacing (4px) keeps tabs visually anchored to the content below,
-			// with zero divider lines for a calm borderless sidebar aesthetic.
-			scroller := n.ScrollHorizontal(c.Key("quota-tab-scroll")).TrackScroll(&s.quotaTabs).Scrollbars(false).FillWidth().Shrink(0).Height(tabHeight).Label("额度 Profile 切换栏")
-			scroller.Children(func() {
-				idx := activeIdx
-				parts := n.TabsBase(c.Key("quota-tabs"), &idx, len(tabs))
-				list := parts.List.Height(24).Padding(0, 12).Gap(4).AlignItems(n.Center)
-				list.Children(func() {
-					for i, tab := range tabs {
-						selected := i == activeIdx
-						el := parts.Tab(i).Height(22).Padding(0, 8).Radius(6).Shrink(0).Label(tab.label)
-						if selected {
-							el.Background(t.SurfacePressed).TextColor(t.Text)
-						} else {
-							el.TextColor(t.TextMuted)
-							controlFeedback(c, el, 6)
-						}
-						if selected && tabChanged {
-							el.ScrollIntoView(n.ScrollIntoViewOptions{Inline: n.ScrollNearest, Animation: &n.Smooth})
-						}
-						el.Children(func() {
-							n.Row(c).Gap(5).AlignItems(n.Center).Children(func() {
-								if !selected && tab.profile != nil {
-									if sev := pm.TargetSeverity(*tab.profile); sev != app.QuotaSeverityNone {
-										n.Box(c).Size(5, 5).Radius(3).Background(quotaSeverityColor(t, sev)).Role(n.RoleNone)
+		body.Children(func() {
+			tabHeightOf := func() float32 {
+				_ = sig.quotaRev.Get()
+				if len(pm.QuotaPanel.Normalized().Targets) >= 2 {
+					return quickQuotaTabHeight
+				}
+				return 0
+			}
+			n.Show(func() bool { return tabHeightOf() > 0 }, func() {
+				scroller := n.ScrollView().Style(
+					style.Direction(style.Horizontal),
+					style.Overflow(style.ScrollX),
+					style.Width(style.Fill),
+					style.NoShrink(true),
+					style.Height(quickQuotaTabHeight),
+				).Key("quota-tab-scroll").TrackScroll(s.quotaTabs).Scrollbars(false).Label("额度 Profile 切换栏")
+				scroller.Children(func() {
+					n.DynamicOn(tabSignature, func(_ string) {
+						_, _, tabs, _, _ := buildTabs()
+						parts := n.TabsBase(idxSig)
+						list := parts.List.Key("quota-tabs").Style(style.Height(24), style.Padding(0, 12), style.Gap(4), style.Align(style.Center))
+						list.OnChange(func() {
+							idx := idxSig.Peek()
+							if idx >= 0 && idx < len(tabs) {
+								selectTab(tabs[idx].key, idx)
+							}
+						})
+						list.Children(func() {
+							for i, tab := range tabs {
+								i, tab := i, tab
+								isSelected := func() bool { return idxSig.Get() == i }
+								var el n.Element
+								el = parts.Tab().Ref(&el).Style(
+									style.Height(22),
+									style.Padding(0, 8),
+									style.Radius(6),
+									style.Shrink(0),
+									style.Background(func() style.Color {
+										if isSelected() {
+											return style.Palette.SurfacePressed
+										}
+										return style.Transparent
+									}),
+									style.TextColor(func() style.Color {
+										if isSelected() {
+											return style.Palette.Text
+										}
+										return style.Palette.TextMuted
+									}),
+									style.Hover(style.Background(colorControlHover)),
+									controlTransition,
+								).Label(tab.label)
+								n.Watch(isSelected, func(sel, was bool) {
+									if sel && !was && el.Valid() {
+										el.ScrollIntoView(n.ScrollIntoViewOptions{Animation: &n.Smooth})
 									}
+								})
+								el.Children(func() {
+									n.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+										if tab.profile != nil {
+											prof := *tab.profile
+											sevOf := func() app.QuotaSeverity {
+												_ = sig.quotaRev.Get()
+												return pm.TargetSeverity(prof)
+											}
+											n.Show(func() bool { return !isSelected() && sevOf() != app.QuotaSeverityNone }, func() {
+												n.Box().Style(
+													style.Width(5),
+													style.Height(5),
+													style.Radius(3),
+													style.Background(func() style.Color { return quotaSeverityToken(sevOf()) }),
+												).Role(n.RoleNone)
+											})
+										}
+										n.Text(tab.label).Style(
+											style.FontSize(11),
+											style.FontWeight(func() style.Weight {
+												if isSelected() {
+													return 500
+												}
+												return 400
+											}),
+											style.FixedLineHeight(16),
+											style.SingleLine(true),
+										)
+									})
+								})
+							}
+						})
+					})
+				})
+			})
+
+			_ = initTabs
+			configurationTabPanel(func() (string, int) {
+				return activeTabSig.Get(), idxSig.Get()
+			}, configurationPanelFill, func(tabKey string) {
+				n.ScrollView().Key("quota-content-scroll").TrackScroll(s.quotaScroll).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+					n.DynamicOn(func() uint64 { return sig.quotaRev.Get() + sig.devicesRev.Get() }, func(_ uint64) {
+						profiles, tabLabels, tabs, _, _ := buildTabs()
+						tabH := float32(0)
+						if len(tabs) >= 2 {
+							tabH = quickQuotaTabHeight
+						}
+						if tabKey == "all" && len(profiles) >= 2 {
+							v.quickQuotaAllTab(t, pm, profiles, tabLabels, tabH)
+							return
+						}
+						var current app.QuotaProfileDescriptor
+						found := false
+						for _, tab := range tabs {
+							if tab.key == tabKey && tab.profile != nil {
+								current = *tab.profile
+								found = true
+								break
+							}
+						}
+						if !found && len(profiles) > 0 {
+							current = profiles[0]
+						}
+						v.quickQuotaProfileDetail(t, pm, current, tabH)
+					})
+				})
+			}, false)
+		})
+	})
+}
+
+func (v *View) quickQuotaEmpty(t *n.Theme) {
+	content := n.Column().Key("quota-empty").Style(style.Width(style.Fill), style.Padding(12, 12, quickQuotaBottomInset, 12), style.Gap(10), style.Align(style.Center))
+	v.trackQuickQuotaHeight(content, 0)
+	content.Children(func() {
+		n.Icon(quickQuotaIcon).Style(style.Width(24), style.Height(24), style.TextColor(style.Palette.TextMuted)).IgnoreInput(true).Role(n.RoleNone)
+		btn := control(6).Style(style.Height(28), style.Padding(0, 12), style.Radius(6), style.Background(style.Palette.SurfacePressed)).Label("选择 Profile")
+		btn.Children(func() {
+			n.Text("选择 Profile").Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text))
+		})
+		btn.OnClick(func() {
+			qs := v.quickUI()
+			qs.quotaPickerOpen = true
+			qs.quotaPickerSig.Set(true)
+			v.bump(v.signals().quotaRev)
+		})
+	})
+}
+
+func (v *View) quickQuotaPicker(t *n.Theme, pm *app.Model) {
+	c := n.Current()
+	s := v.quickUI()
+	sig := v.signals()
+	const noteLineHeight, noteBottomInset = 16, 6
+	n.Column().Key("quota-picker").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+		n.Text("配置仅保存在本机，不同步到其他设备").Style(style.FontSize(11), style.FixedLineHeight(noteLineHeight), style.TextColor(style.Palette.TextMuted), style.Padding(0, 12, noteBottomInset, 12), style.NoShrink(true))
+		n.ScrollView().Key("quota-picker-scroll").TrackScroll(s.quotaPickerList).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Label("可选择的额度 Profile 列表").Children(func() {
+			content := n.Column().Style(style.Width(style.Fill), style.Padding(0, 8, quickQuotaBottomInset, 8), style.Gap(6))
+			v.trackQuickQuotaHeight(content, noteLineHeight+noteBottomInset)
+			content.Children(func() {
+				n.DynamicOn(func() uint64 { return sig.quotaRev.Get() + sig.devicesRev.Get() }, func(_ uint64) {
+					prefs := pm.QuotaPanel.Normalized()
+					catalog := pm.QuotaCatalog()
+					for _, dev := range catalog {
+						dev := dev
+						n.Column().Key("dev:"+dev.ConnectionID).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+							n.Row().Style(style.Height(22), style.Width(style.Fill), style.Padding(0, 4), style.Gap(6), style.Align(style.Center)).Children(func() {
+								dotColor := style.Palette.TextMuted
+								if dev.Connected {
+									dotColor = style.Palette.Success
 								}
-								weight := 400
-								if selected {
-									weight = 500
+								n.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(dotColor)).Role(n.RoleNone)
+								n.Text(dev.DeviceName).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1))
+								if !dev.Connected {
+									n.Text("离线").Style(style.FontSize(10), style.FixedLineHeight(14), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+								} else if !dev.WorkerSupport {
+									n.Text("需升级").Style(style.FontSize(10), style.FixedLineHeight(14), style.TextColor(style.Palette.Warning), style.NoShrink(true))
 								}
-								n.Text(c, tab.label).FontSize(11).FontWeight(weight).FixedLineHeight(16).SingleLine()
 							})
+							if len(dev.Profiles) == 0 {
+								msg := "暂无支持的 Profile"
+								if !dev.Connected {
+									msg = "设备离线，连接后可发现 Profile"
+								}
+								n.Text(msg).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.Padding(2, 16, 4, 16))
+								return
+							}
+							for _, p := range dev.Profiles {
+								p := p
+								checked := prefs.Has(p.Target)
+								bg := style.Transparent
+								if checked {
+									bg = style.Palette.SurfaceHover
+								}
+								row := control(6).Key(p.Target.Key()).Style(style.Width(style.Fill), style.Height(32), style.Padding(0, 8), style.Background(bg)).Label("选择 " + p.Label + "（" + dev.DeviceName + "）").Selected(checked)
+								row.Children(func() {
+									n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+										box := n.Row().Style(style.Width(14), style.Height(14), style.Radius(3), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
+										if checked {
+											box.Style(style.Background(style.Palette.Accent))
+											box.Children(func() {
+												n.Icon(check).Style(style.Width(10), style.Height(10), style.TextColor(style.Palette.AccentText)).Role(n.RoleNone)
+											})
+										} else {
+											box.Style(style.BorderWidth(1), style.BorderColor(style.Palette.Border))
+										}
+										renderColoredHarnessIcon(t, quotaHarnessDescriptor(p).Icon, 16)
+										n.Text(p.Label).Style(style.FontSize(12), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
+										if tag := quotaKindTag(p.Kind); tag != "" {
+											n.Text(tag).Style(style.FontSize(10), style.FixedLineHeight(14), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+										}
+									})
+								})
+								row.OnClick(func() {
+									added := pm.ToggleQuotaTarget(p.Target)
+									v.saveQuotaState()
+									if added && p.Connected && !p.WorkerLegacy && v.Controller != nil {
+										v.fetchQuotaTarget(p, false, c.Now())
+									}
+									v.bump(sig.quotaRev)
+								})
+							}
 						})
 					}
 				})
-				if list.Changed() && idx >= 0 && idx < len(tabs) {
-					next := tabs[idx].key
-					pm.SetQuotaActiveTab(next)
-					v.saveQuotaState()
-					activeTab, activeIdx = next, idx
-				}
-			})
-		}
-
-		// Directional left/right slide transition between tabs.
-		configurationTabPanel(c.Key("quota-tab-panel"), activeTab, activeIdx, configurationPanelFill, func() {
-			n.Scroll(c.Key("quota-content-scroll")).TrackScroll(&s.quotaScroll).Grow(1).FillWidth().MinHeight(0).Children(func() {
-				if activeTab == "all" && len(profiles) >= 2 {
-					v.quickQuotaAllTab(c, t, pm, profiles, tabLabels, tabHeight)
-					return
-				}
-				var current app.QuotaProfileDescriptor
-				if activeIdx >= 0 && activeIdx < len(tabs) && tabs[activeIdx].profile != nil {
-					current = *tabs[activeIdx].profile
-				} else {
-					current = profiles[0]
-				}
-				v.quickQuotaProfileDetail(c, t, pm, current, tabHeight)
-			})
-		}, false)
-	})
-}
-
-func (v *View) quickQuotaEmpty(c *n.Context, t *n.Theme) {
-	content := n.Column(c.Key("quota-empty")).FillWidth().Padding(12, 12, quickQuotaBottomInset, 12).Gap(10).AlignItems(n.Center)
-	v.trackQuickQuotaHeight(c, content, 0)
-	content.Children(func() {
-		n.Icon(c, quickQuotaIcon).Size(24, 24).TextColor(t.TextMuted).IgnoreInput(true).Role(n.RoleNone)
-		btn := control(c.Key("quota-open-picker"), 6).Height(28).Padding(0, 12).Radius(6).Background(t.SurfacePressed).Label("选择 Profile")
-		btn.Children(func() {
-			n.Text(c, "选择 Profile").FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text)
-		})
-		if btn.Clicked() {
-			v.quickUI().quotaPickerOpen = true
-		}
-	})
-}
-
-func (v *View) quickQuotaPicker(c *n.Context, t *n.Theme, pm *app.Model, prefs app.QuotaPanelPreferences) {
-	s := v.quickUI()
-	catalog := pm.QuotaCatalog()
-	const noteLineHeight, noteBottomInset = 16, 6
-	n.Column(c.Key("quota-picker")).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		n.Text(c, "配置仅保存在本机，不同步到其他设备").FontSize(11).FixedLineHeight(noteLineHeight).TextColor(t.TextMuted).Padding(0, 12, noteBottomInset, 12).Shrink(0)
-		n.Scroll(c.Key("quota-picker-scroll")).TrackScroll(&s.quotaPickerList).Grow(1).FillWidth().MinHeight(0).Label("可选择的额度 Profile 列表").Children(func() {
-			content := n.Column(c).FillWidth().Padding(0, 8, quickQuotaBottomInset, 8).Gap(6)
-			v.trackQuickQuotaHeight(c, content, noteLineHeight+noteBottomInset)
-			content.Children(func() {
-				for _, dev := range catalog {
-					n.Column(c.Key("dev:" + dev.ConnectionID)).FillWidth().Gap(2).Children(func() {
-						n.Row(c).Height(22).FillWidth().Padding(0, 4).Gap(6).AlignItems(n.Center).Children(func() {
-							dotColor := t.TextMuted
-							if dev.Connected {
-								dotColor = t.Success
-							}
-							n.Box(c).Size(5, 5).Radius(3).Background(dotColor).Role(n.RoleNone)
-							n.Text(c, dev.DeviceName).FontSize(11).FontWeight(500).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-							if !dev.Connected {
-								n.Text(c, "离线").FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted).Shrink(0)
-							} else if !dev.WorkerSupport {
-								n.Text(c, "需升级").FontSize(10).FixedLineHeight(14).TextColor(t.Warning).Shrink(0)
-							}
-						})
-						if len(dev.Profiles) == 0 {
-							msg := "暂无支持的 Profile"
-							if !dev.Connected {
-								msg = "设备离线，连接后可发现 Profile"
-							}
-							n.Text(c, msg).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Padding(2, 16, 4, 16)
-							return
-						}
-						for _, p := range dev.Profiles {
-							checked := prefs.Has(p.Target)
-							row := control(c.Key("pick:"+p.Target.Key()), 6).FillWidth().Height(32).Padding(0, 8).Label("选择 " + p.Label + "（" + dev.DeviceName + "）").Selected(checked)
-							if checked {
-								row.Background(t.SurfaceHover)
-							}
-							row.Children(func() {
-								n.Row(c).FillWidth().Gap(8).AlignItems(n.Center).Children(func() {
-									box := n.Row(c).Size(14, 14).Radius(3).AlignItems(n.Center).Justify(n.Center).Shrink(0)
-									if checked {
-										box.Background(t.Accent)
-										box.Children(func() {
-											n.Icon(c, check).Size(10, 10).TextColor(t.AccentText).Role(n.RoleNone)
-										})
-									} else {
-										box.Border(1, t.Border)
-									}
-									renderColoredHarnessIcon(c, t, quotaHarnessDescriptor(p).Icon, 16)
-									n.Text(c, p.Label).FontSize(12).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(p.Label)
-									if tag := quotaKindTag(p.Kind); tag != "" {
-										n.Text(c, tag).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted).Shrink(0)
-									}
-								})
-							})
-							if row.Clicked() {
-								added := pm.ToggleQuotaTarget(p.Target)
-								v.saveQuotaState()
-								if added && p.Connected && !p.WorkerLegacy && v.Controller != nil {
-									v.fetchQuotaTarget(p, false, c.Now())
-								}
-							}
-						}
-					})
-				}
 			})
 		})
 	})
 }
 
-func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profiles []app.QuotaProfileDescriptor, tabLabels []string, tabHeight float32) {
-	content := n.Column(c.Key("quota-all-list")).FillWidth().Padding(2, 8, quickQuotaBottomInset, 8).Gap(2)
-	v.trackQuickQuotaHeight(c, content, tabHeight)
+func (v *View) quickQuotaAllTab(t *n.Theme, pm *app.Model, profiles []app.QuotaProfileDescriptor, tabLabels []string, tabHeight float32) {
+	sig := v.signals()
+	content := n.Column().Key("quota-all-list").Style(style.Width(style.Fill), style.Padding(2, 8, quickQuotaBottomInset, 8), style.Gap(2))
+	v.trackQuickQuotaHeight(content, tabHeight)
 	content.Children(func() {
 		for i, desc := range profiles {
+			i, desc := i, desc
 			st := pm.QuotaState(desc.Target)
 			sev := pm.TargetSeverity(desc)
-			row := control(c.Key("all:"+desc.Target.Key()), 6).FillWidth().Padding(6, 8).Label("查看 " + tabLabels[i] + " 额度详情")
+			row := control(6).Key("all:"+desc.Target.Key()).Style(style.Width(style.Fill), style.Padding(6, 8)).Label("查看 " + tabLabels[i] + " 额度详情")
 			row.Children(func() {
-				n.Column(c).FillWidth().Gap(2).Children(func() {
-					n.Row(c).FillWidth().Height(18).Gap(6).AlignItems(n.Center).Children(func() {
-						dotColor := t.Success
+				n.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Height(18), style.Gap(6), style.Align(style.Center)).Children(func() {
+						dotColor := style.Palette.Success
 						if !desc.Connected {
-							dotColor = t.TextMuted
+							dotColor = style.Palette.TextMuted
 						} else if sev != app.QuotaSeverityNone {
-							dotColor = quotaSeverityColor(t, sev)
+							dotColor = quotaSeverityToken(sev)
 						}
-						n.Box(c).Size(5, 5).Radius(3).Background(dotColor).Shrink(0).Role(n.RoleNone)
-						renderColoredHarnessIcon(c, t, quotaHarnessDescriptor(desc).Icon, 15)
-						n.Text(c, tabLabels[i]).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(desc.Label + " · " + desc.DeviceName)
+						n.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(dotColor), style.NoShrink(true)).Role(n.RoleNone)
+						renderColoredHarnessIcon(t, quotaHarnessDescriptor(desc).Icon, 15)
+						n.Text(tabLabels[i]).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
 						summary, summaryColor := quotaCompactSummary(t, desc, st)
-						n.Text(c, summary).FontSize(11).FontWeight(500).FixedLineHeight(18).TextColor(summaryColor).Shrink(0)
+						n.Text(summary).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(summaryColor), style.NoShrink(true))
 					})
 					if prefix, resetAt := quotaCompactSubtitleParts(desc, st); prefix != "" || resetAt != nil {
 						if resetAt == nil {
-							n.Text(c, prefix).FontSize(10).FixedLineHeight(14).PaddingStart(32).FillWidth().SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(prefix)
+							n.Text(prefix).Style(style.FontSize(10), style.FixedLineHeight(14), style.PaddingStart(32), style.Width(style.Fill), style.SingleLine(true), style.Ellipsis("…"), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 						} else {
 							rt := *resetAt
 							subFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
-							n.Row(c.Key("all-sub")).FillWidth().PaddingStart(32).AlignItems(n.Baseline).Children(func() {
+							n.Row().Key("all-sub").Style(style.Width(style.Fill), style.PaddingStart(32), style.Align(style.Baseline)).Children(func() {
 								if prefix != "" {
-									n.Text(c, prefix+" · ").FontSize(10).FixedLineHeight(14).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1).TextColor(t.TextMuted).TooltipWhenTruncated(prefix)
+									n.Text(prefix+" · ").Style(style.FontSize(10), style.FixedLineHeight(14), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1), style.TextColor(style.Palette.TextMuted)).TooltipTruncated()
 								}
-								liveClockText(c.Key("all-reset"), subFont, 14, t.TextMuted, false, "置", func(now time.Time) (string, time.Duration) {
+								liveClockText(subFont, 14, t.TextMuted, false, "置", func(now time.Time) (string, time.Duration) {
 									return formatResetTime(rt, now), nextCountdownBoundary(rt.Sub(now))
 								})
 							})
@@ -490,15 +622,17 @@ func (v *View) quickQuotaAllTab(c *n.Context, t *n.Theme, pm *app.Model, profile
 					}
 				})
 			})
-			if row.Clicked() {
+			row.OnClick(func() {
 				pm.SetQuotaActiveTab(desc.Target.Key())
 				v.saveQuotaState()
-			}
+				v.bump(sig.quotaRev)
+			})
 		}
 	})
 }
 
-func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, desc app.QuotaProfileDescriptor, tabHeight float32) {
+func (v *View) quickQuotaProfileDetail(t *n.Theme, pm *app.Model, desc app.QuotaProfileDescriptor, tabHeight float32) {
+	c := n.Current()
 	st := pm.QuotaState(desc.Target)
 	now := c.Now()
 	topPad := float32(2)
@@ -506,42 +640,42 @@ func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, 
 		topPad = 0
 	}
 
-	content := n.Column(c.Key("detail:"+desc.Target.Key())).FillWidth().Padding(topPad, 12, quickQuotaBottomInset, 12).Gap(8)
-	v.trackQuickQuotaHeight(c, content, tabHeight)
+	content := n.Column().Key("detail:"+desc.Target.Key()).Style(style.Width(style.Fill), style.Padding(topPad, 12, quickQuotaBottomInset, 12), style.Gap(8))
+	v.trackQuickQuotaHeight(content, tabHeight)
 	content.Children(func() {
 		// Compact profile context line directly anchored to the tab bar (no heavy header gap).
-		n.Row(c).FillWidth().Height(20).Gap(6).AlignItems(n.Center).Children(func() {
-			renderColoredHarnessIcon(c, t, quotaHarnessDescriptor(desc).Icon, 16)
-			n.Text(c, desc.Label).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).TooltipWhenTruncated(desc.Label)
+		n.Row().Style(style.Width(style.Fill), style.Height(20), style.Gap(6), style.Align(style.Center)).Children(func() {
+			renderColoredHarnessIcon(t, quotaHarnessDescriptor(desc).Icon, 16)
+			n.Text(desc.Label).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(18), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0)).TooltipTruncated()
 			if desc.DeviceName != "" {
-				n.Text(c, "· "+desc.DeviceName).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(desc.DeviceName)
+				n.Text("· "+desc.DeviceName).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
 			} else {
-				n.Spacer(c).Grow(1)
+				n.Spacer().Style(style.Grow(1))
 			}
 			if st != nil && st.Snapshot != nil {
 				if plan := strings.TrimSpace(st.Snapshot.PlanType); plan != "" {
-					n.Text(c, formatPlanBadge(plan)).FontSize(10).FixedLineHeight(14).Padding(1, 5).Radius(4).Background(t.SurfacePressed).TextColor(t.TextMuted).Shrink(0)
+					n.Text(formatPlanBadge(plan)).Style(style.FontSize(10), style.FixedLineHeight(14), style.Padding(1, 5), style.Radius(4), style.Background(style.Palette.SurfacePressed), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 				}
 				if st.Snapshot.Source == domain.QuotaSourcePush {
-					n.Box(c).Size(5, 5).Radius(3).Background(t.Success).Tooltip("实时推送更新").Shrink(0)
+					n.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(style.Palette.Success), style.NoShrink(true)).Tooltip("实时推送更新")
 				}
 			}
 		})
 
 		if !desc.Connected && (st == nil || st.Snapshot == nil) {
-			n.Text(c, "设备已离线，连接后自动获取额度").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
+			n.Text("设备已离线，连接后自动获取额度").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 			return
 		}
 		if desc.WorkerLegacy {
-			n.Text(c, "该设备执行服务版本较旧，升级后可查看额度").FontSize(11).FixedLineHeight(16).TextColor(t.Warning)
+			n.Text("该设备执行服务版本较旧，升级后可查看额度").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.Warning))
 			return
 		}
 
 		// Stale/error warning bar (preserves cached snapshot dimmed below when available).
 		if st != nil && st.Error != "" {
-			v.quickQuotaErrorBar(c, t, desc, st, now)
+			v.quickQuotaErrorBar(t, desc, st, now)
 		} else if !desc.Connected && st != nil && st.Snapshot != nil {
-			n.Text(c, "设备离线，显示上次缓存数据").FontSize(11).FixedLineHeight(16).TextColor(t.Warning)
+			n.Text("设备离线，显示上次缓存数据").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.Warning))
 		}
 
 		if st == nil || st.Snapshot == nil {
@@ -552,29 +686,29 @@ func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, 
 			if st != nil && !st.Loading {
 				msg = "等待刷新额度"
 			}
-			n.Text(c, msg).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
+			n.Text(msg).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 			return
 		}
 
 		snap := st.Snapshot
 		stale := !desc.Connected || st.Error != ""
-		content := n.Column(c.Key("snapshot-body")).FillWidth().Gap(8)
+		snapBody := n.Column().Key("snapshot-body").Style(style.Width(style.Fill), style.Gap(8))
 		if stale {
-			content.Opacity(0.58)
+			snapBody.Style(style.Opacity(0.58))
 		}
-		content.Children(func() {
+		snapBody.Children(func() {
 			if snap.SpendControlReached || (snap.OrdinaryUsageAllowed != nil && !*snap.OrdinaryUsageAllowed) {
-				n.Text(c, "已达到用量上限").FontSize(11).FontWeight(500).FixedLineHeight(16).Padding(2, 6).Radius(4).Background(t.Danger.Alpha(0.14)).TextColor(t.Danger).AlignSelf(n.Start)
+				n.Text("已达到用量上限").Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(16), style.Padding(2, 6), style.Radius(4), style.Background(style.Palette.Danger.Alpha(0.14)), style.TextColor(style.Palette.Danger), style.AlignSelf(style.Start))
 			}
 
 			// Balance-only provider (DeepSeek): render currency balances only, no progress bar or reset time.
 			if snap.Balance != nil {
-				v.quickQuotaBalance(c, t, snap.Balance)
+				v.quickQuotaBalance(t, snap.Balance)
 			}
 
 			// Dynamically returned top-level rate-limit windows (only render what actually exists).
 			for i, w := range snap.Windows {
-				quotaWindowRow(c.Key(fmt.Sprintf("w:%d:%s", i, w.ID)), t, w, now)
+				quotaWindowRow(t, fmt.Sprintf("w:%d:%s", i, w.ID), w, now)
 			}
 
 			// Dynamically returned window groups (Antigravity model groups or Codex rateLimitsByLimitId).
@@ -582,23 +716,23 @@ func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, 
 				if len(g.Windows) == 0 {
 					continue
 				}
-				n.Column(c.Key(fmt.Sprintf("g:%d:%s", gi, g.ID))).FillWidth().Gap(5).Children(func() {
+				n.Column().Key(fmt.Sprintf("g:%d:%s", gi, g.ID)).Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 					groupTitle := strings.TrimSpace(g.Name)
 					if groupTitle == "" {
 						groupTitle = strings.TrimSpace(g.LimitID)
 					}
 					if groupTitle != "" {
-						n.Text(c, groupTitle).FontSize(11).FontWeight(500).FixedLineHeight(15).TextColor(t.TextMuted).SingleLine().Ellipsis("…").TooltipWhenTruncated(groupTitle)
+						n.Text(groupTitle).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(15), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
 					}
 					for wi, w := range g.Windows {
-						quotaWindowRow(c.Key(fmt.Sprintf("gw:%d:%s", wi, w.ID)), t, w, now)
+						quotaWindowRow(t, fmt.Sprintf("gw:%d:%s", wi, w.ID), w, now)
 					}
 				})
 			}
 
 			// Codex spend limit (if returned).
 			if snap.SpendLimit != nil {
-				quotaSpendLimitRow(c.Key("spend-limit"), t, snap.SpendLimit, now)
+				quotaSpendLimitRow(t, snap.SpendLimit, now)
 			}
 
 			// Codex credits (if returned).
@@ -609,28 +743,28 @@ func (v *View) quickQuotaProfileDetail(c *n.Context, t *n.Theme, pm *app.Model, 
 				} else if value == "" {
 					value = "可用"
 				}
-				n.Row(c.Key("credits")).FillWidth().Height(18).Gap(8).AlignItems(n.Center).Children(func() {
-					n.Text(c, "Credits").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
-					n.Spacer(c).Grow(1)
-					n.Text(c, value).FontSize(12).FontWeight(500).FixedLineHeight(16).TextColor(t.Text)
+				n.Row().Key("credits").Style(style.Width(style.Fill), style.Height(18), style.Gap(8), style.Align(style.Center)).Children(func() {
+					n.Text("Credits").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
+					n.Spacer().Style(style.Grow(1))
+					n.Text(value).Style(style.FontSize(12), style.FontWeight(500), style.FixedLineHeight(16), style.TextColor(style.Palette.Text))
 				})
 			}
 		})
 	})
 }
 
-func (v *View) quickQuotaErrorBar(c *n.Context, t *n.Theme, desc app.QuotaProfileDescriptor, st *app.QuotaProfileState, now time.Time) {
-	accent := t.Warning
+func (v *View) quickQuotaErrorBar(t *n.Theme, desc app.QuotaProfileDescriptor, st *app.QuotaProfileState, now time.Time) {
+	accent := style.Palette.Warning
 	if st.AuthUnavailable {
-		accent = t.Danger
+		accent = style.Palette.Danger
 	}
-	n.Row(c.Key("quota-err")).FillWidth().Padding(6, 8).Radius(6).Background(accent.Alpha(0.10)).Gap(8).AlignItems(n.Center).Children(func() {
-		n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			n.Text(c, st.Error).FontSize(11).FixedLineHeight(15).TextColor(accent).TooltipWhenTruncated(st.Error)
+	n.Row().Key("quota-err").Style(style.Width(style.Fill), style.Padding(6, 8), style.Radius(6), style.Background(accent.Alpha(0.10)), style.Gap(8), style.Align(style.Center)).Children(func() {
+		n.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			n.Text(st.Error).Style(style.FontSize(11), style.FixedLineHeight(15), style.TextColor(accent)).TooltipTruncated()
 			if !st.BackoffUntil.IsZero() && st.BackoffUntil.After(now) {
 				backoffAt := st.BackoffUntil
 				cdFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
-				liveClockText(c.Key("backoff-countdown"), cdFont, 14, t.TextMuted, false, "试", func(now time.Time) (string, time.Duration) {
+				liveClockText(cdFont, 14, t.TextMuted, false, "试", func(now time.Time) (string, time.Duration) {
 					rem := backoffAt.Sub(now)
 					if rem <= 0 {
 						return "即将自动重试", 0
@@ -640,40 +774,41 @@ func (v *View) quickQuotaErrorBar(c *n.Context, t *n.Theme, desc app.QuotaProfil
 			}
 		})
 		if desc.Connected && !desc.WorkerLegacy && !st.Unsupported {
-			retry := control(c.Key("retry"), 5).Height(22).Padding(0, 8).Background(t.Surface).Label("重试刷新额度").Disabled(st.Loading)
+			retry := control(5).Style(style.Height(22), style.Padding(0, 8), style.Background(style.Palette.Surface)).Label("重试刷新额度").Disabled(st.Loading)
 			retry.Children(func() {
 				label := "重试"
 				if st.Loading {
 					label = "刷新中"
 				}
-				n.Text(c, label).FontSize(11).FontWeight(500).FixedLineHeight(16).TextColor(t.Text)
+				n.Text(label).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(16), style.TextColor(style.Palette.Text))
 			})
-			if retry.Clicked() {
+			retry.OnClick(func() {
 				v.fetchQuotaTarget(desc, true, now)
-			}
+				v.bump(v.signals().quotaRev)
+			})
 		}
 	})
 }
 
-func (v *View) quickQuotaBalance(c *n.Context, t *n.Theme, balance *domain.QuotaBalance) {
-	n.Column(c.Key("balance")).FillWidth().Gap(6).Children(func() {
+func (v *View) quickQuotaBalance(t *n.Theme, balance *domain.QuotaBalance) {
+	n.Column().Key("balance").Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 		if !balance.Available {
-			n.Text(c, "余额不可用").FontSize(11).FontWeight(500).FixedLineHeight(16).Padding(2, 6).Radius(4).Background(t.Danger.Alpha(0.14)).TextColor(t.Danger).AlignSelf(n.Start)
+			n.Text("余额不可用").Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(16), style.Padding(2, 6), style.Radius(4), style.Background(style.Palette.Danger.Alpha(0.14)), style.TextColor(style.Palette.Danger), style.AlignSelf(style.Start))
 		}
 		if len(balance.Entries) == 0 {
-			n.Text(c, "暂无余额明细").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
+			n.Text("暂无余额明细").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
 			return
 		}
 		for i, entry := range balance.Entries {
-			n.Column(c.Key(fmt.Sprintf("bal:%d:%s", i, entry.Currency))).FillWidth().Gap(2).Children(func() {
-				n.Row(c).FillWidth().AlignItems(n.Baseline).Gap(6).Children(func() {
+			n.Column().Key(fmt.Sprintf("bal:%d:%s", i, entry.Currency)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+				n.Row().Style(style.Width(style.Fill), style.Align(style.Baseline), style.Gap(6)).Children(func() {
 					label := "可用余额"
 					if len(balance.Entries) > 1 && entry.Currency != "" {
 						label = "余额 (" + entry.Currency + ")"
 					}
-					n.Text(c, label).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
-					n.Spacer(c).Grow(1)
-					n.Text(c, formatCurrencyAmount(entry.Currency, entry.TotalBalance)).FontSize(15).FontWeight(600).FixedLineHeight(20).TextColor(t.Text)
+					n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted))
+					n.Spacer().Style(style.Grow(1))
+					n.Text(formatCurrencyAmount(entry.Currency, entry.TotalBalance)).Style(style.FontSize(15), style.FontWeight(600), style.FixedLineHeight(20), style.TextColor(style.Palette.Text))
 				})
 				var parts []string
 				if topped := strings.TrimSpace(entry.ToppedUpBalance); topped != "" {
@@ -683,50 +818,50 @@ func (v *View) quickQuotaBalance(c *n.Context, t *n.Theme, balance *domain.Quota
 					parts = append(parts, "赠金 "+formatCurrencyAmount(entry.Currency, granted))
 				}
 				if len(parts) > 0 {
-					n.Text(c, strings.Join(parts, " · ")).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted)
+					n.Text(strings.Join(parts, " · ")).Style(style.FontSize(10), style.FixedLineHeight(14), style.TextColor(style.Palette.TextMuted))
 				}
 			})
 		}
 	})
 }
 
-func quotaWindowRow(c *n.Context, t *n.Theme, w domain.QuotaWindow, now time.Time) {
+func quotaWindowRow(t *n.Theme, key string, w domain.QuotaWindow, now time.Time) {
 	rem, hasPct := w.EffectiveRemainingPercent()
 	label := w.DisplayLabel()
-	pctColor := t.Text
+	pctColor := style.Palette.Text
 	barColor := t.Accent
 	if hasPct {
 		switch {
 		case rem <= 5:
-			pctColor, barColor = t.Danger, t.Danger
+			pctColor, barColor = style.Palette.Danger, t.Danger
 		case rem <= 20:
-			pctColor, barColor = t.Warning, t.Warning
+			pctColor, barColor = style.Palette.Warning, t.Warning
 		}
 	}
-	n.Column(c).FillWidth().Gap(4).Children(func() {
-		n.Row(c).FillWidth().Height(16).Gap(6).AlignItems(n.Baseline).Children(func() {
-			n.Text(c, label).FontSize(11).FixedLineHeight(16).TextColor(t.Text).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(label)
+	n.Column().Key(key).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(16), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+			n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1)).TooltipTruncated()
 			if w.ResetAt != nil {
 				rt := *w.ResetAt
 				cdFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
-				liveClockText(c.Key("window-reset"), cdFont, 14, t.TextMuted, true, "置", func(now time.Time) (string, time.Duration) {
+				liveClockText(cdFont, 14, t.TextMuted, true, "置", func(now time.Time) (string, time.Duration) {
 					return formatResetTime(rt, now), nextCountdownBoundary(rt.Sub(now))
 				})
 			}
 			if hasPct {
-				n.Text(c, fmt.Sprintf("%d%%", int(math.Round(rem)))).FontSize(11).FontWeight(500).FixedLineHeight(16).TextColor(pctColor).Shrink(0)
+				n.Textf("%d%%", int(math.Round(rem))).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(16), style.TextColor(pctColor), style.NoShrink(true))
 			}
 		})
 		if hasPct {
-			quotaProgressBar(c, t, float32(rem/100), barColor)
+			quotaProgressBar(t, float32(rem/100), barColor)
 		}
 	})
 }
 
-func quotaSpendLimitRow(c *n.Context, t *n.Theme, spend *domain.QuotaSpendLimit, now time.Time) {
-	n.Column(c).FillWidth().Gap(4).Children(func() {
-		n.Row(c).FillWidth().Height(16).Gap(6).AlignItems(n.Baseline).Children(func() {
-			n.Text(c, "消费限额").FontSize(11).FixedLineHeight(16).TextColor(t.Text).Shrink(0)
+func quotaSpendLimitRow(t *n.Theme, spend *domain.QuotaSpendLimit, now time.Time) {
+	n.Column().Key("spend-limit").Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		n.Row().Style(style.Width(style.Fill), style.Height(16), style.Gap(6), style.Align(style.Baseline)).Children(func() {
+			n.Text("消费限额").Style(style.FontSize(11), style.FixedLineHeight(16), style.TextColor(style.Palette.Text), style.NoShrink(true))
 			if spend.Used != "" || spend.Limit != "" {
 				detail := strings.TrimSpace(spend.Used)
 				if spend.Limit != "" {
@@ -736,26 +871,26 @@ func quotaSpendLimitRow(c *n.Context, t *n.Theme, spend *domain.QuotaSpendLimit,
 						detail = spend.Limit
 					}
 				}
-				n.Text(c, detail).FontSize(10).FixedLineHeight(14).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+				n.Text(detail).Style(style.FontSize(10), style.FixedLineHeight(14), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Grow(1))
 			} else {
-				n.Spacer(c).Grow(1)
+				n.Spacer().Style(style.Grow(1))
 			}
 			if spend.ResetAt != nil {
 				rt := *spend.ResetAt
 				cdFont := n.Font{Family: t.Font, Size: 10, Weight: 400, Features: "tnum"}
-				liveClockText(c.Key("spend-reset"), cdFont, 14, t.TextMuted, true, "置", func(now time.Time) (string, time.Duration) {
+				liveClockText(cdFont, 14, t.TextMuted, true, "置", func(now time.Time) (string, time.Duration) {
 					return formatResetTime(rt, now), nextCountdownBoundary(rt.Sub(now))
 				})
 			}
 			if spend.RemainingPercent != nil {
 				rem := *spend.RemainingPercent
-				pctColor := t.Text
+				pctColor := style.Palette.Text
 				if rem <= 5 {
-					pctColor = t.Danger
+					pctColor = style.Palette.Danger
 				} else if rem <= 20 {
-					pctColor = t.Warning
+					pctColor = style.Palette.Warning
 				}
-				n.Text(c, fmt.Sprintf("%d%%", rem)).FontSize(11).FontWeight(500).FixedLineHeight(16).TextColor(pctColor).Shrink(0)
+				n.Textf("%d%%", rem).Style(style.FontSize(11), style.FontWeight(500), style.FixedLineHeight(16), style.TextColor(pctColor), style.NoShrink(true))
 			}
 		})
 		if spend.RemainingPercent != nil {
@@ -772,12 +907,12 @@ func quotaSpendLimitRow(c *n.Context, t *n.Theme, spend *domain.QuotaSpendLimit,
 			} else if *spend.RemainingPercent <= 20 {
 				barColor = t.Warning
 			}
-			quotaProgressBar(c, t, rem, barColor)
+			quotaProgressBar(t, rem, barColor)
 		}
 	})
 }
 
-func quotaProgressBar(c *n.Context, t *n.Theme, ratio float32, fill n.Color) {
+func quotaProgressBar(t *n.Theme, ratio float32, fill style.Color) {
 	if ratio < 0 {
 		ratio = 0
 	}
@@ -785,29 +920,30 @@ func quotaProgressBar(c *n.Context, t *n.Theme, ratio float32, fill n.Color) {
 		ratio = 1
 	}
 	track := t.SurfacePressed
-	box := n.Box(c).FillWidth().Height(4).Radius(2).Role(n.RoleNone)
-	mounted := n.Local(box, "mounted", func() bool { return false })
-	var animRatio float32
-	if !*mounted || c.Preferences().ReduceMotion {
-		*mounted = true
-		animRatio = box.Jump("ratio", ratio)
-	} else {
-		animRatio = box.AnimateTo("ratio", ratio, n.Animation{Duration: 260 * time.Millisecond, Ease: snappyEase})
-	}
-	animFill := box.AnimateColor("fill", fill, nonMotionAnimation(c, 180*time.Millisecond))
-	box.Draw(func(p *n.Painter, r n.Rect) {
+	n.Box().Style(style.Width(style.Fill), style.Height(4), style.Radius(2)).Role(n.RoleNone).Draw(func(p *n.Painter, r n.Rect) {
 		p.Fill(r, track, 2)
-		if animRatio > 0 {
-			w := r.W * animRatio
+		if ratio > 0 {
+			w := r.W * ratio
 			if w < 3 {
 				w = min(3, r.W)
 			}
-			p.Fill(n.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, animFill, 2)
+			p.Fill(n.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, fill, 2)
 		}
 	})
 }
 
-func quotaSeverityColor(t *n.Theme, sev app.QuotaSeverity) n.Color {
+func quotaSeverityToken(sev app.QuotaSeverity) style.Color {
+	switch sev {
+	case app.QuotaSeverityCritical:
+		return style.Palette.Danger
+	case app.QuotaSeverityWarning:
+		return style.Palette.Warning
+	default:
+		return style.Palette.Success
+	}
+}
+
+func quotaSeverityColor(t *n.Theme, sev app.QuotaSeverity) style.Color {
 	switch sev {
 	case app.QuotaSeverityCritical:
 		return t.Danger
@@ -838,7 +974,7 @@ func quotaKindTag(kind string) string {
 	}
 }
 
-func quotaCompactSummary(t *n.Theme, desc app.QuotaProfileDescriptor, st *app.QuotaProfileState) (string, n.Color) {
+func quotaCompactSummary(t *n.Theme, desc app.QuotaProfileDescriptor, st *app.QuotaProfileState) (string, style.Color) {
 	if !desc.Connected && (st == nil || st.Snapshot == nil) {
 		return "离线", t.TextMuted
 	}

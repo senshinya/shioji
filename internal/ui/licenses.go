@@ -3,7 +3,9 @@ package ui
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -20,37 +22,40 @@ var bundledNotices = func() []thirdPartyNotice {
 	return result
 }()
 
-func (s *Settings) licenseView(c *n.Context, t *n.Theme) {
+func (s *Settings) licenseView(t *n.Theme) {
 	label := "返回关于"
 	if s.license >= 0 {
 		label = "返回第三方许可"
 	}
-	if configurationAction(c, label).Margin(0, 0, 12, -8).Clicked() {
+	configurationAction(label).Key("license-back").Style(style.Margin(0, 0, 12, -8)).OnClick(func() {
 		if s.license >= 0 {
 			s.license = -1
 		} else {
 			s.licenses = false
 		}
-	}
-	if s.license >= 0 {
+		s.Sync()
+	})
+	if s.license >= 0 && s.license < len(bundledNotices) {
 		notice := bundledNotices[s.license]
-		n.Text(c, notice.Module).FontSize(configurationSectionSize).FontWeight(500).FixedLineHeight(configurationTitleLine).Selectable()
-		n.Text(c, notice.Version).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted).Margin(4, 0, configurationSectionGap, 0)
-		n.Text(c, notice.Text).FontSize(12).FixedLineHeight(20).FillWidth().Selectable()
+		n.Text(notice.Module).Style(style.FontSize(configurationSectionSize), style.FontWeight(500), style.FixedLineHeight(configurationTitleLine)).Selectable()
+		n.Text(notice.Version).Style(style.FontSize(configurationValueSize), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted), style.Margin(4, 0, configurationSectionGap, 0))
+		n.Text(notice.Text).Style(style.FontSize(12), style.FixedLineHeight(20), style.Width(style.Fill)).Selectable()
 		return
 	}
-	settingsHeading(c, t, "第三方许可")
+	settingsHeading(t, "第三方许可")
 	for i, notice := range bundledNotices {
-		if configurationRowControl(c.Key(notice.Module), 6).Justify(n.Start).Height(56).PaddingY(8).Label("许可：" + notice.Module).Children(func() {
-			n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-				n.Column(c).Grow(1).MinWidth(0).Children(func() {
-					n.Text(c, notice.Module).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).SingleLine().Ellipsis("…").TooltipWhenTruncated(notice.Module)
-					n.Text(c, notice.Version).FontSize(configurationValueSize).FixedLineHeight(configurationTextLine).TextColor(t.TextMuted)
+		i, notice := i, notice
+		configurationRowControl(6).Key(fmt.Sprintf("license-row:%d", i)).Style(style.Justify(style.Start), style.Height(56), style.Padding(8, 0, 8, 0)).Label("许可：" + notice.Module).Children(func() {
+			n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+				n.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+					n.Text(notice.Module).Style(style.FontSize(configurationLabelSize), style.FixedLineHeight(configurationTextLine), style.SingleLine(true), style.Ellipsis("…")).TooltipTruncated()
+					n.Text(notice.Version).Style(style.FontSize(configurationValueSize), style.FixedLineHeight(configurationTextLine), style.TextColor(style.Palette.TextMuted))
 				})
-				inlineSymbol(c, disclosureRight, notice.Module, n.Font{Family: t.Font, Size: configurationLabelSize, Weight: 400}, 12, t.TextMuted)
+				inlineSymbol(disclosureRight, notice.Module, n.Font{Family: t.Font, Size: configurationLabelSize, Weight: 400}, 12, style.Palette.TextMuted)
 			})
-		}).Clicked() {
+		}).OnClick(func() {
 			s.license = i
-		}
+			s.Sync()
+		})
 	}
 }

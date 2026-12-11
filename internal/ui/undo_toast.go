@@ -2,12 +2,13 @@ package ui
 
 import (
 	"fmt"
-	"shioji/internal/app"
-	"shioji/internal/domain"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/app"
+	"shioji/internal/domain"
 )
 
 const undoToastDuration = 5 * time.Second
@@ -36,6 +37,30 @@ type undoToastState struct {
 	paused       bool
 }
 
+var (
+	undoToastBoxStyle = s.Of(
+		s.Position(s.Absolute),
+		s.Radius(9),
+		s.Background(colorRaised),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: s.RGBA(0, 0, 0, .14)}),
+		s.Overflow(s.Clip),
+		s.Gap(0),
+		liftFadeStyle(180*time.Millisecond, 140*time.Millisecond, 8, 6),
+	)
+	undoToastButtonStyle = s.Of(
+		s.Height(24),
+		s.Padding(0, 9),
+		s.Radius(6),
+		s.Background(s.Palette.Background),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Gap(4),
+		s.Align(s.Center),
+	)
+)
+
 func (v *View) showUndoArchive(connectionID, workspaceID, sessionID, title string, revision int64, ref app.SessionLocation) {
 	root := v.splitRoot()
 	root.undoToastSeq++
@@ -53,26 +78,26 @@ func (v *View) showUndoArchive(connectionID, workspaceID, sessionID, title strin
 		ref:          ref,
 		remaining:    undoToastDuration,
 	}
-	root.services.Invalidate()
+	root.bump(root.signals().undoToastRev)
 }
 
-func (v *View) showUndoUnpin(s domain.Session, ref app.SessionLocation) {
+func (v *View) showUndoUnpin(sess domain.Session, ref app.SessionLocation) {
 	root := v.splitRoot()
 	root.undoToastSeq++
-	title := strings.TrimSpace(s.Title)
+	title := strings.TrimSpace(sess.Title)
 	if title == "" {
 		title = "未命名会话"
 	}
 	root.undoToast = &undoToastState{
 		id:          root.undoToastSeq,
 		kind:        undoUnpinSession,
-		workspaceID: s.WorkspaceID,
-		sessionID:   s.ID,
+		workspaceID: sess.WorkspaceID,
+		sessionID:   sess.ID,
 		title:       title,
 		ref:         ref,
 		remaining:   undoToastDuration,
 	}
-	root.services.Invalidate()
+	root.bump(root.signals().undoToastRev)
 }
 
 func (v *View) visibleNavigationOrder() []app.SessionLocation {
@@ -90,9 +115,9 @@ func (v *View) visibleNavigationOrder() []app.SessionLocation {
 		if seen[ref.SessionID] {
 			continue
 		}
-		for _, s := range m.Snapshot.Sessions {
-			if s.ID == ref.SessionID && !s.Archived {
-				seen[s.ID] = true
+		for _, sess := range m.Snapshot.Sessions {
+			if sess.ID == ref.SessionID && !sess.Archived {
+				seen[sess.ID] = true
 				order = append(order, ref)
 				break
 			}
@@ -102,12 +127,12 @@ func (v *View) visibleNavigationOrder() []app.SessionLocation {
 		if w.Archived {
 			continue
 		}
-		for _, s := range m.NavigationSessions(w) {
-			if s.Archived || seen[s.ID] {
+		for _, sess := range m.NavigationSessions(w) {
+			if sess.Archived || seen[sess.ID] {
 				continue
 			}
-			seen[s.ID] = true
-			order = append(order, app.SessionLocation{DeviceID: w.DeviceID, WorkspaceID: w.ID, SessionID: s.ID})
+			seen[sess.ID] = true
+			order = append(order, app.SessionLocation{DeviceID: w.DeviceID, WorkspaceID: w.ID, SessionID: sess.ID})
 		}
 	}
 	return order
@@ -136,9 +161,9 @@ func (v *View) selectAdjacentAfterArchive(archivedSessionID string) {
 		if root.pendingArchiveChange(loc.WorkspaceID, loc.SessionID) != nil {
 			return false
 		}
-		for _, s := range m.Snapshot.Sessions {
-			if s.ID == loc.SessionID {
-				return !s.Archived
+		for _, sess := range m.Snapshot.Sessions {
+			if sess.ID == loc.SessionID {
+				return !sess.Archived
 			}
 		}
 		return false
@@ -183,9 +208,9 @@ func (v *View) triggerUndoToast() bool {
 	switch u.kind {
 	case undoArchiveSession:
 		rev := u.revision
-		for _, s := range root.Model.Snapshot.Sessions {
-			if s.ID == u.sessionID {
-				rev = s.Revision
+		for _, sess := range root.Model.Snapshot.Sessions {
+			if sess.ID == u.sessionID {
+				rev = sess.Revision
 				break
 			}
 		}
@@ -193,109 +218,186 @@ func (v *View) triggerUndoToast() bool {
 		if root.changeArchive(u.workspaceID, u.sessionID, false, rev) {
 			root.undoToast = nil
 			root.navigateSession(u.sessionID, u.workspaceID)
+			root.bump(root.signals().undoToastRev)
+			root.Sync()
 			return true
 		}
 		u.busy = false
+		root.bump(root.signals().undoToastRev)
 		return false
 	case undoUnpinSession:
 		ref := u.ref
 		root.undoToast = nil
 		root.navigationChange(func(m *app.Model) error { return m.SetSessionPinned(ref, true) })
+		root.bump(root.signals().undoToastRev)
+		root.Sync()
 		return true
 	}
 	return false
 }
 
-func (v *View) undoToastOverlay(c *n.Context, t *n.Theme) {
+func (v *View) undoToastOverlay(_ *n.Theme) {
 	if v.parent != nil {
 		return
 	}
-	now := c.Now()
-	n.Overlay(c.Key("undo-toast"), func() {
-		u := v.undoToast
-		if u == nil {
-			return
-		}
-		if !u.paused && !u.busy && !u.lastTick.IsZero() {
-			u.remaining -= now.Sub(u.lastTick)
-		}
-		u.lastTick = now
-		if u.remaining <= 0 {
+	c := n.Current()
+	sig := v.signals()
+	size := c.Size()
+
+	dismiss := func() {
+		if v.undoToast != nil {
 			v.undoToast = nil
-			return
+			v.bump(sig.undoToastRev)
 		}
-		width, _ := c.Size()
-		boxW := min(float32(410), max(float32(320), width-32))
-		paneLeft := float32(0)
-		if !(v.devices && v.skillReturn == nil) {
-			paneLeft = v.resolvedSidebarWidth(width)
-		}
-		paneW := max(boxW, width-paneLeft)
-		left := max(float32(16), paneLeft+(paneW-boxW)/2)
-		bottomY := float32(22)
-		if !v.devices && !v.schedulePageOpen() && (v.archive == nil || !v.archive.open) && v.workspaceEditor == nil && v.Model.SessionID != "" && v.dockHeight > 0 {
-			bottomY = v.dockHeight + 18
-			if v.returnToLatestVisible {
-				bottomY = v.dockHeight + 52
+	}
+
+	n.Overlay(func() {
+		n.DynamicOn(func() uint64 {
+			sig.undoToastRev.Get()
+			if v.undoToast == nil {
+				return 0
 			}
-		}
-		toast := n.Column(c.Key(fmt.Sprintf("undo-toast:%d", u.id))).
-			Absolute().Left(left).Width(boxW).
-			Radius(9).Background(raised(t)).Border(1, t.Border).
-			Shadow(0, 8, 24, 0, n.RGBA(0, 0, 0, .14)).Clip().Gap(0).Label("撤销提示").
-			Transition(liftFadeMotion(c, 180*time.Millisecond, 140*time.Millisecond, 8, 6))
-		if c.Preferences().ReduceMotion {
-			toast.Bottom(toast.Jump("toast-bottom", bottomY))
-		} else {
-			toast.Bottom(toast.AnimateTo("toast-bottom", bottomY, motionAnimation(c, 160*time.Millisecond)))
-		}
-		dismissed := toast.OverlayShortcut(0, n.KeyEscape)
-		u.paused = toast.Hovered() || toast.FocusWithin()
-		if !u.paused && !u.busy && !dismissed {
-			c.After(min(16*time.Millisecond, max(time.Millisecond, u.remaining)))
-		}
-		msg := fmt.Sprintf("已归档「%s」", u.title)
-		if u.kind == undoUnpinSession {
-			msg = fmt.Sprintf("已取消置顶「%s」", u.title)
-		}
-		progress := float32(u.remaining) / float32(undoToastDuration)
-		if progress < 0 {
-			progress = 0
-		}
-		if progress > 1 {
-			progress = 1
-		}
-		toast.Children(func() {
-			n.Row(c).FillWidth().Padding(9, 10, 9, 12).Gap(10).AlignItems(n.Center).Children(func() {
-				n.Icon(c, undoArchiveIcon).Size(14, 14).TextColor(t.TextMuted).Shrink(0)
-				n.Text(c, msg).Grow(1).MinWidth(0).FontSize(12.5).FixedLineHeight(18).TextColor(t.Text).MaxLines(1)
-				undoBtn := control(c.Key("undo-action"), 6).Height(24).PaddingX(9).Radius(6).
-					Background(t.Background).Border(1, t.Border).Gap(4).AlignItems(n.Center).
-					Label("撤销").Tooltip("撤销（Cmd+Z）").Disabled(u.busy)
-				undoBtn.Children(func() {
-					n.Icon(c, markupUndoIcon).Size(12, 12).TextColor(t.TextMuted)
-					n.Text(c, "撤销").FontSize(12).FontWeight(500).FixedLineHeight(16).TextColor(t.Text).SingleLine()
-				})
-				if undoBtn.Clicked() {
-					v.triggerUndoToast()
+			return v.undoToast.id
+		}, func(id uint64) {
+			u := v.undoToast
+			if id == 0 || u == nil || u.id != id {
+				return
+			}
+			hovered := n.NewSignal(false)
+			busy := n.NewSignal(u.busy)
+			remaining := n.NewSignal(u.remaining)
+			lastTick := c.Now()
+
+			bottomTarget := func() float32 {
+				sig.route.Get()
+				sig.overlayRev.Get()
+				bottomY := float32(22)
+				if !v.devices && !v.schedulePageOpen() && (v.archive == nil || !v.archive.open) && v.workspaceEditor == nil && v.Model.SessionID != "" && v.dockHeight > 0 {
+					bottomY = v.dockHeight + 18
+					if v.returnToLatestVisible {
+						bottomY = v.dockHeight + 52
+					}
 				}
-				if iconButton(c, closeIcon, "关闭提示").Size(22, 22).Clicked() {
-					v.undoToast = nil
+				return bottomY
+			}
+			bottomAnim := n.AnimateTo(bottomTarget, motionAnimation(160*time.Millisecond))
+
+			boxWidth := func() float32 {
+				width := size.Get().Width
+				return min(float32(410), max(float32(320), width-32))
+			}
+			leftPos := func() float32 {
+				sig.route.Get()
+				sig.sidebarOpen.Get()
+				sig.sidebarRev.Get()
+				width := size.Get().Width
+				boxW := boxWidth()
+				paneLeft := float32(0)
+				if !(v.devices && v.skillReturn == nil) {
+					paneLeft = v.resolvedSidebarWidth(width)
+				}
+				paneW := max(boxW, width-paneLeft)
+				return max(float32(16), paneLeft+(paneW-boxW)/2)
+			}
+
+			msg := fmt.Sprintf("已归档「%s」", u.title)
+			if u.kind == undoUnpinSession {
+				msg = fmt.Sprintf("已取消置顶「%s」", u.title)
+			}
+
+			toast := n.Column().Key(fmt.Sprintf("undo-toast:%d", u.id)).
+				Style(
+					undoToastBoxStyle,
+					s.Left(func() s.Length { return s.Offset(leftPos()) }),
+					s.Width(func() s.Length { return s.Px(boxWidth()) }),
+					s.Bottom(func() s.Length { return s.Offset(bottomAnim.Get()) }),
+				).
+				Label("撤销提示").
+				OnHover(func(in bool) { hovered.Set(in) }).
+				OverlayShortcut(0, n.KeyEscape, dismiss)
+
+			var cancelTick func()
+			stopTick := func() {
+				if cancelTick != nil {
+					cancelTick()
+					cancelTick = nil
+				}
+			}
+			var scheduleTick func()
+			scheduleTick = func() {
+				stopTick()
+				if u.paused || u.busy || v.undoToast != u {
+					return
+				}
+				rem := remaining.Peek()
+				if rem <= 0 {
+					dismiss()
+					return
+				}
+				lastTick = c.Now()
+				wait := min(16*time.Millisecond, max(time.Millisecond, rem))
+				cancelTick = c.After(wait, func() {
+					cancelTick = nil
+					if v.undoToast != u || u.paused || u.busy {
+						return
+					}
+					now := c.Now()
+					nextRem := remaining.Peek() - now.Sub(lastTick)
+					lastTick = now
+					u.remaining = nextRem
+					if nextRem <= 0 {
+						remaining.Set(0)
+						dismiss()
+						return
+					}
+					remaining.Set(nextRem)
+					scheduleTick()
+				})
+			}
+
+			n.Watch(func() bool {
+				return hovered.Get() || toast.FocusWithin() || busy.Get()
+			}, func(paused, _ bool) {
+				u.paused = paused
+				if paused {
+					stopTick()
+				} else {
+					scheduleTick()
 				}
 			})
-			trackBg := n.RGBA(0, 0, 0, .06)
-			fillBg := n.RGBA(0, 0, 0, .34)
-			if t.Dark {
-				trackBg = n.RGBA(255, 255, 255, .08)
-				fillBg = n.RGBA(255, 255, 255, .42)
-			}
-			n.Box(c).FillWidth().Height(2).Background(trackBg).Clip().Children(func() {
-				n.Box(c).Width(boxW * progress).Height(2).Background(fillBg)
+			scheduleTick()
+			n.OnCleanup(stopTick)
+
+			toast.Children(func() {
+				n.Row().Style(s.Width(s.Fill), s.Padding(9, 10, 9, 12), s.Gap(10), s.Align(s.Center)).Children(func() {
+					n.Icon(undoArchiveIcon).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+					n.Text(msg).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(s.Palette.Text), s.MaxLines(1))
+					undoBtn := control(6).Style(undoToastButtonStyle).
+						Label("撤销").Tooltip("撤销（Cmd+Z）").Disabled(busy)
+					undoBtn.Children(func() {
+						n.Icon(markupUndoIcon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+						n.Text("撤销").Style(s.FontSize(12), s.FontWeight(500), s.FixedLineHeight(16), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					undoBtn.OnClick(func() {
+						busy.Set(true)
+						if !v.triggerUndoToast() {
+							busy.Set(false)
+						}
+					})
+					iconButton(closeIcon, "关闭提示").Style(s.Width(22), s.Height(22)).OnClick(dismiss)
+				})
+				n.Box().Style(s.Width(s.Fill), s.Height(2), s.Background(colorUndoTrack), s.Overflow(s.Clip)).Children(func() {
+					n.Box().Style(
+						s.Width(func() s.Length {
+							p := float32(remaining.Get()) / float32(undoToastDuration)
+							p = max(0, min(1, p))
+							return s.Percent(p * 100)
+						}),
+						s.Height(2),
+						s.Background(colorUndoFill),
+					)
+				})
 			})
 		})
-		if dismissed {
-			v.undoToast = nil
-			c.AnimationFrame()
-		}
 	})
 }

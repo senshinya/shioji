@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
@@ -15,7 +16,7 @@ import (
 
 var contextWindowPresets = []int64{128_000, 200_000, 1_000_000}
 
-func (v *View) deviceProfileEfforts(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool, minor int) {
+func (v *View) deviceProfileEfforts(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, disabled bool, minor int) {
 	if minor < protocol.ProfileEffortsMinor || info.Profile == nil || !info.Profile.Authorized || !info.Profile.SupportsEffortOverrides() {
 		return
 	}
@@ -34,57 +35,81 @@ func (v *View) deviceProfileEfforts(c *n.Context, t *n.Theme, key string, e *dev
 		e.effortDrafts[model.ID] = draft
 	}
 	draft.Sync(info, model)
-	n.Column(c).FillWidth().Margin(12, 0, 0).Padding(8, 0, 0).BorderWidth(.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
+	effortSig := v.stringSignal("profile-effort:"+key+":"+info.ID+":"+model.ID, &draft.Text)
+	n.Column().Style(s.Width(s.Fill), s.BorderColor(s.Palette.Border), s.BorderWidth(.5, 0, 0, 0), s.Margin(12, 0, 0, 0), s.Padding(8, 0, 0, 0)).Children(func() {
 		if len(info.Models) > 1 {
-			deviceConfigRow(c, "配置模型", func() {
-				trigger := configurationChoiceField(c, "选择配置模型", modelName(model), disabled)
+			deviceConfigRow("配置模型", func() {
+				trigger := configurationChoiceField("选择配置模型", modelName(model), disabled)
 				choices := make([]menuChoice, 0, len(info.Models))
 				for _, entry := range info.Models {
+					entry := entry
 					choices = append(choices, menuChoice{id: entry.ID, name: modelName(entry), checked: entry.ID == model.ID, choose: func() {
 						e.effortModel, e.effortError, e.contextWindowError = entry.ID, "", ""
+						v.bump(v.signals().devicesRev)
 					}})
 				}
-				v.choiceMenu(c, t, "profile-effort-model:"+key+":"+info.ID, trigger, choices)
+				v.choiceMenu(t, "profile-effort-model:"+key+":"+info.ID, trigger, choices)
 			})
 		}
-		deviceConfigRow(c, "推理档位", func() {
-			n.Row(c).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
-				field := configurationTextField(c.Key(model.ID), &draft.Text).Grow(1).MinWidth(0).Label("推理档位").
-					Placeholder("用逗号分隔").Disabled(disabled)
-				save := configurationAction(c.Key("save"), "保存").Label("保存推理档位").Disabled(disabled || draft.Manual() && !draft.Changed())
-				if !disabled && (save.Clicked() || field.Submitted() && !field.Composing() && draft.Changed()) {
-					v.saveProfileEffort(key, e, draft.Input(info.ID, model.ID, false))
-				}
+		deviceConfigRow("推理档位", func() {
+			n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				var field *n.TextInputElement
+				field = configurationTextField(effortSig).
+					Placeholder("用逗号分隔").
+					OnSubmit(func() {
+						if !disabled && !field.Composing() && draft.Changed() {
+							v.saveProfileEffort(key, e, draft.Input(info.ID, model.ID, false))
+						}
+					})
+				field.Style(s.Grow(1), s.MinWidth(0)).Label("推理档位").Disabled(disabled)
+				configurationAction("保存").Label("保存推理档位").Disabled(func() bool {
+					_ = effortSig.Get()
+					return disabled || draft.Manual() && !draft.Changed()
+				}).OnClick(func() {
+					if !disabled {
+						v.saveProfileEffort(key, e, draft.Input(info.ID, model.ID, false))
+					}
+				})
 			})
 		})
-		deviceConfigRow(c, "", func() {
-			n.Row(c).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
+		deviceConfigRow("", func() {
+			n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 				mode := "自动"
 				if draft.Manual() {
 					mode = "手工配置"
 				}
-				n.Text(c, mode).PaddingX(configurationFieldInset).TextColor(t.TextMuted).FontSize(configurationValueSize).Grow(1)
-				if draft.Changed() && configurationAction(c.Key("discard"), "撤销").Label("撤销推理档位修改").Disabled(disabled).Clicked() {
-					*draft = app.ProfileEffortDraft{}
-					e.effortError = ""
-				}
-				if draft.Manual() && configurationAction(c.Key("automatic"), "恢复自动").Disabled(disabled).Clicked() {
-					v.saveProfileEffort(key, e, draft.Input(info.ID, model.ID, true))
+				n.Text(mode).Style(s.Padding(0, configurationFieldInset, 0, configurationFieldInset), s.TextColor(s.Palette.TextMuted), s.FontSize(configurationValueSize), s.Grow(1))
+				n.Show(func() bool {
+					_ = effortSig.Get()
+					return draft.Changed()
+				}, func() {
+					configurationAction("撤销").Label("撤销推理档位修改").Disabled(disabled).OnClick(func() {
+						*draft = app.ProfileEffortDraft{}
+						draft.Sync(info, model)
+						effortSig.Set(draft.Text)
+						e.effortError = ""
+						v.bump(v.signals().devicesRev)
+					})
+				})
+				if draft.Manual() {
+					configurationAction("恢复自动").Disabled(disabled).OnClick(func() {
+						v.saveProfileEffort(key, e, draft.Input(info.ID, model.ID, true))
+					})
 				}
 			})
 		})
 		if e.effortError != "" {
-			configurationFormControlBlock(c.Key("effort-error"), configurationDeviceForm, func() {
-				configurationFieldError(c, e.effortError)
+			configurationFormControlBlock(configurationDeviceForm, func() {
+				configurationFieldError(e.effortError)
 			})
 		}
 		if minor >= protocol.ProfileContextWindowMinor && info.Profile.SupportsContextWindowOverrides() {
-			v.deviceProfileContextWindow(c.Key("context-window"), t, key, e, info, model, disabled)
+			v.deviceProfileContextWindow(t, key, e, info, model, disabled)
 		}
 	})
 }
 
-func (v *View) deviceProfileContextWindow(c *n.Context, t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, model domain.Model, disabled bool) {
+func (v *View) deviceProfileContextWindow(t *n.Theme, key string, e *deviceAgentEditor, info domain.HarnessInfo, model domain.Model, disabled bool) {
 	if e.contextWindowDrafts == nil {
 		e.contextWindowDrafts = make(map[string]*app.ProfileContextWindowDraft)
 	}
@@ -94,63 +119,92 @@ func (v *View) deviceProfileContextWindow(c *n.Context, t *n.Theme, key string, 
 		e.contextWindowDrafts[model.ID] = draft
 	}
 	draft.Sync(info, model)
+	ctxSig := v.stringSignal("profile-ctxwin:"+key+":"+info.ID+":"+model.ID, &draft.Text)
 	submit := func() {
 		in, err := draft.Input(info.ID, model.ID, false)
 		if err != nil {
 			e.contextWindowError = err.Error()
+			v.bump(v.signals().devicesRev)
 			return
 		}
 		v.saveProfileContextWindow(key, e, in)
 	}
-	n.Column(c).FillWidth().Margin(4, 0, 0).Children(func() {
-		deviceConfigRow(c, "上下文窗口", func() {
-			n.Row(c).FillWidth().Gap(6).AlignItems(n.Center).Children(func() {
-				field := configurationTextField(c.Key(model.ID), &draft.Text).Grow(1).MinWidth(0).Label("上下文窗口").
-					Placeholder("如 200000 或 1M（留空为自动）").Disabled(disabled)
-				save := configurationAction(c.Key("save"), "保存").Label("保存上下文窗口").Disabled(disabled || !draft.Changed())
-				if !disabled && (save.Clicked() || field.Submitted() && !field.Composing() && draft.Changed()) {
-					submit()
-				}
+	n.Column().Style(s.Width(s.Fill), s.Margin(4, 0, 0, 0)).Children(func() {
+		deviceConfigRow("上下文窗口", func() {
+			n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				var field *n.TextInputElement
+				field = configurationTextField(ctxSig).
+					Placeholder("如 200000 或 1M（留空为自动）").
+					OnSubmit(func() {
+						if !disabled && !field.Composing() && draft.Changed() {
+							submit()
+						}
+					})
+				field.Style(s.Grow(1), s.MinWidth(0)).Label("上下文窗口").Disabled(disabled)
+				configurationAction("保存").Label("保存上下文窗口").Disabled(func() bool {
+					_ = ctxSig.Get()
+					return disabled || !draft.Changed()
+				}).OnClick(func() {
+					if !disabled {
+						submit()
+					}
+				})
 			})
 		})
-		configurationFormControlBlock(c.Key("presets"), configurationDeviceForm, func() {
-			n.Row(c).FillWidth().Gap(6).Padding(2, 0, 4).AlignItems(n.Center).Children(func() {
-				parsed, parsedErr := domain.ParseContextWindow(draft.Text)
+		configurationFormControlBlock(configurationDeviceForm, func() {
+			n.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Padding(2, 0, 4, 0)).Children(func() {
 				for _, preset := range contextWindowPresets {
+					preset := preset
 					label := domain.FormatContextWindow(preset)
-					btn := configurationAction(c.Key("preset:"+label), label).Label("设为 " + label).Disabled(disabled)
-					if parsedErr == nil && parsed == preset {
-						btn.Background(t.Text.Alpha(.08)).TextColor(t.Text)
+					activeFn := func() bool {
+						parsed, parsedErr := domain.ParseContextWindow(ctxSig.Get())
+						return parsedErr == nil && parsed == preset
 					}
-					if !disabled && btn.Clicked() {
-						draft.Text = strconv.FormatInt(preset, 10)
-						e.contextWindowError = ""
-					}
+					configurationAction(label).Label("设为 " + label).Disabled(disabled).Style(
+						s.When(activeFn, s.Of(s.Background(s.Palette.Text.Alpha(.08)), s.TextColor(s.Palette.Text))),
+					).OnClick(func() {
+						if !disabled {
+							draft.Text = strconv.FormatInt(preset, 10)
+							ctxSig.Set(draft.Text)
+							e.contextWindowError = ""
+							v.bump(v.signals().devicesRev)
+						}
+					})
 				}
 			})
 		})
-		configurationFormControlBlock(c.Key("status"), configurationDeviceForm, func() {
-			n.Row(c).FillWidth().MinHeight(configurationRowHeight).Gap(6).AlignItems(n.Center).Children(func() {
+		configurationFormControlBlock(configurationDeviceForm, func() {
+			n.Row().Style(s.Width(s.Fill), s.MinHeight(configurationRowHeight), s.Gap(6), s.Align(s.Center)).Children(func() {
 				mode := "自动"
 				if draft.Manual() {
 					mode = "手工配置 · " + domain.FormatContextWindow(model.ContextWindow)
 				} else if label := domain.FormatContextWindow(model.ContextWindow); label != "" {
 					mode = "自动 · 网关 " + label
 				}
-				n.Text(c, mode).PaddingX(configurationFieldInset).TextColor(t.TextMuted).FontSize(configurationValueSize).Grow(1)
-				if draft.Changed() && configurationAction(c.Key("discard"), "撤销").Label("撤销上下文窗口修改").Disabled(disabled).Clicked() {
-					*draft = app.ProfileContextWindowDraft{}
-					e.contextWindowError = ""
-				}
-				if draft.Manual() && configurationAction(c.Key("automatic"), "恢复自动").Label("恢复上下文窗口为自动").Disabled(disabled).Clicked() {
-					in, _ := draft.Input(info.ID, model.ID, true)
-					v.saveProfileContextWindow(key, e, in)
+				n.Text(mode).Style(s.Padding(0, configurationFieldInset, 0, configurationFieldInset), s.TextColor(s.Palette.TextMuted), s.FontSize(configurationValueSize), s.Grow(1))
+				n.Show(func() bool {
+					_ = ctxSig.Get()
+					return draft.Changed()
+				}, func() {
+					configurationAction("撤销").Label("撤销上下文窗口修改").Disabled(disabled).OnClick(func() {
+						*draft = app.ProfileContextWindowDraft{}
+						draft.Sync(info, model)
+						ctxSig.Set(draft.Text)
+						e.contextWindowError = ""
+						v.bump(v.signals().devicesRev)
+					})
+				})
+				if draft.Manual() {
+					configurationAction("恢复自动").Label("恢复上下文窗口为自动").Disabled(disabled).OnClick(func() {
+						in, _ := draft.Input(info.ID, model.ID, true)
+						v.saveProfileContextWindow(key, e, in)
+					})
 				}
 			})
 		})
 		if e.contextWindowError != "" {
-			configurationFormControlBlock(c.Key("ctx-error"), configurationDeviceForm, func() {
-				configurationFieldError(c, e.contextWindowError)
+			configurationFormControlBlock(configurationDeviceForm, func() {
+				configurationFieldError(e.contextWindowError)
 			})
 		}
 	})
@@ -160,7 +214,12 @@ func (v *View) saveProfileContextWindow(key string, e *deviceAgentEditor, in pro
 	state := v.deviceState(key)
 	epoch, device := state.ConnectionEpoch, v.Model.ConnectionDeviceID(key)
 	e.busy, e.contextWindowError = true, ""
+	v.bump(v.signals().devicesRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.profile.context_window", Input: in, Apply: func(m *app.Model, raw json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.busy = false
 		state := m.DeviceStates[key]
 		if state == nil || state.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != device {
@@ -188,6 +247,7 @@ func (v *View) saveProfileContextWindow(key string, e *deviceAgentEditor, in pro
 		e.applyDeviceProfileCatalog(m, state, out)
 	}}) {
 		e.busy, e.contextWindowError = false, "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }
 
@@ -195,7 +255,12 @@ func (v *View) saveProfileEffort(key string, e *deviceAgentEditor, in protocol.P
 	state := v.deviceState(key)
 	epoch, device := state.ConnectionEpoch, v.Model.ConnectionDeviceID(key)
 	e.busy, e.effortError = true, ""
+	v.bump(v.signals().devicesRev)
 	if !v.do(app.Job{ConnectionID: key, Method: "runtime.profile.effort", Input: in, Apply: func(m *app.Model, raw json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev)
+			v.Sync()
+		}()
 		e.busy = false
 		state := m.DeviceStates[key]
 		if state == nil || state.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != device {
@@ -223,5 +288,6 @@ func (v *View) saveProfileEffort(key string, e *deviceAgentEditor, in protocol.P
 		e.applyDeviceProfileCatalog(m, state, out)
 	}}) {
 		e.busy, e.effortError = false, "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev)
 	}
 }

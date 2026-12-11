@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 	"shioji/internal/app"
@@ -54,6 +55,7 @@ type fileMention struct {
 	due                  time.Time
 	err                  string
 	cancel               context.CancelFunc
+	waitCancel           func()
 }
 
 // Offsets match the native editor's rune positions, not bytes. A trigger starts
@@ -103,12 +105,20 @@ func (v *View) mentionContext(key string) string {
 	return context
 }
 func (v *View) clearMention() {
-	if v.fileMention != nil && v.fileMention.cancel != nil {
+	if v.fileMention == nil {
+		return
+	}
+	if v.fileMention.cancel != nil {
 		v.fileMention.cancel()
 	}
+	if v.fileMention.waitCancel != nil {
+		v.fileMention.waitCancel()
+	}
 	v.fileMention = nil
+	v.bump(v.signals().mentionRev)
 }
-func (v *View) syncMention(c *n.Context, input composerInput, text string) {
+func (v *View) syncMention(input composerInput, text string) {
+	c := n.Current()
 	m := v.Model
 	key := input.binding.key
 	if v.fileMention != nil && !v.referenceEditorActive(v.fileMention.key) {
@@ -131,10 +141,10 @@ func (v *View) syncMention(c *n.Context, input composerInput, text string) {
 	if v.fileMention != nil && v.fileMention.phase == mentionCaptured {
 		if !input.Composing() {
 			if v.fileMention.trigger == '/' {
-				v.applySelectedSkill(c, input.binding, v.fileMention)
+				v.applySelectedSkill(input.binding, v.fileMention)
 				return
 			}
-			v.applyCapturedMention(c, input, text, v.fileMention)
+			v.applyCapturedMention(input, text, v.fileMention)
 		}
 		return
 	}
@@ -174,6 +184,10 @@ func (v *View) syncMention(c *n.Context, input composerInput, text string) {
 		} else if state.cancel != nil && trigger != '/' {
 			state.cancel()
 		}
+		if state.waitCancel != nil {
+			state.waitCancel()
+			state.waitCancel = nil
+		}
 		if !searchingSkills {
 			state.revision++
 		}
@@ -197,13 +211,25 @@ func (v *View) syncMention(c *n.Context, input composerInput, text string) {
 				state.phase = mentionSearching
 			}
 		}
+		v.bump(v.signals().mentionRev)
 	}
 	if state.phase == mentionWaiting {
 		if c.Now().Before(state.due) {
-			c.After(state.due.Sub(c.Now()))
+			if state.waitCancel == nil {
+				rev := state.revision
+				delay := state.due.Sub(c.Now())
+				state.waitCancel = c.After(delay, func() {
+					state.waitCancel = nil
+					if v.fileMention == state && state.revision == rev && state.phase == mentionWaiting {
+						v.searchMention(state)
+						v.bump(v.signals().mentionRev)
+					}
+				})
+			}
 			return
 		}
 		v.searchMention(state)
+		v.bump(v.signals().mentionRev)
 	}
 }
 func (v *View) searchMention(state *fileMention) {
@@ -311,6 +337,7 @@ func (v *View) mentionKey(k composerKey) bool {
 		if len(commands) != 0 {
 			v.chooseSlashCommand(state, k.binding, k.Key == n.KeyTab)
 		}
+		v.bump(v.signals().mentionRev)
 		return true
 	}
 	if state == nil || state.phase == mentionDismissed {
@@ -324,7 +351,12 @@ func (v *View) mentionKey(k composerKey) bool {
 		if state.cancel != nil {
 			state.cancel()
 		}
+		if state.waitCancel != nil {
+			state.waitCancel()
+			state.waitCancel = nil
+		}
 		state.phase = mentionDismissed
+		v.bump(v.signals().mentionRev)
 		return true
 	case n.KeyUp, n.KeyDown:
 		if text != state.text || query != state.query {
@@ -336,6 +368,7 @@ func (v *View) mentionKey(k composerKey) bool {
 		}
 		state.selected = max(0, min(state.count()-1, state.selected+direction))
 		state.reveal = true
+		v.bump(v.signals().mentionRev)
 		return true
 	case n.KeyEnter, n.KeyTab:
 		if text != state.text || from != state.start || to != state.end || query != state.query || !slices.Equal(state.commands, commands) {
@@ -343,11 +376,13 @@ func (v *View) mentionKey(k composerKey) bool {
 		}
 		if state.selected < len(state.commands) {
 			v.chooseSlashCommand(state, k.binding, k.Key == n.KeyTab)
+			v.bump(v.signals().mentionRev, v.signals().composerRev)
 			return true
 		}
 		// Enter while a lookup is pending belongs to the picker, never to send.
 		if state.phase == mentionShowing && state.err == "" && state.count() > 0 {
 			v.captureMention(state)
+			v.bump(v.signals().mentionRev)
 		}
 		return true
 	}
@@ -422,163 +457,253 @@ func (v *View) captureMention(state *fileMention) {
 		}
 	})
 }
-func (v *View) mentionPopup(c *n.Context, t *n.Theme, anchor n.Element, input composerInput) {
-	state := v.fileMention
-	if state != nil && state.key != input.binding.key {
-		return
+func (v *View) mentionPopup(t *n.Theme, anchor n.Element, input composerInput) {
+	c := n.Current()
+	sig := v.signals()
+	bindingKey := ""
+	if input.binding != nil {
+		bindingKey = input.binding.key
 	}
-	open := state != nil && state.phase != mentionDismissed && (state.present || state.phase != mentionWaiting)
-	panel := popover(c.Key("file-mention-popup"), anchor, &open, func(panel n.Element) {
-		commands := len(state.commands)
-		count := min(8, state.count())
-		const expandedHeight = 8*compactMenuRowHeight + 2*compactMenuInset
-		height := float32(count*compactMenuRowHeight + 2*compactMenuInset)
-		if commands > 0 && len(state.skills) > 0 {
-			height += 7
+	isOpen := func() bool {
+		state := v.fileMention
+		return state != nil && state.key == bindingKey && state.phase != mentionDismissed && (state.present || state.phase != mentionWaiting)
+	}
+	openSig := n.NewSignal(isOpen())
+
+	if input.binding != nil && input.binding.doc != nil {
+		type docCursor struct {
+			version uint64
+			a, b    int
 		}
-		if state.trigger == '@' && len(state.results.Files) > 0 && len(state.sessions) > 0 {
-			height += 23
+		n.Watch(func() docCursor {
+			ver := input.binding.doc.Version()
+			a, b := input.binding.doc.Selection()
+			return docCursor{ver, a, b}
+		}, func(_, _ docCursor) {
+			v.syncMention(input, input.binding.doc.Text().String())
+		})
+	}
+	n.Watch(sig.mentionRev.Get, func(_, _ uint64) {
+		if input.binding != nil && input.binding.doc != nil && v.fileMention != nil && v.fileMention.key == bindingKey && v.fileMention.phase == mentionCaptured {
+			v.syncMention(input, input.binding.doc.Text().String())
 		}
-		if count == 0 || state.phase == mentionCapturing || state.err != "" && commands == 0 {
-			height = 32
-		}
-		windowW, windowH := c.Size()
-		height = min(height, max(32, windowH-80))
-		// Fit the expanded list before the short loading row appears. Using
-		// the animated height would flip the popup when results arrive.
-		bounds := anchor.Bounds()
-		if bounds.H > 0 {
-			above, below := max(float32(0), bounds.Y-12), max(float32(0), windowH-bounds.Y-bounds.H-12)
-			if above < min(expandedHeight, max(32, windowH-80)) && below > above {
-				panel.AttachTo(anchor, n.AnchorBottomStart, n.AnchorTopStart).Margin(8, 0, 0, 0)
-				height = min(height, max(32, below))
-			} else {
-				panel.AttachTo(anchor, n.AnchorTopStart, n.AnchorBottomStart).Margin(0, 0, 8, 0)
-				height = min(height, max(32, above))
-			}
-		} else {
-			panel.AttachTo(anchor, n.AnchorTopStart, n.AnchorBottomStart).Margin(0, 0, 8, 0)
-		}
-		compactMenuSurface(panel, t).Width(min(380, windowW-40)).
-			Height(panel.AnimateTo("height", height, motionAnimation(c, 180*time.Millisecond))).Clip().Label(state.title()).Children(func() {
-			message := ""
-			if (state.phase == mentionSearching || state.phase == mentionWaiting) && state.count() == 0 {
-				message = "正在查找文件…"
-			} else if state.phase == mentionCapturing {
-				message = "正在读取文件…"
-			} else if state.err != "" && commands == 0 {
-				message = state.err
-			} else if state.count() == 0 {
-				message = "没有匹配的文件"
-				if state.trigger == '/' {
-					message = "没有匹配的 Skill"
+		openSig.Set(isOpen())
+	})
+	n.Watch(openSig.Get, func(on, was bool) {
+		if was && !on {
+			if state := v.fileMention; state != nil && state.key == bindingKey && state.phase != mentionWaiting && state.phase != mentionCapturing && state.phase != mentionCaptured {
+				if state.cancel != nil {
+					state.cancel()
 				}
+				if state.waitCancel != nil {
+					state.waitCancel()
+					state.waitCancel = nil
+				}
+				state.phase = mentionDismissed
+				v.bump(sig.mentionRev)
 			}
-			if message != "" {
-				n.Text(c, message).FontSize(12).FixedLineHeight(20).Padding(3, 7).TextColor(t.TextMuted)
-				return
+		}
+	})
+
+	popover(anchor, openSig, func(panel n.Element) {
+		targetHeight := n.NewMemo(func() float32 {
+			_ = sig.mentionRev.Get()
+			state := v.fileMention
+			if state == nil || state.key != bindingKey {
+				return 32
 			}
-			n.Scroll(c.Key("files")).Fill().Children(func() {
-				n.Column(c).FillWidth().Children(func() {
-					for i := 0; i < state.count(); i++ {
-						if commands > 0 && i == commands {
-							n.Column(c).FillWidth().Height(1).Margin(3, 0).Background(t.Border)
-						}
-						if state.trigger == '@' && len(state.results.Files) > 0 && i == len(state.results.Files) {
-							n.Column(c).FillWidth().Height(1).Margin(3, 0).Background(t.Border)
-							n.Text(c, "同设备会话").FontSize(11).FixedLineHeight(16).Padding(0, compactMenuRowInset).TextColor(t.TextMuted)
-						}
-						var file domain.WorkspaceFile
-						label, detail, identity, accessible := "", "", "", ""
-						icon := fileAttachmentIcon
-						disabled := state.phase != mentionShowing
-						if i < commands {
-							command := state.commands[i]
-							detail, identity, disabled = string(command), "builtin:"+strings.TrimPrefix(string(command), "/"), false
-							if command == slashCompact {
-								label, icon = "压缩上下文", compactContextIcon
-								if reason := v.compactReason(); reason != "" {
-									detail, disabled = reason, true
-								}
-							} else if command == slashBtw {
-								label, icon = "临时旁聊", inlineTagSessionIcon
-							} else {
-								label, icon = "设置目标", goalTargetIcon
-							}
-							accessible = label + "命令"
-						} else if state.trigger == '/' {
-							skill := state.skills[i-commands]
-							icon = skillIcon
-							if skill.Team {
-								icon = agentActivityIcon
-							}
-							label = skill.Name
-							detail = skill.Description
-							identity = skill.ID
-							accessible = "选择 Skill：" + skill.Name
-							if skill.Team {
-								accessible = "选择团队编排 Skill：" + skill.Name
-							}
-						} else if i < len(state.results.Files) {
-							file = state.results.Files[i]
-							label = filepath.Base(file.Path)
-							detail = filepath.ToSlash(filepath.Join(filepath.Base(file.Root), filepath.Dir(file.Path)))
-							identity = file.Root + "/" + file.Path
-							accessible = "引用文件：" + file.Path
-						} else {
-							sess := state.sessions[i-len(state.results.Files)]
-							icon = inlineTagSessionIcon
-							label = sess.Title
-							detail = sess.WorkspaceName
-							if sess.Branch != "" {
-								detail += " · " + sess.Branch
-							}
-							identity = "session-ref:" + sess.SessionID
-							accessible = "引用同设备会话：" + sess.Title
-						}
-						row := control(c.Key(identity), compactMenuRowRadius).FillWidth().Height(compactMenuRowHeight).
-							PaddingX(compactMenuRowInset).Radius(compactMenuRowRadius).Label(accessible).Tooltip(detail).Disabled(disabled)
-						background := raised(t)
-						if i == state.selected {
-							background = menuSelectionSurface(t)
-						}
-						row.Background(row.AnimateColor("reference-selection", background, motionAnimation(c, 120*time.Millisecond)))
-						row.Children(func() {
-							n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
-								referenceSymbol(c, icon, label, n.Font{Family: c.Theme().Font, Size: compactMenuFontSize, Weight: 400}, compactMenuIconSize, t.TextMuted)
-								n.Text(c, label).SingleLine().Ellipsis("…").FontSize(compactMenuFontSize).FixedLineHeight(18).Grow(1).MinWidth(0)
-								if state.trigger == '/' && i >= commands && state.skills[i-commands].Team {
-									n.Text(c, "团队").FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).PaddingX(5).Radius(4).Background(t.Text.Alpha(.06)).Shrink(0)
-								}
-								n.Text(c, detail).SingleLine().Ellipsis("…").FontSize(11).TextColor(t.TextMuted).MaxWidth(160)
-							})
-						})
-						if state.reveal && i == state.selected {
-							row.ScrollIntoView()
-						}
-						if row.Clicked() {
-							state.selected = i
-							if i < commands {
-								v.chooseSlashCommand(state, input.binding, false)
-							} else {
-								v.captureMention(state)
-							}
-							input.Focus()
-						}
+			commands := len(state.commands)
+			count := min(8, state.count())
+			height := float32(count*compactMenuRowHeight + 2*compactMenuInset)
+			if commands > 0 && len(state.skills) > 0 {
+				height += 7
+			}
+			if state.trigger == '@' && len(state.results.Files) > 0 && len(state.sessions) > 0 {
+				height += 23
+			}
+			if count == 0 || state.phase == mentionCapturing || state.err != "" && commands == 0 {
+				height = 32
+			}
+			windowH := c.Size().Get().Height
+			return min(height, max(32, windowH-80))
+		})
+		heightAnim := n.NewAnimated(targetHeight.Peek(), motionAnimation(180*time.Millisecond))
+		n.Watch(targetHeight.Get, func(h, _ float32) {
+			heightAnim.Animate(h, motionAnimation(180*time.Millisecond))
+		})
+
+		type listKey struct {
+			phase    mentionPhase
+			err      string
+			trigger  rune
+			revision uint64
+			commands int
+			files    int
+			sessions int
+			skills   int
+		}
+		compactMenuSurface(panel, t).Style(
+			style.Width(func() style.Length { return style.Px(min(380, max(120, c.Size().Get().Width-40))) }),
+			style.Height(func() style.Length { return style.Px(heightAnim.Get()) }),
+			style.Overflow(style.Clip),
+		).Label(func() string {
+			_ = sig.mentionRev.Get()
+			if v.fileMention != nil {
+				return v.fileMention.title()
+			}
+			return "引用工作区文件"
+		}).Children(func() {
+			n.DynamicOn(func() listKey {
+				_ = sig.mentionRev.Get()
+				state := v.fileMention
+				if state == nil || state.key != bindingKey {
+					return listKey{}
+				}
+				return listKey{
+					phase:    state.phase,
+					err:      state.err,
+					trigger:  state.trigger,
+					revision: state.revision,
+					commands: len(state.commands),
+					files:    len(state.results.Files),
+					sessions: len(state.sessions),
+					skills:   len(state.skills),
+				}
+			}, func(_ listKey) {
+				state := v.fileMention
+				if state == nil || state.key != bindingKey {
+					return
+				}
+				commands := len(state.commands)
+				message := ""
+				if (state.phase == mentionSearching || state.phase == mentionWaiting) && state.count() == 0 {
+					message = "正在查找文件…"
+				} else if state.phase == mentionCapturing {
+					message = "正在读取文件…"
+				} else if state.err != "" && commands == 0 {
+					message = state.err
+				} else if state.count() == 0 {
+					message = "没有匹配的文件"
+					if state.trigger == '/' {
+						message = "没有匹配的 Skill"
 					}
-					state.reveal = false
+				}
+				if message != "" {
+					n.Text(message).Style(style.FontSize(12), style.FixedLineHeight(20), style.Padding(3, 7), style.TextColor(style.Palette.TextMuted))
+					return
+				}
+				n.ScrollView().Key("files").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					n.Column().Style(style.Width(style.Fill)).Children(func() {
+						total := state.count()
+						for i := 0; i < total; i++ {
+							idx := i
+							if commands > 0 && idx == commands {
+								n.Column().Style(style.Width(style.Fill), style.Height(1), style.Margin(3, 0), style.Background(style.Palette.Border))
+							}
+							if state.trigger == '@' && len(state.results.Files) > 0 && idx == len(state.results.Files) {
+								n.Column().Style(style.Width(style.Fill), style.Height(1), style.Margin(3, 0), style.Background(style.Palette.Border))
+								n.Text("同设备会话").Style(style.FontSize(11), style.FixedLineHeight(16), style.Padding(0, compactMenuRowInset), style.TextColor(style.Palette.TextMuted))
+							}
+							label, detail, accessible := "", "", ""
+							icon := fileAttachmentIcon
+							disabled := state.phase != mentionShowing
+							isTeamSkill := false
+							if idx < commands {
+								command := state.commands[idx]
+								detail, disabled = string(command), false
+								if command == slashCompact {
+									label, icon = "压缩上下文", compactContextIcon
+									if reason := v.compactReason(); reason != "" {
+										detail, disabled = reason, true
+									}
+								} else if command == slashBtw {
+									label, icon = "临时旁聊", inlineTagSessionIcon
+								} else {
+									label, icon = "设置目标", goalTargetIcon
+								}
+								accessible = label + "命令"
+							} else if state.trigger == '/' {
+								skill := state.skills[idx-commands]
+								icon = skillIcon
+								if skill.Team {
+									icon = agentActivityIcon
+									isTeamSkill = true
+								}
+								label = skill.Name
+								detail = skill.Description
+								accessible = "选择 Skill：" + skill.Name
+								if skill.Team {
+									accessible = "选择团队编排 Skill：" + skill.Name
+								}
+							} else if idx < len(state.results.Files) {
+								file := state.results.Files[idx]
+								label = filepath.Base(file.Path)
+								detail = filepath.ToSlash(filepath.Join(filepath.Base(file.Root), filepath.Dir(file.Path)))
+								accessible = "引用文件：" + file.Path
+							} else {
+								sess := state.sessions[idx-len(state.results.Files)]
+								icon = inlineTagSessionIcon
+								label = sess.Title
+								detail = sess.WorkspaceName
+								if sess.Branch != "" {
+									detail += " · " + sess.Branch
+								}
+								accessible = "引用同设备会话：" + sess.Title
+							}
+							isSelected := func() bool {
+								_ = sig.mentionRev.Get()
+								return v.fileMention == state && state.selected == idx
+							}
+							row := control(compactMenuRowRadius).Style(
+								style.Width(style.Fill),
+								style.Height(compactMenuRowHeight),
+								style.Padding(0, compactMenuRowInset, 0, compactMenuRowInset),
+								style.Radius(compactMenuRowRadius),
+								style.Background(func() style.Color {
+									if isSelected() {
+										return colorMenuSelection
+									}
+									return style.Transparent
+								}),
+								n.Animate(&n.Transition{Animation: motionAnimation(120 * time.Millisecond), Colors: true}),
+							).Label(accessible).Tooltip(detail).Disabled(disabled)
+							row.Children(func() {
+								n.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Baseline)).Children(func() {
+									referenceSymbol(icon, label, n.Font{Family: c.Theme().Font, Size: compactMenuFontSize, Weight: 400}, compactMenuIconSize, t.TextMuted)
+									n.Text(label).Style(style.SingleLine(true), style.Ellipsis("…"), style.FontSize(compactMenuFontSize), style.FixedLineHeight(18), style.Grow(1), style.MinWidth(0))
+									if isTeamSkill {
+										n.Text("团队").Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Padding(0, 5, 0, 5), style.Radius(4), style.Background(colorControlHover), style.NoShrink(true))
+									}
+									n.Text(detail).Style(style.SingleLine(true), style.Ellipsis("…"), style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.MaxWidth(160))
+								})
+							})
+							n.Watch(func() bool {
+								_ = sig.mentionRev.Get()
+								return v.fileMention == state && state.reveal && state.selected == idx
+							}, func(shouldReveal, _ bool) {
+								if shouldReveal {
+									state.reveal = false
+									row.ScrollIntoView(n.ScrollIntoViewOptions{})
+								}
+							})
+							row.OnClick(func() {
+								state.selected = idx
+								if idx < commands {
+									v.chooseSlashCommand(state, input.binding, false)
+								} else {
+									v.captureMention(state)
+								}
+								v.bump(sig.mentionRev, sig.composerRev)
+								if input.Element.Valid() {
+									input.Focus()
+								}
+							})
+						}
+					})
 				})
 			})
 		})
-	})
-	if panel.Dismissed() || !open && state != nil && state.phase != mentionWaiting {
-		if state != nil {
-			if state.cancel != nil {
-				state.cancel()
-			}
-			state.phase = mentionDismissed
-		}
-	}
+	}, n.Placement{Side: n.SideTop, Align: style.Start, Offset: 8})
 }
 
 func (v *View) referenceDeviceID() string {
@@ -692,40 +817,42 @@ func (v *View) selectSkill(state *fileMention) {
 	}
 	state.phase = mentionCaptured
 }
-func (v *View) applySelectedSkill(c *n.Context, b *composerDocument, state *fileMention) {
+func (v *View) applySelectedSkill(b *composerDocument, state *fileMention) {
 	if state.phase != mentionCaptured {
 		return
 	}
 	skill := state.skills[state.skillIndex()]
 	ref := app.DraftSkill{Reference: skill.SkillReference, WorkspaceID: v.Model.WorkspaceID, DeviceID: v.referenceDeviceID(), HarnessID: v.Model.HarnessID()}
-	v.insertReference(c, b, state, composerReference{skill: ref})
+	v.insertReference(b, state, composerReference{skill: ref})
 	v.clearMention()
-	c.AnimationFrame()
 }
 
 // Apply network results on the native frame, after the editor has published
 // current text and selection. Never restore focus from a network callback.
-func (v *View) applyCapturedMention(c *n.Context, input composerInput, text string, state *fileMention) {
+func (v *View) applyCapturedMention(input composerInput, text string, state *fileMention) {
 	if err := validateAddedAttachments(v.Model.Drafts[state.key], v.Model.Attachments[state.key], []app.DraftAttachment{state.captured}); err != nil {
 		state.phase = mentionShowing
 		state.err = err.Error()
 		v.Model.Error = err.Error()
+		v.bump(v.signals().mentionRev)
 		return
 	}
-	v.insertReference(c, input.binding, state, composerReference{file: state.captured})
+	v.insertReference(input.binding, state, composerReference{file: state.captured})
 	v.clearMention()
-	c.AnimationFrame()
 }
 
 // Reference names can be entirely lowercase, including descenders. Measure the
 // actual name's ink while retaining the font baseline and the shared 20px slot.
-func referenceSymbol(c *n.Context, icon *n.SVG, label string, font n.Font, size float32, color n.Color) n.Element {
-	m := inlineFontMetrics(label, font)
+func referenceSymbol(icon *n.SVG, label string, font n.Font, size float32, color style.Color) n.Element {
 	ink := font.InkBounds(label)
 	center := -(ink.Y + ink.H/2)
-	return n.RichText(c, n.Span{Text: "\uFFFC", ObjectWidth: size, ObjectHeight: m.ascent, ObjectDescent: m.descent}).Font(font.Family).FontSize(font.Size).FixedLineHeight(20).Role(n.RoleNone).DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-		r.Y += m.ascent - size/2 - center
-		r.H = size
-		p.Icon(icon, r, color)
-	})
+	return n.RichText(func() {
+		n.Box().Style(
+			style.Width(size),
+			style.Height(size),
+			style.BaselineShift(center-size/2),
+		).Draw(func(p *n.Painter, r n.Rect) {
+			p.Icon(icon, r, color)
+		})
+	}).Style(fontStyleAttr(font), style.FixedLineHeight(20)).Role(n.RoleNone)
 }

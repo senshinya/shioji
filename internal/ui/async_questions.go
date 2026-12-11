@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -12,53 +13,76 @@ import (
 
 type asyncQuestionOptionsKey struct{}
 
-func (v *View) asyncQuestionMessage(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) asyncQuestionMessage(t *n.Theme, item domain.Item) {
+	sig := v.signals()
 	m := v.Model
 	session := m.SessionID
-	status := map[string]string{}
-	for _, i := range m.Details[session].Items {
-		if i.ReplyTo != "" && (i.Status == "sent" || i.Status == "dispatching" || i.Status == "unknown") {
-			status[i.ReplyTo] = i.Status
+	statusOf := func(qID string) string {
+		_ = sig.requestsRev.Get()
+		for _, i := range v.Model.Details[session].Items {
+			if i.ReplyTo == qID && (i.Status == "sent" || i.Status == "dispatching" || i.Status == "unknown") {
+				return i.Status
+			}
 		}
+		return ""
 	}
-	canReply := item.Final && v.Controller != nil && m.CanReplyToQuestion(session, m.Details[session].Session.ThreadID) && !v.sessionStopInFlight(session)
+	canReplyOf := func() bool {
+		_ = sig.requestsRev.Get()
+		return item.Final && v.Controller != nil && v.Model.CanReplyToQuestion(session, v.Model.Details[session].Session.ThreadID) && !v.sessionStopInFlight(session)
+	}
 	group := domain.PendingRequest{SessionID: session, ID: "async:" + item.ID, Questions: item.Questions}
-	root := n.Column(c.Key(item.ID)).FillWidth().Clip()
-	v.transcriptContentHeight(c, root, true, true, 180*time.Millisecond, func() float32 {
-		n.Column(c).FillWidth().Gap(8).Children(func() {
+	root := n.Column().Key(item.ID).Style(s.Width(s.Fill), s.Overflow(s.Clip))
+	v.transcriptContentHeight(root, func() bool { return true }, true, 180*time.Millisecond, func() {
+		n.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			for i, question := range item.Questions {
-				card := n.Column(c.Key(question.ID)).FillWidth().Gap(8).Padding(10, 12).
-					Background(raised(t)).Border(1, t.Border).Radius(requestRadius)
-				expanded := n.Local(card, asyncQuestionOptionsKey{}, func() map[string]bool { return map[string]bool{} })
+				i, question := i, question
+				expandedMap := map[string]bool{}
+				expandedRev := n.NewSignal(uint64(0))
+				card := n.Column().Key(question.ID).Style(s.Width(s.Fill), s.Gap(8), s.Padding(10, 12), s.Background(colorRaised), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(requestRadius))
 				card.Children(func() {
-					switch status[question.ID] {
-					case "sent", "dispatching", "unknown":
-						n.Text(c, question.Text).FontSize(13).FixedLineHeight(20)
-						label := map[string]string{"sent": "已回答", "dispatching": "正在提交答案", "unknown": "答案待核对"}[status[question.ID]]
-						n.Text(c, label).FontSize(11).TextColor(t.TextMuted).Role(n.RoleStatus)
-					default:
-						if question.Secret {
-							n.Text(c, question.Text).FontSize(13).FixedLineHeight(20)
-							n.Text(c, "此问题需要保密输入。请在 Agent 的原生界面回答。").
-								FontSize(12).TextColor(t.Warning).Role(n.RoleStatus)
-							return
-						}
-						page := requestPage{request: group, question: i}
-						v.questionField(c, t, group, question, (*expanded)[page.key()])
-						n.Row(c).FillWidth().Gap(8).Margin(4, 0, 0).AlignItems(n.Center).Children(func() {
-							v.questionSelectionControls(c, t, page, *expanded, nil)
-							n.Spacer(c).Grow(1)
-							values := v.questionValues(group, question)
-							text := strings.TrimSpace(strings.Join(values, ", "))
-							if controlFeedback(c, n.PrimaryButton(c.Key("submit-answer"), "提交答案").Radius(requestRadius).Height(processingPanelActionHeight).FontSize(12).Disabled(!canReply || text == ""), requestRadius, true).Clicked() {
-								v.sendAsyncQuestionReply(item.ID, question.ID, text)
+					n.DynamicOn(func() string { return statusOf(question.ID) }, func(st string) {
+						switch st {
+						case "sent", "dispatching", "unknown":
+							n.Text(question.Text).Style(s.FontSize(13), s.FixedLineHeight(20))
+							label := map[string]string{"sent": "已回答", "dispatching": "正在提交答案", "unknown": "答案待核对"}[st]
+							n.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted)).Role(n.RoleStatus)
+						default:
+							if question.Secret {
+								n.Text(question.Text).Style(s.FontSize(13), s.FixedLineHeight(20))
+								n.Text("此问题需要保密输入。请在 Agent 的原生界面回答。").
+									Style(s.FontSize(12), s.TextColor(s.Palette.Warning)).Role(n.RoleStatus)
+								return
 							}
-						})
-					}
+							page := requestPage{request: group, question: i}
+							v.questionField(t, group, question, func() bool {
+								_ = expandedRev.Get()
+								return expandedMap[page.key()]
+							})
+							n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Margin(4, 0, 0)).Children(func() {
+								v.questionSelectionControls(t, page, expandedMap, expandedRev, nil)
+								n.Spacer().Style(s.Grow(1))
+								textOf := func() string {
+									_ = sig.requestsRev.Get()
+									return strings.TrimSpace(strings.Join(v.questionValues(group, question), ", "))
+								}
+								controlFeedback(
+									n.PrimaryButton("提交答案").Key("submit-answer").
+										Style(s.Radius(requestRadius), s.Height(processingPanelActionHeight), s.FontSize(12)).
+										Disabled(func() bool { return !canReplyOf() || textOf() == "" }),
+									requestRadius,
+									true,
+								).OnClick(func() {
+									if txt := textOf(); canReplyOf() && txt != "" {
+										v.sendAsyncQuestionReply(item.ID, question.ID, txt)
+										v.bump(sig.requestsRev)
+									}
+								})
+							})
+						}
+					})
 				})
 			}
 		})
-		return 0
 	})
 }
 

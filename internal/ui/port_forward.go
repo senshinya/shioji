@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -38,6 +39,7 @@ func (v *View) beginPortForward() {
 		}
 	}
 	v.portForward = &portForwardDraft{id: domain.NewID(), connection: key, host: "localhost", remote: "3000", local: "3000", open: true}
+	v.bump(v.signals().overlayRev)
 }
 func (v *View) cancelPortForward(d *portForwardDraft) {
 	if d.cancel != nil {
@@ -48,6 +50,7 @@ func (v *View) cancelPortForward(d *portForwardDraft) {
 	}
 	if v.portForward == d {
 		v.portForward = nil
+		v.bump(v.signals().overlayRev)
 	}
 }
 func (v *View) submitPortForward(d *portForwardDraft) {
@@ -57,16 +60,19 @@ func (v *View) submitPortForward(d *portForwardDraft) {
 	remote, err := strconv.Atoi(strings.TrimSpace(d.remote))
 	if err != nil {
 		d.error = "目标端口应在 1–65535 之间"
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	local, err := strconv.Atoi(strings.TrimSpace(d.local))
 	if err != nil || local < 1 || local > 65535 {
 		d.error = "本机端口应在 1–65535 之间"
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	target, err := (portforward.Target{Host: strings.TrimSpace(d.host), Port: remote}).Normalize()
 	if err != nil {
 		d.error = err.Error()
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	var device, name string
@@ -77,6 +83,7 @@ func (v *View) submitPortForward(d *portForwardDraft) {
 	}
 	if device == "" {
 		d.error = "请选择已添加的远程设备"
+		v.bump(v.signals().overlayRev)
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -85,6 +92,7 @@ func (v *View) submitPortForward(d *portForwardDraft) {
 	d.attempt++
 	attempt := d.attempt
 	d.error = ""
+	v.bump(v.signals().overlayRev)
 	req := portforward.Request{ID: d.id, DeviceID: device, ConnectionID: d.connection, Name: name, Target: target, LocalPort: local}
 	if !v.Controller.Do(app.Job{Context: ctx, ConnectionID: d.connection, Method: "$forward.create", Input: app.ForwardInput{Request: req}, Apply: func(m *app.Model, body json.RawMessage, err error) {
 		if v.portForward != d || !d.busy || attempt != d.attempt {
@@ -105,6 +113,7 @@ func (v *View) submitPortForward(d *portForwardDraft) {
 		cancel()
 		d.busy = false
 		d.error = "操作繁忙，请重试"
+		v.bump(v.signals().overlayRev)
 	}
 }
 func (v *View) revealForward(id string) {
@@ -117,70 +126,155 @@ func (v *View) revealForward(id string) {
 	}
 	for i, item := range root.Model.PortForwards {
 		if item.ID == id {
-			root.quickUI().ports.ScrollIntoView(i)
+			if root.quickUI().ports != nil {
+				root.quickUI().ports.ScrollTo(i, 0)
+			}
 			break
 		}
 	}
 }
-func (v *View) portForwardDialog(c *n.Context, t *n.Theme) {
-	d := v.portForward
-	if d == nil {
-		return
-	}
-	dialog := compactDialog(c.Key("create-port-forward"), t, &d.open, 380, func(panel n.Element) {
-		panel.Children(func() {
-			compactDialogContent(c, "创建端口转发", func() {
-				n.Column(c).FillWidth().Children(func() {
-					configurationFormRow(c, "设备", configurationSettingsForm, func() {
-						name := "选择设备"
-						var choices []menuChoice
-						for _, conn := range v.Model.Connections {
-							if conn.ID == d.connection {
-								name = conn.Name
+func (v *View) portForwardDialog(t *n.Theme) {
+	sig := v.signals()
+	n.DynamicOn(func() *portForwardDraft {
+		_ = sig.overlayRev.Get()
+		return v.portForward
+	}, func(d *portForwardDraft) {
+		if d == nil {
+			return
+		}
+		openSig := n.NewSignal(d.open)
+		n.Watch(openSig.Get, func(on, was bool) {
+			if was && !on {
+				d.open = false
+				v.cancelPortForward(d)
+			}
+		})
+		n.Watch(sig.overlayRev.Get, func(_, _ uint64) {
+			if v.portForward != d || !d.open {
+				openSig.Set(false)
+			}
+		})
+
+		hostSig := v.stringSignal("pf-host:"+d.id, &d.host)
+		remoteSig := v.stringSignal("pf-remote:"+d.id, &d.remote)
+		localSig := v.stringSignal("pf-local:"+d.id, &d.local)
+		lastRemote := d.remote
+
+		compactDialog(t, openSig, 380, func(panel n.Element) {
+			panel.Key("port-forward-dialog").Children(func() {
+				compactDialogContent("创建端口转发", func() {
+					n.Column().Style(s.Width(s.Fill)).Children(func() {
+						configurationFormRow("设备", configurationSettingsForm, func() {
+							nameOf := func() string {
+								_ = sig.overlayRev.Get()
+								_ = sig.devicesRev.Get()
+								for _, conn := range v.Model.Connections {
+									if conn.ID == d.connection {
+										return conn.Name
+									}
+								}
+								return "选择设备"
 							}
-							id := conn.ID
-							choices = append(choices, menuChoice{id: id, name: conn.Name, checked: id == d.connection, choose: func() { d.connection = id }})
-						}
-						trigger := configurationChoiceField(c, "转发设备", name, d.busy || len(choices) == 0).Width(210)
-						v.choiceMenu(c, t, "port-forward-device", trigger, choices)
-					})
-					for _, row := range []struct {
-						label string
-						value *string
-					}{{"目标地址", &d.host}, {"目标端口", &d.remote}, {"本机端口", &d.local}} {
-						configurationFormRow(c, row.label, configurationSettingsForm, func() {
-							before := d.remote
-							input := configurationTextField(c, row.value).Width(210).Label("转发" + row.label).Disabled(d.busy)
-							if row.label == "目标地址" {
-								input.AutoFocus()
+							disabledOf := func() bool {
+								_ = sig.overlayRev.Get()
+								_ = sig.devicesRev.Get()
+								return d.busy || len(v.Model.Connections) == 0
 							}
-							if input.Changed() && row.label == "目标端口" && (d.local == before || d.local == "") {
-								d.local = d.remote
-							}
+							trigger := configurationChoiceFieldDyn("转发设备", nameOf, disabledOf).Style(s.Width(210))
+							v.choiceMenuDyn(t, "port-forward-device", trigger, func() []menuChoice {
+								var choices []menuChoice
+								for _, conn := range v.Model.Connections {
+									id := conn.ID
+									choices = append(choices, menuChoice{
+										id:      id,
+										name:    conn.Name,
+										checked: id == d.connection,
+										choose: func() {
+											d.connection = id
+											v.bump(sig.overlayRev)
+										},
+									})
+								}
+								return choices
+							})
 						})
-					}
-					if d.error != "" {
-						n.Text(c, d.error).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
-					}
+
+						for _, row := range []struct {
+							label     string
+							sig       *n.Signal[string]
+							autoFocus bool
+							isRemote  bool
+						}{
+							{"目标地址", hostSig, true, false},
+							{"目标端口", remoteSig, false, true},
+							{"本机端口", localSig, false, false},
+						} {
+							row := row
+							configurationFormRow(row.label, configurationSettingsForm, func() {
+								input := configurationTextField(row.sig).Label("转发" + row.label).Disabled(func() bool {
+									_ = sig.overlayRev.Get()
+									return d.busy
+								})
+								if row.autoFocus {
+									input.AutoFocus()
+								}
+								if row.isRemote {
+									input.OnChange(func() {
+										next := remoteSig.Peek()
+										if d.local == lastRemote || d.local == "" {
+											d.local = next
+											localSig.Set(next)
+										}
+										lastRemote = next
+									})
+								}
+								input.Style(s.Width(210))
+							})
+						}
+
+						n.Show(func() bool {
+							_ = sig.overlayRev.Get()
+							return d.error != ""
+						}, func() {
+							n.Text(func() string {
+								_ = sig.overlayRev.Get()
+								return d.error
+							}).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.Margin(8, 0, 0, 0))
+						})
+					})
+				}, func() {
+					n.Spacer().Style(s.Grow(1))
+					configurationAction("取消").OnClick(func() {
+						v.cancelPortForward(d)
+					})
+					controlFeedback(n.Button(func() string {
+						_ = sig.overlayRev.Get()
+						if d.busy {
+							return "正在创建"
+						}
+						return "创建"
+					}).Style(s.Radius(6)), 6, true).Style(
+						s.Height(configurationControlHeight),
+						s.MinWidth(78),
+						s.Padding(0, 12),
+						s.FontSize(configurationValueSize),
+						s.FontWeight(500),
+						s.Justify(s.Center),
+						s.Background(s.Palette.Text),
+						s.BorderWidth(0),
+						s.BorderColor(s.Transparent),
+						s.TextColor(s.Palette.Background),
+					).Label("创建").Disabled(func() bool {
+						_ = sig.overlayRev.Get()
+						_ = sig.devicesRev.Get()
+						return d.busy || v.Controller == nil || len(v.Model.Connections) == 0
+					}).OnClick(func() {
+						v.submitPortForward(d)
+					})
 				})
-			}, func() {
-				n.Spacer(c).Grow(1)
-				if configurationAction(c, "取消").Clicked() {
-					v.cancelPortForward(d)
-				}
-				label := "创建"
-				if d.busy {
-					label = "正在创建"
-				}
-				if compactDialogPrimary(c.Key("create"), label).MinWidth(78).Label("创建").Disabled(d.busy || v.Controller == nil || len(v.Model.Connections) == 0).Clicked() {
-					v.submitPortForward(d)
-				}
 			})
 		})
 	})
-	if dialog.Dismissed() || !d.open {
-		v.cancelPortForward(d)
-	}
 }
 func (v *View) forwardAction(method string, item portforward.Mapping, open func(string) error) {
 	if v.Controller == nil {
@@ -192,76 +286,84 @@ func (v *View) forwardAction(method string, item portforward.Mapping, open func(
 		}
 	}}) {
 		v.persistenceModel().Error = "操作繁忙，请重试"
+		v.bump(v.signals().bannerRev)
 	}
 }
-func (v *View) quickPorts(c *n.Context, t *n.Theme) {
-	items := v.persistenceModel().PortForwards
-	if len(items) == 0 {
-		n.Text(c, "暂无端口转发").FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Padding(6, 12).Height(32)
-		return
+func (v *View) quickPorts(t *n.Theme) {
+	c := n.Current()
+	sig := v.signals()
+	itemsFn := func() []portforward.Mapping {
+		_ = sig.sidebarRev.Get()
+		_ = sig.devicesRev.Get()
+		return v.persistenceModel().PortForwards
 	}
-	v.quickUI().ports.Key = func(i int) any { return items[i].ID }
-	n.List(c.Key("ports-list"), &v.quickUI().ports, len(items), func(i int) {
-		item := items[i]
-		title := fmt.Sprintf("%d → %s", item.LocalPort, item.Target.Address())
-		if item.LocalPort == 0 {
-			title = "— → " + item.Target.Address()
-		}
-		detail := item.Name
-		switch item.State {
-		case "connecting":
-			detail += " · 连接中"
-		case "unavailable":
-			detail += " · 无法连接"
-		case "closing":
-			detail += " · 正在关闭"
-		}
-		n.Row(c).Height(44).FillWidth().Padding(4, 8, 4, 12).Gap(4).AlignItems(n.Start).Children(func() {
-			key := c.Key("forward-destination")
-			destination := n.Row(key).Label("端口转发：" + item.LocalAddress())
-			if item.State == "available" {
-				destination = control(key, 4).Label("打开转发：" + item.LocalAddress())
+	n.Show(func() bool { return len(itemsFn()) == 0 }, func() {
+		n.Text("暂无端口转发").Style(s.FontSize(11), s.FixedLineHeight(16), s.TextColor(s.Palette.TextMuted), s.Padding(6, 12), s.Height(32))
+	})
+	n.Show(func() bool { return len(itemsFn()) > 0 }, func() {
+		v.quickUI().ports = n.List(itemsFn, func(item portforward.Mapping) string { return item.ID }, func(item portforward.Mapping, _ n.ListRow) {
+			title := fmt.Sprintf("%d → %s", item.LocalPort, item.Target.Address())
+			if item.LocalPort == 0 {
+				title = "— → " + item.Target.Address()
 			}
-			destination.Grow(1).MinWidth(0).Height(36).Tooltip(title + "\n" + item.Name + "\n" + item.Error).Children(func() {
-				n.Column(c).FillWidth().Children(func() {
-					n.Text(c, title).FontSize(12).FixedLineHeight(18).SingleLine().Ellipsis("…").FillWidth()
-					n.Text(c, detail).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().Ellipsis("…").FillWidth()
+			detail := item.Name
+			switch item.State {
+			case "connecting":
+				detail += " · 连接中"
+			case "unavailable":
+				detail += " · 无法连接"
+			case "closing":
+				detail += " · 正在关闭"
+			}
+			n.Row().Style(s.Height(44), s.Width(s.Fill), s.Padding(4, 8, 4, 12), s.Gap(4), s.Align(s.Start)).Children(func() {
+				var destination n.Element
+				if item.State == "available" {
+					destination = control(4).Key("forward-destination").Label("打开转发：" + item.LocalAddress()).OnClick(func() {
+						v.forwardAction("open", item, openForwardURL)
+					})
+				} else {
+					destination = n.Row().Key("forward-destination").Label("端口转发：" + item.LocalAddress())
+				}
+				destination.Style(s.Grow(1), s.MinWidth(0), s.Height(36)).Tooltip(title + "\n" + item.Name + "\n" + item.Error).Children(func() {
+					n.Column().Style(s.Width(s.Fill)).Children(func() {
+						n.Text(title).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill))
+						n.Text(detail).Style(s.FontSize(11), s.FixedLineHeight(16), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill))
+					})
+				})
+				destination.ContextMenu(func(menu *n.Menu) {
+					menu.Item("打开").Disabled(item.State != "available").OnClick(func() {
+						v.forwardAction("open", item, openForwardURL)
+					})
+					menu.Item("以 Artideck 标注预览").Disabled(item.State != "available").OnClick(func() {
+						v.openArtideckPreviewForPort(item)
+					})
+					menu.Item("复制本机地址").OnClick(func() {
+						c.WriteClipboard(item.LocalAddress())
+					})
+					menu.Item("复制目标地址").OnClick(func() {
+						c.WriteClipboard(item.Target.Address())
+					})
+					if item.State == "unavailable" {
+						menu.Item("重试").OnClick(func() {
+							v.forwardAction("retry", item, nil)
+						})
+					}
+					menu.Separator()
+					menu.Item("关闭").OnClick(func() {
+						v.forwardAction("close", item, nil)
+					})
+				})
+				if item.State == "unavailable" {
+					label := "重试转发：" + item.Name + " · " + strconv.Itoa(item.LocalPort)
+					configurationAction("重试").Label(label).Tooltip(item.Error).
+						Style(s.NoShrink(true), s.AlignSelf(s.Center)).Disabled(v.Controller == nil).OnClick(func() {
+						v.forwardAction("retry", item, nil)
+					})
+				}
+				iconButton(closeIcon, "关闭转发："+item.Name+" · "+strconv.Itoa(item.LocalPort)).Style(s.AlignSelf(s.Center)).Disabled(item.State == "closing").OnClick(func() {
+					v.forwardAction("close", item, nil)
 				})
 			})
-			if item.State == "available" && destination.Clicked() {
-				v.forwardAction("open", item, openForwardURL)
-			}
-			destination.ContextMenu(func(menu *n.Menu) {
-				if menu.Item("打开").Disabled(item.State != "available").Chosen() {
-					v.forwardAction("open", item, openForwardURL)
-				}
-				if menu.Item("以 Artideck 标注预览").Disabled(item.State != "available").Chosen() {
-					v.openArtideckPreviewForPort(item)
-				}
-				if menu.Item("复制本机地址").Chosen() {
-					c.WriteClipboard(item.LocalAddress())
-				}
-				if menu.Item("复制目标地址").Chosen() {
-					c.WriteClipboard(item.Target.Address())
-				}
-				if item.State == "unavailable" && menu.Item("重试").Chosen() {
-					v.forwardAction("retry", item, nil)
-				}
-				menu.Separator()
-				if menu.Item("关闭").Chosen() {
-					v.forwardAction("close", item, nil)
-				}
-			})
-			if item.State == "unavailable" {
-				label := "重试转发：" + item.Name + " · " + strconv.Itoa(item.LocalPort)
-				if configurationAction(c.Key("retry"), "重试").Label(label).Tooltip(item.Error).
-					Shrink(0).AlignSelf(n.Center).Disabled(v.Controller == nil).Clicked() {
-					v.forwardAction("retry", item, nil)
-				}
-			}
-			if iconButton(c, closeIcon, "关闭转发："+item.Name+" · "+strconv.Itoa(item.LocalPort)).AlignSelf(n.Center).Disabled(item.State == "closing").Clicked() {
-				v.forwardAction("close", item, nil)
-			}
-		})
-	}).FillWidth().Grow(1).MinHeight(0).Label("端口转发列表")
+		}).RowHeight(44).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("端口转发列表")
+	})
 }

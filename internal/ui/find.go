@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/domain"
@@ -46,6 +47,7 @@ type conversationFind struct {
 	placement       findPlacement
 	focus           bool // One-shot focus effect, not the search lifecycle.
 	query, compiled string
+	querySig        *n.Signal[string]
 	needle          string
 	cache           map[string]findEntry
 	entries         []findEntry
@@ -63,6 +65,16 @@ type conversationFind struct {
 	snapReveal      bool
 	version         uint64
 	settle, started time.Time
+	refreshCancel   func()
+}
+
+func (s *conversationFind) ensureQuerySig() *n.Signal[string] {
+	if s.querySig == nil {
+		s.querySig = n.NewSignal(s.query)
+	} else if s.querySig.Peek() != s.query {
+		s.querySig.Set(s.query)
+	}
+	return s.querySig
 }
 
 func (s *conversationFind) rearm() {
@@ -98,6 +110,7 @@ func (v *View) openConversationFind() {
 	if s.target.id != "" {
 		s.rearm()
 	}
+	v.bump(v.signals().findRev)
 }
 
 func (v *View) closeConversationFindFor(sid string) {
@@ -108,8 +121,17 @@ func (v *View) closeConversationFindFor(sid string) {
 	if s == nil {
 		return
 	}
-	if s.remote != nil && s.remote.cancel != nil {
-		s.remote.cancel()
+	if s.refreshCancel != nil {
+		s.refreshCancel()
+		s.refreshCancel = nil
+	}
+	if s.remote != nil {
+		if s.remote.debounceCancel != nil {
+			s.remote.debounceCancel()
+		}
+		if s.remote.cancel != nil {
+			s.remote.cancel()
+		}
 	}
 	s.remote = nil
 	s.mode = findClosed
@@ -119,6 +141,7 @@ func (v *View) closeConversationFindFor(sid string) {
 	s.current = -1
 	s.started = time.Time{}
 	s.version++
+	v.bump(v.signals().findRev)
 }
 
 func (v *View) closeConversationFind() {
@@ -239,7 +262,7 @@ func (v *View) initialFindIndex(entries []findEntry, detail domain.SessionDetail
 	return 0
 }
 
-func (v *View) refreshConversationFind(c *n.Context) {
+func (v *View) refreshConversationFind() {
 	for sid, s := range v.finds {
 		if _, ok := v.Model.Details[sid]; !ok {
 			s.entries, s.cache = nil, nil
@@ -252,7 +275,7 @@ func (v *View) refreshConversationFind(c *n.Context) {
 	if s.mode == findClosed {
 		return
 	}
-	if v.refreshHistoryFind(c) {
+	if v.refreshHistoryFind() {
 		return
 	}
 	query := strings.TrimSpace(s.query)
@@ -362,7 +385,7 @@ func (v *View) selectFindMatch(index int) {
 				s.result = domain.SearchResult{ItemID: entry.id}
 				s.rearm()
 				s.placement = findAwaitingHistory
-				v.services.Invalidate()
+				v.bump(v.signals().findRev)
 				return
 			}
 		}
@@ -375,6 +398,7 @@ func (v *View) selectFindMatch(index int) {
 			s.target = target
 			s.rearm()
 		}
+		v.bump(v.signals().findRev)
 		return
 	}
 }
@@ -392,6 +416,7 @@ func (v *View) stepConversationFind(direction int) {
 	if s.target.id != "" && s.target == old {
 		s.rearm()
 	}
+	v.bump(v.signals().findRev)
 }
 
 func (v *View) captureFindRowBounds(rowKey string, r n.Rect) {
@@ -410,11 +435,12 @@ func (v *View) captureFindRowBounds(rowKey string, r n.Rect) {
 		s.geometry = s.pendingBox
 		s.hasOffset = true
 		s.pendingBox = n.Rect{}
-		v.services.Invalidate()
+		v.bump(v.signals().findRev)
 	}
 }
 
-func (v *View) positionFind(c *n.Context, state *n.ListState, rows []transcriptRow) {
+func (v *View) positionFind(state *transcriptList, rows []transcriptRow) {
+	c := n.Current()
 	s := v.findState()
 	if s.mode == findClosed || s.target.id == "" || s.placement == findAwaitingHistory {
 		return
@@ -427,7 +453,7 @@ func (v *View) positionFind(c *n.Context, state *n.ListState, rows []transcriptR
 			if s.snapReveal {
 				state.KeepRowWithinContent(i+1, 112)
 			} else if _, visible := v.historyRowBounds[row.key]; !visible {
-				state.ScrollToRowWithinContent(i+1, 112, motionAnimation(c, 240*time.Millisecond))
+				state.ScrollToRowWithinContent(i+1, 112, motionAnimation(240*time.Millisecond))
 			}
 			s.placement = findNeedsGeometry
 		}
@@ -438,10 +464,10 @@ func (v *View) positionFind(c *n.Context, state *n.ListState, rows []transcriptR
 				s.snapReveal = false
 				s.placement, s.settle = findPositioned, c.Now()
 			} else {
-				state.ScrollToRowWithinContent(i+1, y, motionAnimation(c, 240*time.Millisecond))
+				state.ScrollToRowWithinContent(i+1, y, motionAnimation(240*time.Millisecond))
 				s.placement, s.settle = findPositioned, c.Now().Add(260*time.Millisecond)
 			}
-			c.AnimationFrame()
+			v.bump(v.signals().findRev)
 		}
 		return
 	}
@@ -468,11 +494,11 @@ func (v *View) findDecorationFor(item domain.Item, displayed string, dark bool) 
 					alpha = max(0, float32(rem)/float32(400*time.Millisecond))
 					p.AnimationFrame()
 				} else {
-					p.After(rem)
+					p.RepaintAfter(rem)
 				}
-				color := n.RGBA(255, 212, 56, .55*alpha)
+				color := style.RGBA(255, 212, 56, .55*alpha)
 				if dark {
-					color = n.RGBA(255, 201, 38, .34*alpha)
+					color = style.RGBA(255, 201, 38, .34*alpha)
 				}
 				p.Fill(n.Rect{X: box.X - 2, Y: box.Y - 1, W: box.W + 4, H: box.H + 2}, color, 3)
 			}}
@@ -516,7 +542,7 @@ func (v *View) findDecorationFor(item domain.Item, displayed string, dark bool) 
 				return
 			}
 			if p.Now().Before(s.settle) {
-				p.After(s.settle.Sub(p.Now()))
+				p.RepaintAfter(s.settle.Sub(p.Now()))
 				return
 			}
 			if s.started.IsZero() {
@@ -527,7 +553,7 @@ func (v *View) findDecorationFor(item domain.Item, displayed string, dark bool) 
 		if s.mode != findLocal {
 			elapsed := p.Now().Sub(s.started)
 			if elapsed < 2180*time.Millisecond {
-				p.After(2180*time.Millisecond - elapsed)
+				p.RepaintAfter(2180*time.Millisecond - elapsed)
 			} else if v.reduceMotion {
 				alpha = 0
 			} else {
@@ -537,112 +563,147 @@ func (v *View) findDecorationFor(item domain.Item, displayed string, dark bool) 
 				}
 			}
 		}
-		color := n.RGBA(255, 212, 56, .66*alpha)
+		color := style.RGBA(255, 212, 56, .66*alpha)
 		if dark {
-			color = n.RGBA(255, 201, 38, .38*alpha)
+			color = style.RGBA(255, 201, 38, .38*alpha)
 		}
 		p.Fill(n.Rect{X: box.X - 2, Y: box.Y - 1, W: box.W + 4, H: box.H + 2}, color, 3)
 	}}
 }
 
-func (v *View) decoratePlainFind(c *n.Context, el n.Element, item domain.Item, scroll *n.ScrollState, mapOffset ...func(int, bool) int) {
-	v.decoratePlainFindText(c, el, item, item.Text, scroll, mapOffset...)
+func (v *View) decoratePlainFind(el n.Element, item domain.Item, scroll *n.ScrollState, mapOffset ...func(int, bool) int) {
+	v.decoratePlainFindText(el, item, item.Text, scroll, mapOffset...)
 }
 
-func (v *View) decoratePlainFindText(c *n.Context, el n.Element, item domain.Item, displayed string, scroll *n.ScrollState, mapOffset ...func(int, bool) int) {
-	if decoration := v.findDecorationFor(item, displayed, c.Theme().Dark); decoration != nil {
+func (v *View) decoratePlainFindText(el n.Element, item domain.Item, displayed string, scroll *n.ScrollState, mapOffset ...func(int, bool) int) {
+	c := n.Current()
+	var scrollVersion uint64
+	el.Draw(func(p *n.Painter, bounds n.Rect) {
+		decoration := v.findDecorationFor(item, displayed, c.Theme().Dark)
+		if decoration == nil {
+			return
+		}
 		start, end := utf8.RuneCountInString(displayed[:decoration.Start]), utf8.RuneCountInString(displayed[:decoration.End])
 		if len(mapOffset) > 0 {
 			start, end = mapOffset[0](start, false), mapOffset[0](end, true)
 		}
-		handle := n.Local(el, "find-text-handle", func() n.Handle { return n.Handle{} })
-		el.Bind(handle)
 		s := v.findState()
 		version := s.version
 		if s.mode != findClosed && s.target.id == item.ID {
 			s.locateVersion = version
 			s.locateBox = func() (n.Rect, bool) {
-				if boxes := c.Resolve(*handle).TextRangeRects(start, end); len(boxes) > 0 {
+				if !el.Valid() {
+					return n.Rect{}, false
+				}
+				if boxes := el.TextRangeRects(start, end); len(boxes) > 0 {
 					return boxes[0], true
 				}
 				return n.Rect{}, false
 			}
 		}
-		scrollVersion := n.Local(el, "find-scroll-version", func() uint64 { return 0 })
-		animation := motionAnimation(c, 240*time.Millisecond)
-		el.Draw(func(p *n.Painter, _ n.Rect) {
-			if s.version != version {
-				return
-			}
-			boxes := c.Resolve(*handle).TextRangeRects(start, end)
-			if scroll != nil && len(boxes) > 0 {
-				if *scrollVersion != version {
-					viewport := scroll.Bounds(c)
-					if viewport.H <= 0 {
-						return
-					}
-					*scrollVersion = version
+		boxes := el.TextRangeRects(start, end)
+		if scroll != nil && len(boxes) > 0 {
+			if scrollVersion != version {
+				viewportH := max(float32(0), bounds.H-scroll.MaxY())
+				viewportY := bounds.Y + scroll.Y()
+				if viewportH > 0 {
+					scrollVersion = version
 					r := boxes[0]
 					delta := float32(0)
-					if r.Y < viewport.Y+4 {
-						delta = r.Y - viewport.Y - 4
-					} else if r.Y+r.H > viewport.Y+viewport.H-4 {
-						delta = r.Y + r.H - viewport.Y - viewport.H + 4
+					if r.Y < viewportY+4 {
+						delta = r.Y - viewportY - 4
+					} else if r.Y+r.H > viewportY+viewportH-4 {
+						delta = r.Y + r.H - viewportY - viewportH + 4
 					}
 					if delta != 0 {
-						scroll.ScrollTo(scroll.X, max(0, min(scroll.MaxY, scroll.Y+delta)), animation)
-						v.services.Invalidate()
+						scroll.ScrollTo(scroll.X(), max(0, min(scroll.MaxY(), scroll.Y()+delta)), motionAnimation(240*time.Millisecond))
+						p.RepaintNext()
 						return
 					}
 				}
-				if scroll.Scrolling() {
-					p.AnimationFrame()
-					return
-				}
 			}
-			for _, r := range boxes {
-				decoration.Draw(p, r)
+			if scroll.Scrolling() {
+				p.AnimationFrame()
+				return
 			}
-		})
-	}
+		}
+		for _, r := range boxes {
+			decoration.Draw(p, r)
+		}
+	})
+	n.Watch(v.signals().findRev.Get, func(_, _ uint64) {
+		if el.Valid() {
+			el.Repaint()
+		}
+	})
 }
 
-func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
+func (v *View) conversationFindBar(t *n.Theme, width float32) {
+	c := n.Current()
 	s := v.findState()
 	if s.mode != findLocal {
 		return
 	}
 	if r := s.remote; r != nil && r.done && r.query != "" && len(r.query) <= 256 && v.Model.Details[v.Model.SessionID].Session.Revision > r.revision {
-		if remaining := 500*time.Millisecond - c.Now().Sub(r.started); remaining > 0 {
-			c.After(remaining)
+		if remaining := 500*time.Millisecond - c.Now().Sub(r.started); remaining > 0 && s.refreshCancel == nil {
+			s.refreshCancel = c.After(remaining, func() {
+				s.refreshCancel = nil
+				v.bump(v.signals().findRev)
+			})
 		}
 	}
-	findTransition := n.ElementTransition{
-		Duration:     160 * time.Millisecond,
-		ExitDuration: 120 * time.Millisecond,
-		Ease:         snappyEase,
-		ExitEase:     n.EaseOut,
-		Colors:       true,
-		Enter:        &n.Motion{Y: -6, Opacity: 0},
-		Exit:         &n.Motion{Y: -6, Opacity: 0},
-	}
+	findMotion := style.Of(
+		style.Enter(style.Opacity(0), style.Y(-6)),
+		style.Exit(style.Opacity(0), style.Y(-6)),
+		n.Animate(&n.Transition{
+			Animation:    n.Animation{Duration: 160 * time.Millisecond, Ease: snappyEase},
+			ExitDuration: 120 * time.Millisecond,
+			ExitEase:     n.EaseOut,
+			Colors:       true,
+			Opacity:      true,
+			Pose:         true,
+		}),
+	)
 	if c.Preferences().ReduceMotion {
-		findTransition = fadeMotion(c, 60*time.Millisecond)
+		findMotion = fadeStyle(60 * time.Millisecond)
 	}
 	targetRight := float32(24)
 	if v.floatingInspectorRailVisible(width) {
 		targetRight = floatingRailClearance
 	}
-	bar := n.Row(c.Key("conversation-find")).Absolute().Top(56).Height(36).Padding(4, 6).Gap(6).AlignItems(n.Center).Radius(8).Background(raised(t)).Border(1, t.Border).Shadow(0, 3, 10, 0, n.RGBA(0, 0, 0, .1)).Label("会话内查找").Transition(findTransition)
-	rightInset := bar.AnimateTo("find-right", targetRight, motionAnimation(c, inspectorMorphDuration))
-	bar.Right(rightInset).Width(min(352, max(200, width-rightInset-16)))
+	bar := n.Row().Key("conversation-find").Style(
+		style.Position(style.Absolute),
+		style.Top(56),
+		style.Right(targetRight),
+		style.Width(min(352, max(200, width-targetRight-16))),
+		style.Height(36),
+		style.Padding(4, 6),
+		style.Gap(6),
+		style.Align(style.Center),
+		style.Radius(8),
+		style.Background(colorRaised),
+		style.BorderWidth(1),
+		style.BorderColor(style.Palette.Border),
+		style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 10, Spread: 0, Color: style.RGBA(0, 0, 0, .1)}),
+		findMotion,
+	).Label("会话内查找")
 	bar.Children(func() {
-		n.Icon(c, searchIcon).Size(14, 14).TextColor(t.TextMuted)
-		field := n.TextInputBase(c.Key("query"), &s.query).Grow(1).MinWidth(0).Height(26).Padding(0).FontSize(13).Label("在会话中查找").Placeholder("查找…")
+		n.Icon(searchIcon).Style(style.Width(14), style.Height(14), style.TextColor(style.Palette.TextMuted))
+		querySig := s.ensureQuerySig()
+		field := n.TextInputBase(querySig).Placeholder("查找…")
+		field.Key("query").Style(style.Grow(1), style.MinWidth(0), style.Height(26), style.Padding(0), style.FontSize(13)).Label("在会话中查找")
 		if s.focus {
-			field.Focus().SetTextSelection(0, utf8.RuneCountInString(s.query))
+			field.AutoFocus()
+			field.Focus()
+			field.SetTextSelection(0, utf8.RuneCountInString(s.query))
 			s.focus = false
 		}
+		field.OnChange(func() {
+			s.query = querySig.Peek()
+			s.cancelPending()
+			v.refreshConversationFind()
+			v.bump(v.signals().findRev)
+		})
 		field.OnTextKey(func(key n.TextKey) bool {
 			if key.Key == n.KeyEscape {
 				v.closeConversationFind()
@@ -658,9 +719,6 @@ func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
 			}
 			return false
 		})
-		if field.Changed() {
-			s.cancelPending()
-		}
 		count := ""
 		if s.query != "" {
 			count = fmt.Sprintf("%d/%d", s.current+1, s.total)
@@ -668,31 +726,35 @@ func (v *View) conversationFindBar(c *n.Context, t *n.Theme, width float32) {
 		if r := s.remote; r != nil && (r.loading || !r.done) {
 			count += "…"
 		}
-		n.Text(c, count).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(t.TextMuted).Label("匹配位置：" + count).
-			ContentTransition(n.ContentTransition{Numeric: true, Down: s.lastDirection < 0, Animation: animationPointer(c, 140*time.Millisecond)})
+		n.Text(count).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted)).Label("匹配位置：" + count).
+			ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(140 * time.Millisecond)})
 		if r := s.remote; r != nil && r.error != "" {
-			if control(c).KeepFocus().Label("重试查找").Tooltip(r.error).Children(func() { n.Text(c, "重试").FontSize(11) }).Clicked() {
+			control().KeepFocus().Label("重试查找").Tooltip(r.error).Children(func() { n.Text("重试").Style(style.FontSize(11)) }).OnClick(func() {
 				r.error = ""
 				v.readHistoryMatches(r)
-			}
+				v.bump(v.signals().findRev)
+			})
 		}
 		for _, direction := range []int{-1, 1} {
+			dir := direction
 			label, angle := "上一个匹配", float32(180)
-			if direction == 1 {
+			if dir == 1 {
 				label, angle = "下一个匹配", 0
 			}
-			button := controlFeedback(c, n.ButtonBase(c).Size(24, 24).Radius(5).Label(label).Tooltip(label).Disabled(s.total == 0), 5)
-			color := textHoverColor(c, button, t.TextMuted)
-			button.Children(func() { n.Icon(c, chevron).Size(14, 14).Rotate(angle).TextColor(color) })
-			if button.Clicked() {
-				v.stepConversationFind(direction)
-			}
+			button := controlFeedback(n.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(5)).Label(label).Tooltip(label).Disabled(s.total == 0), 5)
+			button.Children(func() {
+				n.Icon(chevron).Style(style.Width(14), style.Height(14), textHoverStyle(style.Palette.TextMuted), style.Rotate(angle))
+			})
+			button.OnClick(func() {
+				v.stepConversationFind(dir)
+			})
 		}
-		button := controlFeedback(c, n.ButtonBase(c).Size(24, 24).Radius(5).Label("关闭会话查找").Tooltip("关闭"), 5)
-		color := textHoverColor(c, button, t.TextMuted)
-		button.Children(func() { n.Icon(c, closeIcon).Size(14, 14).TextColor(color) })
-		if button.Clicked() {
+		button := controlFeedback(n.ButtonBase().Style(style.Width(24), style.Height(24), style.Radius(5)).Label("关闭会话查找").Tooltip("关闭"), 5)
+		button.Children(func() {
+			n.Icon(closeIcon).Style(style.Width(14), style.Height(14), textHoverStyle(style.Palette.TextMuted))
+		})
+		button.OnClick(func() {
 			v.closeConversationFind()
-		}
+		})
 	})
 }

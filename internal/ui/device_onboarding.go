@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
@@ -10,10 +11,12 @@ import (
 	"strings"
 )
 
-func (v *View) sshDeviceForm(c *n.Context, t *n.Theme) {
+func (v *View) sshDeviceForm(t *n.Theme) {
+	c := n.Current()
+	size := c.Size()
 	f := v.setupFlow()
-	width, height := c.Size()
-	f.width = min(488, max(0, width-2*(compactDialogWindowInset+configurationDialogInset)))
+	sz := size.Peek()
+	f.width = min(488, max(0, sz.Width-2*(compactDialogWindowInset+configurationDialogInset)))
 	if f.step == welcomeDevice {
 		f.step = welcomeSSH
 		f.key = ""
@@ -27,25 +30,35 @@ func (v *View) sshDeviceForm(c *n.Context, t *n.Theme) {
 			title = "新增连接路径 · " + name
 		}
 	}
-	n.Column(c).FillWidth().Children(func() {
-		n.Row(c).FillWidth().Height(configurationTitleLine).AlignItems(n.Center).Margin(0, 0, configurationHeadingGap).Children(func() {
-			n.Text(c, title).FontSize(14).FontWeight(400).FixedLineHeight(configurationTitleLine).Grow(1).SingleLine().Ellipsis("…")
+	n.Column().Style(s.Width(s.Fill)).Children(func() {
+		n.Row().Style(s.Width(s.Fill), s.Height(configurationTitleLine), s.Align(s.Center), s.Margin(0, 0, configurationHeadingGap, 0)).Children(func() {
+			n.Text(title).Style(s.FontSize(14), s.FontWeight(400), s.FixedLineHeight(configurationTitleLine), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 			if !addingPath {
-				v.welcomeDeviceIcon(c, t, f.key, "添加设备图标", false)
+				v.welcomeDeviceIcon(t, f.key, "添加设备图标", false)
 			}
-			if iconButton(c.Key("close-setup"), closeIcon, "取消添加设备").Clicked() {
+			iconButton(closeIcon, "取消添加设备").OnClick(func() {
 				v.dismissDeviceSetup()
-			}
+				v.Sync()
+			})
 		})
-		n.Scroll(c.Key("ssh-body")).Width(f.width + 16).MarginX(-8).PaddingX(8).MaxHeight(max(160, height-144)).Label("SSH 设置内容").Children(func() {
+		n.ScrollView().Key("ssh-body").Style(
+			s.Width(func() s.Length {
+				w := min(488, max(0, size.Get().Width-2*(compactDialogWindowInset+configurationDialogInset)))
+				f.width = w
+				return s.Px(w + 16)
+			}),
+			s.Margin(0, -8, 0, -8),
+			s.Padding(0, 8, 0, 8),
+			s.MaxHeight(func() s.Length { return s.Px(max(160, size.Get().Height-144)) }),
+		).Label("SSH 设置内容").Children(func() {
 			if addingPath {
-				n.Row(c).FillWidth().Height(20).AlignItems(n.Baseline).Margin(0, 0, 20).Children(func() {
-					n.Text(c, "为已有设备新增连接路径，完成后不会重新配置 Agent").FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+				n.Row().Style(s.Width(s.Fill), s.Height(20), s.Align(s.Baseline), s.Margin(0, 0, 20, 0)).Children(func() {
+					n.Text("为已有设备新增连接路径，完成后不会重新配置 Agent").Style(s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 				})
 			} else {
-				v.welcomeSteps(c, t, f, true)
+				v.welcomeSteps(t, f, true)
 			}
-			v.welcomeStage(c, t, f, true)
+			v.welcomeStage(t, f, true)
 		})
 	})
 }
@@ -59,6 +72,8 @@ func (v *View) completeSSHDevice() {
 	input := v.sshAgents.input()
 	if len(input.Agents) == 0 {
 		v.sshError = "请至少选择一个 Agent"
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+		v.Sync()
 		return
 	}
 	info := v.sshSetup.Info
@@ -72,7 +87,13 @@ func (v *View) completeSSHDevice() {
 	v.sshCheck = sshSaving
 	v.sshError = ""
 	v.sshAgents.busy = true
+	v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+	v.Sync()
 	if !v.Controller.Do(app.Job{Method: "$device.complete", Input: app.CompleteSSHDevice{SSH: ssh, DeviceID: info.DeviceID, Agents: input}, Apply: func(m *app.Model, b json.RawMessage, err error) {
+		defer func() {
+			v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+			v.Sync()
+		}()
 		if v.sshRequest != request {
 			return
 		}
@@ -106,5 +127,7 @@ func (v *View) completeSSHDevice() {
 		v.sshCheck = sshSelecting
 		v.sshAgents.busy = false
 		v.sshError = "设备操作繁忙，请重试"
+		v.bump(v.signals().devicesRev, v.signals().welcomeRev)
+		v.Sync()
 	}
 }

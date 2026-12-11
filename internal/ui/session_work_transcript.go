@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"shioji/internal/app"
@@ -56,7 +57,8 @@ func childWorkReplyFooters(items []domain.Item) (map[string]string, string) {
 	return footers, overallLastID
 }
 
-func (v *View) projectChildWorkRows(c *n.Context, w domain.WorkActivity, u *workDetailUI, entries []domain.WorkItem, history *domain.HistoryWindow, receipts requestReceiptIndex, liveWork bool) ([]childTranscriptRow, map[string]string, string) {
+func (v *View) projectChildWorkRows(w domain.WorkActivity, u *workDetailUI, entries []domain.WorkItem, history *domain.HistoryWindow, receipts requestReceiptIndex, liveWork bool) ([]childTranscriptRow, map[string]string, string) {
+	c := n.Current()
 	raw := make([]domain.Item, len(entries))
 	for i, entry := range entries {
 		raw[i] = entry.Item
@@ -139,7 +141,6 @@ func (v *View) projectChildWorkRows(c *n.Context, w domain.WorkActivity, u *work
 			opacity, active = motion.sample(now)
 			if active {
 				show = true
-				c.AnimationFrame()
 			} else {
 				delete(u.toolMotions, groupKey)
 			}
@@ -216,14 +217,15 @@ func (v *View) childLivePhase(w domain.WorkActivity) string {
 	return workStateLabel(w)
 }
 
-func (v *View) childLiveProgressLine(c *n.Context, t *n.Theme, w domain.WorkActivity, row childTranscriptRow) {
+func (v *View) childLiveProgressLine(t *n.Theme, w domain.WorkActivity, row childTranscriptRow) {
+	c := n.Current()
 	phase := v.childLivePhase(w)
 	shimmerAt := c.Now()
 	if w.StartedAt != nil && !w.StartedAt.IsZero() {
 		shimmerAt = *w.StartedAt
 	}
 	if row.toolStatus && row.opacity <= 0 {
-		n.Column(c).Height(20)
+		n.Column().Style(s.Height(20))
 		return
 	}
 	if row.toolStatus && row.opacity < 1 {
@@ -233,27 +235,27 @@ func (v *View) childLiveProgressLine(c *n.Context, t *n.Theme, w domain.WorkActi
 			originX = v.singleLineTextWidth(fmt.Sprintf("%d 次工具调用", row.count), font) + toolSummaryGap
 		}
 		conversationui.IndicatorDiscloseRideLine(
-			c,
 			20,
 			24,
 			originX,
-			row.opacity,
+			func() float32 { return row.opacity },
 			0,
 			"工具组运行状态",
 			nil,
 			func() n.Element {
-				return transcriptStatusDot(c.Key("dot"), phase, font, t.Success, true, shimmerAt)
+				return transcriptStatusDot(phase, font, s.Palette.Success, true, shimmerAt)
 			},
 			func() {
-				v.toolProgressCaption(c.Key("caption"), t, phase, w.StartedAt, 1, false)
+				v.toolProgressCaption(t, phase, w.StartedAt, 1, false)
 			},
 		)
 		return
 	}
-	v.toolProgressLine(c, t, phase, w.StartedAt, shimmerAt, row.opacity)
+	v.toolProgressLine(t, phase, w.StartedAt, shimmerAt, row.opacity)
 }
 
-func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivity, u *workDetailUI, row childTranscriptRow, listRow int) {
+func (v *View) childToolGroupTitle(t *n.Theme, w domain.WorkActivity, u *workDetailUI, row childTranscriptRow, listRow int) {
+	c := n.Current()
 	label := fmt.Sprintf("%d 次工具调用", row.count)
 	outcome := ""
 	switch row.toolResult {
@@ -287,38 +289,42 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 			description += "，" + outcome
 		}
 	}
-	button := n.ButtonBase(c.Key("activity-heading")).AlignSelf(n.Start).Height(20).Justify(n.Start).Label(label).Description(description).Expanded(opened)
-	color := textHoverColor(c, button, t.TextMuted)
+	button := n.ButtonBase().Key("activity-heading").Style(
+		s.AlignSelf(s.Start),
+		s.Height(20),
+		s.Justify(s.Start),
+		textHoverStyle(s.Palette.TextMuted),
+	).Label(label).Description(description).Expanded(opened)
+	iconColor := s.Palette.TextMuted
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	button.Children(func() {
-		line := n.Row(c.Key("heading-line")).Height(20).AlignItems(n.Baseline)
+		line := n.Row().Key("heading-line").Style(s.Height(20), s.Align(s.Baseline))
 		if dotWeight > 0 {
 			line.Label("工具组运行状态")
 		}
-		v.smoothedIndicatorShimmer(c, line, shimmerAt, t.Text, dotWeight, disclosing)
+		v.smoothedIndicatorShimmer(line, shimmerAt, s.Palette.Text, dotWeight, disclosing)
 		line.Children(func() {
 			conversationui.IndicatorIconCrossfadeSlot(
-				c,
 				transcriptGlyphSlot,
 				20,
 				toolSummaryGap,
-				terminalWeight,
-				0,
-				dotWeight,
-				func(a float32) {
-					transcriptSymbol(c.Key("terminal"), transcriptToolGroupIcon, label, font, color).Opacity(a)
+				func() float32 { return terminalWeight },
+				nil,
+				func() float32 { return dotWeight },
+				func(a func() float32) {
+					transcriptSymbol(transcriptToolGroupIcon, label, font, iconColor).Style(s.Opacity(a))
 				},
 				nil,
-				func(a float32) n.Element {
-					return transcriptStatusDot(c.Key("dot"), label, font, t.Success, true, shimmerAt).Opacity(a)
+				func(a func() float32) n.Element {
+					return transcriptStatusDot(label, font, s.Palette.Success, true, shimmerAt).Style(s.Opacity(a))
 				},
 				nil,
 			)
-			countAnimation := animationPointer(c, 180*time.Millisecond)
-			n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().
+			countAnimation := motionAnimation(180 * time.Millisecond)
+			n.Text(label).Key("heading-label").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.SingleLine(true)).
 				ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
 			if outcome != "" {
-				n.Text(c.Key("outcome"), outcome).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(toolSummaryGap).
+				n.Text(outcome).Key("outcome").Style(s.FontSize(transcriptCaptionSize), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.MarginStart(toolSummaryGap)).
 					ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
 			}
 			var discloseTailSpacer float32
@@ -330,7 +336,7 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 				}
 				discloseTailSpacer = tailW * (1 - row.toolReveal)
 			} else if inline > 0 {
-				v.toolProgressCaption(c.Key("inline"), t, phase, w.StartedAt, inline, true)
+				v.toolProgressCaption(t, phase, w.StartedAt, inline, true)
 			}
 			angle := -90 * (1 - row.toolReveal)
 			if c.Preferences().ReduceMotion {
@@ -339,24 +345,30 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 					angle = 0
 				}
 			}
-			inlineSymbolWithAnimation(c.Key("chevron"), transcriptChevron, label, font, 14, color, n.Animation{}, angle).MarginStart(toolSummaryGap + discloseTailSpacer)
+			inlineSymbolWithAnimation(transcriptChevron, label, font, 14, iconColor, n.Animation{}, angle).Style(s.MarginStart(toolSummaryGap + discloseTailSpacer))
 		})
 	})
-	if button.Clicked() {
+	button.OnClick(func() {
 		to := float32(0)
 		if !opened {
 			to = 1
 		}
-		if !(row.liveGroup && u.list.FollowingEnd()) {
-			u.list.KeepRowWithinContent(listRow, button.Bounds().Y-u.list.Bounds(c).Y)
+		list := u.ensureList()
+		if !(row.liveGroup && list.FollowingEnd()) {
+			var listY float32
+			if list.el != nil {
+				listY = list.el.Bounds().Y
+			}
+			list.KeepRowWithinContent(listRow, button.Bounds().Y-listY)
 		}
 		v.animateChildToolGroup(u, row.group, to, c.Now())
 		v.Model.SetToolDisclosure(row.group, v.Model.ToolDisclosure(row.group).Toggle())
-		c.AnimationFrame()
-	}
+		v.Sync()
+		v.bump(v.signals().orchestrationRev)
+	})
 }
 
-func (v *View) childToolTimelineItem(c *n.Context, t *n.Theme, w domain.WorkActivity, row childTranscriptRow) {
+func (v *View) childToolTimelineItem(t *n.Theme, w domain.WorkActivity, row childTranscriptRow) {
 	item := row.item
 	icon := activityIcon(item.Presentation)
 	var info conversationui.ToolTitleInfo
@@ -379,286 +391,356 @@ func (v *View) childToolTimelineItem(c *n.Context, t *n.Theme, w domain.WorkActi
 		}
 		icon = transcriptThinkingIcon
 		label, _, _ = strings.Cut(body, "\n")
-		v.reasoningMarkdown(c.Key("reasoning"), w.ID+"\x00"+item.ID, item, body, font.Size, 20, !item.Final, false)
+		v.reasoningMarkdown(w.ID+"\x00"+item.ID, item, body, font.Size, 20, !item.Final, false)
 	} else if domain.ContextCompaction(item) {
 		label = v.compactionItemLabel(item, !item.Final)
-		n.Text(c.Key("compaction"), label).Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Selectable().
-			ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+		n.Text(label).Key("compaction").Style(s.Font(font.Family), s.FontSize(font.Size), s.FontWeight(s.Weight(font.Weight)), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Selectable().
+			ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
 	} else if commandItem(item) {
-		v.childCommandItem(c, t, w.ID, item, row.toolTitleInfo)
+		v.childCommandItem(t, w.ID, item, row.toolTitleInfo)
 	} else {
 		scoped := item
 		scoped.ID = w.ID + "\x00" + item.ID
-		v.activityItemWithTitle(c, t, scoped, row.toolTitleInfo, false)
+		v.activityItemWithTitle(t, scoped, row.toolTitleInfo, false)
 	}
-	toolGlyph(c, icon, label, font, t.TextMuted).Absolute().Left(toolTimelineInset).Top(0)
+	toolGlyph(icon, label, font, s.Palette.TextMuted).Style(s.Position(s.Absolute), s.Left(toolTimelineInset), s.Top(0))
 }
 
-func (v *View) childCommandItem(c *n.Context, t *n.Theme, workID string, item domain.Item, titleInfo *conversationui.ToolTitleInfo) {
+func (v *View) childCommandItem(t *n.Theme, workID string, item domain.Item, titleInfo *conversationui.ToolTitleInfo) {
 	item.Presentation = "command"
 	item = conversationui.ToolForDisplay(item)
-	n.Column(c.Key("command-content")).FillWidth().Children(func() {
+	n.Column().Key("command-content").Style(s.Width(s.Fill)).Children(func() {
 		key := v.commandOutputKey(item.ID, workID)
 		display := conversationui.CommandOutputTextFor(item, titleInfo)
 		hasBody := commandHasBodyText(item, display)
-		heading := v.activityHeading(c, t, item, v.Model.Collapsed[key], hasBody, titleInfo)
-		if heading.Clicked() && hasBody {
-			v.Model.Collapsed[key] = !v.Model.Collapsed[key]
+		heading := v.activityHeading(t, item, v.Model.Collapsed[key], hasBody, titleInfo)
+		if hasBody {
+			heading.OnClick(func() {
+				v.Model.Collapsed[key] = !v.Model.Collapsed[key]
+				v.Sync()
+				v.bump(v.signals().orchestrationRev)
+			})
 		}
-		v.commandOutputForWork(c, t, item, heading, workID, display, hasBody)
+		v.commandOutputForWork(t, item, heading, workID, display, hasBody)
 	})
 }
 
-func (v *View) childWorkEntry(c *n.Context, t *n.Theme, w domain.WorkActivity, u *workDetailUI, item domain.Item, width float32, receipts requestReceiptIndex, replyFooters map[string]string, lastReplyID string) {
+func (v *View) childWorkEntry(t *n.Theme, w domain.WorkActivity, u *workDetailUI, item domain.Item, width float32, receipts requestReceiptIndex, replyFooters map[string]string, lastReplyID string) {
+	c := n.Current()
 	if domain.HookNotice(item) {
 		return
 	}
 	if item.SystemNotice != nil && item.Presentation != "compaction" {
-		v.systemNoticeItem(c, t, item)
+		v.systemNoticeItem(t, item)
 		return
 	}
 	if item.AutoApprovalReview != nil {
-		v.autoApprovalReviewCard(c, t, item)
+		v.autoApprovalReviewCard(t, item)
 		return
 	}
 	if item.PlanProposal != nil {
-		v.proposedPlanCard(c, t, item)
+		v.proposedPlanCard(t, item)
 		return
 	}
 	if item.McpApp != nil && item.Kind != "tool" {
-		v.mcpAppSurfaceCard(c, t, item)
+		v.mcpAppSurfaceCard(t, item)
 		return
 	}
 	stream := u.streams[item.ID]
 	if item.Kind == "assistant" && stream != nil && stream.live() && !c.Preferences().ReduceMotion && c.Now().Before(stream.revealAfter) {
-		c.After(stream.revealAfter.Sub(c.Now()))
+		cancel := c.After(stream.revealAfter.Sub(c.Now()), func() {
+			v.bump(v.signals().orchestrationRev)
+		})
+		n.OnCleanup(cancel)
 		return
 	}
-	block := n.Column(c.Key("work-item:" + item.ID)).FillWidth().Gap(8)
+	block := n.Column().Key("work-item:"+item.ID).Style(s.Width(s.Fill), s.Gap(8))
 	block.Children(func() {
 		switch item.Kind {
 		case "assistant":
 			if len(item.Questions) > 0 && assistantQuestionPreamble(item) == "" && len(item.Parts) == 0 && len(item.Attachments) == 0 {
-				v.asyncQuestionMessage(c, t, item)
+				v.asyncQuestionMessage(t, item)
 				return
 			}
 			text := item.Text
 			if len(item.Questions) > 0 {
 				text = assistantQuestionPreamble(item)
 			}
-			initialized := n.Local(n.Column(c.Key("mount")), "seeded", func() bool { return false })
-			streaming := stream != nil && stream.live() && (!item.Final || stream.changedAt.Equal(c.Now()) || stream.fresh())
-			if !*initialized && (stream == nil || !stream.fresh()) {
-				streaming = false
+			if u.mountedStreams == nil {
+				u.mountedStreams = map[string]bool{}
 			}
-			*initialized = true
+			initialized := u.mountedStreams[item.ID]
+			useStream := stream != nil && stream.live() && (!item.Final || stream.changedAt.Equal(c.Now()) || stream.fresh() || u.streamSigs[item.ID] != nil)
+			if !initialized && (stream == nil || !stream.fresh()) {
+				useStream = false
+			}
+			u.mountedStreams[item.ID] = true
 			if stream != nil {
 				stream.mount()
 			}
+			opts := u.markdown
 			if c.Preferences().ReduceMotion || stream == nil || !stream.live() {
-				u.markdown.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
+				opts.Reveal = &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 			} else {
-				u.markdown.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
+				opts.Reveal = &markdown.Reveal{Unit: markdown.ByCharacter, Fade: 180 * time.Millisecond, Smooth: true}
 			}
 			if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
-				if streaming {
-					markdown.Stream(c.Key("body"), text, &u.markdown).FillWidth().FontSize(12)
+				if useStream {
+					sig := u.streamSig(item.ID, text, item.Final)
+					markdown.Stream(sig.text, sig.done, &opts).Key("body").Style(s.Width(s.Fill), s.FontSize(12))
 				} else {
-					markdown.View(c.Key("body"), text, &u.markdown).FillWidth().FontSize(12)
+					markdown.View(text, &opts).Key("body").Style(s.Width(s.Fill), s.FontSize(12))
 				}
 			}
 			if len(item.Parts) > 0 {
-				n.Column(c.Key("assistant-parts")).FillWidth().Gap(6).Padding(4, 0, 0, 0).Children(func() {
+				n.Column().Key("assistant-parts").Style(s.Width(s.Fill), s.Gap(6), s.Padding(4, 0, 0, 0)).Children(func() {
 					for i, part := range item.Parts {
-						v.richContentPart(c.Key(resultPartKey(part, i)), t, part, item, i, false, false, false)
+						v.richContentPart(t, part, item, i, false, false, false)
 					}
 				})
 			}
 			if len(item.Attachments) > 0 {
-				n.Column(c.Key("assistant-attachments")).FillWidth().Gap(6).Padding(4, 0, 0, 0).Children(func() {
+				n.Column().Key("assistant-attachments").Style(s.Width(s.Fill), s.Gap(6), s.Padding(4, 0, 0, 0)).Children(func() {
 					for _, att := range item.Attachments {
 						if strings.HasPrefix(att.MIME, "image/") {
-							v.outputImage(c.Key("att:"+att.ID), t, att)
+							v.outputImage(t, att)
 						} else {
-							v.outputFile(c.Key("att:"+att.ID), t, att)
+							v.outputFile(t, att)
 						}
 					}
 				})
 			}
 			if item.Truncated {
-				n.Text(c.Key("truncated"), "内容过长，已截断显示").Padding(4, 0, 0, 0).FontSize(transcriptCaptionSize).FixedLineHeight(18).TextColor(t.TextMuted)
+				n.Text("内容过长，已截断显示").Key("truncated").Style(s.Padding(4, 0, 0, 0), s.FontSize(transcriptCaptionSize), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
 			}
 			if len(item.Questions) > 0 {
-				n.Column(c.Key("assistant-questions")).FillWidth().Padding(6, 0, 0, 0).Children(func() {
-					v.asyncQuestionMessage(c, t, item)
+				n.Column().Key("assistant-questions").Style(s.Width(s.Fill), s.Padding(6, 0, 0, 0)).Children(func() {
+					v.asyncQuestionMessage(t, item)
 				})
 			}
 			if copyText := replyFooters[item.ID]; copyText != "" && (item.ID != lastReplyID || !w.Active()) {
-				v.childReplyFooter(c, t, w, item.ID, copyText, item.ID == lastReplyID)
+				v.childReplyFooter(t, w, item.ID, copyText, item.ID == lastReplyID)
 			}
 		case "user", "command":
-			v.childUserMessage(c, t, item, width, u, true)
+			v.childUserMessage(t, item, width, u, true)
 		case "request":
-			v.requestSource(c, t, receipts.attach(item), true, stream)
+			v.requestSource(t, receipts.attach(item), true, stream)
 		case "request_result":
-			v.requestResultWithStream(c, t, item, stream, false)
+			v.requestResultWithStream(t, item, stream, false)
 		case "tool":
 			if commandItem(item) {
-				v.childCommandItem(c, t, w.ID, item, nil)
+				v.childCommandItem(t, w.ID, item, nil)
 			} else {
 				scoped := item
 				scoped.ID = w.ID + "\x00" + item.ID
-				v.activityItem(c, t, scoped, false)
+				v.activityItem(t, scoped, false)
 			}
 		case "activity", "reasoning":
 			scoped := item
 			scoped.ID = w.ID + "\x00" + item.ID
-			v.activityItem(c, t, scoped, false)
+			v.activityItem(t, scoped, false)
 		default:
 			if item.Text != "" {
-				n.Text(c, item.Text).TextColor(t.TextMuted).FontSize(12).Selectable()
+				n.Text(item.Text).Style(s.TextColor(s.Palette.TextMuted), s.FontSize(12)).Selectable()
 			}
 		}
 	})
 }
 
-func (v *View) childUserMessage(c *n.Context, t *n.Theme, item domain.Item, width float32, u *workDetailUI, showFooter bool) {
+func (v *View) childUserMessage(t *n.Theme, item domain.Item, width float32, u *workDetailUI, showFooter bool) {
 	maxBubbleWidth := max(float32(120), width-24)
-	row := n.Column(c.Key("child-user:" + item.ID)).FillWidth().AlignItems(n.End).Gap(4)
+	row := n.Column().Key("child-user:"+item.ID).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4))
 	row.Children(func() {
 		_, _, goal := goalTagRange(item.Text)
 		rich := item.Kind == "command" || goal || len(item.Skills) > 0 || len(item.Attachments) > 0 || strings.Contains(item.Text, "http://") || strings.Contains(item.Text, "https://")
 		var bubble n.Element
 		if !rich {
-			bubble = n.Text(c.Key("user-surface:"+item.ID), item.Text).AlignSelf(n.End).MaxWidth(maxBubbleWidth).FontSize(12).FixedLineHeight(20).Padding(8, 12).Radius(14).Background(userBubble(t)).Selectable()
+			bubble = n.Text(item.Text).Key("user-surface:"+item.ID).Style(s.AlignSelf(s.End), s.MaxWidth(maxBubbleWidth), s.FontSize(12), s.FixedLineHeight(20), s.Padding(8, 12), s.Radius(14), s.Background(userBubble(t))).Selectable()
 		} else {
-			bubble = n.Column(c.Key("user-surface:"+item.ID)).AlignSelf(n.End).MaxWidth(maxBubbleWidth).Padding(8, 12).Gap(6).Background(userBubble(t)).Radius(14).Children(func() {
-				v.sentQuoteCards(c, t, item)
+			bubble = n.Column().Key("user-surface:"+item.ID).Style(s.AlignSelf(s.End), s.MaxWidth(maxBubbleWidth), s.Padding(8, 12), s.Gap(6), s.Background(userBubble(t)), s.Radius(14)).Children(func() {
+				v.sentQuoteCards(t, item)
 				if item.Kind == "command" {
-					v.commandTagBody(c, item)
+					v.commandTagBody(item)
 				} else if goal || len(item.Skills) > 0 || hasInlineFiles(item.Attachments) {
-					v.messageReferenceBody(c, t, item)
+					v.messageReferenceBody(t, item)
 				} else if item.Text != "" {
-					text := n.RichText(c).FontSize(12).FixedLineHeight(20).Selectable()
-					text.Children(func() { v.userMessageLinks(c, item.Text) })
+					text := n.RichText(func() {}).Style(s.FontSize(12), s.FixedLineHeight(20)).Selectable()
+					text.Children(func() { v.userMessageLinks(item.Text) })
 				}
-				v.historyAttachments(c, t, item)
+				v.historyAttachments(t, item)
 			})
 		}
 		if item.Kind == "user" && item.Status == "failed" {
-			bubble.Border(1, t.Danger.Alpha(0.28)).Opacity(0.78)
+			bubble.Style(s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.28)), s.Opacity(0.78))
 		}
 		if u != nil {
-			u.input.messagePose(c, bubble, item.ID)
+			u.input.messagePose(bubble, item.ID)
 		}
 		if showFooter {
-			v.childUserMessageActions(c, t, item)
+			v.childUserMessageActions(t, item)
 		}
 	})
 }
 
-func (v *View) childUserMessageActions(c *n.Context, t *n.Theme, item domain.Item) {
-	n.Row(c.Key("child-user-actions:" + item.ID)).Gap(messageFooterGap).Height(20).AlignItems(n.Center).Unselectable().Label("用户消息操作").Children(func() {
+func (v *View) childUserMessageActions(t *n.Theme, item domain.Item) {
+	c := n.Current()
+	n.Row().Key("child-user-actions:"+item.ID).Style(s.Gap(messageFooterGap), s.Height(20), s.Align(s.Center)).Unselectable().Label("用户消息操作").Children(func() {
 		font := n.Font{Family: t.Font, Size: 11, Weight: 400}
 		if item.Status == "dispatching" {
-			n.Text(c, "正在发送").FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+			n.Text("正在发送").Style(s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 		} else if item.Status == "failed" {
-			n.Text(c, "未送达").FontSize(11).FixedLineHeight(20).TextColor(t.Danger)
+			n.Text("未送达").Style(s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.Danger))
 		}
-		copyBtn := n.ButtonBase(c.Key("copy")).Size(messageFooterActionWidth, 20).Justify(n.Start).Label("复制消息").Tooltip("复制消息")
-		until := n.Local(copyBtn, "copied-until", func() time.Time { return time.Time{} })
-		if copyBtn.Clicked() {
+		copied := n.NewSignal(false)
+		var cancelReset func()
+		n.OnCleanup(func() {
+			if cancelReset != nil {
+				cancelReset()
+			}
+		})
+		copyBtn := n.ButtonBase().Key("copy").Style(
+			s.Width(messageFooterActionWidth),
+			s.Height(20),
+			s.Justify(s.Start),
+			textHoverStyle(s.Palette.TextMuted),
+		).Label("复制消息").Tooltip(func() string {
+			if copied.Get() {
+				return "已复制"
+			}
+			return "复制消息"
+		})
+		copyBtn.OnClick(func() {
 			c.WriteClipboard(v.messageCopyText(item))
-			*until = c.Now().Add(2 * time.Second)
-		}
-		glyph, label := footerCopyIcon, "复制消息"
-		if c.Now().Before(*until) {
-			glyph, label = footerCheckIcon, "已复制"
-			c.After(until.Sub(c.Now()))
-		}
-		color := textHoverColor(c, copyBtn, t.TextMuted)
-		copyBtn.Tooltip(label).Children(func() {
-			inlineSymbol(c.Key(label), glyph, "消息", font, 14, color).Label(label).Transition(fadeMotion(c, 120*time.Millisecond))
+			copied.Set(true)
+			if cancelReset != nil {
+				cancelReset()
+			}
+			cancelReset = c.After(2*time.Second, func() {
+				cancelReset = nil
+				copied.Set(false)
+			})
+		})
+		copyBtn.Children(func() {
+			n.DynamicOn(copied.Get, func(done bool) {
+				glyph, label := footerCopyIcon, "复制消息"
+				if done {
+					glyph, label = footerCheckIcon, "已复制"
+				}
+				inlineSymbol(glyph, "消息", font, 14, s.Palette.TextMuted).Key(label).Label(label).Style(fadeStyle(120 * time.Millisecond))
+			})
 		})
 		if item.SentAt != nil && !item.SentAt.IsZero() {
 			local := item.SentAt.Local()
 			stamp, exact := local.Format("15:04"), local.Format("2006-01-02 15:04:05")
-			n.Text(c.Key("sent-at"), stamp).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(t.TextMuted).Label("发送时间：" + stamp).Tooltip(exact)
+			n.Text(stamp).Key("sent-at").Style(s.FontSize(11), s.FontFeatures("tnum"), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted)).Label("发送时间：" + stamp).Tooltip(exact)
 		}
 	})
 }
 
-func (v *View) childReplyFooter(c *n.Context, t *n.Theme, w domain.WorkActivity, itemID, copyText string, finalReply bool) {
-	n.Row(c.Key("child-reply-footer:" + itemID)).FillWidth().Height(24).Gap(messageFooterGap).AlignItems(n.Center).Unselectable().Label("回复信息").Children(func() {
+func (v *View) childReplyFooter(t *n.Theme, w domain.WorkActivity, itemID, copyText string, finalReply bool) {
+	c := n.Current()
+	n.Row().Key("child-reply-footer:"+itemID).Style(s.Width(s.Fill), s.Height(24), s.Gap(messageFooterGap), s.Align(s.Center)).Unselectable().Label("回复信息").Children(func() {
 		font := n.Font{Family: t.Font, Size: 11, Weight: 400}
-		copyBtn := n.ButtonBase(c.Key("copy")).Size(messageFooterActionWidth, 24).Justify(n.Start).Label("复制回复").Tooltip("复制回复")
-		until := n.Local(copyBtn, "copied-until", func() time.Time { return time.Time{} })
-		if copyBtn.Clicked() {
+		copied := n.NewSignal(false)
+		var cancelReset func()
+		n.OnCleanup(func() {
+			if cancelReset != nil {
+				cancelReset()
+			}
+		})
+		copyBtn := n.ButtonBase().Key("copy").Style(
+			s.Width(messageFooterActionWidth),
+			s.Height(24),
+			s.Justify(s.Start),
+			textHoverStyle(s.Palette.TextMuted),
+		).Label("复制回复").Tooltip(func() string {
+			if copied.Get() {
+				return "已复制"
+			}
+			return "复制回复"
+		})
+		copyBtn.OnClick(func() {
 			c.WriteClipboard(copyText)
-			*until = c.Now().Add(2 * time.Second)
-		}
-		glyph, label := footerCopyIcon, "复制回复"
-		if c.Now().Before(*until) {
-			glyph, label = footerCheckIcon, "已复制"
-			c.After(until.Sub(c.Now()))
-		}
-		color := textHoverColor(c, copyBtn, t.TextMuted)
-		copyBtn.Tooltip(label).Children(func() {
-			inlineSymbol(c.Key(label), glyph, "回复", font, 14, color).Label(label).Transition(fadeMotion(c, 120*time.Millisecond))
+			copied.Set(true)
+			if cancelReset != nil {
+				cancelReset()
+			}
+			cancelReset = c.After(2*time.Second, func() {
+				cancelReset = nil
+				copied.Set(false)
+			})
+		})
+		copyBtn.Children(func() {
+			n.DynamicOn(copied.Get, func(done bool) {
+				glyph, label := footerCopyIcon, "复制回复"
+				if done {
+					glyph, label = footerCheckIcon, "已复制"
+				}
+				inlineSymbol(glyph, "回复", font, 14, s.Palette.TextMuted).Key(label).Label(label).Style(fadeStyle(120 * time.Millisecond))
+			})
 		})
 		if finalReply && !w.Active() && (w.State == "completed" || w.State == "stopped" || w.State == "failed") {
-			n.Row(c.Key("outcome")).Gap(5).AlignItems(n.Baseline).Children(func() {
+			n.Row().Key("outcome").Style(s.Gap(5), s.Align(s.Baseline)).Children(func() {
 				statusLabel := workStateLabel(w)
 				if w.State == "completed" {
-					transcriptSymbol(c, transcriptCheckIcon, statusLabel, font, t.Success)
+					transcriptSymbol(transcriptCheckIcon, statusLabel, font, s.Palette.Success)
 				} else if w.State == "failed" {
-					transcriptStatusDot(c, statusLabel, font, t.Danger, false)
+					transcriptStatusDot(statusLabel, font, s.Palette.Danger, false)
 				} else {
-					transcriptStatusDot(c, statusLabel, font, t.TextMuted, false)
+					transcriptStatusDot(statusLabel, font, s.Palette.TextMuted, false)
 				}
-				n.Text(c, statusLabel).FontSize(11).FixedLineHeight(20).TextColor(t.TextMuted)
+				n.Text(statusLabel).Style(s.FontSize(11), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
 				if duration := workDuration(w, c.Now()); duration != "" {
-					n.Text(c, duration).FontSize(11).FontFeatures("tnum").FixedLineHeight(20).TextColor(subtle(t))
+					n.Text(duration).Style(s.FontSize(11), s.FontFeatures("tnum"), s.FixedLineHeight(20), s.TextColor(subtle(t)))
 				}
 			})
 		}
 	})
 }
 
-func (v *View) childReturnToLatest(c *n.Context, t *n.Theme, w domain.WorkActivity, u *workDetailUI, liveWork bool, animation n.Animation) {
-	motion := fadeMotion(c, 160*time.Millisecond)
+func (v *View) childReturnToLatest(t *n.Theme, w domain.WorkActivity, u *workDetailUI, liveWork bool, animation n.Animation) {
+	c := n.Current()
+	motionAttr := fadeStyle(160 * time.Millisecond)
 	if !c.Preferences().ReduceMotion {
-		motion.Enter.Y, motion.Exit.Y = 4, 4
+		motionAttr = liftFadeStyle(160*time.Millisecond, 160*time.Millisecond, 4, 4)
 	}
-	n.Column(c.Key("child-return-to-latest-slot")).Absolute().Left(0).Right(0).Bottom(8).AlignItems(n.Center).PassThrough().Children(func() {
-		button := control(c.Key("child-return-to-latest"), 14).KeepFocus().Height(28).PaddingX(10).Clip().Radius(14).
-			Background(raised(t)).Border(1, t.Border.Alpha(.65)).
-			Label("跟随最新输出").Tooltip("回到最新输出").Transition(motion)
-		color := textHoverColor(c, button, t.TextMuted)
+	n.Column().Key("child-return-to-latest-slot").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(8), s.Align(s.Center)).PassThrough(true).Children(func() {
+		button := control(14).Key("return-to-latest").KeepFocus().Style(
+			s.Height(28),
+			s.Padding(0, 10, 0, 10),
+			s.Overflow(s.Clip),
+			s.Radius(14),
+			s.Background(raised(t)),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border.Alpha(.65)),
+			textHoverStyle(s.Palette.TextMuted),
+			motionAttr,
+		).Label("跟随最新输出").Tooltip("回到最新输出")
 		button.Children(func() {
 			if !liveWork {
 				font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-				inlineIconText(c.Key("latest-idle"), latestIcon, "最新输出", font, 14, 5, color).Shrink(0)
+				inlineIconText(latestIcon, "最新输出", font, 14, 5, s.Palette.TextMuted).Style(s.NoShrink(true))
 				return
 			}
 			font := n.Font{Family: t.Font, Size: 11, Weight: 400}
 			label := v.childLivePhase(w)
-			line := n.Row(c.Key("latest-activity")).Height(20).Shrink(0).AlignItems(n.Baseline).Label("最新运行状态")
+			line := n.Row().Key("latest-activity").Style(s.Height(20), s.NoShrink(true), s.Align(s.Baseline)).Label("最新运行状态")
 			phase := c.Now()
 			if w.StartedAt != nil && !w.StartedAt.IsZero() {
 				phase = *w.StartedAt
 			}
-			shimmerToolStatus(c, line, phase, t.Text, 1)
+			shimmerToolStatus(line, phase, s.Palette.Text, 1)
 			line.Children(func() {
-				statusDot(c, label, font, t.Success, true, phase).Width(12)
-				n.Text(c.Key("label"), label).FontSize(11).FixedLineHeight(20).SingleLine().Shrink(0).TextColor(color)
-				inlineSymbol(c, latestIcon, label, font, 14, color).MarginStart(6).Shrink(0)
+				statusDot(label, font, s.Palette.Success, true, phase).Style(s.Width(12))
+				n.Text(label).Key("label").Style(s.FontSize(11), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true))
+				inlineSymbol(latestIcon, label, font, 14, s.Palette.TextMuted).Style(s.MarginStart(6), s.NoShrink(true))
 			})
 		})
-		if button.Clicked() {
+		button.OnClick(func() {
 			u.following = true
 			u.target = -1
-			u.list.ScrollToEnd(animation)
-		}
+			u.ensureList().ScrollToEnd(animation)
+			v.bump(v.signals().orchestrationRev)
+		})
 	})
 }

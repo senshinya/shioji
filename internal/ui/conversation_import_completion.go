@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -41,7 +40,7 @@ func (v *View) importedConversationStatus() *conversationStatus {
 			} else {
 				status.details = update
 			}
-			status.actions = []statusAction{{label: "设备详情", run: func(*n.Context) { v.showFeedbackDevice() }}}
+			status.actions = []statusAction{{label: "设备详情", run: func() { v.showFeedbackDevice() }}}
 			return status
 		}
 		busy := false
@@ -51,7 +50,7 @@ func (v *View) importedConversationStatus() *conversationStatus {
 		if busy {
 			status.title = checking
 		}
-		status.actions = []statusAction{{label: label, disabled: busy || !m.Connected || v.Controller == nil, run: func(*n.Context) { v.completeImportedConversation(s) }}}
+		status.actions = []statusAction{{label: label, disabled: busy || !m.Connected || v.Controller == nil, run: func() { v.completeImportedConversation(s) }}}
 		return status
 	}
 	return nil
@@ -74,9 +73,11 @@ func (v *View) completeImportedConversation(session domain.Session) {
 	}
 	state := &conversationImportCompletion{session: session.ID, key: m.ConnectionID(), epoch: m.ConnectionEpoch, busy: true}
 	v.importCompletion = state
+	v.bump(v.signals().feedbackRev, v.signals().importRev)
 	in := protocol.ConversationImportInput{ConversationQuery: protocol.ConversationQuery{WorkspaceID: workspace.ID, Revision: workspace.Revision, HarnessID: session.HarnessID, SourceRef: session.Origin.SourceRef, Directory: session.Context.CWD}, SessionID: session.ID, SessionRevision: session.Revision}
 	if !v.do(app.Job{ConnectionID: state.key, Method: "conversation.import", Input: in, Apply: func(m *app.Model, b json.RawMessage, err error) {
 		state.busy = false
+		defer v.bump(v.signals().feedbackRev, v.signals().importRev)
 		if v.importCompletion != state {
 			return
 		}
@@ -99,5 +100,6 @@ func (v *View) completeImportedConversation(session domain.Session) {
 		}
 	}}) {
 		state.busy, state.error = false, "设备操作繁忙，请重试"
+		v.bump(v.signals().feedbackRev, v.signals().importRev)
 	}
 }

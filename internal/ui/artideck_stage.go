@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 	"shioji/internal/app"
@@ -109,22 +110,22 @@ type artideckCardRequest struct {
 }
 
 type artideckLibraryUI struct {
-	connKey      string
-	workspaceID  string
-	sessionID    string
-	epoch        string
-	listSeq      uint64
-	loaded       bool
-	loading      bool
-	listRetryAt  time.Time
-	listRetries  int
-	error        string
-	result       protocol.ArtideckListResult
-	typeFilter   string // "", "pending", or artifact type
-	moduleFilter string
-	search       string
-	list         n.ListState
-	previews     map[string]n.ImageSource
+	searchSig       *n.Signal[string]
+	connKey         string
+	workspaceID     string
+	sessionID       string
+	epoch           string
+	listSeq         uint64
+	loaded          bool
+	loading         bool
+	listRetryAt     time.Time
+	listRetries     int
+	error           string
+	result          protocol.ArtideckListResult
+	typeFilter      string // "", "pending", or artifact type
+	moduleFilter    string
+	search          string
+	previews        map[string]n.ImageSource
 	cards           map[string]*artideckCardState
 	cardUseSeq      uint64
 	metaInFlight    map[string]string
@@ -133,9 +134,21 @@ type artideckLibraryUI struct {
 	previewQueue    map[string][]artideckCardRequest
 	cardEpochs      map[string]string
 	prefetchSig     string
-	snapMu       sync.Mutex
-	snapshots    map[string]n.ImageSource
-	snapLoaded   map[string]bool
+	snapMu          sync.Mutex
+	snapshots       map[string]n.ImageSource
+	snapLoaded      map[string]bool
+}
+
+func (lib *artideckLibraryUI) searchSignal() *n.Signal[string] {
+	if lib.searchSig == nil {
+		lib.searchSig = n.NewSignal(lib.search)
+	}
+	return lib.searchSig
+}
+
+func (v *View) bumpArtideck() {
+	root := v.splitRoot()
+	root.bump(root.signals().artideckRev, root.signals().inspectorRev)
 }
 
 func (lib *artideckLibraryUI) previewImage(scope string, it protocol.ArtideckArtifact) n.ImageSource {
@@ -423,6 +436,7 @@ func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 		if (*inFlight)[connKey] == reqKey {
 			delete(*inFlight, connKey)
 		}
+		v.bumpArtideck()
 		v.pumpArtideckCardLane(connKey, isPreview)
 	}
 
@@ -631,7 +645,7 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 
 		if !alreadyCheckedDisk {
 			if diskPath := v.artideckSnapshotFile(key, wsID, sessionID, lk.Path, lk.Page, dark); diskPath != "" {
-				win := v.splitRoot().nativeWindow
+				root := v.splitRoot()
 				go func() {
 					raw, err := os.ReadFile(diskPath)
 					if err != nil || len(raw) == 0 {
@@ -650,9 +664,9 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 					}
 					lib.snapshots[snapKey] = bmp
 					lib.snapMu.Unlock()
-					if win != nil && !win.IsDestroyed() {
-						win.Invalidate()
-					}
+					root.post(func() {
+						root.bumpArtideck()
+					})
 				}()
 			}
 		}
@@ -787,7 +801,7 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 	sessID := stage.sessionID
 	artPath := stage.path
 	page := stage.page
-	win := v.splitRoot().nativeWindow
+	root := v.splitRoot()
 	lib := v.artideckLibraryFor()
 	diskPath := v.artideckSnapshotFile(connKey, wsID, sessID, artPath, page, dark)
 	mode := "light"
@@ -852,9 +866,9 @@ func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
 				}
 			}
 		}
-		if win != nil && !win.IsDestroyed() {
-			win.Invalidate()
-		}
+		root.post(func() {
+			root.bumpArtideck()
+		})
 	}()
 }
 
@@ -929,22 +943,22 @@ func (v *View) hasArtideckCapability(sessionID string) bool {
 	return true
 }
 
-func (v *View) hasArtideckPendingBadge(sessionID string) (n.Color, bool) {
+func (v *View) hasArtideckPendingBadge(sessionID string) (s.Color, bool) {
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
 	lib := v.artideckLibraryFor()
 	if lib.connKey == key && lib.workspaceID == wsID {
 		for _, it := range lib.result.Items {
 			if it.UnreadComments > 0 || it.PendingChoices > 0 || it.PendingAsks > 0 || it.PendingVerify > 0 {
-				return n.Hex("#ff9f0a"), true
+				return s.Hex("#ff9f0a"), true
 			}
 		}
 	}
 	stage := v.artideckStageFor()
 	if stage.connKey == key && stage.proxyURL != "" && !stage.showingList {
-		return n.Hex("#32d769"), true
+		return s.Hex("#32d769"), true
 	}
-	return n.Color{}, false
+	return s.Color{}, false
 }
 
 func (v *View) refreshArtideckLibrary(sessionID string) {
@@ -974,6 +988,7 @@ func (v *View) refreshArtideckLibrary(sessionID string) {
 	lib.epoch = epoch
 	lib.loading = true
 	lib.error = ""
+	v.bumpArtideck()
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "artideck.list",
@@ -990,6 +1005,7 @@ func (v *View) refreshArtideckLibrary(sessionID string) {
 				lib.error = err.Error()
 				lib.listRetries++
 				lib.listRetryAt = time.Now().Add(min(10*time.Second, time.Second<<min(lib.listRetries-1, 4)))
+				v.bumpArtideck()
 				return
 			}
 			lib.loaded = true
@@ -999,11 +1015,13 @@ func (v *View) refreshArtideckLibrary(sessionID string) {
 			if json.Unmarshal(body, &res) == nil {
 				lib.result = res
 			}
+			v.bumpArtideck()
 		},
 	}) {
 		lib.loading = false
 		lib.listRetries++
 		lib.listRetryAt = time.Now().Add(min(10*time.Second, time.Second<<min(lib.listRetries-1, 4)))
+		v.bumpArtideck()
 	}
 }
 
@@ -1073,6 +1091,8 @@ func (v *View) openArtideckCloudTarget(sessionID string, match app.ArtideckLinkM
 		v.selectUnifiedInspectorTab(sessionID, "artideck")
 		v.Model.Inspectors[sessionID] = true
 	}
+	v.bumpArtideck()
+	v.Sync()
 }
 
 func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page string, _ bool) {
@@ -1105,9 +1125,12 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 		v.selectUnifiedInspectorTab(sessionID, "artideck")
 		v.Model.Inspectors[sessionID] = true
 	}
+	v.bumpArtideck()
+	v.Sync()
 
 	if v.Controller == nil {
 		stage.loading = false
+		v.bumpArtideck()
 		return
 	}
 	epoch := v.deviceState(key).ConnectionEpoch
@@ -1130,6 +1153,7 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 			stage.loading = false
 			if err != nil {
 				stage.error = err.Error()
+				v.bumpArtideck()
 				return
 			}
 			var res app.ArtideckOpenResult
@@ -1145,14 +1169,17 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 				ad.status.HubRunning = true
 				ad.status.HubPort = res.HubPort
 			}
+			v.bumpArtideck()
 		},
 	}) {
 		stage.loading = false
 		stage.error = "设备操作繁忙，请重试"
+		v.bumpArtideck()
 	}
 }
 
-func (v *View) openArtideckInBrowser(c *n.Context, sessionID, artifact, path, page, cloudURL string) {
+func (v *View) openArtideckInBrowser(sessionID, artifact, path, page, cloudURL string) {
+	c := n.Current()
 	if cloudURL != "" {
 		if !n.SafeToOpen(cloudURL) {
 			return
@@ -1160,6 +1187,7 @@ func (v *View) openArtideckInBrowser(c *n.Context, sessionID, artifact, path, pa
 		c.OpenURLThen(cloudURL, func(err error) {
 			if err != nil {
 				v.persistenceModel().Error = err.Error()
+				v.Sync()
 			}
 		})
 		return
@@ -1174,7 +1202,7 @@ func (v *View) openArtideckInBrowser(c *n.Context, sessionID, artifact, path, pa
 		return
 	}
 	epoch := ds.ConnectionEpoch
-	services := c.Services()
+	openURL := c.OpenURL
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "$artideck.open",
@@ -1201,36 +1229,38 @@ func (v *View) openArtideckInBrowser(c *n.Context, sessionID, artifact, path, pa
 				ad.proxyPort = res.ProxyPort
 				ad.status.HubRunning = true
 				ad.status.HubPort = res.HubPort
-				services.OpenURL(res.ProxyURL)
+				openURL(res.ProxyURL)
 			}
 		},
 	}) {
 		v.persistenceModel().Error = "设备操作繁忙，请重试"
+		v.Sync()
 	}
 }
 
-func (v *View) artideckCardContextMenu(c *n.Context, menu *n.Menu, sessionID, artifact, path, page, copyURL string, cloud bool, openInStage func()) {
+func (v *View) artideckCardContextMenu(menu *n.Menu, sessionID, artifact, path, page, copyURL string, cloud bool, openInStage func()) {
+	c := n.Current()
 	key := v.sessionConnectionKey(sessionID)
 	ds := v.deviceState(key)
 	canOpenBrowser := cloud && n.SafeToOpen(copyURL)
 	if !cloud {
 		canOpenBrowser = v.Controller != nil && ds != nil && ds.Connected && ds.WorkerMinor >= protocol.ArtideckMinor
 	}
-	if menu.Item("在侧栏中打开").Chosen() {
+	menu.Item("在侧栏中打开").OnClick(func() {
 		openInStage()
-	}
-	if menu.Item("在系统浏览器中打开").Disabled(!canOpenBrowser).Chosen() {
+	})
+	menu.Item("在系统浏览器中打开").Disabled(!canOpenBrowser).OnClick(func() {
 		cloudURL := ""
 		if cloud {
 			cloudURL = copyURL
 		}
-		v.openArtideckInBrowser(c, sessionID, artifact, path, page, cloudURL)
-	}
+		v.openArtideckInBrowser(sessionID, artifact, path, page, cloudURL)
+	})
 	if copyURL != "" {
 		menu.Separator()
-		if menu.Item("复制链接").Chosen() {
+		menu.Item("复制链接").OnClick(func() {
 			c.WriteClipboard(copyURL)
-		}
+		})
 	}
 }
 
@@ -1261,9 +1291,12 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 		v.selectUnifiedInspectorTab(sessionID, "artideck")
 		v.Model.Inspectors[sessionID] = true
 	}
+	v.bumpArtideck()
+	v.Sync()
 
 	if v.Controller == nil {
 		stage.loading = false
+		v.bumpArtideck()
 		return
 	}
 	targetURL := fmt.Sprintf("http://127.0.0.1:%d", item.Target.Port)
@@ -1287,6 +1320,7 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 			stage.loading = false
 			if err != nil {
 				stage.error = err.Error()
+				v.bumpArtideck()
 				return
 			}
 			var res app.ArtideckOpenResult
@@ -1296,10 +1330,12 @@ func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 				stage.hubPort = res.HubPort
 				stage.path = res.Path
 			}
+			v.bumpArtideck()
 		},
 	}) {
 		stage.loading = false
 		stage.error = "设备操作繁忙，请重试"
+		v.bumpArtideck()
 	}
 }
 
@@ -1418,7 +1454,7 @@ func (v *View) syncArtideckWebView(t *n.Theme, stage *artideckStageUI) {
 	}
 }
 
-func (v *View) artideckOwnsScroll(ev n.InputEvent) bool {
+func (v *View) artideckOwnsScroll(ev n.ScrollEvent) bool {
 	if ev.Mods != n.Cmd {
 		return false
 	}
@@ -1450,22 +1486,16 @@ func (v *View) closeArtideckWebView() {
 	v.artideckStage.themeApplied = false
 }
 
-func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string) {
+func (v *View) artideckInspectorBody(t *n.Theme, sessionID string) {
+	c := n.Current()
+	root := v.splitRoot()
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
 	stage := v.artideckStageFor()
-	stage.stageActive = false
 	lib := v.artideckLibraryFor()
 
 	if lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || lib.epoch != v.deviceState(key).ConnectionEpoch {
 		v.refreshArtideckLibrary(sessionID)
-	}
-
-	// Only probe Artideck installation when the workspace library is empty and no Hub is running;
-	// if artifacts or a live Hub are already present (or a stage is open), skip status probing.
-	ad := v.artideckDeviceFor(key)
-	if stage.showingList && lib.loaded && len(lib.result.Items) == 0 && !lib.result.HubRunning {
-		ad = v.ensureArtideckStatusLoaded(key)
 	}
 
 	// If the user switched to another device/workspace, return the stage to the new workspace library
@@ -1475,57 +1505,79 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 		stage.showingList = true
 	}
 
-	n.Column(c.Key("artideck-inspector-body")).FillWidth().FillHeight().Grow(1).MinHeight(0).Children(func() {
-		// Uninstalled fallback inside the inspector (only when no live Hub or workspace artifacts exist).
-		if stage.showingList && ad.loaded && !ad.status.Installed && len(lib.result.Items) == 0 && !lib.result.HubRunning {
-			n.Column(c).FillWidth().Padding(20, 16).Gap(10).Children(func() {
-				n.Text(c, "此设备尚未安装 Artideck").FontSize(13).FontWeight(500)
-				n.Text(c, "前往设备设置中的 Artideck 页面一键安装后，即可在此浏览画板、文档与验收报告。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
-				if n.PrimaryButton(c.Key("open-artideck-setup"), "前往设备 Artideck 设置").Height(28).PaddingX(12).Radius(6).FontSize(12).AlignSelf(n.Start).Clicked() {
-					v.openDeviceArtideckSettings(key)
-				}
-			})
-			return
-		}
-
-		// Compact 34-DIP native sub-toolbar.
-		n.Row(c.Key("artideck-subbar")).FillWidth().Height(34).Shrink(0).Padding(0, 10).Gap(6).AlignItems(n.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-			if !stage.showingList {
-				if configurationAction(c.Key("artideck-back-list"), "‹ 产物库").MarginStart(-4).Clicked() {
-					stage.cancelPendingSnapshot()
-					stage.showingList = true
-					v.splitRoot().inspectorWide = false
-					v.refreshArtideckLibrary(sessionID)
-				}
-				n.Text(c, stage.title).FontSize(12).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(stage.title)
-				if stage.proxyURL != "" {
-					if iconButton(c.Key("artideck-reload"), refreshIcon, "刷新当前视图").Clicked() && stage.webView != nil {
-						stage.pageLoaded = false
-						stage.themeApplied = false
-						stage.webView.Page().Reload()
-					}
-					if iconButton(c.Key("artideck-open-ext"), artideckOpenExternalIcon, "在浏览器中打开").Clicked() {
-						c.Services().OpenURL(stage.proxyURL)
-					}
-				}
-			} else {
-				n.Text(c, "工作区产物库").FontSize(12).FontWeight(500).Grow(1)
-				if stage.proxyURL != "" && stage.connKey == key && (wsID == "" || stage.workspaceID == wsID) {
-					if configurationAction(c.Key("artideck-return-stage"), "返回画布").Clicked() {
-						stage.showingList = false
-					}
-				}
-				if iconButton(c.Key("artideck-lib-refresh"), refreshIcon, "刷新产物列表").Disabled(lib.loading).Clicked() {
-					v.refreshArtideckLibrary(sessionID)
-				}
+	n.Column().Key("artideck-inspector-body").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		n.DynamicOn(func() bool {
+			root.signals().artideckRev.Get()
+			ad := v.artideckDeviceFor(key)
+			if stage.showingList && lib.loaded && len(lib.result.Items) == 0 && !lib.result.HubRunning {
+				ad = v.ensureArtideckStatusLoaded(key)
 			}
-		})
+			return stage.showingList && ad.loaded && !ad.status.Installed && len(lib.result.Items) == 0 && !lib.result.HubRunning
+		}, func(uninstalled bool) {
+			if uninstalled {
+				n.Column().Style(s.Width(s.Fill), s.Padding(20, 16), s.Gap(10)).Children(func() {
+					n.Text("此设备尚未安装 Artideck").Style(s.FontSize(13), s.FontWeight(500))
+					n.Text("前往设备设置中的 Artideck 页面一键安装后，即可在此浏览画板、文档与验收报告。").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+					n.PrimaryButton("前往设备 Artideck 设置").Key("open-artideck-setup").Style(s.Height(28), s.Padding(0, 12, 0, 12), s.Radius(6), s.FontSize(12), s.AlignSelf(s.Start)).OnClick(func() {
+						v.openDeviceArtideckSettings(key)
+					})
+				})
+				return
+			}
 
-		if !stage.showingList {
-			v.artideckStageContent(c, t, stage)
-			return
-		}
-		v.artideckLibraryContent(c, t, sessionID, lib)
+			// Compact 34-DIP native sub-toolbar.
+			n.Row().Key("artideck-subbar").Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+				n.Dynamic(func() {
+					root.signals().artideckRev.Get()
+					if !stage.showingList {
+						configurationAction("‹ 产物库").Key("artideck-back-lib").Style(s.MarginStart(-4)).OnClick(func() {
+							stage.cancelPendingSnapshot()
+							stage.showingList = true
+							v.splitRoot().inspectorWide = false
+							v.refreshArtideckLibrary(sessionID)
+							v.bumpArtideck()
+							v.Sync()
+						})
+						n.Text(stage.title).Style(s.FontSize(12), s.FontWeight(500), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1)).TooltipTruncated()
+						if stage.proxyURL != "" {
+							iconButton(refreshIcon, "刷新当前视图").Key("artideck-reload").OnClick(func() {
+								if stage.webView != nil {
+									stage.pageLoaded = false
+									stage.themeApplied = false
+									stage.webView.Page().Reload()
+								}
+							})
+							iconButton(artideckOpenExternalIcon, "在浏览器中打开").Key("artideck-open-ext").OnClick(func() {
+								c.OpenURL(stage.proxyURL)
+							})
+						}
+					} else {
+						n.Text("工作区产物库").Style(s.FontSize(12), s.FontWeight(500), s.Grow(1))
+						if stage.proxyURL != "" && stage.connKey == key && (wsID == "" || stage.workspaceID == wsID) {
+							configurationAction("返回画布").Key("artideck-return-stage").OnClick(func() {
+								stage.showingList = false
+								v.bumpArtideck()
+								v.Sync()
+							})
+						}
+						iconButton(refreshIcon, "刷新产物列表").Key("artideck-refresh-lib").Disabled(lib.loading).OnClick(func() {
+							v.refreshArtideckLibrary(sessionID)
+						})
+					}
+				})
+			})
+
+			n.DynamicOn(func() bool {
+				root.signals().artideckRev.Get()
+				return stage.showingList
+			}, func(showingList bool) {
+				if !showingList {
+					v.artideckStageContent(c.Theme(), stage)
+					return
+				}
+				v.artideckLibraryContent(c.Theme(), sessionID, lib)
+			})
+		})
 	})
 }
 
@@ -1534,53 +1586,104 @@ func (v *View) openDeviceArtideckSettings(key string) {
 	v.selectedDevice = key
 	v.deviceTab = "artideck"
 	v.workspaceEditor = nil
+	v.Sync()
 }
 
-func (v *View) artideckStageContent(c *n.Context, t *n.Theme, stage *artideckStageUI) {
-	if stage.error != "" {
-		n.Column(c).FillWidth().Padding(14).Gap(8).Children(func() {
-			configurationInlineError(c.Key("artideck-stage-err"), "", stage.error, "", nil)
-			if configurationAction(c.Key("artideck-stage-retry"), "重试打开").AlignSelf(n.Start).Clicked() {
-				v.openArtideckTarget(v.Model.SessionID, stage.artifact, stage.kind, stage.title, stage.path, stage.page, false)
-			}
-		})
-		return
-	}
-	if stage.loading {
-		n.Column(c).FillWidth().Grow(1).AlignItems(n.Center).Justify(n.Center).Padding(20).Children(func() {
-			n.Text(c, "正在建立安全环回隧道并加载 Artideck…").FontSize(12).TextColor(t.TextMuted)
-		})
-		return
-	}
-	if stage.proxyURL == "" {
-		n.Column(c).FillWidth().Grow(1).AlignItems(n.Center).Justify(n.Center).Padding(20).Children(func() {
-			n.Text(c, "从产物库选择画板或文档即可在此打开").FontSize(12).TextColor(t.TextMuted)
-		})
-		return
-	}
+type artideckStageContentKey struct {
+	errText  string
+	loading  bool
+	proxyURL string
+	title    string
+}
 
-	v.syncArtideckWebView(t, stage)
-	stageHost := n.Column(c.Key("artideck-stage-surface")).FillWidth().FillHeight().Grow(1).MinHeight(0)
-	stageHost.Children(func() {
-		if stage.webView != nil {
-			n.WebView(c.Key("artideck-webview"), stage.webView).FillWidth().FillHeight().Grow(1).MinHeight(0)
+func (v *View) artideckStageContent(t *n.Theme, stage *artideckStageUI) {
+	c := n.Current()
+	root := v.splitRoot()
+
+	n.DynamicOn(func() artideckStageContentKey {
+		root.signals().artideckRev.Get()
+		return artideckStageContentKey{
+			errText:  stage.error,
+			loading:  stage.loading,
+			proxyURL: stage.proxyURL,
+			title:    stage.title,
+		}
+	}, func(key artideckStageContentKey) {
+		if key.errText != "" {
+			n.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
+				configurationInlineError("", key.errText, "", nil)
+				configurationAction("重试打开").Style(s.AlignSelf(s.Start)).OnClick(func() {
+					v.openArtideckTarget(v.Model.SessionID, stage.artifact, stage.kind, stage.title, stage.path, stage.page, false)
+				})
+			})
 			return
 		}
-		// Headless / non-native-window fallback (used by ui.Tester unit tests).
-		n.Column(c.Key("artideck-headless-preview")).FillWidth().Grow(1).Padding(16).Gap(8).Children(func() {
-			n.Text(c, stage.title).FontSize(13).FontWeight(500)
-			n.Text(c, app.SanitizeArtideckDisplayURL(stage.proxyURL)).FontSize(11).Font(v.Model.Preferences.CodeFont).TextColor(t.TextMuted).Selectable()
-			n.Text(c, "内嵌视图已就绪（通过 127.0.0.1 安全隧道连接）").FontSize(12).TextColor(t.TextMuted)
+		if key.loading {
+			n.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(20)).Children(func() {
+				n.Text("正在建立安全环回隧道并加载 Artideck…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			return
+		}
+		if key.proxyURL == "" {
+			n.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(20)).Children(func() {
+				n.Text("从产物库选择画板或文档即可在此打开").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			return
+		}
+
+		v.syncArtideckWebView(c.Theme(), stage)
+		n.Effect(func() {
+			v.signals().appearanceSig.Get()
+			v.syncArtideckWebView(c.Theme(), stage)
+		})
+
+		var stageHost n.Element
+		stageHost = n.Column().Key("artideck-stage-surface").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
+		stageHost.Children(func() {
+			if stage.webView != nil {
+				n.WebView(stage.webView).Key("artideck-webview").Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0))
+				return
+			}
+			// Headless / non-native-window fallback (used by ui.Tester unit tests).
+			n.Column().Key("artideck-headless-preview").Style(s.Width(s.Fill), s.Grow(1), s.Padding(16), s.Gap(8)).Children(func() {
+				n.Text(key.title).Style(s.FontSize(13), s.FontWeight(500))
+				n.Text(app.SanitizeArtideckDisplayURL(key.proxyURL)).Style(
+					s.FontSize(11),
+					s.Font(func() string {
+						v.signals().appearanceSig.Get()
+						return v.Model.Preferences.CodeFont
+					}),
+					s.TextColor(s.Palette.TextMuted),
+				).Selectable()
+				n.Text("内嵌视图已就绪（通过 127.0.0.1 安全隧道连接）").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+		})
+		stage.stageActive = true
+		stage.stageBounds = stageHost.Bounds()
+		v.setArtideckScrollOwner(func(ev n.ScrollEvent) bool {
+			if b := stageHost.Bounds(); b.W > 0 && b.H > 0 {
+				stage.stageBounds = b
+			}
+			return v.artideckOwnsScroll(ev)
+		})
+		n.OnCleanup(func() {
+			stage.stageActive = false
+			v.setArtideckScrollOwner(nil)
 		})
 	})
-	stage.stageActive = true
-	stage.stageBounds = stageHost.Bounds()
 }
 
-func (v *View) artideckLibraryContent(c *n.Context, t *n.Theme, sessionID string, lib *artideckLibraryUI) {
-	n.Column(c.Key("artideck-library")).FillWidth().Grow(1).MinHeight(0).Padding(10, 12).Gap(8).Children(func() {
-		// Search input.
-		textField(c.Key("artideck-lib-search"), &lib.search).FillWidth().Height(28).Padding(4, 8).Radius(6).FontSize(12).Placeholder("搜索产物标题、ID 或模块…")
+func (v *View) artideckLibraryContent(t *n.Theme, sessionID string, lib *artideckLibraryUI) {
+	root := v.splitRoot()
+	searchSig := lib.searchSignal()
+
+	n.Column().Key("artideck-library").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(10, 12), s.Gap(8)).Children(func() {
+		// Search input (retained across filter/data changes so focus never drops).
+		searchInput := textField(searchSig).Placeholder("搜索产物标题、ID 或模块…").OnChange(func() {
+			lib.search = searchSig.Peek()
+			v.bumpArtideck()
+		})
+		searchInput.Key("artideck-lib-search").Style(s.Width(s.Fill), s.Height(28), s.Padding(4, 8), s.Radius(6), s.FontSize(12))
 
 		// Type filter chips.
 		typeFilters := []struct{ id, label string }{
@@ -1591,90 +1694,133 @@ func (v *View) artideckLibraryContent(c *n.Context, t *n.Theme, sessionID string
 			{"verify", "验收"},
 			{"whiteboard", "白板"},
 		}
-		n.Row(c.Key("artideck-type-filters")).FillWidth().Gap(4).Wrap().Children(func() {
+		n.Row().Key("artideck-type-filters").Style(s.Width(s.Fill), s.Gap(4), s.Wrap(true)).Children(func() {
 			for _, tf := range typeFilters {
 				tf := tf
-				btn := control(c.Key("tf:"+tf.id), 5).Height(24).PaddingX(8).Label(tf.label).TextColor(t.TextMuted)
-				if lib.typeFilter == tf.id {
-					btn.Background(t.SurfacePressed).TextColor(t.Text)
-				}
+				btn := control(5).Key("art-tf:"+tf.id).Style(
+					s.Height(24), s.Padding(0, 8, 0, 8), s.TextColor(s.Palette.TextMuted),
+					s.Dynamic(func() s.Attr {
+						root.signals().artideckRev.Get()
+						if lib.typeFilter == tf.id {
+							return s.Of(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text))
+						}
+						return s.Of()
+					}),
+				).Label(tf.label)
 				btn.Children(func() {
-					n.Text(c, tf.label).FontSize(11).FixedLineHeight(16).SingleLine()
+					n.Text(tf.label).Style(s.FontSize(11), s.FixedLineHeight(16), s.SingleLine(true))
 				})
-				if btn.Clicked() {
+				btn.OnClick(func() {
 					lib.typeFilter = tf.id
-				}
+					v.bumpArtideck()
+				})
 			}
 		})
 
 		// Optional modules.json filter row.
-		if len(lib.result.Modules) > 0 {
-			n.Row(c.Key("artideck-mod-filters")).FillWidth().Gap(4).Wrap().Children(func() {
-				for _, mod := range lib.result.Modules {
-					mod := mod
-					label := fmt.Sprintf("%s (%d)", mod.Name, mod.Count)
-					btn := control(c.Key("mod:"+mod.ID), 5).Height(22).PaddingX(7).Label(mod.Name).TextColor(t.TextMuted)
-					if lib.moduleFilter == mod.ID {
-						btn.Background(t.SurfacePressed).TextColor(t.Text)
+		n.Show(func() bool {
+			root.signals().artideckRev.Get()
+			return len(lib.result.Modules) > 0
+		}, func() {
+			n.Row().Key("artideck-mod-filters").Style(s.Width(s.Fill), s.Gap(4), s.Wrap(true)).Children(func() {
+				n.Dynamic(func() {
+					root.signals().artideckRev.Get()
+					for _, mod := range lib.result.Modules {
+						mod := mod
+						label := fmt.Sprintf("%s (%d)", mod.Name, mod.Count)
+						btn := control(5).Key("art-mod:"+mod.ID).Style(
+							s.Height(22), s.Padding(0, 7, 0, 7), s.TextColor(s.Palette.TextMuted),
+							s.Dynamic(func() s.Attr {
+								root.signals().artideckRev.Get()
+								if lib.moduleFilter == mod.ID {
+									return s.Of(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text))
+								}
+								return s.Of()
+							}),
+						).Label(mod.Name)
+						btn.Children(func() {
+							n.Text(label).Style(s.FontSize(11), s.FixedLineHeight(16), s.SingleLine(true))
+						})
+						btn.OnClick(func() {
+							if lib.moduleFilter == mod.ID {
+								lib.moduleFilter = ""
+							} else {
+								lib.moduleFilter = mod.ID
+							}
+							v.bumpArtideck()
+						})
 					}
-					btn.Children(func() {
-						n.Text(c, label).FontSize(11).FixedLineHeight(16).SingleLine()
-					})
-					if btn.Clicked() {
-						if lib.moduleFilter == mod.ID {
-							lib.moduleFilter = ""
-						} else {
-							lib.moduleFilter = mod.ID
-						}
-					}
-				}
-			})
-		}
-
-		if lib.error != "" {
-			configurationInlineError(c.Key("artideck-lib-err"), "", lib.error, "", nil)
-		}
-
-		filtered := filterArtideckItems(lib.result.Items, lib.typeFilter, lib.moduleFilter, lib.search)
-		if lib.loading && !lib.loaded {
-			n.Text(c, "正在加载工作区产物…").FontSize(12).TextColor(t.TextMuted).Padding(8, 0)
-			return
-		}
-		if len(filtered) == 0 {
-			n.Text(c, "当前工作区暂无匹配的 Artideck 产物").FontSize(12).TextColor(t.TextMuted).Padding(8, 0)
-			return
-		}
-
-		lib.list.Key = func(i int) any { return filtered[i].Artifact }
-		n.List(c.Key("artideck-lib-list"), &lib.list, len(filtered), func(i int) {
-			it := filtered[i]
-			row := control(c.Key("art-row:"+it.Artifact), 6).FillWidth().Padding(8, 8).Label("打开产物：" + it.Title)
-			openLibraryItem := func() {
-				v.openArtideckTarget(sessionID, it.Artifact, it.Type, it.Title, it.Path, "", artideckPrefersWideStage(it.Type))
-			}
-			row.ContextMenu(func(menu *n.Menu) {
-				v.artideckCardContextMenu(c, menu, sessionID, it.Artifact, it.Path, "", "", false, openLibraryItem)
-			})
-			row.Children(func() {
-				n.Column(c).FillWidth().Gap(3).Children(func() {
-					n.Row(c).FillWidth().AlignItems(n.Center).Gap(6).Children(func() {
-						n.Icon(c, artideckTypeIcon(it.Type)).Size(14, 14).TextColor(t.TextMuted).Shrink(0).Role(n.RoleNone)
-						n.Text(c, it.Title).FontSize(12).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-						if badge := artideckItemBadge(it); badge != "" {
-							n.Text(c, badge).FontSize(11).TextColor(t.Warning).Shrink(0)
-						}
-					})
-					meta := it.Artifact
-					if len(it.Modules) > 0 {
-						meta += " · " + strings.Join(it.Modules, ", ")
-					}
-					n.Text(c, meta).FontSize(11).TextColor(t.TextMuted).SingleLine().Ellipsis("…").FillWidth()
 				})
 			})
-			if row.Clicked() {
-				openLibraryItem()
-			}
-		}).FillWidth().Grow(1).MinHeight(0).Label("工作区 Artideck 产物列表")
+		})
+
+		n.Show(func() bool {
+			root.signals().artideckRev.Get()
+			return lib.error != ""
+		}, func() {
+			n.Dynamic(func() {
+				root.signals().artideckRev.Get()
+				if lib.error != "" {
+					configurationInlineError("", lib.error, "", nil)
+				}
+			})
+		})
+
+		filteredItems := func() []protocol.ArtideckArtifact {
+			root.signals().artideckRev.Get()
+			q := searchSig.Get()
+			return filterArtideckItems(lib.result.Items, lib.typeFilter, lib.moduleFilter, q)
+		}
+
+		n.Show(func() bool {
+			root.signals().artideckRev.Get()
+			return lib.loading && !lib.loaded
+		}, func() {
+			n.Text("正在加载工作区产物…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8, 0))
+		})
+
+		n.Show(func() bool {
+			root.signals().artideckRev.Get()
+			return !(lib.loading && !lib.loaded) && len(filteredItems()) == 0
+		}, func() {
+			n.Text("当前工作区暂无匹配的 Artideck 产物").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8, 0))
+		})
+
+		n.Show(func() bool {
+			root.signals().artideckRev.Get()
+			return !(lib.loading && !lib.loaded) && len(filteredItems()) > 0
+		}, func() {
+			n.List(filteredItems, func(it protocol.ArtideckArtifact) string {
+				return it.Artifact
+			}, func(it protocol.ArtideckArtifact, _ n.ListRow) {
+				row := control(6).Style(s.Width(s.Fill), s.Padding(8, 8)).Label("打开产物：" + it.Title)
+				openLibraryItem := func() {
+					v.openArtideckTarget(sessionID, it.Artifact, it.Type, it.Title, it.Path, "", artideckPrefersWideStage(it.Type))
+				}
+				row.ContextMenu(func(menu *n.Menu) {
+					v.artideckCardContextMenu(menu, sessionID, it.Artifact, it.Path, "", "", false, openLibraryItem)
+				})
+				row.Children(func() {
+					n.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+						n.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+							n.Icon(artideckTypeIcon(it.Type)).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).Role(n.RoleNone)
+							n.Text(it.Title).Style(s.FontSize(12), s.FontWeight(500), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1))
+							if badge := artideckItemBadge(it); badge != "" {
+								n.Text(badge).Style(s.FontSize(11), s.TextColor(s.Palette.Warning), s.NoShrink(true))
+							}
+						})
+						meta := it.Artifact
+						if len(it.Modules) > 0 {
+							meta += " · " + strings.Join(it.Modules, ", ")
+						}
+						n.Text(meta).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Width(s.Fill))
+					})
+				})
+				row.OnClick(func() {
+					openLibraryItem()
+				})
+			}).Key("artideck-lib-list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("工作区 Artideck 产物列表")
+		})
 	})
 }
 
@@ -1806,6 +1952,11 @@ func (v *View) splitArtideckReplyBlocks(sessionID, text string, final bool) ([]a
 // Give preview cards 4 DIP more separation than reply paragraphs.
 const artideckReplyCardGap = 12
 
+var (
+	colorArtideckCardSurface  = s.LightDark(s.Hex("#ffffff"), s.Hex("#202020"))
+	colorArtideckMediaSurface = s.LightDark(s.Hex("#f5f5f5"), s.Hex("#181818"))
+)
+
 // artideckCardSlot renders one Artideck inline card with fixed frame-1 geometry:
 //   - visual kinds (artboard, whiteboard, slides, report, storyboard, html) always
 //     reserve the 148 DIP hero preview slot + 2-row footer from frame 1 so image
@@ -1813,228 +1964,252 @@ const artideckReplyCardGap = 12
 //   - document, verify, preview, and Cloud links always render a fixed 2-row compact
 //     card with zero height shift,
 //   - height ownership remains with the enclosing reply container in streaming.go.
-func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey string, lk app.ArtideckLinkMatch, liveEntrance bool) {
-	resolved := v.resolveArtideckCardData(sessionID, lk, t.Dark)
-	meta, thumb, loadingMeta, loadingPreview := resolved.meta, resolved.thumb, resolved.loadingMeta, resolved.loadingPreview
+func (v *View) artideckCardSlot(t *n.Theme, sessionID, slotKey string, lk app.ArtideckLinkMatch, liveEntrance bool) {
+	c := n.Current()
+	root := v.splitRoot()
 	showsHero := app.ArtideckCardShowsHero(lk.Kind, lk.Cloud)
-
-	title := artideckKindLabel(lk.Kind)
-	if lk.Cloud {
-		title = "Artideck Cloud"
-	}
-	if lk.Label != "" {
-		title = lk.Label
-	}
-	subtitle := lk.DisplayURL
-	badge := ""
-	checkLabel := ""
-	if meta != nil {
-		if meta.Title != "" {
-			title = meta.Title
-		}
-		subtitle = meta.Artifact
-		badge = artideckItemBadge(*meta)
-		if meta.CheckState == "clean" {
-			checkLabel = "CLEAN"
-		} else if meta.CheckState == "issues" {
-			checkLabel = "有告警"
-		}
-	}
-
-	host := n.Column(c.Key("artideck-slot:" + slotKey)).FillWidth().Clip()
-	type slotAnimState struct {
-		animate bool
-		started bool
-	}
-	st := n.Local(host, "slot-anim", func() slotAnimState { return slotAnimState{} })
 	reduceMotion := c.Preferences().ReduceMotion
-	if liveEntrance && !reduceMotion && !st.started {
-		st.animate = true
-		st.started = true
+
+	initEnter := float32(1)
+	if liveEntrance && !reduceMotion {
+		initEnter = 0
+	}
+	enterAnim := n.NewAnimated(initEnter, motionAnimation(200*time.Millisecond))
+	if liveEntrance && !reduceMotion {
+		enterAnim.Animate(1, motionAnimation(200*time.Millisecond))
 	}
 
-	p := float32(1)
-	if st.animate && !reduceMotion {
-		if liveEntrance {
-			host.Jump("card-enter", 0)
-		}
-		p = host.AnimateTo("card-enter", 1, motionAnimation(c, 200*time.Millisecond))
-		if p >= 0.999 {
-			st.animate = false
-			p = 1
-		}
-	}
-	offsetY := 5 * (1 - p)
-
-	var spoilerFrame conversationui.ArtideckSpoilerFrame
-	if showsHero {
-		spoiler := n.Local(host, "hero-spoiler", func() conversationui.ArtideckSpoilerState { return conversationui.ArtideckSpoilerState{} })
-		spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, t.Dark, reduceMotion, true)
-		if spoilerFrame.NeedsBuildFrame {
-			c.AnimationFrame()
-		}
-	}
-
-	footerSub := subtitle
-	if showsHero {
-		footerSub = artideckKindLabel(lk.Kind)
-		if meta != nil && len(meta.Pages) > 0 && meta.BoardCount > 0 {
-			footerSub += fmt.Sprintf(" · %d 页 · %d 项", len(meta.Pages), meta.BoardCount)
-		} else if meta != nil && meta.BoardCount > 0 {
-			footerSub += fmt.Sprintf(" · %d 项", meta.BoardCount)
-		} else if lk.Page != "" {
-			footerSub += " · " + lk.Page
-		}
-	}
-	footerState := n.Local(host, "card-footer-fade", func() conversationui.ArtideckFooterFadeState { return conversationui.ArtideckFooterFadeState{} })
-	footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
-		Title:      title,
-		Subtitle:   footerSub,
-		CheckLabel: checkLabel,
-		Badge:      badge,
-	}, reduceMotion, true)
-	if footerFrame.NeedsBuildFrame {
-		c.AnimationFrame()
-	}
-	fc := footerFrame.Content
-
-	defaultWide := artideckPrefersWideStage(lk.Kind)
-	cardSurface := t.Background
-	if t.Dark {
-		cardSurface = t.Surface
-	}
-	mediaSurface := t.Surface
-	if t.Dark {
-		mediaSurface = t.Background
-	}
-	artifactRef := lk.Kind + "/" + lk.ArtifactID
-	if meta != nil && meta.Artifact != "" {
-		artifactRef = meta.Artifact
-	}
-	openCard := func() {
-		if lk.Cloud {
-			v.openArtideckCloudTarget(sessionID, lk, title)
+	spoiler := &conversationui.ArtideckSpoilerState{}
+	footerState := &conversationui.ArtideckFooterFadeState{}
+	frameTick := n.NewSignal(uint64(0))
+	var animLoop *n.FrameLoop
+	var needsFrame atomic.Bool
+	ensureLoop := func() {
+		if !needsFrame.Load() || animLoop != nil {
 			return
 		}
-		v.openArtideckTarget(sessionID, artifactRef, lk.Kind, title, lk.Path, lk.Page, defaultWide)
+		animLoop = n.OnFrame(func(n.Frame) bool {
+			frameTick.Set(frameTick.Peek() + 1)
+			if !needsFrame.Load() {
+				animLoop = nil
+				return false
+			}
+			return true
+		})
 	}
-	cardMenu := func(menu *n.Menu) {
-		v.artideckCardContextMenu(c, menu, sessionID, artifactRef, lk.Path, lk.Page, lk.DisplayURL, lk.Cloud, openCard)
-	}
+	n.OnCleanup(func() {
+		if animLoop != nil {
+			animLoop.Stop()
+			animLoop = nil
+		}
+	})
 
-	card := n.Column(c.Key("art-card:"+app.ArtideckLinkKey(lk))).FillWidth().MaxWidth(440).Radius(10).
-		Background(cardSurface).Border(1, t.Border).Clip().Opacity(p).Transform(n.Translation(0, offsetY))
-	card.Children(func() {
-		if showsHero {
-			heroTrigger := control(c.Key("open-main"), 0).FillWidth().Label("打开 " + title).ContextMenu(cardMenu)
-			heroTrigger.Children(func() {
-				n.Column(c).FillWidth().Children(func() {
-					n.Box(c.Key("hero-media")).FillWidth().Height(148).Background(mediaSurface).
-						BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Clip().Children(func() {
-						if spoilerFrame.IconOpacity > 0.005 {
-							n.Column(c.Key("hero-placeholder")).Fill().AlignItems(n.Center).Justify(n.Center).Children(func() {
-								n.Icon(c, artideckTypeIcon(lk.Kind)).Size(22, 22).TextColor(t.TextMuted).Opacity(0.42 * spoilerFrame.IconOpacity).Role(n.RoleNone)
-							})
-						}
-						if thumb != nil && spoilerFrame.ShowBaseImage {
-							n.Image(c.Key("thumb-img"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(n.Cover)
-						}
-						if spoilerFrame.ShowCover {
-							cover := n.Box(c.Key("hero-spoiler-cover")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone)
-							if spoilerFrame.CoverOpacity < 1 {
-								cover.Opacity(spoilerFrame.CoverOpacity)
-							}
-							if spoilerFrame.HasHoleMask {
-								cover.MaskRadialGradient(spoilerFrame.HoleMask)
-							}
-							cover.Children(func() {
-								if spoilerFrame.BlurredOpacity < 0.995 {
-									n.Box(c.Key("hero-spoiler-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone).
-										Draw(func(p *n.Painter, r n.Rect) {
-											spoilerFrame.PaintBackdrop(p, r)
-										})
-								}
-								if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
-									n.Image(c.Key("hero-spoiler-blur"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-										Fit(n.Cover).Opacity(spoilerFrame.BlurredOpacity).
-										Blur(spoilerFrame.BlurredBlur).Transform(n.Scaling(spoilerFrame.BlurredScale, spoilerFrame.BlurredScale))
-								}
-								n.Box(c.Key("hero-spoiler-dust")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone).
-									Draw(func(p *n.Painter, r n.Rect) {
-										spoilerFrame.PaintDust(p, r)
+	host := n.Column().Key("artideck-slot:"+slotKey).Style(s.Width(s.Fill), s.Overflow(s.Clip))
+	host.Children(func() {
+		n.Dynamic(func() {
+			root.signals().artideckRev.Get()
+			v.signals().appearanceSig.Get()
+			frameTick.Get()
+
+			curTheme := c.Theme()
+			reduce := c.Preferences().ReduceMotion
+			resolved := v.resolveArtideckCardData(sessionID, lk, curTheme.Dark)
+			meta, thumb, loadingMeta, loadingPreview := resolved.meta, resolved.thumb, resolved.loadingMeta, resolved.loadingPreview
+
+			title := artideckKindLabel(lk.Kind)
+			if lk.Cloud {
+				title = "Artideck Cloud"
+			}
+			if lk.Label != "" {
+				title = lk.Label
+			}
+			subtitle := lk.DisplayURL
+			badge := ""
+			checkLabel := ""
+			if meta != nil {
+				if meta.Title != "" {
+					title = meta.Title
+				}
+				subtitle = meta.Artifact
+				badge = artideckItemBadge(*meta)
+				if meta.CheckState == "clean" {
+					checkLabel = "CLEAN"
+				} else if meta.CheckState == "issues" {
+					checkLabel = "有告警"
+				}
+			}
+
+			var spoilerFrame conversationui.ArtideckSpoilerFrame
+			if showsHero {
+				spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, curTheme.Dark, reduce, true)
+			}
+
+			footerSub := subtitle
+			if showsHero {
+				footerSub = artideckKindLabel(lk.Kind)
+				if meta != nil && len(meta.Pages) > 0 && meta.BoardCount > 0 {
+					footerSub += fmt.Sprintf(" · %d 页 · %d 项", len(meta.Pages), meta.BoardCount)
+				} else if meta != nil && meta.BoardCount > 0 {
+					footerSub += fmt.Sprintf(" · %d 项", meta.BoardCount)
+				} else if lk.Page != "" {
+					footerSub += " · " + lk.Page
+				}
+			}
+			footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
+				Title:      title,
+				Subtitle:   footerSub,
+				CheckLabel: checkLabel,
+				Badge:      badge,
+			}, reduce, true)
+
+			need := spoilerFrame.NeedsBuildFrame || footerFrame.NeedsBuildFrame
+			needsFrame.Store(need)
+			if need {
+				ensureLoop()
+			}
+			fc := footerFrame.Content
+
+			defaultWide := artideckPrefersWideStage(lk.Kind)
+			artifactRef := lk.Kind + "/" + lk.ArtifactID
+			if meta != nil && meta.Artifact != "" {
+				artifactRef = meta.Artifact
+			}
+			openCard := func() {
+				if lk.Cloud {
+					v.openArtideckCloudTarget(sessionID, lk, title)
+					return
+				}
+				v.openArtideckTarget(sessionID, artifactRef, lk.Kind, title, lk.Path, lk.Page, defaultWide)
+			}
+			cardMenu := func(menu *n.Menu) {
+				v.artideckCardContextMenu(menu, sessionID, artifactRef, lk.Path, lk.Page, lk.DisplayURL, lk.Cloud, openCard)
+			}
+
+			card := n.Column().Key("art-card:"+app.ArtideckLinkKey(lk)).Style(
+				s.Width(s.Fill), s.MaxWidth(440), s.Radius(10),
+				s.Background(colorArtideckCardSurface),
+				s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Overflow(s.Clip),
+				s.Opacity(enterAnim.Get),
+				s.Y(func() float32 { return 5 * (1 - enterAnim.Get()) }),
+			)
+			card.Children(func() {
+				if showsHero {
+					heroTrigger := control(0).Style(s.Width(s.Fill)).Label("打开 " + title).ContextMenu(cardMenu)
+					heroTrigger.Children(func() {
+						n.Column().Style(s.Width(s.Fill)).Children(func() {
+							n.Box().Key("hero-media").Style(
+								s.Width(s.Fill), s.Height(148),
+								s.Background(colorArtideckMediaSurface), s.BorderColor(s.Palette.Border),
+								s.Overflow(s.Clip), s.BorderWidth(0, 0, 1, 0),
+							).Children(func() {
+								if spoilerFrame.IconOpacity > 0.005 {
+									n.Column().Key("hero-placeholder").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+										n.Icon(artideckTypeIcon(lk.Kind)).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.TextMuted), s.Opacity(0.42*spoilerFrame.IconOpacity)).Role(n.RoleNone)
 									})
-							})
-						}
-					})
-					n.Column(c.Key("hero-foot")).FillWidth().Padding(11, 14).Gap(4).Children(func() {
-						n.Row(c).FillWidth().AlignItems(n.Baseline).Justify(n.SpaceBetween).Gap(8).Children(func() {
-							n.Text(c.Key("card-title"), fc.Title).FontSize(13).FontWeight(500).FixedLineHeight(19).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
-								Opacity(footerFrame.Opacity)
-							inlineSymbol(c, disclosureRight, fc.Title, n.Font{Family: t.Font, Size: 13, Weight: 400}, 13, t.TextMuted)
-						})
-						n.Row(c.Key("hero-meta")).FillWidth().AlignItems(n.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
-							n.Text(c.Key("card-meta"), fc.Subtitle).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-							if fc.CheckLabel != "" {
-								col := t.Success
-								if fc.CheckLabel != "CLEAN" {
-									col = t.Warning
 								}
-								n.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(18).TextColor(col).SingleLine().Shrink(0)
+								if thumb != nil && spoilerFrame.ShowBaseImage {
+									thumbSrc := thumb
+									n.Image(func() n.ImageSource { return thumbSrc }).Fit(n.Cover).Key("thumb-img").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+								}
+								if spoilerFrame.ShowCover {
+									cover := n.Box().Key("hero-spoiler-cover").Style(
+										s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+										s.Opacity(spoilerFrame.CoverOpacity),
+									).PassThrough(true).Role(n.RoleNone)
+									if spoilerFrame.HasHoleMask {
+										cover.Mask(n.Mask{Image: spoilerFrame.HoleMask})
+									}
+									cover.Children(func() {
+										if spoilerFrame.BlurredOpacity < 0.995 {
+											n.Box().Key("hero-spoiler-bg").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone).
+												Draw(func(p *n.Painter, r n.Rect) {
+													spoilerFrame.PaintBackdrop(p, r)
+												})
+										}
+										if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
+											thumbSrc := thumb
+											n.Image(func() n.ImageSource { return thumbSrc }).Fit(n.Cover).Key("hero-spoiler-blur").Style(
+												s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+												s.Opacity(spoilerFrame.BlurredOpacity),
+												s.Scale(spoilerFrame.BlurredScale),
+											).Blur(spoilerFrame.BlurredBlur)
+										}
+										n.Box().Key("hero-spoiler-dust").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).PassThrough(true).Role(n.RoleNone).
+											Draw(func(p *n.Painter, r n.Rect) {
+												spoilerFrame.PaintDust(p, r)
+											})
+									})
+								}
+							})
+							n.Column().Key("hero-foot").Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(4)).Children(func() {
+								n.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									n.Text(fc.Title).Key("card-title").Style(s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(19), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Opacity(footerFrame.Opacity))
+									inlineSymbol(disclosureRight, fc.Title, n.Font{Family: curTheme.Font, Size: 13, Weight: 400}, 13, s.Palette.TextMuted)
+								})
+								n.Row().Key("hero-meta").Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(footerFrame.Opacity)).Children(func() {
+									n.Text(fc.Subtitle).Key("card-meta").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+									if fc.CheckLabel != "" {
+										col := s.Palette.Success
+										if fc.CheckLabel != "CLEAN" {
+											col = s.Palette.Warning
+										}
+										n.Text(fc.CheckLabel).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(col), s.SingleLine(true), s.NoShrink(true))
+									}
+									if fc.Badge != "" {
+										n.Text(fc.Badge).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Warning), s.SingleLine(true), s.NoShrink(true))
+									}
+								})
+							})
+						})
+					})
+					heroTrigger.OnClick(func() {
+						openCard()
+					})
+					return
+				}
+
+				docTrigger := control(0).Style(s.Width(s.Fill), s.Padding(11, 14)).Label("打开 " + title).ContextMenu(cardMenu)
+				docTrigger.Children(func() {
+					n.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						n.Row().Style(s.Width(s.Fill), s.Align(s.Baseline), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+							n.Text(fc.Title).Key("card-title").Style(s.FontSize(13), s.FontWeight(500), s.FixedLineHeight(19), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Opacity(footerFrame.Opacity))
+							n.Row().Style(s.Align(s.Baseline), s.Gap(4), s.NoShrink(true)).Children(func() {
+								n.Text(artideckKindLabel(lk.Kind)).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted))
+								inlineSymbol(disclosureRight, artideckKindLabel(lk.Kind), n.Font{Family: curTheme.Font, Size: 12, Weight: 400}, 12, s.Palette.TextMuted)
+							})
+						})
+						n.Row().Key("doc-meta").Style(s.Width(s.Fill), s.Align(s.Baseline), s.Gap(8), s.Opacity(footerFrame.Opacity)).Children(func() {
+							n.Text(fc.Subtitle).Key("card-sub").Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+							if fc.CheckLabel != "" {
+								col := s.Palette.Success
+								if fc.CheckLabel != "CLEAN" {
+									col = s.Palette.Warning
+								}
+								n.Text(fc.CheckLabel).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(col), s.NoShrink(true))
 							}
 							if fc.Badge != "" {
-								n.Text(c, fc.Badge).FontSize(12).FixedLineHeight(18).TextColor(t.Warning).SingleLine().Shrink(0)
+								n.Text(fc.Badge).Style(s.FontSize(12), s.FixedLineHeight(18), s.TextColor(s.Palette.Warning), s.NoShrink(true))
 							}
 						})
 					})
 				})
-			})
-			if heroTrigger.Clicked() {
-				openCard()
-			}
-			return
-		}
-
-		docTrigger := control(c.Key("open-main"), 0).FillWidth().Padding(11, 14).Label("打开 " + title).ContextMenu(cardMenu)
-		docTrigger.Children(func() {
-			n.Column(c).FillWidth().Gap(4).Children(func() {
-				n.Row(c).FillWidth().AlignItems(n.Baseline).Justify(n.SpaceBetween).Gap(8).Children(func() {
-					n.Text(c.Key("card-title"), fc.Title).FontSize(13).FontWeight(500).FixedLineHeight(19).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
-						Opacity(footerFrame.Opacity)
-					n.Row(c).AlignItems(n.Baseline).Gap(4).Shrink(0).Children(func() {
-						n.Text(c, artideckKindLabel(lk.Kind)).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
-						inlineSymbol(c, disclosureRight, artideckKindLabel(lk.Kind), n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, t.TextMuted)
-					})
-				})
-				n.Row(c.Key("doc-meta")).FillWidth().AlignItems(n.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
-					n.Text(c.Key("card-sub"), fc.Subtitle).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-					if fc.CheckLabel != "" {
-						col := t.Success
-						if fc.CheckLabel != "CLEAN" {
-							col = t.Warning
-						}
-						n.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(18).TextColor(col).Shrink(0)
-					}
-					if fc.Badge != "" {
-						n.Text(c, fc.Badge).FontSize(12).FixedLineHeight(18).TextColor(t.Warning).Shrink(0)
-					}
+				docTrigger.OnClick(func() {
+					openCard()
 				})
 			})
 		})
-		if docTrigger.Clicked() {
-			openCard()
-		}
 	})
 }
 
 // artideckTrailingCards groups previews for mid-sentence Artideck links.
-func (v *View) artideckTrailingCards(c *n.Context, t *n.Theme, sessionID, itemID string, links []app.ArtideckLinkMatch, stream *replyStream) {
+func (v *View) artideckTrailingCards(t *n.Theme, sessionID, itemID string, links []app.ArtideckLinkMatch, stream *replyStream) {
 	if len(links) == 0 {
 		return
 	}
-	n.Column(c.Key("artideck-trailing:"+itemID)).FillWidth().Gap(artideckReplyCardGap).Padding(artideckReplyCardGap, 0, 0).Children(func() {
+	n.Column().Key("artideck-trailing:"+itemID).Style(s.Width(s.Fill), s.Gap(artideckReplyCardGap), s.Padding(artideckReplyCardGap, 0, 0)).Children(func() {
 		for _, lk := range links {
 			slotKey := itemID + ":trail:" + app.ArtideckLinkKey(lk)
-			v.artideckCardSlot(c, t, sessionID, slotKey, lk, stream.claimCardEntrance(slotKey))
+			v.artideckCardSlot(t, sessionID, slotKey, lk, stream.claimCardEntrance(slotKey))
 		}
 	})
 }

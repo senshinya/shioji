@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/attachments"
@@ -14,44 +15,48 @@ import (
 
 var saveAttachmentIcon = svg("M10 3v9M6 8l4 4 4-4M4 13v4h12v-4")
 
-func (v *View) outputFile(c *n.Context, t *n.Theme, a domain.Attachment) {
+func (v *View) outputFile(t *n.Theme, a domain.Attachment) {
 	label := "预览文件：" + a.Name
 	if a.Kind == domain.ToolAudioResource {
 		label = "播放音频：" + a.Name
 	}
-	button := n.ButtonBase(c.Key("file:"+a.ID)).FillWidth().MaxWidth(360).Padding(8, 10).Radius(6).Label(label)
-	background := codeSurface(t)
-	if button.Hovered() || button.FocusVisible() {
-		background = t.SurfaceHover
-	}
-	surface := button.AnimateColor("hover", background, motionAnimation(c, 120*time.Millisecond))
-	button.Background(surface)
+	surface := codeSurface(t)
+	var button n.Element
+	button = n.ButtonBase().Key("file:"+a.ID).Style(
+		s.Width(s.Fill), s.MaxWidth(360), s.Padding(8, 10), s.Radius(6),
+		s.Background(colorCodeSurface),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.FocusVisible(s.Background(s.Palette.SurfaceHover)),
+		controlTransition,
+	).Label(label)
 	button.Children(func() {
-		fileResultContents(c, t, a)
+		fileResultContents(t, a)
 	})
 	if p := v.attachmentPreview; p != nil && p.Attachment.ID == a.ID && p.Origin != nil {
 		p.Origin.Surface = surface
 	}
-	if button.Clicked() {
+	button.OnClick(func() {
 		if a.Kind == domain.ToolAudioResource {
 			source := v.Model.Details[v.Model.SessionID].Session
 			v.startLinkedFile(source, &fileLinkState{action: fileLinkOpen, path: a.Name, session: source.ID,
-				workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, loading: true, services: c.Services()}, &a)
+				workspace: source.WorkspaceID, epoch: v.Model.ConnectionEpoch, loading: true}, &a)
+			v.Sync()
 			return
 		}
 		theme := *t
-		v.openAttachment(a, v.Model.WorkspaceID, button.Bounds(), attachmentPreviewOrigin{Surface: surface, Radius: 6, Content: func(c *n.Context) {
-			n.Column(c).Fill().Padding(8, 10).Children(func() { fileResultContents(c, &theme, a) })
+		v.openAttachment(a, v.Model.WorkspaceID, button.Bounds(), attachmentPreviewOrigin{Surface: surface, Radius: 6, Content: func() {
+			n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 10)).Children(func() { fileResultContents(&theme, a) })
 		}})
-	}
+		v.Sync()
+	})
 }
 
-func fileResultContents(c *n.Context, t *n.Theme, a domain.Attachment) {
-	n.Row(c).FillWidth().Gap(8).AlignItems(n.Baseline).Children(func() {
+func fileResultContents(t *n.Theme, a domain.Attachment) {
+	n.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
 		font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-		inlineSymbol(c, inlineTagFileIcon, a.Name, font, 14, t.TextMuted)
-		n.Text(c, a.Name).FontSize(12).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).TooltipWhenTruncated(a.Name)
-		n.Text(c, attachmentSize(a.Size)).FontSize(11).TextColor(t.TextMuted)
+		inlineSymbol(inlineTagFileIcon, a.Name, font, 14, s.Palette.TextMuted)
+		n.Text(a.Name).Style(s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1)).TooltipTruncated()
+		n.Text(attachmentSize(a.Size)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 	})
 }
 

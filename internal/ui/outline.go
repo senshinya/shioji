@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
-	n "github.com/egoist/mygo/ui"
 	"math"
-	"shioji/internal/domain"
 	"strings"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/domain"
 )
 
 type conversationOutline struct {
@@ -16,7 +18,7 @@ type conversationOutline struct {
 	PreviewEntry    string
 	PreviewHeight   float32
 	PreviewHeights  map[string]float32
-	List            n.ListState
+	List            *n.ListElement[outlineEntry, string]
 	Session         string
 	Hover, Current  int
 	Since           time.Time
@@ -25,6 +27,7 @@ type conversationOutline struct {
 	Count           int
 	Height          float32
 }
+
 type outlineEntry struct {
 	ID, Prompt, Reply string
 	Row               int
@@ -44,6 +47,7 @@ func outlineEntries(rows []transcriptRow) []outlineEntry {
 	}
 	return entries
 }
+
 func mergeHistoryOutline(base []outlineEntry, rows []transcriptRow, index domain.HistoryOutline) []outlineEntry {
 	positions := make(map[string]int, len(rows))
 	failed := make(map[string]bool)
@@ -67,12 +71,12 @@ func mergeHistoryOutline(base []outlineEntry, rows []transcriptRow, index domain
 	return entries
 }
 
-func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState, rows []transcriptRow, proj *transcriptProjection) {
-	bounds := state.Bounds(c)
-	if bounds.W == 0 {
-		c.AnimationFrame()
+func (v *View) conversationOutline(_ *n.Theme, state *transcriptList, rows []transcriptRow, proj *transcriptProjection) {
+	c := n.Current()
+	if state == nil || state.el == nil {
 		return
 	}
+	bounds := state.el.Bounds()
 	if bounds.W < 880 {
 		return
 	}
@@ -93,7 +97,8 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 		v.outline = &conversationOutline{Session: v.Model.SessionID, Hover: -1, Current: -1, KeyboardIndex: -1}
 	}
 	outline := v.outline
-	first, _ := state.Visible()
+
+	first, _ := state.el.Visible()
 	current := 0
 	var order int64
 	for i := min(len(rows), first) - 1; i >= 0; i-- {
@@ -113,6 +118,7 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 	if state.AtEnd() && (window == nil || !window.Newer) {
 		current = len(entries) - 1
 	}
+
 	// The toolbar and composer paint over history. Keep navigation inside
 	// the exposed reading area too, including an expanded queue/question dock.
 	top := float32(48)
@@ -133,183 +139,256 @@ func (v *View) conversationOutline(c *n.Context, t *n.Theme, state *n.ListState,
 	}
 	height := min(float32(len(entries)*10+16), min(640, min(bounds.H*.7, 2*min(center-top, bottom-center))))
 	top = center - height/2
-	hovered := -1
-	outline.List.Key = func(i int) any { return entries[i].ID }
-	track := n.Column(c.Key("conversation-outline-rail")).Absolute().Left(16).Top(top).Width(36).Height(height).Label("对话导航")
-	// Queue the target before building virtual rows, using their stable pitch.
-	// Centering gives measurement corrections room on both sides of the tick.
-	// Keep manual rail browsing independent; catch up once the pointer leaves.
-	if !track.Hovered() && !track.FocusWithin() && (current != outline.Current || entries[current].ID != outline.Entry || len(entries) != outline.Count || height != outline.Height) {
-		outline.List.ScrollTo(current, n.Center)
+
+	hoveredSig := n.NewSignal(outline.Hover)
+	trackHovered := n.NewSignal(false)
+	previewReady := n.NewSignal(outline.Warm && outline.Hover >= 0 && !outline.Dismissed)
+	dismissedSig := n.NewSignal(outline.Dismissed)
+	previewHeightSig := n.NewSignal(outline.PreviewHeight)
+	anchorSig := n.NewSignal(outline.Anchor)
+
+	var warmCancel func()
+	stopWarm := func() {
+		if warmCancel != nil {
+			warmCancel()
+			warmCancel = nil
+		}
+	}
+	n.OnCleanup(stopWarm)
+
+	setHover := func(idx int, anchor n.Rect) {
+		outline.Hover = idx
+		if idx >= 0 {
+			outline.Anchor = anchor
+			anchorSig.Set(anchor)
+		}
+		hoveredSig.Set(idx)
+		outline.Since = c.Now()
+		outline.Dismissed = false
+		dismissedSig.Set(false)
+		stopWarm()
+		if idx < 0 {
+			outline.Warm = false
+			previewReady.Set(false)
+			return
+		}
+		if outline.Warm {
+			previewReady.Set(true)
+			return
+		}
+		warmCancel = c.After(200*time.Millisecond, func() {
+			warmCancel = nil
+			if hoveredSig.Peek() == idx && !dismissedSig.Peek() && !anyPopupOpen() {
+				outline.Warm = true
+				previewReady.Set(true)
+			}
+		})
+	}
+
+	track := n.Column().Key("conversation-outline-rail").
+		Style(s.Position(s.Absolute), s.Left(16), s.Top(top), s.Width(36), s.Height(height)).
+		Label("对话导航").
+		OnHover(func(in bool) {
+			trackHovered.Set(in)
+			if !in && hoveredSig.Peek() >= 0 {
+				setHover(-1, n.Rect{})
+			}
+		})
+
+	stepKeyboard := func(next int) {
+		if next < 0 || next >= len(entries) || next == outline.KeyboardIndex {
+			return
+		}
+		outline.KeyboardIndex = next
+		outline.FocusNext = true
+		outline.Dismissed = false
+		dismissedSig.Set(false)
+		if outline.List != nil {
+			outline.List.ScrollTo(next, s.Center)
+		}
+	}
+	track.OnShortcut(0, n.KeyDown, func() { stepKeyboard(min(len(entries)-1, outline.KeyboardIndex+1)) })
+	track.OnShortcut(0, n.KeyUp, func() { stepKeyboard(max(0, outline.KeyboardIndex-1)) })
+	track.OnShortcut(0, n.KeyHome, func() { stepKeyboard(0) })
+	track.OnShortcut(0, n.KeyEnd, func() { stepKeyboard(len(entries) - 1) })
+
+	track.Children(func() {
+		outline.List = n.List(entries, func(e outlineEntry) string { return e.ID }, func(entry outlineEntry, lr n.ListRow) {
+			i := lr.Index()
+			var padTop, padBottom float32
+			if i == 0 {
+				padTop = 8
+			}
+			if i == len(entries)-1 {
+				padBottom = 8
+			}
+			var button n.Element
+			button = n.ButtonBase().Key(entry.ID).KeepFocus().
+				Style(s.Width(36), s.Height(10+padTop+padBottom), s.Padding(padTop, 0, padBottom, 0), s.Justify(s.Start)).
+				Label(fmt.Sprintf("跳转到消息 %d", i+1)).
+				OnHover(func(in bool) {
+					if in {
+						b := button.Bounds()
+						b.Y += padTop
+						b.H = 10
+						setHover(i, b)
+					} else if hoveredSig.Peek() == i {
+						setHover(-1, n.Rect{})
+					}
+				}).
+				OnFocus(func(in bool) {
+					if in {
+						outline.KeyboardIndex = i
+						if !trackHovered.Peek() {
+							b := button.Bounds()
+							b.Y += padTop
+							b.H = 10
+							setHover(i, b)
+						}
+					} else if hoveredSig.Peek() == i && !trackHovered.Peek() {
+						setHover(-1, n.Rect{})
+					}
+				}).
+				OnClick(func() {
+					hadFocus := v.composerHadFocus
+					if entry.Row > 0 {
+						state.KeepRowWithinContent(entry.Row, 80)
+					} else {
+						v.requestHistory(domain.HistoryQuery{AroundID: entry.ID}, true)
+					}
+					v.focusComposer = hadFocus
+					v.Sync()
+				})
+
+			widthAnim := n.AnimateTo(func() float32 {
+				h := hoveredSig.Get()
+				if h >= 0 {
+					widths := [...]float32{26, 20, 14, 10}
+					if distance := abs(i - h); distance < len(widths) {
+						return widths[distance]
+					}
+				}
+				return 6
+			}, motionAnimation(160*time.Millisecond))
+
+			colorAnim := n.AnimateColorTo(func() s.Color {
+				h := hoveredSig.Get()
+				if i == h {
+					return s.Palette.Text
+				}
+				if i == current && h < 0 {
+					return s.Palette.Text.Alpha(.6)
+				}
+				return s.Palette.TextMuted.Alpha(.4)
+			}, nonMotionAnimation(140*time.Millisecond))
+
+			button.Children(func() {
+				n.Column().Style(
+					s.Width(func() s.Length { return s.Px(widthAnim.Get()) }),
+					s.Height(2),
+					s.Background(colorAnim.Get),
+				)
+			})
+		}).Style(s.Width(s.Fill), s.Height(s.Fill))
+		outline.List.Key("conversation-outline").Scrollbars(false)
+	})
+
+	if !trackHovered.Peek() && !track.FocusWithin() && (current != outline.Current || entries[current].ID != outline.Entry || len(entries) != outline.Count || height != outline.Height) {
+		if outline.List != nil {
+			outline.List.ScrollTo(current, s.Center)
+		}
 		outline.Current, outline.Entry = current, entries[current].ID
 		outline.Count, outline.Height = len(entries), height
 	}
-	track.Children(func() {
-		n.List(c.Key("conversation-outline"), &outline.List, len(entries), func(i int) {
-			entry := entries[i]
-			// Keep the line pitch while making the existing end padding part
-			// of the edge buttons, so approaching from below keeps the last hit.
-			var top, bottom float32
-			if i == 0 {
-				top = 8
-			}
-			if i == len(entries)-1 {
-				bottom = 8
-			}
-			button := n.ButtonBase(c.Key(entry.ID)).KeepFocus().Width(36).Height(10+top+bottom).Padding(top, 0, bottom, 0).Justify(n.Start).Label(fmt.Sprintf("跳转到消息 %d", i+1))
-			if outline.FocusNext && outline.KeyboardIndex == i {
-				if button.FocusVisible() {
-					outline.FocusNext = false
-				} else {
-					button.Focus()
+
+	n.Show(func() bool {
+		h := hoveredSig.Get()
+		return h >= 0 && h < len(entries) && previewReady.Get() && !dismissedSig.Get() && !anyPopupOpen()
+	}, func() {
+		n.Overlay(func() {
+			n.DynamicOn(func() int { return hoveredSig.Get() }, func(h int) {
+				if h < 0 || h >= len(entries) {
+					return
 				}
-			}
-			if button.FocusVisible() && !outline.FocusNext {
-				outline.KeyboardIndex = i
-			}
-			if button.Hovered() || button.FocusVisible() && !track.Hovered() {
-				hovered = i
-				outline.Anchor = button.Bounds()
-				outline.Anchor.Y += top
-				outline.Anchor.H = 10
-			}
-			length := float32(6)
-			if outline.Hover >= 0 {
-				widths := [...]float32{26, 20, 14, 10}
-				if distance := abs(i - outline.Hover); distance < len(widths) {
-					length = widths[distance]
+				entry := entries[h]
+				if outline.PreviewEntry != entry.ID {
+					outline.PreviewEntry = entry.ID
+					outline.PreviewHeight = outline.PreviewHeights[entry.ID]
+					previewHeightSig.Set(outline.PreviewHeight)
 				}
-			}
-			opacity := float32(.4)
-			color := t.TextMuted
-			if i == current && outline.Hover < 0 {
-				opacity = .6
-				color = t.Text
-			}
-			if i == outline.Hover {
-				opacity = 1
-				color = t.Text
-			}
-				button.Children(func() {
-					tickColor := button.AnimateColor("tick-color", color.Alpha(opacity), nonMotionAnimation(c, 140*time.Millisecond))
-					n.Column(c).Width(button.AnimateTo("tick-width", length, motionAnimation(c, 160*time.Millisecond))).Height(2).Background(tickColor)
+				size := c.Size()
+				readingTop := bounds.Y + 48 + 8
+				readingBottom := bounds.Y + bounds.H - dockHeight - 8
+
+				targetYFn := func() float32 {
+					anchor := anchorSig.Get()
+					ph := previewHeightSig.Get()
+					return max(readingTop, min(anchor.Y+anchor.H/2-ph/2, readingBottom-ph))
+				}
+				previewY := n.AnimateTo(targetYFn, motionAnimation(120*time.Millisecond))
+
+				panel := n.Column().Key("outline-preview-card").Label("对话导航预览").Role(n.RoleTooltip).
+					Style(
+						s.Position(s.Absolute),
+						s.Left(func() s.Length {
+							return s.Offset(min(anchorSig.Get().X+40, size.Get().Width-328))
+						}),
+						s.Top(func() s.Length { return s.Offset(previewY.Get()) }),
+						s.Width(320),
+						s.MaxHeight(max(0, readingBottom-readingTop)),
+						s.Overflow(s.Clip),
+						s.Padding(8),
+						s.Gap(4),
+						s.Radius(12),
+						s.Background(colorRaised),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, .12)}),
+						s.Enter(s.Opacity(0)),
+						s.Exit(s.Opacity(0)),
+						n.Animate(&n.Transition{
+							Animation:    n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut},
+							ExitDuration: 100 * time.Millisecond,
+							Opacity:      true,
+						}),
+					).
+					PassThrough(true).
+					OverlayShortcut(0, n.KeyEscape, func() {
+						outline.Dismissed = true
+						dismissedSig.Set(true)
+					})
+
+				entryID := entry.ID
+				panel.DrawOver(func(_ *n.Painter, r n.Rect) {
+					if r.H > 0 {
+						if outline.PreviewHeights == nil {
+							outline.PreviewHeights = map[string]float32{}
+						}
+						outline.PreviewHeights[entryID] = r.H
+					}
+					if outline.PreviewEntry == entryID && math.Abs(float64(r.H-outline.PreviewHeight)) > .1 {
+						outline.PreviewHeight = r.H
+						previewHeightSig.Set(r.H)
+					}
 				})
-			if button.Clicked() {
-				hadFocus := v.composerHadFocus
-				if entry.Row > 0 {
-					state.KeepRowWithinContent(entry.Row, 80)
-				} else {
-					v.requestHistory(domain.HistoryQuery{AroundID: entry.ID}, true)
-				}
-				v.focusComposer = hadFocus
-			}
-		}).Fill().Scrollbars(false)
-	})
-	if track.FocusWithin() {
-		next := outline.KeyboardIndex
-		switch {
-		case c.Shortcut(0, n.KeyDown):
-			next = min(len(entries)-1, next+1)
-		case c.Shortcut(0, n.KeyUp):
-			next = max(0, next-1)
-		case c.Shortcut(0, n.KeyHome):
-			next = 0
-		case c.Shortcut(0, n.KeyEnd):
-			next = len(entries) - 1
-		}
-		if next != outline.KeyboardIndex {
-			outline.KeyboardIndex = next
-			outline.FocusNext = true
-			outline.Dismissed = false
-			outline.List.ScrollTo(next, n.Center)
-			c.AnimationFrame()
-		}
-	}
-	if hovered != outline.Hover {
-		outline.Hover = hovered
-		outline.Since = c.Now()
-		outline.Dismissed = false
-		if hovered < 0 {
-			outline.Warm = false
-		}
-		c.AnimationFrame()
-	}
-	showPreview := false
-	if hovered >= 0 && !outline.Dismissed && !c.MenuOpen() {
-		if !outline.Warm && c.Now().Sub(outline.Since) < 200*time.Millisecond {
-			c.After(200*time.Millisecond - c.Now().Sub(outline.Since))
-		} else {
-			outline.Warm = true
-			showPreview = true
-		}
-	}
-	n.Overlay(c.Key("outline-preview"), func() {
-		if !showPreview {
-			return
-		}
-		entry := entries[hovered]
-		anchor := outline.Anchor
-		if outline.PreviewEntry != entry.ID {
-			outline.PreviewEntry = entry.ID
-			outline.PreviewHeight = outline.PreviewHeights[entry.ID]
-		}
-		w, _ := c.Size()
-		readingTop := bounds.Y + 48 + 8
-		readingBottom := bounds.Y + bounds.H - dockHeight - 8
-		targetY := max(readingTop, min(anchor.Y+anchor.H/2-outline.PreviewHeight/2, readingBottom-outline.PreviewHeight))
-		cardMotion := fadeMotion(c, 120*time.Millisecond)
-		cardMotion.ExitDuration = 100 * time.Millisecond
-		panel := n.Column(c.Key("outline-preview-card")).Label("对话导航预览").Role(n.RoleTooltip).Absolute().Left(min(anchor.X+40, w-328)).Width(320).MaxHeight(max(0, readingBottom-readingTop)).Clip().Padding(8).Gap(4).Radius(12).Background(raised(t)).Border(1, t.Border).Shadow(0, 4, 8, 0, n.RGBA(0, 0, 0, .12)).PassThrough().Transition(cardMotion)
-		if outline.PreviewHeight == 0 {
-			if h := panel.LayoutBounds().H; h > 0 {
-				outline.PreviewHeight = h
-				if outline.PreviewHeights == nil {
-					outline.PreviewHeights = map[string]float32{}
-				}
-				outline.PreviewHeights[entry.ID] = h
-				targetY = max(readingTop, min(anchor.Y+anchor.H/2-h/2, readingBottom-h))
-				panel.Top(panel.Jump("preview-y", targetY))
-			} else {
-				panel.Top(panel.Jump("preview-y", targetY)).Opacity(0)
-				c.AnimationFrame()
-			}
-		} else if c.Preferences().ReduceMotion {
-			panel.Top(panel.Jump("preview-y", targetY))
-		} else {
-			panel.Top(panel.AnimateTo("preview-y", targetY, n.Animation{Duration: 120 * time.Millisecond, Ease: n.EaseOut}))
-		}
-		invalidate := c.Services().Invalidate
-		entryID := entry.ID
-		panel.DrawOver(func(_ *n.Painter, r n.Rect) {
-			if r.H > 0 {
-				if outline.PreviewHeights == nil {
-					outline.PreviewHeights = map[string]float32{}
-				}
-				outline.PreviewHeights[entryID] = r.H
-			}
-			if outline.PreviewEntry == entryID && math.Abs(float64(r.H-outline.PreviewHeight)) > .1 {
-				outline.PreviewHeight = r.H
-				invalidate()
-			}
-		})
-		if panel.OverlayShortcut(0, n.KeyEscape) {
-			outline.Dismissed = true
-			c.AnimationFrame()
-		}
-		panel.Children(func() {
-			prompt := strings.TrimSpace(entry.Prompt)
-			if prompt == "" {
-				prompt = "图片与附件"
-			}
-			n.Text(c, prompt).Label("预览标题").SingleLine().Ellipsis("…").FontSize(13).FixedLineHeight(20).FontWeight(500)
-			if entry.Reply != "" {
-				n.Column(c).FillWidth().MaxHeight(60).Clip().Children(func() {
-					n.Text(c, outlineReplyPreview(entry.Reply)).FillWidth().FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted)
+
+				panel.Children(func() {
+					prompt := strings.TrimSpace(entry.Prompt)
+					if prompt == "" {
+						prompt = "图片与附件"
+					}
+					n.Text(prompt).Label("预览标题").Style(s.SingleLine(true), s.Ellipsis("…"), s.FontSize(13), s.FixedLineHeight(20), s.FontWeight(500))
+					if entry.Reply != "" {
+						n.Column().Style(s.Width(s.Fill), s.MaxHeight(60), s.Overflow(s.Clip)).Children(func() {
+							n.Text(outlineReplyPreview(entry.Reply)).Style(s.Width(s.Fill), s.FontSize(12), s.FixedLineHeight(20), s.TextColor(s.Palette.TextMuted))
+						})
+					}
 				})
-			}
+			})
 		})
 	})
 }
+
 func shortPreview(text string, maxRunes int) string {
 	r := []rune(strings.Join(strings.Fields(text), " "))
 	if len(r) > maxRunes {
@@ -317,126 +396,141 @@ func shortPreview(text string, maxRunes int) string {
 	}
 	return string(r)
 }
-func abs(n int) int {
-	if n < 0 {
-		return -n
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
 	}
-	return n
-}
-func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock n.Element) {
-	window := v.Model.Details[v.Model.SessionID].History
-	newer := window != nil && window.Newer
-	if !newer && (state.AtEnd() || state.FollowingEnd()) || v.Model.HistoryEdits[v.Model.SessionID].ItemID != "" {
-		return
-	}
-	forkOpacity := float32(1)
-	forking := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.in.SessionID == v.Model.SessionID
-	if forking {
-		if v.reduceMotion {
-			return
-		}
-		elapsed := c.Now().Sub(v.historyExit.started)
-		p := min(float32(elapsed)/float32(historyForkFadeDuration), 1)
-		if p >= 1 {
-			return
-		}
-		forkOpacity = 1 - n.EaseOut(max(p, 0))
-		c.AnimationFrame()
-	} else {
-		v.splitRoot().returnToLatestVisible = true
-	}
-	motion := fadeMotion(c, 160*time.Millisecond)
-	if !c.Preferences().ReduceMotion {
-		motion.Enter.Y, motion.Exit.Y = 4, 4
-	}
-	if forking {
-		motion.Exit = nil
-	}
-	button := control(c.Key("return-to-latest"), 14).KeepFocus().Height(28).PaddingX(10).Clip().Radius(14).Background(raised(t)).Border(1, t.Border.Alpha(.65)).
-		Label("回到最新").Tooltip("回到最新消息").AttachTo(dock, n.AnchorTop, n.AnchorBottom).Margin(0, 0, 12, 0).Transition(motion)
-	if forking {
-		button.IgnoreInput(true).Opacity(forkOpacity)
-	}
-	color := textHoverColor(c, button, t.TextMuted)
-	width := float32(20) // Horizontal capsule insets; child glyphs keep natural widths.
-	button.Children(func() {
-		font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-		turn, active := v.activeConversationTurn()
-		var a runningActivity
-		if active {
-			a = v.runningActivity(turn)
-		}
-		if !active || !v.currentPresentationConnected(c) || a.waiting && a.sending == "" {
-			textWidth := v.singleLineTextWidth("最新消息", font)
-			width += 14 + 5 + textWidth
-			inlineIconText(c.Key("latest-idle"), latestIcon, "最新消息", font, 14, 5, color).Shrink(0).Transition(fadeMotion(c, 160*time.Millisecond))
-			return
-		}
-		label, pulse, dotColor := a.label, true, t.Success
-		if a.sending != "" {
-			label, pulse, dotColor = a.sending, false, t.TextMuted
-		} else if a.compaction != "" {
-			label = "正在压缩上下文"
-		} else {
-			p := v.progressFor(c, turn)
-			if v.runningGroup != "" && v.activityTurn == turn.ID {
-				label = p.label
-			}
-			label = p.activityCaption(c, label)
-		}
-		font.Size = 11
-		textWidth := v.singleLineTextWidth(label, font)
-		width += 12 + textWidth + 6 + 14
-		line := n.Row(c.Key("latest-activity")).Height(20).Shrink(0).AlignItems(n.Baseline).Label("最新运行状态").Transition(fadeMotion(c, 160*time.Millisecond))
-		fallbackPhase := *n.Local(line, "phase", c.Now)
-		phase := v.indicatorState.ResolvePhase(turn.ID, turn.StartedAt, fallbackPhase)
-		if pulse {
-			shimmerToolStatus(c, line, phase, t.Text, 1)
-		}
-		line.Children(func() {
-			statusDot(c, label, font, dotColor, pulse, phase).Width(12)
-			caption := n.Column(c.Key("caption")).Height(20).Shrink(0).Clip()
-			caption.Width(latestControlWidth(c, caption, textWidth)).Children(func() {
-				n.Text(c.Key("label"), label).FontSize(11).FixedLineHeight(20).SingleLine().Shrink(0).TextColor(color).
-					ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-			})
-			// An empty clock has no text baseline: exclude its box-bottom
-			// fallback from the shared text baseline when no time is known.
-			clock := n.Column(c.Key("clock")).Height(20).Shrink(0).AlignSelf(n.Start).Clip()
-			var elapsedWidth float32
-			clock.Children(func() {
-				if pulse {
-					elapsed, naturalWidth := runningElapsed(c.Key("elapsed"), a.started, color, true)
-					elapsedWidth = naturalWidth
-					if elapsed.Valid() {
-						elapsed.Transition(fadeMotion(c, 160*time.Millisecond))
-					}
-				}
-			})
-			clock.Width(latestControlWidth(c, clock, elapsedWidth))
-			width += elapsedWidth
-			inlineSymbol(c, latestIcon, label, font, 14, color).Margin(0, 0, 0, 6)
-		})
-	})
-	// Animate layout width before AttachTo places the capsule, so its center
-	// follows the dock immediately even while the composer changes height.
-	button.Width(latestControlWidth(c, button, width))
-	if button.Clicked() {
-		if newer {
-			v.requestHistory(domain.HistoryQuery{}, true)
-		} else if c.Preferences().ReduceMotion {
-			state.ScrollToEnd()
-		} else {
-			state.ScrollToEnd(n.Animation{Duration: 320 * time.Millisecond, Ease: composerDescentEase})
-		}
-	}
+	return x
 }
 
-func latestControlWidth(c *n.Context, element n.Element, target float32) float32 {
-	if c.Preferences().ReduceMotion {
-		return element.Jump("width", target)
+func (v *View) returnToLatest(t *n.Theme, state *transcriptList, dock n.Element) {
+	c := n.Current()
+	sig := v.signals()
+
+	scrollPoll := n.NewSignal(uint64(0))
+	if scroll := state.ScrollState(); scroll != nil {
+		// Re-check scroll position whenever transcript or scroll state changes.
+		n.Watch(func() float32 { return scroll.Y() }, func(_, _ float32) {
+			scrollPoll.Set(scrollPoll.Peek() + 1)
+		})
+		n.Watch(func() float32 { return scroll.MaxY() }, func(_, _ float32) {
+			scrollPoll.Set(scrollPoll.Peek() + 1)
+		})
 	}
-	return element.AnimateTo("width", target, motionAnimation(c, 160*time.Millisecond))
+
+	shouldShow := func() bool {
+		scrollPoll.Get()
+		sig.activeSessionID.Get()
+		sig.composerRev.Get()
+		v.transcriptRev(v.Model.SessionID).Get()
+		window := v.Model.Details[v.Model.SessionID].History
+		newer := window != nil && window.Newer
+		if !newer && (state.AtEnd() || state.FollowingEnd()) || v.Model.HistoryEdits[v.Model.SessionID].ItemID != "" {
+			v.splitRoot().returnToLatestVisible = false
+			return false
+		}
+		forking := v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.in.SessionID == v.Model.SessionID
+		if forking && v.reduceMotion {
+			v.splitRoot().returnToLatestVisible = false
+			return false
+		}
+		v.splitRoot().returnToLatestVisible = !forking
+		return true
+	}
+
+	n.Show(shouldShow, func() {
+		n.AttachTo(dock, n.Placement{Side: n.SideTop, Align: s.Center, Offset: 12}, func(panel n.Element) {
+			forkingFn := func() bool {
+				v.transcriptRev(v.Model.SessionID).Get()
+				return v.historyExit != nil && !v.historyExit.in.Restart && v.historyExit.in.SessionID == v.Model.SessionID
+			}
+			button := control(14).Key("return-to-latest").KeepFocus().
+				Style(
+					s.Height(28),
+					s.Padding(0, 10, 0, 10),
+					s.Overflow(s.Clip),
+					s.Radius(14),
+					s.Background(colorRaised),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border.Alpha(.65)),
+					textHoverStyle(s.Palette.TextMuted),
+					liftFadeStyle(160*time.Millisecond, 160*time.Millisecond, 4, 4),
+				).
+				Label("回到最新").
+				Tooltip("回到最新消息").
+				IgnoreInput(forkingFn)
+
+			button.Children(func() {
+				n.Dynamic(func() {
+					v.transcriptRev(v.Model.SessionID).Get()
+					sig.composerRev.Get()
+					th := c.Theme()
+					if t != nil {
+						th = t
+					}
+					font := n.Font{Family: th.Font, Size: 12, Weight: 400}
+					turn, active := v.activeConversationTurn()
+					var a runningActivity
+					if active {
+						a = v.runningActivity(turn)
+					}
+					if !active || !v.currentPresentationConnected() || a.waiting && a.sending == "" {
+						inlineIconText(latestIcon, "最新消息", font, 14, 5, s.Palette.TextMuted).
+							Style(s.NoShrink(true), fadeStyle(160*time.Millisecond))
+						return
+					}
+					label, pulse, dotColor := a.label, true, s.Palette.Success
+					if a.sending != "" {
+						label, pulse, dotColor = a.sending, false, s.Palette.TextMuted
+					} else if a.compaction != "" {
+						label = "正在压缩上下文"
+					} else {
+						p := v.progressFor(turn)
+						if v.runningGroup != "" && v.activityTurn == turn.ID {
+							label = p.label
+						}
+						label = p.activityCaption(label)
+					}
+					font.Size = 11
+					line := n.Row().Key("latest-activity").
+						Style(s.Height(20), s.NoShrink(true), s.Align(s.Baseline), fadeStyle(160*time.Millisecond)).
+						Label("最新运行状态")
+					fallbackPhase := c.Now()
+					phase := v.indicatorState.ResolvePhase(turn.ID, turn.StartedAt, fallbackPhase)
+					if pulse {
+						shimmerToolStatus(line, phase, th.Text, 1)
+					}
+					line.Children(func() {
+						statusDot(label, font, dotColor, pulse, phase).Style(s.Width(12))
+						n.Text(label).Key("label").
+							Style(s.FontSize(11), s.FixedLineHeight(20), s.SingleLine(true), s.NoShrink(true)).
+							ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+						if pulse {
+							elapsed, _ := runningElapsed(a.started, s.Palette.TextMuted, true)
+							if elapsed.Valid() {
+								elapsed.Style(fadeStyle(160 * time.Millisecond))
+							}
+						}
+						inlineSymbol(latestIcon, label, font, 14, s.Palette.TextMuted).Style(s.Margin(0, 0, 0, 6))
+					})
+				})
+			})
+
+			button.OnClick(func() {
+				window := v.Model.Details[v.Model.SessionID].History
+				if window != nil && window.Newer {
+					v.requestHistory(domain.HistoryQuery{}, true)
+				} else if c.Preferences().ReduceMotion {
+					state.ScrollToEnd()
+				} else {
+					state.ScrollToEnd(n.Animation{Duration: 320 * time.Millisecond, Ease: composerDescentEase})
+				}
+				v.Sync()
+			})
+			_ = panel
+		})
+	})
 }
 
 func outlineReplyPreview(text string) string {

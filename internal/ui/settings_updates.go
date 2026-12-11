@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -16,43 +17,63 @@ type AppUpdateControls struct {
 }
 
 func (s *Settings) Invalidate() {
-	s.services.Invalidate()
-	if s.window != nil {
-		s.window.Invalidate()
-	}
+	s.postSync()
 }
 
-func (s *Settings) appUpdateSettings(c *n.Context, t *n.Theme) {
+func (s *Settings) appUpdateSettings(t *n.Theme) {
+	c := n.Current()
 	u := s.AppUpdates
 	if u == nil {
 		return
 	}
-	n.Column(c.Key("app-updates")).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		settingsHeading(c, t, "App 更新")
-		actionLabel := "检查"
-		if !s.updateCheckedAt.IsZero() && c.Now().Sub(s.updateCheckedAt) < 3*time.Second {
-			c.After(3*time.Second - c.Now().Sub(s.updateCheckedAt))
-			actionLabel = "已发起检查"
+	n.Column().Key("app-updates").Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
+		settingsHeading(t, "App 更新")
+		actionLabel := func() string {
+			s.rev.Get()
+			if !s.updateCheckedAt.IsZero() && c.Now().Sub(s.updateCheckedAt) < 3*time.Second {
+				return "已发起检查"
+			}
+			return "检查"
 		}
-		button := configurationRowControl(c, 6).Height(configurationRowHeight).Label("检查 App 更新").Children(func() { settingsLinkContent(c, t, "检查更新", actionLabel) })
-		s.revealSetting(c, "检查更新", button)
-		n.Column(c).FillWidth().Height(.5).Background(t.Border)
-		if button.Clicked() {
+		button := configurationRowControl(6).Key("check-app-update").Style(style.Height(configurationRowHeight)).Label("检查 App 更新").Children(func() {
+			settingsLinkContentDyn(t, "检查更新", actionLabel)
+		})
+		s.revealSetting("检查更新", button)
+		n.Column().Style(style.Width(style.Fill), style.Height(.5), style.Background(style.Palette.Border))
+		button.OnClick(func() {
 			s.updateCheckedAt = c.Now()
+			if s.updateStop != nil {
+				s.updateStop()
+			}
+			s.updateStop = c.After(3*time.Second, func() {
+				s.updateStop = nil
+				s.Sync()
+			})
+			s.Sync()
 			u.Check()
-		}
-		enabled := u.Enabled()
-		s.row(c, "自动检查更新", func() {
-			on := enabled && u.AutomaticChecks()
-			if configurationSwitch(c, &on).Label("自动检查 App 更新").Disabled(!enabled).Changed() {
+		})
+		s.row("自动检查更新", func() {
+			onSig := n.NewSignal(u.Enabled() && u.AutomaticChecks())
+			n.Effect(func() {
+				s.rev.Get()
+				onSig.Set(u.Enabled() && u.AutomaticChecks())
+			})
+			configurationSwitch(onSig).Label("自动检查 App 更新").Disabled(func() bool {
+				s.rev.Get()
+				return !u.Enabled()
+			}).OnChange(func() {
 				s.error = ""
-				if err := u.SetAutomaticChecks(on); err != nil {
+				if err := u.SetAutomaticChecks(onSig.Peek()); err != nil {
 					s.error = "无法保存更新设置：" + err.Error()
 				}
-			}
+				s.Sync()
+			})
 		})
-		if !enabled {
-			n.Text(c, "当前构建未启用自动更新（如开发版或未签名版本）。").FillWidth().FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).Margin(6, 0, 0, 0)
-		}
+		n.Show(func() bool {
+			s.rev.Get()
+			return !u.Enabled()
+		}, func() {
+			n.Text("当前构建未启用自动更新（如开发版或未签名版本）。").Style(style.Width(style.Fill), style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted), style.Margin(6, 0, 0, 0))
+		})
 	})
 }

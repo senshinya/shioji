@@ -2,201 +2,308 @@ package ui
 
 import (
 	"fmt"
-	n "github.com/egoist/mygo/ui"
 	"math"
-	"shioji/internal/domain"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/style"
+	n "github.com/egoist/mygo/ui"
+	"shioji/internal/domain"
 )
 
-func (v *View) contextMeter(c *n.Context, t *n.Theme, cfg domain.RunConfig) {
-	v.syncContextInput()
-	var session domain.Session
-	for _, s := range v.Model.Snapshot.Sessions {
-		if s.ID == v.Model.SessionID {
-			session = s
-			break
+type contextMeterSnap struct {
+	session        domain.Session
+	usage          *domain.ContextUsage
+	compacting     bool
+	known          bool
+	fraction       float32
+	label          string
+	compactReadout string
+	showReadout    bool
+}
+
+func (v *View) contextMeter(_ *n.Theme, cfg domain.RunConfig) {
+	c := n.Current()
+	sig := v.signals()
+
+	readSnap := func() contextMeterSnap {
+		sig.composerRev.Get()
+		sig.headerRev.Get()
+		sig.requestsRev.Get()
+		sig.activeSessionID.Get()
+		v.syncContextInput()
+		var session domain.Session
+		for _, s := range v.Model.Snapshot.Sessions {
+			if s.ID == v.Model.SessionID {
+				session = s
+				break
+			}
+		}
+		if session.ID == "" {
+			return contextMeterSnap{}
+		}
+		usage := session.ContextUsage
+		compacting := v.currentCompaction() != ""
+		fraction := float32(0)
+		known := usage != nil && usage.UsedTokens != nil && usage.LimitTokens != nil && *usage.LimitTokens > 0
+		label := "—"
+		if known {
+			fraction = min(1, max(0, float32(float64(*usage.UsedTokens)/float64(*usage.LimitTokens))))
+			label = fmt.Sprintf("%.0f%%", fraction*100)
+		}
+		if compacting {
+			label = "压缩中"
+		}
+		compactReadout := ""
+		if usage != nil && usage.UsedTokens != nil && *usage.UsedTokens > 0 {
+			compactReadout = formatContextCompact(*usage.UsedTokens)
+		} else if known {
+			compactReadout = label
+		}
+		showReadout := compactReadout != "" && (v.composerBounds.W == 0 || v.composerBounds.W >= 440)
+		return contextMeterSnap{
+			session:        session,
+			usage:          usage,
+			compacting:     compacting,
+			known:          known,
+			fraction:       fraction,
+			label:          label,
+			compactReadout: compactReadout,
+			showReadout:    showReadout,
 		}
 	}
-	if session.ID == "" {
-		return
-	}
-	usage := session.ContextUsage
-	compacting := v.currentCompaction() != ""
-	fraction := float32(0)
-	known := usage != nil && usage.UsedTokens != nil && usage.LimitTokens != nil && *usage.LimitTokens > 0
-	label := "—"
-	if known {
-		fraction = min(1, max(0, float32(float64(*usage.UsedTokens)/float64(*usage.LimitTokens))))
-		label = fmt.Sprintf("%.0f%%", fraction*100)
-	}
-	if compacting {
-		label = "压缩中"
-	}
-	compactReadout := ""
-	if usage != nil && usage.UsedTokens != nil && *usage.UsedTokens > 0 {
-		compactReadout = formatContextCompact(*usage.UsedTokens)
-	} else if known {
-		compactReadout = label
-	}
-	showReadout := compactReadout != "" && (v.composerBounds.W == 0 || v.composerBounds.W >= 440)
-	trigger := control(c.Key("context-meter:" + session.ID)).MinWidth(28).Height(28).PaddingX(5).Radius(6).Label("上下文用量").Children(func() {
-		font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-		n.Row(c).Gap(4).Justify(n.Center).AlignItems(n.Center).Children(func() {
-			ring := n.RichText(c.Key("ring"), inlineIconSpan(cfg.Model, font, 16, 0)).Font(t.Font).FontSize(12).FixedLineHeight(20).Label("上下文圆环").Role(n.RoleNone)
-			progress := ring.AnimateTo("used", fraction, motionAnimation(c, 500*time.Millisecond))
-			mix := float32(0)
-			if compacting {
-				mix = 1
-			}
-			mix = ring.AnimateTo("compacting", mix, motionAnimation(c, 180*time.Millisecond))
-			started := *n.Local(ring, "spin-start", func() time.Time { return c.Now() })
-			reduce := c.Preferences().ReduceMotion
-			ring.DrawObjects(func(p *n.Painter, _ int, r n.Rect) {
-				cx, cy := r.X+r.W/2, r.Y+r.H/2
-				var track n.Path
-				track.Circle(cx, cy, 6.25)
-				p.StrokePath(&track, 1.5, t.TextMuted.Alpha(.2))
-				arc := func(from, to float32, alpha float32) {
-					if to <= from || alpha <= 0 {
-						return
-					}
-					var path n.Path
-					path.Circle(cx, cy, 6.25).Trim(from, to)
-					p.Transform(n.Rotation(-90), cx, cy, func() { p.StrokePath(&path, 1.5, t.TextMuted.Alpha(alpha)) })
-				}
-				arc(0, progress, 1-mix)
-				if mix > 0 {
-					phase := float32(0)
-					if !reduce {
-						phase = float32(math.Mod(p.Now().Sub(started).Seconds()/1.2, 1))
-						p.AnimationFrameRate(60)
-					}
-					arc(phase, min(1, phase+.25), mix)
-					if phase > .75 {
-						arc(0, phase-.75, mix)
-					}
-				}
-			})
-			if showReadout {
-				numAnim := motionAnimation(c, 220*time.Millisecond)
-				n.Text(c.Key("context-inline"), compactReadout).FontSize(11).FontFeatures("tnum").FixedLineHeight(16).TextColor(t.TextMuted).SingleLine().
-					ContentTransition(n.ContentTransition{Numeric: true, Animation: &numAnim}).Role(n.RoleNone)
-			}
-		})
-	})
-	hasAction := v.Model.WorkerMinor >= 29 && v.Model.RunReadiness().Capabilities.CanRequestCompaction()
-	hoverCard(c, trigger, 0, func(panel n.Element) {
-		informationPopoverSurface(panel, t).AttachTo(trigger, n.AnchorTopEnd, n.AnchorBottomEnd).
-			Margin(0, 0, 6, 0).Label("上下文详情").Width(232).Children(func() {
-			n.Column(c).FillWidth().Gap(8).Children(func() {
-				n.Row(c).FillWidth().AlignItems(n.Baseline).Children(func() {
-					n.Text(c, "上下文").FontSize(13).FixedLineHeight(20)
-					n.Spacer(c).Grow(1)
-					animation := motionAnimation(c, 240*time.Millisecond)
-					n.Text(c, label).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Numeric: known && !compacting, Animation: &animation})
-				})
 
-				bar := n.Column(c.Key("context-bar")).FillWidth().Height(4).Radius(2).Clip().Background(t.TextMuted.Alpha(.12)).Label("上下文进度")
-				shown := bar.AnimateTo("fraction", fraction, motionAnimation(c, 500*time.Millisecond))
-				opacity := float32(0)
-				if known {
-					opacity = 1
-				}
-				bar.Opacity(bar.AnimateTo("known", opacity, motionAnimation(c, 160*time.Millisecond)))
-				bar.Draw(func(p *n.Painter, r n.Rect) { r.W *= shown; p.Fill(r, t.TextMuted.Alpha(.7), 2) })
-				used, remaining, limit := "—", "—", "—"
-				if usage != nil && usage.UsedTokens != nil {
-					used = contextTokenNumber(*usage.UsedTokens)
-				}
-				if known {
-					remaining = contextTokenNumber(max(0, *usage.LimitTokens-*usage.UsedTokens))
-					limit = contextTokenNumber(*usage.LimitTokens)
-				}
-				n.Column(c).FillWidth().Gap(0).Children(func() {
-					contextDetailRow(c, t, "已用", used)
-					contextDetailRow(c, t, "剩余", remaining)
-					contextDetailRow(c, t, "上限", limit)
+	n.Show(func() bool { return readSnap().session.ID != "" }, func() {
+		progressAnim := n.AnimateTo(func() float32 { return readSnap().fraction }, motionAnimation(500*time.Millisecond))
+		mixAnim := n.AnimateTo(func() float32 {
+			if readSnap().compacting {
+				return 1
+			}
+			return 0
+		}, motionAnimation(180*time.Millisecond))
+		started := c.Now()
+
+		trigger := control().Style(style.MinWidth(28), style.Height(28), style.Padding(0, 5, 0, 5), style.Radius(6)).Label("上下文用量")
+		trigger.Children(func() {
+			n.Row().Style(style.Gap(4), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+				ring := n.Box().Key("ring").Style(style.Width(16), style.Height(16), style.NoShrink(true)).Label("上下文圆环").Role(n.RoleNone)
+				n.Effect(func() {
+					progressAnim.Get()
+					mixAnim.Get()
+					ring.Repaint()
 				})
-				status := "尚未报告上下文用量"
-				if usage != nil && usage.UsedTokens != nil {
-					status = "上限未知"
-					if known {
-						status = "最近报告"
-						if !usage.UpdatedAt.IsZero() {
-							status += " " + usage.UpdatedAt.Local().Format("15:04:05")
+				ring.Draw(func(p *n.Painter, r n.Rect) {
+					muted := p.Theme().TextMuted
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					var track n.Path
+					track.Circle(cx, cy, 6.25)
+					p.StrokePath(&track, 1.5, muted.Alpha(.2))
+					arc := func(from, to float32, alpha float32) {
+						if to <= from || alpha <= 0 {
+							return
+						}
+						var path n.Path
+						path.Circle(cx, cy, 6.25).Trim(from, to)
+						p.Transform(n.Rotation(-90).Around(cx, cy), func() { p.StrokePath(&path, 1.5, muted.Alpha(alpha)) })
+					}
+					progress := progressAnim.Peek()
+					mix := mixAnim.Peek()
+					arc(0, progress, 1-mix)
+					if mix > 0 {
+						phase := float32(0)
+						if !p.ReduceMotion() {
+							phase = float32(math.Mod(p.Now().Sub(started).Seconds()/1.2, 1))
+							p.AnimationFrameRate(60)
+						}
+						arc(phase, min(1, phase+.25), mix)
+						if phase > .75 {
+							arc(0, phase-.75, mix)
 						}
 					}
-				}
-				if !v.Model.Connected {
-					status = "离线 · 上次报告"
-				}
-				if compacting {
-					status = "正在压缩上下文"
-				}
-				if state := v.contextInput(); state.error != "" {
-					status = state.error
-				}
-				animation := motionAnimation(c, 160*time.Millisecond)
-				n.Text(c.Key("context-status"), status).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted).ContentTransition(n.ContentTransition{Animation: &animation})
-				if hasAction {
-					n.Column(c).FillWidth().Gap(3).Children(func() {
-						n.Column(c).FillWidth().Height(1).Background(t.Border)
-						state := v.contextInput()
-						label := "压缩上下文"
-						if a := v.contextAction(); a != nil && (a.State == "failed" || a.State == "interrupted") {
-							label = "重试压缩"
-						}
-						reason := v.compactReason()
-						query := state.phase == contextUnknown
-						if compacting {
-							label = "正在压缩"
-						}
-						if query {
-							label = "核对压缩状态"
-						}
-						if state.phase == contextChecking {
-							label = "正在核对"
-						}
-						disabled := reason != ""
-						if query {
-							disabled = !v.Model.Connected || v.Controller == nil
-						}
-						button := control(c.Key("compact-context")).AlignSelf(n.Stretch).MarginX(-6).Height(26).PaddingX(6).Radius(4).Disabled(disabled).Tooltip(reason).Label("压缩上下文")
-						button.Children(func() {
-							font := n.Font{Family: t.Font, Size: 12, Weight: 400}
-							if compacting || state.phase == contextChecking {
-								serviceSpinner(c.Key("compact-spinner"), label, font, t.TextMuted)
-							} else {
-								inlineSymbol(c, compactContextIcon, label, font, 14, t.TextMuted)
-							}
-							n.Text(c.Key("compact-label"), label).FontSize(12).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(6).ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
-							n.Spacer(c).Grow(1)
-							n.Text(c, "/compact").FontSize(10).TextColor(t.TextMuted)
-						})
-						if button.Clicked() {
-							if query {
-								v.sendContextOperation(state, true)
-							} else {
-								v.beginContextCompaction(false)
-							}
-						}
+				})
+				n.Show(func() bool { return readSnap().showReadout }, func() {
+					n.Text(func() string { return readSnap().compactReadout }).Key("context-inline").
+						Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(16), style.TextColor(style.Palette.TextMuted), style.SingleLine(true)).
+						ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(220 * time.Millisecond)}).
+						Role(n.RoleNone)
+				})
+			})
+		})
+
+		hoverCard(trigger, 0, func(panel n.Element) {
+			informationPopoverSurface(panel, nil).
+				Style(style.Width(232)).Label("上下文详情").Children(func() {
+				n.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					n.Row().Style(style.Width(style.Fill), style.Align(style.Baseline)).Children(func() {
+						n.Text("上下文").Style(style.FontSize(13), style.FixedLineHeight(20))
+						n.Spacer().Style(style.Grow(1))
+						n.Text(func() string { return readSnap().label }).
+							Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted)).
+							ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(240 * time.Millisecond)})
 					})
-				}
+
+					barFraction := n.AnimateTo(func() float32 { return readSnap().fraction }, motionAnimation(500*time.Millisecond))
+					barKnown := n.AnimateTo(func() float32 {
+						if readSnap().known {
+							return 1
+						}
+						return 0
+					}, motionAnimation(160*time.Millisecond))
+					bar := n.Column().Key("context-bar").Style(
+						style.Width(style.Fill),
+						style.Height(4),
+						style.Radius(2),
+						style.Overflow(style.Clip),
+						style.Background(style.Palette.TextMuted.Alpha(.12)),
+						n.LiveOpacity(barKnown),
+					).Label("上下文进度")
+					n.Effect(func() {
+						barFraction.Get()
+						bar.Repaint()
+					})
+					bar.Draw(func(p *n.Painter, r n.Rect) {
+						r.W *= barFraction.Peek()
+						p.Fill(r, p.Theme().TextMuted.Alpha(.7), 2)
+					})
+
+					n.Column().Style(style.Width(style.Fill), style.Gap(0)).Children(func() {
+						contextDetailRowDyn("已用", func() string {
+							if u := readSnap().usage; u != nil && u.UsedTokens != nil {
+								return contextTokenNumber(*u.UsedTokens)
+							}
+							return "—"
+						})
+						contextDetailRowDyn("剩余", func() string {
+							snap := readSnap()
+							if snap.known {
+								return contextTokenNumber(max(0, *snap.usage.LimitTokens-*snap.usage.UsedTokens))
+							}
+							return "—"
+						})
+						contextDetailRowDyn("上限", func() string {
+							snap := readSnap()
+							if snap.known {
+								return contextTokenNumber(*snap.usage.LimitTokens)
+							}
+							return "—"
+						})
+					})
+
+					n.Text(func() string {
+						snap := readSnap()
+						status := "尚未报告上下文用量"
+						if snap.usage != nil && snap.usage.UsedTokens != nil {
+							status = "上限未知"
+							if snap.known {
+								status = "最近报告"
+								if !snap.usage.UpdatedAt.IsZero() {
+									status += " " + snap.usage.UpdatedAt.Local().Format("15:04:05")
+								}
+							}
+						}
+						if !v.Model.Connected {
+							status = "离线 · 上次报告"
+						}
+						if snap.compacting {
+							status = "正在压缩上下文"
+						}
+						if state := v.contextInput(); state.error != "" {
+							status = state.error
+						}
+						return status
+					}).Key("context-status").
+						Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted)).
+						ContentTransition(n.ContentTransition{Animation: motionAnimation(160 * time.Millisecond)})
+
+					n.Show(func() bool {
+						sig.composerRev.Get()
+						return v.Model.WorkerMinor >= 29 && v.Model.RunReadiness().Capabilities.CanRequestCompaction()
+					}, func() {
+						n.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+							n.Column().Style(style.Width(style.Fill), style.Height(1), style.Background(style.Palette.Border))
+							actionLabel := func() string {
+								snap := readSnap()
+								state := v.contextInput()
+								if state.phase == contextChecking {
+									return "正在核对"
+								}
+								if state.phase == contextUnknown {
+									return "核对压缩状态"
+								}
+								if snap.compacting {
+									return "正在压缩"
+								}
+								if a := v.contextAction(); a != nil && (a.State == "failed" || a.State == "interrupted") {
+									return "重试压缩"
+								}
+								return "压缩上下文"
+							}
+							button := control().Style(
+								style.AlignSelf(style.Stretch),
+								style.Margin(0, -6, 0, -6),
+								style.Height(26),
+								style.Padding(0, 6, 0, 6),
+								style.Radius(4),
+							).Disabled(func() bool {
+								readSnap()
+								state := v.contextInput()
+								if state.phase == contextUnknown {
+									return !v.Model.Connected || v.Controller == nil
+								}
+								return v.compactReason() != ""
+							}).Tooltip(func() string {
+								readSnap()
+								return v.compactReason()
+							}).Label("压缩上下文")
+
+							button.Children(func() {
+								font := n.Font{Family: c.Theme().Font, Size: 12, Weight: 400}
+								n.Show(func() bool {
+									snap := readSnap()
+									return snap.compacting || v.contextInput().phase == contextChecking
+								}, func() {
+									serviceSpinner("压缩上下文", font, style.Palette.TextMuted)
+								}, func() {
+									inlineSymbol(compactContextIcon, "压缩上下文", font, 14, style.Palette.TextMuted)
+								})
+								n.Text(actionLabel).Key("compact-label").
+									Style(style.FontSize(12), style.FixedLineHeight(20), style.TextColor(style.Palette.TextMuted), style.MarginStart(6)).
+									ContentTransition(n.ContentTransition{Animation: motionAnimation(180 * time.Millisecond)})
+								n.Spacer().Style(style.Grow(1))
+								n.Text("/compact").Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted))
+							})
+							button.OnClick(func() {
+								state := v.contextInput()
+								if state.phase == contextUnknown {
+									v.sendContextOperation(state, true)
+								} else {
+									v.beginContextCompaction(false)
+								}
+								v.Sync()
+							})
+						})
+					})
+				})
 			})
 		})
 	})
+	_ = cfg
 }
 
-func contextDetailRow(c *n.Context, t *n.Theme, label, value string) {
-	n.Row(c).FillWidth().Height(18).AlignItems(n.Baseline).Children(func() {
-		n.Text(c, label).FontSize(11).FixedLineHeight(18).TextColor(t.TextMuted)
-		n.Spacer(c).Grow(1)
-		animation := motionAnimation(c, 240*time.Millisecond)
-		n.Text(c, value).FontSize(11).FontFeatures("tnum").FixedLineHeight(18).ContentTransition(n.ContentTransition{Numeric: true, Animation: &animation})
+func contextDetailRow(_ *n.Theme, label, value string) {
+	contextDetailRowDyn(label, func() string { return value })
+}
+
+func contextDetailRowDyn(label string, value func() string) {
+	n.Row().Style(style.Width(style.Fill), style.Height(18), style.Align(style.Baseline)).Children(func() {
+		n.Text(label).Style(style.FontSize(11), style.FixedLineHeight(18), style.TextColor(style.Palette.TextMuted))
+		n.Spacer().Style(style.Grow(1))
+		n.Text(value).Style(style.FontSize(11), style.FontFeatures("tnum"), style.FixedLineHeight(18)).
+			ContentTransition(n.ContentTransition{Numeric: true, Animation: motionAnimation(240 * time.Millisecond)})
 	})
 }
+
 func contextTokenNumber(value int64) string {
 	s := strconv.FormatInt(value, 10)
 	var b strings.Builder

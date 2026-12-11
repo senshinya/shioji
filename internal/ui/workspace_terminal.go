@@ -145,16 +145,15 @@ func (v *View) openLocalTerminal(dir string) bool {
 		root.localTerminalErrors = make(chan error, 4)
 	}
 	errCh := root.localTerminalErrors
-	invalidate := root.services.Invalidate
 	go func() {
 		if err := opener(dir); err != nil {
 			select {
 			case errCh <- err:
 			default:
 			}
-			if invalidate != nil {
-				invalidate()
-			}
+			root.post(func() {
+				root.syncLocalTerminal()
+			})
 		}
 	}()
 	return true

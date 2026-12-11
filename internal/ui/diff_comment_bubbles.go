@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"path"
@@ -17,6 +18,8 @@ import (
 type commentBubbleGeometry struct{ body, footer, shell, errorHeight float32 }
 type commentBubbleMotion struct {
 	from, target, shown commentBubbleGeometry
+	startedAt           time.Time
+	animating           bool
 	initialized         bool
 }
 
@@ -56,14 +59,14 @@ func appendCommentAnnotation(s *changesState, d *diffCommentDraft, height float3
 	s.Diff.Annotations = append(s.Diff.Annotations, editor.DiffAnnotation{Side: last.Side, Line: last.EndLine - 1, Height: height, Key: d.UIKey})
 }
 
-func diffCommentBubbleHeight(c *n.Context, t *n.Theme, d *diffCommentDraft, present bool, width float32) float32 {
+func diffCommentBubbleHeight(t *n.Theme, d *diffCommentDraft, present bool, width float32) float32 {
 	if width <= 0 {
 		width = 420
 	}
 	width = max(1, width-50)
 	if d.MeasureText != d.Text || d.MeasureWidth != width || d.MeasuredHeight == 0 {
 		d.MeasureText, d.MeasureWidth = d.Text, width
-		d.MeasuredHeight = float32(max(1, len(n.ShapeText(d.Text, n.Font{Family: t.Font, Size: 13, Weight: 400}, width).Lines()))) * 20
+		d.MeasuredHeight = float32(max(1, len(n.ShapeText(d.Text, style.Of(style.Font(t.Font), style.FontSize(13), style.FontWeight(400)), width).Lines))) * 20
 	}
 	target := commentBubbleGeometry{}
 	if present {
@@ -77,20 +80,49 @@ func diffCommentBubbleHeight(c *n.Context, t *n.Theme, d *diffCommentDraft, pres
 			}
 		}
 	}
-	clock := n.Column(c.Key("comment-bubble-motion:"+d.UIKey)).Absolute().Size(0, 0).PassThrough()
+	now := time.Now()
+	reduce := false
+	if c := n.Current(); c != nil {
+		now = c.Now()
+		reduce = c.Preferences().ReduceMotion
+	}
 	m := &d.Bubble
 	if !m.initialized {
 		m.initialized = true
-		clock.Jump("progress", 0)
+		m.from = target
+		m.target = target
+		m.shown = target
+		m.animating = false
+		return m.shown.body + m.shown.footer + m.shown.shell
 	}
 	if target != m.target {
 		m.from = m.shown
 		m.target = target
-		clock.Jump("progress", 0)
+		m.startedAt = now
+		m.animating = !reduce
+		if reduce {
+			m.shown = target
+		}
 	}
-	p := clock.AnimateTo("progress", float32(1), motionAnimation(c, 220*time.Millisecond))
-	mix := func(a, b float32) float32 { return a + (b-a)*p }
-	m.shown = commentBubbleGeometry{mix(m.from.body, target.body), mix(m.from.footer, target.footer), mix(m.from.shell, target.shell), mix(m.from.errorHeight, target.errorHeight)}
+	if m.animating {
+		elapsed := now.Sub(m.startedAt)
+		const dur = 220 * time.Millisecond
+		if elapsed >= dur {
+			m.shown = target
+			m.animating = false
+		} else {
+			raw := float32(max(0, elapsed)) / float32(dur)
+			u := 1 - raw
+			p := 1 - u*u*u
+			mix := func(a, b float32) float32 { return a + (b-a)*p }
+			m.shown = commentBubbleGeometry{
+				body:        mix(m.from.body, target.body),
+				footer:      mix(m.from.footer, target.footer),
+				shell:       mix(m.from.shell, target.shell),
+				errorHeight: mix(m.from.errorHeight, target.errorHeight),
+			}
+		}
+	}
 	return m.shown.body + m.shown.footer + m.shown.shell
 }
 
@@ -99,23 +131,38 @@ func cancelDiffComment(d *diffCommentDraft) {
 	d.Closing = true
 	d.Error = ""
 	d.Text = d.Original
+	d.bump()
 }
 
 func (v *View) locateVisibleDiffComment(state *changesState, part editor.DiffTextFragment) {
 	state.LocateFragment = &part
 	state.Locating = true
 	state.LocateSequence++
+	state.bump()
 }
 
-func (v *View) diffCommentBubble(c *n.Context, t *n.Theme, state *changesState, d *diffCommentDraft) {
-	g := d.Bubble.shown
+func (v *View) diffCommentBubble(t *n.Theme, state *changesState, d *diffCommentDraft) {
 	// Direct editor callers (including initial layout) use the same geometry.
 	if !d.Bubble.initialized {
-		diffCommentBubbleHeight(c, t, d, true, state.CommentWidth)
-		g = d.Bubble.shown
+		diffCommentBubbleHeight(t, d, true, state.CommentWidth)
 	}
-	n.Column(c.Key("comment-shell:"+d.UIKey)).Fill().Clip().Padding(6, 12).Children(func() {
-		panel := n.Column(c.Key("panel")).FillWidth().Height(max(0, g.body+g.footer+40)).Shrink(0).Padding(6, 12).Radius(8).Border(1, t.Border).Background(t.Background).Clip().Label("代码评论编辑器")
+	geom := func() commentBubbleGeometry {
+		state.signal().Get()
+		d.signal().Get()
+		return d.Bubble.shown
+	}
+	textSig := d.textSignal()
+	n.Column().Key("comment-shell:"+d.UIKey).Style(style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip), style.Padding(6, 12)).Children(func() {
+		panel := n.Column().Key("panel").Style(
+			style.Width(style.Fill),
+			style.Height(func() style.Length {
+				g := geom()
+				return style.Px(max(0, g.body+g.footer+40))
+			}),
+			style.NoShrink(true), style.Padding(6, 12), style.Radius(8),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+			style.Background(style.Palette.Background), style.Overflow(style.Clip),
+		).Label("代码评论编辑器")
 		panel.Children(func() {
 			parts := commentDraftParts(d)
 			file := state.Path
@@ -134,68 +181,138 @@ func (v *View) diffCommentBubble(c *n.Context, t *n.Theme, state *changesState, 
 					side = "基准与目标"
 				}
 			}
-			n.Row(c.Key("header")).FillWidth().Height(22).Shrink(0).AlignItems(n.Center).Gap(4).Children(func() {
-				locator := n.ButtonBase(c.Key("reference")).MinWidth(0).Shrink(1).Height(22).Padding(2, 6).Radius(4).Background(t.Surface).Label(location).Tooltip(file + position + " · " + side + " · " + diffEndpointShortDescription(state.Comparison.Base) + " → " + diffEndpointShortDescription(state.Comparison.Target))
-				color := textHoverColor(c, locator, t.TextMuted)
+			n.Row().Key("header").Style(style.Width(style.Fill), style.Height(22), style.NoShrink(true), style.Align(style.Center), style.Gap(4)).Children(func() {
+				locator := n.ButtonBase().Key("reference").Style(
+					style.MinWidth(0), style.Shrink(1), style.Height(22), style.Padding(2, 6), style.Radius(4),
+					style.Background(style.Palette.Surface),
+					textHoverStyle(style.Palette.TextMuted),
+				).Label(location).Tooltip(file + position + " · " + side + " · " + diffEndpointShortDescription(state.Comparison.Base) + " → " + diffEndpointShortDescription(state.Comparison.Target))
 				locator.Children(func() {
-					n.Text(c, name).FontSize(11).FixedLineHeight(18).TextColor(color).MinWidth(0).Shrink(1).SingleLine().Ellipsis("…")
-					n.Text(c, position).FontSize(11).FixedLineHeight(18).TextColor(color).Shrink(0)
+					n.Text(name).Style(style.FontSize(11), style.FixedLineHeight(18), style.MinWidth(0), style.Shrink(1), style.SingleLine(true), style.Ellipsis("…"))
+					n.Text(position).Style(style.FontSize(11), style.FixedLineHeight(18), style.NoShrink(true))
 				})
-				if locator.Clicked() && len(d.Selection.Fragments) > 0 {
-					v.locateVisibleDiffComment(state, d.Selection.Fragments[0])
-				}
-				n.Spacer(c).Grow(1)
-				n.Row(c.Key("reading-actions")).Width(48).Height(22).Gap(4).MarginEnd(-commentReadingActionOutset).Opacity(1 - min(1, g.footer/32)).Children(func() {
-					if iconButton(c, queueEditIcon, "编辑评论").Size(22, 22).Disabled(d.Open || d.Editing.ID == "").Clicked() {
+				locator.OnClick(func() {
+					if len(d.Selection.Fragments) > 0 {
+						v.locateVisibleDiffComment(state, d.Selection.Fragments[0])
+					}
+				})
+				n.Spacer().Style(style.Grow(1))
+				n.Row().Key("reading-actions").Style(
+					style.Width(48), style.Height(22), style.Gap(4), style.MarginEnd(-commentReadingActionOutset),
+					style.Opacity(func() float32 { return 1 - min(1, geom().footer/32) }),
+				).Children(func() {
+					iconButton(queueEditIcon, "编辑评论").Style(style.Width(22), style.Height(22)).Disabled(func() bool {
+						d.signal().Get()
+						return d.Open || d.Editing.ID == ""
+					}).OnClick(func() {
 						v.editDiffComment(state, app.DraftAttachment{Attachment: d.Editing}, domain.DiffCommentRecord{Content: domain.CodeCommentContent{Comment: d.Original}})
-					}
-					if iconButton(c, closeIcon, "移除评论").Size(22, 22).Disabled(d.Open || d.Editing.ID == "").Clicked() {
-						v.removeCommentReference(c, d.Editing.ID)
-					}
+					})
+					iconButton(closeIcon, "移除评论").Style(style.Width(22), style.Height(22)).Disabled(func() bool {
+						d.signal().Get()
+						return d.Open || d.Editing.ID == ""
+					}).OnClick(func() {
+						v.removeCommentReference(d.Editing.ID)
+						v.bumpChanges(state)
+					})
 				})
 			})
-			n.Column(c.Key("body")).FillWidth().Height(g.body+4).Shrink(0).Padding(4, 0, 0, 0).Clip().Children(func() {
-				field := n.TextAreaBase(c.Key("comment-text"), &d.Text).FillWidth().Height(max(20, g.body)).Padding(0).FontSize(13).FixedLineHeight(20).ReadOnly(!d.Open || d.Saving).FocusRing(false).Label("代码评论内容").Placeholder("添加评论…")
-				if !d.Open {
-					field.CaretWidth(0)
-				}
-				if d.Focus {
-					field.Focus()
-					d.Focus = false
-				}
-				composing := field.Composing()
-				field.OnTextKey(func(k n.TextKey) bool {
-					if !d.Open || d.Saving || composing {
+			n.Column().Key("body").Style(
+				style.Width(style.Fill),
+				style.Height(func() style.Length { return style.Px(geom().body + 4) }),
+				style.NoShrink(true), style.Padding(4, 0, 0, 0), style.Overflow(style.Clip),
+			).Children(func() {
+				field := n.TextAreaBase(textSig).Placeholder("添加评论…").ReadOnly(func() bool {
+					d.signal().Get()
+					return !d.Open || d.Saving
+				})
+				field.OnChange(func() {
+					d.Text = textSig.Peek()
+					d.bump()
+					state.bump()
+				}).OnTextKey(func(k n.TextKey) bool {
+					if !d.Open || d.Saving || field.Composing() {
 						return false
 					}
 					if k.Key == n.KeyEscape {
 						cancelDiffComment(d)
+						v.bumpChanges(state)
 						return true
 					}
 					if k.Key == n.KeyEnter && k.Mods == n.Cmd {
-						v.saveDiffComment(c, state, d)
+						v.saveDiffComment(state, d)
 						return true
 					}
 					return false
 				})
-				field.Changed()
+				field.Key("comment-text").Style(
+					style.Width(style.Fill),
+					style.Height(func() style.Length { return style.Px(max(20, geom().body)) }),
+					style.Padding(0), style.FontSize(13), style.FixedLineHeight(20),
+					style.CaretWidth(func() float32 {
+						d.signal().Get()
+						if !d.Open {
+							return 0
+						}
+						return 1.5
+					}),
+				).FocusRing(false).Label("代码评论内容")
+				if d.Focus {
+					field.AutoFocus()
+					d.Focus = false
+				}
+				n.Effect(func() {
+					d.signal().Get()
+					if d.Focus {
+						d.Focus = false
+						field.Focus()
+					}
+				})
 			})
-			n.Column(c.Key("footer")).FillWidth().Height(g.footer).Shrink(0).Clip().Opacity(min(1, g.footer/32)).Children(func() {
-				n.Column(c.Key("error")).FillWidth().Height(g.errorHeight).Shrink(0).Clip().Children(func() { n.Text(c, d.Error).FontSize(11).FixedLineHeight(20).Height(24).TextColor(t.Danger) })
-				n.Row(c).FillWidth().Height(32).Padding(4, 0, 0, 0).Gap(6).AlignItems(n.Center).Justify(n.End).Children(func() {
-					if ghost(c, "取消").Height(28).Label("取消评论").Disabled(!d.Open || d.Saving).Clicked() {
+			n.Column().Key("footer").Style(
+				style.Width(style.Fill),
+				style.Height(func() style.Length { return style.Px(geom().footer) }),
+				style.NoShrink(true), style.Overflow(style.Clip),
+				style.Opacity(func() float32 { return min(1, geom().footer/32) }),
+			).Children(func() {
+				n.Column().Key("error").Style(
+					style.Width(style.Fill),
+					style.Height(func() style.Length { return style.Px(geom().errorHeight) }),
+					style.NoShrink(true), style.Overflow(style.Clip),
+				).Children(func() {
+					n.Text(func() string {
+						d.signal().Get()
+						return d.Error
+					}).Style(style.FontSize(11), style.FixedLineHeight(20), style.Height(24), style.TextColor(style.Palette.Danger))
+				})
+				n.Row().Style(style.Width(style.Fill), style.Height(32), style.Padding(4, 0, 0, 0), style.Gap(6), style.Align(style.Center), style.Justify(style.End)).Children(func() {
+					ghost("取消").Style(style.Height(28)).Label("取消评论").Disabled(func() bool {
+						d.signal().Get()
+						return !d.Open || d.Saving
+					}).OnClick(func() {
 						cancelDiffComment(d)
+						v.bumpChanges(state)
+					})
+					submitLabel := func() string {
+						d.signal().Get()
+						if d.Saving {
+							return "保存中…"
+						}
+						if d.Editing.ID != "" {
+							return "保存评论"
+						}
+						return "加入消息"
 					}
-					label := "加入消息"
-					if d.Editing.ID != "" {
-						label = "保存评论"
-					}
-					if d.Saving {
-						label = "保存中…"
-					}
-					if controlFeedback(c, n.Button(c, label).Radius(5), 5, true).Label("提交代码评论").Height(28).Padding(0, 8).FontSize(12).FontWeight(500).Background(t.Text).Border(0, n.Transparent).TextColor(t.Background).Disabled(!d.Open || d.Saving || d.Retaining || strings.TrimSpace(d.Text) == "" || v.Controller == nil).Clicked() {
-						v.saveDiffComment(c, state, d)
-					}
+					controlFeedback(n.Button(submitLabel).Style(style.Radius(5)), 5, true).Label("提交代码评论").Style(
+						style.Height(28), style.Padding(0, 8), style.FontSize(12), style.FontWeight(500),
+						style.Background(style.Palette.Text), style.BorderWidth(0), style.BorderColor(style.Transparent),
+						style.TextColor(style.Palette.Background),
+					).Disabled(func() bool {
+						d.signal().Get()
+						text := textSig.Get()
+						return !d.Open || d.Saving || d.Retaining || strings.TrimSpace(text) == "" || v.Controller == nil
+					}).OnClick(func() {
+						v.saveDiffComment(state, d)
+					})
 				})
 			})
 		})
@@ -224,7 +341,10 @@ func diffCommentLocation(file string, parts []domain.CodeSelection, versions dom
 }
 
 func compactDiffCommentTag(name string, font n.Font) string {
-	width := func(s string) float32 { w, _ := n.ShapeText(s, font, 0).Size(); return w }
+	attr := fontStyleAttr(font)
+	width := func(s string) float32 {
+		return n.ShapeText(s, attr, 0).Width
+	}
 	if width(name) <= 180 {
 		return name
 	}
@@ -253,9 +373,9 @@ func compactDiffCommentTag(name string, font n.Font) string {
 }
 
 func diffCommentHighlights(parts []domain.CodeSelection, dark bool) []editor.DiffTextHighlight {
-	color := n.RGBA(233, 180, 38, .25)
+	color := style.RGBA(233, 180, 38, .25)
 	if dark {
-		color = n.RGBA(233, 180, 38, .28)
+		color = style.RGBA(233, 180, 38, .28)
 	}
 	var out []editor.DiffTextHighlight
 	for _, part := range parts {

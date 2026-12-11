@@ -4,12 +4,14 @@ import (
 	"errors"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
-func (s *Settings) testNotification(c *n.Context, enable bool) {
+func (s *Settings) testNotification(enable bool) {
 	if s.window == nil || !mygo.NotificationsSupported() {
 		s.error = "请启动 Shioji.app 后开启系统通知"
+		s.Sync()
 		return
 	}
 	if s.notificationPending {
@@ -17,6 +19,7 @@ func (s *Settings) testNotification(c *n.Context, enable bool) {
 	}
 	s.notificationPending = true
 	s.notificationMessage = "等待 macOS 通知授权…"
+	s.Sync()
 	window := s.window
 	silent := !s.owner.Model.Preferences.Notifications.Sound
 	go func() {
@@ -34,12 +37,12 @@ func (s *Settings) finishNotificationTest(enable bool, err error) {
 	}
 	if enable {
 		s.owner.Model.Preferences.Notifications.Enabled = true
-		s.changed()
 		s.notificationMessage = "已开启系统通知"
-	} else {
-		s.notificationMessage = "测试通知已发送"
+		s.changed()
+		return
 	}
-	s.services.Invalidate()
+	s.notificationMessage = "测试通知已发送"
+	s.Sync()
 }
 
 func (s *Settings) reportNotificationError(err error) {
@@ -48,68 +51,106 @@ func (s *Settings) reportNotificationError(err error) {
 	} else {
 		s.error = "无法发送通知：" + err.Error()
 	}
-	if s.window != nil {
-		s.window.Invalidate()
-	}
+	s.Sync()
 }
 
-func (s *Settings) notifications(c *n.Context, t *n.Theme) {
+func (s *Settings) notifications(t *n.Theme) {
 	p := s.owner.Model.Preferences.Notifications
-	settingsGroup(c, t, func() {
-		s.row(c, "系统通知", func() {
-			enabled := p.Enabled || s.notificationPending
-			if configurationSwitch(c, &enabled).Label("启用系统通知").Disabled(s.notificationPending).Changed() {
-				if enabled {
-					s.testNotification(c, true)
+	notEnabled := func() bool {
+		s.rev.Get()
+		return !p.Enabled
+	}
+	settingsGroup(t, func() {
+		s.row("系统通知", func() {
+			enabledSig := n.NewSignal(p.Enabled || s.notificationPending)
+			n.Effect(func() {
+				s.rev.Get()
+				enabledSig.Set(p.Enabled || s.notificationPending)
+			})
+			configurationSwitch(enabledSig).Label("启用系统通知").Disabled(func() bool {
+				s.rev.Get()
+				return s.notificationPending
+			}).OnChange(func() {
+				if enabledSig.Peek() {
+					s.testNotification(true)
 				} else {
 					p.Enabled = false
 					s.notificationMessage = ""
 					s.changed()
 				}
-			}
+			})
 		})
 	})
-	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		settingsHeading(c, t, "提醒时机")
-		settingsGroup(c, t, func() {
+	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
+		settingsHeading(t, "提醒时机")
+		settingsGroup(t, func() {
 			for _, item := range []struct {
 				label string
 				value *bool
 			}{{"回复完成", &p.Completed}, {"需要回答或授权", &p.Attention}, {"执行失败", &p.Failed}} {
-				s.row(c, item.label, func() {
-					if configurationSwitch(c, item.value).Disabled(!p.Enabled).Label("通知：" + item.label).Changed() {
+				item := item
+				s.row(item.label, func() {
+					sig := n.NewSignal(*item.value)
+					n.Effect(func() {
+						s.rev.Get()
+						sig.Set(*item.value)
+					})
+					configurationSwitch(sig).Disabled(notEnabled).Label("通知：" + item.label).OnChange(func() {
+						*item.value = sig.Peek()
 						s.changed()
-					}
+					})
 				})
 			}
 		})
 	})
-	n.Column(c).FillWidth().Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		settingsHeading(c, t, "显示与声音")
-		settingsGroup(c, t, func() {
-			s.row(c, "前台也通知", func() {
-				if configurationSwitch(c, &p.Foreground).Disabled(!p.Enabled).Label("通知：前台也通知").Tooltip("包含正在前台查看的会话").Changed() {
+	n.Column().Style(style.Width(style.Fill), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
+		settingsHeading(t, "显示与声音")
+		settingsGroup(t, func() {
+			s.row("前台也通知", func() {
+				sig := n.NewSignal(p.Foreground)
+				n.Effect(func() {
+					s.rev.Get()
+					sig.Set(p.Foreground)
+				})
+				configurationSwitch(sig).Disabled(notEnabled).Label("通知：前台也通知").Tooltip("包含正在前台查看的会话").OnChange(func() {
+					p.Foreground = sig.Peek()
 					s.changed()
-				}
+				})
 			})
-			s.row(c, "提示音", func() {
-				if configurationSwitch(c, &p.Sound).Disabled(!p.Enabled).Label("通知提示音").Changed() {
+			s.row("提示音", func() {
+				sig := n.NewSignal(p.Sound)
+				n.Effect(func() {
+					s.rev.Get()
+					sig.Set(p.Sound)
+				})
+				configurationSwitch(sig).Disabled(notEnabled).Label("通知提示音").OnChange(func() {
+					p.Sound = sig.Peek()
 					s.changed()
-				}
+				})
 			})
 		})
 	})
-	n.Row(c).FillWidth().Gap(4).Margin(configurationSectionGap, 0, 0, 0).Children(func() {
-		if configurationAction(c, "发送测试通知").MarginStart(-8).Disabled(!p.Enabled || s.notificationPending).Clicked() {
-			s.testNotification(c, false)
-		}
-		if configurationAction(c, "系统通知设置…").Clicked() {
+	n.Row().Style(style.Width(style.Fill), style.Gap(4), style.Margin(configurationSectionGap, 0, 0, 0)).Children(func() {
+		configurationAction("发送测试通知").Style(style.MarginStart(-8)).Disabled(func() bool {
+			s.rev.Get()
+			return !p.Enabled || s.notificationPending
+		}).OnClick(func() {
+			s.testNotification(false)
+		})
+		configurationAction("系统通知设置…").OnClick(func() {
 			if err := mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.notifications"); err != nil {
 				s.error = err.Error()
+				s.Sync()
 			}
-		}
+		})
 	})
-	if s.notificationMessage != "" {
-		n.Text(c, s.notificationMessage).FontSize(11).TextColor(t.TextMuted).Margin(8, 0, 0, 0)
-	}
+	n.Show(func() bool {
+		s.rev.Get()
+		return s.notificationMessage != ""
+	}, func() {
+		n.Text(func() string {
+			s.rev.Get()
+			return s.notificationMessage
+		}).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.Margin(8, 0, 0, 0))
+	})
 }
