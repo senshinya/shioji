@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v0.11.1
+	github.com/egoist/mygo v1.0.0-beta.11
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.0
 	golang.org/x/crypto v0.58.0

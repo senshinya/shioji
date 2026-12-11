@@ -5,18 +5,19 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
 func TestDrawSVGClampsOversizeRasterProportionally(t *testing.T) {
 	svg := MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="2000" viewBox="0 0 400 2000"><rect width="400" height="2000" fill="#123456"/></svg>`))
-	tt := NewTester(func(c *Context) {
-		Image(c, svg).Width(400).Height(2000)
+	tt := NewTester(func() {
+		Image(svg).Style(style.Width(400), style.Height(2000))
 	}, 400, 600)
 	tt.SetScale(3)
 
 	var found *scene.Op
-	for i := range tt.rt.scene.Ops {
-		op := &tt.rt.scene.Ops[i]
+	for i := range tt.h.last.Ops {
+		op := &tt.h.last.Ops[i]
 		if op.Kind == scene.OpImage {
 			found = op
 			break
@@ -38,14 +39,14 @@ func TestDrawSVGClampsOversizeRasterProportionally(t *testing.T) {
 
 func TestDrawSVGClampedCoverMapsClippedSource(t *testing.T) {
 	svg := MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="2000" viewBox="0 0 400 2000"><rect width="400" height="2000" fill="#123456"/></svg>`))
-	tt := NewTester(func(c *Context) {
-		Image(c, svg).Width(400).Height(500).Fit(Cover)
+	tt := NewTester(func() {
+		Image(svg).Fit(Cover).Style(style.Width(400), style.Height(500))
 	}, 400, 500)
 	tt.SetScale(3)
 
 	var found *scene.Op
-	for i := range tt.rt.scene.Ops {
-		op := &tt.rt.scene.Ops[i]
+	for i := range tt.h.last.Ops {
+		op := &tt.h.last.Ops[i]
 		if op.Kind == scene.OpImage {
 			found = op
 			break

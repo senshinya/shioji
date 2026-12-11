@@ -1,15 +1,31 @@
 package ui
 
 // TextRangeRects returns the window-space rectangles of a Text or RichText
-// range, in rune offsets. Read it while drawing, after layout. It does not
+// range, in rune offsets. Read it while drawing or after layout. It does not
 // change text selection or focus; wrapped and bidi ranges may have several boxes.
-func (e *node) TextRangeRects(start, end int) []Rect {
-	if e == nil || e.kind != kindText || e.tl == nil || start >= end {
+func (el Element) TextRangeRects(start, end int) []Rect {
+	id := el.node()
+	if id == 0 || start >= end {
 		return nil
 	}
-	var result []Rect
-	for _, box := range e.tl.SelectionVisual(start, end, false) {
-		result = append(result, Rect{X: e.x + e.contentX() + box.X, Y: e.y + e.contentY() + box.Y, W: box.W, H: box.H})
+	e := el.c.e
+	n := e.n(id)
+	if n.kind != kindText || !n.laid {
+		return nil
+	}
+	r := e.absRect(id)
+	l, t, rr, _ := e.style(id).edges()
+	tl := e.shape(id, max(r.W-l-rr, 0))
+	if tl == nil {
+		return nil
+	}
+	boxes := tl.SelectionVisual(start, end, false)
+	if len(boxes) == 0 {
+		return nil
+	}
+	result := make([]Rect, 0, len(boxes))
+	for _, box := range boxes {
+		result = append(result, Rect{X: r.X + l + box.X, Y: r.Y + t + box.Y, W: box.W, H: box.H})
 	}
 	return result
 }

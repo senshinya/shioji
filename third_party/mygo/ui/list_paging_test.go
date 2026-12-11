@@ -5,46 +5,49 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 func TestListContentAnchorKeepsWheelInertiaAcrossAPrepend(t *testing.T) {
-	first := 100
-	count := 41
-	s := ListState{}
-	s.Key = func(i int) any {
-		if i == 0 {
-			return "edge"
-		}
-		return first + i - 1
+	type rowItem struct {
+		key  string
+		edge bool
 	}
-	s.SkipAnchor = func(i int) bool { return i == 0 }
-	tt := NewTester(func(c *Context) {
-		List(c, &s, count, func(i int) {
-			if i == 0 {
-				Column(c).Height(80)
+	makeItems := func(first, count int) []rowItem {
+		out := make([]rowItem, count)
+		out[0] = rowItem{key: "edge", edge: true}
+		for i := 1; i < count; i++ {
+			out[i] = rowItem{key: fmt.Sprint("row-", first+i-1)}
+		}
+		return out
+	}
+	items := NewSignalFunc(makeItems(100, 41), nil)
+	tt := NewTester(func() {
+		List(items, func(it rowItem) string { return it.key }, func(it rowItem, _ ListRow) {
+			if it.edge {
+				Column().Style(style.Height(80))
 				return
 			}
-			Text(c, fmt.Sprint("row-", first+i-1)).Height(60)
-		}).Fill()
+			Text(it.key).Style(style.Height(60))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			SkipAnchor(func(i int) bool { return i == 0 })
 	}, 400, 400)
 	before, ok := tt.Find("row-100")
 	if !ok {
 		t.Fatal("missing boundary content")
 	}
-	first = 80
-	count += 20
+	items.Set(makeItems(80, 61))
 	tt.Frame()
 	after, ok := tt.Find("row-100")
 	if !ok || math.Abs(float64(after.Y-before.Y)) > 1 {
 		t.Fatal("edge spacer anchored the prepend", before, after)
 	}
-	tt.Wheel(200, 200, 0, -100)
+	tt.Wheel(Point{200, 200}, 0, -100, false, 0)
 	tt.Advance(30 * time.Millisecond)
-	tt.Frame() // Sample at the same clock instant as the arriving page.
 	moving, _ := tt.Find("row-100")
-	first = 60
-	count += 20
-	tt.Frame()
+	items.Set(makeItems(60, 81))
+	tt.frameAt(tt.now) // Same clock instant as the arriving page.
 	loaded, ok := tt.Find("row-100")
 	if !ok || math.Abs(float64(loaded.Y-moving.Y)) > 1 {
 		t.Fatal("page arrival moved the current reading row", moving, loaded)
@@ -53,29 +56,5 @@ func TestListContentAnchorKeepsWheelInertiaAcrossAPrepend(t *testing.T) {
 	continued, _ := tt.Find("row-100")
 	if continued.Y <= loaded.Y+1 {
 		t.Fatal("page arrival stopped wheel inertia", loaded, continued)
-	}
-}
-
-func TestListScrollEdgesReadMeasuredOffsetsWithoutScrolling(t *testing.T) {
-	s := ListState{}
-	tt := NewTester(func(c *Context) { List(c, &s, 100, func(i int) { Text(c, fmt.Sprint(i)).Height(40) }).Fill() }, 400, 400)
-	before, after := s.ScrollEdges()
-	if before != 0 || after <= 0 {
-		t.Fatal("incorrect initial edge distances", before, after)
-	}
-	s.ScrollTo(10, Start)
-	tt.Frame()
-	before, after = s.ScrollEdges()
-	if math.Abs(float64(before-400)) > 1 || after <= 0 {
-		t.Fatal("edge distances do not follow the laid-out content", before, after)
-	}
-	tt.Wheel(200, 200, 0, 120)
-	tt.Advance(30 * time.Millisecond)
-	moving, _ := s.ScrollEdges()
-	tt.Frame()
-	tt.Advance(30 * time.Millisecond)
-	continued, _ := s.ScrollEdges()
-	if continued <= moving+1 {
-		t.Fatal("reading edge distances interrupted wheel inertia", moving, continued)
 	}
 }

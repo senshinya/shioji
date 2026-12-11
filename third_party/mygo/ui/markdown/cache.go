@@ -4,8 +4,8 @@ import (
 	"container/list"
 	"sync"
 
-	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
+	"github.com/egoist/mygo/ui/syntax"
 )
 
 const (
@@ -93,7 +93,7 @@ type codeCacheKey struct {
 type codeCacheValue struct {
 	lines []string
 	ends  []uint64
-	toks  [][]editor.Token
+	toks  [][]syntax.Token
 }
 
 type codeCacheEntry struct {
@@ -141,7 +141,7 @@ func storeCachedCode(lang, code string, val codeCacheValue) {
 	copied := codeCacheValue{
 		lines: append([]string(nil), val.lines...),
 		ends:  append([]uint64(nil), val.ends...),
-		toks:  append([][]editor.Token(nil), val.toks...),
+		toks:  append([][]syntax.Token(nil), val.toks...),
 	}
 	entry := &codeCacheEntry{key: key, val: copied, size: len(code)}
 	el := highlightedCodeCache.ll.PushFront(entry)

@@ -3,6 +3,7 @@ package mygo
 import (
 	"testing"
 
+	"github.com/egoist/mygo/internal/appbackend"
 	"github.com/egoist/mygo/internal/fake"
 )
 
@@ -21,11 +22,11 @@ func TestDeferredQuitPreservesOriginalAction(t *testing.T) {
 func testDeferredQuit(t *testing.T, phase string, restart bool) {
 	b := fake.New()
 	backend()
-	previousBackend, previousGrace, previousApp := theBackend, stopGrace, App
+	previousBackend, previousGrace, previousApp := appbackend.Backend, stopGrace, App
 	previousStopped := nativeCalls.stopped
-	theBackend, stopGrace = b, 0
+	appbackend.Backend, stopGrace = b, 0
 	t.Cleanup(func() {
-		theBackend, stopGrace, App = previousBackend, previousGrace, previousApp
+		appbackend.Backend, stopGrace, App = previousBackend, previousGrace, previousApp
 		nativeCalls.stopped = previousStopped
 	})
 	a := &Application{initialized: true}

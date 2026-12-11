@@ -1,11 +1,14 @@
 package editor
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 type DiffTextHighlight struct {
 	Side       DiffSide
 	Start, End int
-	Color      ui.Color
+	Color      style.Color
 }
 
 func (d *DiffState) highlightBackgrounds(side DiffSide) []TextBackground {
@@ -18,7 +21,11 @@ func (d *DiffState) highlightBackgrounds(side DiffSide) []TextBackground {
 		if h.Start < 0 || h.End <= h.Start || h.End > len(source.text) {
 			continue
 		}
-		out = append(out, TextBackground{Start: source.normalizedOffset(h.Start), End: source.normalizedOffset(h.End), Color: h.Color})
+		color := h.Color
+		if d.c != nil {
+			color = ui.Untrack(d.c.Theme).Resolve(color)
+		}
+		out = append(out, TextBackground{Start: source.normalizedOffset(h.Start), End: source.normalizedOffset(h.End), Color: color})
 	}
 	return out
 }

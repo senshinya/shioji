@@ -168,7 +168,8 @@ var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this buil
 
 // Update is a newer version of the app, found by Updater.Check.
 type Update struct {
-	// Version of the update, and its release notes in Markdown.
+	// Version of the update, and its release notes in Markdown. Notes can
+	// include the releases between the running version and this update.
 	Version string
 	Notes   string
 	// Date is when the update was built.
@@ -213,7 +214,11 @@ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	if s := updateSource.Load(); s != nil {
 		src = *s
 	}
-	return checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
+	up, err := checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
+	if up != nil && skipsUpdate(up.Version) {
+		return nil, nil // it was put back after its first start failed
+	}
+	return up, err
 }
 
 // SetPrereleases makes Check offer prereleases too, such as 1.3.0-beta.1,
@@ -230,6 +235,20 @@ func (u *UpdaterModule) SetPrereleases(on bool) { prereleases.Store(on) }
 
 // Prereleases reports whether Check offers prereleases (SetPrereleases).
 func (u *UpdaterModule) Prereleases() bool { return prereleases.Load() }
+
+// RolledBack returns the version of an update that was undone, the first
+// time it is called after that, so that the app can tell the user once:
+// its first start ended before it showed a window, as when it crashed, and
+// the next start put the version before back. Check offers that version no
+// more, only a newer one. Empty otherwise.
+func (u *UpdaterModule) RolledBack() string { return rolledBackOnce() }
+
+// ConfirmStart tells that the first start of an update went well, so that
+// the version it replaced, which is kept until then, is deleted. An app
+// that shows a window has no need: its first window confirms it, and so
+// does a normal quit. An app without windows, as one of the menu bar's,
+// calls it once it is up.
+func (u *UpdaterModule) ConfirmStart() { proveStart() }
 
 // feedSource is the update feed that mygo.config.ts configures, the URL of
 // a manifest or a feed that update.ResolveFeed resolves.
@@ -267,7 +286,9 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	if update.Compare(m.Version, current) <= 0 {
 		return nil, nil
 	}
-	up := &Update{Version: m.Version, Notes: m.Notes, manifest: m, key: key, current: current, source: src}
+	notes := m.NotesSince(current)
+	m.Changelog = nil // The installer only needs the archive and delta metadata.
+	up := &Update{Version: m.Version, Notes: notes, manifest: m, key: key, current: current, source: src}
 	up.Date, _ = time.Parse(time.RFC3339, m.Date)
 	return up, nil
 }
@@ -357,7 +378,17 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 		}
 	}()
 	unpacked := filepath.Join(work, "app")
-	swap := swapFiles
+	swap := func(dir, target string) error {
+		prev := previousDir(target)
+		if err := os.RemoveAll(prev); err != nil {
+			return err
+		}
+		if err := swapFiles(dir, target, prev); err != nil {
+			return err
+		}
+		markPrevious(prev, m.Version, current)
+		return nil
+	}
 	if runtime.GOOS == "darwin" {
 		swap = func(dir, target string) error {
 			if err := ctx.Err(); err != nil {
@@ -378,7 +409,7 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			err := stageBundle(work, dir, target)
+			err := stageBundle(work, dir, target, m.Version)
 			staged = err == nil
 			return err
 		}
@@ -530,14 +561,14 @@ func RunUpdateHelper(args []string) error {
 // which tests replace.
 var appPid = os.Getpid()
 
-// stageBundle leaves the bundle that dir holds to replace target once the
-// app has exited, in place of an update staged before.
-func stageBundle(work, dir, target string) error {
+// stageBundle leaves the bundle that dir holds, of version, to replace
+// target once the app has exited, in place of an update staged before.
+func stageBundle(work, dir, target, version string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".app") {
+	if len(entries) != 1 || !entries[0].IsDir() || !strings.HasSuffix(entries[0].Name(), ".app") {
 		return errors.New("the update holds no app bundle")
 	}
 	p := &stagedUpdate{work: work, bundle: filepath.Join(dir, entries[0].Name()), target: target}
@@ -652,7 +683,9 @@ func setArgs(args []string) string {
 // others are put back. The running executable is renamed away, which
 // Windows allows, and removed at the next launch (cleanUpdateLeftovers).
 // dir gets the list of its entries, which moves into target with them.
-func swapFiles(dir, target string) error {
+// With keep, the replaced and removed entries move there instead of being
+// deleted, the list of the version they were among them (keepPrevious).
+func swapFiles(dir, target, keep string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -733,7 +766,16 @@ func swapFiles(dir, target string) error {
 		}
 		placed = append(placed, [2]string{src, dst})
 	}
+	if keep != "" {
+		if err := os.Mkdir(keep, 0o755); err != nil {
+			log.Printf("mygo: not keeping the previous version: %v", err)
+			keep = ""
+		}
+	}
 	for _, m := range moved {
+		if keep != "" && rename(m[1], filepath.Join(keep, filepath.Base(m[0]))) == nil {
+			continue
+		}
 		_ = os.RemoveAll(m[1])
 	}
 	return nil
@@ -893,17 +935,7 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname())) {
 		return nil, fmt.Errorf("refusing to download %s: updates need HTTPS", rawURL)
 	}
-	client := *httpClient()
-	allowLoopbackHTTP := u.Scheme == "http"
-	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("too many update redirects")
-		}
-		if r.URL.Scheme != "https" && !(allowLoopbackHTTP && r.URL.Scheme == "http" && isLoopback(r.URL.Hostname())) {
-			return errors.New("updates need HTTPS, including redirects")
-		}
-		return nil
-	}
+	client := httpClient()
 	for try := 0; ; try++ {
 		// Canceled when the body closes, or when nothing arrives: the one
 		// cancels the request of a body that stopped, the other ends a

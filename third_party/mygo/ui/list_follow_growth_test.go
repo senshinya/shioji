@@ -5,31 +5,35 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 func TestFollowAnimationMeasuresGrowthAboveFixedTrailingRows(t *testing.T) {
-	s := ListState{FollowEnd: true, FollowAnimation: &Animation{Duration: 200 * time.Millisecond, Ease: Linear}}
-	height := float32(20)
-	tt := NewTester(func(c *Context) {
-		s.Key = func(i int) any { return i }
-		List(c, &s, 32, func(i int) {
+	items := NewSignalFunc(intRange(32), nil)
+	height := NewSignal(float32(20))
+	tt := NewTester(func() {
+		List(items, func(i int) int { return i }, func(i int, _ ListRow) {
 			switch i {
 			case 30:
-				Box(c).Height(24)
+				Box().Style(style.Height(24))
 			case 31:
-				Box(c).Height(100)
+				Box().Style(style.Height(100))
 			default:
-				h := float32(20)
+				el := Text(fmt.Sprint("row ", i))
 				if i == 29 {
-					h = height
+					el.Style(style.Dynamic(func() style.Attr { return style.Height(style.Length(height.Get())) }))
+				} else {
+					el.Style(style.Height(20))
 				}
-				Text(c, fmt.Sprint("row ", i)).Height(h)
 			}
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			FollowEnd().
+			FollowAnimation(Animation{Duration: 200 * time.Millisecond, Ease: Linear})
 	}, 400, 300)
 	tt.Advance(time.Second)
 	before, _ := tt.Find("row 28")
-	height += 40
+	height.Set(height.Peek() + 40)
 	tt.Frame()
 	first, _ := tt.Find("row 28")
 	tt.Advance(100 * time.Millisecond)
@@ -42,15 +46,24 @@ func TestFollowAnimationMeasuresGrowthAboveFixedTrailingRows(t *testing.T) {
 }
 
 func TestFollowAnimationDoesNotAnimateHistoryInsertedAboveTheViewport(t *testing.T) {
-	s := ListState{FollowEnd: true, FollowAnimation: &Animation{Duration: 200 * time.Millisecond, Ease: Linear}}
-	first, count := 0, 60
-	tt := NewTester(func(c *Context) {
-		s.Key = func(i int) any { return first + i }
-		List(c, &s, count, func(i int) { Text(c, fmt.Sprint("row ", first+i)).Height(20) }).Fill()
+	makeSlice := func(first, count int) []int {
+		out := make([]int, count)
+		for i := range out {
+			out[i] = first + i
+		}
+		return out
+	}
+	items := NewSignalFunc(makeSlice(0, 60), nil)
+	tt := NewTester(func() {
+		List(items, func(k int) int { return k }, func(k int, _ ListRow) {
+			Text(fmt.Sprint("row ", k)).Style(style.Height(20))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			FollowEnd().
+			FollowAnimation(Animation{Duration: 200 * time.Millisecond, Ease: Linear})
 	}, 400, 300)
 	tt.Advance(time.Second)
 	before, _ := tt.Find("row 59")
-	first, count = -10, 70
+	items.Set(makeSlice(-10, 70))
 	tt.Frame()
 	after, _ := tt.Find("row 59")
 	tt.Advance(100 * time.Millisecond)
@@ -60,91 +73,34 @@ func TestFollowAnimationDoesNotAnimateHistoryInsertedAboveTheViewport(t *testing
 	}
 }
 
-func TestFollowAnimationKeepsAnimatedDockInsetSynchronous(t *testing.T) {
-	s := ListState{FollowEnd: true, FollowAnimation: &Animation{Duration: 200 * time.Millisecond, Ease: Linear}}
-	inset := float32(100)
-	tt := NewTester(func(c *Context) {
-		s.Key = func(i int) any { return i }
-		s.FollowInset = inset
-		List(c, &s, 32, func(i int) {
-			if i == 31 {
-				Box(c).Height(inset)
-			} else {
-				Text(c, fmt.Sprint("row ", i)).Height(20)
-			}
-		}).Fill()
-	}, 400, 300)
-	tt.Advance(time.Second)
-	before, _ := tt.Find("row 30")
-	for i := 0; i < 8; i++ {
-		inset += 10
-		tt.Frame()
-		after, ok := tt.Find("row 30")
-		if !ok || math.Abs(float64(after.Y-before.Y)+float64((i+1)*10)) > .5 {
-			t.Fatal("dock inset was given a second animation", i, before, after)
-		}
-		tt.Advance(time.Second / 60)
-	}
-}
-
-func TestFollowAnimationGlidesContentWhileDockInsetMovesDirectly(t *testing.T) {
-	s := ListState{FollowEnd: true, FollowAnimation: &Animation{Duration: 200 * time.Millisecond, Ease: Linear}}
-	inset, height := float32(100), float32(20)
-	tt := NewTester(func(c *Context) {
-		s.Key = func(i int) any { return i }
-		s.FollowInset = inset
-		List(c, &s, 32, func(i int) {
-			if i == 31 {
-				Box(c).Height(inset)
-			} else if i == 30 {
-				Text(c, "growing row").Height(height)
-			} else {
-				Text(c, fmt.Sprint("row ", i)).Height(20)
-			}
-		}).Fill()
-	}, 400, 300)
-	tt.Advance(time.Second)
-	before, _ := tt.Find("row 29")
-	inset, height = 130, 60
-	tt.Frame()
-	first, _ := tt.Find("row 29")
-	tt.Advance(100 * time.Millisecond)
-	middle, _ := tt.Find("row 29")
-	tt.Advance(400 * time.Millisecond)
-	end, _ := tt.Find("row 29")
-	if math.Abs(float64(before.Y-first.Y)-30) > .5 || middle.Y >= first.Y || middle.Y <= end.Y || math.Abs(float64(before.Y-end.Y)-70) > .5 {
-		t.Fatal("dock and content growth did not retain independent motion", before, first, middle, end)
-	}
-}
-
 func TestFollowAnimationBoundsLagDuringRapidLargeOutput(t *testing.T) {
-	s := ListState{
-		FollowEnd:       true,
-		FollowAnimation: &Animation{Spring: SpringOptions{Duration: 240 * time.Millisecond}},
-	}
-	height := float32(20)
-	tt := NewTester(func(c *Context) {
-		s.Key = func(i int) any { return i }
-		dock := Column(c.Key("dock")).Absolute().Left(0).Right(0).Bottom(0).Height(100)
-		s.EndOverlay = dock
-		List(c, &s, 22, func(i int) {
+	items := NewSignalFunc(intRange(22), nil)
+	height := NewSignal(float32(20))
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		dock := Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(100))
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
 			if i == 20 {
-				Text(c, "streaming").Height(height)
+				Text("streaming").Style(style.Dynamic(func() style.Attr { return style.Height(style.Length(height.Get())) }))
 			} else if i == 21 {
-				Box(c).Height(24)
+				Box().Style(style.Height(24))
 			} else {
-				Text(c, fmt.Sprint("row ", i)).Height(40)
+				Text(fmt.Sprint("row ", i)).Style(style.Height(40))
 			}
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			FollowEnd().
+			FollowAnimation(Animation{Spring: SpringOptions{Duration: 240 * time.Millisecond}}).
+			EndOverlay(dock)
 	}, 600, 600)
 	tt.Advance(time.Second)
 
 	for step := 0; step < 40; step++ {
-		height += 160
+		height.Set(height.Peek() + 160)
 		tt.Frame()
 		tt.Advance(16 * time.Millisecond)
-		_, after := s.ScrollEdges()
-		if !s.FollowingEnd() {
+		off, total, view := list.v.bar()
+		after := max(0, total-view-off)
+		if !list.FollowingEnd() {
 			t.Fatalf("lost FollowingEnd at step %d: after=%.1f", step, after)
 		}
 		if after > 160 {
@@ -152,58 +108,61 @@ func TestFollowAnimationBoundsLagDuringRapidLargeOutput(t *testing.T) {
 		}
 	}
 	tt.Advance(time.Second)
-	if _, after := s.ScrollEdges(); !s.AtEnd() || !s.FollowingEnd() || after > 1 {
-		t.Fatalf("did not settle at end: atEnd=%t following=%t after=%.1f", s.AtEnd(), s.FollowingEnd(), after)
+	off, total, view := list.v.bar()
+	after := max(0, total-view-off)
+	if !list.AtEnd() || !list.FollowingEnd() || after > 1 {
+		t.Fatalf("did not settle at end: atEnd=%t following=%t after=%.1f", list.AtEnd(), list.FollowingEnd(), after)
 	}
 }
 
 func TestFollowAnimationDrainsExistingLagWhenNil(t *testing.T) {
 	anim := Animation{Spring: SpringOptions{Duration: 360 * time.Millisecond}}
-	s := ListState{
-		FollowEnd:       true,
-		FollowAnimation: &anim,
-	}
-	height := float32(40)
-	tt := NewTester(func(c *Context) {
-		s.Key = func(i int) any { return i }
-		List(c, &s, 22, func(i int) {
+	items := NewSignalFunc(intRange(22), nil)
+	height := NewSignal(float32(40))
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
 			if i == 20 {
-				Text(c, "streaming").Height(height)
+				Text("streaming").Style(style.Dynamic(func() style.Attr { return style.Height(style.Length(height.Get())) }))
 			} else if i == 21 {
-				Box(c).Height(24)
+				Box().Style(style.Height(24))
 			} else {
-				Text(c, fmt.Sprint("row ", i)).Height(40)
+				Text(fmt.Sprint("row ", i)).Style(style.Height(40))
 			}
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).
+			FollowEnd().
+			FollowAnimation(anim)
 	}, 600, 600)
 	tt.Advance(time.Second)
 
 	// Grow the streaming row to create active followLag.
-	height += 96
+	height.Set(height.Peek() + 96)
 	tt.Frame()
 	tt.Advance(time.Second / 60)
 	before, ok := tt.Find("row 10")
 	if !ok {
 		t.Fatal("missing anchor row before clearing FollowAnimation")
 	}
-	// Clear FollowAnimation mid-glide (as Shioji does when a reveal or steer hold starts).
-	// Existing followLag must drain smoothly rather than snapping in one frame.
-	s.FollowAnimation = nil
-	tt.Frame()
+	// Clear FollowAnimation mid-glide. Existing followLag must drain smoothly rather than snapping in one frame.
+	list.FollowAnimation()
+	tt.frameAt(tt.now)
 	cleared, _ := tt.Find("row 10")
 	if jump := math.Abs(float64(cleared.Y - before.Y)); jump > 8 {
 		t.Fatalf("clearing FollowAnimation snapped active followLag in one frame: before=%.1f after=%.1f (dY=%.1f)", before.Y, cleared.Y, cleared.Y-before.Y)
 	}
 	prev := cleared.Y
 	for frame := 0; frame < 30; frame++ {
-		tt.Advance(time.Second / 60)
+		tt.Frame()
 		cur, _ := tt.Find("row 10")
 		if step := math.Abs(float64(cur.Y - prev)); step > 16 {
 			t.Fatalf("frame %d jumped while draining followLag: prev=%.1f cur=%.1f", frame, prev, cur.Y)
 		}
 		prev = cur.Y
 	}
-	if _, after := s.ScrollEdges(); !s.AtEnd() || !s.FollowingEnd() || after > 1 {
-		t.Fatalf("followLag did not settle at end: atEnd=%t following=%t after=%.1f", s.AtEnd(), s.FollowingEnd(), after)
+	tt.Advance(time.Second)
+	off, total, view := list.v.bar()
+	after := max(0, total-view-off)
+	if !list.AtEnd() || !list.FollowingEnd() || after > 1 {
+		t.Fatalf("followLag did not settle at end: atEnd=%t following=%t after=%.1f", list.AtEnd(), list.FollowingEnd(), after)
 	}
 }

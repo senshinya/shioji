@@ -4,28 +4,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestRichTextLongPressAndHandleDrag(t *testing.T) {
 	doc := NewDocument(NewText("alpha beta gamma"))
-	var box ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(24).Children(func() {
-			e := EditorBase(c, doc, EditorOptions{
-				Label:      "composer",
-				PlainText:  true,
-				NoMarkdown: true,
-				MaxLines:   4,
-				Font:       ui.Font{Size: 16},
-				LineHeight: 22,
-			}).FillWidth()
-			box = e.LayoutBounds()
+	var editorEl ui.Element
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24)).Children(func() {
+			editorEl = EditorBase(doc, EditorOptions{
+				Label:           "composer",
+				PlainText:       true,
+				NoMarkdown:      true,
+				MaxLines:        4,
+				FontSize:        16,
+				LineHeight:      22.0 / 16.0,
+				ExactLineHeight: true,
+			}).Style(style.Width(style.Fill))
 		})
 	}, 340, 180)
 	tt.Frame()
 
-	client := doc.shownIn.Value()
+	box := editorEl.LayoutBounds()
+	client := doc.shown
 	if client == nil {
 		t.Fatal("editor view was not bound")
 	}
@@ -34,13 +36,12 @@ func TestRichTextLongPressAndHandleDrag(t *testing.T) {
 	if !ok {
 		t.Fatal("missing bounds for middle of beta")
 	}
-	pressX := box.X + bMid.X
-	pressY := box.Y + bMid.Y + bMid.H/2
+	press := ui.Point{X: box.X + bMid.X, Y: box.Y + bMid.Y + bMid.H/2}
 
 	// Long-press inside richtext should select the word "beta" (not trigger context menu).
-	tt.FingerDown(pressX, pressY)
+	tt.FingerDown(press)
 	tt.Advance(600 * time.Millisecond)
-	tt.FingerUp(pressX, pressY)
+	tt.FingerUp(press)
 	tt.Frame()
 
 	sel := client.Selection().Range
@@ -57,11 +58,11 @@ func TestRichTextLongPressAndHandleDrag(t *testing.T) {
 	if !ok {
 		t.Fatal("missing gamma end bounds")
 	}
-	startGrabX := box.X + endRect.X
-	startGrabY := box.Y + endRect.Y + endRect.H + 4
-	tt.FingerDown(startGrabX, startGrabY)
-	tt.FingerMove(box.X+gammaEnd.X+4, startGrabY)
-	tt.FingerUp(box.X+gammaEnd.X+4, startGrabY)
+	startGrab := ui.Point{X: box.X + endRect.X, Y: box.Y + endRect.Y + endRect.H + 4}
+	endDrop := ui.Point{X: box.X + gammaEnd.X + 4, Y: startGrab.Y}
+	tt.FingerDown(startGrab)
+	tt.FingerMove(endDrop)
+	tt.FingerUp(endDrop)
 	tt.Frame()
 
 	sel = client.Selection().Range
@@ -78,28 +79,30 @@ func TestRichTextLongPressAndHandleDrag(t *testing.T) {
 	if !ok {
 		t.Fatal("missing alpha start bounds")
 	}
-	startHandleX := box.X + startRect.X
-	startHandleY := box.Y + startRect.Y + startRect.H
-	tt.FingerDown(startHandleX, startHandleY)
-	tt.FingerMove(box.X+alphaStart.X, startHandleY)
-	tt.FingerUp(box.X+alphaStart.X, startHandleY)
+	startHandle := ui.Point{X: box.X + startRect.X, Y: box.Y + startRect.Y + startRect.H}
+	alphaDrop := ui.Point{X: box.X + alphaStart.X, Y: startHandle.Y}
+	tt.FingerDown(startHandle)
+	tt.FingerMove(alphaDrop)
+	tt.FingerUp(alphaDrop)
 	tt.Frame()
 
 	sel = client.Selection().Range
 	if got, _ := client.TextForRange(sel); got != "alpha beta gamma" {
 		t.Fatalf("dragging start handle selected %q (%+v), want %q", got, sel, "alpha beta gamma")
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestRichTextSetTextSelectionSurrogateAndComposition(t *testing.T) {
 	doc := NewDocument(NewText("a😀b"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		EditorBase(c, doc, EditorOptions{Label: "composer", PlainText: true}).Fill()
+	tt := ui.NewTester(func() {
+		EditorBase(doc, EditorOptions{Label: "composer", PlainText: true}).
+			Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 260, 120)
 	if err := tt.Click("composer"); err != nil {
 		t.Fatal(err)
 	}
-	client := doc.shownIn.Value()
+	client := doc.shown
 
 	// Active composition is committed before applying the selection.
 	client.SetMarkedText(nil, "x", ui.TextInputRange{Start: 1, End: 1})
@@ -111,38 +114,41 @@ func TestRichTextSetTextSelectionSurrogateAndComposition(t *testing.T) {
 	if got, _ := client.TextForRange(sel); got != "😀" {
 		t.Fatalf("selected text = %q, want emoji", got)
 	}
+	assertNoUntracked(t, tt)
 }
 
 func TestRichTextHandleNotStolenByAdjacentButton(t *testing.T) {
 	doc := NewDocument(NewText("hello world"))
 	buttonClicks := 0
-	var box ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Padding(20).Gap(4).AlignItems(ui.Center).Children(func() {
-			e := EditorBase(c, doc, EditorOptions{
-				Label:      "composer",
-				PlainText:  true,
-				NoMarkdown: true,
-				MaxLines:   3,
-				Font:       ui.Font{Size: 16},
-				LineHeight: 22,
-			}).Width(180)
-			box = e.LayoutBounds()
-			if ui.Button(c, "Send").Width(60).Height(32).Clicked() {
+	var editorEl ui.Element
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(4), style.Align(style.Center)).Children(func() {
+			editorEl = EditorBase(doc, EditorOptions{
+				Label:           "composer",
+				PlainText:       true,
+				NoMarkdown:      true,
+				MaxLines:        3,
+				FontSize:        16,
+				LineHeight:      22.0 / 16.0,
+				ExactLineHeight: true,
+			}).Style(style.Width(180))
+			ui.Button("Send").Style(style.Width(60), style.Height(32)).OnClick(func() {
 				buttonClicks++
-			}
+			})
 		})
 	}, 320, 140)
 	tt.Frame()
 
-	client := doc.shownIn.Value()
+	box := editorEl.LayoutBounds()
+	client := doc.shown
 	wordMid, _, ok := client.BoundsForRange(ui.TextInputRange{Start: 8, End: 8})
 	if !ok {
 		t.Fatal("missing bounds for world")
 	}
-	tt.FingerDown(box.X+wordMid.X, box.Y+wordMid.Y+wordMid.H/2)
+	wordPt := ui.Point{X: box.X + wordMid.X, Y: box.Y + wordMid.Y + wordMid.H/2}
+	tt.FingerDown(wordPt)
 	tt.Advance(600 * time.Millisecond)
-	tt.FingerUp(box.X+wordMid.X, box.Y+wordMid.Y+wordMid.H/2)
+	tt.FingerUp(wordPt)
 	tt.Frame()
 
 	sel := client.Selection().Range
@@ -151,11 +157,11 @@ func TestRichTextHandleNotStolenByAdjacentButton(t *testing.T) {
 		t.Fatal("missing end handle bounds")
 	}
 	// Touch slightly right of the end handle (within handleReach and also near the Send button).
-	grabX := box.X + endRect.X + 4
-	grabY := box.Y + endRect.Y + endRect.H + 4
-	tt.FingerDown(grabX, grabY)
-	tt.FingerMove(box.X+wordMid.X, grabY)
-	tt.FingerUp(box.X+wordMid.X, grabY)
+	grab := ui.Point{X: box.X + endRect.X + 4, Y: box.Y + endRect.Y + endRect.H + 4}
+	drop := ui.Point{X: box.X + wordMid.X, Y: grab.Y}
+	tt.FingerDown(grab)
+	tt.FingerMove(drop)
+	tt.FingerUp(drop)
 	tt.Frame()
 
 	if buttonClicks != 0 {
@@ -164,4 +170,5 @@ func TestRichTextHandleNotStolenByAdjacentButton(t *testing.T) {
 	if after := client.Selection().Range; after == sel {
 		t.Fatalf("end handle drag did not update selection: stayed %+v", after)
 	}
+	assertNoUntracked(t, tt)
 }

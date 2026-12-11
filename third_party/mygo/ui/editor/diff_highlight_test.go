@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,9 +28,13 @@ func TestUnifiedTextFragmentsProjectUnchangedBaseTextAndKeepDeletions(t *testing
 
 func TestDiffPersistentHighlightsPaintBothSidesWithoutChangingSelection(t *testing.T) {
 	d := DiffState{Old: NewBuffer("old 国😀\r\n"), New: NewBuffer("new 国😀\r\n"), Layout: DiffUnified, TextSelection: true}
-	tester := ui.NewTester(func(c *ui.Context) { DiffView(c, &d).Fill() }, 400, 200)
+	tester := ui.NewTester(func() { DiffView(&d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 400, 200)
 	baseline := bytes.Clone(tester.Image().Pix)
-	d.TextHighlights = []DiffTextHighlight{{Side: DiffOld, Start: 4, End: len("old 国😀"), Color: ui.RGBA(233, 180, 38, .28)}, {Side: DiffNew, Start: 4, End: len("new 国😀"), Color: ui.RGBA(233, 180, 38, .28)}}
+	d.TextHighlights = []DiffTextHighlight{
+		{Side: DiffOld, Start: 4, End: len("old 国😀"), Color: style.RGBA(233, 180, 38, .28)},
+		{Side: DiffNew, Start: 4, End: len("new 国😀"), Color: style.RGBA(233, 180, 38, .28)},
+	}
+	d.Refresh()
 	tester.Frame()
 	if bytes.Equal(baseline, tester.Image().Pix) {
 		t.Fatal("persistent highlights did not paint")
@@ -45,8 +50,30 @@ func TestDiffPersistentHighlightsPaintBothSidesWithoutChangingSelection(t *testi
 	}
 	d.ClearTextSelection()
 	d.TextHighlights = nil
+	d.Refresh()
 	tester.Frame()
 	if !bytes.Equal(baseline, tester.Image().Pix) {
 		t.Fatal("removed highlights left painted content")
+	}
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+}
+
+func TestDiffOldOnlyHighlightRepaintsCachedRetainedRow(t *testing.T) {
+	d := DiffState{Old: NewBuffer("removed line\n"), New: NewBuffer("added line\n"), Layout: DiffUnified, TextSelection: true}
+	tester := ui.NewTester(func() { DiffView(&d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 400, 200)
+	baseline := bytes.Clone(tester.Image().Pix)
+	d.TextHighlights = []DiffTextHighlight{{Side: DiffOld, Start: 0, End: len("removed"), Color: style.RGBA(233, 180, 38, .45)}}
+	d.Refresh()
+	tester.Frame()
+	if bytes.Equal(baseline, tester.Image().Pix) {
+		t.Fatal("DiffOld-only highlight did not repaint cached deleted-block row")
+	}
+	d.TextHighlights = nil
+	d.Refresh()
+	tester.Frame()
+	if !bytes.Equal(baseline, tester.Image().Pix) {
+		t.Fatal("clearing DiffOld-only highlight did not repaint cached deleted-block row")
 	}
 }

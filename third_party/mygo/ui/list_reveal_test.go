@@ -6,11 +6,13 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 func TestListRevealDoesNotTreatEmptyRowsAsClippedContent(t *testing.T) {
 	for _, fromEnd := range []bool{false, true} {
-		hs := listHeights{n: 5, def: 20}
+		hs := rowHeights{n: 5, def: 20}
 		for i, height := range []float32{20, 0, 0, 20, 40} {
 			hs.set(i, height)
 		}
@@ -24,29 +26,28 @@ func TestListRevealDoesNotTreatEmptyRowsAsClippedContent(t *testing.T) {
 }
 
 func TestListRevealKeepsEmptyRowsScrollableDuringAnimation(t *testing.T) {
-	s := ListState{}
 	heights := []float32{20, 0, 0, 20, 40}
-	tester := NewTester(func(c *Context) {
-		List(c, &s, len(heights), func(i int) {
-			Column(c).Height(heights[i]).Children(func() {
+	items := NewSignalFunc(intRange(len(heights)), nil)
+	reveals := NewSignalFunc([]ListReveal(nil), nil)
+	var list *ListElement[int, int]
+	tester := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			Column().Style(style.Height(style.Length(heights[i]))).Children(func() {
 				if heights[i] > 0 {
-					Text(c, "row"+strconv.Itoa(i))
+					Text("row" + strconv.Itoa(i))
 				}
 			})
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).Reveals(reveals)
 	}, 300, 220)
-	// Fail before entering layout on the old implementation, which otherwise
-	// loops forever between rows 3 and 4 while covering the viewport upwards.
-	s.Reveals = []ListReveal{{First: 0, End: 5, Progress: .875}}
-	s.heights.reveals = s.Reveals
-	if got := s.heights.nextVisible(2, -1); got > 2 {
+	reveals.Set([]ListReveal{{First: 0, End: 5, Progress: .875}})
+	list.v.hs.reveals = reveals.Peek()
+	if got := list.v.hs.nextVisible(2, -1); got > 2 {
 		t.Fatalf("backward traversal moves forward to row %d", got)
 	}
 	for _, fromEnd := range []bool{false, true} {
-		s.Reveals[0].FromEnd = fromEnd
 		for _, progress := range []float32{.875, .5, 0, .25, 1} {
-			s.Reveals[0].Progress = progress
-			s.ScrollTo(4, End)
+			reveals.Set([]ListReveal{{First: 0, End: 5, Progress: progress, FromEnd: fromEnd}})
+			list.ScrollTo(4, style.End)
 			tester.Advance(20 * time.Millisecond)
 			if progress == 1 {
 				for _, name := range []string{"row0", "row3", "row4"} {
@@ -60,32 +61,34 @@ func TestListRevealKeepsEmptyRowsScrollableDuringAnimation(t *testing.T) {
 }
 
 func TestListTrailingRevealKeepsThePartialRowsBottomContent(t *testing.T) {
-	s := ListState{}
-	tester := NewTester(func(c *Context) {
-		List(c, &s, 2, func(i int) {
-			Column(c).Height(60).Children(func() {
-				Text(c, "head"+strconv.Itoa(i)).Height(20)
-				Box(c).Height(20)
-				Text(c, "tail"+strconv.Itoa(i)).Height(20)
+	items := NewSignalFunc(intRange(2), nil)
+	reveals := NewSignalFunc([]ListReveal(nil), nil)
+	var list *ListElement[int, int]
+	tester := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			Column().Style(style.Height(60)).Children(func() {
+				Text("head" + strconv.Itoa(i)).Style(style.Height(20))
+				Box().Style(style.Height(20))
+				Text("tail" + strconv.Itoa(i)).Style(style.Height(20))
 			})
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).Reveals(reveals)
 	}, 300, 220)
 	full, ok := tester.Find("tail1")
 	if !ok {
 		t.Fatal("missing native content before reveal")
 	}
-	s.Reveals = []ListReveal{{First: 0, End: 2, Progress: .5, MaxHeight: 100, FromEnd: true}}
+	reveals.Set([]ListReveal{{First: 0, End: 2, Progress: .5, MaxHeight: 100, FromEnd: true}})
 	for i := 0; i < 5; i++ {
 		tester.Frame()
 		clipped, ok := tester.Find("tail1")
 		if !ok || math.Abs(float64(clipped.Y-(full.Y-70))) > .5 {
-			t.Fatalf("leading clipping moves the wrong part of the row or accumulates on relayout: frame=%d full=%v clipped=%v natural=%v/%v visible=%v/%v offset=%v top=%v anchor=%d inset=%v", i, full, clipped, s.heights.naturalHeight(0), s.heights.naturalHeight(1), s.heights.height(0), s.heights.height(1), s.heights.revealOffset(1), s.heights.top(2, 0), s.anchor, s.inset)
+			t.Fatalf("leading clipping moves the wrong part of the row or accumulates on relayout: frame=%d full=%v clipped=%v natural=%v/%v visible=%v/%v offset=%v top=%v anchor=%d off=%v", i, full, clipped, list.v.hs.naturalHeight(0), list.v.hs.naturalHeight(1), list.v.hs.height(0), list.v.hs.height(1), list.v.hs.revealOffset(1), list.v.hs.top(2, 0), list.v.anchor, list.v.off)
 		}
 	}
 }
 
 func TestListRevealCanCollapseFromItsTrailingControl(t *testing.T) {
-	hs := listHeights{n: 102, def: 20, gap: 4}
+	hs := rowHeights{n: 102, def: 20, gap: 4}
 	hs.reveals = []ListReveal{{First: 1, End: 101, Progress: .5, MaxHeight: 200, FromEnd: true}}
 	if got := hs.top(101, 4); got != 124 {
 		t.Fatal("trailing reveal has the wrong total height", got)
@@ -105,7 +108,7 @@ func TestListRevealCanCollapseFromItsTrailingControl(t *testing.T) {
 }
 
 func TestListRevealCapsOnlyTheAnimatedPrefix(t *testing.T) {
-	hs := listHeights{n: 102, def: 20, gap: 4}
+	hs := rowHeights{n: 102, def: 20, gap: 4}
 	hs.reveals = []ListReveal{{First: 1, End: 101, Progress: .5, MaxHeight: 200}}
 	if got := hs.top(101, 4); got != 124 {
 		t.Fatal("following rows do not use the capped animated height", got)
@@ -133,46 +136,40 @@ func TestListRevealCapsOnlyTheAnimatedPrefix(t *testing.T) {
 }
 
 func TestListRevealCanReserveSpaceForALiftedRow(t *testing.T) {
-	state := ListState{}
 	source := Rect{X: 72, Y: 156, W: 100, H: 24}
-	ink := RGB(205, 30, 69)
-	sending := false
-	tester := NewTester(func(c *Context) {
-		state.Key = func(index int) any {
-			if sending && index == 1 {
-				return "sent"
-			}
-			if index == 0 {
-				return "history"
-			}
-			return "footer"
-		}
-		rows := 2
-		if sending {
-			rows++
-		}
-		List(c, &state, rows, func(index int) {
-			switch state.Key(index) {
+	ink := style.RGB(205, 30, 69)
+	items := NewSignalFunc([]string{"history", "footer"}, nil)
+	reveals := NewSignalFunc([]ListReveal(nil), nil)
+	tester := NewTester(func() {
+		List(items, func(s string) string { return s }, func(key string, _ ListRow) {
+			switch key {
 			case "history":
-				Box(c).Height(48)
+				Box().Style(style.Height(48))
 			case "sent":
-				Column(c).Height(60).Children(func() {
-					Box(c).Size(100, 24).Background(ink).Transition(ElementTransition{
-						From: &source, Position: true, Lift: true,
-						Duration: 480 * time.Millisecond, Ease: Linear,
-					})
+				Column().Style(style.Height(60)).Children(func() {
+					Box().Style(
+						style.Width(100),
+						style.Height(24),
+						style.Background(ink),
+						Animate(&Transition{
+							From:      &source,
+							Position:  true,
+							Lift:      true,
+							Animation: Animation{Duration: 480 * time.Millisecond, Ease: Linear},
+						}),
+					)
 				})
 			case "footer":
-				Text(c, "Footer").Height(24)
+				Text("Footer").Style(style.Height(24))
 			}
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).Reveals(reveals)
 	}, 260, 220)
 	footer, ok := tester.Find("Footer")
 	if !ok {
 		t.Fatal("missing the original footer")
 	}
-	sending = true
-	state.Reveals = []ListReveal{{First: 1, End: 2, Progress: 0, LayoutOnly: true}}
+	items.Set([]string{"history", "sent", "footer"})
+	reveals.Set([]ListReveal{{First: 1, End: 2, Progress: 0, LayoutOnly: true}})
 	tester.Frame()
 	r, g, b, _ := tester.Image().At(80, 164).RGBA()
 	if r>>8 != uint32(ink.R) || g>>8 != uint32(ink.G) || b>>8 != uint32(ink.B) {
@@ -185,43 +182,37 @@ func TestListRevealCanReserveSpaceForALiftedRow(t *testing.T) {
 }
 
 func TestListRevealCachesMeasuredHeightsAndRespectsMaxHeight(t *testing.T) {
-	state := ListState{}
-	expanded := false
-	progress := float32(0)
-	built := 0
 	const toolCount = 200
-	state.Key = func(i int) any {
-		if i == 0 {
-			return "heading"
+	makeItems := func(expanded bool) []string {
+		if !expanded {
+			return []string{"heading", "footer"}
 		}
-		if expanded && i >= 1 && i <= toolCount {
-			return "tool-" + strconv.Itoa(i-1)
+		out := make([]string, 0, toolCount+2)
+		out = append(out, "heading")
+		for i := range toolCount {
+			out = append(out, "tool-"+strconv.Itoa(i))
 		}
-		return "footer"
+		out = append(out, "footer")
+		return out
 	}
-	tester := NewTester(func(c *Context) {
-		n := 2
-		state.Reveals = nil
-		if expanded {
-			n += toolCount
-			if progress < 1 {
-				state.Reveals = []ListReveal{{First: 1, End: 1 + toolCount, Progress: progress, MaxHeight: 100}}
-			}
-		}
-		List(c, &state, n, func(i int) {
+	items := NewSignalFunc(makeItems(false), nil)
+	reveals := NewSignalFunc([]ListReveal(nil), nil)
+	built := 0
+	var list *ListElement[string, string]
+	tester := NewTester(func() {
+		list = List(items, func(k string) string { return k }, func(k string, _ ListRow) {
 			built++
-			switch state.Key(i) {
+			switch k {
 			case "heading":
-				Text(c, "Heading").Height(30)
+				Text("Heading").Style(style.Height(30))
 			case "footer":
-				Text(c, "Footer").Height(80)
+				Text("Footer").Style(style.Height(80))
 			default:
-				Text(c, "tool-"+strconv.Itoa(i-1)).Height(20)
+				Text(k).Style(style.Height(20))
 			}
-		}).Fill()
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).Reveals(reveals)
 	}, 320, 500)
 
-	// Start collapsed: row 1 is "footer" (height 80).
 	footerBefore, ok := tester.Find("Footer")
 	if !ok {
 		t.Fatal("missing collapsed footer")
@@ -229,22 +220,21 @@ func TestListRevealCachesMeasuredHeightsAndRespectsMaxHeight(t *testing.T) {
 
 	// Expand at progress 0: row 1 is now "tool-0" (height 20, different key from "footer").
 	// Pre-measurement must invalidate the stale key at row 1 and cap measurement to MaxHeight=100 (5 rows).
-	expanded = true
-	progress = 0
 	built = 0
+	items.Set(makeItems(true))
+	reveals.Set([]ListReveal{{First: 1, End: 1 + toolCount, Progress: 0, MaxHeight: 100}})
 	tester.Frame()
 	if built > 12 {
 		t.Fatalf("frame 1 pre-measured beyond MaxHeight cap: built=%d", built)
 	}
-	// Verify stale 80px height from "footer" was replaced by tool-0's 20px height.
-	if got := state.heights.naturalHeight(1); got != 20 {
+	if got := list.v.hs.naturalHeight(1); got != 20 {
 		t.Fatalf("stale height from previous key was not re-measured: got %v, want 20", got)
 	}
 
 	// Mid-reveal (progress 0.2 -> 20px visible = 1 tool row): already-measured hidden rows
-	// must NOT be rebuilt via buildLate or linked into the scene tree.
-	progress = 0.2
+	// must NOT be rebuilt or linked into the scene tree.
 	built = 0
+	reveals.Set([]ListReveal{{First: 1, End: 1 + toolCount, Progress: 0.2, MaxHeight: 100}})
 	tester.Frame()
 	if built > 8 {
 		t.Fatalf("cached reveal rebuilt hidden rows: built=%d", built)
@@ -261,10 +251,6 @@ func TestListRevealCachesMeasuredHeightsAndRespectsMaxHeight(t *testing.T) {
 func TestListKeepRowRevealWithinContent(t *testing.T) {
 	t.Run("glides-short-range-above-overlay", func(t *testing.T) {
 		for _, reduced := range []bool{false, true} {
-			var state ListState
-			state.FollowEnd = true
-			open := false
-			progress := float32(0)
 			const (
 				prefixCount = 14
 				childCount  = 4
@@ -272,58 +258,46 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 				bottomInset = float32(8)
 				overlayH    = float32(80)
 			)
-			totalRows := func() int {
-				n := prefixCount + 2 // prefix + heading + footer
+			makeItems := func(open bool) []string {
+				out := make([]string, 0, prefixCount+childCount+2)
+				for i := range prefixCount {
+					out = append(out, fmt.Sprintf("pre-%d", i))
+				}
+				out = append(out, "heading")
 				if open {
-					n += childCount
-				}
-				return n
-			}
-			state.Key = func(i int) any {
-				if i < prefixCount {
-					return fmt.Sprintf("pre-%d", i)
-				}
-				if i == prefixCount {
-					return "heading"
-				}
-				if open && i <= prefixCount+childCount {
-					return fmt.Sprintf("child-%d", i-prefixCount-1)
-				}
-				return "footer"
-			}
-			view := func(c *Context) {
-				state.Reveals = state.Reveals[:0]
-				if open && !reduced && progress < 1 {
-					state.Reveals = append(state.Reveals, ListReveal{
-						First:    prefixCount + 1,
-						End:      prefixCount + 1 + childCount,
-						Progress: progress,
-					})
-				}
-				List(c, &state, totalRows(), func(i int) {
-					switch {
-					case i < prefixCount:
-						Text(c, fmt.Sprintf("pre-%d", i)).Height(30)
-					case i == prefixCount:
-						Text(c, "heading").Height(24)
-					case open && i <= prefixCount+childCount:
-						Text(c, fmt.Sprintf("child-%d", i-prefixCount-1)).Height(24)
-					default:
-						Text(c, "footer").Height(24)
+					for i := range childCount {
+						out = append(out, fmt.Sprintf("child-%d", i))
 					}
-				}).Fill()
-				state.EndOverlay = Column(c).Absolute().Left(0).Right(0).Bottom(0).Height(overlayH)
+				}
+				out = append(out, "footer")
+				return out
 			}
-			tester := NewTester(view, 320, 400)
-			tester.SetPreferences(Preferences{ReduceMotion: reduced})
+			items := NewSignalFunc(makeItems(false), nil)
+			reveals := NewSignalFunc([]ListReveal(nil), nil)
+			var list *ListElement[string, string]
+			tester := NewTester(func() {
+				list = List(items, func(k string) string { return k }, func(k string, _ ListRow) {
+					switch {
+					case k == "heading" || k == "footer" || len(k) >= 6 && k[:6] == "child-":
+						Text(k).Style(style.Height(24))
+					default:
+						Text(k).Style(style.Height(30))
+					}
+				}).Style(style.Width(style.Fill), style.Height(style.Fill)).FollowEnd().Reveals(reveals)
+				dock := Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Length(overlayH)))
+				list.EndOverlay(dock)
+			}, 320, 400)
+			tester.SetReduceMotion(reduced)
 			tester.Frame()
 			before, ok := tester.Find("heading")
 			if !ok {
 				t.Fatal("missing heading before open")
 			}
-			open = true
-			progress = 0
-			state.KeepRowRevealWithinContent(
+			items.Set(makeItems(true))
+			if !reduced {
+				reveals.Set([]ListReveal{{First: prefixCount + 1, End: prefixCount + 1 + childCount, Progress: 0}})
+			}
+			list.KeepRowRevealWithinContent(
 				prefixCount, before.Y,
 				prefixCount+1, prefixCount+1+childCount,
 				topInset, bottomInset,
@@ -335,16 +309,14 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 				if math.Abs(float64(start.Y-before.Y)) > .5 {
 					t.Fatalf("reveal snapped on frame 0: before=%v start=%v", before.Y, start.Y)
 				}
-				progress = 0.5
+				reveals.Set([]ListReveal{{First: prefixCount + 1, End: prefixCount + 1 + childCount, Progress: 0.5}})
 				tester.Advance(80 * time.Millisecond)
-				tester.Frame()
 				mid, _ := tester.Find("heading")
 				if !(mid.Y < before.Y-10) {
 					t.Fatalf("heading did not glide upward mid-reveal: before=%v mid=%v", before.Y, mid.Y)
 				}
-				progress = 1
+				reveals.Set(nil)
 				tester.Advance(100 * time.Millisecond)
-				tester.Frame()
 			}
 			after, ok := tester.Find("heading")
 			lastChild, lastOK := tester.Find("child-3")
@@ -362,10 +334,6 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 	})
 
 	t.Run("clamps-long-range-at-top-inset-and-scroll-cancels-glide", func(t *testing.T) {
-		var state ListState
-		state.FollowEnd = true
-		open := false
-		progress := float32(0)
 		const (
 			prefixCount = 14
 			childCount  = 200
@@ -373,87 +341,77 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 			bottomInset = float32(8)
 			overlayH    = float32(80)
 		)
-		maxBuilt := 0
-		totalRows := func() int {
-			n := prefixCount + 2
+		makeItems := func(open bool) []string {
+			out := make([]string, 0, prefixCount+childCount+2)
+			for i := range prefixCount {
+				out = append(out, fmt.Sprintf("pre-%d", i))
+			}
+			out = append(out, "heading")
 			if open {
-				n += childCount
+				for i := range childCount {
+					out = append(out, fmt.Sprintf("child-%d", i))
+				}
 			}
-			return n
+			out = append(out, "footer")
+			return out
 		}
-		state.Key = func(i int) any {
-			if i < prefixCount {
-				return fmt.Sprintf("pre-%d", i)
-			}
-			if i == prefixCount {
-				return "heading"
-			}
-			if open && i <= prefixCount+childCount {
-				return fmt.Sprintf("child-%d", i-prefixCount-1)
-			}
-			return "footer"
-		}
-		view := func(c *Context) {
-			built := 0
-			state.Reveals = state.Reveals[:0]
-			if open && progress < 1 {
-				state.Reveals = append(state.Reveals, ListReveal{
-					First:     prefixCount + 1,
-					End:       prefixCount + 1 + childCount,
-					Progress:  progress,
-					MaxHeight: 400 - overlayH - topInset,
-				})
-			}
-			List(c, &state, totalRows(), func(i int) {
+		items := NewSignalFunc(makeItems(false), nil)
+		reveals := NewSignalFunc([]ListReveal(nil), nil)
+		built := 0
+		var list *ListElement[string, string]
+		tester := NewTester(func() {
+			list = List(items, func(k string) string { return k }, func(k string, _ ListRow) {
 				built++
-				if built > maxBuilt {
-					maxBuilt = built
-				}
 				switch {
-				case i < prefixCount:
-					Text(c, fmt.Sprintf("pre-%d", i)).Height(30)
-				case i == prefixCount:
-					Text(c, "heading").Height(24)
-				case open && i <= prefixCount+childCount:
-					Text(c, fmt.Sprintf("child-%d", i-prefixCount-1)).Height(24)
+				case k == "heading" || k == "footer" || len(k) >= 6 && k[:6] == "child-":
+					Text(k).Style(style.Height(24))
 				default:
-					Text(c, "footer").Height(24)
+					Text(k).Style(style.Height(30))
 				}
-			}).Fill()
-			state.EndOverlay = Column(c).Absolute().Left(0).Right(0).Bottom(0).Height(overlayH)
-		}
-		tester := NewTester(view, 320, 400)
+			}).Style(style.Width(style.Fill), style.Height(style.Fill)).FollowEnd().Reveals(reveals)
+			dock := Column().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Length(overlayH)))
+			list.EndOverlay(dock)
+		}, 320, 400)
 		tester.Frame()
 		before, _ := tester.Find("heading")
-		open = true
-		progress = 0
-		maxBuilt = 0
-		state.KeepRowRevealWithinContent(
+		built = 0
+		items.Set(makeItems(true))
+		reveals.Set([]ListReveal{{
+			First:     prefixCount + 1,
+			End:       prefixCount + 1 + childCount,
+			Progress:  0,
+			MaxHeight: 400 - overlayH - topInset,
+		}})
+		list.KeepRowRevealWithinContent(
 			prefixCount, before.Y,
 			prefixCount+1, prefixCount+1+childCount,
 			topInset, bottomInset,
 			Animation{Duration: 160 * time.Millisecond, Ease: Linear},
 		)
 		tester.Frame()
-		if maxBuilt >= 60 {
-			t.Fatalf("clamped reveal mounted offscreen rows: maxBuilt=%d", maxBuilt)
+		if built >= 60 {
+			t.Fatalf("clamped reveal mounted offscreen rows: built=%d", built)
 		}
-		progress = 1
+		reveals.Set(nil)
 		tester.Advance(200 * time.Millisecond)
-		tester.Frame()
 		after, ok := tester.Find("heading")
 		if !ok || math.Abs(float64(after.Y-topInset)) > 1 {
 			t.Fatalf("long reveal did not clamp heading to topInset=%v: after=%+v", topInset, after)
 		}
 
 		// User scrolling mid-glide releases the reveal anchor immediately.
-		open = false
-		state.ScrollToEnd()
+		items.Set(makeItems(false))
+		list.ScrollToEnd()
 		tester.Frame()
 		before2, _ := tester.Find("heading")
-		open = true
-		progress = 0.25
-		state.KeepRowRevealWithinContent(
+		items.Set(makeItems(true))
+		reveals.Set([]ListReveal{{
+			First:     prefixCount + 1,
+			End:       prefixCount + 1 + childCount,
+			Progress:  0.25,
+			MaxHeight: 400 - overlayH - topInset,
+		}})
+		list.KeepRowRevealWithinContent(
 			prefixCount, before2.Y,
 			prefixCount+1, prefixCount+1+childCount,
 			topInset, bottomInset,
@@ -461,16 +419,14 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 		)
 		tester.Frame()
 		tester.Advance(40 * time.Millisecond)
-		tester.Frame()
-		tester.Scroll(160, 200, 0, -30)
+		tester.Scroll(Point{160, 200}, 0, -30)
 		tester.Frame()
 		afterScroll, ok := tester.Find("heading")
 		if !ok {
 			t.Fatal("heading lost after manual scroll")
 		}
-		progress = 1
+		reveals.Set(nil)
 		tester.Advance(200 * time.Millisecond)
-		tester.Frame()
 		settled, ok := tester.Find("heading")
 		if !ok || math.Abs(float64(settled.Y-afterScroll.Y)) > 1 {
 			t.Fatalf("manual scroll did not cancel reveal glide: afterScroll=%+v settled=%+v", afterScroll, settled)
@@ -478,39 +434,47 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 	})
 
 	t.Run("keeps-stationary-when-range-already-fits", func(t *testing.T) {
-		var state ListState
-		open := false
-		progress := float32(0)
-		view := func(c *Context) {
-			count := 10
+		makeItems := func(open bool) []string {
+			out := make([]string, 0, 13)
+			for i := range 3 {
+				out = append(out, fmt.Sprintf("row-%d", i))
+			}
+			out = append(out, "heading")
 			if open {
-				count += 3
-			}
-			state.Reveals = state.Reveals[:0]
-			if open && progress < 1 {
-				state.Reveals = append(state.Reveals, ListReveal{First: 4, End: 7, Progress: progress})
-			}
-			List(c, &state, count, func(i int) {
-				switch {
-				case i == 3:
-					Text(c, "heading").Height(24)
-				case open && i >= 4 && i < 7:
-					Text(c, fmt.Sprintf("child-%d", i-4)).Height(24)
-				default:
-					Text(c, fmt.Sprintf("row-%d", i)).Height(30)
+				for i := range 3 {
+					out = append(out, fmt.Sprintf("child-%d", i))
 				}
-			}).Fill()
+			}
+			for i := 4; i < 10; i++ {
+				out = append(out, fmt.Sprintf("row-%d", i))
+			}
+			return out
 		}
-		tester := NewTester(view, 320, 500)
+		items := NewSignalFunc(makeItems(false), nil)
+		reveals := NewSignalFunc([]ListReveal(nil), nil)
+		var list *ListElement[string, string]
+		tester := NewTester(func() {
+			list = List(items, func(k string) string { return k }, func(k string, _ ListRow) {
+				switch {
+				case k == "heading" || len(k) >= 6 && k[:6] == "child-":
+					Text(k).Style(style.Height(24))
+				default:
+					Text(k).Style(style.Height(30))
+				}
+			}).Style(style.Width(style.Fill), style.Height(style.Fill)).Reveals(reveals)
+		}, 320, 500)
 		tester.Frame()
 		before, _ := tester.Find("heading")
-		open = true
-		progress = 0
-		state.KeepRowRevealWithinContent(3, before.Y, 4, 7, 48, 8, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
+		items.Set(makeItems(true))
+		reveals.Set([]ListReveal{{First: 4, End: 7, Progress: 0}})
+		list.KeepRowRevealWithinContent(3, before.Y, 4, 7, 48, 8, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
 		for _, p := range []float32{0, 0.5, 1} {
-			progress = p
+			if p < 1 {
+				reveals.Set([]ListReveal{{First: 4, End: 7, Progress: p}})
+			} else {
+				reveals.Set(nil)
+			}
 			tester.Advance(80 * time.Millisecond)
-			tester.Frame()
 			current, ok := tester.Find("heading")
 			if !ok || math.Abs(float64(current.Y-before.Y)) > .5 {
 				t.Fatalf("fitting range moved heading at p=%v: before=%+v current=%+v", p, before, current)
@@ -520,44 +484,36 @@ func TestListKeepRowRevealWithinContent(t *testing.T) {
 }
 
 func TestListAtEndWithHiddenTrailingReveal(t *testing.T) {
-	state := ListState{
-		FollowEnd: true,
-		Key:       func(i int) any { return i },
-	}
-	progress := float32(1)
 	const heading = 20
 	const total = 26
-	view := func(c *Context) {
-		if progress < 1 {
-			state.Reveals = []ListReveal{{First: heading + 1, End: total, Progress: progress}}
-		} else {
-			state.Reveals = nil
-		}
-		List(c, &state, total, func(i int) {
+	items := NewSignalFunc(intRange(total), nil)
+	reveals := NewSignalFunc([]ListReveal(nil), nil)
+	var list *ListElement[int, int]
+	tester := NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
 			switch {
 			case i == heading:
-				Text(c, "heading").Height(24)
+				Text("heading").Style(style.Height(24))
 			case i > heading:
-				Text(c, fmt.Sprintf("child-%d", i)).Height(36)
+				Text(fmt.Sprintf("child-%d", i)).Style(style.Height(36))
 			default:
-				Text(c, fmt.Sprintf("row-%d", i)).Height(40)
+				Text(fmt.Sprintf("row-%d", i)).Style(style.Height(40))
 			}
-		}).Fill()
-	}
-	tester := NewTester(view, 320, 400)
+		}).Style(style.Width(style.Fill), style.Height(style.Fill)).FollowEnd().Reveals(reveals)
+	}, 320, 400)
 	tester.Frame()
-	if !state.AtEnd() || !state.FollowingEnd() {
-		t.Fatalf("list did not start at end: atEnd=%t following=%t", state.AtEnd(), state.FollowingEnd())
+	if !list.AtEnd() || !list.FollowingEnd() {
+		t.Fatalf("list did not start at end: atEnd=%t following=%t", list.AtEnd(), list.FollowingEnd())
 	}
 	before, ok := tester.Find("heading")
 	if !ok {
 		t.Fatal("missing heading")
 	}
-	state.KeepRowWithinContent(heading, before.Y)
+	list.KeepRowWithinContent(heading, before.Y)
 	for _, p := range []float32{0.8, 0.5, 0.2, 0.05, 0} {
-		progress = p
+		reveals.Set([]ListReveal{{First: heading + 1, End: total, Progress: p}})
 		tester.Frame()
-		if !state.AtEnd() {
+		if !list.AtEnd() {
 			t.Fatalf("list reported AtEnd()=false while anchored at bottom with trailing hidden reveal p=%v", p)
 		}
 	}

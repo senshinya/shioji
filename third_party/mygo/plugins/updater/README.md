@@ -23,9 +23,7 @@ and "Check for Updates…" in the app's menu:
 }},
 ```
 
-Apps whose windows all show native UI use `native.Plugin` (package
-`github.com/egoist/mygo/plugins/updater/native`) instead: the same window
-drawn in native UI, with no webview.
+Its window is drawn in native UI, so it needs no webview.
 
 An app with its own native design system can use `NewWithWindow` instead.
 Its renderer consumes `Session.Current()` snapshots (including the source

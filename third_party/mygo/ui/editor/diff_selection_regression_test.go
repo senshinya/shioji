@@ -2,21 +2,26 @@ package editor
 
 import (
 	"bytes"
-	"github.com/egoist/mygo/ui"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestReadOnlyDiffDoesNotBlinkAnInsertionCaret(t *testing.T) {
 	d := DiffState{Old: NewBuffer("old\n"), New: NewBuffer("new\n"), Layout: DiffUnified, TextSelection: true}
-	tester := ui.NewTester(func(c *ui.Context) { DiffView(c, &d).Fill() }, 300, 160)
-	tester.ClickAt(90, 35)
+	tester := ui.NewTester(func() { DiffView(&d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 300, 160)
+	tester.ClickAt(ui.Point{X: 90, Y: 35})
 	tester.Advance(2 * time.Second)
 	first := bytes.Clone(tester.Image().Pix)
 	tester.Advance(blinkInterval)
 	if !bytes.Equal(first, tester.Image().Pix) {
 		t.Fatal("focused read-only Diff paints a blinking insertion caret")
+	}
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
 	}
 }
 
@@ -63,7 +68,7 @@ func TestExactSourcesRoundTripBothSidesAndUpdates(t *testing.T) {
 func TestPreciseDiffRestoringFragmentEndpointsDoesNotExpandCollapsedGap(t *testing.T) {
 	common := strings.Repeat("hidden context\n", 30)
 	d := DiffState{Old: NewBuffer("old first\n" + common + "old last\n"), New: NewBuffer("new first\n" + common + "new last\n"), Layout: DiffUnified, TextSelection: true}
-	tester := ui.NewTester(func(c *ui.Context) { DiffView(c, &d).Fill() }, 500, 300)
+	tester := ui.NewTester(func() { DiffView(&d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 500, 300)
 	d.SetTextSelection(DiffTextPoint{DiffNew, 0}, DiffTextPoint{DiffNew, d.New.Len() - 1})
 	selected, ok := d.SelectedText()
 	if !ok {
@@ -85,12 +90,15 @@ func TestPreciseDiffRestoringFragmentEndpointsDoesNotExpandCollapsedGap(t *testi
 	}
 }
 func TestPreciseDiffShiftDownMovesOneWrappedRow(t *testing.T) {
-	d := DiffState{Old: NewBuffer("old"), New: NewBuffer(strings.Repeat("word ", 40)), Layout: DiffUnified, TextSelection: true, Wrap: true, Font: ui.Font{Family: "Menlo", Size: 12}}
-	ui.NewTester(func(c *ui.Context) { DiffView(c, &d).Fill() }, 160, 300)
+	d := DiffState{Old: NewBuffer("old"), New: NewBuffer(strings.Repeat("word ", 40)), Layout: DiffUnified, TextSelection: true, Wrap: true, Font: Font{Family: "Menlo", Size: 12}}
+	tester := ui.NewTester(func() { DiffView(&d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 160, 300)
 	d.SetTextSelection(DiffTextPoint{DiffNew, 0}, DiffTextPoint{DiffNew, 0})
-	d.textSelectionInput(&d.eds[1], ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyDown, Mods: ui.Shift})
+	d.textSelectionInput(&d.eds[1], InputEvent{Kind: InputKeyDown, Key: ui.KeyDown, Mods: ui.Shift})
 	selection, ok := d.SelectedText()
 	if !ok || selection.Text == "" {
 		t.Fatal("Shift+Down leaves caret at beginning of wrapped line; no visual row selected")
+	}
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
 	}
 }

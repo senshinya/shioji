@@ -3,6 +3,7 @@ package assets
 import (
 	_ "embed"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,19 +41,19 @@ var (
 
 // HarnessBrandColor returns the native brand ink color for attention/active/unread
 // session icons. Antigravity uses AntigravityColor rendered with ui.Image instead.
-func HarnessBrandColor(icon string, dark bool) (ui.Color, bool) {
+func HarnessBrandColor(icon string, dark bool) (s.Color, bool) {
 	switch icon {
 	case "claude":
-		return ui.Hex("#D97757"), true
+		return s.Hex("#D97757"), true
 	case "openai":
 		if dark {
-			return ui.Hex("#FFFFFF"), true
+			return s.Hex("#FFFFFF"), true
 		}
-		return ui.Hex("#000000"), true
+		return s.Hex("#000000"), true
 	case "deepseek":
-		return ui.Hex("#4D6BFE"), true
+		return s.Hex("#4D6BFE"), true
 	default:
-		return ui.Color{}, false
+		return s.Color{}, false
 	}
 }
 

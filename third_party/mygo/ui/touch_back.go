@@ -1,245 +1,71 @@
 package ui
 
-import (
-	"math"
-	"time"
+import "github.com/egoist/mygo/internal/platform"
 
-	"github.com/egoist/mygo/internal/platform"
-)
-
-// Going back with a gesture, in a Router: iOS's swipe from the left edge,
-// which UIKit's stacks have and native UI draws for itself, and Android's
-// predictive back, which the system reports (platform.SurfaceBackGesture).
-// The page shown follows the finger off the page before it, which a finger
-// let go past half the way, or thrown, goes back to.
-
-// edgeReach is how far from the screen's left edge a finger starts going
-// back, in DIPs, as UIKit's edge pan.
-const edgeReach = 24
-
-// swipeThrow is the speed of a finger, in DIPs a second, at which it goes back
-// whatever how far it came.
-const swipeThrow = 500
-
-// noteBack has the frame's first Router take gestures while it can go back.
-func (r *Router) noteBack(c *context) {
-	// The system's stack takes its own gesture.
-	if r.CanGoBack() && r.Transition == TransitionAuto && !c.rt.preferences().ReduceMotion && !r.stackMoves {
-		c.rt.edgeBack = r
+func (f *fingers) touchBackPolicyEvent(ev platform.SurfaceEvent) bool {
+	policy := f.touchBackPolicy(float32(ev.X), float32(ev.Y))
+	if ev.BackPolicy != nil {
+		*ev.BackPolicy = policy
 	}
-}
-
-// peeking reports whether a gesture shows the page before: while it swipes,
-// and as it goes back to rest.
-func (r *Router) peeking(c *context) bool {
-	if r.settling {
-		c.AnimationFrame()
-	}
-	return r.swiping || r.settling
-}
-
-// startEdgeSwipe takes a finger that came from the left edge for going back,
-// on iOS: on Android, its edge swipe is the system's.
-func (rt *engine) startEdgeSwipe(t *touchPan) bool {
-	r := rt.edgeBack
-	if r == nil || t.x0 > edgeReach || overscrollKind != overscrollBounce || rt.layoutDir() {
-		return false
-	}
-	if t.longPressed || rt.touchBackPolicy(t.x0, t.y0) == platform.TouchBackClaimAll {
-		return false
-	}
-	if t.waiting {
-		t.waiting = false // it never pressed
-	} else {
-		rt.cancelPress()
-	}
-	t.edge = true
-	r.swiping, r.settling = true, false
-	return true
+	return policy != platform.TouchBackAllow
 }
 
 // touchBackPolicy reports how strongly a touch at content point x, y claims
 // horizontal gestures against the system's interactive back-navigation gesture.
 // It inspects current layout and touch state without mutating anything.
-func (rt *engine) touchBackPolicy(x, y float32) int {
+func (f *fingers) touchBackPolicy(x, y float32) int {
 	// Active or targeted text selection handles always claim the gesture,
 	// even when a handle sits near the left edge of the screen.
-	if rt.touchText.held != handleNone || rt.handleAt(x, y) != handleNone {
+	if f.tx.held != handleNone || f.handleAt(x, y) != handleNone {
 		return platform.TouchBackClaimAll
 	}
 	// An active long-press or drag already owns the finger.
-	if rt.touch.down && (rt.touch.longPressed || rt.touch.dragging) {
+	if f.t.down && (f.t.longPressed || f.e.gesture != nil) {
 		return platform.TouchBackClaimAll
 	}
+	e := f.e
 	policy := platform.TouchBackAllow
-	for _, id := range rt.hitChain(x, y) {
-		s := rt.states[id]
-		if s == nil || s.flags&flagDisabled != 0 {
+	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
+		n := e.n(id)
+		if n.kind == kindGroup || n.flags&flagDisabled != 0 {
 			continue
 		}
 		// Editable text inputs own horizontal drags for selection/caret editing.
-		if s.textClient != nil || s.flags&flagEditable != 0 {
+		if n.flags&flagTextInput != 0 {
 			return platform.TouchBackClaimAll
 		}
-		// Horizontal draggables and sliders own horizontal drags.
-		if s.flags&flagDraggable != 0 && (s.dragRec == nil || s.dragRec.axes == 0 || s.dragRec.axes&Horizontal != 0) {
-			return platform.TouchBackClaimAll
-		}
-		if s.flags&flagTrackPointer != 0 && s.w >= s.h {
-			return platform.TouchBackClaimAll
-		}
-		// Horizontally scrollable content (e.g. markdown tables, code blocks):
-		// once scrolled away from the leading edge (or overscrolling/flinging),
-		// dragging back left-to-right must scroll the container rather than pop
-		// the navigation stack, even from the left edge. At scrollX == 0, still
-		// claim non-edge horizontal drags so full-screen content pop (iOS 26+)
-		// does not steal table gestures while preserving standard left-edge back.
-		if s.flags&flagScrollX != 0 && s.contentW > float64(s.w) {
-			flingingX := rt.flinging.on && rt.flinging.target == id && rt.flinging.vx != 0
-			if s.scrollX > 0.5 || s.overRaw[0] != 0 || flingingX {
+		xe := e.ext[id]
+		if xe != nil {
+			// Horizontal draggables and sliders own horizontal drags.
+			if xe.touch != nil && xe.touch.drags&panX != 0 {
 				return platform.TouchBackClaimAll
 			}
-			if policy < platform.TouchBackClaimContent {
-				policy = platform.TouchBackClaimContent
+			if xe.onPointer != nil && (xe.touch == nil || xe.touch.drags == 0) && !f.isReadOnlySelectableNode(id, xe) && n.w >= n.h {
+				return platform.TouchBackClaimAll
+			}
+			// Horizontally scrollable content (e.g. markdown tables, code blocks):
+			// once scrolled away from the leading edge (or overscrolling/flinging),
+			// dragging back left-to-right must scroll the container rather than pop
+			// the navigation stack, even from the left edge. At scrollX == 0, still
+			// claim non-edge horizontal drags so full-screen content pop (iOS 26+)
+			// does not steal table gestures while preserving standard left-edge back.
+			if _, h := f.scrollsAlong(id); h {
+				overX := float32(0)
+				if o := f.overOf(id); o != nil {
+					overX = o.raw[0]
+				}
+				flingingX := f.fl.on && f.fl.target == id && f.fl.vx != 0
+				if xe.scrollX > 0.5 || overX != 0 || flingingX {
+					return platform.TouchBackClaimAll
+				}
+				if policy < platform.TouchBackClaimContent {
+					policy = platform.TouchBackClaimContent
+				}
 			}
 		}
 	}
-	if policy < platform.TouchBackWatch && rt.longPressTarget(x, y) != 0 {
+	if policy < platform.TouchBackWatch && f.longPressTarget(x, y) != 0 {
 		return platform.TouchBackWatch
 	}
 	return policy
-}
-
-// layoutDir reports whether the window lays out right to left, whose edge
-// swipe this does not take.
-func (rt *engine) layoutDir() bool { return rt.host.rightToLeft() }
-
-// moveEdgeSwipe follows the finger.
-func (rt *engine) moveEdgeSwipe(t *touchPan, x float32) {
-	r := rt.edgeBack
-	if r == nil {
-		return
-	}
-	w, _, _ := rt.host.size()
-	if w > 0 {
-		r.swipe = max(0, min((x-t.x0)/w, 1))
-	}
-	rt.swipeRouter = r
-	rt.requestFrame()
-}
-
-// endEdgeSwipe lets go at a speed to the right, in DIPs a second.
-func (rt *engine) endEdgeSwipe(speed float32) {
-	r := rt.swipeRouter
-	if r == nil {
-		r = rt.edgeBack
-	}
-	if r == nil {
-		return
-	}
-	rt.swipeRouter = nil
-	r.swiping = false
-	if r.swipe > 0.5 || speed > swipeThrow {
-		r.commitSwipe()
-		return
-	}
-	r.giveUpSwipe(rt)
-}
-
-// commitSwipe goes back, the slide going on from where the gesture left it.
-func (r *Router) commitSwipe() { r.Back() }
-
-// endSwipe ends a gesture as the history moves: the slide goes on from where
-// the gesture left the page.
-func (r *Router) endSwipe() {
-	if !r.swiping && !r.settling {
-		return
-	}
-	r.resume = r.swipe
-	r.swipe, r.swiping, r.settling = 0, false, false
-	if r.rt != nil && r.rt.swipeRouter == r {
-		r.rt.swipeRouter = nil
-	}
-}
-
-// giveUpSwipe sends the page back over the one before.
-func (r *Router) giveUpSwipe(rt *engine) {
-	r.swiping = false
-	r.settling = true
-	now := rt.now()
-	r.settle = channel{value: float64(r.swipe), target: float64(r.swipe), at: now}
-	headFor(&r.settle, 0, Animation{Duration: slideTime, Ease: EaseOut}, now)
-	rt.swipeRouter = r
-	rt.requestFrame()
-}
-
-// settleSwipe moves on what a gesture gave up.
-func (rt *engine) settleSwipe(now time.Time) {
-	r := rt.swipeRouter
-	if r == nil || !r.settling {
-		return
-	}
-	r.settle.advance(now)
-	r.swipe = float32(math.Max(r.settle.value, 0))
-	if !r.settle.moving && !r.settle.pending {
-		r.swipe, r.settling = 0, false
-		rt.swipeRouter = nil
-		rt.requestFrame()
-		return
-	}
-	rt.animating = true
-}
-
-// backGesture follows the system's gesture of going back. Letting go goes
-// back with the back key, which commits it (Router.keys); or it comes as
-// cancelled.
-func (rt *engine) backGesture(phase string, progress float32) {
-	r := rt.edgeBack
-	if rt.swipeRouter != nil {
-		r = rt.swipeRouter
-	}
-	if r == nil {
-		return
-	}
-	switch phase {
-	case "started":
-		// What is open takes back first (Escape): the page stays.
-		if rt.modal != 0 || rt.takesKey(0, KeyEscape) {
-			return
-		}
-		r.swiping, r.settling = true, false
-		r.swipe = 0
-		rt.swipeRouter = r
-	case "progress":
-		if !r.swiping {
-			return
-		}
-		// The system's progress follows the finger with a curve: the page
-		// goes part of the way, as the back gesture's preview does.
-		r.swipe = progress * 0.35
-	case "cancelled":
-		if r.swiping {
-			r.giveUpSwipe(rt)
-		}
-	}
-	rt.requestFrame()
-}
-
-// takesKey reports whether the frame's elements take a key.
-func (rt *engine) takesKey(mods Modifiers, key Key) bool {
-	_, found := routeKey(rt.nextRegs, rt.focusChain(), keyEvent{mods: mods, key: key})
-	return found
-}
-
-// tellBack tells the surface whether the frame takes the system's back: what
-// has a page to go back to, or takes its key or Escape, as what is open.
-func (rt *engine) tellBack() {
-	on := rt.edgeBack != nil || rt.modal != 0 || rt.takesKey(0, KeyBack) || rt.takesKey(0, KeyEscape)
-	if on == rt.backSent {
-		return
-	}
-	rt.backSent = on
-	if s := rt.touchSurfaceOf(); s != nil {
-		s.SetBackAvailable(on)
-	}
 }

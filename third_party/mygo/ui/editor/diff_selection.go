@@ -1,10 +1,12 @@
 package editor
 
 import (
-	"github.com/egoist/mygo/ui"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // DiffTextPoint identifies a byte in one original input (before CRLF
@@ -45,6 +47,27 @@ func (d *DiffState) selectionBuffer(side DiffSide) *Buffer {
 		return d.Old
 	}
 	return d.New
+}
+
+func (d *DiffState) selectionColor() style.Color {
+	t := ui.LightTheme()
+	if d.c != nil {
+		t = ui.Untrack(d.c.Theme)
+	}
+	if ed := &d.eds[1]; ed.theme != nil && ed.uiTheme == t && ed.themeOpt == d.Theme {
+		return ed.theme.Selection
+	}
+	return d.Theme.resolve(t).Selection
+}
+
+func (ed *editor) windowBounds() ui.Rect {
+	if ed.root.Valid() {
+		r := ed.root.LayoutBounds()
+		if r.W > 0 || r.H > 0 {
+			return r
+		}
+	}
+	return ed.r
 }
 
 type diffSourceMap struct {
@@ -108,21 +131,43 @@ func (d *DiffState) SetTextSelectionFragments(parts []DiffTextFragment) bool {
 		fragments = append(fragments, part)
 	}
 	first, last := fragments[0], fragments[len(fragments)-1]
-	d.setTextSelection(DiffTextPoint{first.Side, first.Start}, DiffTextPoint{last.Side, last.End})
-	d.textSelection.fragments, d.textSelection.computed = fragments, true
+	d.textSelection = diffTextSelectionState{
+		fragments:  fragments,
+		computed:   true,
+		anchor:     DiffTextPoint{first.Side, first.Start},
+		head:       DiffTextPoint{last.Side, last.End},
+		active:     true,
+		old:        d.Old,
+		new:        d.New,
+		oldVersion: d.Old.Version(),
+		newVersion: d.New.Version(),
+	}
+	d.textSelGen++
+	d.update()
 	return true
 }
 func (d *DiffState) setTextSelection(anchor, head DiffTextPoint) {
 	d.textSelection = diffTextSelectionState{anchor: anchor, head: head, active: true, old: d.Old, new: d.New, oldVersion: d.Old.Version(), newVersion: d.New.Version()}
+	d.textSelGen++
+	d.update()
 }
-func (d *DiffState) ClearTextSelection() { d.textSelection = diffTextSelectionState{} }
+func (d *DiffState) clearTextSelection() {
+	if d.textSelection.active || len(d.textSelection.fragments) > 0 {
+		d.textSelGen++
+	}
+	d.textSelection = diffTextSelectionState{}
+}
+func (d *DiffState) ClearTextSelection() {
+	d.clearTextSelection()
+	d.update()
+}
 func (d *DiffState) textSelectionValid() bool {
 	s := &d.textSelection
 	if !s.active {
 		return false
 	}
 	if s.old != d.Old || s.new != d.New || s.oldVersion != d.Old.Version() || s.newVersion != d.New.Version() {
-		d.ClearTextSelection()
+		d.clearTextSelection()
 		return false
 	}
 	return true
@@ -240,7 +285,7 @@ func (d *DiffState) copyTextSelection() bool {
 	if !ok {
 		return false
 	}
-	d.editorOf(DiffNew).services.WriteClipboard(selection.Text)
+	d.editorOf(DiffNew).writeClipboard(selection.Text)
 	return true
 }
 func (d *DiffState) selectionPoint(ed *editor, x, y float32) (DiffTextPoint, bool) {
@@ -251,17 +296,15 @@ func (d *DiffState) selectionPoint(ed *editor, x, y float32) (DiffTextPoint, boo
 			return DiffTextPoint{}, false
 		}
 		view := &d.oldView
-		top := r.Y
-		for line := block.from; line < block.to; line++ {
-			layout := view.line(line)
-			height := float32(len(layout.rows)) * view.lineHeight
-			if y < top+height || line == block.to-1 {
-				row := min(max(0, int((y-top)/view.lineHeight)), len(layout.rows)-1)
-				display := view.dispAt(layout, &layout.rows[row], cx)
-				return DiffTextPoint{DiffOld, layout.start + layout.fromDisp(display)}, true
-			}
-			top += height + d.annotationHeight(DiffOld, line)
+		if block.hunk >= len(d.deletedTops) || len(d.deletedTops[block.hunk]) == 0 {
+			return DiffTextPoint{}, false
 		}
+		line := d.deletedLineAt(block, float64(y-r.Y))
+		lineTop := r.Y + float32(d.deletedTops[block.hunk][line-block.from])
+		layout := view.line(line)
+		row := min(max(0, int((y-lineTop)/view.lineHeight)), len(layout.rows)-1)
+		display := view.dispAt(layout, &layout.rows[row], cx)
+		return DiffTextPoint{DiffOld, layout.start + layout.fromDisp(display)}, true
 	}
 	return DiffTextPoint{DiffNew, ed.offsetAt(cx, cy)}, true
 }
@@ -278,14 +321,15 @@ func (d *DiffState) fragmentBounds(fs []DiffTextFragment) ui.Rect {
 	if ed.view.lineHeight <= 0 {
 		return ui.Rect{}
 	}
+	eb := ed.windowBounds()
 	offset := max(f.Start, f.End-1)
 	if f.Side == DiffNew {
 		r, ok := ed.caretRect(offset)
 		if !ok {
 			return ui.Rect{}
 		}
-		r.X += ed.r.X + ed.textX - ed.scrollX
-		r.Y += ed.r.Y - float32(ed.scrollY)
+		r.X += eb.X + ed.textX - ed.scrollX
+		r.Y += eb.Y - float32(ed.scrollY)
 		return r
 	}
 	view := &d.oldView
@@ -293,27 +337,31 @@ func (d *DiffState) fragmentBounds(fs []DiffTextFragment) ui.Rect {
 	layout := view.line(line)
 	disp := layout.toDisp(offset-layout.start, true)
 	row := layout.rowOf(disp, false)
-	for i := range ed.view.heights.blocks {
-		b := &ed.view.heights.blocks[i]
-		if b.kind != blockDeleted || line < b.from || line >= b.to {
+	if _, ok := d.model.newLineOf(line); ok {
+		return ui.Rect{}
+	}
+	h := &ed.view.heights
+	n := d.shownLines(ed.view.text, false)
+	for i, hk := range d.model.hunks {
+		if line < hk.A0 || line >= hk.A1 {
 			continue
 		}
-		above, below := ed.view.heights.blocksOf(b.line)
-		geom := ed.view.heights.geometry(b.line)
-		top, blocks := geom.top, above
-		if b.below {
-			top, blocks = geom.below, below
+		at, below := deletedAt(hk.B0, n)
+		var blk block
+		top, ok := blockTop(h, at, below, func(b *block) bool {
+			blk = *b
+			return b.kind == blockDeleted && b.hunk == i
+		})
+		if !ok || line < blk.from || line >= blk.to || blk.hunk >= len(d.deletedTops) || line-blk.from >= len(d.deletedTops[blk.hunk]) {
+			return ui.Rect{}
 		}
-		for _, item := range blocks {
-			if item.kind == b.kind && item.from == b.from && item.to == b.to {
-				break
-			}
-			top += float64(item.height)
+		top += d.deletedTops[blk.hunk][line-blk.from]
+		return ui.Rect{
+			X: eb.X + ed.textX - ed.scrollX + view.xOf(layout, &layout.rows[row], disp),
+			Y: eb.Y + float32(top-ed.scrollY) + float32(row)*view.lineHeight,
+			W: 2,
+			H: view.lineHeight,
 		}
-		for l := b.from; l < line; l++ {
-			top += float64(len(view.line(l).rows))*float64(view.lineHeight) + float64(d.annotationHeight(DiffOld, l))
-		}
-		return ui.Rect{X: ed.r.X + ed.textX - ed.scrollX + view.xOf(layout, &layout.rows[row], disp), Y: ed.r.Y + float32(top-ed.scrollY) + float32(row)*view.lineHeight, W: 2, H: view.lineHeight}
 	}
 	return ui.Rect{}
 }
@@ -323,9 +371,9 @@ func (d *DiffState) notifyTextSelection() {
 		d.OnTextSelection(selection)
 	}
 }
-func (d *DiffState) textSelectionInput(ed *editor, ev ui.InputEvent) bool {
+func (d *DiffState) textSelectionInput(ed *editor, ev InputEvent) bool {
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case InputPointerDown:
 		if ev.Button != 0 || ed.regionAt(ev.X, ev.Y) != regionText {
 			return false
 		}
@@ -348,15 +396,21 @@ func (d *DiffState) textSelectionInput(ed *editor, ev ui.InputEvent) bool {
 			}
 			a, z := wordAt(view.text, point.Offset, ed.wordChars())
 			d.textSelection.anchor.Offset, d.textSelection.head.Offset = a, z
+			d.textSelection.computed = false
+			d.textSelGen++
+			d.update()
 		}
 		if ev.Clicks >= 3 {
 			snap := d.selectionBuffer(point.Side).Snapshot()
 			line := snap.LineOf(point.Offset)
 			d.textSelection.anchor.Offset, d.textSelection.head.Offset = snap.LineStart(line), snap.LineEnd(line)
+			d.textSelection.computed = false
+			d.textSelGen++
+			d.update()
 		}
 		d.notifyTextSelection()
 		return true
-	case ui.InputPointerMove:
+	case InputPointerMove:
 		if !d.textSelection.dragging {
 			return false
 		}
@@ -366,17 +420,20 @@ func (d *DiffState) textSelectionInput(ed *editor, ev ui.InputEvent) bool {
 		if point, ok := d.selectionPoint(ed, ev.X, ev.Y); ok {
 			d.textSelection.head = point
 			d.textSelection.computed = false
+			d.textSelGen++
+			d.update()
 		}
 		d.notifyTextSelection()
 		return true
-	case ui.InputPointerUp:
+	case InputPointerUp:
 		if !d.textSelection.dragging {
 			return false
 		}
 		d.textSelection.dragging = false
+		d.update()
 		d.notifyTextSelection()
 		return true
-	case ui.InputCommand:
+	case InputCommand:
 		if ev.Text == "selectAll" {
 			d.selectAllText()
 			return true
@@ -384,7 +441,7 @@ func (d *DiffState) textSelectionInput(ed *editor, ev ui.InputEvent) bool {
 		if ev.Text == "copy" {
 			return d.copyTextSelection()
 		}
-	case ui.InputKeyDown:
+	case InputKeyDown:
 		if ev.Mods&ui.Cmd != 0 && ev.Key == ui.KeyA {
 			d.selectAllText()
 			return true
@@ -468,6 +525,8 @@ func (d *DiffState) textSelectionInput(ed *editor, ev ui.InputEvent) bool {
 			}
 			d.textSelection.head = point
 			d.textSelection.computed = false
+			d.textSelGen++
+			d.update()
 			d.notifyTextSelection()
 			return true
 		}
@@ -478,10 +537,11 @@ func (d *DiffState) textSelectionInput(ed *editor, ev ui.InputEvent) bool {
 func (d *DiffState) TextSelectionScrollTarget() (float64, bool) {
 	selection, ok := d.SelectedText()
 	ed := &d.eds[1]
-	if !ok || selection.Bounds.H <= 0 || ed.r.H <= 0 {
+	eb := ed.windowBounds()
+	if !ok || selection.Bounds.H <= 0 || eb.H <= 0 {
 		return 0, false
 	}
-	target := ed.scrollY + float64(selection.Bounds.Y-ed.r.Y-ed.r.H*.4)
+	target := ed.scrollY + float64(selection.Bounds.Y-eb.Y-eb.H*.4)
 	return min(max(0, target), ed.scrollMax()), true
 }
 
@@ -493,13 +553,14 @@ func (d *DiffState) TextFragmentScrollTarget(part DiffTextFragment) (float64, bo
 	part.Start, part.End = source.normalizedOffset(part.Start), source.normalizedOffset(part.End)
 	bounds := d.fragmentBounds([]DiffTextFragment{part})
 	ed := &d.eds[1]
-	if bounds.H <= 0 || ed.r.H <= 0 {
+	eb := ed.windowBounds()
+	if bounds.H <= 0 || eb.H <= 0 {
 		return 0, false
 	}
-	if bounds.Y >= ed.r.Y && bounds.Y+bounds.H <= ed.r.Y+ed.r.H {
+	if bounds.Y >= eb.Y && bounds.Y+bounds.H <= eb.Y+eb.H {
 		return ed.scrollY, true
 	}
-	target := ed.scrollY + float64(bounds.Y-ed.r.Y-ed.r.H*.4)
+	target := ed.scrollY + float64(bounds.Y-eb.Y-eb.H*.4)
 	return min(max(0, target), ed.scrollMax()), true
 }
 

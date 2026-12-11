@@ -21,4 +21,3 @@ func darwinHelperCommand(pid int, target, bundle, work string) *exec.Cmd {
 func runDarwinUpdateHelper(args []string) error {
 	return errors.New("mygo: update helper is only supported on macOS")
 }
-

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -13,37 +14,45 @@ var exportCSVIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/s
 
 // tableState keeps a table's column widths, which only grow while the
 // table is being written, so that its columns do not jump as its cells
-// fill.
+// fill, and the widths of its cells' text, by the cells' rows.
 type tableState struct {
-	widths     []float32
-	seen       bool
-	copiedAt   time.Time
-	exportedAt time.Time
-	scroll     ui.ScrollState
-	scrollKey  [2]int
+	widths *ui.Signal[[]float32]
+	aligns []parser.Align
+	cells  map[*blockRow]cellWidth
+	// buf is where a sync measures the widths.
+	buf []float32
+	// chromeAlpha fades the table chrome (borders, header background, actions)
+	// when a paragraph turns into a table without dipping already-visible text.
+	chromeAlpha *ui.Signal[float32]
+	// open hides the action toolbar while the table is still streaming open.
+	open     *ui.Signal[bool]
+	copied   *ui.Signal[bool]
+	exported *ui.Signal[bool]
+	scroll   *ui.ScrollState
 }
 
-func (st *viewState) tableMatrix(i int, base spanStyle, cols int) [][]string {
-	d := st.doc
-	var rows [][]string
-	for r := i + 1; r < d.Block(i).Next; r = d.Block(r).Next {
-		row := make([]string, 0, cols)
-		k := 0
-		for cell := r + 1; cell < d.Block(r).Next; cell = d.Block(cell).Next {
-			if k >= cols {
-				break
+// cellWidth is the width of a cell's text as it was at a revision.
+type cellWidth struct {
+	doc   *parser.Document
+	rev   uint32
+	end   int
+	width float32
+}
+
+func tableMatrix(r *blockRow) [][]string {
+	rowList := r.kids.Peek()
+	rows := make([][]string, 0, len(rowList))
+	for _, row := range rowList {
+		cellList := row.kids.Peek()
+		vals := make([]string, 0, len(cellList))
+		for _, cell := range cellList {
+			text := ""
+			if cell.plain != nil {
+				text = strings.TrimSpace(cell.plain.Peek())
 			}
-			p := st.para(cell, base)
-			var sb strings.Builder
-			for _, pc := range p.pieces {
-				for _, sp := range pc.spans {
-					sb.WriteString(sp.Text)
-				}
-			}
-			row = append(row, strings.TrimSpace(sb.String()))
-			k++
+			vals = append(vals, text)
 		}
-		rows = append(rows, row)
+		rows = append(rows, vals)
 	}
 	return rows
 }
@@ -87,201 +96,277 @@ func formatTableCSV(rows [][]string) string {
 	return sb.String()
 }
 
-// table builds a table: rows of cells as wide as their column's widest,
-// up to Theme.TableMaxColumn, which wrap beyond, scrolling sideways when
-// wider than the view.
-func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
+// syncTable makes a table's rows and cells follow it, and its columns'
+// widths their cells': as wide as their widest, up to
+// Theme.TableMaxColumn, beyond which they wrap.
+func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 	d := st.doc
 	th := &st.th
-	b := d.Block(i)
-	if st.tables == nil {
-		st.tables = map[int]*tableState{}
-	}
-	ts := st.tables[b.Start]
+	b := d.Block(j)
+	ts := r.tab
 	if ts == nil {
-		ts = &tableState{}
-		st.tables[b.Start] = ts
+		ts = &tableState{
+			widths:      ui.NewSignalFunc[[]float32](nil, slices.Equal),
+			cells:       map[*blockRow]cellWidth{},
+			chromeAlpha: ui.NewSignal(float32(1)),
+			open:        ui.NewSignal(false),
+			copied:      ui.NewSignal(false),
+			exported:    ui.NewSignal(false),
+			scroll:      ui.NewScrollState(),
+		}
+		r.tab = ts
 	}
-	ts.seen = true
+	chromeAlpha := st.blockEntrance(r, b)
+	ts.chromeAlpha.Set(chromeAlpha)
+	ts.open.Set(b.Open && d.Streaming())
+	ts.aligns = b.Align
 	cols := len(b.Align)
-	padX, padY := th.em(th.TableCellPadding[0]), th.em(th.TableCellPadding[1])
+	padX := th.em(th.TableCellPadding[0])
 	maxW := th.em(th.TableMaxColumn)
-	// The widths of the columns, from their cells' text.
-	widths := make([]float32, cols)
+	// The widths are measured in the table's buffer, and become the
+	// columns' only as they change.
+	widths := slices.Grow(ts.buf[:0], cols)[:cols]
+	clear(widths)
 	if b.Open {
-		copy(widths, ts.widths)
+		copy(widths, ts.widths.Peek())
 	}
-	for r := i + 1; r < d.Block(i).Next; r = d.Block(r).Next {
-		row := d.Block(r)
-		k := 0
-		for cell := r + 1; cell < d.Block(r).Next; cell = d.Block(cell).Next {
-			if k >= cols {
-				break
+	ts.buf = widths
+	rows := st.kidsOf(r)
+	for k := j + 1; k < b.Next; k = d.Block(k).Next {
+		row := st.rowOf(r, k)
+		if row.number == nil {
+			row.number = ui.NewSignal(0)
+		}
+		row.number.Set(rows.n)
+		rb := d.Block(k)
+		rowChrome := chromeAlpha
+		if !rb.Header && st.fade != nil {
+			if a := st.fade(rb.Start); a < 1 {
+				rowChrome *= a
 			}
-			s := base
-			if row.Header {
-				s.weight = th.StrongWeight
+		}
+		row.alpha.Set(rowChrome)
+		s := base
+		if rb.Header {
+			s.weight = th.StrongWeight
+		}
+		cells := st.kidsOf(row)
+		for cell := k + 1; cell < rb.Next && cells.n < cols; cell = d.Block(cell).Next {
+			cr := st.rowOf(row, cell)
+			if cr.number == nil {
+				cr.number, cr.plain = ui.NewSignal(0), ui.NewSignal("")
 			}
-			p := st.para(cell, s)
-			if !p.measured {
-				p.width, p.measured = 0, true
-				for _, pc := range p.pieces {
-					pw, _ := c.MeasureText(0, pc.spans...)
-					p.width += pw
-				}
+			cr.number.Set(cells.n)
+			built := st.syncPara(cr, cell, s)
+			cb := d.Block(cell)
+			cw, ok := ts.cells[cr]
+			if !ok || cw.doc != d || built && (cw.rev != cb.Revision() || cw.end != cb.End || cb.Healed() || !cr.para.fading) {
+				// As wide as what the cell shows: its spans, code in its
+				// own font, and its objects.
+				cw = cellWidth{d, cb.Revision(), cb.End, st.measure(&cr.para, s)}
+				ts.cells[cr] = cw
 			}
-			widths[k] = max(widths[k], min(p.width, maxW)+2*padX+1)
-			k++
+			k := cells.n
+			widths[k] = max(widths[k], min(cw.width, maxW)+2*padX+1)
+			cells.add(cr)
+		}
+		st.setKids(row, &cells)
+		rows.add(row)
+	}
+	st.setKids(r, &rows)
+	for cr := range ts.cells {
+		if cr.pass != st.pass {
+			delete(ts.cells, cr)
 		}
 	}
-	ts.widths = append(ts.widths[:0], widths...)
-	chromeAlpha := st.blockEntrance(b)
-	tableBorder := th.TableBorder.Alpha(chromeAlpha)
-	tableHeader := th.TableHeader.Alpha(chromeAlpha)
+	if !slices.Equal(widths, ts.widths.Peek()) {
+		ts.widths.Set(slices.Clone(widths))
+	}
+}
 
-	wrapper := ui.Column(c).AlignSelf(ui.Start).MaxWidthPercent(100).Gap(3)
-	return wrapper.Children(func() {
-		if !b.Open || !d.Streaming() {
-			copied := !ts.copiedAt.IsZero() && c.Now().Sub(ts.copiedAt) < 1500*time.Millisecond
-			exported := !ts.exportedAt.IsZero() && c.Now().Sub(ts.exportedAt) < 1500*time.Millisecond
-			ui.Row(c).Justify(ui.End).AlignItems(ui.Center).Gap(2).Opacity(chromeAlpha).Children(func() {
-				copyTip := "复制表格"
-				if copied {
-					copyTip = "已复制表格"
+// measure returns the width of paragraph p in base style s, on one line.
+func (st *viewState) measure(p *para, s spanStyle) float32 {
+	th := &st.th
+	spans := p.spans
+	if len(p.objects) > 0 {
+		// An object is as wide as it draws.
+		spans = slices.Clone(spans)
+		for _, pc := range p.pieces {
+			if pc.obj > 0 {
+				spans[pc.end-1].ObjectWidth = p.objects[pc.obj-1].w
+			}
+		}
+	}
+	l := st.c.ShapeRichText(spans, style.Of(style.Font(th.Font), style.FontSize(th.FontSize), style.FontWeight(s.weight)), 0)
+	return l.Width
+}
+
+// table makes a table: action toolbar above completed tables, rows of cells as
+// wide as their columns, scrolling sideways when wider than the view.
+func (st *viewState) table(r *blockRow) {
+	c := st.c
+	th := &st.th
+	ts := r.tab
+	padX, padY := th.em(th.TableCellPadding[0]), th.em(th.TableCellPadding[1])
+	border := th.TableBorder
+
+	var cancelCopy, cancelExport func()
+	ui.OnCleanup(func() {
+		if cancelCopy != nil {
+			cancelCopy()
+		}
+		if cancelExport != nil {
+			cancelExport()
+		}
+	})
+
+	wrapper := ui.Column().Style(style.AlignSelf(style.Start), style.MaxWidth(style.Percent(100)), style.Gap(3))
+	wrapper.Children(func() {
+		ui.Show(func() bool { return !ts.open.Get() }, func() {
+			ui.Row().Style(style.Dynamic(func() style.Attr {
+				s := style.Of(style.Justify(style.End), style.Align(style.Center), style.Gap(2))
+				if a := ts.chromeAlpha.Get(); a < 1 {
+					s = style.Of(s, style.Opacity(a))
 				}
-				copyBtn := ui.ButtonBase(c.Key("table-copy")).Size(28, 28).Radius(6).Label("复制表格").Tooltip(copyTip)
-				if copyBtn.Hovered() {
-					copyBtn.Background(th.Text.Alpha(0.08))
-				}
+				return s
+			})).Children(func() {
+				copyBtn := ui.Row().Style(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center),
+					style.Radius(6), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(th.Text.Alpha(0.08)))).
+					Role(ui.RoleButton).Label("复制表格").Tooltip(func() string {
+					if ts.copied.Get() {
+						return "已复制表格"
+					}
+					return "复制表格"
+				}).Focusable()
+				copyBtn.OnClick(func() {
+					c.WriteClipboard(formatTableTSV(tableMatrix(r)))
+					ts.copied.Set(true)
+					if cancelCopy != nil {
+						cancelCopy()
+					}
+					cancelCopy = c.After(1500*time.Millisecond, func() { ts.copied.Set(false) })
+				})
 				copyBtn.Children(func() {
-					icon, ink := copyIcon, th.Muted
-					if copied {
-						icon, ink = checkIcon, c.Theme().Success
-					}
-					ui.Icon(c, icon).Size(15, 15).TextColor(ink)
+					ui.Show(ts.copied, func() {
+						ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Success))
+					}, func() {
+						ui.Icon(copyIcon).Style(style.Width(15), style.Height(15), style.TextColor(th.Muted))
+					})
 				})
-				if copyBtn.Clicked() {
-					c.WriteClipboard(formatTableTSV(st.tableMatrix(i, base, cols)))
-					ts.copiedAt = c.Now()
-					c.After(1500 * time.Millisecond)
-				}
 
-				exportTip := "导出 CSV"
-				if exported {
-					exportTip = "已导出 CSV"
-				}
-				exportBtn := ui.ButtonBase(c.Key("table-export")).Size(28, 28).Radius(6).Label("导出 CSV").Tooltip(exportTip)
-				if exportBtn.Hovered() {
-					exportBtn.Background(th.Text.Alpha(0.08))
-				}
-				exportBtn.Children(func() {
-					icon, ink := exportCSVIcon, th.Muted
-					if exported {
-						icon, ink = checkIcon, c.Theme().Success
+				exportBtn := ui.Row().Style(style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center),
+					style.Radius(6), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(th.Text.Alpha(0.08)))).
+					Role(ui.RoleButton).Label("导出 CSV").Tooltip(func() string {
+					if ts.exported.Get() {
+						return "已导出 CSV"
 					}
-					ui.Icon(c, icon).Size(15, 15).TextColor(ink)
-				})
-				if exportBtn.Clicked() {
-					csvText := formatTableCSV(st.tableMatrix(i, base, cols))
+					return "导出 CSV"
+				}).Focusable()
+				exportBtn.OnClick(func() {
+					csvText := formatTableCSV(tableMatrix(r))
 					if st.o.TableExportCSV != nil {
 						st.o.TableExportCSV(csvText)
 					} else {
 						c.WriteClipboard(csvText)
 					}
-					ts.exportedAt = c.Now()
-					c.After(1500 * time.Millisecond)
-				}
-			})
-		}
-		scroll := ui.ScrollHorizontal(c).TrackScroll(&ts.scroll).AlignSelf(ui.Stretch)
-		firstDec := len(st.decorated)
-		scroll.Children(func() {
-			grid := ui.Column(c).Border(1, tableBorder).Radius(th.em(0.3)).Clip().Shrink(0).Role(ui.RoleTable)
-			grid.Children(func() {
-				n := 0
-				for r := i + 1; r < d.Block(i).Next; r = d.Block(r).Next {
-					row := d.Block(r)
-					rowEl := ui.Row(c).Role(ui.RoleRow).AlignItems(ui.Stretch)
-					rowChrome := chromeAlpha
-					if !row.Header && st.fade != nil {
-						if a := st.fade(row.Start); a < 1 {
-							rowChrome *= a
-						}
+					ts.exported.Set(true)
+					if cancelExport != nil {
+						cancelExport()
 					}
-					rowBorder := th.TableBorder.Alpha(rowChrome)
-					if row.Header {
-						rowEl.Background(tableHeader)
-					} else if n%2 == 1 && th.TableStripe.A > 0 {
-						rowEl.Background(th.TableStripe.Alpha(rowChrome))
-					}
-					if n > 0 {
-						rowEl.BorderWidth(1, 0, 0, 0).BorderColor(rowBorder)
-					}
-					header := row.Header
-					rowEl.Children(func() {
-						k := 0
-						for cell := r + 1; cell < d.Block(r).Next; cell = d.Block(cell).Next {
-							if k >= cols {
-								break
-							}
-							s := base
-							role := ui.RoleCell
-							if header {
-								s.weight = th.StrongWeight
-								role = ui.RoleColumnHeader
-							}
-							box := ui.Column(c).Width(widths[k]).Padding(padY, padX).Role(role)
-							if k > 0 {
-								box.BorderWidth(0, 0, 0, 1).BorderColor(rowBorder)
-							}
-							align := ui.Start
-							switch b.Align[k] {
-							case parser.AlignCenter:
-								align = ui.Center
-							case parser.AlignRight:
-								align = ui.End
-							}
-							box.Children(func() { st.paragraph(c, cell, s).TextAlign(align) })
-							k++
-						}
+					cancelExport = c.After(1500*time.Millisecond, func() { ts.exported.Set(false) })
+				})
+				exportBtn.Children(func() {
+					ui.Show(ts.exported, func() {
+						ui.Icon(checkIcon).Style(style.Width(15), style.Height(15), style.TextColor(style.Palette.Success))
+					}, func() {
+						ui.Icon(exportCSVIcon).Style(style.Width(15), style.Height(15), style.TextColor(th.Muted))
 					})
-					n++
-				}
+				})
 			})
 		})
-		if st.o.DecorateRange == nil {
-			ts.scrollKey = [2]int{}
-		} else if len(st.decorated) > firstDec {
-			key := [2]int{st.o.DecorateRange.Start, st.o.DecorateRange.End}
-			if ts.scrollKey != key {
-				decs := slices.Clone(st.decorated[firstDec:])
-				scroll.DrawOver(func(p *ui.Painter, _ ui.Rect) {
-					if ts.scrollKey == key {
-						return
-					}
-					viewport := ts.scroll.Bounds(c)
-					if viewport.W <= 0 {
-						return
-					}
-					for _, dr := range decs {
-						if rects := c.Resolve(*dr.handle).TextRangeRects(dr.start, dr.end); len(rects) > 0 {
-							r := rects[0]
-							ts.scrollKey = key
-							delta := float32(0)
-							if r.X < viewport.X+8 {
-								delta = r.X - viewport.X - 8
-							} else if r.X+r.W > viewport.X+viewport.W-8 {
-								delta = r.X + r.W - viewport.X - viewport.W + 8
-							}
-							if delta != 0 {
-								ts.scroll.X = max(0, min(ts.scroll.MaxX, ts.scroll.X+delta))
-								p.AnimationFrame()
-							}
-							return
+
+		scroll := ui.Column().Style(style.Overflow(style.ScrollX), style.Align(style.Start), style.AlignSelf(style.Stretch), style.MinWidth(0)).TrackScroll(ts.scroll)
+		scroll.Children(func() {
+			grid := ui.Column().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.BorderWidth(1), style.BorderColor(border.Alpha(ts.chromeAlpha.Get())),
+					style.Radius(th.em(0.3)), style.Overflow(style.Clip), style.NoShrink(true))
+			})).Role(ui.RoleTable)
+			grid.Children(func() {
+				ui.For(r.kids, rowKey, func(row *blockRow) {
+					header := row.key.header
+					el := ui.Row().Role(ui.RoleRow).Style(style.Dynamic(func() style.Attr {
+						a := row.alpha.Get()
+						s := style.Align(style.Stretch)
+						if header {
+							s = style.Of(s, style.Background(th.TableHeader.Alpha(ts.chromeAlpha.Get())))
+						} else if row.number.Get()%2 == 1 && th.TableStripe.IsSet() {
+							// Every other row after the header.
+							s = style.Of(s, style.Background(th.TableStripe.Alpha(a)))
 						}
-					}
+						return s
+					}))
+					el.Draw(func(p *ui.Painter, b ui.Rect) {
+						if row.number.Peek() > 0 {
+							p.Fill(ui.Rect{X: b.X, Y: b.Y, W: b.W, H: 1}, border.Alpha(row.alpha.Peek()), 0)
+						}
+					})
+					ui.Watch(row.alpha.Get, func(float32, float32) { el.Repaint() })
+					el.Children(func() {
+						ui.For(row.kids, rowKey, func(cell *blockRow) {
+							role := ui.RoleCell
+							if header {
+								role = ui.RoleColumnHeader
+							}
+							box := ui.Column().Role(role).Style(style.Dynamic(func() style.Attr {
+								k := cell.number.Get()
+								s := style.Of(style.Padding(padY, padX), style.NoShrink(true))
+								if w := ts.widths.Get(); k < len(w) {
+									s = style.Of(s, style.Width(w[k]))
+								}
+								return s
+							}))
+							box.Label(cell.plain)
+							box.Draw(func(p *ui.Painter, b ui.Rect) {
+								if cell.number.Peek() > 0 {
+									p.Fill(ui.Rect{X: b.X, Y: b.Y, W: 1, H: b.H}, border.Alpha(row.alpha.Peek()), 0)
+								}
+							})
+							ui.Watch(row.alpha.Get, func(float32, float32) { box.Repaint() })
+							box.Children(func() {
+								align := style.Start
+								if k := cell.number.Peek(); k < len(ts.aligns) {
+									switch ts.aligns[k] {
+									case parser.AlignCenter:
+										align = style.Center
+									case parser.AlignRight:
+										align = style.End
+									}
+								}
+								s := style.TextAlign(align)
+								if header {
+									s = style.Of(s, style.FontWeight(th.StrongWeight))
+								}
+								st.text(cell, s)
+							})
+						})
+					})
 				})
-			}
-		}
+			})
+		})
 	})
+}
+
+// spansText returns the text of spans.
+func spansText(spans []ui.Span) string {
+	n := 0
+	for _, s := range spans {
+		n += len(s.Text)
+	}
+	b := make([]byte, 0, n)
+	for _, s := range spans {
+		b = append(b, s.Text...)
+	}
+	return string(b)
 }

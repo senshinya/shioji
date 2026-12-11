@@ -20,7 +20,7 @@ type ListReveal struct {
 	LayoutOnly bool
 }
 
-func (hs *listHeights) revealedHeight(r ListReveal, gap float64) float64 {
+func (hs *rowHeights) revealedHeight(r ListReveal, gap float64) float64 {
 	height := hs.naturalTop(r.End, gap) - hs.naturalTop(r.First, gap)
 	if r.MaxHeight > 0 && r.Progress < 1 {
 		height = min(height, float64(r.MaxHeight))
@@ -28,7 +28,7 @@ func (hs *listHeights) revealedHeight(r ListReveal, gap float64) float64 {
 	return height * float64(max(0, min(1, r.Progress)))
 }
 
-func (hs *listHeights) top(i int, gap float64) float64 {
+func (hs *rowHeights) top(i int, gap float64) float64 {
 	position := hs.naturalTop(i, gap)
 	y := position
 	for _, r := range hs.reveals {
@@ -46,7 +46,7 @@ func (hs *listHeights) top(i int, gap float64) float64 {
 	return y
 }
 
-func (hs *listHeights) height(i int) float64 {
+func (hs *rowHeights) height(i int) float64 {
 	height := hs.naturalHeight(i)
 	for _, r := range hs.reveals {
 		if i < r.First {
@@ -66,7 +66,7 @@ func (hs *listHeights) height(i int) float64 {
 }
 
 // The partially exposed leading row keeps its bottom content, not its top.
-func (hs *listHeights) revealOffset(i int) float64 {
+func (hs *rowHeights) revealOffset(i int) float64 {
 	for _, r := range hs.reveals {
 		if i < r.First {
 			break
@@ -79,7 +79,7 @@ func (hs *listHeights) revealOffset(i int) float64 {
 	return 0
 }
 
-func (hs *listHeights) revealClips(i int) bool {
+func (hs *rowHeights) revealClips(i int) bool {
 	for _, r := range hs.reveals {
 		if i < r.First {
 			break
@@ -91,7 +91,7 @@ func (hs *listHeights) revealClips(i int) bool {
 	return false
 }
 
-func (hs *listHeights) step(i int, gap float64) float64 {
+func (hs *rowHeights) step(i int, gap float64) float64 {
 	if len(hs.reveals) == 0 {
 		return hs.naturalHeight(i) + gap
 	}
@@ -99,7 +99,7 @@ func (hs *listHeights) step(i int, gap float64) float64 {
 }
 
 // Skip hidden rows rather than mounting a zero-height prefix or suffix.
-func (hs *listHeights) nextVisible(i, direction int) int {
+func (hs *rowHeights) nextVisible(i, direction int) int {
 	// An empty row is not a clipped prefix or suffix. Searching the reveal's
 	// boundary for it can move against direction and trap layout in a cycle.
 	if hs.naturalHeight(i) == 0 {

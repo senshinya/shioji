@@ -3,25 +3,86 @@ package markdown
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// imageEntry is an image loading or loaded.
+// imageEntry is an image loading or loaded, and the views showing it,
+// which follow it. set tells that SetImage gave it, which a load still
+// running doesn't replace.
 type imageEntry struct {
-	mu   sync.Mutex
-	src  ui.ImageSource
-	err  error
-	done bool
+	mu    sync.Mutex
+	src   ui.ImageSource
+	done  bool
+	set   bool
+	next  int
+	views map[int]func(ui.ImageSource)
+}
+
+// tell has the views showing e show src. Call it without e.mu held.
+func (e *imageEntry) tell(src ui.ImageSource) {
+	e.mu.Lock()
+	views := make([]func(ui.ImageSource), 0, len(e.views))
+	for _, v := range e.views {
+		views = append(views, v)
+	}
+	e.mu.Unlock()
+	for _, v := range views {
+		v(src)
+	}
+}
+
+// SetImage gives the views that share o the image at url, decoded by the
+// app, as one it fetched with its own authorization or keeps in a cache
+// of its own: a view made after shows it at once, even without
+// LoadImage, and one showing it or waiting for it shows it next. A load
+// LoadImage started for url doesn't replace it when it ends. A nil src
+// forgets the image, so that views made after load it again with
+// LoadImage. An empty url does nothing. Safe from any goroutine.
+func (o *Options) SetImage(url string, src ui.ImageSource) {
+	if url == "" {
+		return
+	}
+	if src == nil {
+		o.images.Delete(url)
+		return
+	}
+	v, loaded := o.images.LoadOrStore(url, &imageEntry{src: src, done: true, set: true})
+	if !loaded {
+		return
+	}
+	e := v.(*imageEntry)
+	e.mu.Lock()
+	e.src, e.done, e.set = src, true, true
+	e.mu.Unlock()
+	e.tell(src)
+}
+
+// imageRef is an image of a paragraph of images or a prose paragraph.
+type imageRef struct {
+	index            int
+	dest, alt, title string
+	pending          bool
+}
+
+func hasCompletedImages(in []parser.Inline) bool {
+	for _, image := range in {
+		if image.Kind == parser.Image && !image.Pending && image.Dest != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // FileImages returns a LoadImage for the files of directory dir, which
-// paths without a scheme are relative to: PNG, JPEG, GIF, WebP, BMP and
-// SVG. Other addresses do not load.
+// paths without a scheme are relative to: PNG, JPEG, GIF and SVG. Other
+// addresses do not load.
 func FileImages(dir string) func(url string) (ui.ImageSource, error) {
 	return func(url string) (ui.ImageSource, error) {
 		if strings.Contains(url, "://") || strings.HasPrefix(url, "data:") {
@@ -42,102 +103,163 @@ func FileImages(dir string) func(url string) (ui.ImageSource, error) {
 	}
 }
 
-// image returns the image at url once loaded, starting to load it the
-// first time.
-func (st *viewState) image(c *ui.Context, url string) ui.ImageSource {
+// syncImages makes the images of a paragraph follow it. When completedOnly is
+// true (prose-embedded gallery), only completed images with a destination are
+// included.
+func (st *viewState) syncImages(r *blockRow, j int, completedOnly bool) {
+	in := st.doc.Inlines(j)
+	var refs []imageRef
+	for k := 0; k < len(in); k++ {
+		n := &in[k]
+		if n.Kind != parser.Image {
+			continue
+		}
+		if completedOnly && (n.Pending || n.Dest == "") {
+			continue
+		}
+		refs = append(refs, imageRef{index: len(refs), dest: n.Dest, alt: parser.PlainText(in[k+1 : n.Next]), title: n.Title, pending: n.Pending})
+	}
+	if r.imgs == nil {
+		r.imgs = ui.NewSignalFunc(refs, slices.Equal)
+		return
+	}
+	r.imgs.Set(refs)
+}
+
+// image returns a signal of the image at url, nil until it loaded,
+// loading it the first time.
+func (st *viewState) image(c *ui.Context, url string) ui.Reader[ui.ImageSource] {
 	o := st.o
-	if o.LoadImage == nil || url == "" {
-		return nil
+	if url == "" {
+		return ui.NewSignal[ui.ImageSource](nil)
 	}
-	v, loaded := o.images.LoadOrStore(url, &imageEntry{})
-	e := v.(*imageEntry)
+	v, loaded := o.images.Load(url)
 	if !loaded {
-		load, services := o.LoadImage, c.Services()
-		go func() {
-			src, err := load(url)
-			e.mu.Lock()
-			e.src, e.err, e.done = src, err, true
-			e.mu.Unlock()
-			services.Invalidate()
-		}()
+		if o.LoadImage == nil {
+			return ui.NewSignal[ui.ImageSource](nil)
+		}
+		v, loaded = o.images.LoadOrStore(url, &imageEntry{})
 	}
+	e := v.(*imageEntry)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.src
-}
-
-func hasCompletedImages(in []parser.Inline) bool {
-	for _, image := range in {
-		if image.Kind == parser.Image && !image.Pending && image.Dest != "" {
-			return true
-		}
+	out := ui.NewSignal(e.src)
+	alive := true
+	if e.views == nil {
+		e.views = map[int]func(ui.ImageSource){}
 	}
-	return false
+	id := e.next
+	e.next++
+	e.views[id] = func(src ui.ImageSource) {
+		c.Post(func() {
+			if alive {
+				out.Set(src)
+			}
+		})
+	}
+	ui.OnCleanup(func() {
+		alive = false
+		e.mu.Lock()
+		delete(e.views, id)
+		e.mu.Unlock()
+	})
+	if !loaded {
+		load := o.LoadImage
+		go func() {
+			src, _ := load(url)
+			e.mu.Lock()
+			if e.set {
+				// SetImage gave it meanwhile.
+				e.mu.Unlock()
+				return
+			}
+			e.src, e.done = src, true
+			e.mu.Unlock()
+			e.tell(src)
+		}()
+	}
+	return out
 }
 
-// images builds a paragraph of images alone: each as large as it is, at
-// most as wide as the view, its description showing until it loads.
-func (st *viewState) images(c *ui.Context, i int) ui.Element {
+// images makes a paragraph of images alone or a prose-embedded image gallery:
+// each as large as it is, at most as wide as the view, its description showing
+// until it loads.
+func (st *viewState) images(c *ui.Context, r *blockRow) {
 	th := &st.th
-	in := st.doc.Inlines(i)
-	row := ui.Row(c).Wrap().Gap(th.em(0.5)).AlignSelf(ui.Stretch)
-	return row.Children(func() {
-		for k := 0; k < len(in); k++ {
-			n := &in[k]
-			if n.Kind != parser.Image {
-				continue
+	label := l10n.In(c.Locale()).Image()
+	ui.Row().Style(style.Wrap(true), style.Gap(th.em(0.5)), style.AlignSelf(style.Stretch)).Children(func() {
+		ui.For(r.imgs, func(ref imageRef) imageRef { return ref }, func(ref imageRef) {
+			if st.o.Image != nil && !ref.pending && ref.dest != "" {
+				ui.Column().Style(style.MaxWidth(style.Percent(100))).Children(func() {
+					st.o.Image(ref.dest, ref.alt)
+				})
+				return
 			}
-			alt := parser.PlainText(in[k+1 : n.Next])
-			if st.o.Image != nil && !n.Pending && n.Dest != "" {
-				ui.Column(c.Key(k)).MaxWidthPercent(100).Children(func() { st.o.Image(c, n.Dest, alt) })
-				continue
+			var src ui.Reader[ui.ImageSource]
+			if !ref.pending {
+				src = st.image(c, ref.dest)
 			}
-			src := st.image(c, n.Dest)
-			// A Link is an inline text container; images need a box button.
 			build := func() {
-				if src == nil || n.Pending {
-					label := alt
-					if label == "" {
-						label = l10n.In(c.Locale()).Image()
-					}
-					ph := ui.Row(c).Padding(th.em(0.5), th.em(0.75)).Radius(th.em(0.3)).Background(th.CodeBackground)
-					ph.Role(ui.RoleImage).Label(alt)
-					ph.Children(func() {
-						text := ui.Text(c, label).TextColor(th.Muted).FontSize(th.em(0.875))
-						if st.o.OnLink != nil && !n.Pending && n.Dest != "" {
-							text.Underline()
+				ui.Show(func() bool { return src != nil && src.Get() != nil }, func() {
+					// It follows the image SetImage gives in its place.
+					shown := func() ui.ImageSource {
+						if v := src.Get(); v != nil {
+							return v
 						}
+						return src.Peek()
+					}
+					img := ui.Image(shown).Fit(ui.Contain)
+					img.Style(style.MaxWidth(style.Percent(100)), style.Radius(th.em(0.3)), style.Dynamic(func() style.Attr {
+						if w, h := imageSize(shown()); w > 0 && h > 0 {
+							// Narrowed to the view, it keeps its shape: its
+							// height follows its width, as CSS's height: auto.
+							return style.Of(style.Height(style.Auto), style.AspectRatio(w/h))
+						}
+						return style.Of()
+					})).Label(ref.alt)
+					if ref.title != "" {
+						img.Tooltip(ref.title)
+					}
+				}, func() {
+					text := ref.alt
+					if text == "" {
+						text = label
+					}
+					ui.Row().Style(style.Padding(th.em(0.5), th.em(0.75)), style.Radius(th.em(0.3)), style.Background(th.CodeBackground)).
+						Role(ui.RoleImage).Label(ref.alt).Children(func() {
+						ts := style.Of(style.TextColor(th.Muted), style.FontSize(th.em(0.875)))
+						if st.o.OnLink != nil && !ref.pending && ref.dest != "" {
+							ts = style.Of(ts, style.Underline(true))
+						}
+						ui.Text(text).Style(ts)
 					})
-					return
-				}
-				img := ui.Image(c, src).Radius(th.em(0.3)).MaxWidthPercent(100).Label(alt)
-				var w, h float32
-				switch s := src.(type) {
-				case *ui.Bitmap:
-					iw, ih := s.Size()
-					w, h = float32(iw), float32(ih)
-				case *ui.SVG:
-					w, h = s.Size()
-				}
-				if w > 0 && h > 0 {
-					img.AspectRatio(w / h)
-				}
-				if n.Title != "" {
-					img.Tooltip(n.Title)
-				}
+				})
 			}
 			if st.o.OnLink == nil {
 				build()
-				continue
+				return
 			}
-			button := ui.ButtonBase(c).Padding(0).MaxWidthPercent(100).Label(alt).Tooltip(n.Dest).Disabled(n.Pending || n.Dest == "")
-			button.Children(build)
-			if button.Clicked() {
-				st.o.OnLink(n.Dest)
+			disabled := ref.pending || ref.dest == ""
+			btn := ui.Row().Style(style.MaxWidth(style.Percent(100)),
+				opt(!disabled, style.Cursor(style.CursorPointer))).
+				Role(ui.RoleButton).Label(ref.alt).Tooltip(ref.dest).Focusable().Disabled(disabled)
+			btn.OnClick(func() { st.o.OnLink(ref.dest) })
+			if !disabled && st.o.LinkMenu != nil {
+				btn.ContextMenu(func(m *ui.Menu) { st.o.LinkMenu(m, ref.dest) })
 			}
-			if !n.Pending && n.Dest != "" && st.o.LinkContextMenu != nil {
-				button.ContextMenu(func(menu *ui.Menu) { st.o.LinkContextMenu(menu, n.Dest) })
-			}
-		}
+			btn.Children(build)
+		})
 	})
+}
+
+// imageSize returns the size of an image's picture, 0 when not known.
+func imageSize(src ui.ImageSource) (w, h float32) {
+	switch s := src.(type) {
+	case *ui.Bitmap:
+		iw, ih := s.Size()
+		return float32(iw), float32(ih)
+	case *ui.SVG:
+		return s.Size()
+	}
+	return 0, 0
 }

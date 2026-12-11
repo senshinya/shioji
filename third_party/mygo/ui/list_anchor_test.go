@@ -3,44 +3,51 @@ package ui
 import "testing"
 
 func TestListAnchorModes(t *testing.T) {
-	var s ListState
-	if s.anchored() {
+	items := NewSignalFunc([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, nil)
+	var list *ListElement[int, int]
+	NewTester(func() {
+		list = List(items, func(i int) int { return i }, func(i int, _ ListRow) {
+			Box()
+		})
+	}, 200, 200)
+	v := list.v
+	if v.anchored() {
 		t.Fatal("new list has an anchor")
 	}
-	s.KeepRow(3, 40)
-	if !s.anchored() || s.animatedAnchor() || s.sentAnchor() {
+	list.KeepRow(3, 40)
+	if !v.anchored() || v.animatedAnchor() || v.sentAnchor() {
 		t.Fatal("fixed reading anchor")
 	}
-	s.ScrollToRow(9, 80, Animation{})
-	if !s.animatedAnchor() || s.sentAnchor() || !s.anchorPending() {
+	list.ScrollToRow(9, 80, Animation{})
+	if !v.animatedAnchor() || v.sentAnchor() || !v.anchorPending() {
 		t.Fatal("pending reading glide")
 	}
-	s.beginAnchor()
-	if s.anchorPending() || !s.animatedAnchor() {
+	v.beginAnchor()
+	if v.anchorPending() || !v.animatedAnchor() {
 		t.Fatal("reading glide lost its mode")
 	}
-	s.AnchorRow(10, 100, Animation{})
-	if !s.sentAnchor() || !s.anchorPending() {
+	list.AnchorRow(10, 100, Animation{})
+	if !v.sentAnchor() || !v.anchorPending() {
 		t.Fatal("pending sent anchor")
 	}
-	s.beginAnchor()
-	if s.anchorPending() || !s.sentAnchor() {
+	v.beginAnchor()
+	if v.anchorPending() || !v.sentAnchor() {
 		t.Fatal("sent anchor lost its mode")
 	}
-	s.AnchorRow(11, 120)
-	if !s.sentAnchor() || s.anchorPending() || s.pinGlide.value != 120 || s.pinGlide.moving {
+	list.AnchorRow(11, 120)
+	if !v.sentAnchor() || v.anchorPending() || v.pinGlide.value[0] != 120 || v.pinGlide.moving {
 		t.Fatal("settled row adoption starts another glide")
 	}
-	s.KeepRowRevealWithinContent(12, 240, 13, 18, 56, 8, Animation{})
-	if !s.revealAnchor() || !s.animatedAnchor() || !s.anchorPending() || s.sentAnchor() {
+	list.KeepRowRevealWithinContent(12, 240, 13, 18, 56, 8, Animation{})
+	if !v.revealAnchor() || !v.animatedAnchor() || !v.anchorPending() || v.sentAnchor() {
 		t.Fatal("pending reveal anchor")
 	}
-	s.beginAnchor()
-	if s.anchorPending() || !s.revealAnchor() || !s.animatedAnchor() {
+	v.beginAnchor()
+	if v.anchorPending() || !v.revealAnchor() || !v.animatedAnchor() {
 		t.Fatal("reveal anchor lost its mode")
 	}
-	s.ReleaseRow()
-	if s.anchored() {
+	list.ReleaseRow()
+	if v.anchored() {
 		t.Fatal("released anchor remains active")
 	}
 }

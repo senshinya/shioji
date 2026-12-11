@@ -5,160 +5,177 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
 func TestTouchOnlyConsumesTapsInsideDeceleratingList(t *testing.T) {
 	var inside, outside int
-	state := &ListState{}
-	tester := NewTester(func(c *Context) {
-		Column(c).Fill().Children(func() {
-			List(c, state, 60, func(index int) {
-				ButtonBase(c.Key(index)).FillWidth().Height(44).OnClick(func() { inside++ })
-			}).Grow(1).MinHeight(0)
-			ButtonBase(c.Key("outside")).FillWidth().Height(44).OnClick(func() { outside++ })
+	items := make([]int, 60)
+	for i := range items {
+		items[i] = i
+	}
+	tester := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			List(items, func(i int) int { return i }, func(index int, _ ListRow) {
+				ButtonBase().Style(style.Width(style.Fill), style.Height(44)).OnClick(func() { inside++ })
+			}).Style(style.Grow(1), style.MinHeight(0))
+			ButtonBase().Key("outside").Style(style.Width(style.Fill), style.Height(44)).OnClick(func() { outside++ })
 		})
 	}, 240, 200)
-	target, _ := tester.rt.panTarget(60, 20, Vertical)
+	tester.e.enableTouch()
+	f := tester.e.touch.(*fingers)
+	target, _ := f.panTarget(60, 20, panY)
 	if target == 0 {
 		t.Fatal("fixture has no scrollable list")
 	}
 	startFling := func() {
-		tester.rt.flinging = fling{on: true, target: target, x: 60, y: 20, vy: 200, at: tester.now}
+		f.fl = fling{on: true, target: target, x: 60, y: 20, vy: 200, at: tester.now}
 	}
 	startFling()
-	tester.FingerDown(60, 20)
-	tester.FingerUp(60, 20)
-	if inside != 0 || tester.rt.flinging.on {
+	tester.FingerDown(Point{60, 20})
+	tester.FingerUp(Point{60, 20})
+	if inside != 0 || f.fl.on {
 		t.Fatal("tap on moving list should stop it without activating its row")
 	}
 	startFling()
-	tester.FingerDown(60, 177)
-	tester.FingerUp(60, 177)
-	if outside != 1 || tester.rt.flinging.on {
-		t.Fatalf("tap on a separate control should activate it and stop the list: taps=%d fling=%v", outside, tester.rt.flinging.on)
+	tester.FingerDown(Point{60, 177})
+	tester.FingerUp(Point{60, 177})
+	if outside != 1 || f.fl.on {
+		t.Fatalf("tap on a separate control should activate it and stop the list: taps=%d fling=%v", outside, f.fl.on)
 	}
 }
 
 func TestTouchCanContinueDraggingDeceleratingList(t *testing.T) {
-	list := &ListState{}
-	tester := NewTester(func(c *Context) {
-		List(c, list, 60, func(index int) {
-			Box(c.Key(index)).FillWidth().Height(44)
-		}).Fill()
+	items := make([]int, 60)
+	for i := range items {
+		items[i] = i
+	}
+	tester := NewTester(func() {
+		List(items, func(i int) int { return i }, func(index int, _ ListRow) {
+			Box().Style(style.Width(style.Fill), style.Height(44))
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 240, 260)
-	target, _ := tester.rt.panTarget(60, 170, Vertical)
+	tester.e.enableTouch()
+	f := tester.e.touch.(*fingers)
+	target, _ := f.panTarget(60, 170, panY)
 	if target == 0 {
 		t.Fatal("fixture has no scrollable list")
 	}
-	tester.rt.flinging = fling{on: true, target: target, x: 60, y: 170, vy: 600, at: tester.now}
-	tester.FingerDown(60, 170)
-	tester.FingerMove(60, 150)
-	tester.FingerMove(60, 70)
-	if got := tester.rt.states[target].scrollY; got < 70 {
-		t.Fatalf("second swipe stopped moving after catching the list: offset %.1f", got)
+	f.fl = fling{on: true, target: target, x: 60, y: 170, vy: 600, at: tester.now}
+	tester.FingerDown(Point{60, 170})
+	tester.FingerMove(Point{60, 150})
+	tester.FingerMove(Point{60, 70})
+	off, _, _ := tester.e.ext[target].virt.bar()
+	if off < 70 {
+		t.Fatalf("second swipe stopped moving after catching the list: offset %.1f", off)
 	}
-	tester.FingerUp(60, 70)
+	tester.FingerUp(Point{60, 70})
 }
 
 func TestTouchKeepsFlingAndBounceWhenEventsAreDeliveredTogether(t *testing.T) {
-	enableTouch()
 	before := overscrollKind
 	overscrollKind = overscrollBounce
 	t.Cleanup(func() { overscrollKind = before })
+	items := make([]int, 12)
+	for i := range items {
+		items[i] = i
+	}
 	for _, virtual := range []bool{false, true} {
-		list := &ListState{}
-		tester := NewTester(func(c *Context) {
+		tester := NewTester(func() {
 			if virtual {
-				List(c, list, 12, func(index int) {
-					Box(c.Key(index)).FillWidth().Height(44)
-				}).Fill()
+				List(items, func(i int) int { return i }, func(index int, _ ListRow) {
+					Box().Style(style.Width(style.Fill), style.Height(44))
+				}).Style(style.Width(style.Fill), style.Height(style.Fill))
 				return
 			}
-			Scroll(c).Fill().Children(func() { Box(c).Height(528) })
+			ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Box().Style(style.Height(528))
+			})
 		}, 240, 245)
-		id, _ := tester.rt.panTarget(60, 210, Vertical)
+		tester.e.enableTouch()
+		f := tester.e.touch.(*fingers)
+		id, _ := f.panTarget(60, 210, panY)
 		if id == 0 {
 			t.Fatal("fixture has no scrollable content")
+		}
+		offsetOf := func() (off, maxOff float64) {
+			xe := tester.e.ext[id]
+			if xe.virt != nil {
+				o, c, v := xe.virt.bar()
+				return o, max(0, c-v)
+			}
+			return float64(xe.scrollY), max(0, float64(xe.contentH-tester.e.n(id).h))
 		}
 		// A busy rendering thread can receive the gesture in one batch.
 		for _, event := range []struct {
 			kind platform.SurfaceEventKind
 			y    float64
-			at   time.Duration
+			at   float64
 		}{
-			{platform.PointerDown, 210, time.Second},
-			{platform.PointerMove, 192, time.Second + 15*time.Millisecond},
-			{platform.PointerMove, 110, time.Second + 35*time.Millisecond},
-			{platform.PointerUp, 100, time.Second + 40*time.Millisecond},
+			{platform.PointerDown, 210, 1.0},
+			{platform.PointerMove, 192, 1.015},
+			{platform.PointerMove, 110, 1.035},
+			{platform.PointerUp, 100, 1.040},
 		} {
-			tester.send(platform.SurfaceEvent{Kind: event.kind, X: 60, Y: event.y, Touch: true, TouchTime: event.at})
+			tester.e.event(platform.SurfaceEvent{Kind: event.kind, X: 60, Y: event.y, Touch: true, TouchTime: event.at})
 		}
-		s := tester.rt.states[id]
-		released := s.scrollY
+		released, _ := offsetOf()
 		tester.Advance(30 * time.Millisecond)
-		if s.scrollY <= released {
+		after, _ := offsetOf()
+		if after <= released {
 			t.Fatalf("virtual=%v: content stopped at the release point %.1f", virtual, released)
 		}
 		tester.Advance(120 * time.Millisecond)
-		if s.over[1] <= 0 {
+		o := f.overOf(id)
+		if o == nil || o.over[1] <= 0 {
 			t.Fatalf("virtual=%v: fling stopped at the edge instead of springing past it", virtual)
 		}
 		tester.Advance(time.Second)
-		if s.over[1] != 0 || s.scrollY != s.contentH-float64(s.h) {
-			t.Fatalf("virtual=%v: rebound did not settle at the edge, offset=%v over=%v", virtual, s.scrollY, s.over[1])
+		settled, maxOff := offsetOf()
+		if o.over[1] != 0 || settled < maxOff-1 {
+			t.Fatalf("virtual=%v: rebound did not settle at the edge, offset=%v max=%v over=%v", virtual, settled, maxOff, o.over[1])
 		}
 	}
 }
 
 func TestFlingHandsItsLastStepToTheSpringAtEitherEndOfTheTranscript(t *testing.T) {
-	enableTouch()
 	before := overscrollKind
 	overscrollKind = overscrollBounce
 	t.Cleanup(func() { overscrollKind = before })
-	list := &ListState{FollowEnd: true}
-	tester := NewTester(func(c *Context) {
-		Column(c).Fill().Children(func() {
-			list.EndOverlay = Box(c.Key("composer")).Absolute().Left(0).Right(0).Bottom(0).Height(54)
-			List(c.Key("transcript"), list, 38, func(index int) {
-				Box(c.Key(index)).FillWidth().Height(30 + float32(index%5)*8)
-			}).Grow(1).MinHeight(0)
+	items := make([]int, 38)
+	for i := range items {
+		items[i] = i
+	}
+	tester := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			List(items, func(i int) int { return i }, func(index int, _ ListRow) {
+				Box().Style(style.Width(style.Fill), style.Height(30+float32(index%5)*8))
+			}).FollowEnd().Style(style.Grow(1), style.MinHeight(0))
 		})
 	}, 240, 300)
-	id, _ := tester.rt.panTarget(60, 150, Vertical)
+	tester.e.enableTouch()
+	f := tester.e.touch.(*fingers)
+	id, _ := f.panTarget(60, 150, panY)
 	if id == 0 {
 		t.Fatal("fixture has no scrollable transcript")
 	}
-	s := tester.rt.states[id]
+	xe := tester.e.ext[id]
 	for _, direction := range []float32{-1, 1} {
-		s.scrollY = .25
-		if direction > 0 {
-			s.scrollY = s.contentH - float64(s.h) - .25
+		if direction < 0 {
+			f.pan(id, panY, 60, 150, 0, -100000, true)
+			f.pan(id, panY, 60, 150, 0, 0.25, true)
+		} else {
+			f.pan(id, panY, 60, 150, 0, 100000, true)
+			f.pan(id, panY, 60, 150, 0, -0.25, true)
 		}
-		tester.rt.flinging = fling{on: true, target: id, x: 60, y: 150, vy: 21 * direction, at: tester.now}
-		tester.rt.flingStep(tester.now.Add(50 * time.Millisecond))
-		if s.overV[1]*direction <= 0 {
-			t.Fatalf("edge %v swallowed the remaining fling at offset %v", direction, s.scrollY)
+		f.fl = fling{on: true, target: id, x: 60, y: 150, vy: 21 * direction, at: tester.now}
+		f.flingStep(tester.now.Add(50 * time.Millisecond))
+		o := f.overOf(id)
+		if o == nil || o.v[1]*direction <= 0 {
+			off, _, _ := xe.virt.bar()
+			t.Fatalf("edge %v swallowed the remaining fling at offset %v", direction, off)
 		}
-		s.over, s.overV = [2]float32{}, [2]float32{}
-	}
-}
-
-func TestTouchCancelMarksPointerUpCanceled(t *testing.T) {
-	var ups []InputEvent
-	tester := NewTester(func(c *Context) {
-		box := Box(c.Key("canvas")).Fill()
-		box.Draggable(nil, DraggableOptions{Bounds: &Rect{}, Rigid: true})
-		box.HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputPointerUp {
-				ups = append(ups, ev)
-			}
-			return true
-		})
-	}, 240, 200)
-	tester.FingerDown(60, 60)
-	tester.FingerMove(120, 100)
-	tester.FingerCancel()
-	if len(ups) != 1 || !ups[0].Canceled {
-		t.Fatalf("expected one canceled PointerUp, got %+v", ups)
+		o.over, o.v = [2]float32{}, [2]float32{}
+		f.bouncing = nil
 	}
 }

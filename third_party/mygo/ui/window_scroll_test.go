@@ -4,25 +4,23 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
 func TestWindowScrollCapturePrecedesChildHandlersAndExpires(t *testing.T) {
-	capture := true
+	capture := NewSignal(true)
 	children := 0
-	tt := NewTester(func(c *Context) {
-		if capture {
-			c.OnScroll(func(ev InputEvent) bool { return ev.Mods == Cmd })
-		}
-		Box(c).Fill().HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputScroll {
-				children++
-				return true
-			}
-			return false
+	tt := NewTester(func() {
+		Show(capture.Get, func() {
+			Current().OnScroll(func(ev ScrollEvent) bool { return ev.Mods == Cmd })
+		})
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnScroll(func(ev ScrollEvent) bool {
+			children++
+			return true
 		})
 	}, 400, 300)
 	scroll := func(mods Modifiers) {
-		tt.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Mods: platform.Modifiers(mods)})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 100, DY: 40, Mods: platform.Modifiers(mods)})
 	}
 	scroll(Cmd)
 	if children != 0 {
@@ -32,7 +30,7 @@ func TestWindowScrollCapturePrecedesChildHandlersAndExpires(t *testing.T) {
 	if children != 1 {
 		t.Fatal("ordinary scrolling was swallowed")
 	}
-	capture = false
+	capture.Set(false)
 	tt.Frame()
 	scroll(Cmd)
 	if children != 2 {
