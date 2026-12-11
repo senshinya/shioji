@@ -802,7 +802,11 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 		}
 		return s.listWorkspaceFiles(q)
 	case "artideck.status":
-		return s.artideckStatus()
+		var q protocol.ArtideckStatusQuery
+		if len(body) > 0 && string(body) != "null" {
+			_ = json.Unmarshal(body, &q)
+		}
+		return s.artideckStatus(q)
 	case "artideck.list":
 		q, err := decode[protocol.ArtideckListQuery](body)
 		if err != nil {

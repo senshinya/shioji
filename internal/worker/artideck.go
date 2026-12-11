@@ -237,9 +237,10 @@ func nvmNodeBinDir(nvmDir string) (string, bool) {
 	return installed[0].binDir, false
 }
 
-func artideckEnv(ctx context.Context) []string {
-	env, _ := systemexec.Environment(ctx, nil)
-	home := strings.TrimSpace(systemexec.EnvironmentValue(env, "HOME"))
+var artideckCLINames = []string{"adeck", "artideck", "ryugi"}
+
+func buildArtideckEnv(base []string) []string {
+	home := strings.TrimSpace(systemexec.EnvironmentValue(base, "HOME"))
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
@@ -251,10 +252,10 @@ func artideckEnv(ctx context.Context) []string {
 		}
 	}
 	var nvmBins []string
-	if nvmBin := strings.TrimSpace(systemexec.EnvironmentValue(env, "NVM_BIN")); filepath.IsAbs(nvmBin) && isExecutableFile(filepath.Join(nvmBin, "node")) {
+	if nvmBin := strings.TrimSpace(systemexec.EnvironmentValue(base, "NVM_BIN")); filepath.IsAbs(nvmBin) && isExecutableFile(filepath.Join(nvmBin, "node")) {
 		nvmBins = append(nvmBins, nvmBin)
 	}
-	nvmDir := strings.TrimSpace(systemexec.EnvironmentValue(env, "NVM_DIR"))
+	nvmDir := strings.TrimSpace(systemexec.EnvironmentValue(base, "NVM_DIR"))
 	if !filepath.IsAbs(nvmDir) && home != "" {
 		nvmDir = filepath.Join(home, ".nvm")
 	}
@@ -263,7 +264,7 @@ func artideckEnv(ctx context.Context) []string {
 		nvmBins = append(nvmBins, nvmDefaultBin)
 	}
 
-	existing := filepath.SplitList(systemexec.EnvironmentValue(env, "PATH"))
+	existing := filepath.SplitList(systemexec.EnvironmentValue(base, "PATH"))
 	systemExtra := []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
 	parts := make([]string, 0, len(userLocal)+len(existing)+len(nvmBins)+len(systemExtra))
@@ -289,9 +290,9 @@ func artideckEnv(ctx context.Context) []string {
 	}
 	newPath := strings.Join(clean, string(os.PathListSeparator))
 
-	out := make([]string, 0, len(env)+1)
+	out := make([]string, 0, len(base)+1)
 	replaced := false
-	for _, entry := range env {
+	for _, entry := range base {
 		if strings.HasPrefix(entry, "PATH=") {
 			out = append(out, "PATH="+newPath)
 			replaced = true
@@ -305,8 +306,17 @@ func artideckEnv(ctx context.Context) []string {
 	return out
 }
 
+func artideckEnv(ctx context.Context) []string {
+	fast := buildArtideckEnv(os.Environ())
+	if artideckLookPath(fast, "node") != "" && artideckLookPath(fast, artideckCLINames...) != "" {
+		return fast
+	}
+	env, _ := systemexec.Environment(ctx, nil)
+	return buildArtideckEnv(env)
+}
+
 func artideckLookPath(env []string, names ...string) string {
-	if override := strings.TrimSpace(os.Getenv("SHIOJI_ARTIDECK_BIN")); override != "" && (slices.Contains(names, "adeck") || slices.Contains(names, "ryugi")) {
+	if override := strings.TrimSpace(os.Getenv("SHIOJI_ARTIDECK_BIN")); override != "" && (slices.Contains(names, "adeck") || slices.Contains(names, "artideck") || slices.Contains(names, "ryugi")) {
 		if info, err := os.Stat(override); err == nil && !info.IsDir() {
 			return override
 		}
@@ -498,11 +508,33 @@ func sameCleanPath(a, b string) bool {
 	return errA == nil && errB == nil && ra == rb
 }
 
-func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
+const (
+	artideckStatusProbeTimeout = 4 * time.Second
+)
+
+func (s *Server) artideckStatus(q protocol.ArtideckStatusQuery) (protocol.ArtideckStatus, error) {
 	var st protocol.ArtideckStatus
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	env := artideckEnv(ctx)
+
+	cli := artideckLookPath(env, artideckCLINames...)
+	if cli != "" {
+		st.Installed = true
+		st.CLIPath = cli
+	}
+	if info, _, alive := readArtideckServerInfo(); alive {
+		st.HubRunning = true
+		st.HubPort = info.Port
+		st.HubPID = info.PID
+		st.HubVersion = info.Version
+		st.HubHost = info.Host
+		st.HubURLHost = info.URLHost
+		st.CloudOrigin = info.CloudOrigin
+	}
+	if q.Quick {
+		return st, nil
+	}
 
 	var (
 		mu         sync.Mutex
@@ -511,7 +543,6 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 		nodeOK     bool
 		cliVer     string
 		autoPub    bool
-		cbStatus   protocol.ArtideckStatus
 		installTgt []protocol.ArtideckInstallTarget
 	)
 
@@ -519,7 +550,9 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if out, err := runArtideckCmd(ctx, env, "", nodeBin, "--version"); err == nil {
+			probe, probeCancel := context.WithTimeout(ctx, artideckStatusProbeTimeout)
+			defer probeCancel()
+			if out, err := runArtideckCmd(probe, env, "", nodeBin, "--version"); err == nil {
 				v, ok := parseNodeVersionOK(out)
 				mu.Lock()
 				nodeVer, nodeOK = v, ok
@@ -528,14 +561,13 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 		}()
 	}
 
-	cli := artideckLookPath(env, "adeck", "ryugi")
 	if cli != "" {
-		st.Installed = true
-		st.CLIPath = cli
-		wg.Add(3)
+		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if out, err := runArtideckCmd(ctx, env, "", cli, "--version"); err == nil {
+			probe, probeCancel := context.WithTimeout(ctx, artideckStatusProbeTimeout)
+			defer probeCancel()
+			if out, err := runArtideckCmd(probe, env, "", cli, "--version"); err == nil {
 				if fields := strings.Fields(out); len(fields) != 0 {
 					mu.Lock()
 					cliVer = strings.TrimPrefix(fields[len(fields)-1], "v")
@@ -545,7 +577,9 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 		}()
 		go func() {
 			defer wg.Done()
-			if out, err := runArtideckCmd(ctx, env, "", cli, "config", "--json"); err == nil {
+			probe, probeCancel := context.WithTimeout(ctx, artideckStatusProbeTimeout)
+			defer probeCancel()
+			if out, err := runArtideckCmd(probe, env, "", cli, "config", "--json"); err == nil {
 				var cfg struct {
 					Data struct {
 						AutoPublish json.RawMessage `json:"autoPublish"`
@@ -562,14 +596,6 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 					mu.Unlock()
 				}
 			}
-		}()
-		go func() {
-			defer wg.Done()
-			var local protocol.ArtideckStatus
-			inspectArtideckCallbacks(ctx, env, cli, &local)
-			mu.Lock()
-			cbStatus = local
-			mu.Unlock()
 		}()
 	} else {
 		wg.Add(1)
@@ -588,21 +614,8 @@ func (s *Server) artideckStatus() (protocol.ArtideckStatus, error) {
 	if cli != "" {
 		st.CLIVersion = cliVer
 		st.AutoPublish = autoPub
-		st.CallbacksChecked = cbStatus.CallbacksChecked
-		st.HookHarnesses = cbStatus.HookHarnesses
-		st.CallbackPending = cbStatus.CallbackPending
 	} else if st.NodeOK {
 		st.InstallTargets = installTgt
-	}
-
-	if info, _, alive := readArtideckServerInfo(); alive {
-		st.HubRunning = true
-		st.HubPort = info.Port
-		st.HubPID = info.PID
-		st.HubVersion = info.Version
-		st.HubHost = info.Host
-		st.HubURLHost = info.URLHost
-		st.CloudOrigin = info.CloudOrigin
 	}
 	st.AgentBrowser = artideckLookPath(env, "agent-browser") != ""
 
@@ -683,7 +696,7 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 	ctx, cancel := context.WithTimeout(s.ctx, 25*time.Second)
 	defer cancel()
 	env := artideckEnv(ctx)
-	cli := artideckLookPath(env, "adeck", "ryugi")
+	cli := artideckLookPath(env, artideckCLINames...)
 	if cli == "" {
 		return protocol.ArtideckHubResult{}, errors.New("当前设备尚未安装 Artideck CLI（adeck）")
 	}
@@ -1233,7 +1246,7 @@ func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.Art
 	var args []string
 	var command string
 	if in.Update {
-		bin = artideckLookPath(env, "adeck", "ryugi")
+		bin = artideckLookPath(env, artideckCLINames...)
 		if bin == "" {
 			return protocol.ArtideckInstallResult{}, errors.New("未找到已安装的 adeck CLI")
 		}
@@ -1284,13 +1297,13 @@ func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.Art
 	report, output, err := runArtideckReport(ctx, env, bin, append(args, "--json")...)
 	// Even a partial install may have written the CLI; enforce default local-only mode and report failure explicitly.
 	var warning string
-	if cli := artideckLookPath(env, "adeck", "ryugi"); cli != "" {
+	if cli := artideckLookPath(env, artideckCLINames...); cli != "" {
 		if cfgOut, cfgErr := runArtideckCmd(ctx, env, "", cli, "config", "--auto-publish", "off"); cfgErr != nil {
 			warning = fmt.Sprintf("未能确认关闭默认自动发布：%s", firstNonEmptyLine(cfgOut, cfgErr.Error()))
 		}
 	}
 
-	st, _ := s.artideckStatus()
+	st, _ := s.artideckStatus(protocol.ArtideckStatusQuery{})
 	res := protocol.ArtideckInstallResult{
 		Status:  st,
 		Command: cmdDesc,
@@ -1313,7 +1326,7 @@ func (s *Server) artideckConfig(in protocol.ArtideckConfigInput) (protocol.Artid
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	env := artideckEnv(ctx)
-	cli := artideckLookPath(env, "adeck", "ryugi")
+	cli := artideckLookPath(env, artideckCLINames...)
 	if cli == "" {
 		return protocol.ArtideckStatus{}, errors.New("当前设备尚未安装 Artideck CLI（adeck）")
 	}
@@ -1326,7 +1339,7 @@ func (s *Server) artideckConfig(in protocol.ArtideckConfigInput) (protocol.Artid
 			return protocol.ArtideckStatus{}, fmt.Errorf("更新 Artideck 配置失败：%s", firstNonEmptyLine(out, err.Error()))
 		}
 	}
-	return s.artideckStatus()
+	return s.artideckStatus(protocol.ArtideckStatusQuery{})
 }
 
 func (s *Server) artideckPreviewOpen(in protocol.ArtideckPreviewInput) (protocol.ArtideckPreviewResult, error) {
@@ -1352,7 +1365,7 @@ func (s *Server) artideckPreviewOpen(in protocol.ArtideckPreviewInput) (protocol
 		return protocol.ArtideckPreviewResult{}, errors.New("预览标识仅允许字母、数字、下划线和连字符")
 	}
 	env := artideckEnv(s.ctx)
-	cli := artideckLookPath(env, "adeck", "ryugi")
+	cli := artideckLookPath(env, artideckCLINames...)
 	if cli == "" {
 		return protocol.ArtideckPreviewResult{}, errors.New("当前设备尚未安装 Artideck CLI（adeck）")
 	}

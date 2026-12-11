@@ -110,6 +110,10 @@ const DeviceTeamSkillsMinor = 72
 const ArtideckMinor = 73
 const ArtideckCardMinor = 74
 
+type ArtideckStatusQuery struct {
+	Quick bool `json:"quick,omitempty"`
+}
+
 type ArtideckStatus struct {
 	Installed        bool                    `json:"installed"`
 	CLIPath          string                  `json:"cliPath,omitempty"`

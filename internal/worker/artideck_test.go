@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -140,16 +141,13 @@ esac
 
 	srv, ws := newArtideckTestServer(t, project)
 
-	// 1. Status must report installed, running hub, hook harnesses, and never leak key.
-	st, err := srv.artideckStatus()
+	// 1. Status must report installed, running hub, and never leak key.
+	st, err := srv.artideckStatus(protocol.ArtideckStatusQuery{})
 	if err != nil {
 		t.Fatalf("artideckStatus failed: %v", err)
 	}
 	if !st.Installed || st.CLIVersion != "1.120.4" || !st.HubRunning || st.HubPort != hubPort || st.AutoPublish {
 		t.Fatalf("unexpected artideckStatus: %+v", st)
-	}
-	if strings.Join(st.HookHarnesses, ",") != "Antigravity" {
-		t.Fatalf("only verified native registration and hook should count, got %v", st.HookHarnesses)
 	}
 
 	// 2. List must discover the artboard, modules, pending choice count, and unread comment count.
@@ -719,7 +717,7 @@ esac
 
 	srv := &Server{ctx: t.Context()}
 
-	st, err := srv.artideckStatus()
+	st, err := srv.artideckStatus(protocol.ArtideckStatusQuery{})
 	if err != nil {
 		t.Fatalf("artideckStatus failed: %v", err)
 	}
@@ -728,9 +726,6 @@ esac
 	}
 	if !st.Installed || st.CLIVersion != "1.140.0" {
 		t.Fatalf("expected adeck launched via #!/usr/bin/env node, got %+v", st)
-	}
-	if !st.CallbacksChecked || strings.Join(st.HookHarnesses, ",") != "Codex" {
-		t.Fatalf("expected doctor callback check to pass via nvm node, got %+v", st)
 	}
 
 	res, err := srv.artideckInstall(protocol.ArtideckInstallInput{Update: true})
@@ -769,6 +764,119 @@ func TestArtideckEnvInheritsLoginShellPath(t *testing.T) {
 	wantNode := filepath.Join(customNodeDir, "node")
 	if gotNode != wantNode {
 		t.Fatalf("artideckLookPath(node) = %q, want %q", gotNode, wantNode)
+	}
+}
+
+func TestArtideckStatusSkipsSlowDoctorProbe(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	hubPort := startFakeArtideckListener(t)
+
+	fakeAdeck := filepath.Join(binDir, "adeck")
+	script := `#!/bin/sh
+case "$1" in
+  --version)
+    echo "artideck 1.120.4"
+    ;;
+  config)
+    echo '{"schema":"ryugi.cli/v1","data":{"autoPublish":"off","effective":"off"}}'
+    ;;
+  doctor)
+    sleep 30
+    ;;
+  *)
+    echo "ok"
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeAdeck, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	serverDir := filepath.Join(home, "server")
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	infoBytes, _ := json.Marshal(artideckServerInfo{
+		Type:        "server-started",
+		URL:         fmt.Sprintf("http://127.0.0.1:%d/?key=secret-key-xyz", hubPort),
+		Port:        hubPort,
+		Version:     "1.144.0",
+		PID:         os.Getpid(),
+		Host:        "0.0.0.0",
+		URLHost:     "10.0.0.2",
+		CloudOrigin: "https://artideck.dev",
+	})
+	if err := os.WriteFile(filepath.Join(serverDir, "server-info"), infoBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SHIOJI_ARTIDECK_HOME", home)
+	t.Setenv("SHIOJI_ARTIDECK_BIN", fakeAdeck)
+
+	srv := &Server{ctx: t.Context()}
+	start := time.Now()
+	st, err := srv.artideckStatus(protocol.ArtideckStatusQuery{})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("artideckStatus failed: %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("artideckStatus took %s; must not invoke slow doctor probe", elapsed)
+	}
+	if !st.Installed || st.CLIVersion != "1.120.4" || !st.HubRunning || st.HubPort != hubPort {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+}
+
+func TestArtideckQuickStatusChecksBinaryWithoutSubprocesses(t *testing.T) {
+	home := t.TempDir()
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Put a hanging `artideck` binary AND a hanging `node` binary in ~/.local/bin.
+	// Quick status must only inspect command presence + server-info without executing either.
+	hanging := "#!/bin/sh\nsleep 30\n"
+	if err := os.WriteFile(filepath.Join(localBin, "artideck"), []byte(hanging), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localBin, "node"), []byte(hanging), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hubPort := startFakeArtideckListener(t)
+	serverDir := filepath.Join(home, ".artideck", "server")
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	infoBytes, _ := json.Marshal(artideckServerInfo{
+		Type:    "server-started",
+		Port:    hubPort,
+		Version: "1.144.0",
+		PID:     os.Getpid(),
+		Host:    "127.0.0.1",
+	})
+	if err := os.WriteFile(filepath.Join(serverDir, "server-info"), infoBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("SHIOJI_ARTIDECK_HOME", filepath.Join(home, ".artideck"))
+	t.Setenv("SHIOJI_ARTIDECK_BIN", "")
+
+	srv := &Server{ctx: t.Context()}
+	start := time.Now()
+	st, err := srv.artideckStatus(protocol.ArtideckStatusQuery{Quick: true})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("quick artideckStatus failed: %v", err)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("quick artideckStatus took %s, expected near-instant non-subprocess check", elapsed)
+	}
+	if !st.Installed || filepath.Base(st.CLIPath) != "artideck" || !st.HubRunning || st.HubPort != hubPort {
+		t.Fatalf("unexpected quick status: %+v", st)
 	}
 }
 

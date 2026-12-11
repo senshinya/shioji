@@ -24,6 +24,12 @@ func TestArtideckInstallUsesDedicatedLaneAndAllowsWorkerDeadline(t *testing.T) {
 	if got := commandTimeout("artideck.install"); got <= 3*time.Minute {
 		t.Fatalf("Artideck install has only %s for a three-minute worker operation", got)
 	}
+	if got := commandTimeout("artideck.status"); got <= 10*time.Second {
+		t.Fatalf("artideck.status timeout %s does not exceed worker 10s probe budget", got)
+	}
+	if got := commandTimeout("artideck.config"); got <= 20*time.Second {
+		t.Fatalf("artideck.config timeout %s does not exceed worker config+status budget", got)
+	}
 	if commandLane(Job{Method: "artideck.install"}) == "" || readOnlyPathQuery("artideck.install") {
 		t.Fatal("Artideck install must use a dedicated lane without replay")
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -201,6 +202,161 @@ func TestStartLaneReusesPooledConnection(t *testing.T) {
 	// instead of dialing 4 separate connections.
 	if got := gitStatusConns.Load(); got != 1 {
 		t.Fatalf("expected 1 pooled lane connection for 4 sequential RPCs, got %d distinct connections", got)
+	}
+}
+
+func TestDialPooledLanePeerMapsHandshakeExpiryToDeadlineExceeded(t *testing.T) {
+	parentCtx := context.Background()
+	dialCtx, cancel := context.WithTimeout(parentCtx, 40*time.Millisecond)
+	defer cancel()
+
+	key := lanePoolKey{device: "dev-1", generation: "gen-1", epoch: "ep-1"}
+	_, err := dialPooledLanePeer(
+		parentCtx,
+		dialCtx,
+		func(ctx context.Context) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, errors.New("dial unix worker.sock: operation was canceled")
+		},
+		"dev-1",
+		"gen-1",
+		key,
+		time.Second,
+	)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded when dialCtx expires, got %v", err)
+	}
+}
+
+func TestStartLaneDoesNotRetryOrMisreportTimeoutOnReusedReadOnlyPeer(t *testing.T) {
+	var laneDials atomic.Int32
+	c := NewController(t.TempDir())
+	c.ExpectedDeviceID = "dev-timeout"
+	c.Dial = func(ctx context.Context) (net.Conn, error) {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer serverConn.Close()
+			codec, _, err := protocol.WelcomeWorkerWithOptions(serverConn, "dev-timeout", "gen-timeout", domain.WorkerBuild{}, protocol.WelcomeOptions{
+				EventStreamVersion: protocol.EventStreamVersion,
+			})
+			if err != nil {
+				return
+			}
+			var sawStatus bool
+			for {
+				var frame protocol.Frame
+				if err := codec.Read(&frame); err != nil {
+					return
+				}
+				switch frame.Method {
+				case "snapshot":
+					result(codec, frame, domain.Snapshot{
+						DeviceID:   "dev-timeout",
+						Generation: "gen-timeout",
+						Sequence:   1,
+					})
+				case "readiness":
+					result(codec, frame, domain.Readiness{State: "ready"})
+				case "events.stream":
+					result(codec, frame, map[string]any{})
+					<-ctx.Done()
+					return
+				case "artideck.status":
+					if !sawStatus {
+						sawStatus = true
+						laneDials.Add(1)
+						// First call succeeds quickly so the lane peer enters the pool.
+						result(codec, frame, protocol.ArtideckStatus{Installed: true})
+					} else {
+						// Second call on the reused pooled peer stalls past the caller's deadline.
+						<-ctx.Done()
+						return
+					}
+				default:
+					result(codec, frame, map[string]any{})
+				}
+			}
+		}()
+		return clientConn, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	m := NewModel()
+	deadline := time.Now().Add(5 * time.Second)
+	for !(m.Connected && m.ConnectionEpoch != "") {
+		if time.Now().After(deadline) {
+			t.Fatalf("controller did not connect in time")
+		}
+		select {
+		case u := <-c.Updates:
+			u(m)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	// Prime the lane pool with one fast read-only artideck.status call.
+	firstDone := make(chan error, 1)
+	c.Do(Job{
+		ConnectionEpoch: m.ConnectionEpoch,
+		Method:          "artideck.status",
+		Apply:           func(_ *Model, _ json.RawMessage, err error) { firstDone <- err },
+	})
+	for {
+		select {
+		case u := <-c.Updates:
+			u(m)
+		case err := <-firstDone:
+			if err != nil {
+				t.Fatalf("priming artideck.status failed: %v", err)
+			}
+			goto secondCall
+		case <-time.After(3 * time.Second):
+			t.Fatal("priming artideck.status timed out")
+		}
+	}
+
+secondCall:
+	shortCtx, shortCancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer shortCancel()
+	secondDone := make(chan error, 1)
+	c.Do(Job{
+		Context:         shortCtx,
+		ConnectionEpoch: m.ConnectionEpoch,
+		Method:          "artideck.status",
+		Apply:           func(_ *Model, _ json.RawMessage, err error) { secondDone <- err },
+	})
+	var gotErr error
+	for {
+		select {
+		case u := <-c.Updates:
+			u(m)
+		case gotErr = <-secondDone:
+			goto doneSecond
+		case <-time.After(3 * time.Second):
+			t.Fatal("second artideck.status did not finish")
+		}
+	}
+
+doneSecond:
+	if gotErr == nil {
+		t.Fatal("expected timeout error on stalled reused peer")
+	}
+	var remote *protocol.RemoteError
+	if errors.As(gotErr, &remote) && remote.Code == "notSent" {
+		t.Fatalf("timed-out reused read-only RPC must not be misreported as notSent: %v", gotErr)
+	}
+	if got := laneDials.Load(); got != 1 {
+		t.Fatalf("expected timed-out reused read-only RPC not to redial, got %d dials", got)
 	}
 }
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -134,26 +135,19 @@ func TestDeviceDetailsArtideckTabInstalledAndUninstalledStates(t *testing.T) {
 	ui.Frame()
 	ui.Advance(time.Second)
 
-	for _, want := range []string{"v1.120.4", "运行中", "Antigravity（配置已核验，投递未验证） · Codex（接入待核验）", "自动发布到 Cloud", "隧道与诊断"} {
+	for _, want := range []string{"v1.120.4", "运行中", "无头检查", "自动发布到 Cloud", "隧道与诊断"} {
 		if !ui.HasText(want) {
 			t.Fatalf("missing installed Artideck row %q in texts: %v", want, ui.Texts())
 		}
+	}
+	if ui.HasText("回调接入") {
+		t.Fatalf("did not expect unactionable 回调接入 row in installed Artideck view: %v", ui.Texts())
 	}
 
 	if err := ui.Click("重新检测"); err != nil {
 		t.Fatal(err)
 	}
-	stJob = welcomeJob(t, c, "artideck.status")
-	legacyBody, _ := json.Marshal(protocol.ArtideckStatus{
-		Installed:     true,
-		HookHarnesses: []string{"Codex", "Claude Code", "Antigravity"},
-	})
-	stJob.Apply(m, legacyBody, nil)
-	ui.Frame()
-	ui.Advance(time.Second)
-	if !ui.HasText("回调接入未核验") {
-		t.Fatalf("expected unchecked response from an older worker, got %v", ui.Texts())
-	}
+	_ = welcomeJob(t, c, "artideck.status")
 }
 
 func TestWelcomeStep3ArtideckSkipAndInstallFlow(t *testing.T) {
@@ -834,5 +828,101 @@ func TestArtideckCardContextMenuOpensInSystemBrowser(t *testing.T) {
 	}
 	if got := ui.Clipboard(); got != "http://127.0.0.1:27319/document/DOC1" {
 		t.Fatalf("expected sanitized URL in clipboard, got %q", got)
+	}
+}
+
+func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T) {
+	m := deviceUIModel()
+	m.DeviceStates["local"].WorkerMinor = protocol.ArtideckMinor
+	c := app.NewController("")
+	v := New(m, c, "")
+	v.devices = true
+	v.selectedDevice = "local"
+	v.deviceTab = "artideck"
+
+	ui := n.NewTester(v.View, 1240, 820)
+	ui.Advance(time.Second)
+
+	stJob := welcomeJob(t, c, "artideck.status")
+	stJob.Apply(m, nil, errors.New("status probe timed out"))
+	ui.Frame()
+	ui.Advance(time.Second)
+
+	if ad := v.artideckDeviceFor("local"); ad.loaded {
+		t.Fatal("failed artideck.status must not mark device status as loaded")
+	}
+	if !v.hasArtideckCapability("s") {
+		t.Fatal("failed artideck.status must not hide the Artideck inspector tab")
+	}
+	if !ui.HasText("status probe timed out") {
+		t.Fatalf("expected status error banner, got texts: %v", ui.Texts())
+	}
+	if ui.HasText("尚未安装 Artideck") {
+		t.Fatalf("failed artideck.status must not render uninstalled onboarding UI, got texts: %v", ui.Texts())
+	}
+	if err := ui.Click("重新检测"); err != nil {
+		t.Fatalf("expected clickable 重新检测 after status failure: %v", err)
+	}
+	_ = welcomeJob(t, c, "artideck.status")
+
+	// Also verify the inspector sidebar never flips from a loaded artifact library
+	// to "此设备尚未安装 Artideck" when artideck.status fails after artideck.list succeeds.
+	m2 := layoutModel()
+	m2.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-1",
+		WorkerMinor:     protocol.ArtideckCardMinor,
+	}
+	m2.Inspectors["s"] = true
+	c2 := app.NewController("")
+	v2 := New(m2, c2, "")
+	v2.selectUnifiedInspectorTab("s", "artideck")
+
+	ui2 := n.NewTester(v2.View, 1280, 820)
+	ui2.Advance(time.Second)
+
+	var statusJob, listJob *app.Job
+	for len(c2.Jobs) > 0 {
+		j := <-c2.Jobs
+		switch j.Method {
+		case "artideck.status":
+			jj := j
+			statusJob = &jj
+		case "artideck.list":
+			jj := j
+			listJob = &jj
+		}
+	}
+	if statusJob == nil || listJob == nil {
+		t.Fatalf("expected both artideck.status and artideck.list jobs from inspector, got status=%v list=%v", statusJob != nil, listJob != nil)
+	}
+	if q, ok := statusJob.Input.(protocol.ArtideckStatusQuery); !ok || !q.Quick {
+		t.Fatalf("expected inspector artideck.status to use Quick mode, got %#v", statusJob.Input)
+	}
+	listBody, _ := json.Marshal(protocol.ArtideckListResult{
+		ProjectDir: "/repo",
+		HubRunning: true,
+		HubPort:    27319,
+		Items: []protocol.ArtideckArtifact{{
+			Artifact:   "artboard/alpha",
+			Type:       "artboard",
+			Slug:       "alpha",
+			ArtifactID: "ALPHA1",
+			Path:       "/artboard/ALPHA1",
+			Title:      "Alpha Board",
+		}},
+	})
+	listJob.Apply(m2, listBody, nil)
+	ui2.Frame()
+	if !ui2.HasText("Alpha Board") {
+		t.Fatalf("expected inspector library to show loaded artifact before status returns, got %v", ui2.Texts())
+	}
+	statusJob.Apply(m2, nil, errors.New("status probe timed out"))
+	ui2.Frame()
+	if ui2.HasText("此设备尚未安装 Artideck") {
+		t.Fatalf("inspector flipped to uninstalled state after artideck.status failure: %v", ui2.Texts())
+	}
+	if !ui2.HasText("Alpha Board") || !v2.hasArtideckCapability("s") {
+		t.Fatalf("inspector lost loaded artifact library after artideck.status failure: %v", ui2.Texts())
 	}
 }

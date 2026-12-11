@@ -22,6 +22,7 @@ var (
 type artideckDeviceState struct {
 	epoch      string
 	loaded     bool
+	fullLoaded bool
 	loading    bool
 	installing bool
 	busy       bool
@@ -52,24 +53,42 @@ func (v *View) artideckDeviceFor(key string) *artideckDeviceState {
 	return st
 }
 
-func (v *View) ensureArtideckStatusLoaded(key string) *artideckDeviceState {
+func (v *View) resetArtideckEpochIfChanged(key string) (*artideckDeviceState, *app.DeviceState) {
 	st := v.artideckDeviceFor(key)
 	ds := v.deviceState(key)
 	if ds.ConnectionEpoch != "" && st.epoch != ds.ConnectionEpoch {
 		st.epoch = ds.ConnectionEpoch
 		st.loaded = false
+		st.fullLoaded = false
 		st.loading = false
 		st.installing = false
 		st.busy = false
 		st.error = ""
 	}
-	if !st.loaded && !st.loading && ds.Connected && ds.WorkerMinor >= protocol.ArtideckMinor && v.Controller != nil {
-		v.refreshArtideckStatus(key)
+	return st, ds
+}
+
+func (v *View) ensureArtideckStatusLoaded(key string) *artideckDeviceState {
+	st, ds := v.resetArtideckEpochIfChanged(key)
+	if !st.loaded && !st.loading && st.error == "" && ds.Connected && ds.WorkerMinor >= protocol.ArtideckMinor && v.Controller != nil {
+		v.refreshArtideckStatusMode(key, true)
+	}
+	return st
+}
+
+func (v *View) ensureArtideckFullStatusLoaded(key string) *artideckDeviceState {
+	st, ds := v.resetArtideckEpochIfChanged(key)
+	if !st.fullLoaded && !st.loading && st.error == "" && ds.Connected && ds.WorkerMinor >= protocol.ArtideckMinor && v.Controller != nil {
+		v.refreshArtideckStatusMode(key, false)
 	}
 	return st
 }
 
 func (v *View) refreshArtideckStatus(key string) {
+	v.refreshArtideckStatusMode(key, false)
+}
+
+func (v *View) refreshArtideckStatusMode(key string, quick bool) {
 	st := v.artideckDeviceFor(key)
 	if st.loading || v.Controller == nil {
 		return
@@ -78,22 +97,42 @@ func (v *View) refreshArtideckStatus(key string) {
 	epoch := ds.ConnectionEpoch
 	st.loading = true
 	st.error = ""
+	var input any
+	if quick {
+		input = protocol.ArtideckStatusQuery{Quick: true}
+	}
 	if !v.do(app.Job{
 		ConnectionID: key,
 		Method:       "artideck.status",
+		Input:        input,
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
 			if v.deviceState(key).ConnectionEpoch != epoch {
 				return
 			}
 			st.loading = false
-			st.loaded = true
 			if err != nil {
 				st.error = err.Error()
 				return
 			}
 			var res protocol.ArtideckStatus
 			if json.Unmarshal(body, &res) == nil {
-				st.status = res
+				st.loaded = true
+				if !quick {
+					st.fullLoaded = true
+					st.status = res
+				} else if !st.fullLoaded {
+					st.status = res
+				} else {
+					st.status.Installed = res.Installed
+					st.status.CLIPath = res.CLIPath
+					st.status.HubRunning = res.HubRunning
+					st.status.HubPort = res.HubPort
+					st.status.HubPID = res.HubPID
+					st.status.HubVersion = res.HubVersion
+					st.status.HubHost = res.HubHost
+					st.status.HubURLHost = res.HubURLHost
+					st.status.CloudOrigin = res.CloudOrigin
+				}
 			}
 		},
 	}) {
@@ -142,9 +181,10 @@ func (v *View) installArtideck(key string, update bool, onDone func()) {
 				return
 			}
 			st.installing = false
-			st.loaded = true
 			var res protocol.ArtideckInstallResult
 			if len(body) > 0 && json.Unmarshal(body, &res) == nil {
+				st.loaded = true
+				st.fullLoaded = true
 				st.status = res.Status
 				st.installCmd = res.Command
 				st.installLog = res.Log
@@ -243,6 +283,8 @@ func (v *View) setArtideckAutoPublish(key string, on bool) {
 			}
 			var res protocol.ArtideckStatus
 			if json.Unmarshal(body, &res) == nil {
+				st.loaded = true
+				st.fullLoaded = true
 				st.status = res
 			}
 		},
@@ -266,8 +308,8 @@ func (v *View) connectionDeviceID(key string) string {
 // deviceArtideckTabAction renders the right-aligned action in the Device Details
 // tab bar, matching sibling tabs (设备设置 / Profile / 工作区 / Team Skills).
 func (v *View) deviceArtideckTabAction(c *n.Context, key string, state *app.DeviceState) {
-	ad := v.ensureArtideckStatusLoaded(key)
-	if ad.status.Installed {
+	ad := v.ensureArtideckFullStatusLoaded(key)
+	if ad.status.Installed || !ad.fullLoaded {
 		label := "重新检测"
 		if ad.loading {
 			label = "检测中…"
@@ -286,18 +328,28 @@ func (v *View) deviceArtideckTabAction(c *n.Context, key string, state *app.Devi
 // deviceArtideck renders the Device Details -> Artideck tab with the same
 // flat 40-DIP row rhythm and minimal dividers used across sibling tabs.
 func (v *View) deviceArtideck(c *n.Context, t *n.Theme, key string, state *app.DeviceState) {
-	ad := v.ensureArtideckStatusLoaded(key)
+	ad := v.ensureArtideckFullStatusLoaded(key)
 	n.Column(c.Key("device-artideck:" + key)).FillWidth().Gap(0).Label("设备 Artideck 设置").Children(func() {
 		if ad.error != "" {
+			action := ""
+			var onAction func()
+			if !ad.fullLoaded && state.Connected && !ad.loading {
+				action = "重新检测"
+				onAction = func() { v.refreshArtideckStatus(key) }
+			}
 			n.Column(c).FillWidth().Padding(0, 0, 12).Children(func() {
-				configurationInlineError(c.Key("artideck-error"), "", ad.error, "", nil)
+				configurationInlineError(c.Key("artideck-error"), "", ad.error, action, onAction)
 			})
 		}
 
-		if ad.loading && !ad.loaded {
+		if ad.loading && !ad.fullLoaded {
 			n.Row(c).FillWidth().MinHeight(configurationRowHeight).AlignItems(n.Center).Children(func() {
 				n.Text(c, "正在检测 Artideck 状态…").FontSize(12).TextColor(t.TextMuted)
 			})
+			return
+		}
+
+		if !ad.fullLoaded {
 			return
 		}
 
@@ -353,12 +405,6 @@ func (v *View) deviceArtideck(c *n.Context, t *n.Theme, key string, state *app.D
 				}
 			})
 		})
-
-		hooks := app.ArtideckCallbackSummary(ad.status)
-		if !state.Connected {
-			hooks = "连接设备后核验"
-		}
-		deviceMeta(c, "回调接入", hooks)
 
 		deviceConfigRow(c, "无头检查", func() {
 			n.Row(c).FillWidth().Justify(n.End).AlignItems(n.Center).Gap(12).Children(func() {
@@ -473,7 +519,7 @@ type welcomeArtideckCarouselState struct {
 // welcomeArtideck renders Welcome flow Step 3: official Artideck showcase
 // image carousel, install mode selection, and one-click install / skip footer.
 func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
-	ad := v.ensureArtideckStatusLoaded(f.key)
+	ad := v.ensureArtideckFullStatusLoaded(f.key)
 	v.welcomeHeading(c, t, "接入 Artideck 交互画板", f.key, false)
 	n.Text(c, "让 Agent 把方案画出来，而不是堆成大段 Markdown。直接在端内点选、批注、共绘并验收，所有反馈自动回流会话。").
 		FillWidth().FontSize(13).FixedLineHeight(20).TextColor(t.TextMuted).Margin(0, 0, 14)
@@ -582,8 +628,14 @@ func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
 	})
 
 	if ad.error != "" {
+		action := ""
+		var onAction func()
+		if !ad.fullLoaded && !ad.loading {
+			action = "重新检测"
+			onAction = func() { v.refreshArtideckStatus(f.key) }
+		}
 		n.Column(c).FillWidth().Padding(0, 0, 10).Children(func() {
-			configurationInlineError(c.Key("welcome-artideck-error"), "", ad.error, "", nil)
+			configurationInlineError(c.Key("welcome-artideck-error"), "", ad.error, action, onAction)
 		})
 	}
 
@@ -601,7 +653,7 @@ func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
 	}
 
 	envText := "正在检测环境…"
-	if ad.loaded {
+	if ad.fullLoaded {
 		if ad.status.Installed {
 			ver := ad.status.CLIVersion
 			if ver != "" && !strings.HasPrefix(ver, "v") {
@@ -613,6 +665,8 @@ func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
 		} else {
 			envText = "未检测到 Node.js（需要 ≥ 20.12），可跳过后手动安装"
 		}
+	} else if ad.error != "" {
+		envText = "环境检测失败，可重新检测或稍后安装"
 	}
 	n.Row(c.Key("welcome-artideck-env")).FillWidth().MinHeight(36).AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
 		n.Text(c, "接入环境").FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine)
@@ -634,7 +688,7 @@ func (v *View) welcomeArtideck(c *n.Context, t *n.Theme, f *welcomeFlow) {
 					if ad.installing {
 						primaryLabel = "正在安装…"
 					}
-					disabled := ad.installing || (ad.loaded && !ad.status.NodeOK)
+					disabled := ad.installing || (ad.fullLoaded && !ad.status.NodeOK)
 					if n.PrimaryButton(c.Key("install-continue"), primaryLabel).Height(32).PaddingX(14).Radius(6).FontSize(13).Disabled(disabled).Clicked() {
 						v.installArtideck(f.key, false, func() {
 							if v.welcome == f && f.step == welcomeArtideck {

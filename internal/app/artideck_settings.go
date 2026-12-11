@@ -6,23 +6,6 @@ import (
 	"shioji/internal/protocol"
 )
 
-func ArtideckCallbackSummary(status protocol.ArtideckStatus) string {
-	var parts []string
-	if status.CallbacksChecked && len(status.HookHarnesses) > 0 {
-		parts = append(parts, strings.Join(status.HookHarnesses, "、")+"（配置已核验，投递未验证）")
-	}
-	if len(status.CallbackPending) > 0 {
-		parts = append(parts, strings.Join(status.CallbackPending, "、")+"（接入待核验）")
-	}
-	if len(parts) > 0 {
-		return strings.Join(parts, " · ")
-	}
-	if status.CallbacksChecked {
-		return "未核验到已接入的 Agent"
-	}
-	return "回调接入未核验"
-}
-
 func ArtideckInstallEnvironment(status protocol.ArtideckStatus, loaded bool) string {
 	switch {
 	case !loaded:

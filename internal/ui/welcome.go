@@ -746,7 +746,7 @@ func (v *View) admitWelcomeAgents(f *welcomeFlow) {
 		state.Readiness = result.Readiness
 		m.RefreshDevices()
 		if state.WorkerMinor >= protocol.ArtideckMinor {
-			v.ensureArtideckStatusLoaded(key)
+			v.ensureArtideckFullStatusLoaded(key)
 			v.welcomeStep(welcomeArtideck, 1)
 		} else {
 			v.welcomeStep(welcomeWorkspace, 1)

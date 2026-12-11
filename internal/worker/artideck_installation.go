@@ -150,19 +150,3 @@ func (r artideckReport) failure(output string, err error) string {
 	}
 	return err.Error()
 }
-
-func inspectArtideckCallbacks(ctx context.Context, env []string, cli string, status *protocol.ArtideckStatus) {
-	report, _, _ := runArtideckReport(ctx, env, cli, "doctor", "--json")
-	status.CallbacksChecked = report.Command == "doctor" && report.Data.Checks != nil
-	checks := make(map[string]string, len(report.Data.Checks))
-	for _, check := range report.Data.Checks {
-		checks[check.Component] = check.Status
-	}
-	for _, target := range artideckHarnesses {
-		if checks[target.id] == "ok" && checks[target.id+" hook"] == "ok" {
-			status.HookHarnesses = append(status.HookHarnesses, target.name)
-		} else if checks[target.id] != "" || (target.id == "codex" && codexArtideckConfigured()) {
-			status.CallbackPending = append(status.CallbackPending, target.name)
-		}
-	}
-}

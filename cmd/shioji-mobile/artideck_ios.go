@@ -515,10 +515,10 @@ func (a *mobileApp) refreshMobileArtideckStatus(w *mygo.Window) {
 				return
 			}
 			st.loading = false
-			st.loaded = true
 			if err != nil {
 				st.error = err.Error()
 			} else {
+				st.loaded = true
 				var res protocol.ArtideckStatus
 				if json.Unmarshal(body, &res) == nil {
 					st.status = res
@@ -647,9 +647,9 @@ func (a *mobileApp) installMobileArtideck(w *mygo.Window, update bool) {
 				return
 			}
 			st.installing = false
-			st.loaded = true
 			var res protocol.ArtideckInstallResult
 			if len(body) > 0 && json.Unmarshal(body, &res) == nil {
+				st.loaded = true
 				st.status = res.Status
 			}
 			if err != nil || res.Error != "" {
@@ -710,6 +710,7 @@ func (a *mobileApp) setMobileArtideckAutoPublish(w *mygo.Window, on bool) {
 			} else {
 				var res protocol.ArtideckStatus
 				if json.Unmarshal(body, &res) == nil {
+					st.loaded = true
 					st.status = res
 				}
 			}
@@ -726,12 +727,22 @@ func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 	var w *mygo.Window
 	w = a.page("Artideck", func(c *ui.Context) {
 		st := a.artideckState()
-		if !st.loaded && !st.loading {
+		if !st.loaded && !st.loading && st.error == "" {
 			a.refreshMobileArtideckStatus(w)
 		}
 		var footer func()
 		if !(st.loading && !st.loaded) {
-			if !st.status.Installed {
+			if !st.loaded {
+				recheckLabel := "重新检测"
+				if st.loading {
+					recheckLabel = "检测中…"
+				}
+				footer = func() {
+					primaryAction(c, recheckLabel, func() {
+						a.refreshMobileArtideckStatus(w)
+					}).Disabled(st.loading || (!a.model.Connected && !st.previewMode))
+				}
+			} else if !st.status.Installed {
 				label := "一键安装 Artideck"
 				if st.installing {
 					label = "正在安装…"
@@ -774,6 +785,9 @@ func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 				mobileMessage(c, "正在检测 Artideck 状态…")
 				return
 			}
+			if !st.loaded {
+				return
+			}
 			if !st.status.Installed {
 				mobileGroupHeading(c, "尚未安装 Artideck")
 				mobileMessage(c, "建议安装以开启端内画板、设计文档与验收能力，所有产物保留在目标设备本地。")
@@ -798,13 +812,8 @@ func (a *mobileApp) openDeviceArtideck(parent *mygo.Window) {
 			if st.status.HubRunning {
 				hubText = "运行中"
 			}
-			hooks := app.ArtideckCallbackSummary(st.status)
-			if !a.model.Connected && !st.previewMode {
-				hooks = "连接设备后核验"
-			}
 			mobileMetadataField(c, "版本", ver, "")
 			mobileMetadataField(c, "本地服务", hubText, "")
-			mobileMetadataField(c, "回调接入", hooks, "")
 			autoPub := st.status.AutoPublish
 			mobileToggle(c, "自动发布到 Cloud", &autoPub, func() {
 				a.setMobileArtideckAutoPublish(w, autoPub)

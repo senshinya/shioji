@@ -216,6 +216,12 @@ func dialPooledLanePeer(
 	}
 	if err != nil {
 		connCancel()
+		if timedOut && parentCtx.Err() == nil {
+			if dialCtx.Err() != nil {
+				return nil, dialCtx.Err()
+			}
+			return nil, context.DeadlineExceeded
+		}
 		return nil, err
 	}
 	if timedOut {

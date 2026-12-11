@@ -76,6 +76,12 @@ func commandTimeout(method string) time.Duration {
 	switch method {
 	case "artideck.install":
 		return 3*time.Minute + 20*time.Second
+	case "artideck.config":
+		// Worker runs config write (10s) followed by status refresh (10s) plus transport headroom.
+		return 25 * time.Second
+	case "artideck.status":
+		// Allow worker's 10s status probe budget plus remote transport headroom.
+		return 15 * time.Second
 	case "artideck.preview.open":
 		// Allow worker's 25s hub ensure + 15s preview open plus remote transport headroom.
 		return 50 * time.Second

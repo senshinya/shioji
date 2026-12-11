@@ -1469,7 +1469,8 @@ func (c *Controller) Run(ctx context.Context) {
 			receipts, recErr := reconcileOperations(call, pooled.client, queries)
 			if recErr != nil && reused && call.Err() == nil {
 				var remote *protocol.RemoteError
-				if !errors.As(recErr, &remote) {
+				var timeout net.Error
+				if !errors.As(recErr, &remote) && !(errors.As(recErr, &timeout) && timeout.Timeout()) {
 					pooled.close()
 					pooled, err = dialPooledLanePeer(ctx, call, dial, device, gen, poolKey, handshakeTimeout)
 					if err != nil {
@@ -1634,11 +1635,16 @@ func (c *Controller) Run(ctx context.Context) {
 				out, err = runOnPeer(pooled)
 				if err != nil && reused && readOnly && call.Err() == nil {
 					var remote *protocol.RemoteError
-					if !errors.As(err, &remote) {
+					var timeout net.Error
+					if !errors.As(err, &remote) && !(errors.As(err, &timeout) && timeout.Timeout()) {
 						pooled.close()
 						pooled, err = dialPooledLanePeer(ctx, call, dial, device, gen, poolKey, handshakeTimeout)
 						if err != nil {
-							err = &protocol.RemoteError{Code: "notSent", Message: "未建立命令连接，操作未发送：" + err.Error()}
+							if call.Err() != nil {
+								err = call.Err()
+							} else {
+								err = &protocol.RemoteError{Code: "notSent", Message: "未建立命令连接，操作未发送：" + err.Error()}
+							}
 						} else {
 							out, err = runOnPeer(pooled)
 						}
