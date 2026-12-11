@@ -70,7 +70,7 @@ func (a *mobileApp) mobileDelegationReportRow(c *ui.Context, parent *mygo.Window
 		}
 		var toggle ui.Element
 		toggle = mobileButton(c.Key("toggle"), fullText, func() {
-			if list != nil && !list.FollowingEnd() && toggle != nil {
+			if list != nil && !list.FollowingEnd() && toggle.Valid() {
 				list.KeepRowWithinContent(rowIndex, toggle.Bounds().Y-list.Bounds(c).Y)
 			}
 			a.model.Collapsed[key] = !collapsed
