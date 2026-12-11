@@ -403,3 +403,137 @@ verify:
 		t.Fatal("expected $artideck.open on standalone remote Controller to dial via protocol.OpenTCP rather than local loopback")
 	}
 }
+
+func TestArtideckProxyAllowsSandboxedBoardSubresources(t *testing.T) {
+	const capToken = "y5avYzhfz8dxWbotwkNutRQXHvlk3sY4"
+	var sawKeyOnSubresource atomic.Bool
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/c/"+capToken+"/") {
+			if strings.HasSuffix(r.URL.Path, ".css") || strings.HasSuffix(r.URL.Path, ".js") {
+				if r.URL.Query().Has("key") {
+					sawKeyOnSubresource.Store(true)
+				}
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Content-Type", "text/css; charset=utf-8")
+				_, _ = w.Write([]byte(":root{--bg:#fff;}"))
+				return
+			}
+			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
+			_, _ = w.Write([]byte("<html>board</html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+	hubAddr := upstream.Listener.Addr().(*net.TCPAddr)
+
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	defer lifeCancel()
+
+	var mgr ArtideckProxyManager
+	defer mgr.Close()
+	proxyPort, authToken, err := mgr.Ensure(lifeCtx, "local", "dev-1", hubAddr.Port, "hub-secret-99", func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", hubAddr.String())
+	})
+	if err != nil {
+		t.Fatalf("Ensure failed: %v", err)
+	}
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", proxyPort)
+	client := &http.Client{}
+
+	// 1. Unknown capability token MUST be rejected before any authenticated load.
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/c/"+capToken+"/artboard/demo/pages/tokens.css", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "null")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unrecorded cap token with cross-site header, got %d", resp.StatusCode)
+	}
+
+	// 2. Authenticated iframe document navigation records the capability token.
+	req, _ = http.NewRequest(http.MethodGet, baseURL+"/c/"+capToken+"/artboard/demo/pages/board.html", nil)
+	req.Header.Set(artideckProxyHeaderName, authToken)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated board document, got %d", resp.StatusCode)
+	}
+
+	// 3. Sandboxed opaque-origin subresource requests (tokens.css / ryugi-icons.js)
+	//    without proxy cookie and with Origin: null + Sec-Fetch-Site: cross-site MUST succeed,
+	//    preserve non-credentialed ACAO:*, strip ACAC, and NOT leak hubKey upstream.
+	for _, tc := range []struct {
+		name      string
+		origin    string
+		withToken bool
+	}{
+		{name: "no-cookie-opaque-origin", origin: "null", withToken: false},
+		{name: "no-cookie-empty-origin", origin: "", withToken: false},
+		{name: "with-cookie-cross-site-opaque", origin: "null", withToken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r2, _ := http.NewRequest(http.MethodGet, baseURL+"/c/"+capToken+"/artboard/demo/pages/tokens.css", nil)
+			r2.Header.Set("Sec-Fetch-Site", "cross-site")
+			if tc.origin != "" {
+				r2.Header.Set("Origin", tc.origin)
+			}
+			if tc.withToken {
+				r2.Header.Set(artideckProxyHeaderName, authToken)
+			}
+			out, err := client.Do(r2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(out.Body)
+			out.Body.Close()
+			if out.StatusCode != http.StatusOK || !strings.Contains(string(body), "--bg:#fff") {
+				t.Fatalf("expected 200 CSS body, got status=%d body=%q", out.StatusCode, string(body))
+			}
+			if acao := out.Header.Get("Access-Control-Allow-Origin"); acao != "*" {
+				t.Fatalf("expected ACAO:* preserved for sandboxed subresource, got %q", acao)
+			}
+			if acac := out.Header.Get("Access-Control-Allow-Credentials"); acac != "" {
+				t.Fatalf("expected ACAC stripped, got %q", acac)
+			}
+		})
+	}
+	if sawKeyOnSubresource.Load() {
+		t.Fatal("upstream hubKey must NOT be attached to sandboxed /c/<cap>/ subresource requests")
+	}
+
+	// 4. Real external origins and mutating methods MUST still be rejected even for a known cap.
+	badOriginReq, _ := http.NewRequest(http.MethodGet, baseURL+"/c/"+capToken+"/artboard/demo/pages/tokens.css", nil)
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err = client.Do(badOriginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for evil external Origin, got %d", resp.StatusCode)
+	}
+
+	postReq, _ := http.NewRequest(http.MethodPost, baseURL+"/c/"+capToken+"/artboard/demo/pages/tokens.css", nil)
+	postReq.Header.Set("Origin", "null")
+	postReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err = client.Do(postReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for POST on sandboxed cap path, got %d", resp.StatusCode)
+	}
+}
+

@@ -26,7 +26,34 @@ const (
 	artideckProxyHeaderName = "X-Shioji-Proxy-Token"
 	artideckProxyAuthPath   = "/_shioji_auth"
 	maxArtideckWSConns      = 16
+	maxArtideckContentCaps  = 64
 )
+
+type artideckSandboxCapContextKey struct{}
+
+// artideckContentCap extracts the capability token from an Artideck sandboxed
+// content path (/c/<cap>/<rest>). Upstream serves board HTML under
+// `CSP: sandbox allow-scripts` (opaque origin `null`), so subresources under
+// the same capability path cannot send SameSite=Strict proxy cookies or a
+// same-origin Sec-Fetch-Site header.
+func artideckContentCap(p string) (string, bool) {
+	if !strings.HasPrefix(p, "/c/") {
+		return "", false
+	}
+	rest := p[len("/c/"):]
+	capToken, tail, ok := strings.Cut(rest, "/")
+	if !ok || tail == "" || len(capToken) < 16 || len(capToken) > 128 {
+		return "", false
+	}
+	for i := 0; i < len(capToken); i++ {
+		c := capToken[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' {
+			return "", false
+		}
+	}
+	return capToken, true
+}
 
 // ArtideckOpenInput asks the controller to ensure the owning device's Artideck
 // Hub (or Live Preview) is running, bind a local 127.0.0.1 reverse proxy tunnel
@@ -226,6 +253,10 @@ type artideckProxyEntry struct {
 	wsMu    sync.Mutex
 	wsConns map[net.Conn]struct{}
 
+	capMu     sync.RWMutex
+	capOrder  []string
+	capTokens map[string]struct{}
+
 	life      context.Context
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -327,6 +358,7 @@ func (m *ArtideckProxyManager) Ensure(parent context.Context, connKey, deviceID 
 		dial:         dial,
 		listener:     ln,
 		wsConns:      map[net.Conn]struct{}{},
+		capTokens:    map[string]struct{}{},
 		life:         parent,
 		ctx:          ctx,
 		cancel:       cancel,
@@ -346,11 +378,15 @@ func (m *ArtideckProxyManager) Ensure(parent context.Context, connKey, deviceID 
 	entry.proxy = &httputil.ReverseProxy{
 		Director: func(req *http.Request) {
 			curKey, _ := entry.snapshot()
+			sandboxCap, _ := req.Context().Value(artideckSandboxCapContextKey{}).(bool)
 			req.URL.Scheme = "http"
 			req.URL.Host = upstreamHost
 			req.Host = upstreamHost
 			stripProxyAuthHeaders(req)
-			if curKey != "" {
+			// Never attach the upstream hubKey to capability-scoped sandboxed
+			// subresource requests; upstream authenticates /c/<cap>/... solely
+			// by the capability token in the path.
+			if curKey != "" && !sandboxCap {
 				q := req.URL.Query()
 				if q.Get("key") == "" {
 					q.Set("key", curKey)
@@ -366,10 +402,19 @@ func (m *ArtideckProxyManager) Ensure(parent context.Context, connKey, deviceID 
 			if loc := resp.Header.Get("Location"); loc != "" {
 				resp.Header.Set("Location", sanitizeProxyLocation(loc))
 			}
-			// Never expose wildcard or cross-origin CORS from upstream Hub through the loopback proxy.
+			sandboxCap := false
+			if resp.Request != nil {
+				sandboxCap, _ = resp.Request.Context().Value(artideckSandboxCapContextKey{}).(bool)
+			}
+			// Never expose wildcard or cross-origin CORS from upstream Hub through
+			// the loopback proxy, except non-credentialed ACAO:* on sandboxed
+			// /c/<cap>/... content assets required by opaque-origin iframes
+			// (ES modules / <ryugi-icon> fetch under CSP: sandbox allow-scripts).
 			if acao := strings.TrimSpace(resp.Header.Get("Access-Control-Allow-Origin")); acao != "" && acao != entry.expectedOrig {
-				resp.Header.Del("Access-Control-Allow-Origin")
 				resp.Header.Del("Access-Control-Allow-Credentials")
+				if !(sandboxCap && acao == "*") {
+					resp.Header.Del("Access-Control-Allow-Origin")
+				}
 			}
 			return nil
 		},
@@ -525,6 +570,37 @@ func (e *artideckProxyEntry) isAuthorized(r *http.Request) bool {
 	return e.hasValidCookie(r) || e.hasValidHeaderToken(r)
 }
 
+func (e *artideckProxyEntry) rememberContentCap(capToken string) {
+	if capToken == "" {
+		return
+	}
+	e.capMu.Lock()
+	defer e.capMu.Unlock()
+	if e.capTokens == nil {
+		e.capTokens = map[string]struct{}{}
+	}
+	if _, exists := e.capTokens[capToken]; exists {
+		return
+	}
+	for len(e.capOrder) >= maxArtideckContentCaps {
+		evicted := e.capOrder[0]
+		e.capOrder = e.capOrder[1:]
+		delete(e.capTokens, evicted)
+	}
+	e.capOrder = append(e.capOrder, capToken)
+	e.capTokens[capToken] = struct{}{}
+}
+
+func (e *artideckProxyEntry) isAllowedContentCap(capToken string) bool {
+	if capToken == "" {
+		return false
+	}
+	e.capMu.RLock()
+	defer e.capMu.RUnlock()
+	_, ok := e.capTokens[capToken]
+	return ok
+}
+
 func (e *artideckProxyEntry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Strict Host validation prevents DNS rebinding attacks.
 	if r.Host != e.expectedHost {
@@ -538,9 +614,27 @@ func (e *artideckProxyEntry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Reject cross-origin / cross-site requests before touching upstream credentials.
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	secFetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+
+	// 3. Allow read-only subresource requests from sandboxed Artideck board iframes
+	//    (CSP: sandbox allow-scripts -> opaque origin "null", Sec-Fetch-Site: cross-site,
+	//    and/or omitted SameSite=Strict cookie) ONLY for capability tokens previously
+	//    observed on an authenticated same-origin request to this proxy. Upstream
+	//    hubKey is NOT attached to these requests.
+	if !isWebSocketUpgrade(r) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if capToken, ok := artideckContentCap(r.URL.Path); ok {
+			isOpaqueOrigin := origin == "" || origin == "null"
+			needsSandboxPass := !e.isAuthorized(r) || origin == "null" || secFetchSite == "cross-site" || secFetchSite == "same-site"
+			if isOpaqueOrigin && needsSandboxPass && e.isAllowedContentCap(capToken) {
+				req := r.WithContext(context.WithValue(r.Context(), artideckSandboxCapContextKey{}, true))
+				e.proxy.ServeHTTP(w, req)
+				return
+			}
+		}
+	}
+
+	// 4. Reject cross-origin / cross-site requests before touching upstream credentials.
 	if secFetchSite == "cross-site" || secFetchSite == "same-site" {
 		http.Error(w, "forbidden cross-site request", http.StatusForbidden)
 		return
@@ -574,6 +668,10 @@ func (e *artideckProxyEntry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !e.isAuthorized(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
+	}
+
+	if capToken, ok := artideckContentCap(r.URL.Path); ok {
+		e.rememberContentCap(capToken)
 	}
 
 	e.proxy.ServeHTTP(w, r)
