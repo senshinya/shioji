@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-11
+
+[源码](https://github.com/senshinya/shioji/tree/v0.20.1) · [与上一正式版 v0.20.0 比较](https://github.com/senshinya/shioji/compare/v0.20.0...v0.20.1)
+
+### Fixed
+
+- 改善 macOS、iPhone 和 iPad 的对话运行状态。工具组展开或收起时，运行指示器和计时平滑过渡。思考摘要、上下文压缩和回复完成之间的状态衔接也更连贯。
+- 修复 iPhone 和 iPad 从会话打开 Artideck 产物时的路由问题。设备设置可按实际检测到的 Agent 生成安装命令，并显示回调配置的核验状态。
+- 打开 Artideck 产物或重启 Hub 时保留现有局域网监听设置。Hub 启动失败时显示 CLI 返回的具体原因。
+
+### Security
+
+- Artideck 产物读取、预览和评论回调按所属工作区及会话目录核验，远程预览代理按设备连接隔离。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发。Artideck 的设备端修复需要更新所属设备的执行服务。本版沿用协议 2.73 和 schema 19。
+
 ## [0.20.0] - 2026-12-10
 
 [源码](https://github.com/senshinya/shioji/tree/v0.20.0) · [与上一正式版 v0.19.3 比较](https://github.com/senshinya/shioji/compare/v0.19.3...v0.20.0)
