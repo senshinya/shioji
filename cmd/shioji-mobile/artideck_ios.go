@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
 	uiassets "shioji/internal/ui/assets"
@@ -84,10 +85,13 @@ type mobileArtideckState struct {
 	listSeq       uint64
 	items         []protocol.ArtideckArtifact
 	previews      map[string]ui.ImageSource
-	cards         map[string]*mobileArtideckCardState
-	cardUseSeq    uint64
-	cardInFlight  string
-	cardQueue     []mobileArtideckCardRequest
+	cards           map[string]*mobileArtideckCardState
+	cardUseSeq      uint64
+	metaInFlight    string
+	metaQueue       []mobileArtideckCardRequest
+	previewInFlight string
+	previewQueue    []mobileArtideckCardRequest
+	prefetchSig     string
 	snapMu        sync.Mutex
 	snapshots     map[string]ui.ImageSource
 	previewMode   bool
@@ -143,8 +147,11 @@ func (a *mobileApp) artideckState() *mobileArtideckState {
 		a.artideck.items = nil
 		a.artideck.previews = nil
 		a.artideck.cards = nil
-		a.artideck.cardInFlight = ""
-		a.artideck.cardQueue = nil
+		a.artideck.metaInFlight = ""
+		a.artideck.metaQueue = nil
+		a.artideck.previewInFlight = ""
+		a.artideck.previewQueue = nil
+		a.artideck.prefetchSig = ""
 		a.artideck.snapMu.Lock()
 		a.artideck.snapshots = nil
 		a.artideck.snapMu.Unlock()
@@ -164,8 +171,11 @@ func (a *mobileApp) artideckState() *mobileArtideckState {
 		a.artideck.listRetryAt = time.Time{}
 		a.artideck.listRetries = 0
 		a.artideck.listSeq++
-		a.artideck.cardInFlight = ""
-		a.artideck.cardQueue = nil
+		a.artideck.metaInFlight = ""
+		a.artideck.metaQueue = nil
+		a.artideck.previewInFlight = ""
+		a.artideck.previewQueue = nil
+		a.artideck.prefetchSig = ""
 		for _, entry := range a.artideck.cards {
 			entry.retryCount = 0
 			entry.nextRetryAt = time.Time{}
@@ -211,6 +221,19 @@ func (st *mobileArtideckState) decodeBase64(key, b64 string) ui.ImageSource {
 	return src
 }
 
+func (req mobileArtideckCardRequest) inflightKey() string {
+	if req.includePreview {
+		return req.cardKey + "|preview|" + req.theme
+	}
+	return req.cardKey + "|meta"
+}
+
+func (st *mobileArtideckState) isCardInFlight(cardKey string) bool {
+	prefix := cardKey + "|"
+	return st.metaInFlight == cardKey || strings.HasPrefix(st.metaInFlight, prefix) ||
+		st.previewInFlight == cardKey || strings.HasPrefix(st.previewInFlight, prefix)
+}
+
 func (st *mobileArtideckState) getOrCreateCard(cardKey string) *mobileArtideckCardState {
 	if st.cards == nil {
 		st.cards = map[string]*mobileArtideckCardState{}
@@ -224,7 +247,7 @@ func (st *mobileArtideckState) getOrCreateCard(cardKey string) *mobileArtideckCa
 		var victim string
 		var oldest uint64
 		for k, e := range st.cards {
-			if k == st.cardInFlight {
+			if st.isCardInFlight(k) {
 				continue
 			}
 			if victim == "" || e.lastUsed < oldest {
@@ -243,41 +266,78 @@ func (st *mobileArtideckState) getOrCreateCard(cardKey string) *mobileArtideckCa
 
 func (a *mobileApp) enqueueMobileArtideckCardRequest(req mobileArtideckCardRequest) {
 	st := a.artideckState()
-	if st.cardInFlight == req.cardKey {
+	reqKey := req.inflightKey()
+	isPreview := req.includePreview || req.legacyThumb
+	inFlight := &st.metaInFlight
+	queue := &st.metaQueue
+	if isPreview {
+		inFlight = &st.previewInFlight
+		queue = &st.previewQueue
+	}
+	if *inFlight == reqKey {
 		return
 	}
-	for i := range st.cardQueue {
-		if st.cardQueue[i].cardKey == req.cardKey {
-			if req.includePreview && !st.cardQueue[i].includePreview {
-				st.cardQueue[i].includePreview = true
-				st.cardQueue[i].theme = req.theme
+	for i := range *queue {
+		if (*queue)[i].cardKey == req.cardKey {
+			if isPreview {
+				(*queue)[i].theme = req.theme
 			}
 			return
 		}
 	}
-	if len(st.cardQueue) >= maxMobileArtideckPending {
+	if len(*queue) >= maxMobileArtideckPending {
 		return
 	}
-	st.cardQueue = append(st.cardQueue, req)
-	a.pumpMobileArtideckCardQueue()
+	*queue = append(*queue, req)
+	a.pumpMobileArtideckCardLane(isPreview)
 }
 
-func (a *mobileApp) pumpMobileArtideckCardQueue() {
+func (a *mobileApp) pumpMobileArtideckCardLane(isPreview bool) {
 	st := a.artideckState()
 	if st.previewMode || a.controller == nil || !a.model.Connected || a.model.WorkerMinor < protocol.ArtideckMinor {
 		return
 	}
-	if st.cardInFlight != "" || len(st.cardQueue) == 0 {
+	inFlight := &st.metaInFlight
+	queue := &st.metaQueue
+	if isPreview {
+		inFlight = &st.previewInFlight
+		queue = &st.previewQueue
+	}
+	if *inFlight != "" || len(*queue) == 0 {
 		return
 	}
-	req := st.cardQueue[0]
-	st.cardQueue = st.cardQueue[1:]
+	req := (*queue)[0]
+	*queue = (*queue)[1:]
 	if req.epoch != a.model.ConnectionEpoch || req.connKey != a.artideckConnKey() {
-		a.pumpMobileArtideckCardQueue()
+		a.pumpMobileArtideckCardLane(isPreview)
 		return
 	}
 	entry := st.getOrCreateCard(req.cardKey)
-	st.cardInFlight = req.cardKey
+	if entry.retryCount >= maxMobileArtideckRetries || (!entry.nextRetryAt.IsZero() && time.Now().Before(entry.nextRetryAt)) {
+		a.pumpMobileArtideckCardLane(isPreview)
+		return
+	}
+	if !req.legacyThumb {
+		if !req.includePreview && entry.metaLoaded {
+			a.pumpMobileArtideckCardLane(isPreview)
+			return
+		}
+		if req.includePreview {
+			loaded := entry.lightLoaded
+			if req.theme == "dark" {
+				loaded = entry.darkLoaded
+			}
+			if loaded {
+				a.pumpMobileArtideckCardLane(isPreview)
+				return
+			}
+		}
+	}
+	if req.artifact == "" && entry.meta != nil && entry.meta.Artifact != "" {
+		req.artifact = entry.meta.Artifact
+	}
+	reqKey := req.inflightKey()
+	*inFlight = reqKey
 
 	onRetryableFail := func() {
 		entry.retryCount++
@@ -285,10 +345,10 @@ func (a *mobileApp) pumpMobileArtideckCardQueue() {
 		entry.nextRetryAt = time.Now().Add(backoff)
 	}
 	finish := func() {
-		if st.cardInFlight == req.cardKey {
-			st.cardInFlight = ""
+		if *inFlight == reqKey {
+			*inFlight = ""
 		}
-		a.pumpMobileArtideckCardQueue()
+		a.pumpMobileArtideckCardLane(isPreview)
 		a.refresh()
 	}
 
@@ -304,8 +364,8 @@ func (a *mobileApp) pumpMobileArtideckCardQueue() {
 			},
 			Apply: func(_ *app.Model, body json.RawMessage, err error) {
 				if a.model.ConnectionEpoch != req.epoch || a.artideckConnKey() != req.connKey {
-					if st.cardInFlight == req.cardKey {
-						st.cardInFlight = ""
+					if *inFlight == reqKey {
+						*inFlight = ""
 					}
 					return
 				}
@@ -327,8 +387,8 @@ func (a *mobileApp) pumpMobileArtideckCardQueue() {
 			},
 		}) {
 			onRetryableFail()
-			if st.cardInFlight == req.cardKey {
-				st.cardInFlight = ""
+			if *inFlight == reqKey {
+				*inFlight = ""
 			}
 		}
 		return
@@ -347,8 +407,8 @@ func (a *mobileApp) pumpMobileArtideckCardQueue() {
 		},
 		Apply: func(_ *app.Model, body json.RawMessage, err error) {
 			if a.model.ConnectionEpoch != req.epoch || a.artideckConnKey() != req.connKey {
-				if st.cardInFlight == req.cardKey {
-					st.cardInFlight = ""
+				if *inFlight == reqKey {
+					*inFlight = ""
 				}
 				return
 			}
@@ -363,6 +423,9 @@ func (a *mobileApp) pumpMobileArtideckCardQueue() {
 				if res.Meta != nil {
 					metaCopy := *res.Meta
 					entry.meta = &metaCopy
+				} else if !req.includePreview {
+					entry.lightLoaded = true
+					entry.darkLoaded = true
 				}
 				if req.includePreview {
 					if req.theme == "dark" {
@@ -380,15 +443,73 @@ func (a *mobileApp) pumpMobileArtideckCardQueue() {
 		},
 	}) {
 		onRetryableFail()
-		if st.cardInFlight == req.cardKey {
-			st.cardInFlight = ""
+		if *inFlight == reqKey {
+			*inFlight = ""
 		}
 	}
 }
 
-func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app.ArtideckLinkMatch, dark bool) (*protocol.ArtideckArtifact, ui.ImageSource) {
+func (a *mobileApp) prefetchMobileSessionArtideckMeta(session domain.Session, items []domain.Item) {
+	if session.ID == "" || len(items) == 0 || a.controller == nil || !a.model.Connected || a.model.WorkerMinor < protocol.ArtideckCardMinor {
+		return
+	}
+	st := a.artideckState()
+	if st.previewMode || (st.loaded && !st.status.Installed) {
+		return
+	}
+	last := items[len(items)-1]
+	sig := fmt.Sprintf("%s|%s|%s|%s|%d|%s|%d|%t", st.connKey, a.model.ConnectionEpoch, session.WorkspaceID, session.ID, len(items), last.ID, len(last.Text), last.Final)
+	if st.prefetchSig == sig {
+		return
+	}
+	st.prefetchSig = sig
+
+	scope := st.connKey + "|" + session.WorkspaceID + "|" + session.ID
+	now := time.Now()
+	const maxAssistantScan = 8
+	const maxPrefetchLinks = 8
+	scannedAssistant := 0
+	dispatched := 0
+	for i := len(items) - 1; i >= 0 && scannedAssistant < maxAssistantScan && dispatched < maxPrefetchLinks; i-- {
+		it := items[i]
+		if it.Kind != "assistant" || it.Text == "" {
+			continue
+		}
+		scannedAssistant++
+		links := app.PrefetchArtideckLinks(it.Text, it.Final, st.status)
+		for _, lk := range links {
+			if dispatched >= maxPrefetchLinks {
+				break
+			}
+			cardKey := scope + "|" + lk.Kind + ":" + lk.ArtifactID
+			entry := st.getOrCreateCard(cardKey)
+			if entry.metaLoaded || entry.retryCount >= maxMobileArtideckRetries || (!entry.nextRetryAt.IsZero() && now.Before(entry.nextRetryAt)) {
+				continue
+			}
+			a.enqueueMobileArtideckCardRequest(mobileArtideckCardRequest{
+				cardKey:        cardKey,
+				connKey:        st.connKey,
+				workspaceID:    session.WorkspaceID,
+				sessionID:      session.ID,
+				path:           lk.Path,
+				includePreview: false,
+				epoch:          a.model.ConnectionEpoch,
+			})
+			dispatched++
+		}
+	}
+}
+
+type mobileArtideckCardResolved struct {
+	meta           *protocol.ArtideckArtifact
+	thumb          ui.ImageSource
+	loadingMeta    bool
+	loadingPreview bool
+}
+
+func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app.ArtideckLinkMatch, dark bool) mobileArtideckCardResolved {
 	if lk.Cloud {
-		return nil, nil
+		return mobileArtideckCardResolved{}
 	}
 	st := a.artideckState()
 	showsHero := app.ArtideckCardShowsHero(lk.Kind, lk.Cloud)
@@ -426,12 +547,12 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 		}
 	}
 
+	themeLoaded := entry.lightLoaded
+	if dark {
+		themeLoaded = entry.darkLoaded
+	}
 	if !st.previewMode && a.controller != nil && a.model.Connected && lk.Path != "" {
 		now := time.Now()
-		themeLoaded := entry.lightLoaded
-		if dark {
-			themeLoaded = entry.darkLoaded
-		}
 		if a.model.WorkerMinor >= protocol.ArtideckCardMinor {
 			wantPreview := showsHero && tier1Snap == nil && !themeLoaded
 			wantMeta := !entry.metaLoaded
@@ -440,17 +561,31 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 				if meta != nil {
 					artifact = meta.Artifact
 				}
-				a.enqueueMobileArtideckCardRequest(mobileArtideckCardRequest{
-					cardKey:        cardKey,
-					connKey:        st.connKey,
-					workspaceID:    session.WorkspaceID,
-					sessionID:      session.ID,
-					path:           lk.Path,
-					artifact:       artifact,
-					theme:          mode,
-					includePreview: wantPreview,
-					epoch:          a.model.ConnectionEpoch,
-				})
+				if wantMeta {
+					a.enqueueMobileArtideckCardRequest(mobileArtideckCardRequest{
+						cardKey:        cardKey,
+						connKey:        st.connKey,
+						workspaceID:    session.WorkspaceID,
+						sessionID:      session.ID,
+						path:           lk.Path,
+						artifact:       artifact,
+						theme:          mode,
+						includePreview: false,
+						epoch:          a.model.ConnectionEpoch,
+					})
+				} else if wantPreview {
+					a.enqueueMobileArtideckCardRequest(mobileArtideckCardRequest{
+						cardKey:        cardKey,
+						connKey:        st.connKey,
+						workspaceID:    session.WorkspaceID,
+						sessionID:      session.ID,
+						path:           lk.Path,
+						artifact:       artifact,
+						theme:          mode,
+						includePreview: true,
+						epoch:          a.model.ConnectionEpoch,
+					})
+				}
 			}
 		} else if a.model.WorkerMinor >= protocol.ArtideckMinor {
 			if meta == nil && !st.listLoading && st.listRetries < maxMobileArtideckRetries && (st.listRetryAt.IsZero() || !now.Before(st.listRetryAt)) {
@@ -477,11 +612,13 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 		}
 	}
 
+	loadingMeta := meta == nil && !st.previewMode && a.controller != nil && a.model.Connected && lk.Path != "" &&
+		a.model.WorkerMinor >= protocol.ArtideckCardMinor && !entry.metaLoaded && entry.retryCount < maxMobileArtideckRetries
 	if !showsHero {
-		return meta, nil
+		return mobileArtideckCardResolved{meta: meta, loadingMeta: loadingMeta}
 	}
 	if tier1Snap != nil {
-		return meta, tier1Snap
+		return mobileArtideckCardResolved{meta: meta, thumb: tier1Snap, loadingMeta: loadingMeta}
 	}
 	b64 := entry.lightJPEG
 	if dark {
@@ -489,13 +626,17 @@ func (a *mobileApp) resolveMobileArtideckCardData(session domain.Session, lk app
 	}
 	if b64 != "" {
 		if bmp := st.decodeBase64("card|"+cardKey+"|"+mode, b64); bmp != nil {
-			return meta, bmp
+			return mobileArtideckCardResolved{meta: meta, thumb: bmp, loadingMeta: loadingMeta}
 		}
 	}
 	if a.model.WorkerMinor < protocol.ArtideckCardMinor && meta != nil && meta.PreviewJPEG != "" {
-		return meta, st.decodeBase64(scope+"|"+meta.Artifact+"|"+meta.ModifiedAt, meta.PreviewJPEG)
+		if bmp := st.decodeBase64(scope+"|"+meta.Artifact+"|"+meta.ModifiedAt, meta.PreviewJPEG); bmp != nil {
+			return mobileArtideckCardResolved{meta: meta, thumb: bmp, loadingMeta: loadingMeta}
+		}
 	}
-	return meta, nil
+	loadingPreview := !st.previewMode && a.controller != nil && a.model.Connected && lk.Path != "" &&
+		a.model.WorkerMinor >= protocol.ArtideckMinor && !themeLoaded && entry.retryCount < maxMobileArtideckRetries
+	return mobileArtideckCardResolved{meta: meta, loadingMeta: loadingMeta, loadingPreview: loadingPreview}
 }
 
 func (a *mobileApp) refreshMobileArtideckStatus(w *mygo.Window) {
@@ -883,7 +1024,8 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 	dark := c.Theme().Dark
 	showsHero := app.ArtideckCardShowsHero(lk.Kind, lk.Cloud)
 
-	meta, thumb := a.resolveMobileArtideckCardData(session, lk, dark)
+	resolved := a.resolveMobileArtideckCardData(session, lk, dark)
+	meta, thumb, loadingMeta, loadingPreview := resolved.meta, resolved.thumb, resolved.loadingMeta, resolved.loadingPreview
 
 	title := mobileArtideckKindLabel(lk.Kind)
 	if lk.Cloud {
@@ -950,21 +1092,27 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 		Background(p.panel).Border(1, p.line).Clip().Label("打开 " + title)
 	applyButtonPress(btn)
 
-	type thumbFadeState struct{ hasImg bool }
-	fadeSt := ui.Local(btn, "thumb-fade-state", func() thumbFadeState { return thumbFadeState{} })
-	thumbAlpha := float32(1)
-	if thumb != nil {
-		reduceMotion := c.Preferences().ReduceMotion
-		if !fadeSt.hasImg {
-			fadeSt.hasImg = true
-			if !reduceMotion {
-				btn.Jump("m-thumb-fade", 0)
-			}
-		}
-		if !reduceMotion {
-			thumbAlpha = btn.AnimateTo("m-thumb-fade", 1, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+	allowAnimate := !mobileAppBackgrounded.Load()
+	reduceMotion := c.Preferences().ReduceMotion
+	var spoilerFrame conversationui.ArtideckSpoilerFrame
+	if showsHero {
+		spoiler := ui.Local(btn, "m-hero-spoiler", func() conversationui.ArtideckSpoilerState { return conversationui.ArtideckSpoilerState{} })
+		spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, dark, reduceMotion, allowAnimate)
+		if spoilerFrame.NeedsBuildFrame {
+			c.AnimationFrame()
 		}
 	}
+	footerState := ui.Local(btn, "m-card-footer-fade", func() conversationui.ArtideckFooterFadeState { return conversationui.ArtideckFooterFadeState{} })
+	footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
+		Title:      title,
+		Subtitle:   subtitle,
+		CheckLabel: checkLabel,
+		Badge:      badge,
+	}, reduceMotion, allowAnimate)
+	if footerFrame.NeedsBuildFrame {
+		c.AnimationFrame()
+	}
+	fc := footerFrame.Content
 
 	placeholderIcon := mobileArtideckBoardSymbol
 	if lk.Kind == "whiteboard" {
@@ -976,29 +1124,57 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 			if showsHero {
 				ui.Box(c.Key("m-hero")).FillWidth().Height(156).Background(p.inset).
 					BorderWidth(0, 0, 1, 0).BorderColor(p.line).Clip().Children(func() {
-					ui.Column(c.Key("m-hero-placeholder")).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Icon(c, placeholderIcon).Size(24, 24).TextColor(p.secondary).Opacity(0.42).Role(ui.RoleNone)
-					})
-					if thumb != nil {
-						ui.Image(c.Key("m-hero-img"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Opacity(thumbAlpha)
+					if spoilerFrame.IconOpacity > 0.005 {
+						ui.Column(c.Key("m-hero-placeholder")).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+							ui.Icon(c, placeholderIcon).Size(24, 24).TextColor(p.secondary).Opacity(0.42 * spoilerFrame.IconOpacity).Role(ui.RoleNone)
+						})
+					}
+					if thumb != nil && spoilerFrame.ShowBaseImage {
+						ui.Image(c.Key("m-hero-img"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+					}
+					if spoilerFrame.ShowCover {
+						cover := ui.Box(c.Key("m-hero-spoiler-cover")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(ui.RoleNone)
+						if spoilerFrame.CoverOpacity < 1 {
+							cover.Opacity(spoilerFrame.CoverOpacity)
+						}
+						if spoilerFrame.HasHoleMask {
+							cover.MaskRadialGradient(spoilerFrame.HoleMask)
+						}
+						cover.Children(func() {
+							if spoilerFrame.BlurredOpacity < 0.995 {
+								ui.Box(c.Key("m-hero-spoiler-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(ui.RoleNone).
+									Draw(func(painter *ui.Painter, r ui.Rect) {
+										spoilerFrame.PaintBackdrop(painter, r)
+									})
+							}
+							if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
+								ui.Image(c.Key("m-hero-spoiler-blur"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+									Fit(ui.Cover).Opacity(spoilerFrame.BlurredOpacity).
+									Blur(spoilerFrame.BlurredBlur).Transform(ui.Scaling(spoilerFrame.BlurredScale, spoilerFrame.BlurredScale))
+							}
+							ui.Box(c.Key("m-hero-spoiler-dust")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(ui.RoleNone).
+								Draw(func(painter *ui.Painter, r ui.Rect) {
+									spoilerFrame.PaintDust(painter, r)
+								})
+						})
 					}
 				})
 				ui.Column(c.Key("m-hero-foot")).FillWidth().Padding(12, 14).Gap(4).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-						ui.Text(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+						ui.Text(c, fc.Title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Opacity(footerFrame.Opacity)
 						ui.Text(c, "›").FontSize(15).TextColor(p.secondary).Shrink(0)
 					})
-					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Children(func() {
-						ui.Text(c, subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-						if checkLabel != "" {
+					ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
+						ui.Text(c, fc.Subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+						if fc.CheckLabel != "" {
 							checkColor := p.active
-							if checkLabel != "CLEAN" {
+							if fc.CheckLabel != "CLEAN" {
 								checkColor = p.warning
 							}
-							ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).SingleLine().Shrink(0)
+							ui.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).SingleLine().Shrink(0)
 						}
-						if badge != "" {
-							ui.Text(c, badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).SingleLine().Shrink(0)
+						if fc.Badge != "" {
+							ui.Text(c, fc.Badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).SingleLine().Shrink(0)
 						}
 					})
 				})
@@ -1007,20 +1183,20 @@ func (a *mobileApp) mobileArtideckCard(c *ui.Context, parent *mygo.Window, sessi
 
 			ui.Column(c.Key("m-doc-card")).FillWidth().Padding(12, 14).Gap(4).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					ui.Text(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+					ui.Text(c, fc.Title).FontSize(14).FontWeight(500).FixedLineHeight(20).TextColor(p.ink).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Opacity(footerFrame.Opacity)
 					ui.Text(c, mobileArtideckKindLabel(lk.Kind)+" ›").FontSize(12).TextColor(p.secondary).Shrink(0)
 				})
-				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Children(func() {
-					ui.Text(c, subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-					if checkLabel != "" {
+				ui.Row(c).FillWidth().AlignItems(ui.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
+					ui.Text(c, fc.Subtitle).FontSize(12).FixedLineHeight(17).TextColor(p.secondary).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+					if fc.CheckLabel != "" {
 						checkColor := p.active
-						if checkLabel != "CLEAN" {
+						if fc.CheckLabel != "CLEAN" {
 							checkColor = p.warning
 						}
-						ui.Text(c, checkLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).Shrink(0)
+						ui.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(17).TextColor(checkColor).Shrink(0)
 					}
-					if badge != "" {
-						ui.Text(c, badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).Shrink(0)
+					if fc.Badge != "" {
+						ui.Text(c, fc.Badge).FontSize(12).FixedLineHeight(17).TextColor(p.warning).Shrink(0)
 					}
 				})
 			})

@@ -27,6 +27,8 @@ import (
 	n "github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
+	"shioji/internal/domain"
 	"shioji/internal/portforward"
 	"shioji/internal/protocol"
 )
@@ -123,11 +125,14 @@ type artideckLibraryUI struct {
 	search       string
 	list         n.ListState
 	previews     map[string]n.ImageSource
-	cards        map[string]*artideckCardState
-	cardUseSeq   uint64
-	cardInFlight map[string]string
-	cardQueue    map[string][]artideckCardRequest
-	cardEpochs   map[string]string
+	cards           map[string]*artideckCardState
+	cardUseSeq      uint64
+	metaInFlight    map[string]string
+	metaQueue       map[string][]artideckCardRequest
+	previewInFlight map[string]string
+	previewQueue    map[string][]artideckCardRequest
+	cardEpochs      map[string]string
+	prefetchSig     string
 	snapMu       sync.Mutex
 	snapshots    map[string]n.ImageSource
 	snapLoaded   map[string]bool
@@ -233,11 +238,17 @@ func (lib *artideckLibraryUI) syncCardConnectionEpoch(connKey, epoch string) {
 		return
 	}
 	lib.cardEpochs[connKey] = epoch
-	if lib.cardInFlight != nil {
-		delete(lib.cardInFlight, connKey)
+	if lib.metaInFlight != nil {
+		delete(lib.metaInFlight, connKey)
 	}
-	if lib.cardQueue != nil {
-		delete(lib.cardQueue, connKey)
+	if lib.metaQueue != nil {
+		delete(lib.metaQueue, connKey)
+	}
+	if lib.previewInFlight != nil {
+		delete(lib.previewInFlight, connKey)
+	}
+	if lib.previewQueue != nil {
+		delete(lib.previewQueue, connKey)
 	}
 	prefix := connKey + "|"
 	for k, entry := range lib.cards {
@@ -248,9 +259,22 @@ func (lib *artideckLibraryUI) syncCardConnectionEpoch(connKey, epoch string) {
 	}
 }
 
+func (req artideckCardRequest) inflightKey() string {
+	if req.includePreview {
+		return req.cardKey + "|preview|" + req.theme
+	}
+	return req.cardKey + "|meta"
+}
+
 func (lib *artideckLibraryUI) isCardInFlight(cardKey string) bool {
-	for _, active := range lib.cardInFlight {
-		if active == cardKey {
+	prefix := cardKey + "|"
+	for _, active := range lib.metaInFlight {
+		if active == cardKey || strings.HasPrefix(active, prefix) {
+			return true
+		}
+	}
+	for _, active := range lib.previewInFlight {
+		if active == cardKey || strings.HasPrefix(active, prefix) {
 			return true
 		}
 	}
@@ -290,17 +314,30 @@ func (lib *artideckLibraryUI) getOrCreateCard(cardKey string) *artideckCardState
 
 func (v *View) enqueueArtideckCardRequest(req artideckCardRequest) {
 	lib := v.artideckLibraryFor()
-	if lib.cardInFlight != nil && lib.cardInFlight[req.connKey] == req.cardKey {
+	reqKey := req.inflightKey()
+	isPreview := req.includePreview || req.legacyThumb
+	var inFlight map[string]string
+	var queues *map[string][]artideckCardRequest
+	if isPreview {
+		if lib.previewQueue == nil {
+			lib.previewQueue = map[string][]artideckCardRequest{}
+		}
+		inFlight = lib.previewInFlight
+		queues = &lib.previewQueue
+	} else {
+		if lib.metaQueue == nil {
+			lib.metaQueue = map[string][]artideckCardRequest{}
+		}
+		inFlight = lib.metaInFlight
+		queues = &lib.metaQueue
+	}
+	if inFlight != nil && inFlight[req.connKey] == reqKey {
 		return
 	}
-	if lib.cardQueue == nil {
-		lib.cardQueue = map[string][]artideckCardRequest{}
-	}
-	q := lib.cardQueue[req.connKey]
+	q := (*queues)[req.connKey]
 	for i := range q {
 		if q[i].cardKey == req.cardKey {
-			if req.includePreview && !q[i].includePreview {
-				q[i].includePreview = true
+			if isPreview {
 				q[i].theme = req.theme
 			}
 			return
@@ -309,22 +346,34 @@ func (v *View) enqueueArtideckCardRequest(req artideckCardRequest) {
 	if len(q) >= maxArtideckPendingPerConn {
 		return
 	}
-	lib.cardQueue[req.connKey] = append(q, req)
-	v.pumpArtideckCardQueue(req.connKey)
+	(*queues)[req.connKey] = append(q, req)
+	v.pumpArtideckCardLane(req.connKey, isPreview)
 }
 
-func (v *View) pumpArtideckCardQueue(connKey string) {
+func (v *View) pumpArtideckCardLane(connKey string, isPreview bool) {
 	if v.Controller == nil {
 		return
 	}
 	lib := v.artideckLibraryFor()
-	if lib.cardInFlight == nil {
-		lib.cardInFlight = map[string]string{}
+	var inFlight *map[string]string
+	var queues *map[string][]artideckCardRequest
+	if isPreview {
+		if lib.previewInFlight == nil {
+			lib.previewInFlight = map[string]string{}
+		}
+		inFlight = &lib.previewInFlight
+		queues = &lib.previewQueue
+	} else {
+		if lib.metaInFlight == nil {
+			lib.metaInFlight = map[string]string{}
+		}
+		inFlight = &lib.metaInFlight
+		queues = &lib.metaQueue
 	}
-	if lib.cardInFlight[connKey] != "" {
+	if (*inFlight)[connKey] != "" {
 		return
 	}
-	q := lib.cardQueue[connKey]
+	q := (*queues)[connKey]
 	if len(q) == 0 {
 		return
 	}
@@ -333,13 +382,37 @@ func (v *View) pumpArtideckCardQueue(connKey string) {
 		return
 	}
 	req := q[0]
-	lib.cardQueue[connKey] = q[1:]
+	(*queues)[connKey] = q[1:]
 	if req.epoch != ds.ConnectionEpoch {
-		v.pumpArtideckCardQueue(connKey)
+		v.pumpArtideckCardLane(connKey, isPreview)
 		return
 	}
 	entry := lib.getOrCreateCard(req.cardKey)
-	lib.cardInFlight[connKey] = req.cardKey
+	if entry.retryCount >= maxArtideckCardRetries || (!entry.nextRetryAt.IsZero() && time.Now().Before(entry.nextRetryAt)) {
+		v.pumpArtideckCardLane(connKey, isPreview)
+		return
+	}
+	if !req.legacyThumb {
+		if !req.includePreview && entry.metaLoaded {
+			v.pumpArtideckCardLane(connKey, isPreview)
+			return
+		}
+		if req.includePreview {
+			loaded := entry.lightLoaded
+			if req.theme == "dark" {
+				loaded = entry.darkLoaded
+			}
+			if loaded {
+				v.pumpArtideckCardLane(connKey, isPreview)
+				return
+			}
+		}
+	}
+	if req.artifact == "" && entry.meta != nil && entry.meta.Artifact != "" {
+		req.artifact = entry.meta.Artifact
+	}
+	reqKey := req.inflightKey()
+	(*inFlight)[connKey] = reqKey
 
 	onRetryableFail := func() {
 		entry.retryCount++
@@ -347,10 +420,10 @@ func (v *View) pumpArtideckCardQueue(connKey string) {
 		entry.nextRetryAt = time.Now().Add(backoff)
 	}
 	finish := func() {
-		if lib.cardInFlight[connKey] == req.cardKey {
-			delete(lib.cardInFlight, connKey)
+		if (*inFlight)[connKey] == reqKey {
+			delete(*inFlight, connKey)
 		}
-		v.pumpArtideckCardQueue(connKey)
+		v.pumpArtideckCardLane(connKey, isPreview)
 	}
 
 	if req.legacyThumb {
@@ -386,8 +459,8 @@ func (v *View) pumpArtideckCardQueue(connKey string) {
 			},
 		}) {
 			onRetryableFail()
-			if lib.cardInFlight[connKey] == req.cardKey {
-				delete(lib.cardInFlight, connKey)
+			if (*inFlight)[connKey] == reqKey {
+				delete(*inFlight, connKey)
 			}
 		}
 		return
@@ -420,6 +493,10 @@ func (v *View) pumpArtideckCardQueue(connKey string) {
 				if res.Meta != nil {
 					metaCopy := *res.Meta
 					entry.meta = &metaCopy
+				} else if !req.includePreview {
+					// Worker confirmed this artifact does not exist; do not waste a preview RPC.
+					entry.lightLoaded = true
+					entry.darkLoaded = true
 				}
 				if req.includePreview {
 					if req.theme == "dark" {
@@ -437,17 +514,86 @@ func (v *View) pumpArtideckCardQueue(connKey string) {
 		},
 	}) {
 		onRetryableFail()
-		if lib.cardInFlight[connKey] == req.cardKey {
-			delete(lib.cardInFlight, connKey)
+		if (*inFlight)[connKey] == reqKey {
+			delete(*inFlight, connKey)
 		}
 	}
 }
 
+// prefetchSessionArtideckMeta warms metadata-only artideck.card reads for
+// completed Artideck links in the active session's recent assistant messages
+// (including in-progress streaming replies before a link promotes into a card).
+func (v *View) prefetchSessionArtideckMeta(sessionID string, items []domain.Item) {
+	if sessionID == "" || len(items) == 0 || v.Controller == nil || !v.hasArtideckCapability(sessionID) {
+		return
+	}
+	key := v.sessionConnectionKey(sessionID)
+	ds := v.deviceState(key)
+	if ds == nil || !ds.Connected || ds.WorkerMinor < protocol.ArtideckCardMinor {
+		return
+	}
+	wsID := v.sessionWorkspaceID(sessionID)
+	last := items[len(items)-1]
+	sig := fmt.Sprintf("%s|%s|%s|%s|%d|%s|%d|%t", key, ds.ConnectionEpoch, wsID, sessionID, len(items), last.ID, len(last.Text), last.Final)
+	lib := v.artideckLibraryFor()
+	if lib.prefetchSig == sig {
+		return
+	}
+	lib.prefetchSig = sig
+	lib.syncCardConnectionEpoch(key, ds.ConnectionEpoch)
+
+	ad := v.artideckDeviceFor(key)
+	scope := key + "|" + wsID + "|" + sessionID
+	now := time.Now()
+
+	// Scan the newest assistant messages (bounded) while preserving document
+	// order inside each message so visible bottom cards hydrate immediately.
+	const maxAssistantScan = 8
+	const maxPrefetchLinks = 8
+	scannedAssistant := 0
+	dispatched := 0
+	for i := len(items) - 1; i >= 0 && scannedAssistant < maxAssistantScan && dispatched < maxPrefetchLinks; i-- {
+		it := items[i]
+		if it.Kind != "assistant" || it.Text == "" {
+			continue
+		}
+		scannedAssistant++
+		links := app.PrefetchArtideckLinks(it.Text, it.Final, ad.status)
+		for _, lk := range links {
+			if dispatched >= maxPrefetchLinks {
+				break
+			}
+			cardKey := scope + "|" + lk.Kind + ":" + lk.ArtifactID
+			entry := lib.getOrCreateCard(cardKey)
+			if entry.metaLoaded || entry.retryCount >= maxArtideckCardRetries || (!entry.nextRetryAt.IsZero() && now.Before(entry.nextRetryAt)) {
+				continue
+			}
+			v.enqueueArtideckCardRequest(artideckCardRequest{
+				cardKey:        cardKey,
+				connKey:        key,
+				workspaceID:    wsID,
+				sessionID:      sessionID,
+				path:           lk.Path,
+				includePreview: false,
+				epoch:          ds.ConnectionEpoch,
+			})
+			dispatched++
+		}
+	}
+}
+
+type artideckCardResolved struct {
+	meta           *protocol.ArtideckArtifact
+	thumb          n.ImageSource
+	loadingMeta    bool
+	loadingPreview bool
+}
+
 // resolveArtideckCardData resolves metadata and preview for one card while
 // keeping network reads bounded, visible-first, and version-gated.
-func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatch, dark bool) (*protocol.ArtideckArtifact, n.ImageSource) {
+func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatch, dark bool) artideckCardResolved {
 	if lk.Cloud {
-		return nil, nil
+		return artideckCardResolved{}
 	}
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
@@ -531,12 +677,12 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		}
 	}
 
+	themeLoaded := entry.lightLoaded
+	if dark {
+		themeLoaded = entry.darkLoaded
+	}
 	if v.Controller != nil && ds != nil && ds.Connected && lk.Path != "" {
 		now := time.Now()
-		themeLoaded := entry.lightLoaded
-		if dark {
-			themeLoaded = entry.darkLoaded
-		}
 		if ds.WorkerMinor >= protocol.ArtideckCardMinor {
 			wantPreview := showsHero && tier1Snap == nil && !themeLoaded
 			wantMeta := !entry.metaLoaded
@@ -545,17 +691,31 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 				if meta != nil {
 					artifact = meta.Artifact
 				}
-				v.enqueueArtideckCardRequest(artideckCardRequest{
-					cardKey:        cardKey,
-					connKey:        key,
-					workspaceID:    wsID,
-					sessionID:      sessionID,
-					path:           lk.Path,
-					artifact:       artifact,
-					theme:          mode,
-					includePreview: wantPreview,
-					epoch:          ds.ConnectionEpoch,
-				})
+				if wantMeta {
+					v.enqueueArtideckCardRequest(artideckCardRequest{
+						cardKey:        cardKey,
+						connKey:        key,
+						workspaceID:    wsID,
+						sessionID:      sessionID,
+						path:           lk.Path,
+						artifact:       artifact,
+						theme:          mode,
+						includePreview: false,
+						epoch:          ds.ConnectionEpoch,
+					})
+				} else if wantPreview {
+					v.enqueueArtideckCardRequest(artideckCardRequest{
+						cardKey:        cardKey,
+						connKey:        key,
+						workspaceID:    wsID,
+						sessionID:      sessionID,
+						path:           lk.Path,
+						artifact:       artifact,
+						theme:          mode,
+						includePreview: true,
+						epoch:          ds.ConnectionEpoch,
+					})
+				}
 			}
 		} else if ds.WorkerMinor >= protocol.ArtideckMinor {
 			// Legacy v73 worker fallback: bounded library refresh on visible miss + queued thumbnail.
@@ -583,11 +743,13 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 		}
 	}
 
+	loadingMeta := meta == nil && v.Controller != nil && ds != nil && ds.Connected && lk.Path != "" &&
+		ds.WorkerMinor >= protocol.ArtideckCardMinor && !entry.metaLoaded && entry.retryCount < maxArtideckCardRetries
 	if !showsHero {
-		return meta, nil
+		return artideckCardResolved{meta: meta, loadingMeta: loadingMeta}
 	}
 	if tier1Snap != nil {
-		return meta, tier1Snap
+		return artideckCardResolved{meta: meta, thumb: tier1Snap, loadingMeta: loadingMeta}
 	}
 	b64 := entry.lightJPEG
 	if dark {
@@ -595,15 +757,19 @@ func (v *View) resolveArtideckCardData(sessionID string, lk app.ArtideckLinkMatc
 	}
 	if b64 != "" {
 		if bmp := lib.decodeBase64Preview("card-thumb|"+cardKey+"|"+mode, b64); bmp != nil {
-			return meta, bmp
+			return artideckCardResolved{meta: meta, thumb: bmp, loadingMeta: loadingMeta}
 		}
 	}
 	// Only fall back to list PreviewJPEG on legacy v73 workers; v74+ artideck.card
 	// already resolves Hub SVG vs disk raster server-side so cards never flash Tier 3 -> Tier 2.
 	if ds != nil && ds.WorkerMinor < protocol.ArtideckCardMinor && meta != nil && meta.PreviewJPEG != "" {
-		return meta, lib.previewImage(scope, *meta)
+		if bmp := lib.previewImage(scope, *meta); bmp != nil {
+			return artideckCardResolved{meta: meta, thumb: bmp, loadingMeta: loadingMeta}
+		}
 	}
-	return meta, nil
+	loadingPreview := v.Controller != nil && ds != nil && ds.Connected && lk.Path != "" &&
+		ds.WorkerMinor >= protocol.ArtideckMinor && !themeLoaded && entry.retryCount < maxArtideckCardRetries
+	return artideckCardResolved{meta: meta, loadingMeta: loadingMeta, loadingPreview: loadingPreview}
 }
 
 func (v *View) scheduleArtideckSnapshot(stage *artideckStageUI, dark bool) {
@@ -1648,7 +1814,8 @@ const artideckReplyCardGap = 12
 //     card with zero height shift,
 //   - height ownership remains with the enclosing reply container in streaming.go.
 func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey string, lk app.ArtideckLinkMatch, liveEntrance bool) {
-	meta, thumb := v.resolveArtideckCardData(sessionID, lk, t.Dark)
+	resolved := v.resolveArtideckCardData(sessionID, lk, t.Dark)
+	meta, thumb, loadingMeta, loadingPreview := resolved.meta, resolved.thumb, resolved.loadingMeta, resolved.loadingPreview
 	showsHero := app.ArtideckCardShowsHero(lk.Kind, lk.Cloud)
 
 	title := artideckKindLabel(lk.Kind)
@@ -1678,7 +1845,6 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 	type slotAnimState struct {
 		animate bool
 		started bool
-		hasImg  bool
 	}
 	st := n.Local(host, "slot-anim", func() slotAnimState { return slotAnimState{} })
 	reduceMotion := c.Preferences().ReduceMotion
@@ -1700,18 +1866,37 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 	}
 	offsetY := 5 * (1 - p)
 
-	thumbAlpha := float32(1)
-	if thumb != nil {
-		if !st.hasImg {
-			st.hasImg = true
-			if !reduceMotion {
-				host.Jump("thumb-fade", 0)
-			}
-		}
-		if !reduceMotion {
-			thumbAlpha = host.AnimateTo("thumb-fade", 1, motionAnimation(c, 180*time.Millisecond))
+	var spoilerFrame conversationui.ArtideckSpoilerFrame
+	if showsHero {
+		spoiler := n.Local(host, "hero-spoiler", func() conversationui.ArtideckSpoilerState { return conversationui.ArtideckSpoilerState{} })
+		spoilerFrame = spoiler.Sample(c.Now(), slotKey, thumb != nil, loadingPreview, t.Dark, reduceMotion, true)
+		if spoilerFrame.NeedsBuildFrame {
+			c.AnimationFrame()
 		}
 	}
+
+	footerSub := subtitle
+	if showsHero {
+		footerSub = artideckKindLabel(lk.Kind)
+		if meta != nil && len(meta.Pages) > 0 && meta.BoardCount > 0 {
+			footerSub += fmt.Sprintf(" · %d 页 · %d 项", len(meta.Pages), meta.BoardCount)
+		} else if meta != nil && meta.BoardCount > 0 {
+			footerSub += fmt.Sprintf(" · %d 项", meta.BoardCount)
+		} else if lk.Page != "" {
+			footerSub += " · " + lk.Page
+		}
+	}
+	footerState := n.Local(host, "card-footer-fade", func() conversationui.ArtideckFooterFadeState { return conversationui.ArtideckFooterFadeState{} })
+	footerFrame := footerState.Sample(c.Now(), meta != nil || lk.Cloud, loadingMeta, conversationui.ArtideckFooterContent{
+		Title:      title,
+		Subtitle:   footerSub,
+		CheckLabel: checkLabel,
+		Badge:      badge,
+	}, reduceMotion, true)
+	if footerFrame.NeedsBuildFrame {
+		c.AnimationFrame()
+	}
+	fc := footerFrame.Content
 
 	defaultWide := artideckPrefersWideStage(lk.Kind)
 	cardSurface := t.Background
@@ -1746,38 +1931,58 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 				n.Column(c).FillWidth().Children(func() {
 					n.Box(c.Key("hero-media")).FillWidth().Height(148).Background(mediaSurface).
 						BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Clip().Children(func() {
-						n.Column(c.Key("hero-placeholder")).Fill().AlignItems(n.Center).Justify(n.Center).Children(func() {
-							n.Icon(c, artideckTypeIcon(lk.Kind)).Size(22, 22).TextColor(t.TextMuted).Opacity(0.42).Role(n.RoleNone)
-						})
-						if thumb != nil {
-							n.Image(c.Key("thumb-img"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(n.Cover).Opacity(thumbAlpha)
+						if spoilerFrame.IconOpacity > 0.005 {
+							n.Column(c.Key("hero-placeholder")).Fill().AlignItems(n.Center).Justify(n.Center).Children(func() {
+								n.Icon(c, artideckTypeIcon(lk.Kind)).Size(22, 22).TextColor(t.TextMuted).Opacity(0.42 * spoilerFrame.IconOpacity).Role(n.RoleNone)
+							})
+						}
+						if thumb != nil && spoilerFrame.ShowBaseImage {
+							n.Image(c.Key("thumb-img"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(n.Cover)
+						}
+						if spoilerFrame.ShowCover {
+							cover := n.Box(c.Key("hero-spoiler-cover")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone)
+							if spoilerFrame.CoverOpacity < 1 {
+								cover.Opacity(spoilerFrame.CoverOpacity)
+							}
+							if spoilerFrame.HasHoleMask {
+								cover.MaskRadialGradient(spoilerFrame.HoleMask)
+							}
+							cover.Children(func() {
+								if spoilerFrame.BlurredOpacity < 0.995 {
+									n.Box(c.Key("hero-spoiler-bg")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone).
+										Draw(func(p *n.Painter, r n.Rect) {
+											spoilerFrame.PaintBackdrop(p, r)
+										})
+								}
+								if thumb != nil && spoilerFrame.BlurredOpacity > 0.005 {
+									n.Image(c.Key("hero-spoiler-blur"), thumb).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+										Fit(n.Cover).Opacity(spoilerFrame.BlurredOpacity).
+										Blur(spoilerFrame.BlurredBlur).Transform(n.Scaling(spoilerFrame.BlurredScale, spoilerFrame.BlurredScale))
+								}
+								n.Box(c.Key("hero-spoiler-dust")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone).
+									Draw(func(p *n.Painter, r n.Rect) {
+										spoilerFrame.PaintDust(p, r)
+									})
+							})
 						}
 					})
 					n.Column(c.Key("hero-foot")).FillWidth().Padding(11, 14).Gap(4).Children(func() {
 						n.Row(c).FillWidth().AlignItems(n.Baseline).Justify(n.SpaceBetween).Gap(8).Children(func() {
-							n.Text(c.Key("card-title"), title).FontSize(13).FontWeight(500).FixedLineHeight(19).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
-								ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
-							inlineSymbol(c, disclosureRight, title, n.Font{Family: t.Font, Size: 13, Weight: 400}, 13, t.TextMuted)
+							n.Text(c.Key("card-title"), fc.Title).FontSize(13).FontWeight(500).FixedLineHeight(19).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
+								Opacity(footerFrame.Opacity)
+							inlineSymbol(c, disclosureRight, fc.Title, n.Font{Family: t.Font, Size: 13, Weight: 400}, 13, t.TextMuted)
 						})
-						n.Row(c.Key("hero-meta")).FillWidth().AlignItems(n.Baseline).Gap(8).Children(func() {
-							metaText := artideckKindLabel(lk.Kind)
-							if meta != nil && len(meta.Pages) > 0 && meta.BoardCount > 0 {
-								metaText += fmt.Sprintf(" · %d 页 · %d 项", len(meta.Pages), meta.BoardCount)
-							} else if meta != nil && meta.BoardCount > 0 {
-								metaText += fmt.Sprintf(" · %d 项", meta.BoardCount)
-							} else if lk.Page != "" {
-								metaText += " · " + lk.Page
-							}
-							n.Text(c.Key("card-meta"), metaText).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-							if checkLabel != "" {
+						n.Row(c.Key("hero-meta")).FillWidth().AlignItems(n.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
+							n.Text(c.Key("card-meta"), fc.Subtitle).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+							if fc.CheckLabel != "" {
 								col := t.Success
-								if checkLabel != "CLEAN" {
+								if fc.CheckLabel != "CLEAN" {
 									col = t.Warning
 								}
-								n.Text(c, checkLabel).FontSize(12).FixedLineHeight(18).TextColor(col).SingleLine().Shrink(0)
+								n.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(18).TextColor(col).SingleLine().Shrink(0)
 							}
-							if badge != "" {
-								n.Text(c, badge).FontSize(12).FixedLineHeight(18).TextColor(t.Warning).SingleLine().Shrink(0)
+							if fc.Badge != "" {
+								n.Text(c, fc.Badge).FontSize(12).FixedLineHeight(18).TextColor(t.Warning).SingleLine().Shrink(0)
 							}
 						})
 					})
@@ -1793,24 +1998,24 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 		docTrigger.Children(func() {
 			n.Column(c).FillWidth().Gap(4).Children(func() {
 				n.Row(c).FillWidth().AlignItems(n.Baseline).Justify(n.SpaceBetween).Gap(8).Children(func() {
-					n.Text(c.Key("card-title"), title).FontSize(13).FontWeight(500).FixedLineHeight(19).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
-						ContentTransition(n.ContentTransition{Animation: animationPointer(c, 160*time.Millisecond)})
+					n.Text(c.Key("card-title"), fc.Title).FontSize(13).FontWeight(500).FixedLineHeight(19).SingleLine().Ellipsis("…").MinWidth(0).Grow(1).
+						Opacity(footerFrame.Opacity)
 					n.Row(c).AlignItems(n.Baseline).Gap(4).Shrink(0).Children(func() {
 						n.Text(c, artideckKindLabel(lk.Kind)).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
 						inlineSymbol(c, disclosureRight, artideckKindLabel(lk.Kind), n.Font{Family: t.Font, Size: 12, Weight: 400}, 12, t.TextMuted)
 					})
 				})
-				n.Row(c.Key("doc-meta")).FillWidth().AlignItems(n.Baseline).Gap(8).Children(func() {
-					n.Text(c.Key("card-sub"), subtitle).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-					if checkLabel != "" {
+				n.Row(c.Key("doc-meta")).FillWidth().AlignItems(n.Baseline).Gap(8).Opacity(footerFrame.Opacity).Children(func() {
+					n.Text(c.Key("card-sub"), fc.Subtitle).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+					if fc.CheckLabel != "" {
 						col := t.Success
-						if checkLabel != "CLEAN" {
+						if fc.CheckLabel != "CLEAN" {
 							col = t.Warning
 						}
-						n.Text(c, checkLabel).FontSize(12).FixedLineHeight(18).TextColor(col).Shrink(0)
+						n.Text(c, fc.CheckLabel).FontSize(12).FixedLineHeight(18).TextColor(col).Shrink(0)
 					}
-					if badge != "" {
-						n.Text(c, badge).FontSize(12).FixedLineHeight(18).TextColor(t.Warning).Shrink(0)
+					if fc.Badge != "" {
+						n.Text(c, fc.Badge).FontSize(12).FixedLineHeight(18).TextColor(t.Warning).Shrink(0)
 					}
 				})
 			})

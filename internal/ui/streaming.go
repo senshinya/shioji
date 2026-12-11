@@ -57,7 +57,7 @@ func (s *replyStream) fresh() bool         { return s.phase == replyFresh || s.p
 func (s *replyStream) mount()              { s.phase = replyPhaseFor(s.live(), false) }
 func (s *replyStream) replace(prefix bool) { s.phase = replyPhaseFor(prefix, s.fresh()) }
 func (s *replyStream) claimCardEntrance(slotKey string) bool {
-	if s == nil || !s.live() {
+	if s == nil {
 		return false
 	}
 	if s.seenCards == nil {
@@ -67,7 +67,7 @@ func (s *replyStream) claimCardEntrance(slotKey string) bool {
 		return false
 	}
 	s.seenCards[slotKey] = true
-	return true
+	return s.live()
 }
 
 type reasoningStreamEntry struct {

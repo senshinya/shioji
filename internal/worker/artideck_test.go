@@ -1044,4 +1044,28 @@ func TestArtideckCardSessionScopeSingleArtifactAndSingleThemePreview(t *testing.
 	if err != nil || mismatch.Meta != nil {
 		t.Fatalf("expected mismatched slug/id to resolve empty, got res=%+v err=%v", mismatch, err)
 	}
+
+	// 5. ID->slug cache hits after lookup and recovers cleanly if the artifact directory is renamed.
+	resolvedProjectDir, err := srv.resolveArtideckProjectDir(ws.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached := srv.lookupArtideckSlugCache(resolvedProjectDir, "artboard", "BOARD1"); cached != "home-board" {
+		t.Fatalf("expected cached slug home-board for BOARD1, got %q", cached)
+	}
+	if err := os.Rename(filepath.Join(mainDir, ".artideck", "artifacts", "artboard", "home-board"),
+		filepath.Join(mainDir, ".artideck", "artifacts", "artboard", "home-board-renamed")); err != nil {
+		t.Fatal(err)
+	}
+	renamedCard, err := srv.artideckCard(protocol.ArtideckCardQuery{
+		WorkspaceID:    ws.ID,
+		Path:           "/artboard/BOARD1",
+		IncludePreview: false,
+	})
+	if err != nil || renamedCard.Meta == nil || renamedCard.Meta.Slug != "home-board-renamed" {
+		t.Fatalf("expected stale ID cache to fall back and update slug after rename, got res=%+v err=%v", renamedCard, err)
+	}
+	if cached := srv.lookupArtideckSlugCache(resolvedProjectDir, "artboard", "BOARD1"); cached != "home-board-renamed" {
+		t.Fatalf("expected refreshed cached slug home-board-renamed, got %q", cached)
+	}
 }

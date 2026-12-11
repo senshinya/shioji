@@ -260,3 +260,105 @@ func matchStandaloneArtideckLine(trimmed string, status protocol.ArtideckStatus)
 	}
 	return m, ok
 }
+
+// PrefetchArtideckLinks scans an assistant reply (streaming or final) for local
+// or remote Hub Artideck links whose artifact ID is already complete so clients
+// can warm card metadata before the card promotes or mounts.
+//
+// While streaming (!final), a bare URL at the very end of the text is skipped
+// until a delimiter (?, #, /, ), whitespace, etc.) follows the artifact ID,
+// preventing premature lookups on half-streamed IDs. Cloud links are omitted
+// because they never query the worker.
+func PrefetchArtideckLinks(text string, final bool, status protocol.ArtideckStatus) []ArtideckLinkMatch {
+	if text == "" || (!strings.Contains(text, "http://") && !strings.Contains(text, "https://")) {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	var (
+		fenceChar byte
+		fenceLen  int
+		seen      map[string]bool
+		out       []ArtideckLinkMatch
+	)
+	add := func(m ArtideckLinkMatch) {
+		if m.Cloud || m.Path == "" {
+			return
+		}
+		key := ArtideckLinkKey(m)
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, m)
+	}
+
+	for li, line := range lines {
+		if len(out) >= 8 {
+			break
+		}
+		isLastLine := li == len(lines)-1
+		if isIndentedCodeLine(line) {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if nextChar, nextLen, handled := updateCodeFence(trimmed, fenceChar, fenceLen); handled {
+			fenceChar, fenceLen = nextChar, nextLen
+			continue
+		}
+		if fenceLen > 0 || (!strings.Contains(line, "http://") && !strings.Contains(line, "https://")) {
+			continue
+		}
+		scanLine := stripInlineCodeSpans(line)
+		// Mask image markdown destinations `![alt](url)` and inspect completed `[label](url)`.
+		scanLine = inlineMDLinkPattern.ReplaceAllStringFunc(scanLine, func(full string) string {
+			sm := inlineMDLinkPattern.FindStringSubmatch(full)
+			if len(sm) != 4 || sm[1] == "!" {
+				return " "
+			}
+			if m, ok := MatchArtideckLink(sm[3], status); ok {
+				m.Label = cleanArtideckLinkLabel(sm[2], m.DisplayURL)
+				add(m)
+			}
+			return " "
+		})
+		for _, loc := range inlineURLScanPattern.FindAllStringIndex(scanLine, 8) {
+			if len(out) >= 8 {
+				break
+			}
+			raw := scanLine[loc[0]:loc[1]]
+			atStreamingTail := !final && isLastLine && loc[1] == len(scanLine)
+			if atStreamingTail && !artideckRawURLHasIDTerminator(raw) {
+				continue
+			}
+			raw = strings.TrimRight(raw, ".,;:!?。，；：")
+			if m, ok := MatchArtideckLink(raw, status); ok {
+				add(m)
+			}
+		}
+	}
+	return out
+}
+
+// artideckRawURLHasIDTerminator reports whether a streaming URL at the end of a
+// buffer already contains a character after /<kind>/<id> that proves the ID is
+// complete (such as ?key=..., #anchor, or a trailing /).
+func artideckRawURLHasIDTerminator(raw string) bool {
+	schemeEnd := strings.Index(raw, "://")
+	if schemeEnd < 0 {
+		return false
+	}
+	rest := raw[schemeEnd+3:]
+	pathStart := strings.IndexByte(rest, '/')
+	if pathStart < 0 {
+		return false
+	}
+	pathAndQuery := rest[pathStart:]
+	if qIdx := strings.IndexAny(pathAndQuery, "?#"); qIdx > 0 {
+		return true
+	}
+	// /<kind>/<id>/... has at least 3 slashes.
+	return strings.Count(pathAndQuery, "/") >= 3
+}

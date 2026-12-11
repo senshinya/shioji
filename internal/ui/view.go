@@ -1665,6 +1665,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	// Its zero Session.ID also keeps the history-fold barrier unconsumed.
 	detail := v.homeSendDetail(v.stoppingReplyDetail(m.Details[m.SessionID]))
 	detail.Items = v.projectQueuedSends(detail.Items)
+	v.prefetchSessionArtideckMeta(m.SessionID, detail.Items)
 	viewKey := v.homeSendKey(m.SessionID)
 	state := v.lists[m.SessionID]
 	if h := v.homeSend; h != nil && h.in.SessionID == "" {

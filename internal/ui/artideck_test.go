@@ -1,12 +1,17 @@
 package ui
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -593,13 +598,44 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 		t.Fatalf("document card height shifted on metadata arrival: before=%.1f after=%.1f", docBefore.H, docAfter.H)
 	}
 
-	// 3. Reconnect (epoch change) clears backoff and retries the previously failed artboard card.
+	// 3. Reconnect (epoch change) clears backoff and retries the previously failed artboard card
+	//    in two phases: fast metadata (IncludePreview=false) first, then async preview (IncludePreview=true).
 	m.DeviceStates["local"].ConnectionEpoch = "ep-2"
 	ui.Frame()
-	retryJob := welcomeJob(t, c, "artideck.card")
-	boardQuery, ok := retryJob.Input.(protocol.ArtideckCardQuery)
+	retryMetaJob := welcomeJob(t, c, "artideck.card")
+	boardMetaQuery, ok := retryMetaJob.Input.(protocol.ArtideckCardQuery)
+	if !ok || boardMetaQuery.Path != "/artboard/BOARD1" || boardMetaQuery.IncludePreview {
+		t.Fatalf("expected artboard retry metadata first with IncludePreview=false, got %+v", retryMetaJob.Input)
+	}
+	boardMetaResp, _ := json.Marshal(protocol.ArtideckCardResult{
+		Path: "/artboard/BOARD1",
+		Meta: &protocol.ArtideckArtifact{
+			Artifact:       "artboard/home",
+			Type:           "artboard",
+			Slug:           "home",
+			ArtifactID:     "BOARD1",
+			Title:          "首页视觉画板",
+			Path:           "/artboard/BOARD1",
+			BoardCount:     4,
+			PendingChoices: 1,
+		},
+	})
+	retryMetaJob.Apply(m, boardMetaResp, nil)
+	ui.Frame()
+
+	// Title and badges hydrate immediately while preview is still loading asynchronously.
+	boardAfterMeta, ok := ui.Find("打开 首页视觉画板")
+	if !ok {
+		t.Fatalf("expected updated artboard title before preview arrival, got texts: %v", ui.Texts())
+	}
+	if diff := boardAfterMeta.H - boardBefore.H; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("artboard hero height shifted after metadata arrival: before=%.1f after=%.1f", boardBefore.H, boardAfterMeta.H)
+	}
+
+	retryPreviewJob := welcomeJob(t, c, "artideck.card")
+	boardQuery, ok := retryPreviewJob.Input.(protocol.ArtideckCardQuery)
 	if !ok || boardQuery.Path != "/artboard/BOARD1" || !boardQuery.IncludePreview || boardQuery.Theme != "dark" {
-		t.Fatalf("expected artboard retry with IncludePreview=true Theme=dark, got %+v", retryJob.Input)
+		t.Fatalf("expected artboard preview second with IncludePreview=true Theme=dark, got %+v", retryPreviewJob.Input)
 	}
 	boardResp, _ := json.Marshal(protocol.ArtideckCardResult{
 		Path: "/artboard/BOARD1",
@@ -616,10 +652,10 @@ func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T
 		PreviewJPEG: tinyJPEG,
 		Theme:       "dark",
 	})
-	retryJob.Apply(m, boardResp, nil)
+	retryPreviewJob.Apply(m, boardResp, nil)
 	ui.Advance(250 * time.Millisecond)
 
-	// Artboard card updated title + preview image with ZERO height shift from Frame 1!
+	// Artboard card retains exact hero height through preview arrival.
 	boardAfter, ok := ui.Find("打开 首页视觉画板")
 	if !ok {
 		t.Fatalf("expected updated artboard title, got texts: %v", ui.Texts())
@@ -1289,5 +1325,517 @@ func TestArtideckStageAcceptanceCapture(t *testing.T) {
 				writePNG(filepath.Join(frameDir, fmt.Sprintf("frame-%04d.png", frame)), ui.Image())
 			}
 		})
+	}
+}
+
+func makeArtideckDemoPreviewJPEG(t *testing.T, dark bool) string {
+	t.Helper()
+	const w, h = 440, 148
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	bg := color.RGBA{244, 246, 250, 255}
+	cardA := color.RGBA{255, 255, 255, 255}
+	accent := color.RGBA{56, 128, 255, 255}
+	accent2 := color.RGBA{42, 188, 128, 255}
+	bar := color.RGBA{214, 222, 234, 255}
+	if dark {
+		bg = color.RGBA{22, 25, 31, 255}
+		cardA = color.RGBA{34, 39, 48, 255}
+		accent = color.RGBA{92, 156, 255, 255}
+		accent2 = color.RGBA{64, 214, 152, 255}
+		bar = color.RGBA{64, 72, 86, 255}
+	}
+	fillRect := func(x0, y0, x1, y1 int, col color.RGBA) {
+		for y := max(0, y0); y < min(h, y1); y++ {
+			for x := max(0, x0); x < min(w, x1); x++ {
+				img.SetRGBA(x, y, col)
+			}
+		}
+	}
+	fillRect(0, 0, w, h, bg)
+	// Two mock artboard canvases side by side.
+	fillRect(20, 18, 206, 130, cardA)
+	fillRect(230, 18, 420, 130, cardA)
+	fillRect(34, 32, 140, 44, accent)
+	fillRect(34, 54, 186, 62, bar)
+	fillRect(34, 70, 168, 78, bar)
+	fillRect(34, 92, 110, 114, accent2)
+	fillRect(244, 32, 356, 44, accent2)
+	fillRect(244, 54, 402, 114, bar)
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func cropHeroPixels(img *image.RGBA, cardRect n.Rect, scale int) *image.RGBA {
+	x0 := int(cardRect.X)*scale + 2*scale
+	y0 := int(cardRect.Y)*scale + 2*scale
+	x1 := int(cardRect.X+cardRect.W)*scale - 2*scale
+	y1 := int(cardRect.Y+144)*scale
+	b := img.Bounds()
+	x0, y0 = max(b.Min.X, x0), max(b.Min.Y, y0)
+	x1, y1 = min(b.Max.X, x1), min(b.Max.Y, y1)
+	out := image.NewRGBA(image.Rect(0, 0, max(1, x1-x0), max(1, y1-y0)))
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			out.SetRGBA(x-x0, y-y0, img.RGBAAt(x, y))
+		}
+	}
+	return out
+}
+
+func imageMeanAbsDiff(a, b *image.RGBA) float64 {
+	bounds := a.Bounds()
+	if bounds != b.Bounds() || bounds.Empty() {
+		return 0
+	}
+	var sum float64
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			ca, cb := a.RGBAAt(x, y), b.RGBAAt(x, y)
+			sum += float64(absInt(int(ca.R)-int(cb.R)) + absInt(int(ca.G)-int(cb.G)) + absInt(int(ca.B)-int(cb.B)))
+		}
+	}
+	return sum / float64(bounds.Dx()*bounds.Dy()*3)
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func imagePixelSpread(img *image.RGBA) int {
+	b := img.Bounds()
+	minLum, maxLum := 255, 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			lum := (int(c.R)*299 + int(c.G)*587 + int(c.B)*114) / 1000
+			if lum < minLum {
+				minLum = lum
+			}
+			if lum > maxLum {
+				maxLum = lum
+			}
+		}
+	}
+	return maxLum - minLum
+}
+
+func TestArtideckHeroCardSpoilerAndUnspoiler(t *testing.T) {
+	captureDir := os.Getenv("SHIOJI_SPOILER_CAPTURE_DIR")
+	for _, dark := range []bool{true, false} {
+		mode := "light"
+		if dark {
+			mode = "dark"
+		}
+		t.Run(mode, func(t *testing.T) {
+			m := layoutModel()
+			if dark {
+				m.Preferences.Appearance = "dark"
+			} else {
+				m.Preferences.Appearance = "light"
+			}
+			m.WorkerMinor = protocol.ArtideckCardMinor
+			m.DeviceStates = map[string]*app.DeviceState{
+				"local": {Connected: true, ConnectionEpoch: "ep-spoiler", WorkerMinor: protocol.ArtideckCardMinor},
+			}
+			c := app.NewController("")
+			v := New(m, c, "")
+			ad := v.artideckDeviceFor("local")
+			ad.loaded = true
+			ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+			d := m.Details[m.SessionID]
+			d.HistoryLoaded = true
+			d.Items = []domain.Item{{
+				ID:     "msg-spoiler",
+				TurnID: "turn-1",
+				Kind:   "assistant",
+				Final:  true,
+				Text:   "新画板已生成：\n\nhttp://127.0.0.1:27319/artboard/SPOIL1?key=secret",
+			}}
+			m.Details[m.SessionID] = d
+
+			const scale = 2
+			ui := n.NewTester(v.View, 1160, 760)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+
+			cardRect, ok := ui.Find("打开 画板")
+			if !ok || cardRect.H < 180 {
+				t.Fatalf("expected fixed hero card geometry on frame 1, ok=%v rect=%+v", ok, cardRect)
+			}
+
+			// While artideck.card is still in flight, the hero area displays animated Telegram-style spoiler particles + mist.
+			shotSpoil0 := cropHeroPixels(ui.Image(), cardRect, scale)
+			if spread := imagePixelSpread(shotSpoil0); spread < 20 {
+				t.Fatalf("%s spoiler frame should show mist + sparkle contrast, got luminance spread=%d", mode, spread)
+			}
+			if captureDir != "" {
+				saveVerifyPNG(t, captureDir, fmt.Sprintf("spoiler-%s-01-loading-t0.png", mode), ui)
+			}
+
+			ui.Advance(260 * time.Millisecond)
+			shotSpoil1 := cropHeroPixels(ui.Image(), cardRect, scale)
+			if diff := imageMeanAbsDiff(shotSpoil0, shotSpoil1); diff < 0.3 {
+				t.Fatalf("%s spoiler particles should drift and twinkle while loading, got mean diff=%.3f", mode, diff)
+			}
+			if captureDir != "" {
+				saveVerifyPNG(t, captureDir, fmt.Sprintf("spoiler-%s-02-loading-t260ms.png", mode), ui)
+			}
+
+			// Phase 1: fast metadata arrives first (IncludePreview=false) -> footer hydrates immediately
+			// while the Hero preview area remains in Telegram Spoiler state.
+			metaJob := welcomeJob(t, c, "artideck.card")
+			metaQuery, ok := metaJob.Input.(protocol.ArtideckCardQuery)
+			if !ok || metaQuery.IncludePreview {
+				t.Fatalf("expected metadata-only first artideck.card (IncludePreview=false), got %+v", metaJob.Input)
+			}
+			metaObj := &protocol.ArtideckArtifact{
+				Artifact:   "artboard/spoiler-demo",
+				Type:       "artboard",
+				ArtifactID: "SPOIL1",
+				Title:      "交互方案对比画板",
+				Path:       "/artboard/SPOIL1",
+				BoardCount: 6,
+				CheckState: "clean",
+			}
+			metaResp, _ := json.Marshal(protocol.ArtideckCardResult{
+				Path: "/artboard/SPOIL1",
+				Meta: metaObj,
+			})
+			metaJob.Apply(m, metaResp, nil)
+			ui.Frame()
+
+			if _, ok := ui.Find("打开 交互方案对比画板"); !ok {
+				t.Fatalf("expected footer title to hydrate immediately after metadata-only RPC, got texts: %v", ui.Texts())
+			}
+
+			// Phase 2: async preview JPEG arrives -> triggers Telegram unspoiler animation.
+			previewJob := welcomeJob(t, c, "artideck.card")
+			previewQuery, ok := previewJob.Input.(protocol.ArtideckCardQuery)
+			if !ok || !previewQuery.IncludePreview || previewQuery.Theme != mode {
+				t.Fatalf("expected second artideck.card to request preview (IncludePreview=true Theme=%s), got %+v", mode, previewJob.Input)
+			}
+			resp, _ := json.Marshal(protocol.ArtideckCardResult{
+				Theme:       mode,
+				Path:        "/artboard/SPOIL1",
+				Meta:        metaObj,
+				PreviewJPEG: makeArtideckDemoPreviewJPEG(t, dark),
+			})
+			previewJob.Apply(m, resp, nil)
+			ui.Frame()
+
+			ui.Advance(140 * time.Millisecond)
+			if captureDir != "" {
+				saveVerifyPNG(t, captureDir, fmt.Sprintf("spoiler-%s-03-unspoil-140ms.png", mode), ui)
+			}
+			shotUnspoilEarly := cropHeroPixels(ui.Image(), cardRect, scale)
+
+			ui.Advance(100 * time.Millisecond) // 240ms into Telegram unspoiler circular wipe
+			if captureDir != "" {
+				saveVerifyPNG(t, captureDir, fmt.Sprintf("spoiler-%s-04-unspoil-240ms.png", mode), ui)
+			}
+			shotUnspoilMid := cropHeroPixels(ui.Image(), cardRect, scale)
+
+			ui.Advance(460 * time.Millisecond) // 700ms -> fully revealed
+			if captureDir != "" {
+				saveVerifyPNG(t, captureDir, fmt.Sprintf("spoiler-%s-05-revealed.png", mode), ui)
+			}
+			shotRevealed := cropHeroPixels(ui.Image(), cardRect, scale)
+
+			cardAfter, ok := ui.Find("打开 交互方案对比画板")
+			if !ok {
+				t.Fatalf("expected hydrated title after card response, got texts: %v", ui.Texts())
+			}
+			if dH := cardAfter.H - cardRect.H; dH < -0.5 || dH > 0.5 {
+				t.Fatalf("hero card height shifted during spoiler->unspoiler: before=%.1f after=%.1f", cardRect.H, cardAfter.H)
+			}
+			if diff := imageMeanAbsDiff(shotUnspoilEarly, shotRevealed); diff < 2.0 {
+				t.Fatalf("%s early unspoiler frame should still be blurred/veiled compared to final revealed image (diff=%.3f)", mode, diff)
+			}
+			if diff := imageMeanAbsDiff(shotUnspoilMid, shotRevealed); diff < 0.4 {
+				t.Fatalf("%s mid unspoiler frame should still be transitioning into final image (diff=%.3f)", mode, diff)
+			}
+		})
+	}
+}
+
+func TestArtideckHeroCardSpoilerVideoCapture(t *testing.T) {
+	outDir := os.Getenv("SHIOJI_SPOILER_VIDEO_DIR")
+	if outDir == "" {
+		t.Skip("set SHIOJI_SPOILER_VIDEO_DIR to record 60fps native Artideck spoiler/unspoiler MP4 videos")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	loadShowcaseB64 := func(name string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("assets", "artideck", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(raw)
+	}
+
+	const (
+		winW        = 960
+		winH        = 740
+		scale       = 2
+		fps         = 60
+		totalFrames = 330 // 5.5s @ 60fps
+	)
+	step := time.Second / fps
+
+	for _, dark := range []bool{true, false} {
+		mode := "light"
+		if dark {
+			mode = "dark"
+		}
+		t.Run(mode, func(t *testing.T) {
+			m := layoutModel()
+			m.Preferences.Appearance = mode
+			m.WorkerMinor = protocol.ArtideckCardMinor
+			m.DeviceStates = map[string]*app.DeviceState{
+				"local": {Connected: true, ConnectionEpoch: "ep-video", WorkerMinor: protocol.ArtideckCardMinor},
+			}
+			c := app.NewController("")
+			v := New(m, c, "")
+			ad := v.artideckDeviceFor("local")
+			ad.loaded = true
+			ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+			d := m.Details[m.SessionID]
+			d.HistoryLoaded = true
+			d.Items = nil
+			m.Details[m.SessionID] = d
+
+			ui := n.NewTester(macViewWithTrafficLights(v), winW, winH)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+
+			// Begin live streaming assistant reply with Card 1's URL having just passed '?':
+			// metadata prefetches BEFORE Card 1 even promotes into the conversation!
+			d.Items = []domain.Item{{
+				ID:     "msg-spoiler-video",
+				TurnID: "turn-1",
+				Kind:   "assistant",
+				Final:  false,
+				Text:   "已生成两份 Artideck 视觉产物，点击卡片即可在右侧画布展开：\n\nhttp://127.0.0.1:27319/artboard/BOARDV1?key=pre",
+			}}
+			m.Details[m.SessionID] = d
+			ui.Frame()
+
+			boardB64 := loadShowcaseB64("artboard-" + mode + ".jpg")
+			whiteboardB64 := loadShowcaseB64("whiteboard-" + mode + ".jpg")
+			boardMeta := &protocol.ArtideckArtifact{
+				Artifact:       "artboard/ui-directions",
+				Type:           "artboard",
+				ArtifactID:     "BOARDV1",
+				Title:          "Shioji 交互方案对比画板",
+				Path:           "/artboard/BOARDV1",
+				BoardCount:     8,
+				CheckState:     "clean",
+				PendingChoices: 2,
+			}
+			wbMeta := &protocol.ArtideckArtifact{
+				Artifact:   "whiteboard/system-flow",
+				Type:       "whiteboard",
+				ArtifactID: "WBV1",
+				Title:      "多设备状态同步架构白板",
+				Path:       "/whiteboard/WBV1",
+				CheckState: "clean",
+			}
+			boardMetaResp, _ := json.Marshal(protocol.ArtideckCardResult{Path: "/artboard/BOARDV1", Meta: boardMeta})
+			wbMetaResp, _ := json.Marshal(protocol.ArtideckCardResult{Path: "/whiteboard/WBV1", Meta: wbMeta})
+			boardPreviewResp, _ := json.Marshal(protocol.ArtideckCardResult{Theme: mode, Path: "/artboard/BOARDV1", Meta: boardMeta, PreviewJPEG: boardB64})
+			wbPreviewResp, _ := json.Marshal(protocol.ArtideckCardResult{Theme: mode, Path: "/whiteboard/WBV1", Meta: wbMeta, PreviewJPEG: whiteboardB64})
+
+			mp4Path := filepath.Join(outDir, fmt.Sprintf("artideck-spoiler-%s.mp4", mode))
+			ff := exec.Command(
+				"ffmpeg", "-y",
+				"-f", "rawvideo",
+				"-pix_fmt", "rgba",
+				"-s", fmt.Sprintf("%dx%d", winW*scale, winH*scale),
+				"-r", fmt.Sprintf("%d", fps),
+				"-i", "-",
+				"-c:v", "libx264",
+				"-pix_fmt", "yuv420p",
+				"-crf", "17",
+				"-preset", "fast",
+				"-movflags", "+faststart",
+				mp4Path,
+			)
+			stdin, err := ff.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			ff.Stderr = &stderr
+			if err := ff.Start(); err != nil {
+				t.Fatalf("start ffmpeg: %v", err)
+			}
+
+			var boardMetaJob, wbMetaJob, boardPreviewJob, wbPreviewJob *app.Job
+			drainPending := func() {
+				for {
+					select {
+					case job := <-c.Jobs:
+						q, ok := job.Input.(protocol.ArtideckCardQuery)
+						if !ok {
+							continue
+						}
+						j := job
+						switch {
+						case q.Path == "/artboard/BOARDV1" && !q.IncludePreview && boardMetaJob == nil:
+							boardMetaJob = &j
+						case q.Path == "/whiteboard/WBV1" && !q.IncludePreview && wbMetaJob == nil:
+							wbMetaJob = &j
+						case q.Path == "/artboard/BOARDV1" && q.IncludePreview && boardPreviewJob == nil:
+							boardPreviewJob = &j
+						case q.Path == "/whiteboard/WBV1" && q.IncludePreview && wbPreviewJob == nil:
+							wbPreviewJob = &j
+						}
+					default:
+						return
+					}
+				}
+			}
+
+			drainPending()
+			for frame := 0; frame < totalFrames; frame++ {
+				switch frame {
+				case 4: // ~0.07s: Card 1 prefetched metadata completes BEFORE Card 1 promotes
+					drainPending()
+					if boardMetaJob != nil {
+						boardMetaJob.Apply(m, boardMetaResp, nil)
+						boardMetaJob = nil
+					}
+					ui.Frame()
+					drainPending()
+				case 18: // 0.30s: Card 1 line finishes (true prefix append) -> Card 1 smoothly expands & enters with REAL title already ready!
+					d := m.Details[m.SessionID]
+					d.Items[0].Text += "fix-secret\n\n"
+					m.Details[m.SessionID] = d
+					ui.Frame()
+					drainPending()
+				case 48: // 0.80s: Card 2 arrives (after Card 1 settled) -> Card 1 stays rock-steady while Card 2 smoothly expands & fades in metadata!
+					d := m.Details[m.SessionID]
+					d.Items[0].Text += "http://127.0.0.1:27319/whiteboard/WBV1?key=secret"
+					d.Items[0].Final = true
+					m.Details[m.SessionID] = d
+					ui.Frame()
+					drainPending()
+				case 51: // 0.85s (50ms after Card 2 appears): Card 2 fast metadata arrives -> direct fade-in without "白板" flash!
+					drainPending()
+					if wbMetaJob != nil {
+						wbMetaJob.Apply(m, wbMetaResp, nil)
+						wbMetaJob = nil
+					}
+					ui.Frame()
+					drainPending()
+				case 138: // 2.30s: Artboard preview arrives -> Telegram unspoiler starts
+					drainPending()
+					if boardPreviewJob != nil {
+						boardPreviewJob.Apply(m, boardPreviewResp, nil)
+						boardPreviewJob = nil
+					}
+					ui.Frame()
+					drainPending()
+				case 204: // 3.40s: Whiteboard preview arrives -> Telegram unspoiler starts
+					drainPending()
+					if wbPreviewJob != nil {
+						wbPreviewJob.Apply(m, wbPreviewResp, nil)
+						wbPreviewJob = nil
+					}
+					ui.Frame()
+					drainPending()
+				}
+				img := ui.Image()
+				if _, err := stdin.Write(img.Pix); err != nil {
+					t.Fatalf("write frame %d: %v (%s)", frame, err, stderr.String())
+				}
+				ui.Advance(step)
+			}
+
+			_ = stdin.Close()
+			if err := ff.Wait(); err != nil {
+				t.Fatalf("ffmpeg failed: %v\n%s", err, stderr.String())
+			}
+		})
+	}
+}
+
+func TestArtideckStreamingPrefetchesMetadataBeforeCardPromotes(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-prefetch",
+		WorkerMinor:     protocol.ArtideckCardMinor,
+	}
+	c := app.NewController("")
+	v := New(m, c, "")
+	ad := v.artideckDeviceFor("local")
+	ad.loaded = true
+	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+	// 1. Streaming reply has received `/artboard/PRE1?key=abc` but NO newline yet:
+	//    the card has NOT promoted into the UI yet, yet metadata prefetch is ALREADY dispatched!
+	d := m.Details["s"]
+	d.Items = []domain.Item{{
+		ID:    "reply-prefetch",
+		Kind:  "assistant",
+		Final: false,
+		Text:  "正在生成画板：\n\nhttp://127.0.0.1:27319/artboard/PRE1?key=part",
+	}}
+	m.Details["s"] = d
+
+	ui := n.NewTester(v.View, 1160, 820)
+	ui.Frame()
+
+	if _, ok := ui.Find("打开 画板"); ok {
+		t.Fatal("incomplete streaming URL line should not have promoted into a card yet")
+	}
+	metaJob := welcomeJob(t, c, "artideck.card")
+	metaQuery, ok := metaJob.Input.(protocol.ArtideckCardQuery)
+	if !ok || metaQuery.Path != "/artboard/PRE1" || metaQuery.IncludePreview {
+		t.Fatalf("expected pre-appearance metadata prefetch (IncludePreview=false), got %+v", metaJob.Input)
+	}
+	metaResp, _ := json.Marshal(protocol.ArtideckCardResult{
+		Path: "/artboard/PRE1",
+		Meta: &protocol.ArtideckArtifact{
+			Artifact:   "artboard/prefetched-board",
+			Type:       "artboard",
+			ArtifactID: "PRE1",
+			Title:      "预热完成的画板",
+			Path:       "/artboard/PRE1",
+			BoardCount: 5,
+			CheckState: "clean",
+		},
+	})
+	metaJob.Apply(m, metaResp, nil)
+
+	// 2. Now the trailing newline arrives and the card promotes into view:
+	//    on the VERY FIRST frame the card appears, its real title & CLEAN badge are already shown!
+	d.Items[0].Text += "ial-secret\n"
+	m.Details["s"] = d
+	ui.Frame()
+
+	if !ui.HasText("预热完成的画板") || !ui.HasText("CLEAN") {
+		t.Fatalf("expected prefetched title and CLEAN badge on frame 1 of card appearance, got texts: %v", ui.Texts())
+	}
+	// Preview request now dispatches asynchronously while the top Hero area shows Telegram Spoiler.
+	previewJob := welcomeJob(t, c, "artideck.card")
+	previewQuery, ok := previewJob.Input.(protocol.ArtideckCardQuery)
+	if !ok || previewQuery.Path != "/artboard/PRE1" || !previewQuery.IncludePreview {
+		t.Fatalf("expected async preview fetch after promoted card mounts, got %+v", previewJob.Input)
 	}
 }

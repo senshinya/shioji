@@ -41,6 +41,7 @@ const (
 	maxArtideckListLimit        = 200
 	maxArtideckListPreviewBytes = 512 * 1024
 	maxArtideckThumbCacheItems  = 64
+	maxArtideckIDIndexItems     = 512
 )
 
 var (
@@ -936,6 +937,9 @@ func (s *Server) artideckList(q protocol.ArtideckListQuery) (protocol.ArtideckLi
 				previewBudget -= len(b64)
 			}
 		}
+		if scanned[i].item.ArtifactID != "" && scanned[i].item.Slug != "" {
+			s.rememberArtideckSlug(projectDir, scanned[i].item.Type, scanned[i].item.ArtifactID, scanned[i].item.Slug)
+		}
 		res.Items = append(res.Items, scanned[i].item)
 	}
 
@@ -1485,6 +1489,56 @@ func rasterizeSVGToJPEG(ctx context.Context, svgText string, maxWidth int) strin
 	return encodeArtideckPreviewJPEGFromRoot(root, "thumb.png", maxWidth)
 }
 
+func (s *Server) lookupArtideckSlugCache(projectDir, typ, id string) string {
+	if s == nil || projectDir == "" || typ == "" || id == "" {
+		return ""
+	}
+	s.artideckThumbMu.Lock()
+	slug := s.artideckIDIndex[projectDir+"|"+typ+"|"+id]
+	s.artideckThumbMu.Unlock()
+	return slug
+}
+
+func (s *Server) rememberArtideckSlug(projectDir, typ, id, slug string) {
+	if s == nil || projectDir == "" || typ == "" || id == "" || slug == "" {
+		return
+	}
+	s.artideckThumbMu.Lock()
+	if s.artideckIDIndex == nil {
+		s.artideckIDIndex = map[string]string{}
+	}
+	if len(s.artideckIDIndex) >= maxArtideckIDIndexItems {
+		clear(s.artideckIDIndex)
+	}
+	s.artideckIDIndex[projectDir+"|"+typ+"|"+id] = slug
+	s.artideckThumbMu.Unlock()
+}
+
+func (s *Server) forgetArtideckSlug(projectDir, typ, id string) {
+	if s == nil || projectDir == "" || typ == "" || id == "" {
+		return
+	}
+	s.artideckThumbMu.Lock()
+	delete(s.artideckIDIndex, projectDir+"|"+typ+"|"+id)
+	s.artideckThumbMu.Unlock()
+}
+
+func (s *Server) resolveArtideckArtifactCached(projectDir string, artifactsRoot *os.Root, typ, id, artSlug string) (string, string, bool) {
+	if artSlug == "" && id != "" {
+		if cachedSlug := s.lookupArtideckSlugCache(projectDir, typ, id); cachedSlug != "" {
+			if slug, aid, ok := resolveArtideckArtifactInRoot(artifactsRoot, typ, id, cachedSlug); ok {
+				return slug, aid, true
+			}
+			s.forgetArtideckSlug(projectDir, typ, id)
+		}
+	}
+	slug, aid, ok := resolveArtideckArtifactInRoot(artifactsRoot, typ, id, artSlug)
+	if ok && aid != "" && slug != "" {
+		s.rememberArtideckSlug(projectDir, typ, aid, slug)
+	}
+	return slug, aid, ok
+}
+
 func resolveArtideckArtifactInRoot(artifactsRoot *os.Root, typ, id, slug string) (string, string, bool) {
 	if artifactsRoot == nil || !isValidArtideckType(typ) {
 		return "", "", false
@@ -1604,7 +1658,7 @@ func (s *Server) artideckCard(q protocol.ArtideckCardQuery) (protocol.ArtideckCa
 	}
 	defer artifactsRoot.Close()
 
-	resolvedSlug, resolvedID, ok := resolveArtideckArtifactInRoot(artifactsRoot, typ, id, artSlug)
+	resolvedSlug, resolvedID, ok := s.resolveArtideckArtifactCached(projectDir, artifactsRoot, typ, id, artSlug)
 	if !ok {
 		return protocol.ArtideckCardResult{}, nil
 	}

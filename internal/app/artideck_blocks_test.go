@@ -78,3 +78,33 @@ func TestSplitArtideckReplyInPlaceAndStreamingSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestPrefetchArtideckLinksStreamingSafetyAndExclusions(t *testing.T) {
+	st := protocol.ArtideckStatus{HubPort: 27319, HubURLHost: "10.75.224.28"}
+
+	// 1. Half-streamed bare URL at the tail without a terminator must NOT trigger premature lookup.
+	halfStream := "画板地址：\nhttp://127.0.0.1:27319/artboard/3VZr"
+	if got := PrefetchArtideckLinks(halfStream, false, st); len(got) != 0 {
+		t.Fatalf("expected half-streamed tail ID to be skipped, got %+v", got)
+	}
+
+	// 2. Once '?' arrives (still streaming ?key=... without newline), the ID is complete and prefetches immediately.
+	withQuery := "画板地址：\nhttp://127.0.0.1:27319/artboard/3VZr10mi5ZVmvEYYT4ABC?key=part"
+	got := PrefetchArtideckLinks(withQuery, false, st)
+	if len(got) != 1 || got[0].ArtifactID != "3VZr10mi5ZVmvEYYT4ABC" {
+		t.Fatalf("expected prefetch as soon as ? terminates ID, got %+v", got)
+	}
+
+	// 3. Completed mid-sentence Markdown link prefetches while message is still streaming (!final).
+	midStream := "请查看 [主画板](http://127.0.0.1:27319/artboard/MID123?key=k) 和 https://artideck.dev/a/CLOUD1 ，正在继续补充"
+	got = PrefetchArtideckLinks(midStream, false, st)
+	if len(got) != 1 || got[0].ArtifactID != "MID123" {
+		t.Fatalf("expected mid-sentence local link only (cloud skipped), got %+v", got)
+	}
+
+	// 4. Code blocks, inline code, and image destinations must be ignored.
+	ignored := "`http://127.0.0.1:27319/artboard/INL1?key=k` ![img](http://127.0.0.1:27319/artboard/IMG1?key=k)\n```\nhttp://127.0.0.1:27319/artboard/FENCE1?key=k\n```"
+	if got := PrefetchArtideckLinks(ignored, true, st); len(got) != 0 {
+		t.Fatalf("expected code/image URLs to be ignored, got %+v", got)
+	}
+}

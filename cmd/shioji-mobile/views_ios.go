@@ -292,6 +292,7 @@ func (a *mobileApp) sessionActivityCounts(sid string) (activeWorks, pendingReque
 
 func (a *mobileApp) conversationBody(c *ui.Context, parent *mygo.Window, session domain.Session, detail domain.SessionDetail,
 	find *mobileConversationFind, draft *mobileDraftEditor, right bool, initial firstSubmissionView) {
+	a.prefetchMobileSessionArtideckMeta(session, detail.Items)
 	ui.Column(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
 		dock := ui.Scroll(c.Key("conversation-dock")).Absolute().Left(0).Right(0).Bottom(0).
 			MaxHeightPercent(92).ZIndex(1).PassThrough()

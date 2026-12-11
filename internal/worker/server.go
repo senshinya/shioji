@@ -73,6 +73,7 @@ type Server struct {
 	artideckRegisteredDirs map[string]bool
 	artideckThumbMu        sync.Mutex
 	artideckThumbCache     map[string]artideckCachedThumb
+	artideckIDIndex        map[string]string
 	storageReport          *domain.StorageReport
 	idleRuntimes           map[string]idleRuntimeObservation
 	toolConfigMu           sync.RWMutex
