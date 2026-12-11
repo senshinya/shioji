@@ -448,14 +448,22 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	header := c.Key("disclosure")
 	heading := transcriptDisclosure(ui.ButtonBase(header)).MinHeight(lineHeight).AlignItems(ui.Baseline)
 	liveState := ui.Local(heading, "reasoning-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
+	var fh *mobileIndicatorHandoff
+	var fhU float32 = 1
+	if liveStatus && timeline != nil {
+		fh, fhU = timeline.activeIndicatorHandoff(c, item.ID)
+	}
 	if liveStatus {
-		if liveState.phase.IsZero() {
-			liveState.phase = c.Now()
-		}
-		if timeline != nil && !timeline.liveSweepStart.IsZero() {
+		if timeline != nil && !timeline.indicatorState.VisualPhase.IsZero() && timeline.indicatorState.TurnID == item.TurnID {
+			liveState.phase = timeline.indicatorState.VisualPhase
+		} else if fh != nil && !fh.VisualPhase.IsZero() {
+			liveState.phase = fh.VisualPhase
+		} else if timeline != nil && !timeline.liveSweepStart.IsZero() {
 			liveState.phase = timeline.liveSweepStart
 		} else if started != nil && !started.IsZero() {
 			liveState.phase = *started
+		} else if liveState.phase.IsZero() {
+			liveState.phase = c.Now()
 		}
 		liveState.caption = phaseLabel
 		if liveState.caption == "" {
@@ -463,29 +471,45 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 		}
 		liveState.started = started
 	}
+	turnStillActive := !liveStatus && hasBody && item.TurnID != "" && timeline != nil && timeline.activeTurn == item.TurnID && presentConnected
 	target := float32(0)
 	if liveStatus {
 		target = 1
 	}
 	morphAnim := ui.Animation{Duration: mobileReasoningMorph, Ease: ui.EaseInOut}
-	givingUp := timeline != nil && liveState.caption != "" && timeline.indicator.turn == item.TurnID && timeline.indicator.owner != "" && !liveStatus
 	liveProgress := target
-	settledAlpha := float32(1)
-	if liveStatus || givingUp || c.Preferences().ReduceMotion || streaming {
+	settledIconAlpha := float32(1)
+	settledHeadingAlpha := float32(1)
+	if liveStatus {
+		settledIconAlpha = 0
+		settledHeadingAlpha = 0
+	}
+	if c.Preferences().ReduceMotion {
 		heading.Jump("reasoning-live", target)
+		heading.Jump("reasoning-settled-icon", settledIconAlpha)
+		heading.Jump("reasoning-settled-heading", settledHeadingAlpha)
+	} else if liveStatus {
+		if fh != nil {
+			liveProgress = heading.Jump("reasoning-live", 1)
+		} else {
+			liveProgress = heading.AnimateTo("reasoning-live", 1, morphAnim)
+		}
+		settledIconAlpha = heading.Jump("reasoning-settled-icon", 0)
+		settledHeadingAlpha = heading.Jump("reasoning-settled-heading", 0)
+	} else if streaming || turnStillActive {
+		// Both streaming reasoning and single-packet Final reasoning summaries
+		// immediately hand the live green dot down to the footer below.
+		liveProgress = heading.Jump("reasoning-live", 0)
+		settledIconAlpha = heading.Jump("reasoning-settled-icon", 1)
+		settledHeadingAlpha = heading.AnimateTo("reasoning-settled-heading", 1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	} else {
-		liveProgress = heading.AnimateTo("reasoning-live", target, morphAnim)
+		liveProgress = heading.AnimateTo("reasoning-live", 0, morphAnim)
+		settledIconAlpha = heading.Jump("reasoning-settled-icon", 1-liveProgress)
+		settledHeadingAlpha = heading.Jump("reasoning-settled-heading", 1)
 	}
 	displayName := summaryName
-	var indicator *mobileIndicatorFrame
 	if liveStatus {
 		displayName = liveState.caption
-		heading.Jump("reasoning-settled", 0)
-		if timeline != nil {
-			indicator = timeline.indicator.frame(c, "reasoning:"+item.ID, displayName, 0)
-		}
-	} else if givingUp && !c.Preferences().ReduceMotion {
-		settledAlpha = heading.AnimateTo("reasoning-settled", 1, ui.Animation{Duration: conversationui.IndicatorGlideDuration, Ease: ui.EaseOut})
 	}
 	if timeline != nil {
 		if timeline.standalone == nil {
@@ -531,35 +555,56 @@ func (a *mobileApp) reasoningItem(c *ui.Context, parent *mygo.Window, session do
 	} else {
 		heading.Label(displayName)
 	}
+	glideU := fh.GlideFraction(c.Now(), c.Preferences().ReduceMotion)
+	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && glideU < 1 && liveStatus && !c.Preferences().ReduceMotion
+	var glideFn func(ui.Rect) ui.Transform
+	if glidingDown {
+		glideFn = mobileIndicatorGlideTransformFunc(list, timeline, fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, glideU, false, c.Preferences().ReduceMotion)
+	}
 	heading.Children(func() {
 		lineKey := header.Key("line")
 		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()
-		sweep := mobileIndicatorSweep(lineKey, line, liveState.phase, liveProgress, indicator.suspended())
-		textSweep := mobileIndicatorTextSweep(sweep, indicator)
-		line.Opacity(settledAlpha)
+		if (streaming || turnStillActive) && settledHeadingAlpha < 1 {
+			line.Opacity(settledHeadingAlpha)
+		}
+		var sweep *mobileToolSweep
+		if liveProgress > 0 {
+			sweep = mobileSmoothedToolSweep(lineKey, line, timeline, liveState.phase, liveProgress, glidingDown)
+		}
 		line.Children(func() {
-			glyph := lineKey.Key("glyph")
-			slot := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
-			slot.Children(func() {
-				if liveProgress < 1 {
-					icon := mobileToolGlyph(glyph.Key("summary"), toolThinkingSymbol, summaryName, font).Opacity(1 - liveProgress)
-					if liveProgress > 0 {
-						icon.Absolute().Left(0).Top(0)
-					}
-				}
-				if liveProgress > 0 {
-					mobileIndicatorDot(glyph.Key("live"), summaryName, font, liveState.phase, sweep, indicator).Opacity(liveProgress)
-				}
-			})
+			mobileIndicatorIconCrossfade(lineKey, toolThinkingSymbol, summaryName, font, settledIconAlpha, liveProgress, sweep, liveState.phase, glideFn)
 			if liveStatus {
-				mobileIndicatorCaption(lineKey.Key("title"), displayName, textSweep, indicator)
-				if liveState.started != nil && !liveState.started.IsZero() {
-					mobileClock(lineKey.Key("elapsed"), *liveState.started, nil, font, textSweep)
+				metaRow := ui.Row(lineKey.Key("reasoning-live-meta")).MinWidth(0).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+				if glidingDown && glideFn != nil {
+					metaRow.TransformFunc(glideFn)
 				}
+				metaRow.Children(func() {
+					fromLabel := fh.FromLabel()
+					if fh != nil && fromLabel != "" && fromLabel != displayName && fhU < 1 {
+						mobileIndicatorCrossfadeLabel(lineKey.Key("title"), fromLabel, displayName, mobileToolTextSize, fhU, sweep)
+					} else {
+						if fh != nil && fromLabel == displayName {
+							fh.ClearLabel()
+							if fh.Glide == nil && timeline != nil {
+								timeline.clearIndicatorHandoff(item.ID)
+							}
+						}
+						ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
+							sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
+						})
+					}
+					if liveState.started != nil && !liveState.started.IsZero() {
+						clockKey := lineKey.Key("elapsed")
+						slot := ui.Row(clockKey).AlignItems(ui.Baseline)
+						slot.Children(func() { mobileClock(clockKey, *liveState.started, nil, font, sweep) })
+					}
+				})
 			} else {
 				ui.Column(lineKey.Key("title-box")).MinWidth(0).Shrink(1).Children(func() {
 					sweep.captionSized(lineKey.Key("title"), displayName, mobileToolTextSize, ui.ContentTransition{Animation: &morphAnim})
 				})
+			}
+			if !liveStatus {
 				clockOpacity := float32(0)
 				if liveProgress > 0 && liveState.started != nil && !liveState.started.IsZero() {
 					clockOpacity = max(0, (liveProgress-.45)/.55)

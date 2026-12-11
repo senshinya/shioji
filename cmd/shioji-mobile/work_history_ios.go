@@ -26,16 +26,15 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 	freshReasoning func(string) bool) {
 	transcript := mobileclient.WorkTranscriptRows(items, history)
 	groups := timeline.WorkGroups(items, transcript, work.Active(), liveWork, a.model.Preferences.CollapseLatestTools)
-	liveGroup := ""
+	toolsShowProgress := false
 	if liveWork {
 		for _, group := range groups {
 			if group.Live {
-				liveGroup = group.Key
+				toolsShowProgress = true
 				break
 			}
 		}
 	}
-	toolsShowProgress := liveGroup != ""
 	first := 1
 	if history != nil && history.Older {
 		first++
@@ -49,13 +48,6 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 		toolsShowProgress, "", "", false, first, false, nil, 0, 0,
 	)
 	showLiveRow := liveWork && !toolsShowProgress && len(items) > 0
-	owner := ""
-	if toolsShowProgress {
-		owner = "group:" + liveGroup
-	} else if showLiveRow {
-		owner = "footer"
-	}
-	timeline.indicator.selectOwner(c, work.ID, owner, connected && list.FollowingEnd())
 	end := first + len(displayRows)
 	if showLiveRow {
 		end++
@@ -184,8 +176,7 @@ func (a *mobileApp) workHistoryList(c *ui.Context, parent *mygo.Window, session 
 			})
 		default:
 			mobileContent(row, contentMaxWidth).Padding(transcriptItemGap/2, pageInset, transcriptItemGap/2).Children(func() {
-				indicator := timeline.indicator.frame(row, "footer", workCaption, 0)
-				mobileTranscriptProgress(row, workCaption, workStart, sweepStart, true, true, indicator)
+				mobileReplyProgress(row, workCaption, workStart, nil, true, sweepStart)
 			})
 		}
 	}).Grow(1).Basis(0).MinHeight(0).Background(p.canvas).Padding(startGap, 0, endGap)

@@ -455,7 +455,8 @@ type node struct {
 
 	// Visual geometry, composed after layout.
 	transform        Transform
-	translatePct     [2]float32 // TranslatePercent's
+	transformFn      func(Rect) Transform // TransformFunc's, evaluated after layout
+	translatePct     [2]float32           // TranslatePercent's
 	originX, originY float32
 	originSet        bool
 	// originAttached puts the origin on the element's point on its target

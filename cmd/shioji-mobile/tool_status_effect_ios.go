@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 )
 
 type mobileToolSweep struct {
@@ -12,7 +13,6 @@ type mobileToolSweep struct {
 	started          time.Time
 	highlight, green ui.Color
 	strength         float32
-	indicator        *mobileIndicatorFrame
 }
 
 var mobileSweepMask = ui.RGB(255, 255, 255)
@@ -137,11 +137,6 @@ func (s *mobileToolSweep) color(p *ui.Painter, r ui.Rect, ink ui.Color) ui.Color
 }
 
 func (s *mobileToolSweep) text(p *ui.Painter, glyphs []ui.Glyph, x, baseline float32, ink ui.Color) {
-	if s != nil && s.indicator != nil {
-		f := s.indicator
-		x += f.delta.X + f.prefixShift()
-		baseline += f.delta.Y
-	}
 	if s == nil || s.strength <= 0 {
 		p.Glyphs(glyphs, x, baseline, ink)
 		return
@@ -215,51 +210,25 @@ func (s *mobileToolSweep) captionCrossDissolve(c *ui.Context, origin, target str
 func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32, transition ui.ContentTransition) bool {
 	ink := palette(c).secondary
 	font := mobileStatusFont(c, size)
-	layout := ui.ShapeText(title, font, 0)
-	width, _ := layout.Size()
-	// Keep the caller's key and a single Row/inline-text tree whether sweep is
-	// active or settled so live <-> settled transitions never swap element types.
-	slot := ui.Row(c).MinWidth(0).Shrink(1).ClipX().AlignItems(ui.Baseline)
-	extent := ui.Local(slot, "extent", func() mobileCaptionExtent {
-		return mobileCaptionExtent{target: width, shown: width}
-	})
-	if extent.target != width {
-		extent.release = time.Time{}
-		if width < extent.shown {
-			extent.release = c.Now().Add(mobileReplyFade)
-		}
-		extent.target = width
-	}
-	target := width
-	if !c.Preferences().ReduceMotion {
-		if wait := extent.release.Sub(c.Now()); wait > 0 {
-			target = max(width, extent.shown)
-			c.After(wait)
-		}
-	}
-	fade := mobileFeedbackFade(mobileReplyFade)
+	width := mobileSingleLineTextWidth(title, font)
+	animDur := mobileReplyFade
 	if transition.Animation != nil && transition.Animation.Duration > 0 {
-		fade.Duration = transition.Animation.Duration
-		if transition.Animation.Ease != nil {
-			fade.Ease = transition.Animation.Ease
+		animDur = transition.Animation.Duration
+	}
+	return conversationui.IndicatorAnimatedLabelSlot(c, mobileStatusLineHeight(font), title, width, animDur, true, func(slot ui.Element, shown float32, _ bool, tr ui.ElementTransition) {
+		if transition.Animation != nil && transition.Animation.Ease != nil {
+			tr.Ease = transition.Animation.Ease
 		}
-	}
-	if c.Preferences().ReduceMotion {
-		extent.shown = slot.Jump("caption-width", width)
-	} else {
-		extent.shown = slot.AnimateTo("caption-width", target, ui.Animation{Duration: fade.Duration, Ease: ui.EaseOut})
-	}
-	slot.Width(extent.shown).Children(func() {
 		text := []rune(title)
 		glyphs := ui.Shape(title, font)
 		available := width
 		inline := mobileInlineText(c.Key(title), title, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
-			// Match macOS: let slot.ClipX reveal width growth cleanly without
-			// shrinking into mid-animation ellipsis truncation. Only elide when
-			// an outer container constrains slot below its animated extent.
+			// Let slot.ClipX reveal width growth cleanly without shrinking into
+			// mid-animation ellipsis truncation. Only elide when an outer container
+			// constrains slot below its animated extent.
 			space := width
 			if slot.Valid() {
-				if slotW := slot.LayoutBounds().W; slotW > 0 && slotW < extent.shown-.5 {
+				if slotW := slot.LayoutBounds().W; slotW > 0 && slotW < shown-.5 {
 					space = slotW
 				}
 			}
@@ -284,13 +253,7 @@ func (s *mobileToolSweep) captionSized(c *ui.Context, title string, size float32
 			s.text(p, glyphs, r.X, baseline, ink)
 		}).Shrink(0)
 		if !c.Preferences().ReduceMotion {
-			inline.Transition(fade)
+			inline.Transition(tr)
 		}
 	})
-	return math.Abs(float64(extent.shown-extent.target)) < .5
-}
-
-type mobileCaptionExtent struct {
-	target, shown float32
-	release       time.Time
 }

@@ -250,6 +250,10 @@ func TestMobileStandaloneLiveCompactionHandoffDoesNotDuplicateStatus(t *testing.
 	if count != 1 {
 		t.Fatalf("expected exactly one 正在压缩上下文 label during live compaction, got %d in %v", count, tester.Texts())
 	}
+	tl := a.toolTimelines[a.model.WorkKey(session.ID, "")]
+	if tl == nil || len(tl.handoffs) == 0 {
+		t.Fatalf("expected single-slot indicator handoff from 进行中 into standalone live compaction")
+	}
 	tester.Advance(300 * time.Millisecond)
 	tester.Frame()
 	count = 0

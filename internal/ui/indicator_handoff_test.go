@@ -24,61 +24,80 @@ type renderedGreenDot struct {
 	pixelCount int
 }
 
-// detectRenderedGreenDots scans the rendered frame pixels inside the status
-// marker column to verify actual visual green dot count, position, and contrast
-// (catching alpha/clipping blinks that accessibility-tree checks can miss).
+// detectRenderedGreenDots performs 2D connected-component detection of green
+// indicator dots inside the given viewport box (never merging two horizontally
+// separate dots at the same Y).
 func detectRenderedGreenDots(img *image.RGBA, xMinDIP, xMaxDIP, yMinDIP, yMaxDIP, scale float32) []renderedGreenDot {
 	b := img.Bounds()
 	x0 := max(b.Min.X, int(xMinDIP*scale))
 	x1 := min(b.Max.X, int(xMaxDIP*scale))
 	y0 := max(b.Min.Y, int(yMinDIP*scale))
 	y1 := min(b.Max.Y, int(yMaxDIP*scale))
-
-	type rowHit struct {
-		y         int
-		peakGreen int
-		xSum      int
-		count     int
+	if x1 <= x0 || y1 <= y0 {
+		return nil
 	}
-	var rows []rowHit
-	for y := y0; y < y1; y++ {
-		peak, xSum, cnt := 0, 0, 0
-		for x := x0; x < x1; x++ {
-			c := img.RGBAAt(x, y)
-			maxRB := max(int(c.R), int(c.B))
-			g := int(c.G) - maxRB
-			if g >= 12 {
+	w, h := x1-x0, y1-y0
+	visited := make([]bool, w*h)
+	isGreen := func(px, py int) (int, bool) {
+		c := img.RGBAAt(px, py)
+		maxRB := max(int(c.R), int(c.B))
+		g := int(c.G) - maxRB
+		return g, g >= 12
+	}
+	radius := max(2, int(math.Ceil(float64(2.5*scale))))
+	type pt struct{ x, y int }
+	var queue []pt
+	var blobs []renderedGreenDot
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			idx := (py-y0)*w + (px - x0)
+			if visited[idx] {
+				continue
+			}
+			g, ok := isGreen(px, py)
+			if !ok {
+				continue
+			}
+			visited[idx] = true
+			queue = append(queue[:0], pt{px, py})
+			peak := g
+			xSum, ySum, cnt := 0, 0, 0
+			minY, maxY := py, py
+			for head := 0; head < len(queue); head++ {
+				cur := queue[head]
+				cg, _ := isGreen(cur.x, cur.y)
+				if cg > peak {
+					peak = cg
+				}
+				xSum += cur.x
+				ySum += cur.y
 				cnt++
-				xSum += x
-				if g > peak {
-					peak = g
+				if cur.y < minY {
+					minY = cur.y
+				}
+				if cur.y > maxY {
+					maxY = cur.y
+				}
+				for ny := max(y0, cur.y-radius); ny <= min(y1-1, cur.y+radius); ny++ {
+					for nx := max(x0, cur.x-radius); nx <= min(x1-1, cur.x+radius); nx++ {
+						nIdx := (ny-y0)*w + (nx - x0)
+						if visited[nIdx] {
+							continue
+						}
+						if _, nok := isGreen(nx, ny); nok {
+							visited[nIdx] = true
+							queue = append(queue, pt{nx, ny})
+						}
+					}
 				}
 			}
-		}
-		if cnt > 0 {
-			rows = append(rows, rowHit{y: y, peakGreen: peak, xSum: xSum, count: cnt})
-		}
-	}
-	var blobs []renderedGreenDot
-	for _, rh := range rows {
-		if len(blobs) > 0 && float32(rh.y)/scale-blobs[len(blobs)-1].yMax <= 3.0 {
-			last := &blobs[len(blobs)-1]
-			last.yMax = float32(rh.y) / scale
-			if rh.peakGreen > last.peakGreen {
-				last.peakGreen = rh.peakGreen
-			}
-			total := last.pixelCount + rh.count
-			last.xCenter = (last.xCenter*float32(last.pixelCount) + float32(rh.xSum)/scale) / float32(total)
-			last.yCenter = (last.yCenter*float32(last.pixelCount) + (float32(rh.y)/scale)*float32(rh.count)) / float32(total)
-			last.pixelCount = total
-		} else {
 			blobs = append(blobs, renderedGreenDot{
-				yMin:       float32(rh.y) / scale,
-				yMax:       float32(rh.y) / scale,
-				yCenter:    float32(rh.y) / scale,
-				xCenter:    float32(rh.xSum) / float32(rh.count) / scale,
-				peakGreen:  rh.peakGreen,
-				pixelCount: rh.count,
+				yMin:       float32(minY) / scale,
+				yMax:       float32(maxY) / scale,
+				yCenter:    float32(ySum) / float32(cnt) / scale,
+				xCenter:    float32(xSum) / float32(cnt) / scale,
+				peakGreen:  peak,
+				pixelCount: cnt,
 			})
 		}
 	}
@@ -1087,6 +1106,432 @@ func TestFoldedToolLiveExitAnimatesSmoothly(t *testing.T) {
 			}
 			if inter < 3 {
 				t.Fatalf("folded tool heading snapped without animation: intermediateFrames=%d", inter)
+			}
+		})
+	}
+}
+
+// TestMacIndicatorHandoffAuditEdgeCases covers the subtle edge cases surfaced
+// during the cross-platform indicator audit:
+//   - expanded live tool group -> first prose arrival (continuous glide, no Frame 0 pop)
+//   - empty live reasoning -> single-packet Final reasoning summary (no dual green dots)
+//   - folded tool group -> tall multiline prose (>160 DIP, exact Frame 0 post-layout start)
+//   - long scrollable transcript (fromEnd==true) live tool expand/collapse
+//   - mid-disclosure Reduce Motion immediate settle
+func TestMacIndicatorHandoffAuditEdgeCases(t *testing.T) {
+	const scale = 2
+	const frameStep = time.Second/60 + time.Microsecond
+
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expanded_tool_to_prose/dark=%v", dark), func(t *testing.T) {
+			m, _ := indicatorHandoffModel(false)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+			ui.Advance(400 * time.Millisecond)
+
+			d := m.Details["s"]
+			d.Items = append(d.Items,
+				domain.Item{ID: "tool1", TurnID: "t", Kind: "tool", Presentation: "files", Name: "读取 a.go", Status: "completed", Final: true, Order: 2, ActivityOrder: 2},
+				domain.Item{ID: "tool2", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test ./...", Status: "running", Order: 3, ActivityOrder: 3},
+			)
+			m.Details["s"] = d
+			ui.Frame()
+			ui.Advance(600 * time.Millisecond)
+
+			beforeDots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+			if len(beforeDots) != 1 {
+				t.Fatalf("expected 1 green dot on expanded tool group before prose, got %+v", beforeDots)
+			}
+			startY := beforeDots[0].yCenter
+
+			d = m.Details["s"]
+			d.Items[2].Status = "completed"
+			d.Items[2].Final = true
+			d.Items = append(d.Items, domain.Item{
+				ID: "a1", TurnID: "t", Kind: "assistant", Text: "检查完毕，下面整理结论。", Order: 4, ActivityOrder: 4,
+			})
+			m.Details["s"] = d
+			ui.Frame()
+
+			for f := 0; f <= 20; f++ {
+				if f > 0 {
+					ui.Advance(frameStep)
+				}
+				dots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected exactly 1 green dot during expanded-tool->prose, got %d (%+v)", f, len(dots), dots)
+				}
+				if f == 0 && math.Abs(float64(dots[0].yCenter-startY)) > 4.0 {
+					t.Fatalf("frame 0: expanded-tool->prose jumped immediately from y=%.1f to %.1f instead of gliding", startY, dots[0].yCenter)
+				}
+			}
+		})
+
+		t.Run(fmt.Sprintf("empty_reasoning_to_final_summary/dark=%v", dark), func(t *testing.T) {
+			m, _ := indicatorHandoffModel(true)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+			ui.Advance(400 * time.Millisecond)
+
+			d := m.Details["s"]
+			d.Items = append(d.Items, domain.Item{
+				ID: "r1", TurnID: "t", Kind: "activity", Presentation: "reasoning", Name: "思考摘要",
+				Status: "running", Order: 2, ActivityOrder: 2,
+			})
+			m.Details["s"] = d
+			ui.Frame()
+			ui.Advance(600 * time.Millisecond)
+
+			beforeDots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+			if len(beforeDots) != 1 {
+				t.Fatalf("expected 1 green dot on empty live reasoning, got %+v", beforeDots)
+			}
+			// Single-packet Final=true reasoning summary arrives while turn is still active.
+			d = m.Details["s"]
+			d.Items[1].Text = "单包直达的完整思考结论。"
+			d.Items[1].Status = "completed"
+			d.Items[1].Final = true
+			m.Details["s"] = d
+			ui.Frame()
+
+			for f := 0; f <= 20; f++ {
+				if f > 0 {
+					ui.Advance(frameStep)
+				}
+				dots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected exactly 1 green dot on empty reasoning -> Final summary, got %d (%+v)", f, len(dots), dots)
+				}
+			}
+		})
+
+		t.Run(fmt.Sprintf("folded_tool_to_multiline_prose_over_160dip/dark=%v", dark), func(t *testing.T) {
+			m, _ := indicatorHandoffModel(true)
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+			ui.Advance(400 * time.Millisecond)
+
+			d := m.Details["s"]
+			d.Items = append(d.Items, domain.Item{
+				ID: "tool1", TurnID: "t", Kind: "tool", Presentation: "command", Name: "go test", Status: "completed", Final: true, Order: 2, ActivityOrder: 2,
+			})
+			m.Details["s"] = d
+			ui.Frame()
+			ui.Advance(600 * time.Millisecond)
+
+			beforeDots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+			if len(beforeDots) != 1 {
+				t.Fatalf("expected 1 green dot before tall prose, got %+v", beforeDots)
+			}
+			startY := beforeDots[0].yCenter
+
+			tallProse := strings.Repeat("第一段详细说明多行正文高度超过 160 DIP 时的跨行滑移起跳位置必须精准锚定上一帧坐标。\n\n", 10)
+			d = m.Details["s"]
+			d.Items = append(d.Items, domain.Item{
+				ID: "a1", TurnID: "t", Kind: "assistant", Text: tallProse, Order: 3, ActivityOrder: 3,
+			})
+			m.Details["s"] = d
+			ui.Frame()
+
+			prevY := startY
+			for f := 0; f <= 20; f++ {
+				if f > 0 {
+					ui.Advance(frameStep)
+				}
+				dots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 720, scale)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected exactly 1 green dot over tall prose, got %d (%+v)", f, len(dots), dots)
+				}
+				// Frame 0 must start right at the heading Y (not clamped at 160 DIP mid-prose!).
+				if f == 0 && math.Abs(float64(dots[0].yCenter-startY)) > 4.0 {
+					t.Fatalf("frame 0: tall prose glide started mid-air (startY=%.1f frame0Y=%.1f)", startY, dots[0].yCenter)
+				}
+				if dots[0].yCenter < prevY-1.0 {
+					t.Fatalf("frame %d: dot jumped backward on tall prose (prev=%.1f now=%.1f)", f, prevY, dots[0].yCenter)
+				}
+				prevY = dots[0].yCenter
+			}
+			if prevY-startY <= 165 {
+				t.Fatalf("expected tall prose distance > 165 DIP to exercise unclamped post-layout glide, got %.1f", prevY-startY)
+			}
+		})
+
+		t.Run(fmt.Sprintf("long_list_fromEnd_live_tool_expand_collapse/dark=%v", dark), func(t *testing.T) {
+			m, started := indicatorHandoffModel(true)
+			d := m.Details["s"]
+			// Fill history so conversation is scrollable (triggers fromEnd==true).
+			order := int64(2)
+			for i := 0; i < 12; i++ {
+				turnID := fmt.Sprintf("old-%d", i)
+				d.Turns = append([]domain.Turn{{ID: turnID, Status: domain.ExecutionCompleted, StartedAt: &started}}, d.Turns...)
+				d.Items = append([]domain.Item{
+					{ID: fmt.Sprintf("ou-%d", i), TurnID: turnID, Kind: "user", Text: fmt.Sprintf("历史问题 %d", i), Status: "sent", Final: true, Order: order},
+					{ID: fmt.Sprintf("oa-%d", i), TurnID: turnID, Kind: "assistant", Text: fmt.Sprintf("历史回答 %d，用于填充滚动列表高度以触发 fromEnd 揭示分支。", i), Final: true, Order: order + 1},
+				}, d.Items...)
+				order += 2
+			}
+			for i := 0; i < 3; i++ {
+				d.Items = append(d.Items, domain.Item{
+					ID: fmt.Sprintf("live-tool-%d", i), TurnID: "t", Kind: "tool", Presentation: "files",
+					Name: fmt.Sprintf("读取 file%d.go", i), Status: "running", Order: order + int64(i), ActivityOrder: order + int64(i),
+				})
+			}
+			m.Details["s"] = d
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, 1180, 740)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+			ui.Advance(700 * time.Millisecond)
+
+			beforeDots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+			if len(beforeDots) != 1 {
+				t.Fatalf("expected 1 green dot in scrollable list, got %+v", beforeDots)
+			}
+			titleRect, ok := ui.Find("3 次工具调用")
+			if !ok {
+				t.Fatalf("missing 3 次工具调用 heading")
+			}
+			ui.ClickAt(titleRect.X+20, titleRect.Y+titleRect.H/2)
+			ui.Frame()
+			for f := 0; f <= 16; f++ {
+				if f > 0 {
+					ui.Advance(frameStep)
+				}
+				dots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+				if len(dots) != 1 {
+					t.Fatalf("expand frame %d: expected 1 green dot, got %d (%+v)", f, len(dots), dots)
+				}
+			}
+			titleRect, ok = ui.Find("3 次工具调用")
+			if !ok {
+				t.Fatalf("missing 3 次工具调用 heading before collapse")
+			}
+			ui.ClickAt(titleRect.X+20, titleRect.Y+titleRect.H/2)
+			ui.Frame()
+			for f := 0; f <= 16; f++ {
+				if f > 0 {
+					ui.Advance(frameStep)
+				}
+				dots := detectRenderedGreenDots(ui.Image(), 280, 700, 60, 680, scale)
+				if len(dots) != 1 {
+					t.Fatalf("collapse frame %d: expected 1 green dot, got %d (%+v)", f, len(dots), dots)
+				}
+			}
+		})
+	}
+
+	t.Run("reduce_motion_mid_disclosure_immediate_settle", func(t *testing.T) {
+		m, _ := indicatorHandoffModel(true)
+		d := m.Details["s"]
+		d.Items = append(d.Items,
+			domain.Item{ID: "t1", TurnID: "t", Kind: "tool", Presentation: "files", Name: "读取 a.go", Status: "running", Order: 2, ActivityOrder: 2},
+			domain.Item{ID: "t2", TurnID: "t", Kind: "tool", Presentation: "files", Name: "读取 b.go", Status: "running", Order: 3, ActivityOrder: 3},
+		)
+		m.Details["s"] = d
+		v := New(m, nil, "")
+		ui := n.NewTester(v.View, 1180, 740)
+		ui.SetScale(scale)
+		ui.Frame()
+		ui.Advance(500 * time.Millisecond)
+
+		titleRect, ok := ui.Find("2 次工具调用")
+		if !ok {
+			t.Fatalf("missing 2 次工具调用 heading")
+		}
+		ui.ClickAt(titleRect.X+20, titleRect.Y+titleRect.H/2)
+		ui.Frame()
+		ui.Advance(40 * time.Millisecond)
+		if len(v.toolMotions) == 0 {
+			t.Fatalf("expected active tool disclosure motion mid-flight")
+		}
+		ui.SetPreferences(n.Preferences{ReduceMotion: true})
+		ui.Frame()
+		if len(v.toolMotions) != 0 {
+			t.Fatalf("expected Reduce Motion to settle toolMotions immediately, still active: %+v", v.toolMotions)
+		}
+	})
+}
+
+// TestRecordMacIndicatorHandoffVideoFrames renders the full choreographed 60fps
+// macOS indicator handoff timeline in both Light and Dark themes when
+// SHIOJI_INDICATOR_VIDEO_DIR is set, writing raw BGRA/RGBA frame streams +
+// metadata for native AVFoundation H.264 MP4 encoding.
+func TestRecordMacIndicatorHandoffVideoFrames(t *testing.T) {
+	outDir := os.Getenv("SHIOJI_INDICATOR_VIDEO_DIR")
+	if outDir == "" {
+		t.Skip("set SHIOJI_INDICATOR_VIDEO_DIR to record macOS indicator acceptance videos")
+	}
+	const (
+		widthDIP  = 960
+		heightDIP = 680
+		scale     = 2
+		fps       = 60
+		frameStep = time.Second / fps
+	)
+
+	for _, dark := range []bool{false, true} {
+		themeName := "light"
+		if dark {
+			themeName = "dark"
+		}
+		t.Run(themeName, func(t *testing.T) {
+			m, started := indicatorHandoffModel(true)
+			d := m.Details["s"]
+			d.Session.Title = "统一双端活态指示器"
+			d.Items[0].Text = "核对双端活态指示器的同位交接、工具展开折叠、快速反向以及跨行连续滑移。"
+			m.Details["s"] = d
+
+			v := New(m, nil, "")
+			ui := n.NewTester(v.View, widthDIP, heightDIP)
+			ui.SetDark(dark)
+			ui.SetScale(scale)
+			ui.Frame()
+			ui.Advance(200 * time.Millisecond)
+
+			rawPath := filepath.Join(outDir, fmt.Sprintf("macos-indicator-%s.rgba", themeName))
+			f, err := os.Create(rawPath)
+			if err != nil {
+				t.Fatalf("create raw frame file: %v", err)
+			}
+			defer f.Close()
+
+			clickToolHeading := func(label string) {
+				if r, ok := ui.Find(label); ok {
+					ui.ClickAt(r.X+24, r.Y+r.H/2)
+					ui.Frame()
+				}
+			}
+
+			totalFrames := 16 * fps // 16.0 seconds at 60fps
+			for frame := 0; frame < totalFrames; frame++ {
+				ms := frame * 1000 / fps
+				switch frame {
+				case 72: // 1.2s: footer -> folded tool group (in-place handoff)
+					cur := m.Details["s"]
+					cur.Items = append(cur.Items, domain.Item{
+						ID: "tool-1", TurnID: "t", Order: 2, ActivityOrder: 2, Kind: "tool",
+						Presentation: "files", Name: "读取 internal/ui/indicator_motion.go", Status: "running",
+					})
+					m.Details["s"] = cur
+					ui.Frame()
+				case 150: // 2.5s: 2 more tools arrive -> 3 次工具调用
+					cur := m.Details["s"]
+					cur.Items[1].Status = "completed"
+					cur.Items[1].Final = true
+					cur.Items = append(cur.Items,
+						domain.Item{
+							ID: "tool-2", TurnID: "t", Order: 3, ActivityOrder: 3, Kind: "tool",
+							Presentation: "files", Name: "读取 cmd/shioji-mobile/views_ios.go", Status: "completed", Final: true,
+						},
+						domain.Item{
+							ID: "tool-3", TurnID: "t", Order: 4, ActivityOrder: 4, Kind: "tool",
+							Presentation: "command", Name: "go test ./internal/conversationui/...", Status: "running",
+						},
+					)
+					m.Details["s"] = cur
+					ui.Frame()
+				case 210: // 3.5s: Expand live tool group
+					clickToolHeading("3 次工具调用")
+				case 282: // 4.7s: Collapse live tool group
+					clickToolHeading("3 次工具调用")
+				case 336: // 5.6s: Rapid reverse start (expand)
+					clickToolHeading("3 次工具调用")
+				case 341: // 5.68s: Rapid mid-flight reverse (collapse)
+					clickToolHeading("3 次工具调用")
+				case 378: // 6.3s: Re-expand live tool group
+					clickToolHeading("3 次工具调用")
+				case 438: // 7.3s: Expanded tool group -> first prose arrival (continuous glide)
+					cur := m.Details["s"]
+					cur.Items[3].Status = "completed"
+					cur.Items[3].Final = true
+					cur.Items = append(cur.Items, domain.Item{
+						ID: "a-1", TurnID: "t", Order: 5, ActivityOrder: 5, Kind: "assistant",
+						Text: "已核对工具组展开与收折路径，继续检查上下文压缩与思考摘要交接。",
+					})
+					m.Details["s"] = cur
+					ui.Frame()
+				case 522: // 8.7s: Standalone live compaction starts
+					cur := m.Details["s"]
+					cur.Items[4].Final = true
+					cur.Items = append(cur.Items, domain.Item{
+						ID: "cmp-1", TurnID: "t", Order: 6, ActivityOrder: 6, Kind: "activity",
+						Presentation: "compaction", Name: "正在压缩上下文", Status: "running",
+					})
+					m.Details["s"] = cur
+					ui.Frame()
+				case 606: // 10.1s: Compaction settles + empty live reasoning starts below
+					cur := m.Details["s"]
+					cur.Items[5].Final = true
+					cur.Items[5].Status = "completed"
+					cur.Items[5].Name = "上下文已压缩"
+					cur.Items = append(cur.Items, domain.Item{
+						ID: "r-1", TurnID: "t", Order: 7, ActivityOrder: 7, Kind: "activity",
+						Presentation: "reasoning", Name: "思考摘要", Status: "running",
+					})
+					m.Details["s"] = cur
+					ui.Frame()
+				case 690: // 11.5s: Single-packet Final=true reasoning summary -> downward glide
+					cur := m.Details["s"]
+					cur.Items[6].Text = "单包直达的完整思考结论：两端共享归属状态机与布局后坐标，保证零双点、零空窗。"
+					cur.Items[6].Status = "completed"
+					cur.Items[6].Final = true
+					m.Details["s"] = cur
+					ui.Frame()
+				case 756: // 12.6s: Second folded tool group arrives
+					cur := m.Details["s"]
+					cur.Items = append(cur.Items, domain.Item{
+						ID: "tool-4", TurnID: "t", Order: 8, ActivityOrder: 8, Kind: "tool",
+						Presentation: "command", Name: "go test ./cmd/shioji-mobile", Status: "completed", Final: true,
+					})
+					m.Details["s"] = cur
+					ui.Frame()
+				case 822: // 13.7s: Tall multiline prose (>160 DIP) -> exact Frame 0 post-layout glide + "已完成"
+					cur := m.Details["s"]
+					cur.Items = append(cur.Items, domain.Item{
+						ID: "a-2", TurnID: "t", Order: 9, ActivityOrder: 9, Kind: "assistant",
+						Text: strings.Repeat("多行最终回复说明：双端已统一使用共享状态机与 post-layout 坐标计算，在长正文下同样保持零跳变连续滑移。\n\n", 5),
+					})
+					m.Details["s"] = cur
+					ui.Frame()
+				case 912: // 15.2s: Turn completes cleanly
+					cur := m.Details["s"]
+					doneAt := ui.Now()
+					dur := doneAt.Sub(started).Milliseconds()
+					cur.Items[8].Final = true
+					cur.Turns[0].Status = domain.ExecutionCompleted
+					cur.Turns[0].CompletedAt = &doneAt
+					cur.Turns[0].DurationMS = &dur
+					inTok, outTok, cacheTok := int64(3420), int64(810), int64(1920)
+					cur.Turns[0].InputTokens = &inTok
+					cur.Turns[0].OutputTokens = &outTok
+					cur.Turns[0].CachedInputTokens = &cacheTok
+					cur.Session.Status = domain.ExecutionCompleted
+					m.Details["s"] = cur
+					ui.Frame()
+				}
+				_ = ms
+				img := ui.Image()
+				if frame == 0 || frame == 216 || frame == 444 || frame == 612 || frame == 828 || frame == totalFrames-1 {
+					kf, kerr := os.Create(filepath.Join(outDir, fmt.Sprintf("macos-%s-kf-%04d.png", themeName, frame)))
+					if kerr == nil {
+						_ = png.Encode(kf, img)
+						_ = kf.Close()
+					}
+				}
+				if _, err := f.Write(img.Pix); err != nil {
+					t.Fatalf("write frame %d: %v", frame, err)
+				}
+				ui.Advance(frameStep)
 			}
 		})
 	}

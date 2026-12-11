@@ -95,8 +95,9 @@ func mobileWorkLatestButton(c *ui.Context, dock ui.Element, list *ui.ListState, 
 			row := ui.Row(line.Key(live)).MinWidth(0).Shrink(1).AlignItems(ui.Baseline).Gap(gap).PassThrough().Transition(mobileFeedbackFade(160 * time.Millisecond)).
 				Transform(ui.Translation(0, -inkCenterOffset(caption, font)))
 			var sweep *mobileToolSweep
+			var phase time.Time
 			if live {
-				phase := *ui.Local(row, "latest-sweep-start", c.Now)
+				phase = *ui.Local(row, "latest-sweep-start", c.Now)
 				if started != nil && !started.IsZero() {
 					phase = *started
 				}
@@ -109,7 +110,7 @@ func mobileWorkLatestButton(c *ui.Context, dock ui.Element, list *ui.ListState, 
 					})
 				}
 				if live {
-					mobileToolStatusDot(line.Key("dot"), caption, font, sweep)
+					mobileToolStatusDotAt(line.Key("dot"), caption, font, sweep, phase)
 				} else {
 					arrow()
 				}

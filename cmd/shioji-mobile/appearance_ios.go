@@ -8,8 +8,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"shioji/internal/conversationui"
 )
 
 const (
@@ -43,7 +41,7 @@ const (
 	composerBottomGap                    = 8
 	mobileTabDuration                    = 260 * time.Millisecond
 	mobileReplyFade                      = 180 * time.Millisecond
-	mobileToolDisclosureDuration         = conversationui.ToolDisclosureDuration
+	mobileToolDisclosureDuration         = 160 * time.Millisecond
 	composerPanelGap                     = 6
 )
 

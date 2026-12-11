@@ -181,6 +181,7 @@ func (v *View) projectChildWorkRows(c *n.Context, w domain.WorkActivity, u *work
 				rows = append(rows, childTranscriptRow{
 					key:        groupKey + ":status",
 					item:       item,
+					count:      count,
 					toolParent: groupKey,
 					toolStatus: true,
 					opacity:    opacity,
@@ -215,13 +216,41 @@ func (v *View) childLivePhase(w domain.WorkActivity) string {
 	return workStateLabel(w)
 }
 
-func (v *View) childLiveProgressLine(c *n.Context, t *n.Theme, w domain.WorkActivity, opacity float32) {
+func (v *View) childLiveProgressLine(c *n.Context, t *n.Theme, w domain.WorkActivity, row childTranscriptRow) {
 	phase := v.childLivePhase(w)
 	shimmerAt := c.Now()
 	if w.StartedAt != nil && !w.StartedAt.IsZero() {
 		shimmerAt = *w.StartedAt
 	}
-	v.toolProgressLine(c, t, phase, w.StartedAt, shimmerAt, opacity)
+	if row.toolStatus && row.opacity <= 0 {
+		n.Column(c).Height(20)
+		return
+	}
+	if row.toolStatus && row.opacity < 1 {
+		font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+		originX := float32(0)
+		if row.count > 0 {
+			originX = v.singleLineTextWidth(fmt.Sprintf("%d 次工具调用", row.count), font) + toolSummaryGap
+		}
+		conversationui.IndicatorDiscloseRideLine(
+			c,
+			20,
+			24,
+			originX,
+			row.opacity,
+			0,
+			"工具组运行状态",
+			nil,
+			func() n.Element {
+				return transcriptStatusDot(c.Key("dot"), phase, font, t.Success, true, shimmerAt)
+			},
+			func() {
+				v.toolProgressCaption(c.Key("caption"), t, phase, w.StartedAt, 1, false)
+			},
+		)
+		return
+	}
+	v.toolProgressLine(c, t, phase, w.StartedAt, shimmerAt, row.opacity)
 }
 
 func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivity, u *workDetailUI, row childTranscriptRow, listRow int) {
@@ -234,9 +263,17 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 		outcome = "调用结束"
 	}
 	opened := !v.Model.ToolDisclosure(row.group).Closed()
+	disclosing := row.toolReveal > 0 && row.toolReveal < 1
+	ridingDisclose := row.liveGroup && disclosing
 	inline := float32(0)
-	if row.liveGroup {
+	if row.liveGroup && !ridingDisclose {
 		inline = 1 - row.toolReveal
+	}
+	dotWeight := inline
+	terminalWeight := max(0, 1-dotWeight)
+	if ridingDisclose {
+		dotWeight = 0
+		terminalWeight = min(1, max(0, (row.toolReveal-0.12)/0.28))
 	}
 	shimmerAt := c.Now()
 	if w.StartedAt != nil && !w.StartedAt.IsZero() {
@@ -255,17 +292,28 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
 	button.Children(func() {
 		line := n.Row(c.Key("heading-line")).Height(20).AlignItems(n.Baseline)
-		if inline > 0 {
+		if dotWeight > 0 {
 			line.Label("工具组运行状态")
-			shimmerToolStatus(c, line, shimmerAt, t.Text, inline)
 		}
+		v.smoothedIndicatorShimmer(c, line, shimmerAt, t.Text, dotWeight, disclosing)
 		line.Children(func() {
-			transcriptMarkerSlot(c.Key("icon")).MarginEnd(toolSummaryGap).Children(func() {
-				transcriptSymbol(c.Key("terminal"), transcriptToolGroupIcon, label, font, color).Opacity(max(0, 1-inline))
-				if inline > 0 {
-					transcriptStatusDot(c.Key("dot"), label, font, t.Success, true, shimmerAt).Absolute().Left(0).Top(0).Opacity(inline)
-				}
-			})
+			conversationui.IndicatorIconCrossfadeSlot(
+				c,
+				transcriptGlyphSlot,
+				20,
+				toolSummaryGap,
+				terminalWeight,
+				0,
+				dotWeight,
+				func(a float32) {
+					transcriptSymbol(c.Key("terminal"), transcriptToolGroupIcon, label, font, color).Opacity(a)
+				},
+				nil,
+				func(a float32) n.Element {
+					return transcriptStatusDot(c.Key("dot"), label, font, t.Success, true, shimmerAt).Opacity(a)
+				},
+				nil,
+			)
 			countAnimation := animationPointer(c, 180*time.Millisecond)
 			n.Text(c.Key("heading-label"), label).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(color).SingleLine().
 				ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
@@ -273,7 +321,15 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 				n.Text(c.Key("outcome"), outcome).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).MarginStart(toolSummaryGap).
 					ContentTransition(n.ContentTransition{Numeric: true, Animation: countAnimation})
 			}
-			if inline > 0 {
+			var discloseTailSpacer float32
+			if ridingDisclose && phase != "" {
+				tailW := v.singleLineTextWidth(phase, font) + toolSummaryGap
+				if w.StartedAt != nil && !w.StartedAt.IsZero() {
+					clockFont := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
+					tailW += 6 + v.singleLineTextWidth(elapsedActivityLabel(*w.StartedAt, c.Now()), clockFont)
+				}
+				discloseTailSpacer = tailW * (1 - row.toolReveal)
+			} else if inline > 0 {
 				v.toolProgressCaption(c.Key("inline"), t, phase, w.StartedAt, inline, true)
 			}
 			angle := -90 * (1 - row.toolReveal)
@@ -283,7 +339,7 @@ func (v *View) childToolGroupTitle(c *n.Context, t *n.Theme, w domain.WorkActivi
 					angle = 0
 				}
 			}
-			inlineSymbolWithAnimation(c.Key("chevron"), transcriptChevron, label, font, 14, color, n.Animation{}, angle).MarginStart(toolSummaryGap)
+			inlineSymbolWithAnimation(c.Key("chevron"), transcriptChevron, label, font, 14, color, n.Animation{}, angle).MarginStart(toolSummaryGap + discloseTailSpacer)
 		})
 	})
 	if button.Clicked() {

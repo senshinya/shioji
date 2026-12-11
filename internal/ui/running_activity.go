@@ -152,59 +152,44 @@ type runningProgress struct {
 	label                string
 	started              time.Time
 	handoff              *progressHandoff
-	caption              conversationui.IndicatorCaptionFilter
+	captionFilter        conversationui.ActivityCaptionFilter
 }
 
 const (
 	progressFadeDuration    = 140 * time.Millisecond
-	progressReclaimDuration = 180 * time.Millisecond
+	progressReclaimDuration = conversationui.IndicatorReclaimDuration
+	activityCaptionDelay    = conversationui.IndicatorCaptionDelay
+	activityCaptionRest     = conversationui.IndicatorCaptionRest
 )
 
-// Filter short phases in both motion modes so brief activity cannot flash a
-// caption. Once shown, give it time to finish entering before changing phases.
-// Keep the timing on the turn so all progress surfaces share it.
+// Filter short phases via the shared cross-platform ActivityCaptionFilter.
 func (p *runningProgress) activityCaption(c *n.Context, label string) string {
-	if p.caption.Current == "" {
-		p.caption.Current = "进行中"
+	if p.captionFilter.Current == "" {
+		p.captionFilter.Current = "进行中"
 	}
-	return p.caption.Update(c, label)
+	shown, wait := p.captionFilter.Update(c.Now(), "", label, c.Preferences().ReduceMotion)
+	if wait > 0 {
+		c.After(wait)
+	}
+	return shown
 }
 
-type progressHandoff struct {
-	group     string
-	fadeAt    time.Time
-	originY   float32
-	originX   float32
-	fromLabel string
-	fromFold  bool
-}
-
-func (p *runningProgress) handoffFraction(now time.Time) float32 {
-	if p.handoff == nil {
-		return 0
-	}
-	return min(1, max(0, float32(now.Sub(p.handoff.fadeAt))/float32(progressFadeDuration)))
-}
-
-// Width reclamation continues the handoff's absolute timeline. It must not
-// start a fresh per-element animation when the faded indicator unmounts.
-func (p *runningProgress) handoffSlotExtent(now time.Time) float32 {
-	if p.handoff == nil {
-		return 1
-	}
-	t := float32(now.Sub(p.handoff.fadeAt.Add(progressFadeDuration))) / float32(progressReclaimDuration)
-	return 1 - n.EaseOut(min(1, max(0, t)))
-}
+// progressHandoff aliases the unified cross-platform ToolToProseHandoff.
+type progressHandoff = conversationui.ToolToProseHandoff
 
 func (v *View) progressFor(c *n.Context, turn domain.Turn) *runningProgress {
+	v.indicatorState.SyncTurn(v.Model.SessionID, v.Model.ConnectionEpoch, turn.ID, turn.StartedAt, c.Now())
 	p := v.runningProgress
 	if p == nil || p.session != v.Model.SessionID || p.epoch != v.Model.ConnectionEpoch || p.turn != turn.ID {
-		started := c.Now()
-		if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-			started = *turn.StartedAt
+		p = &runningProgress{
+			session: v.Model.SessionID,
+			epoch:   v.Model.ConnectionEpoch,
+			turn:    turn.ID,
+			started: v.indicatorState.VisualPhase,
 		}
-		p = &runningProgress{session: v.Model.SessionID, epoch: v.Model.ConnectionEpoch, turn: turn.ID, started: started}
 		v.runningProgress = p
+	} else {
+		p.started = v.indicatorState.VisualPhase
 	}
 	return p
 }
@@ -245,14 +230,23 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 	activity := v.runningActivity(turn)
 	if turn.ID == "" || v.stoppingTurn(turn.ID) || activity.sending == "" && activity.waiting {
 		v.runningProgress = nil
+		if turn.ID == "" || v.stoppingTurn(turn.ID) {
+			v.indicatorState.PrevOwner = conversationui.IndicatorOwner{}
+		}
 		return
 	}
+	// Keep the turn's single authoritative visual phase alive across compaction,
+	// waiting, and host handoffs.
+	v.indicatorState.SyncTurn(v.Model.SessionID, v.Model.ConnectionEpoch, turn.ID, turn.StartedAt, c.Now())
+	prevOwner := v.indicatorState.PrevOwner
 	if activity.sending != "" {
 		v.progressFor(c, turn)
+		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
 		return
 	}
 	if h := v.steerFooterTransition(); h != nil && (h.tool != nil || h.reasoning != nil) && !h.toolOnly && h.turn == turn.ID {
 		v.progressFor(c, turn)
+		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
 		return
 	}
 	row := rows[len(rows)-1]
@@ -278,6 +272,11 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 	}
 	if group == "" && activity.compaction != "" && !v.compactionInToolSpan(detail, activity.compaction) {
 		v.runningProgress = nil
+		compKey := activity.compaction
+		if mapped := v.contextRowKeys[v.Model.WorkKey(v.Model.SessionID, compKey)]; mapped != "" {
+			compKey = mapped
+		}
+		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerCompaction, Key: compKey}
 		return
 	}
 	oldProgress := v.runningProgress
@@ -291,7 +290,7 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 	}
 	if group != previousGroup || row.item.Kind == "assistant" && row.item.ID == activity.item {
 		// Visible prose and changes of progress owner use their own handoff.
-		p.caption.HoldUntil = time.Time{}
+		p.captionFilter.ClearHold()
 	}
 	if group != "" {
 		p.handoff = nil
@@ -303,25 +302,43 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 			p.label = "正在思考"
 		}
 		v.runningGroup, v.activityTurn = group, turn.ID
+		ownerKind := conversationui.IndicatorOwnerExpandedTool
+		if v.Model.ToolDisclosure(group).Closed() && v.toolMotions[group] == nil {
+			ownerKind = conversationui.IndicatorOwnerFoldedTool
+		}
+		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: ownerKind, Key: group}
 		return
 	}
 	if reasoning != "" {
 		p.handoff = nil
 		v.runningReasoning, v.activityTurn = reasoning, turn.ID
+		if activity.hiddenReasoning {
+			v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerEmptyReasoning, Key: reasoning}
+		} else {
+			v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
+		}
+	} else {
+		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
 	}
 	if p.handoff == nil && previousGroup != "" && previousTurn == turn.ID && row.item.Kind == "assistant" {
 		fadeAt := c.Now()
-		if motion := v.toolMotions[previousGroup]; motion != nil {
-			fadeAt = motion.start.Add(motion.duration)
-		}
 		// The outgoing group keeps the words it actually presented. The new
 		// footer can resolve its own phase without retargeting that snapshot.
-		if p.caption.Current != "" {
-			p.label = p.caption.Current
+		if p.captionFilter.Current != "" {
+			p.label = p.captionFilter.Current
 		}
-		p.caption.Candidate = ""
-		fromFold := v.toolMotions[previousGroup] == nil
+		p.captionFilter.Candidate = ""
+		fromKind := prevOwner.Kind
+		if fromKind != conversationui.IndicatorOwnerFoldedTool && fromKind != conversationui.IndicatorOwnerExpandedTool {
+			if v.toolMotions[previousGroup] == nil {
+				fromKind = conversationui.IndicatorOwnerFoldedTool
+			} else {
+				fromKind = conversationui.IndicatorOwnerExpandedTool
+			}
+		}
+		fromFold := fromKind == conversationui.IndicatorOwnerFoldedTool
 		var originY, originX float32
+		originScrollY := v.historyScrollY
 		if fromFold {
 			if r, ok := v.historyRowBounds[previousGroup]; ok {
 				originY = r.Y
@@ -329,19 +346,33 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 			for _, r := range rows {
 				if r.toolTitle && r.group == previousGroup {
 					font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
-					w, _ := n.ShapeText(fmt.Sprintf("%d 次工具调用", r.count), font, 0).Size()
-					originX = w + toolSummaryGap
+					originX = v.singleLineTextWidth(fmt.Sprintf("%d 次工具调用", r.count), font) + toolSummaryGap
 					break
 				}
 			}
+		} else {
+			// Expanded tool group -> first prose: glide continuously from the
+			// outgoing trailing status row's painted Y down to the prose footer.
+			if r, ok := v.historyRowBounds[previousGroup+":status"]; ok && r.Y > 0 {
+				originY = r.Y
+			} else if r, ok := v.historyRowBounds[previousGroup]; ok && r.Y > 0 {
+				originY = r.Y
+			}
 		}
-		p.handoff = &progressHandoff{group: previousGroup, fadeAt: fadeAt, originY: originY, originX: originX, fromLabel: p.label, fromFold: fromFold}
+		p.handoff = &progressHandoff{
+			Group:         previousGroup,
+			Turn:          turn.ID,
+			FadeAt:        fadeAt,
+			OriginY:       originY,
+			OriginScrollY: originScrollY,
+			OriginX:       originX,
+			Label:         p.label,
+			FromFold:      fromFold,
+			FromKind:      fromKind,
+		}
 	}
 	if p.handoff != nil {
-		if c.Preferences().ReduceMotion {
-			p.handoff.fadeAt = c.Now().Add(-progressFadeDuration - progressReclaimDuration)
-		}
-		if c.Now().Before(p.handoff.fadeAt.Add(progressFadeDuration + progressReclaimDuration)) {
+		if p.handoff.Active(c.Now(), c.Preferences().ReduceMotion) {
 			c.AnimationFrame()
 		} else {
 			p.handoff = nil
@@ -353,6 +384,11 @@ func elapsedActivityLabel(started, now time.Time) string {
 	return conversationui.IndicatorElapsedLabel(now.Sub(started))
 }
 
+// Same-width ticks only repaint the clock on the next worker-relative second.
+// A compact clock refreshes layout only when its text width actually changes
+// (for example when seconds become minutes); shaping is cached between ticks.
+// Compact tool titles expose the natural width to their owning handoff, so
+// width removal has a single animation owner instead of another local clock.
 func runningElapsed(c *n.Context, started *time.Time, color n.Color, compact bool) (n.Element, float32) {
 	if started == nil || started.IsZero() {
 		return n.Element{}, 0
@@ -360,15 +396,21 @@ func runningElapsed(c *n.Context, started *time.Time, color n.Color, compact boo
 	font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400, Features: "tnum"}
 	m := inlineFontMetrics("秒", font)
 	style := conversationui.IndicatorClockStyle{
-		Font: font, Metrics: conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
-		Ink: color, Label: "运行时长",
+		Font:         font,
+		Metrics:      conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
+		Ink:          color,
+		Label:        "运行时长",
+		ReservedText: "9999 分 59 秒",
 	}
 	if compact {
+		style.ReservedText = ""
 		style.Inset = 6
-	} else {
-		style.ReservedText = "9999 分 59 秒"
 	}
-	return conversationui.IndicatorClock(c, *started, nil, style)
+	clock, width := conversationui.IndicatorClock(c, *started, nil, style)
+	if compact {
+		clock.Height(20).Clip()
+	}
+	return clock, width
 }
 
 func (v *View) runningStatus(c *n.Context, t *n.Theme, turn domain.Turn, immediate ...bool) {
@@ -380,21 +422,21 @@ func (v *View) runningStatus(c *n.Context, t *n.Theme, turn domain.Turn, immedia
 	v.progressStatus(c, t, a, p, immediate...)
 }
 
-func (v *View) runningStatusGlide(c *n.Context, t *n.Theme, turn domain.Turn, u, deltaX, deltaY float32, fromLabel string) {
+func (v *View) runningStatusGlide(c *n.Context, t *n.Theme, turn domain.Turn, u, originY, originScrollY, originX float32, fromLabel string) {
 	a := v.runningActivity(turn)
 	if a.waiting && a.sending == "" {
 		return
 	}
 	p := v.progressFor(c, turn)
-	v.progressStatusWithGlide(c, t, a, p, true, u, deltaX, deltaY, fromLabel)
+	v.progressStatusWithGlide(c, t, a, p, true, u, originY, originScrollY, originX, fromLabel)
 }
 
 func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, immediate ...bool) {
 	skipEntrance := len(immediate) > 0 && immediate[0]
-	v.progressStatusWithGlide(c, t, a, p, skipEntrance, 1, 0, 0, "")
+	v.progressStatusWithGlide(c, t, a, p, skipEntrance, 1, 0, 0, 0, "")
 }
 
-func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, skipEntrance bool, glideU, glideDeltaX, glideDeltaY float32, glideFromLabel string) {
+func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, skipEntrance bool, glideU, originY, originScrollY, originX float32, glideFromLabel string) {
 	if a.sending != "" {
 		a.label = a.sending
 	} else if p != nil {
@@ -404,8 +446,8 @@ func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivi
 	if !skipEntrance && (p == nil || p.handoff == nil) {
 		row.Transition(fadeMotion(c, 120*time.Millisecond))
 	}
-	// Keep shimmer phase through the local receipt → authoritative turn
-	// handoff. Elapsed time still comes only from the worker's timestamps.
+	// Keep shimmer/breathing phase anchored to the turn's single authoritative
+	// VisualPhase (or local preparation start before the turn arrives).
 	preparation := n.Local(row, "preparation-start", func() time.Time { return time.Time{} })
 	phase := c.Now()
 	if p == nil && preparation.IsZero() {
@@ -414,7 +456,10 @@ func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivi
 	if p != nil {
 		phase = p.started
 	}
-	if !preparation.IsZero() {
+	if !v.indicatorState.VisualPhase.IsZero() && p != nil && v.indicatorState.TurnID == p.turn {
+		phase = v.indicatorState.VisualPhase
+	}
+	if p == nil && !preparation.IsZero() {
 		phase = *preparation
 	}
 	running := a.sending == "" && (p != nil || a.label == "进行中")
@@ -423,32 +468,42 @@ func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivi
 		color = t.Success
 	}
 	color = row.AnimateColor("status-color", color, motionAnimation(c, 180*time.Millisecond))
-	gliding := glideU < 1 && (glideDeltaY > 0 || glideDeltaX > 0) && !c.Preferences().ReduceMotion
+	gliding := glideU < 1 && originY > 0 && !c.Preferences().ReduceMotion
+	dotGlideFn := func(r n.Rect) n.Transform { return n.Transform{} }
+	metaGlideFn := func(r n.Rect) n.Transform { return n.Transform{} }
+	if gliding {
+		dotGlideFn = v.indicatorGlideTransformFunc(originY, originScrollY, 0, glideU, false)
+		metaGlideFn = v.indicatorGlideTransformFunc(originY, originScrollY, originX, glideU, true)
+	}
+	// Sweep the entire row that contains the green dot (AGENTS.md), matching
+	// tool groups, reasoning, compaction, and iOS.
+	v.smoothedIndicatorShimmer(c, row, phase, t.Text, 1, gliding)
 	row.Children(func() {
-		offset := conversationui.IndicatorGlideOffset(n.Point{X: glideDeltaX, Y: -glideDeltaY}, n.Point{}, glideU)
 		dot := transcriptStatusDot(c.Key("dot"), a.label, n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}, color, running, phase)
-		if gliding {
+		if gliding && dotGlideFn != nil {
 			// Glide the single green dot smoothly from the outgoing indicator's
-			// icon slot into this footer row's icon slot.
-			dot.Transform(n.Translation(0, offset.Y))
+			// exact painted position into this footer row's Frame 0 laid-out slot.
+			dot.TransformFunc(dotGlideFn)
 		}
-		// One sweep crosses both the transitioning caption and the elapsed time.
+		// One sweep crosses the green dot, transitioning caption, and elapsed time.
 		metadata := n.Row(c.Key("activity-metadata")).Gap(6).AlignItems(n.Baseline)
-		if gliding {
+		if gliding && metaGlideFn != nil {
 			// Move the entire indicator (caption + clock) together from its
-			// original position while crossfading the text during the glide.
-			metadata.Transform(n.Translation(offset.X, offset.Y))
-		} else {
-			shimmer(c, metadata, t.TextMuted, t.Text, phase)
+			// exact painted position while crossfading the text during the glide.
+			metadata.TransformFunc(metaGlideFn)
 		}
 		metadata.Children(func() {
 			var fh *indicatorHandoff
+			var fhU float32 = 1
+			handoffKey := ""
 			if gliding && glideFromLabel != "" && glideFromLabel != a.label {
-				fh = &indicatorHandoff{Label: glideFromLabel}
+				fh = conversationui.NewInPlaceHandoff(glideFromLabel, a.started, phase, c.Now(), conversationui.IndicatorGlideDuration)
+				fhU = glideU
 			} else if p != nil && a.sending == "" {
-				fh, _ = v.activeIndicatorHandoff("turn-footer:" + p.turn)
+				handoffKey = "turn-footer:" + p.turn
+				fh, fhU = v.activeIndicatorHandoff(handoffKey)
 			}
-			settledWidth := v.animatedStatusLabelSlot(c, t, "activity-caption", a.label, t.TextMuted, fh)
+			settledWidth := v.animatedStatusLabelSlot(c, t, "activity-caption", "activity-label", a.label, t.TextMuted, 180*time.Millisecond, handoffKey, fh, fhU)
 			clock, _ := runningElapsed(c.Key("elapsed"), a.started, t.TextMuted, false)
 			if clock.Valid() {
 				// A newly available clock enters at the settled caption, rather

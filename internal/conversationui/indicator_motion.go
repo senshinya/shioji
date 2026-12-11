@@ -4,233 +4,629 @@ import (
 	"math"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	n "github.com/egoist/mygo/ui"
 )
 
-const IndicatorHandoffDuration = 200 * time.Millisecond
+const (
+	IndicatorHandoffDuration    = 200 * time.Millisecond
+	IndicatorGlideDuration      = 180 * time.Millisecond
+	IndicatorShimmerResume      = 140 * time.Millisecond
+	IndicatorCaptionDelay       = 180 * time.Millisecond
+	IndicatorCaptionRest        = 500 * time.Millisecond
+	IndicatorReclaimDuration    = 180 * time.Millisecond
+	IndicatorSteerDuration      = 180 * time.Millisecond
+	IndicatorBreathingPeriodSec = 1.4
+)
 
-// IndicatorSlotWidth grows with the incoming label and gives the outgoing
-// label time to fade before reclaiming space beside the clock.
-func IndicatorSlotWidth(from, to, fraction float32) float32 {
-	if to < from {
-		fraction = max(0, min(1, (fraction-.35)/.65))
-	}
-	return from + (to-from)*ui.EaseOut(fraction)
+// IndicatorOwnerKind identifies which transcript surface currently owns the
+// single live green indicator dot for a visible conversation surface.
+type IndicatorOwnerKind uint8
+
+const (
+	IndicatorOwnerNone IndicatorOwnerKind = iota
+	IndicatorOwnerTurnFooter
+	IndicatorOwnerFoldedTool
+	IndicatorOwnerExpandedTool
+	IndicatorOwnerEmptyReasoning
+	IndicatorOwnerCompaction
+)
+
+// IndicatorOwner identifies the single live indicator host in a frame.
+type IndicatorOwner struct {
+	Kind IndicatorOwnerKind
+	Key  string
 }
 
-// IndicatorCaptionPose is shared by the native desktop and mobile caption
-// renderers. The elapsed clock sits outside this fade.
-type IndicatorCaptionPose struct {
-	Width, OutgoingOpacity, IncomingOpacity float32
+// IndicatorLabelCrossfade holds an in-place caption crossfade independently of
+// any spatial glide trajectory so a same-label update never cancels a running
+// cross-row glide.
+type IndicatorLabelCrossfade struct {
+	FromLabel string
+	Started   time.Time
+	Duration  time.Duration
 }
 
-func IndicatorCaptionAt(fromWidth, toWidth, fraction float32) IndicatorCaptionPose {
-	return IndicatorCaptionPose{
-		Width:           IndicatorSlotWidth(fromWidth, toWidth, fraction),
-		OutgoingOpacity: max(0, 1-fraction/.45),
-		IncomingOpacity: ui.EaseOut(max(0, min(1, (fraction-.15)/.75))),
-	}
-}
-
-// IndicatorToolTitleArrival moves the title and chevron into the available
-// space beside an incoming live indicator. The title reaches a readable width
-// before its ink fades in.
-func IndicatorToolTitleArrival(width, fraction float32) (IndicatorCaptionPose, float32) {
-	return IndicatorCaptionPose{
-		Width:           width * ui.EaseOut(fraction),
-		IncomingOpacity: ui.EaseOut(max(0, min(1, (fraction-.10)/.75))),
-	}, ui.EaseOut(max(0, min(1, (fraction-.25)/.75)))
-}
-
-// IndicatorToolTitleClosing keeps the old summary visible while the Tool
-// Group's title takes over the heading on a shared morph clock.
-func IndicatorToolTitleClosing(fromWidth, toWidth, fraction float32) IndicatorCaptionPose {
-	return IndicatorCaptionPose{
-		Width:           fromWidth + (toWidth-fromWidth)*min(1, fraction/.22),
-		OutgoingOpacity: max(0, min(1, (.28-fraction)/.18)),
-		IncomingOpacity: max(0, min(1, (fraction-.22)/.18)),
-	}
-}
-
-// IndicatorFraction samples the handoff independently of which transcript
-// row currently paints it.
-func IndicatorFraction(now, start time.Time, duration time.Duration, reduce bool) float32 {
-	if start.IsZero() || duration <= 0 || reduce {
+// Fraction returns the normalized linear progress in [0, 1].
+func (c *IndicatorLabelCrossfade) Fraction(now time.Time, reduce bool) float32 {
+	if c == nil || reduce || c.Duration <= 0 {
 		return 1
 	}
-	return max(0, min(1, float32(now.Sub(start))/float32(duration)))
-}
-
-// IndicatorGlideOffset places the new row's indicator at its previous visual
-// position and moves it back to its natural layout position.
-func IndicatorGlideOffset(from, to ui.Point, fraction float32) ui.Point {
-	remaining := 1 - ui.EaseOut(fraction)
-	return ui.Point{X: (from.X - to.X) * remaining, Y: (from.Y - to.Y) * remaining}
-}
-
-type indicatorCaptionState struct {
-	current, outgoing string
-	changedAt         time.Time
-}
-
-// StatusCaption renders the same native status-caption slot on Mac and iOS.
-// The caption has its own clock because activity debouncing can outlast the
-// start of a row-to-row handoff. The caller lays out the opaque clock next to it.
-func StatusCaption(c *ui.Context, label, origin string, font ui.Font, height, gap float32, draw func(*ui.Context, string, float32) ui.Element) bool {
-	slot := ui.Row(c).Height(height).AlignItems(ui.Baseline).Shrink(0)
-	state := ui.Local(slot, "indicator-caption", func() indicatorCaptionState {
-		if origin == "" {
-			origin = label
-		}
-		return indicatorCaptionState{current: origin}
-	})
-	if c.Preferences().ReduceMotion {
-		state.current, state.outgoing = label, ""
-	} else if state.current != label {
-		state.outgoing, state.current, state.changedAt = state.current, label, c.Now()
+	elapsed := now.Sub(c.Started)
+	if elapsed <= 0 {
+		return 0
 	}
-	inWidth, _ := ui.ShapeText(label, font, 0).Size()
-	pose := IndicatorCaptionPose{Width: inWidth, IncomingOpacity: 1}
-	outWidth := float32(0)
-	if state.outgoing != "" {
-		progress := IndicatorFraction(c.Now(), state.changedAt, IndicatorHandoffDuration, false)
-		if progress == 1 {
-			state.outgoing = ""
-		} else {
-			outWidth, _ = ui.ShapeText(state.outgoing, font, 0).Size()
-			pose = IndicatorCaptionAt(outWidth, inWidth, progress)
-			if gap > 0 {
-				pose.IncomingOpacity *= max(0, min(1, 1-(inWidth-pose.Width)/gap))
-			}
-			c.AnimationFrame()
-		}
+	if elapsed >= c.Duration {
+		return 1
 	}
-	slot.Width(pose.Width).MinWidth(pose.Width).Children(func() {
-		draw(c.Key("incoming"), label, inWidth).MinWidth(inWidth + 1).Shrink(0).Opacity(pose.IncomingOpacity)
-		if pose.OutgoingOpacity > 0 {
-			draw(c.Key("outgoing"), state.outgoing, outWidth).MinWidth(outWidth + 1).Shrink(0).Absolute().Left(0).Top(0).Opacity(pose.OutgoingOpacity)
-		}
-	})
-	return state.outgoing == ""
+	return float32(elapsed) / float32(c.Duration)
 }
 
-// IndicatorHandoff is the outgoing indicator captured before a native
-// transcript row gives up its slot.
+// IndicatorGlide holds a cross-row spatial trajectory computed from the
+// outgoing host's actual painted position in list content coordinates.
+type IndicatorGlide struct {
+	FromKind      IndicatorOwnerKind
+	FromKey       string
+	OriginY       float32 // window Y where the outgoing indicator was last painted
+	OriginScrollY float32 // list scroll Y when OriginY was captured
+	OriginX       float32 // horizontal offset relative to target metadata X
+	Started       time.Time
+	Duration      time.Duration
+}
+
+// Fraction returns the normalized linear progress in [0, 1].
+func (g *IndicatorGlide) Fraction(now time.Time, reduce bool) float32 {
+	if g == nil || reduce || g.Duration <= 0 {
+		return 1
+	}
+	elapsed := now.Sub(g.Started)
+	if elapsed <= 0 {
+		return 0
+	}
+	if elapsed >= g.Duration {
+		return 1
+	}
+	return float32(elapsed) / float32(g.Duration)
+}
+
+// IndicatorHandoff carries both the optional spatial glide and the optional
+// label crossfade for an indicator ownership transfer, plus the immutable
+// visual phase and elapsed timestamp snapshot.
 type IndicatorHandoff struct {
-	Label       string
+	Label       *IndicatorLabelCrossfade
+	Glide       *IndicatorGlide
 	Started     *time.Time
-	Phase       time.Time
-	At          time.Time
-	Duration    time.Duration
-	Origin      ui.Point
-	Prefix      float32
-	GlideDeltaY float32
+	VisualPhase time.Time
 }
 
-func (h *IndicatorHandoff) Fraction(now time.Time, reduce bool) float32 {
+// NewInPlaceHandoff constructs an IndicatorHandoff for a same-slot transfer
+// (stationary green dot, in-place label crossfade, gliding elapsed clock).
+func NewInPlaceHandoff(label string, started *time.Time, phase, at time.Time, duration time.Duration) *IndicatorHandoff {
+	var lc *IndicatorLabelCrossfade
+	if label != "" {
+		lc = &IndicatorLabelCrossfade{FromLabel: label, Started: at, Duration: duration}
+	}
+	return &IndicatorHandoff{
+		Label:       lc,
+		Started:     started,
+		VisualPhase: phase,
+	}
+}
+
+// NewGlideHandoff constructs an IndicatorHandoff carrying a cross-row spatial
+// glide plus an optional label crossfade.
+func NewGlideHandoff(label string, started *time.Time, phase, at time.Time, duration time.Duration, glide *IndicatorGlide) *IndicatorHandoff {
+	h := NewInPlaceHandoff(label, started, phase, at, duration)
+	h.Glide = glide
+	return h
+}
+
+// Clone returns a shallow copy with cloned sub-states so callers can store
+// snapshots without aliasing.
+func (h *IndicatorHandoff) Clone() *IndicatorHandoff {
+	if h == nil {
+		return nil
+	}
+	cp := *h
+	if h.Label != nil {
+		l := *h.Label
+		cp.Label = &l
+	}
+	if h.Glide != nil {
+		g := *h.Glide
+		cp.Glide = &g
+	}
+	return &cp
+}
+
+// FromLabel returns the outgoing caption label, or "" if none is active.
+func (h *IndicatorHandoff) FromLabel() string {
+	if h == nil || h.Label == nil {
+		return ""
+	}
+	return h.Label.FromLabel
+}
+
+// LabelFraction returns the label crossfade progress in [0, 1].
+func (h *IndicatorHandoff) LabelFraction(now time.Time, reduce bool) float32 {
+	if h == nil || h.Label == nil {
+		return 1
+	}
+	return h.Label.Fraction(now, reduce)
+}
+
+// GlideFraction returns the spatial glide progress in [0, 1].
+func (h *IndicatorHandoff) GlideFraction(now time.Time, reduce bool) float32 {
+	if h == nil || h.Glide == nil {
+		return 1
+	}
+	return h.Glide.Fraction(now, reduce)
+}
+
+// Active reports whether either the label crossfade or the spatial glide is
+// still running at now.
+func (h *IndicatorHandoff) Active(now time.Time, reduce bool) bool {
+	if h == nil || reduce {
+		return false
+	}
+	return (h.Label != nil && h.Label.Fraction(now, reduce) < 1) ||
+		(h.Glide != nil && h.Glide.Fraction(now, reduce) < 1)
+}
+
+// ClearLabel clears only the label crossfade sub-state, leaving any active
+// spatial glide intact.
+func (h *IndicatorHandoff) ClearLabel() {
+	if h != nil {
+		h.Label = nil
+	}
+}
+
+// ClearGlide clears only the spatial glide sub-state, leaving any active
+// label crossfade intact.
+func (h *IndicatorHandoff) ClearGlide() {
+	if h != nil {
+		h.Glide = nil
+	}
+}
+
+// IndicatorShimmerGate drives smooth 140ms shimmer ramp-up from the turn state
+// machine rather than per-element AnimateTo channels (which jump to target on
+// first mount in MyGo).
+type IndicatorShimmerGate struct {
+	suspended bool
+	resumeAt  time.Time
+}
+
+// Sample updates the gate and returns the shimmer gain in [0, 1] along with
+// whether another animation frame should be scheduled.
+func (g *IndicatorShimmerGate) Sample(now time.Time, suspended, reduceMotion bool) (gain float32, animating bool) {
+	if reduceMotion {
+		g.suspended = suspended
+		g.resumeAt = time.Time{}
+		return 0, false
+	}
+	if suspended {
+		g.suspended = true
+		g.resumeAt = time.Time{}
+		return 0, false
+	}
+	if g.suspended {
+		g.suspended = false
+		g.resumeAt = now
+	}
+	if g.resumeAt.IsZero() {
+		return 1, false
+	}
+	elapsed := now.Sub(g.resumeAt)
+	if elapsed <= 0 {
+		return 0, true
+	}
+	if elapsed >= IndicatorShimmerResume {
+		g.resumeAt = time.Time{}
+		return 1, false
+	}
+	u := float32(elapsed) / float32(IndicatorShimmerResume)
+	return n.EaseOut(u), true
+}
+
+// TriggerRamp forces a fresh 0 -> 1 ramp starting at now (for example after a
+// cross-row glide settles onto a newly mounted surface).
+func (g *IndicatorShimmerGate) TriggerRamp(now time.Time) {
+	g.suspended = false
+	g.resumeAt = now
+}
+
+// Reset clears the gate to full settled gain.
+func (g *IndicatorShimmerGate) Reset() {
+	g.suspended = false
+	g.resumeAt = time.Time{}
+}
+
+// IndicatorTurnState owns the single authoritative visual phase, owner history,
+// shimmer resume gate, and caption debouncer for one active turn so compaction,
+// waiting, or row unmounts never lose continuity.
+type IndicatorTurnState struct {
+	SessionID   string
+	Epoch       string
+	TurnID      string
+	VisualPhase time.Time
+	PrevOwner   IndicatorOwner
+	PrevLabel   string
+	Shimmer     IndicatorShimmerGate
+	Caption     ActivityCaptionFilter
+}
+
+// SyncTurn binds the state to (sessionID, epoch, turnID), resetting only when
+// the turn scope actually changes. Compaction or waiting within the same turn
+// preserves VisualPhase so breathing and sweep never jump phase.
+func (s *IndicatorTurnState) SyncTurn(sessionID, epoch, turnID string, authoritativeStart *time.Time, now time.Time) {
+	if s.SessionID == sessionID && s.Epoch == epoch && s.TurnID == turnID && !s.VisualPhase.IsZero() {
+		return
+	}
+	phase := now
+	if authoritativeStart != nil && !authoritativeStart.IsZero() {
+		phase = *authoritativeStart
+	}
+	*s = IndicatorTurnState{
+		SessionID:   sessionID,
+		Epoch:       epoch,
+		TurnID:      turnID,
+		VisualPhase: phase,
+	}
+}
+
+// ResolvePhase returns the authoritative visual phase for turnID, falling back
+// to authoritativeStart or fallback when the state is not yet bound to turnID.
+// Both transcript rows and the "Return to Latest" pill use this resolver so
+// breathing and shimmer stay phase-locked across scroll offscreen/return.
+func (s *IndicatorTurnState) ResolvePhase(turnID string, authoritativeStart *time.Time, fallback time.Time) time.Time {
+	if s != nil && !s.VisualPhase.IsZero() && (turnID == "" || s.TurnID == turnID) {
+		return s.VisualPhase
+	}
+	if authoritativeStart != nil && !authoritativeStart.IsZero() {
+		return *authoritativeStart
+	}
+	return fallback
+}
+
+// IndicatorBreathingAlpha evaluates the unified 1.4s sinusoidal dot breathing
+// alpha in [0.4, 1.0] relative to visualPhase.
+func IndicatorBreathingAlpha(now, visualPhase time.Time, pulse, reduceMotion bool) float32 {
+	if !pulse || reduceMotion {
+		return 1
+	}
+	phase := now.Sub(visualPhase).Seconds() / IndicatorBreathingPeriodSec
+	return 0.4 + 0.6*float32((1-math.Cos(2*math.Pi*phase))/2)
+}
+
+// IndicatorCrossfadeCurves computes non-clipping box width and outgoing/incoming
+// opacities for an in-place status label crossfade at normalized time u in [0,1].
+//
+// On shrink (inW < outW): outgoing text fades completely to 0 by u=0.38 before
+// width starts shrinking at u=0.40, guaranteeing zero clipped outgoing glyphs.
+// Incoming text fits within width throughout and fades in over [0.35, 0.90].
+//
+// On growth (inW >= outW): outgoing text fades over [0, 0.35] while width eases
+// rapidly to inW over [0, 0.55] so adjacent elapsed clocks glide immediately;
+// incoming text fades in over [0.45, 1.0] once the slot has nearly reached inW.
+func IndicatorCrossfadeCurves(outW, inW, u float32) (width, outAlpha, inAlpha float32) {
+	u = max(0, min(1, u))
+	if inW < outW {
+		outAlpha = max(0, 1-u/0.38)
+		shrinkU := max(0, min(1, (u-0.40)/0.60))
+		width = outW + (inW-outW)*n.EaseOut(shrinkU)
+		inAlpha = n.EaseOut(max(0, min(1, (u-0.35)/0.55)))
+		return width, outAlpha, inAlpha
+	}
+	outAlpha = max(0, 1-u/0.35)
+	growU := max(0, min(1, u/0.55))
+	width = outW + (inW-outW)*n.EaseOut(growU)
+	inAlpha = n.EaseOut(max(0, min(1, (u-0.45)/0.55)))
+	return width, outAlpha, inAlpha
+}
+
+// IndicatorCrossfadeWidth returns only the width component of
+// IndicatorCrossfadeCurves (used when callers manage custom alpha schedules).
+func IndicatorCrossfadeWidth(outW, inW, u float32) float32 {
+	w, _, _ := IndicatorCrossfadeCurves(outW, inW, u)
+	return w
+}
+
+// IndicatorPrefixRevealCurves computes synchronized drawer reveal geometry for
+// inserting a prefix label (such as "N 次工具调用") to the left of an already
+// visible status caption + clock during an in-place handoff.
+//
+// Using EaseInOut for slot width + right-aligned slide (offsetX = slotW - targetW)
+// glued directly to the gliding status caption + immediate smooth alpha starting
+// at u=0 prevents an empty gap from opening before the text appears and keeps
+// the trailing edge beside the status caption intact without mid-glyph clipping.
+func IndicatorPrefixRevealCurves(targetW, gap, u float32) (slotW, leadGap, offsetX, alpha float32) {
+	u = max(0, min(1, u))
+	e := n.EaseInOut(u)
+	slotW = targetW * e
+	leadGap = gap * e
+	offsetX = slotW - targetW
+	alpha = n.EaseInOut(min(1, u/0.75))
+	return slotW, leadGap, offsetX, alpha
+}
+
+// IndicatorGlideOffset computes the exact Frame 0..N visual translation (dx, dy)
+// from a previously painted origin into the target's post-layout window Y,
+// compensating for list scroll changes via content coordinates.
+//
+// Returns valid=false (and zero offset) when origin or target is unmeasurable
+// or off-screen, so callers cleanly settle in place instead of flying across
+// the viewport.
+func IndicatorGlideOffset(originY, originScrollY, currentScrollY, originX, targetY, viewportTop, viewportBottom, u float32) (dx, dy float32, valid bool) {
+	if originY <= 0 || u >= 1 {
+		return 0, 0, false
+	}
+	// Map the previously painted origin into the current viewport using list
+	// content coordinates so FollowAnimation or touch scrolling cannot drift it.
+	originViewportY := originY + (originScrollY - currentScrollY)
+	deltaY := targetY - originViewportY
+	if viewportBottom > viewportTop {
+		margin := float32(48)
+		if originViewportY < viewportTop-margin || originViewportY > viewportBottom+margin ||
+			targetY < viewportTop-margin || targetY > viewportBottom+margin {
+			return 0, 0, false
+		}
+	}
+	if math.Abs(float64(deltaY)) < 0.5 && math.Abs(float64(originX)) < 0.5 {
+		return 0, 0, false
+	}
+	rem := 1 - n.EaseOut(max(0, min(1, u)))
+	return originX * rem, -deltaY * rem, true
+}
+
+// ShortPhaseLabel returns a lossless compact Chinese phase label for narrow
+// mobile widths or large Dynamic Type scales before any ellipsis fallback.
+func ShortPhaseLabel(label string) string {
+	switch label {
+	case "正在压缩上下文":
+		return "压缩中"
+	case "正在执行命令", "正在执行工具":
+		return "执行中"
+	case "正在思考":
+		return "思考中"
+	case "正在回复":
+		return "回复中"
+	case "正在准备":
+		return "准备中"
+	default:
+		return label
+	}
+}
+
+// ActivityCaptionFilter debounces transient execution phases (180ms arrival
+// delay + 500ms rest hold) consistently across macOS and iOS.
+type ActivityCaptionFilter struct {
+	Owner     string
+	Current   string
+	Candidate string
+	Since     time.Time
+	KeepUntil time.Time
+}
+
+// Update filters label for owner at now, returning the caption to display and
+// the optional remaining delay before re-evaluation.
+func (f *ActivityCaptionFilter) Update(now time.Time, owner, label string, reduceMotion bool) (shown string, retryAfter time.Duration) {
+	if owner != "" && f.Owner != owner {
+		f.Owner = owner
+		f.KeepUntil = time.Time{}
+	}
+	if f.Current == "" {
+		if label != "" {
+			f.Current = label
+		} else {
+			f.Current = "进行中"
+		}
+	}
+	if f.Current == label {
+		f.Candidate = ""
+		return label, 0
+	}
+	transient := isTransientPhase(label)
+	if !transient {
+		f.Candidate = ""
+	} else if f.Candidate != label {
+		f.Candidate, f.Since = label, now
+	}
+	wait := f.KeepUntil
+	if transient {
+		if until := f.Since.Add(IndicatorCaptionDelay); until.After(wait) {
+			wait = until
+		}
+	}
+	if now.Before(wait) {
+		return f.Current, wait.Sub(now)
+	}
+	f.Current, f.Candidate = label, ""
+	if transient {
+		hold := IndicatorCaptionRest
+		if !reduceMotion {
+			hold += IndicatorReclaimDuration
+		}
+		f.KeepUntil = now.Add(hold)
+	}
+	return label, 0
+}
+
+// ClearHold releases the rest hold immediately (e.g. on owner switch or prose arrival).
+func (f *ActivityCaptionFilter) ClearHold() {
+	f.KeepUntil = time.Time{}
+}
+
+func isTransientPhase(label string) bool {
+	return label == "正在执行命令" || label == "正在执行工具" || label == "正在思考"
+}
+
+// HermiteClosingY evaluates the shared C^1-continuous cubic Hermite curve from
+// y0 (with initial velocity v0 in DIP/s) down to 0 over duration, guaranteeing
+// zero velocity kink when a reasoning summary merges into a closing tool group.
+func HermiteClosingY(y0, v0 float32, elapsed, duration time.Duration) float32 {
+	if y0 <= 0 || duration <= 0 {
+		return 0
+	}
+	if elapsed <= 0 {
+		return y0
+	}
+	if elapsed >= duration {
+		return 0
+	}
+	u := float32(elapsed) / float32(duration)
+	v0T := max(-3*y0, v0*float32(duration.Seconds()))
+	oneMinusU := 1 - u
+	y := oneMinusU * oneMinusU * (y0*(1+2*u) + v0T*u)
+	return max(0, min(y0, y))
+}
+
+// ToolToProseHandoff is the unified cross-platform state tracking a live tool
+// group (folded or expanded) handing the single green indicator down to the
+// arriving assistant prose footer.
+type ToolToProseHandoff struct {
+	Group         string
+	Turn          string
+	FadeAt        time.Time
+	Label         string
+	Started       *time.Time
+	OriginY       float32
+	OriginScrollY float32
+	OriginX       float32
+	FromFold      bool
+	FromKind      IndicatorOwnerKind
+}
+
+// Fraction returns the linear glide progress in [0, 1] over IndicatorGlideDuration.
+func (h *ToolToProseHandoff) Fraction(now time.Time) float32 {
+	if h == nil {
+		return 0
+	}
+	return min(1, max(0, float32(now.Sub(h.FadeAt))/float32(IndicatorGlideDuration)))
+}
+
+// SlotExtent returns the remaining outgoing slot extent in [0, 1].
+func (h *ToolToProseHandoff) SlotExtent(now time.Time) float32 {
 	if h == nil {
 		return 1
 	}
-	return IndicatorFraction(now, h.At, h.Duration, reduce)
+	t := float32(now.Sub(h.FadeAt)) / float32(IndicatorGlideDuration)
+	return 1 - n.EaseOut(min(1, max(0, t)))
 }
 
-// IndicatorCaptionFilter prevents a brief tool or reasoning phase from
-// flashing. Both platform projections feed the same visible-caption state.
-type IndicatorCaptionFilter struct {
-	Current, Candidate string
-	Since, HoldUntil   time.Time
+// Active reports whether the handoff timeline is still running at now.
+func (h *ToolToProseHandoff) Active(now time.Time, reduce bool) bool {
+	if h == nil || reduce {
+		return false
+	}
+	return now.Before(h.FadeAt.Add(IndicatorGlideDuration))
 }
 
-func (s *IndicatorCaptionFilter) Update(c *ui.Context, label string) string {
-	if s.Current == label {
-		s.Candidate = ""
-		return label
-	}
-	now := c.Now()
-	transient := label == "正在思考" || label == "正在执行工具" || label == "正在执行命令"
-	if !transient {
-		s.Candidate = ""
-	} else if s.Candidate != label {
-		s.Candidate, s.Since = label, now
-	}
-	wait := s.HoldUntil
-	if transient && s.Since.Add(180*time.Millisecond).After(wait) {
-		wait = s.Since.Add(180 * time.Millisecond)
-	}
-	if now.Before(wait) {
-		c.After(wait.Sub(now))
-		return s.Current
-	}
-	s.Current, s.Candidate = label, ""
-	if transient {
-		hold := 500 * time.Millisecond
-		if !c.Preferences().ReduceMotion {
-			hold += 180 * time.Millisecond
-		}
-		s.HoldUntil = now.Add(hold)
-	}
-	return label
+// ClosingMorphGeometry parameterizes platform spacing for ToolClosingMorph so
+// macOS and iOS share identical C^1 Hermite height, body opacity, status lift,
+// and chevron rotation derivations.
+type ClosingMorphGeometry struct {
+	StatusBase    float32 // height of bottom status row + trailing clearance (macOS: 24, iOS: lineHeight + itemGap/2)
+	HeadBase      float32 // resting heading bottom padding (macOS: 4, iOS: itemGap/2)
+	HeadExtra     float32 // extra heading bottom padding when open (macOS: 4, iOS: rowGap - itemGap/2)
+	StatusTopMax  float32 // max top padding above status row during morph (macOS: 8, iOS: itemGap)
+	StatusAndGaps float32 // height below reasoning body text (macOS: 36, iOS: StatusBase + rowGap + itemGap/2)
+	BodyInset     float32 // bodyNatural margin subtracted in progress denominator (macOS: 8, iOS: rowGap)
 }
 
-const ToolDisclosureDuration = 160 * time.Millisecond
-
-func ToolDisclosureEase(t float32) float32 {
-	u := 1 - max(0, min(1, t))
-	return 1 - u*u
+// ToolClosingMorph derives all synchronized frame values from one C^1 Hermite
+// curve Y(t) shared between macOS and iOS.
+type ToolClosingMorph struct {
+	WasOpen        bool
+	BodyNatural    float32
+	ClosingY0      float32
+	ClosingV0      float32
+	Started        time.Time
+	ChevronStarted time.Time
+	Duration       time.Duration
+	Geom           ClosingMorphGeometry
 }
 
-// ToolDisclosurePosition returns the uneased position for a reverse gesture,
-// or the visible position when sampling the current disclosure.
-func ToolDisclosurePosition(from, to float32, start time.Time, duration time.Duration, ease func(float32) float32, now time.Time, visible bool) (float32, bool) {
-	if now.Sub(start) >= duration {
-		return to, false
+func (m ToolClosingMorph) ClosingY(now time.Time) float32 {
+	if m.ClosingY0 <= 0 || m.Duration <= 0 {
+		return 0
 	}
-	fraction := IndicatorFraction(now, start, duration, false)
-	if ease != nil {
-		position := from + (to-from)*ease(fraction)
-		if !visible {
-			position = 1 - float32(math.Sqrt(float64(1-max(0, min(1, position)))))
-		}
-		return position, true
-	}
-	position := from + (to-from)*fraction
-	if visible {
-		position = ToolDisclosureEase(position)
-	}
-	return position, true
+	return HermiteClosingY(m.ClosingY0, m.ClosingV0, now.Sub(m.Started), m.Duration)
 }
 
-func IndicatorDisclosureLift(distance, reveal float32, fromEnd bool) float32 {
-	if fromEnd {
-		return -distance * (1 - reveal)
-	}
-	return -distance * max(0, 1-reveal/.25)
+func (m ToolClosingMorph) HeadingBottom(now time.Time) float32 {
+	y := m.ClosingY(now)
+	return m.Geom.HeadBase + max(0, min(m.Geom.HeadExtra, y-m.Geom.StatusBase))
 }
 
-const IndicatorGlideDuration = 180 * time.Millisecond
-
-type IndicatorExitPose struct {
-	Caption                           IndicatorCaptionPose
-	MarkerOpacity, SettledIconOpacity float32
+func (m ToolClosingMorph) BodyProgress(now time.Time) float32 {
+	if !m.WasOpen || m.BodyNatural <= m.Geom.BodyInset {
+		return 0
+	}
+	y := m.ClosingY(now)
+	return max(0, min(1, (y-m.Geom.StatusAndGaps)/(m.BodyNatural-m.Geom.BodyInset)))
 }
 
-// IndicatorExitAt releases the folded slot while either settling in place or
-// yielding the entire live marker and clock to another row.
-func IndicatorExitAt(fromWidth, toWidth, liveWeight float32, transfers bool) IndicatorExitPose {
-	u := max(0, min(1, 1-liveWeight))
-	pose := IndicatorExitPose{
-		Caption: IndicatorCaptionPose{
-			Width:           IndicatorSlotWidth(fromWidth, toWidth, u),
-			OutgoingOpacity: max(0, 1-u/.45),
-			IncomingOpacity: ui.EaseOut(max(0, min(1, (u-.25)/.75))),
-		},
-		MarkerOpacity:      liveWeight,
-		SettledIconOpacity: u,
+func (m ToolClosingMorph) BodyOpacity(now time.Time) float32 {
+	rem0 := m.ClosingY0 - m.Geom.StatusAndGaps
+	if rem0 <= 0 {
+		return 0
 	}
-	if transfers {
-		pose.Caption.OutgoingOpacity = 0
-		pose.MarkerOpacity = 0
-		pose.SettledIconOpacity = ui.EaseOut(max(0, min(1, (u-.10)/.45)))
+	fadeRange := min(float32(20), rem0*0.6)
+	if fadeRange <= 0 {
+		return 1
 	}
-	return pose
+	y := m.ClosingY(now)
+	return max(0, min(1, (y-m.Geom.StatusAndGaps)/fadeRange))
+}
+
+func (m ToolClosingMorph) StatusTop(now time.Time) float32 {
+	y := m.ClosingY(now)
+	return max(0, min(m.Geom.StatusTopMax, y-(m.Geom.StatusBase+m.Geom.HeadExtra)))
+}
+
+func (m ToolClosingMorph) StatusReveal(now time.Time) float32 {
+	if m.Geom.StatusBase <= 0 {
+		return 0
+	}
+	y := m.ClosingY(now)
+	return max(0, min(1, y/m.Geom.StatusBase))
+}
+
+func (m ToolClosingMorph) ChevronAngle(now time.Time, chevronDuration time.Duration) float32 {
+	if !m.WasOpen || chevronDuration <= 0 {
+		return -90
+	}
+	start := m.ChevronStarted
+	if start.IsZero() {
+		start = m.Started
+	}
+	u := min(1, max(0, float32(now.Sub(start))/float32(chevronDuration)))
+	return -90 * n.EaseOut(u)
+}
+
+// SteerTransitionFraction returns the eased [0, 1] progress for a steer footer
+// handoff shared by macOS and iOS.
+func SteerTransitionFraction(started, now time.Time, reduce bool) float32 {
+	if reduce {
+		return 1
+	}
+	return n.EaseOut(min(1, max(0, float32(now.Sub(started))/float32(IndicatorSteerDuration))))
+}
+
+// SteerOutgoingOpacity returns the outgoing status opacity for a steer handoff.
+// On toolOnly steers the prose footer glides the single live dot from frame 0,
+// so callers that vacate the outgoing dot override it to 0.
+func SteerOutgoingOpacity(p float32, toolOnly bool) float32 {
+	if toolOnly {
+		return max(0, 1-2*p)
+	}
+	return 1 - p
+}
+
+// SteerIncomingOpacity returns the incoming status opacity for a steer handoff.
+func SteerIncomingOpacity(p float32, toolOnly bool) float32 {
+	if toolOnly {
+		return max(0, 2*p-1)
+	}
+	return 1
 }

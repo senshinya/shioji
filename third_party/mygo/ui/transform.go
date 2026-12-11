@@ -196,9 +196,23 @@ func (t Transform) Then(next Transform) Transform {
 }
 
 // Transform sets the element's visual transform, in place of the one it
-// had, TranslatePercent's included. Its origin is the center of its
-// border box unless TransformOrigin changes it.
-func (e *node) Transform(t Transform) *node { e.transform, e.translatePct = t, [2]float32{}; return e }
+// had, TranslatePercent's and TransformFunc's included. Its origin is the
+// center of its border box unless TransformOrigin changes it.
+func (e *node) Transform(t Transform) *node {
+	e.transform, e.transformFn, e.translatePct = t, nil, [2]float32{}
+	return e
+}
+
+// TransformFunc sets a callback evaluated after layout with the element's
+// current-frame border box in window coordinates, composing its result after
+// the element's static Transform. A nil callback clears it.
+func (e *node) TransformFunc(fn func(Rect) Transform) *node {
+	if fn != nil {
+		scene.FoldTranslations()
+	}
+	e.transformFn = fn
+	return e
+}
 
 // Translate moves the element after its existing transform.
 func (e *node) Translate(x, y float32) *node {
@@ -330,8 +344,14 @@ func finiteTransform(v ...float32) {
 
 func (e *node) transformAt(x, y float32) scene.Affine {
 	// Its pose (AnimatePose) acts after its own transform, which ends
-	// with its TranslatePercent.
-	m := e.transform.flat()
+	// with TransformFunc and TranslatePercent.
+	t := e.transform
+	if e.transformFn != nil {
+		if extra := e.transformFn(Rect{x, y, e.w, e.h}); extra.set() {
+			t = t.Then(extra)
+		}
+	}
+	m := t.flat()
 	if p := e.translatePct; p != [2]float32{} {
 		m = scene.Translation(p[0]/100*e.w, p[1]/100*e.h).Mul(m)
 	}
@@ -552,7 +572,7 @@ func (p *Painter) inlineTransforms() bool {
 	var walk func(*node) bool
 	walk = func(e *node) bool {
 		for ch := e.first; ch != nil; ch = ch.next {
-			if ch.transform.set() || ch.translatePct != [2]float32{} || walk(ch) {
+			if ch.transform.set() || ch.transformFn != nil || ch.translatePct != [2]float32{} || walk(ch) {
 				return true
 			}
 		}

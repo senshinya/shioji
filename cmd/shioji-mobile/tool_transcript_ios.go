@@ -27,7 +27,15 @@ const (
 	mobileToolRevealBottomInset = 8
 )
 
-var mobileToolDisclosureEase = conversationui.ToolDisclosureEase
+func mobileToolDisclosureEase(t float32) float32 {
+	u := 1 - max(0, min(1, t))
+	return 1 - u*u
+}
+
+func mobileToolDisclosureEaseInverse(y float32) float32 {
+	clamped := max(0, min(1, y))
+	return 1 - float32(math.Sqrt(float64(1-clamped)))
+}
 
 var (
 	toolThinkingSymbol = mobileToolTimelineSymbol(conversationui.ThinkingIconPath)
@@ -204,79 +212,48 @@ func (m *mobileToolGroupMorph) statusBaseHeight() float32 {
 	return lh + float32(transcriptItemGap)/2
 }
 
-func (m *mobileToolGroupMorph) closingY(now time.Time) float32 {
-	if m == nil || m.closingY0 <= 0 || m.duration <= 0 {
-		return 0
-	}
-	u := m.elapsedFraction(now)
-	if u <= 0 {
-		return m.closingY0
-	}
-	if u >= 1 {
-		return 0
-	}
-	v0T := max(-3*m.closingY0, m.closingV0*float32(m.duration.Seconds()))
-	oneMinusU := 1 - u
-	y := oneMinusU * oneMinusU * (m.closingY0*(1+2*u) + v0T*u)
-	return max(0, min(m.closingY0, y))
-}
-
-func (m *mobileToolGroupMorph) closingHeadingBottom(now time.Time) float32 {
-	y := m.closingY(now)
-	s := m.statusBaseHeight()
-	headExtra := float32(mobileToolRowGap) - float32(transcriptItemGap)/2
-	return float32(transcriptItemGap)/2 + max(0, min(headExtra, y-s))
-}
-
-func (m *mobileToolGroupMorph) closingBodyProgress(now time.Time) float32 {
-	if m == nil || !m.wasOpen || m.bodyNatural <= mobileToolRowGap {
-		return 0
-	}
-	y := m.closingY(now)
-	statusAndGaps := m.statusBaseHeight() + float32(mobileToolRowGap) + float32(transcriptItemGap)/2
-	return max(0, min(1, (y-statusAndGaps)/(m.bodyNatural-mobileToolRowGap)))
-}
-
-func (m *mobileToolGroupMorph) closingBodyOpacity(now time.Time) float32 {
+func (m *mobileToolGroupMorph) closingModel() conversationui.ToolClosingMorph {
 	if m == nil {
-		return 0
+		return conversationui.ToolClosingMorph{}
 	}
-	statusAndGaps := m.statusBaseHeight() + float32(mobileToolRowGap) + float32(transcriptItemGap)/2
-	rem0 := m.closingY0 - statusAndGaps
-	if rem0 <= 0 {
-		return 0
+	s := m.statusBaseHeight()
+	return conversationui.ToolClosingMorph{
+		WasOpen:        m.wasOpen,
+		BodyNatural:    m.bodyNatural,
+		ClosingY0:      m.closingY0,
+		ClosingV0:      m.closingV0,
+		Started:        m.started,
+		ChevronStarted: m.chevronStarted,
+		Duration:       m.duration,
+		Geom: conversationui.ClosingMorphGeometry{
+			StatusBase:    s,
+			HeadBase:      float32(transcriptItemGap) / 2,
+			HeadExtra:     float32(mobileToolRowGap) - float32(transcriptItemGap)/2,
+			StatusTopMax:  float32(transcriptItemGap),
+			StatusAndGaps: s + float32(mobileToolRowGap) + float32(transcriptItemGap)/2,
+			BodyInset:     mobileToolRowGap,
+		},
 	}
-	fadeRange := min(float32(20), rem0*0.6)
-	if fadeRange <= 0 {
-		return 1
-	}
-	y := m.closingY(now)
-	return max(0, min(1, (y-statusAndGaps)/fadeRange))
 }
 
+func (m *mobileToolGroupMorph) closingY(now time.Time) float32 { return m.closingModel().ClosingY(now) }
+func (m *mobileToolGroupMorph) closingHeadingBottom(now time.Time) float32 {
+	return m.closingModel().HeadingBottom(now)
+}
+func (m *mobileToolGroupMorph) closingBodyProgress(now time.Time) float32 {
+	return m.closingModel().BodyProgress(now)
+}
+func (m *mobileToolGroupMorph) closingBodyOpacity(now time.Time) float32 {
+	return m.closingModel().BodyOpacity(now)
+}
 func (m *mobileToolGroupMorph) closingStatusTop(now time.Time) float32 {
-	y := m.closingY(now)
-	s := m.statusBaseHeight()
-	headExtra := float32(mobileToolRowGap) - float32(transcriptItemGap)/2
-	return max(0, min(float32(transcriptItemGap), y-(s+headExtra)))
+	return m.closingModel().StatusTop(now)
 }
-
 func (m *mobileToolGroupMorph) closingStatusReveal(now time.Time) float32 {
-	y := m.closingY(now)
-	s := m.statusBaseHeight()
-	return max(0, min(1, y/s))
+	return m.closingModel().StatusReveal(now)
 }
-
 func (m *mobileToolGroupMorph) closingChevronAngle(now time.Time) float32 {
-	if m == nil || !m.wasOpen {
-		return -90
-	}
-	start := m.chevronStarted
-	if start.IsZero() {
-		start = m.started
-	}
-	u := min(1, max(0, float32(now.Sub(start))/float32(mobileToolDisclosureDuration)))
-	return -90 * ui.EaseOut(u)
+	return m.closingModel().ChevronAngle(now, mobileToolDisclosureDuration)
 }
 
 type mobileToolTrailingProgress struct {
@@ -328,53 +305,64 @@ const (
 	mobileProgressReclaimDuration = 180 * time.Millisecond
 )
 
-type mobileProgressHandoff struct {
-	group   string
-	turn    string
-	fadeAt  time.Time
-	label   string
-	started *time.Time
-}
+// mobileProgressHandoff aliases the unified cross-platform ToolToProseHandoff.
+type mobileProgressHandoff = conversationui.ToolToProseHandoff
 
-func (h *mobileProgressHandoff) fraction(now time.Time) float32 {
-	if h == nil {
-		return 0
-	}
-	return min(1, max(0, float32(now.Sub(h.fadeAt))/float32(mobileProgressFadeDuration)))
-}
-
-func (h *mobileProgressHandoff) slotExtent(now time.Time) float32 {
-	if h == nil {
-		return 1
-	}
-	t := float32(now.Sub(h.fadeAt.Add(mobileProgressFadeDuration))) / float32(mobileProgressReclaimDuration)
-	return 1 - ui.EaseOut(min(1, max(0, t)))
-}
-
-func (t *mobileToolTimeline) syncProgressHandoff(c *ui.Context, prevGroup, prevTurn, workTurn string, toolsShowProgress bool, liveReasoning string, lastIsAssistant, canAnimate bool) {
+func (t *mobileToolTimeline) syncProgressHandoff(c *ui.Context, prevGroup, prevTurn, workTurn string, prevOwner conversationui.IndicatorOwner, groups map[int]mobileclient.ToolGroup, toolsShowProgress bool, liveReasoning string, lastIsAssistant, canAnimate bool) {
 	if !canAnimate || c.Preferences().ReduceMotion || workTurn == "" || toolsShowProgress || liveReasoning != "" {
 		t.handoff = nil
 		return
 	}
-	if t.handoff != nil && t.handoff.turn != workTurn {
+	if t.handoff != nil && t.handoff.Turn != workTurn {
 		t.handoff = nil
 	}
 	if t.handoff == nil && prevGroup != "" && prevTurn == workTurn && lastIsAssistant {
 		fadeAt := c.Now()
-		if motion := t.motions[prevGroup]; motion != nil {
-			fadeAt = motion.start.Add(motion.duration)
-		}
 		prev := t.trailing[prevGroup]
+		fromKind := prevOwner.Kind
+		if fromKind != conversationui.IndicatorOwnerFoldedTool && fromKind != conversationui.IndicatorOwnerExpandedTool {
+			if t.motions[prevGroup] == nil {
+				fromKind = conversationui.IndicatorOwnerFoldedTool
+			} else {
+				fromKind = conversationui.IndicatorOwnerExpandedTool
+			}
+		}
+		fromFold := fromKind == conversationui.IndicatorOwnerFoldedTool
+		var originY, originX float32
+		originScrollY := t.scrollY
+		if fromFold {
+			if r, ok := t.rowBounds[prevGroup]; ok && r.Y > 0 {
+				originY = r.Y
+			}
+			for _, g := range groups {
+				if g.Key == prevGroup {
+					font := mobileStatusFont(c, mobileToolTextSize)
+					originX = mobileSingleLineTextWidth(fmt.Sprintf("%d 次工具调用", g.Count), font) + mobileToolSummaryGap
+					break
+				}
+			}
+		} else {
+			if r, ok := t.rowBounds[transcriptToolStatusKey(prevGroup)]; ok && r.Y > 0 {
+				originY = r.Y
+			} else if r, ok := t.rowBounds[prevGroup]; ok && r.Y > 0 {
+				originY = r.Y
+			}
+		}
 		t.handoff = &mobileProgressHandoff{
-			group:   prevGroup,
-			turn:    workTurn,
-			fadeAt:  fadeAt,
-			label:   prev.phase,
-			started: prev.started,
+			Group:         prevGroup,
+			Turn:          workTurn,
+			FadeAt:        fadeAt,
+			Label:         prev.phase,
+			Started:       prev.started,
+			OriginY:       originY,
+			OriginScrollY: originScrollY,
+			OriginX:       originX,
+			FromFold:      fromFold,
+			FromKind:      fromKind,
 		}
 	}
 	if t.handoff != nil {
-		if c.Now().Before(t.handoff.fadeAt.Add(mobileProgressFadeDuration + mobileProgressReclaimDuration)) {
+		if t.handoff.Active(c.Now(), c.Preferences().ReduceMotion) {
 			c.AnimationFrame()
 		} else {
 			t.handoff = nil
@@ -434,41 +422,62 @@ type mobilePendingToolReveal struct {
 }
 
 type mobileToolTimeline struct {
-	thread              string
-	bodies              map[string]*bool
-	disclosureVersion   uint64
-	projection          *mobileTranscriptProjection
-	observeStamp        mobileObserveStamp
-	observeValid        bool
-	displayStamp        mobileDisplayRowsStamp
-	displayValid        bool
-	cachedDisplay       []mobileTranscriptDisplayRow
-	cachedBaseToDisp    []int
-	hasLiveOpenGroup    bool
-	activeTurn          string
-	runningGroup        string
-	runningTurn         string
-	runningReasoning    string
-	showingProgressRow  bool
-	prepSweepStart      time.Time
-	liveSweepStart      time.Time
-	indicatorHeadingKey string
-	indicatorHeadingY   float32
-	indicator           mobileIndicatorMotion
-	handoff             *mobileProgressHandoff
-	toolStop            *mobileToolStopMotion
-	pendingReveal       *mobilePendingToolReveal
-	keepStatus          map[string]bool
-	groupKeys           map[string]string
-	morphs              map[string]*mobileToolGroupMorph
-	standalone          map[string]mobileStandaloneReasoning
-	seenGroups          map[string]bool
-	motions             map[string]*mobileToolDisclosure
-	lastOpen            map[string]bool
-	arrivals            map[string]mobileToolCallArrivals
-	trailing            map[string]mobileToolTrailingProgress
-	sweepStarts         map[string]time.Time
+	thread             string
+	bodies             map[string]*bool
+	disclosureVersion  uint64
+	projection         *mobileTranscriptProjection
+	observeStamp       mobileObserveStamp
+	observeValid       bool
+	displayStamp       mobileDisplayRowsStamp
+	displayValid       bool
+	cachedDisplay      []mobileTranscriptDisplayRow
+	cachedBaseToDisp   []int
+	motionStamp        mobileDisplayRowsStamp
+	motionDisplayValid bool
+	motionDisplay      []mobileTranscriptDisplayRow
+	motionBaseToDisp   []int
+	hasLiveOpenGroup   bool
+	activeTurn         string
+	runningGroup       string
+	runningTurn        string
+	runningReasoning   string
+	showingProgressRow bool
+	prevFooterCaption  string
+	prepSweepStart     time.Time
+	liveSweepStart     time.Time
+	indicatorState     conversationui.IndicatorTurnState
+	titleCache         *conversationui.ToolTitleCache
+	rowBounds          map[any]ui.Rect
+	scrollY            float32
+	viewport           ui.Rect
+	handoffs           map[any]*mobileIndicatorHandoff
+	emptyReasonProj    *mobileTranscriptProjection
+	emptyReasonID      string
+	emptyReasonIdx     int
+	emptyReasonItems   []domain.Item
+	emptyReasonRows    []mobileclient.TranscriptRow
+	foldedHandoff      map[any]bool
+	handoff            *mobileProgressHandoff
+	toolStop           *mobileToolStopMotion
+	pendingReveal      *mobilePendingToolReveal
+	keepStatus         map[string]bool
+	groupKeys          map[string]string
+	morphs             map[string]*mobileToolGroupMorph
+	standalone         map[string]mobileStandaloneReasoning
+	seenGroups         map[string]bool
+	motions            map[string]*mobileToolDisclosure
+	lastOpen           map[string]bool
+	arrivals           map[string]mobileToolCallArrivals
+	trailing           map[string]mobileToolTrailingProgress
+	sweepStarts        map[string]time.Time
 	mobileclient.ToolTimeline
+}
+
+func (t *mobileToolTimeline) disambiguateGroup(groupKey string, items []domain.Item) map[string]*conversationui.ToolTitleInfo {
+	if t.titleCache == nil || t.titleCache.SessionID != t.thread {
+		t.titleCache = conversationui.NewToolTitleCache(t.thread)
+	}
+	return t.titleCache.DisambiguateGroup(groupKey, items)
 }
 
 type mobileTranscriptRowKind uint8
@@ -673,7 +682,7 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 						openIDs[items[j].ID] = true
 					}
 				}
-				keepStatus := toolsShowProgress && group.Live && !origin.wasLive && (group.Open || origin.wasOpen)
+				keepStatus := toolsShowProgress && group.Live && !origin.wasLive && (group.Open || origin.wasOpen || fromReplyFooter)
 				startFrac := origin.openFraction
 				if origin.wasOpen && startFrac <= 0 {
 					startFrac = 1
@@ -701,6 +710,13 @@ func (t *mobileToolTimeline) observeTranscript(c *ui.Context, projection *mobile
 							}
 						}
 						closingY0 = bodyH + lh + float32(transcriptItemGap)
+						if t.rowBounds != nil {
+							if footR, ok := t.rowBounds["turn-footer:"+item.TurnID]; ok && footR.Y > 0 {
+								if origR, ok2 := t.rowBounds[origin.itemID]; ok2 && origR.Y > 0 && footR.Y > origR.Y {
+									closingY0 = max(closingY0, footR.Y-origR.Y)
+								}
+							}
+						}
 						continuingCollapse := origin.wasOpen && !origin.collapseStarted.IsZero() && origin.collapseDuration > 0 &&
 							origin.bodyNatural > 0 && origin.bodyReported > 0.5 && origin.bodyReported < origin.bodyNatural-0.5
 						if continuingCollapse {
@@ -822,11 +838,29 @@ type mobileToolDisclosure struct {
 }
 
 func (m *mobileToolDisclosure) position(now time.Time) (float32, bool) {
-	return conversationui.ToolDisclosurePosition(m.from, m.to, m.start, m.duration, m.ease, now, false)
+	elapsed := max(0, now.Sub(m.start))
+	if elapsed >= m.duration {
+		return m.to, false
+	}
+	frac := float32(elapsed) / float32(m.duration)
+	if m.ease != nil {
+		sampled := m.from + (m.to-m.from)*m.ease(frac)
+		return mobileToolDisclosureEaseInverse(sampled), true
+	}
+	return m.from + (m.to-m.from)*frac, true
 }
 
 func (m *mobileToolDisclosure) sample(now time.Time) (float32, bool) {
-	return conversationui.ToolDisclosurePosition(m.from, m.to, m.start, m.duration, m.ease, now, true)
+	if m.ease != nil {
+		elapsed := max(0, now.Sub(m.start))
+		if elapsed >= m.duration {
+			return m.to, false
+		}
+		frac := float32(elapsed) / float32(m.duration)
+		return m.from + (m.to-m.from)*m.ease(frac), true
+	}
+	position, active := m.position(now)
+	return mobileToolDisclosureEase(position), active
 }
 
 func mobileToolRevealBudget(c *ui.Context, list *ui.ListState, dock ui.Element, heading ui.Rect, clampedReveal bool, startInset float32) float32 {
@@ -1030,8 +1064,78 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 		offset:              offset,
 		reduceMotion:        c.Preferences().ReduceMotion,
 	}
-	if len(t.morphs) == 0 && len(t.motions) == 0 && len(t.keepStatus) == 0 && steerTool == nil && t.toolStop == nil && t.handoff == nil && t.displayValid && t.displayStamp == stamp {
+	if len(t.morphs) == 0 && len(t.motions) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && steerTool == nil && t.toolStop == nil && t.handoff == nil && t.displayValid && t.displayStamp == stamp {
 		return t.cachedDisplay, t.cachedBaseToDisp, nil
+	}
+	// Fast path (aligned with macOS ce42dc98): during pure tool disclosure
+	// motions with unchanged structure, update reveal progress in place without
+	// reallocating display rows or re-running title disambiguation.
+	if len(t.motions) > 0 && len(t.morphs) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && steerTool == nil && t.toolStop == nil && t.handoff == nil && t.motionDisplayValid && t.motionStamp == stamp && !immediate && !c.Preferences().ReduceMotion {
+		defaultBudget := mobileToolRevealBudget(c, list, dock, ui.Rect{}, false, 0)
+		var reveals []ui.ListReveal
+		stillAnimating := false
+		for i := 0; i < len(t.motionDisplay); i++ {
+			if t.motionDisplay[i].kind != mobileRowToolHeading {
+				continue
+			}
+			group := t.motionDisplay[i].group
+			progress, maxHeight, fromEnd := t.groupRevealProgress(c, group, nil, immediate, defaultBudget)
+			if progress > 0 && progress < 1 {
+				stillAnimating = true
+			}
+			t.motionDisplay[i].reveal = progress
+			firstBody := i + 1
+			itemEnd := firstBody
+			statusIdx := -1
+			for itemEnd < len(t.motionDisplay) && t.motionDisplay[itemEnd].baseIndex == t.motionDisplay[i].baseIndex && t.motionDisplay[itemEnd].kind == mobileRowToolItem {
+				t.motionDisplay[itemEnd].reveal = progress
+				itemEnd++
+			}
+			if itemEnd < len(t.motionDisplay) && t.motionDisplay[itemEnd].baseIndex == t.motionDisplay[i].baseIndex && t.motionDisplay[itemEnd].kind == mobileRowToolStatus {
+				statusIdx = itemEnd
+				t.motionDisplay[statusIdx].reveal = progress
+			}
+			if progress < 1 {
+				live := observed && group.Live
+				if live && statusIdx >= 0 && progress > 0 {
+					if itemEnd > firstBody {
+						reveals = append(reveals, ui.ListReveal{
+							First:     firstBody + offset,
+							End:       itemEnd + offset,
+							Progress:  progress,
+							MaxHeight: maxHeight,
+							FromEnd:   fromEnd,
+						})
+					}
+					reveals = append(reveals, ui.ListReveal{
+						First:      statusIdx + offset,
+						End:        statusIdx + 1 + offset,
+						Progress:   progress,
+						LayoutOnly: true,
+					})
+				} else {
+					bodyEnd := itemEnd
+					if statusIdx >= 0 {
+						bodyEnd = statusIdx + 1
+					}
+					if bodyEnd > firstBody {
+						reveals = append(reveals, ui.ListReveal{
+							First:     firstBody + offset,
+							End:       bodyEnd + offset,
+							Progress:  progress,
+							MaxHeight: maxHeight,
+							FromEnd:   fromEnd,
+						})
+					}
+				}
+			}
+		}
+		if stillAnimating {
+			return t.motionDisplay, t.motionBaseToDisp, reveals
+		}
+		t.motionDisplayValid = false
+		t.motionDisplay = nil
+		t.motionBaseToDisp = nil
 	}
 	display := make([]mobileTranscriptDisplayRow, 0, len(transcript))
 	baseToDisplay := make([]int, len(transcript))
@@ -1072,12 +1176,15 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 			outgoingFade = steerOutOpacity
 			outgoingSlot = steerOutSlot
 			outgoingPhase, outgoingStarted = steerTool.phase, steerTool.started
-		} else if !live && t.handoff != nil && t.handoff.group == group.Key {
-			if slot := t.handoff.slotExtent(now); slot > 0 && (group.Open || progress > 0) {
+		} else if !live && t.handoff != nil && t.handoff.Group == group.Key {
+			if slot := t.handoff.SlotExtent(now); slot > 0 {
 				hasOutgoing = true
-				outgoingFade = 0 // The live footer paints the complete indicator at the current glide position.
+				// The prose footer glides the single live green dot downward from
+				// frame 0; vacate the outgoing tool row's dot immediately while
+				// keeping its layout slot collapsing smoothly.
+				outgoingFade = 0
 				outgoingSlot = slot
-				outgoingPhase, outgoingStarted = t.handoff.label, t.handoff.started
+				outgoingPhase, outgoingStarted = t.handoff.Label, t.handoff.Started
 				if outgoingPhase == "" {
 					outgoingPhase, outgoingStarted = phase, started
 				}
@@ -1118,9 +1225,10 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 			sweepStart = morph.origin.phase
 		}
 		closingMorph := morph != nil && morph.wasOpen && !group.Open
+		closingStatusMorph := morph != nil && morph.keepStatus && !group.Open && morphP > 0
 		groupKeepStatus := t.keepStatus[group.Key] && group.Open || morph != nil && morph.keepStatus && group.Open
 		keepTrailingOutside := trailing.active && groupKeepStatus && group.Open && progress < 1
-		showBody := group.Open || progress > 0
+		showBody := group.Open || progress > 0 || closingStatusMorph
 		headingIdx := len(display)
 		display = append(display, mobileTranscriptDisplayRow{
 			kind:         mobileRowToolHeading,
@@ -1139,8 +1247,8 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 		})
 		if showBody {
 			firstBody := len(display)
-			// Collect non-spacer visible tool items for this group.
-			groupTitles := conversationui.DisambiguateToolTitles(items[row.First:row.End])
+			// Reuse cached tool title disambiguation across animation/streaming frames.
+			groupTitles := t.disambiguateGroup(group.Key, items[row.First:row.End])
 			itemStart := len(display)
 			for j := row.First; j < row.End; j++ {
 				tool := items[j]
@@ -1153,11 +1261,7 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 				if closingMorph && !morph.openIDs[tool.ID] {
 					continue
 				}
-				var titleInfo *conversationui.ToolTitleInfo
-				if info, ok := groupTitles[tool.ID]; ok {
-					copyInfo := info
-					titleInfo = &copyInfo
-				}
+				titleInfo := groupTitles[tool.ID]
 				display = append(display, mobileTranscriptDisplayRow{
 					kind:       mobileRowToolItem,
 					row:        row,
@@ -1176,7 +1280,6 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 				display[itemStart+k].groupPos = k
 				display[itemStart+k].groupLen = groupLen
 			}
-			closingStatusMorph := closingMorph && morph.keepStatus && morphP > 0
 			itemEnd := len(display)
 			recoveringPlaceholder := !live && !hasOutgoing && recoveringToolGroup != "" && group.Key == recoveringToolGroup
 			statusIdx := -1
@@ -1245,22 +1348,32 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 					}
 				}
 			} else if bodyEnd > firstBody && progress < 1 && !c.Preferences().ReduceMotion {
-				// Reveal the body and reserve the live status height independently.
-				// A clipped reveal suppresses the marker at the handoff pivot.
-				ridingStatus := live && statusIdx >= 0
-				if ridingStatus {
-					bodyEnd = statusIdx
-				}
-				if bodyEnd > firstBody {
+				if live && statusIdx >= 0 && !keepTrailingOutside && (progress > 0 || (morph != nil && morph.origin.wasLive && group.Open)) {
+					// Split the riding status row into its own LayoutOnly reveal so
+					// the single green dot glides unclipped between heading and status
+					// row (matching macOS and eliminating the 0.25 dead-zone).
+					if itemEnd > firstBody {
+						reveals = append(reveals, ui.ListReveal{
+							First:     firstBody + offset,
+							End:       itemEnd + offset,
+							Progress:  progress,
+							MaxHeight: maxHeight,
+							FromEnd:   fromEnd,
+						})
+					}
 					reveals = append(reveals, ui.ListReveal{
-						First: firstBody + offset, End: bodyEnd + offset,
-						Progress: progress, MaxHeight: maxHeight, FromEnd: fromEnd,
+						First:      statusIdx + offset,
+						End:        statusIdx + 1 + offset,
+						Progress:   progress,
+						LayoutOnly: true,
 					})
-				}
-				if ridingStatus {
+				} else {
 					reveals = append(reveals, ui.ListReveal{
-						First: statusIdx + offset, End: statusIdx + offset + 1,
-						Progress: progress, LayoutOnly: true,
+						First:     firstBody + offset,
+						End:       bodyEnd + offset,
+						Progress:  progress,
+						MaxHeight: maxHeight,
+						FromEnd:   fromEnd,
 					})
 				}
 			}
@@ -1277,15 +1390,28 @@ func (t *mobileToolTimeline) buildDisplayRows(c *ui.Context, projection *mobileT
 		}
 	}
 	t.hasLiveOpenGroup = hasLiveOpen
-	if len(t.morphs) == 0 && len(t.motions) == 0 && len(reveals) == 0 && len(t.keepStatus) == 0 && t.handoff == nil && steerTool == nil && t.toolStop == nil {
+	if len(t.morphs) == 0 && len(t.motions) == 0 && len(reveals) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && t.handoff == nil && steerTool == nil && t.toolStop == nil {
 		t.displayStamp = stamp
 		t.displayValid = true
 		t.cachedDisplay = display
 		t.cachedBaseToDisp = baseToDisplay
+		t.motionDisplayValid = false
+		t.motionDisplay = nil
+		t.motionBaseToDisp = nil
 	} else {
 		t.displayValid = false
 		t.cachedDisplay = nil
 		t.cachedBaseToDisp = nil
+		if len(t.motions) > 0 && len(t.morphs) == 0 && len(t.keepStatus) == 0 && len(t.foldedHandoff) == 0 && t.handoff == nil && steerTool == nil && t.toolStop == nil {
+			t.motionStamp = stamp
+			t.motionDisplayValid = true
+			t.motionDisplay = display
+			t.motionBaseToDisp = baseToDisplay
+		} else {
+			t.motionDisplayValid = false
+			t.motionDisplay = nil
+			t.motionBaseToDisp = nil
+		}
 	}
 	return display, baseToDisplay, reveals
 }
@@ -1388,8 +1514,9 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	list *ui.ListState, dock ui.Element, rowIndex int, startInset float32, phase string, started *time.Time, observed bool) {
 	group := d.group
 	title := fmt.Sprintf("%d 次工具调用", group.Count)
+	outcome := mobileToolOutcomeLabel(string(group.Outcome))
 	live := observed && group.Live
-	outgoing := !live && d.hasOutgoing && d.outgoingFade > 0
+	outgoing := !live && d.hasOutgoing
 	if outgoing {
 		phase, started = d.trailing.phase, d.trailing.started
 	}
@@ -1403,25 +1530,41 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	progress := d.reveal
 	button := transcriptDisclosure(mobileButton(header, title, nil)).
 		MinHeight(lineHeight).AlignItems(ui.Baseline).Expanded(group.Open)
-	showInline := (live || outgoing) && progress <= 0 && !suppressInline
 	closingMorph := morph != nil && morph.wasOpen && !group.Open
-	statusHandoff := closingMorph && morph.keepStatus && !originLive && morphP > 0
+	statusHandoff := morph != nil && morph.keepStatus && !group.Open && !originLive && morphP > 0
 	disclosing := progress > 0 && progress < 1
+	ridingDisclose := live && disclosing && !suppressInline && (morph == nil || (originLive && group.Open))
+	handoffToProse := !live && timeline != nil && timeline.handoff != nil && timeline.handoff.Group == group.Key
+	showInline := (live || outgoing) && progress < 1 && !suppressInline
 	inlineOpacityWeight := float32(0)
 	inlineSlotWeight := float32(0)
 	if showInline {
-		inlineOpacityWeight, inlineSlotWeight = 1, 1
-		if outgoing {
-			inlineOpacityWeight = d.outgoingFade
-			inlineSlotWeight = d.outgoingSlot
+		if ridingDisclose && morph == nil {
+			// Trailing status row carries the entire live indicator continuously
+			// via LayoutOnly + Translation (no 0.25 dead-zone).
+			inlineOpacityWeight = 0
+			inlineSlotWeight = 0
+		} else {
+			inlineOpacityWeight = 1 - progress
+			inlineSlotWeight = 1 - progress
+			if outgoing {
+				inlineOpacityWeight *= d.outgoingFade
+				inlineSlotWeight *= d.outgoingSlot
+			}
 		}
 	}
+	var fh *mobileIndicatorHandoff
+	var fhU float32 = 1
+	if live && !group.Open && morph == nil && !disclosing && timeline != nil {
+		fh, fhU = timeline.activeIndicatorHandoff(c, group.Key)
+	}
+	originLiveFoldedMorph := originLive && !group.Open && morphP > 0 && morph.origin.label != ""
 	inlineFactor := 1 - morphP
-	if closingMorph {
+	if closingMorph || statusHandoff {
 		inlineFactor = 1
 	}
 	dotWeight := inlineOpacityWeight * inlineFactor
-	if originLive && !live {
+	if originLive && !group.Open {
 		dotWeight += morphP
 	}
 	thinkingWeight := float32(0)
@@ -1431,11 +1574,13 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	if statusHandoff {
 		// The bottom green dot glides continuously up into the heading icon slot
 		// via LayoutOnly + Translation, so keep the heading's own green dot hidden
-		// until morph finishes (0pt handoff jump).
+		// until morph finishes (0pt handoff jump). Wait until y <= 12 (when the
+		// riding status row unmounts its caption+clock) before revealing inline
+		// caption+clock in the heading so strictly 1 clock exists on every frame.
 		y := morph.closingY(c.Now())
 		dotWeight = 0
-		thinkingWeight = max(0, min(1, y/14))
-		inlineReveal := max(0, min(1, (14-y)/14))
+		thinkingWeight = max(0, min(1, y/12))
+		inlineReveal := max(0, min(1, (12-y)/12))
 		inlineOpacityWeight = inlineReveal
 		inlineSlotWeight = inlineReveal
 		inlineFactor = 1
@@ -1444,55 +1589,87 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	if statusHandoff {
 		terminalWeight = 0
 	}
-	sweepStart := d.sweepStart
-	titleWidth, _ := ui.ShapeText(title, font, 0).Size()
-	var indicator *mobileIndicatorFrame
-	if live && showInline && !statusHandoff {
-		dotWeight, inlineOpacityWeight, inlineSlotWeight, inlineFactor = 1, 1, 1, 1
+	if ridingDisclose {
+		dotWeight = 0
+		terminalWeight = min(1, max(0, (progress-0.12)/0.28))
+	}
+	if fh != nil || originLiveFoldedMorph {
+		dotWeight = 1
 		terminalWeight = 0
-		indicator = timeline.indicator.frame(c, "group:"+group.Key, phase, titleWidth+mobileToolSummaryGap)
-		if indicator.suspended() && indicator.from.prefix == 0 {
-			indicator.prefix *= ui.EaseOut(indicator.u)
-			indicator.interpolatedPrefix = true
+		thinkingWeight = 0
+	}
+	sweepStart := d.sweepStart
+	if fh != nil && !fh.VisualPhase.IsZero() {
+		sweepStart = fh.VisualPhase
+	}
+	if sweepStart.IsZero() && originLive {
+		sweepStart = morph.origin.phase
+	}
+	stoppingExtent := float32(0)
+	stopLabel := "正在停止"
+	if timeline != nil && timeline.toolStop != nil && timeline.toolStop.folded && timeline.toolStop.stop.toolGroup == group.Key {
+		stoppingExtent = max(0, 1-timeline.toolStop.fraction(c.Now())/.75)
+		if !timeline.toolStop.stop.pending() {
+			stopLabel = "已停止"
 		}
 	}
-	lastLive := ui.Local(button, "folded-live", func() mobileStandaloneReasoning { return mobileStandaloneReasoning{} })
-	liveFolded := live && showInline && !statusHandoff
-	if liveFolded && phase != "" {
-		lastLive.label, lastLive.started = phase, started
+	// Fit phase label cleanly on narrow iPhone / large Dynamic Type widths (L1 -> L2).
+	displayPhase := phase
+	if timeline != nil && timeline.viewport.W > 0 && displayPhase != "" {
+		clockW := float32(0)
+		if started != nil && !started.IsZero() {
+			clockFont := font
+			clockFont.Features = "tnum"
+			clockW = mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*started).Milliseconds()), clockFont) + mobileToolSummaryGap
+		}
+		avail := timeline.viewport.W - 2*pageInset - mobileToolGlyphSlot - mobileSingleLineTextWidth(title, font) - clockW - 14 - 4*mobileToolSummaryGap
+		if avail > 0 {
+			displayPhase = mobileFitPhaseLabel(displayPhase, font, avail)
+		}
 	}
-	target := float32(0)
+	lastLive := ui.Local(button, "tool-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
+	liveFolded := live && !group.Open && !disclosing && !suppressInline
+	if liveFolded && displayPhase != "" {
+		lastLive.caption = displayPhase
+		lastLive.started = started
+		lastLive.phase = sweepStart
+	}
+	hasExternalExit := (outgoing && !handoffToProse) || stoppingExtent > 0
+	liveTarget := float32(0)
 	if liveFolded {
-		target = 1
+		liveTarget = 1
 	}
 	var exitWeight float32
-	if disclosing || group.Open || d.hasOutgoing && d.outgoingFade > 0 || c.Preferences().ReduceMotion {
-		exitWeight = button.Jump("folded-live-exit", target)
+	if group.Open || disclosing || hasExternalExit || c.Preferences().ReduceMotion {
+		exitWeight = button.Jump("tool-live-exit", liveTarget)
 	} else {
-		exitWeight = button.AnimateTo("folded-live-exit", target, ui.Animation{Duration: conversationui.IndicatorGlideDuration, Ease: ui.EaseOut})
+		exitWeight = button.AnimateTo("tool-live-exit", liveTarget, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
 	}
-	exiting := !live && !group.Open && !disclosing && !outgoing && exitWeight > 0 && lastLive.label != ""
-	outcome := ""
-	switch group.Outcome {
-	case mobileclient.ToolGroupCompleted:
-		outcome = "已完成"
-	case mobileclient.ToolGroupEnded:
-		outcome = "调用结束"
-	}
-	transferring := timeline.indicator.owner != "" && timeline.indicator.owner != "group:"+group.Key
-	if exiting {
-		exit := conversationui.IndicatorExitAt(0, 0, exitWeight, transferring)
-		dotWeight, terminalWeight = exit.MarkerOpacity, exit.SettledIconOpacity
-	}
-	if live && disclosing && !suppressInline && !statusHandoff {
-		terminalWeight = min(1, max(0, (progress-.12)/.28))
+	exitingFoldedLive := !live && !group.Open && !disclosing && !hasExternalExit && morph == nil && exitWeight > 0 && lastLive.caption != ""
+	if exitingFoldedLive {
+		displayPhase, started, sweepStart = lastLive.caption, lastLive.started, lastLive.phase
+		if handoffToProse {
+			// Prose footer glides the single green dot smoothly downward from this
+			// heading; vacate the heading dot immediately and fade the cube icon in.
+			u := max(0, min(1, 1-exitWeight))
+			dotWeight = 0
+			terminalWeight = ui.EaseOut(max(0, min(1, (u-0.10)/0.45)))
+		} else {
+			dotWeight = exitWeight
+			terminalWeight = 1 - exitWeight
+		}
+	} else if handoffToProse {
+		dotWeight = 0
+		terminalWeight = 1
 	}
 	value := ""
 	if inline {
-		value = phase
+		value = displayPhase
 		if started != nil && !started.IsZero() {
 			value += " · 本轮计时，开始于 " + started.Local().Format("15:04:05")
 		}
+	} else if outcome != "" {
+		value = outcome
 	}
 	button.Value(value).OnClick(func() {
 		opening := !group.Open
@@ -1530,126 +1707,258 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 	}).Children(func() {
 		line := header.Key("line")
 		row := ui.Row(line).MinWidth(0).MinHeight(lineHeight).Shrink(1).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).PassThrough()
-		if live {
-			row.Draw(func(_ *ui.Painter, bounds ui.Rect) {
-				timeline.indicatorHeadingKey, timeline.indicatorHeadingY = group.Key, bounds.Y
-			})
+		fhGlideU := fh.GlideFraction(c.Now(), c.Preferences().ReduceMotion)
+		glidingIntoFold := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && fhGlideU < 1 && !c.Preferences().ReduceMotion
+		var foldGlideFn func(ui.Rect) ui.Transform
+		if glidingIntoFold {
+			foldGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, fhGlideU, false, c.Preferences().ReduceMotion)
 		}
-		sweep := mobileIndicatorSweep(line, row, sweepStart, dotWeight, disclosing || statusHandoff || indicator.suspended())
-		textSweep := mobileIndicatorTextSweep(sweep, indicator)
+		sweepStrength := dotWeight
+		if statusHandoff {
+			sweepStrength = max(sweepStrength, inlineOpacityWeight)
+		}
+		sweep := mobileSmoothedToolSweep(line, row, timeline, sweepStart, sweepStrength, disclosing || statusHandoff || glidingIntoFold)
 		row.Children(func() {
-			glyph := line.Key("glyph")
-			icon := ui.Row(glyph).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline)
-			icon.Children(func() {
-				if dotWeight > 0 {
-					mobileIndicatorDot(glyph.Key("live"), phase, font, sweepStart, sweep, indicator).Opacity(dotWeight)
-				}
-				icon := mobileToolGlyph(glyph.Key("terminal"), toolGroupSymbol, title, font).Opacity(terminalWeight)
-				if dotWeight > 0 {
-					icon.Absolute().Left(0).Top(0)
-				}
-				if thinkingWeight > 0 {
+			conversationui.IndicatorIconCrossfadeSlot(
+				line,
+				mobileToolGlyphSlot,
+				lineHeight,
+				0,
+				terminalWeight,
+				thinkingWeight,
+				dotWeight,
+				func(a float32) {
+					mobileToolGlyph(line.Key("terminal"), toolGroupSymbol, title, font).Opacity(a)
+				},
+				func(a float32) {
 					originIcon := morph.origin.settledIcon
 					if originIcon == nil {
 						originIcon = toolThinkingSymbol
 					}
-					mobileToolGlyph(glyph.Key("summary"), originIcon, title, font).Absolute().Left(0).Top(0).Opacity(thinkingWeight)
+					mobileToolGlyph(line.Key("summary"), originIcon, title, font).Absolute().Left(0).Top(0).Opacity(a)
+				},
+				func(a float32) ui.Element {
+					return mobileToolStatusDotAt(line.Key("live"), title, font, sweep, sweepStart).Opacity(a)
+				},
+				foldGlideFn,
+			)
+			if originLiveFoldedMorph {
+				u := morph.elapsedFraction(c.Now())
+				effPhase := displayPhase
+				if effPhase == "" {
+					effPhase = "进行中"
 				}
-			})
-			numeric := ui.ContentTransition{Numeric: true, Animation: &ui.Animation{Duration: mobileReplyFade}}
-			titleBox := ui.Column(line.Key("title-box")).MinHeight(lineHeight).MinWidth(0).Shrink(0)
-			chevronOpacity := float32(1)
-			arriving := indicator.suspended() && indicator.from.prefix == 0
-			if arriving {
-				pose, arrow := conversationui.IndicatorToolTitleArrival(titleWidth, indicator.u)
-				chevronOpacity = arrow
-				titleBox.Width(pose.Width).MarginEnd(-mobileToolSummaryGap * (1 - ui.EaseOut(indicator.u))).Clip().Opacity(pose.IncomingOpacity)
-				titleBox.Children(func() {
-					sweep.captionSized(line.Key("title"), title, mobileToolTextSize, numeric)
+				effStart := started
+				if effStart == nil {
+					effStart = morph.origin.started
+				}
+				outW := mobileSingleLineTextWidth(morph.origin.label, font)
+				titleW := mobileSingleLineTextWidth(title, font)
+				phaseW := mobileSingleLineTextWidth(effPhase, font)
+				inW := titleW + mobileToolSummaryGap + phaseW
+				ink := palette(c).secondary
+				titleGlyphs := ui.Shape(title, font)
+				phaseGlyphs := ui.Shape(effPhase, font)
+				mobileIndicatorCrossfadeBox(line.Key("morph-box"), morph.origin.label, outW, inW, u, mobileToolTextSize, sweep, func() {
+					mobileInlineText(line.Key("title"), title, font, titleW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+						sweep.text(p, titleGlyphs, r.X, baseline, ink)
+					})
+					ui.Row(line.Key("phase")).MarginStart(mobileToolSummaryGap).AlignItems(ui.Baseline).Children(func() {
+						mobileInlineText(line.Key("phase-text"), effPhase, font, phaseW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+							sweep.text(p, phaseGlyphs, r.X, baseline, ink)
+						})
+					})
 				})
-			} else if morphP > 0 && morph.origin.label != "" {
-				originW, _ := ui.ShapeText(morph.origin.label, font, 0).Size()
-				targetW, _ := ui.ShapeText(title, font, 0).Size()
-				pose := conversationui.IndicatorCaptionPose{Width: originW + (targetW-originW)*(1-morphP)}
-				if statusHandoff {
-					pose = conversationui.IndicatorToolTitleClosing(originW, targetW, morph.elapsedFraction(c.Now()))
+				if effStart != nil && !effStart.IsZero() {
+					mobileClock(line.Key("elapsed"), *effStart, nil, font, sweep)
 				}
-				titleBox.Width(pose.Width).Clip()
-				titleBox.Children(func() {
-					if statusHandoff {
-						sweep.captionCrossDissolve(line.Key("title"), morph.origin.label, title, mobileToolTextSize, pose.OutgoingOpacity, pose.IncomingOpacity)
-					} else {
-						sweep.captionMorph(line.Key("title"), morph.origin.label, title, mobileToolTextSize, morphP)
+				chevronOpacity := ui.EaseOut(max(0, min(1, (u-0.25)/0.75)))
+				ui.Row(line.Key("arrow-slot")).Opacity(chevronOpacity).Children(func() {
+					paintMobileToolChevron(line.Key("arrow"), title, font, -90, sweep)
+				})
+				return
+			}
+			numeric := ui.ContentTransition{Numeric: true, Animation: &ui.Animation{Duration: mobileReplyFade}}
+			var prefixLeadGap float32 = mobileToolSummaryGap
+			if fh != nil {
+				targetW := mobileSingleLineTextWidth(title, font)
+				ink := palette(c).secondary
+				titleGlyphs := ui.Shape(title, font)
+				prefixLeadGap = conversationui.IndicatorPrefixRevealBox(line, "title-box", lineHeight, targetW, mobileToolSummaryGap, fhU, func(inAlpha, offsetX float32) {
+					el := mobileInlineText(line.Key("title"), title, font, targetW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+						sweep.text(p, titleGlyphs, r.X, baseline, ink)
+					}).Opacity(inAlpha)
+					if offsetX != 0 {
+						el.Transform(ui.Translation(offsetX, 0))
 					}
 				})
+			} else if morphP > 0 && morph.origin.label != "" {
+				originW := mobileSingleLineTextWidth(morph.origin.label, font)
+				targetW := mobileSingleLineTextWidth(title, font)
+				conversationui.IndicatorMorphTitleBox(
+					line,
+					"title-box",
+					lineHeight,
+					originW,
+					targetW,
+					morphP,
+					morph.elapsedFraction(c.Now()),
+					statusHandoff,
+					func(outAlpha, inAlpha float32) {
+						sweep.captionCrossDissolve(line.Key("title"), morph.origin.label, title, mobileToolTextSize, outAlpha, inAlpha)
+					},
+					func(_ float32) {
+						sweep.captionMorph(line.Key("title"), morph.origin.label, title, mobileToolTextSize, morphP)
+					},
+				)
 			} else {
-				titleBox.Children(func() {
+				ui.Column(line.Key("title-box")).MinWidth(0).Shrink(0).Children(func() {
 					sweep.captionSized(line.Key("title"), title, mobileToolTextSize, numeric)
 				})
 			}
 			inlineSlotExtent := inlineSlotWeight * inlineFactor
 			inlineFadeExtent := inlineOpacityWeight * inlineFactor
-			if exiting {
-				outW := mobileIndicatorExtent(c, lastLive.label, lastLive.started, font)
-				inW, _ := ui.ShapeText(outcome, font, 0).Size()
-				pose := conversationui.IndicatorExitAt(outW, inW, exitWeight, transferring).Caption
-				tail := ui.Row(line.Key("settling-tail")).Height(lineHeight).Width(pose.Width).Shrink(0).AlignItems(ui.Baseline)
-				tail.Children(func() {
-					if pose.OutgoingOpacity == 0 {
-						// Keep the text baseline while its width is reclaimed.
-						mobileInlineText(line.Key("tail-baseline"), "", font, 1, func(*ui.Painter, ui.Rect, float32) {}).Role(ui.RoleNone)
-					} else {
-						ui.Row(line.Key("outgoing-tail")).MinWidth(outW).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).Opacity(pose.OutgoingOpacity).Children(func() {
-							mobileToolPhase(line.Key("outgoing-phase"), lastLive.label, lastLive.started, mobileToolTextSize, nil)
-						})
-					}
-					if outcome != "" {
-						ui.Row(line.Key("outcome-tail")).Absolute().Left(0).Top(0).Opacity(pose.IncomingOpacity).Children(func() {
-							(*mobileToolSweep)(nil).captionSized(line.Key("outcome"), outcome, mobileToolTextSize, numeric)
-						})
-					}
-				})
-			} else if !live && !outgoing && outcome != "" && !group.Open {
-				(*mobileToolSweep)(nil).captionSized(line.Key("outcome"), outcome, mobileToolTextSize, numeric)
-			}
-			if inlineSlotExtent > 0 {
-				phaseKey := line.Key("inline-phase")
-				if inlineSlotExtent >= 1 && inlineFadeExtent >= 1 {
-					mobileIndicatorCaption(phaseKey.Key("phase"), phase, textSweep, indicator)
-					if started != nil && !started.IsZero() {
-						mobileClock(phaseKey.Key("elapsed"), *started, nil, font, textSweep)
-					}
-				} else {
-					width := mobileIndicatorExtent(c, phase, started, font)
-					phaseRow := ui.Row(phaseKey).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline).
-						Width(width * inlineSlotExtent).MinWidth(0).Clip().Opacity(inlineFadeExtent)
-					phaseRow.Children(func() {
-						if inlineFadeExtent > 0 {
-							mobileToolPhase(phaseKey, phase, started, mobileToolTextSize, sweep)
+			var discloseTailSpacer float32
+			if exitingFoldedLive {
+				// Crossfade outgoing inline phase+clock cleanly into settled outcome
+				// ("已完成" / "调用结束") via the unified IndicatorExitTailBox.
+				u := max(0, min(1, 1-exitWeight))
+				outW := mobileSingleLineTextWidth(displayPhase, font)
+				if started != nil && !started.IsZero() {
+					clockFont := font
+					clockFont.Features = "tnum"
+					outW += mobileToolSummaryGap + mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*started).Milliseconds()), clockFont)
+				}
+				inW := float32(0)
+				if outcome != "" {
+					inW = mobileSingleLineTextWidth(outcome, font)
+				}
+				conversationui.IndicatorExitTailBox(
+					line,
+					"exit-tail-box",
+					lineHeight,
+					outW,
+					inW,
+					u,
+					handoffToProse,
+					func(_ float32) {
+						if handoffToProse {
+							// Keep exact caption baseline without mounting a second hidden
+							// clock in the accessibility tree while prose footer owns it.
+							pGlyphs := ui.Shape(displayPhase, font)
+							mobileInlineText(line.Key("out-phase"), displayPhase, font, outW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+								p.Glyphs(pGlyphs, r.X, baseline, palette(c).secondary)
+							})
+						} else {
+							ui.Row(line.Key("out-phase-row")).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline).Children(func() {
+								mobileToolPhase(line.Key("out-phase"), displayPhase, started, mobileToolTextSize, nil)
+							})
 						}
-					})
+					},
+					func(_ float32) {
+						ink := palette(c).secondary
+						outGlyphs := ui.Shape(outcome, font)
+						mobileInlineText(line.Key("outcome"), outcome, font, inW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+							p.Glyphs(outGlyphs, r.X, baseline, ink)
+						})
+					},
+				)
+			} else {
+				if outcome != "" && !live && !outgoing {
+					sweep.captionSized(line.Key("outcome"), outcome, mobileToolTextSize, numeric)
+				}
+				if ridingDisclose && morph == nil && displayPhase != "" {
+					tailW := mobileSingleLineTextWidth(displayPhase, font) + mobileToolSummaryGap
+					if started != nil && !started.IsZero() {
+						clockFont := font
+						clockFont.Features = "tnum"
+						tailW += mobileToolSummaryGap + mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*started).Milliseconds()), clockFont)
+					}
+					discloseTailSpacer = tailW * (1 - progress)
+				} else if inlineSlotExtent > 0 {
+					phaseKey := line.Key("inline-phase")
+					if fh != nil {
+						phaseRow := ui.Row(phaseKey).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+						if gapDelta := prefixLeadGap - mobileToolSummaryGap; gapDelta < 0 {
+							// Cancel row's static 6pt gap at u=0 so "进行中" never jumps
+							// right by 6pt on Frame 0 before "N 次工具调用" slides out.
+							phaseRow.MarginStart(gapDelta)
+						}
+						if glidingIntoFold && foldGlideFn != nil {
+							phaseRow.TransformFunc(foldGlideFn)
+						}
+						phaseRow.Children(func() {
+							fromLabel := fh.FromLabel()
+							if fromLabel != "" && fromLabel != displayPhase && fhU < 1 {
+								mobileIndicatorCrossfadeLabel(phaseKey.Key("phase"), fromLabel, displayPhase, mobileToolTextSize, fhU, sweep)
+							} else {
+								// Keep fh alive for the full handoff duration so "N 次工具调用"
+								// and the chevron finish revealing smoothly while phase + clock glide right.
+								ink := palette(c).secondary
+								pW := mobileSingleLineTextWidth(displayPhase, font)
+								pGlyphs := ui.Shape(displayPhase, font)
+								mobileInlineText(phaseKey.Key("phase"), displayPhase, font, pW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+									sweep.text(p, pGlyphs, r.X, baseline, ink)
+								})
+							}
+							if started != nil && !started.IsZero() {
+								mobileClock(phaseKey.Key("elapsed"), *started, nil, font, sweep)
+							}
+						})
+					} else if inlineSlotExtent >= 1 && inlineFadeExtent >= 1 {
+						mobileToolPhase(phaseKey, displayPhase, started, mobileToolTextSize, sweep)
+					} else if stoppingExtent <= 0 {
+						width := mobileSingleLineTextWidth(displayPhase, font)
+						if started != nil && !started.IsZero() {
+							clockFont := font
+							clockFont.Features = "tnum"
+							width += mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*started).Milliseconds()), clockFont) + mobileToolSummaryGap
+						}
+						phaseRow := ui.Row(phaseKey).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline).
+							Width(width * inlineSlotExtent).MinWidth(0).Clip().Opacity(inlineFadeExtent)
+						phaseRow.Children(func() {
+							if inlineFadeExtent > 0 {
+								mobileToolPhase(phaseKey, displayPhase, started, mobileToolTextSize, sweep)
+							}
+						})
+					}
 				}
 			}
-			chevronInset := float32(0)
-			if live && disclosing && !suppressInline && !statusHandoff {
-				chevronInset = (mobileToolSummaryGap + mobileIndicatorExtent(c, phase, started, font)) * (1 - progress)
+			if stoppingExtent > 0 {
+				stopW := mobileSingleLineTextWidth(stopLabel, font)
+				ink := palette(c).secondary
+				stopGlyphs := ui.Shape(stopLabel, font)
+				conversationui.IndicatorStopBadge(line, "stopping", lineHeight, stopW, stoppingExtent, func() {
+					mobileInlineText(line.Key("stop-label"), stopLabel, font, stopW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+						p.Glyphs(stopGlyphs, r.X, baseline, ink)
+					})
+				})
 			}
-			if !arriving && originLive && morphP > 0 {
+			chevronOpacity := float32(1)
+			if fh != nil {
+				chevronOpacity = ui.EaseOut(max(0, min(1, (fhU-0.25)/0.75)))
+			} else if originLive && morphP > 0 {
 				chevronOpacity = max(0, min(1, (.75-morphP)/.75))
 			}
 			clockOpacity := float32(0)
-			if originLive && !live && !transferring && !showInline && morphP > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
+			if originLive && !group.Open && !showInline && morphP > 0 && morph.origin.started != nil && !morph.origin.started.IsZero() {
 				clockOpacity = max(0, (morphP-.45)/.55)
 			}
 			chevronAngle := -90 * (1 - progress)
 			if statusHandoff {
 				chevronAngle = morph.closingChevronAngle(c.Now())
 			}
+			if c.Preferences().ReduceMotion {
+				chevronAngle = -90
+				if group.Open {
+					chevronAngle = 0
+				}
+			}
 			if clockOpacity > 0 {
 				trailing := ui.Row(line.Key("trailing-slot")).MinHeight(lineHeight).Shrink(0).AlignItems(ui.Baseline)
 				clockFont := font
 				clockFont.Features = "tnum"
-				clockWidth, _ := ui.ShapeText(mobileElapsed(c.Now().Sub(*morph.origin.started).Milliseconds()), clockFont, 0).Size()
+				clockWidth := mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*morph.origin.started).Milliseconds()), clockFont)
 				trailing.MinWidth(clockWidth + mobileToolSummaryGap)
 				trailing.Children(func() {
 					ui.Row(line.Key("arrow-slot")).Opacity(chevronOpacity).Children(func() {
@@ -1659,8 +1968,8 @@ func (a *mobileApp) toolGroupHeading(c *ui.Context, d mobileTranscriptDisplayRow
 					slot := ui.Row(clockKey).Absolute().Left(0).Top(0).AlignItems(ui.Baseline).Opacity(clockOpacity)
 					slot.Children(func() { mobileClock(clockKey, *morph.origin.started, nil, font, sweep) })
 				})
-			} else if chevronOpacity < 1 || chevronInset > 0 {
-				ui.Row(line.Key("arrow-slot")).MarginStart(chevronInset).Opacity(chevronOpacity).Children(func() {
+			} else if chevronOpacity < 1 || discloseTailSpacer > 0 {
+				ui.Row(line.Key("arrow-slot")).MarginStart(discloseTailSpacer).Opacity(chevronOpacity).Children(func() {
 					paintMobileToolChevron(line.Key("arrow"), title, font, chevronAngle, sweep)
 				})
 			} else {
@@ -1770,70 +2079,96 @@ func (a *mobileApp) toolGroupStatus(c *ui.Context, d mobileTranscriptDisplayRow,
 		return
 	}
 	row := c.Key("progress")
-	disclosing := !d.outside && !d.keepStatus && !d.hasOutgoing && d.reveal < 1
-	// A group opening from a live reasoning row has no inline marker at
-	// reveal zero. Its unclipped trailing row already owns the handoff.
-	if disclosing && d.reveal <= 0 && (d.morph == nil || !d.morph.origin.wasLive) {
-		ui.Column(row).MinHeight(lineHeight)
+	if d.morph != nil && d.morph.keepStatus && !d.group.Open && d.morphP > 0 {
+		// Glide the green dot continuously all the way up into the heading's
+		// icon slot (y_heading + Y -> y_heading + 0) while fading the bottom
+		// caption out across Y in [12, 24] so it clears the heading text.
+		now := c.Now()
+		y := d.morph.closingY(now)
+		statusBase := d.morph.statusBaseHeight()
+		var liftY float32
+		if d.morph.wasOpen {
+			liftY = min(float32(0), y-statusBase)
+		} else {
+			// When absorbed preceding rows are not kept open as body rows,
+			// status sits directly below the heading; place it at y_heading + y.
+			laidOutOffset := statusBase + (d.morph.closingHeadingBottom(now) - float32(transcriptItemGap)/2) + d.morph.closingStatusTop(now)
+			liftY = y - laidOutOffset
+		}
+		captionOpacity := max(0, min(1, (y-12)/12))
+		status := ui.Row(row).MinHeight(lineHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+		if liftY != 0 {
+			status.Transform(ui.Translation(0, liftY))
+		}
+		status.Children(func() {
+			mobileToolStatusDotAt(row, trailing.phase, font, nil, d.sweepStart)
+			if captionOpacity > 0 {
+				ui.Row(row.Key("caption-wrap")).AlignItems(ui.Baseline).Opacity(captionOpacity).Children(func() {
+					mobileToolPhase(row.Key("phase"), trailing.phase, trailing.started, mobileToolTextSize, nil)
+				})
+			}
+		})
 		return
 	}
-	statusOpacity := float32(1)
-	if d.hasOutgoing {
-		statusOpacity = d.outgoingFade
+	disclosingStatus := !d.outside && !(d.keepStatus && d.group.Open) && !d.hasOutgoing && ((d.reveal > 0 && d.reveal < 1) || (d.reveal == 0 && d.morph != nil && d.morph.origin.wasLive && d.group.Open))
+	if disclosingStatus {
+		rowStep := lineHeight + float32(transcriptItemGap)
+		if d.morph != nil && d.morph.origin.wasLive && d.group.Open {
+			rowStep = d.morph.statusBaseHeight()
+		}
+		var originX float32
+		if d.group.Count > 0 && (d.morph == nil || d.morphP <= 0) {
+			originX = mobileSingleLineTextWidth(fmt.Sprintf("%d 次工具调用", d.group.Count), font) + mobileToolSummaryGap
+		}
+		displayPhase := trailing.phase
+		if timeline != nil && timeline.viewport.W > 0 && displayPhase != "" {
+			clockW := float32(0)
+			if trailing.started != nil && !trailing.started.IsZero() {
+				clockFont := font
+				clockFont.Features = "tnum"
+				clockW = mobileSingleLineTextWidth(mobileElapsed(c.Now().Sub(*trailing.started).Milliseconds()), clockFont) + mobileToolSummaryGap
+			}
+			avail := timeline.viewport.W - 2*pageInset - mobileToolGlyphSlot - clockW - 3*mobileToolSummaryGap
+			if avail > 0 {
+				displayPhase = mobileFitPhaseLabel(displayPhase, font, avail)
+			}
+		}
+		conversationui.IndicatorDiscloseRideLine(
+			row,
+			lineHeight,
+			rowStep,
+			originX,
+			d.reveal,
+			mobileToolSummaryGap,
+			"",
+			func(status ui.Element) {
+				mobileSmoothedToolSweep(row, status, timeline, d.sweepStart, 1, true)
+			},
+			func() ui.Element {
+				return mobileToolStatusDotAt(row.Key("dot"), displayPhase, font, nil, d.sweepStart)
+			},
+			func() {
+				mobileToolPhase(row.Key("phase"), displayPhase, trailing.started, mobileToolTextSize, nil)
+			},
+		)
+		return
 	}
-	closingMorph := d.morph != nil && d.morph.wasOpen && d.morph.keepStatus && !d.group.Open && d.morphP > 0
+	statusOpacity := d.reveal
+	if d.outside || d.keepStatus && d.group.Open {
+		statusOpacity = 1
+	}
+	if d.hasOutgoing {
+		statusOpacity *= d.outgoingFade
+	}
 	paint := func(target *ui.Context) {
 		status := ui.Row(target).MinHeight(lineHeight).AlignSelf(ui.Start).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
 		if statusOpacity < 1 {
 			status.Opacity(statusOpacity)
 		}
-		prefix := float32(0)
-		if disclosing || closingMorph {
-			title := fmt.Sprintf("%d 次工具调用", d.group.Count)
-			width, _ := ui.ShapeText(title, font, 0).Size()
-			prefix = (width + mobileToolSummaryGap) * (1 - d.reveal)
-
-		}
-		var indicator *mobileIndicatorFrame
-		if !d.hasOutgoing {
-			indicator = timeline.indicator.frame(target, "group:"+d.group.Key, trailing.phase, prefix)
-		}
-		if closingMorph && indicator != nil {
-			// The merged status row already follows the ongoing height curve.
-			indicator.from, indicator.u = mobileIndicatorSnapshot{}, 1
-		}
-		if disclosing || closingMorph {
-			if indicator == nil {
-				indicator = &mobileIndicatorFrame{u: 1}
-			}
-			indicator.riding = true
-			indicator.disclosure = d.reveal
-			if motion := timeline.motions[d.group.Key]; motion != nil {
-				indicator.disclosureFromEnd = motion.fromEnd
-			}
-			status.Draw(func(_ *ui.Painter, bounds ui.Rect) {
-				indicator.lineY = bounds.Y
-				indicator.headingKnown = timeline.indicatorHeadingKey == d.group.Key
-				indicator.headingY = timeline.indicatorHeadingY
-				if closingMorph {
-					indicator.headingKnown = true
-					lift := min(0, d.morph.closingY(c.Now())-d.morph.statusBaseHeight())
-					indicator.headingY = bounds.Y + lift
-					indicator.disclosure = 0
-				}
-			})
-		}
-		sweep := mobileIndicatorSweep(target, status, d.sweepStart, statusOpacity, disclosing || closingMorph || indicator.suspended())
-		textSweep := mobileIndicatorTextSweep(sweep, indicator)
+		sweep := mobileSmoothedToolSweep(target, status, timeline, d.sweepStart, statusOpacity, false)
 		status.Children(func() {
-			mobileIndicatorDot(target, trailing.phase, font, d.sweepStart, sweep, indicator)
-			meta := ui.Row(target.Key("metadata")).AlignItems(ui.Baseline).Gap(mobileToolSummaryGap).MarginStart(prefix)
-			meta.Children(func() {
-				mobileIndicatorCaption(target.Key("phase"), trailing.phase, textSweep, indicator)
-				if trailing.started != nil && !trailing.started.IsZero() {
-					mobileClock(target.Key("clock"), *trailing.started, nil, font, textSweep)
-				}
-			})
+			mobileToolStatusDotAt(target, trailing.phase, font, sweep, d.sweepStart)
+			mobileToolPhase(target, trailing.phase, trailing.started, mobileToolTextSize, sweep)
 		})
 	}
 	shell := ui.Column(c.Key("progress-slot")).FillWidth()
@@ -1914,7 +2249,7 @@ func mobileToolPhase(c *ui.Context, phase string, started *time.Time, size float
 	}
 }
 
-func (a *mobileApp) transcriptLatest(c *ui.Context, dock ui.Element, sid string, detail domain.SessionDetail, list *ui.ListState, prefetch *transcriptPrefetch, load bool, caption string, started *time.Time, live bool) {
+func (a *mobileApp) transcriptLatest(c *ui.Context, dock ui.Element, sid string, detail domain.SessionDetail, list *ui.ListState, prefetch *transcriptPrefetch, load bool, caption string, started *time.Time, live bool, visualPhase ...time.Time) {
 	p := palette(c)
 	read := a.model.HistoryReads[sid]
 	button := mobileButton(c, "回到最新消息", func() {
@@ -1954,9 +2289,12 @@ func (a *mobileApp) transcriptLatest(c *ui.Context, dock ui.Element, sid string,
 			row := ui.Row(line.Key(live)).MinWidth(0).Shrink(1).AlignItems(ui.Baseline).Gap(gap).PassThrough().Transition(mobileFeedbackFade(160 * time.Millisecond)).
 				Transform(ui.Translation(0, -inkCenterOffset(caption, font)))
 			var sweep *mobileToolSweep
+			var phase time.Time
 			if live {
-				phase := *ui.Local(row, "latest-sweep-start", c.Now)
-				if started != nil && !started.IsZero() {
+				phase = *ui.Local(row, "latest-sweep-start", c.Now)
+				if len(visualPhase) > 0 && !visualPhase[0].IsZero() {
+					phase = visualPhase[0]
+				} else if started != nil && !started.IsZero() {
 					phase = *started
 				}
 				sweep = newMobileToolSweep(line, row, phase)
@@ -1968,7 +2306,7 @@ func (a *mobileApp) transcriptLatest(c *ui.Context, dock ui.Element, sid string,
 					})
 				}
 				if live {
-					mobileToolStatusDot(line.Key("dot"), caption, font, sweep)
+					mobileToolStatusDotAt(line.Key("dot"), caption, font, sweep, phase)
 				} else {
 					arrow()
 				}

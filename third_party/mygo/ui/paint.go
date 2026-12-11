@@ -632,7 +632,7 @@ func (p *Painter) element(e *node) {
 // resting pixels (transition.apply): the glyphs of text at rest, which
 // renderers make gray while they move.
 func pinsOnly(e *node, base scene.Affine) bool {
-	if !e.world.Set || !translates(e.world) || e.translatePct != ([2]float32{}) || e.poseM.Set || e.transform.set() && !e.pinned {
+	if !e.world.Set || !translates(e.world) || e.translatePct != ([2]float32{}) || e.transformFn != nil || e.poseM.Set || e.transform.set() && !e.pinned {
 		return false
 	}
 	return !base.Set || e.parent.pinWorld && base == e.parent.world

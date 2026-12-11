@@ -165,11 +165,25 @@ func (a *mobileApp) disconnectedReplyProgress(c *ui.Context) {
 // Sending, preparation and execution reuse the exact status typography, height,
 // dot slot and sweep phase as toolGroupStatus (matching macOS progressStatus)
 // so handoff into a live tool group has zero height, font or shimmer jump.
-func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool, frames ...*mobileIndicatorFrame) {
-	var indicator *mobileIndicatorFrame
-	if len(frames) != 0 {
-		indicator = frames[0]
-	}
+func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time, sweepPhase time.Time, live, sweeping bool) {
+	mobileTranscriptProgressWithGlide(c, nil, nil, caption, started, sweepPhase, live, sweeping, "", nil, 1, 0, 0, 0, "", 1)
+}
+
+func mobileTranscriptProgressWithGlide(
+	c *ui.Context,
+	list *ui.ListState,
+	timeline *mobileToolTimeline,
+	caption string,
+	started *time.Time,
+	sweepPhase time.Time,
+	live, sweeping bool,
+	handoffKey any,
+	fh *mobileIndicatorHandoff,
+	fhU float32,
+	originY, originScrollY, originX float32,
+	glideFromLabel string,
+	glideU float32,
+) {
 	if caption == "" {
 		return
 	}
@@ -183,12 +197,15 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 		phase := *ui.Local(row, "progress-sweep-start", c.Now)
 		if !sweepPhase.IsZero() {
 			phase = sweepPhase
+		} else if timeline != nil && !timeline.indicatorState.VisualPhase.IsZero() {
+			phase = timeline.indicatorState.VisualPhase
 		} else if started != nil && !started.IsZero() {
 			phase = *started
 		}
+		gliding := glideU < 1 && originY > 0 && !c.Preferences().ReduceMotion
 		var sweep *mobileToolSweep
 		if sweeping {
-			sweep = mobileIndicatorSweep(line, row, phase, 1, indicator.suspended())
+			sweep = mobileSmoothedToolSweep(line, row, timeline, phase, 1, gliding)
 		}
 		if live {
 			ink = p.active
@@ -198,38 +215,68 @@ func mobileTranscriptProgress(c *ui.Context, caption string, started *time.Time,
 		if !c.Preferences().ReduceMotion {
 			ink = row.AnimateColor("progress-color", ink, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 		}
+		var dotGlideFn, metaGlideFn func(ui.Rect) ui.Transform
+		if gliding {
+			dotGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, originY, originScrollY, 0, glideU, false, c.Preferences().ReduceMotion)
+			metaGlideFn = mobileIndicatorGlideTransformFunc(list, timeline, originY, originScrollY, originX, glideU, true, c.Preferences().ReduceMotion)
+		}
 		row.Children(func() {
-			if live && indicator != nil {
-				mobileIndicatorDot(line.Key("status-dot"), caption, font, phase, sweep, indicator)
-			} else {
-				transcriptGlyph(line.Key("status-dot"), caption, font, transcriptGlyphSlot, 6, func(p *ui.Painter, bounds ui.Rect) {
-					p.Fill(bounds, mobileBreathingInk(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion), 3)
-				})
+			dot := transcriptGlyph(line.Key("status-dot"), caption, font, transcriptGlyphSlot, 6, func(p *ui.Painter, bounds ui.Rect) {
+				p.Fill(bounds, mobileBreathingInkAt(p, sweep.color(p, bounds, ink), live && !c.Preferences().ReduceMotion, phase), 3)
+			})
+			if gliding && dotGlideFn != nil {
+				dot.TransformFunc(dotGlideFn)
 			}
-			textSweep := mobileIndicatorTextSweep(sweep, indicator)
-			settled := mobileIndicatorCaption(line.Key("status"), caption, textSweep, indicator)
-			if started != nil && !started.IsZero() {
-				// Match macOS running_activity.go: wait for a shrinking preparation
-				// caption to settle before fading the newly available clock in over 120ms.
-				clockVisible := ui.Local(row, "clock-visible", func() bool { return false })
-				if settled || indicator.suspended() || c.Preferences().ReduceMotion {
-					*clockVisible = true
+			meta := ui.Row(line.Key("activity-metadata")).MinWidth(0).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
+			if gliding && metaGlideFn != nil {
+				meta.TransformFunc(metaGlideFn)
+			}
+			meta.Children(func() {
+				effectiveFrom := ""
+				effectiveU := float32(1)
+				fromLabel := fh.FromLabel()
+				if gliding && glideFromLabel != "" && glideFromLabel != caption {
+					effectiveFrom = glideFromLabel
+					effectiveU = glideU
+				} else if fh != nil && fromLabel != "" && fromLabel != caption && fhU < 1 {
+					effectiveFrom = fromLabel
+					effectiveU = fhU
+				} else if fh != nil && fromLabel == caption {
+					fh.ClearLabel()
+					if fh.Glide == nil && timeline != nil && handoffKey != nil {
+						timeline.clearIndicatorHandoff(handoffKey)
+					}
 				}
-				alpha := float32(0)
-				if *clockVisible {
-					alpha = 1
-				}
-				clockKey := line.Key("elapsed")
-				clockSlot := ui.Row(clockKey).AlignItems(ui.Baseline)
-				if indicator.suspended() || c.Preferences().ReduceMotion {
-					clockSlot.Jump("entrance", alpha)
+				settled := true
+				if effectiveFrom != "" {
+					mobileIndicatorCrossfadeLabel(line.Key("status"), effectiveFrom, caption, mobileToolTextSize, effectiveU, sweep)
 				} else {
-					alpha = clockSlot.AnimateTo("entrance", alpha, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+					transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+					settled = sweep.captionSized(line.Key("status"), caption, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
 				}
-				clockSlot.Opacity(alpha).Children(func() {
-					mobileClock(clockKey.Key("value"), *started, nil, font, textSweep)
-				})
-			}
+				if started != nil && !started.IsZero() {
+					// Match macOS running_activity.go: wait for a shrinking preparation
+					// caption to settle before fading the newly available clock in over 120ms.
+					clockVisible := ui.Local(row, "clock-visible", func() bool { return false })
+					if settled || fh != nil || gliding || c.Preferences().ReduceMotion {
+						*clockVisible = true
+					}
+					alpha := float32(0)
+					if *clockVisible {
+						alpha = 1
+					}
+					clockKey := line.Key("elapsed")
+					clockSlot := ui.Row(clockKey).AlignItems(ui.Baseline)
+					if fh != nil || gliding || c.Preferences().ReduceMotion {
+						clockSlot.Jump("entrance", alpha)
+					} else {
+						alpha = clockSlot.AnimateTo("entrance", alpha, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+					}
+					clockSlot.Opacity(alpha).Children(func() {
+						mobileClock(clockKey.Key("value"), *started, nil, font, sweep)
+					})
+				}
+			})
 		})
 	})
 }

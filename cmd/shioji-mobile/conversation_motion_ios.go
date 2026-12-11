@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/conversationui"
-
 	"shioji/internal/mobileclient"
 )
 
@@ -85,19 +84,15 @@ func mobilePanelPresence(c *ui.Context, frame ui.Element, visible bool, duration
 }
 
 type mobileActivityCaption struct {
-	owner  string
-	filter conversationui.IndicatorCaptionFilter
+	filter conversationui.ActivityCaptionFilter
 }
 
 func (m *mobileActivityCaption) update(c *ui.Context, owner, label string) string {
-	if m.owner != owner {
-		m.owner = owner
-		m.filter.HoldUntil = time.Time{}
+	shown, wait := m.filter.Update(c.Now(), owner, label, c.Preferences().ReduceMotion)
+	if wait > 0 {
+		c.After(wait)
 	}
-	if m.filter.Current == "" {
-		m.filter.Current = label
-	}
-	return m.filter.Update(c, label)
+	return shown
 }
 
 type mobileDraftHeight struct {

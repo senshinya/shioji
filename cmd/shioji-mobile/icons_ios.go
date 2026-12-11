@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"image/color"
 	"image/png"
-	"math"
 	"sync"
 	"time"
 	"unicode"
@@ -342,17 +341,10 @@ func transcriptSymbol(c *ui.Context, icon *ui.SVG, label string, font ui.Font, s
 	})
 }
 
+var mobileBreathingEpoch = time.Now()
+
 func mobileBreathingInk(p *ui.Painter, ink ui.Color, pulse bool) ui.Color {
-	if !pulse {
-		return ink
-	}
-	const period = 1400 * time.Millisecond
-	phase := float64(p.Now().UnixNano()%int64(period)) / float64(period)
-	alpha := .4 + .6*float32((1-math.Cos(2*math.Pi*phase))/2)
-	if !mobileAppBackgrounded.Load() {
-		p.AnimationFrameRate(30)
-	}
-	return ink.Alpha(alpha)
+	return mobileBreathingInkAt(p, ink, pulse, mobileBreathingEpoch)
 }
 
 func transcriptStatusDot(c *ui.Context, label string, font ui.Font, ink ui.Color, live bool) ui.Element {

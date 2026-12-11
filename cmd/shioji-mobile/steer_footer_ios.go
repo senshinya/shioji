@@ -7,14 +7,17 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
 
 type steerToolStatus struct {
-	groupKey string
-	phase    string
-	started  *time.Time
+	groupKey      string
+	phase         string
+	started       *time.Time
+	originY       float32
+	originScrollY float32
 }
 
 type steerFooterHandoff struct {
@@ -45,33 +48,24 @@ func (s *steerFooterHandoff) holding(now time.Time) bool {
 }
 
 func (s *steerFooterHandoff) progress(c *ui.Context) float32 {
-	if s == nil || !s.active(c.Now()) || c.Preferences().ReduceMotion {
+	if s == nil || !s.active(c.Now()) {
 		return 1
 	}
-	elapsed := c.Now().Sub(s.started)
-	return ui.EaseOut(min(1, max(0, float32(elapsed)/float32(mobileReplyFade))))
+	return conversationui.SteerTransitionFraction(s.started, c.Now(), c.Preferences().ReduceMotion)
 }
 
 func (s *steerFooterHandoff) outgoingOpacity(c *ui.Context) float32 {
 	if s == nil || !s.active(c.Now()) {
 		return 0
 	}
-	p := s.progress(c)
-	if s.toolOnly {
-		return max(0, 1-2*p)
-	}
-	return 1 - p
+	return conversationui.SteerOutgoingOpacity(s.progress(c), s.toolOnly)
 }
 
 func (s *steerFooterHandoff) incomingOpacity(c *ui.Context) float32 {
 	if s == nil || !s.active(c.Now()) {
 		return 1
 	}
-	p := s.progress(c)
-	if s.toolOnly {
-		return max(0, 2*p-1)
-	}
-	return 1
+	return conversationui.SteerIncomingOpacity(s.progress(c), s.toolOnly)
 }
 
 func (s *steerFooterHandoff) itemHeld(id string) bool {

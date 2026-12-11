@@ -388,13 +388,8 @@ func (v *View) returnToLatest(c *n.Context, t *n.Theme, state *n.ListState, dock
 		textWidth := v.singleLineTextWidth(label, font)
 		width += 12 + textWidth + 6 + 14
 		line := n.Row(c.Key("latest-activity")).Height(20).Shrink(0).AlignItems(n.Baseline).Label("最新运行状态").Transition(fadeMotion(c, 160*time.Millisecond))
-		phase := *n.Local(line, "phase", c.Now)
-		if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-			phase = *turn.StartedAt
-		}
-		if p := v.runningProgress; p != nil && p.turn == turn.ID {
-			phase = p.started
-		}
+		fallbackPhase := *n.Local(line, "phase", c.Now)
+		phase := v.indicatorState.ResolvePhase(turn.ID, turn.StartedAt, fallbackPhase)
 		if pulse {
 			shimmerToolStatus(c, line, phase, t.Text, 1)
 		}

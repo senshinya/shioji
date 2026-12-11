@@ -6,17 +6,21 @@ import (
 	"time"
 
 	n "github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
-const steerFooterDuration = 180 * time.Millisecond
+const steerFooterDuration = conversationui.IndicatorSteerDuration
 
 type steerFooterHandoff struct {
-	input, turn string
-	started     time.Time
-	tool        *steerToolStatus
-	reasoning   *steerToolStatus
-	toolOnly    bool
+	input, turn   string
+	started       time.Time
+	tool          *steerToolStatus
+	reasoning     *steerToolStatus
+	toolOnly      bool
+	originY       float32
+	originScrollY float32
+	originX       float32
 }
 
 type steerToolStatus struct {
@@ -27,19 +31,19 @@ type steerToolStatus struct {
 }
 
 func (h *steerFooterHandoff) fraction(now time.Time) float32 {
-	return footerHandoffFraction(h.started, now)
+	return conversationui.SteerTransitionFraction(h.started, now, false)
 }
 
 func (h *steerFooterHandoff) outgoingOpacity(now time.Time) float32 {
-	return max(0, 1-2*h.fraction(now))
+	return conversationui.SteerOutgoingOpacity(h.fraction(now), h.toolOnly)
 }
 
 func (h *steerFooterHandoff) incomingOpacity(now time.Time) float32 {
-	return max(0, 2*h.fraction(now)-1)
+	return conversationui.SteerIncomingOpacity(h.fraction(now), h.toolOnly)
 }
 
 func footerHandoffFraction(started, now time.Time) float32 {
-	return n.EaseOut(min(1, max(0, float32(now.Sub(started))/float32(steerFooterDuration))))
+	return conversationui.SteerTransitionFraction(started, now, false)
 }
 
 func (v *View) steerFooterTransition() *steerFooterHandoff {
@@ -162,12 +166,21 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 				c.AnimationFrame()
 				if toolOwnsProgress {
 					// The outgoing caption keeps its original phase and clock.
+					inline := v.Model.ToolDisclosure(v.runningGroup).Closed()
 					handoff.tool = &steerToolStatus{
 						group: v.runningGroup, label: progress.shownToolCaption(),
 						shimmerAt: progress.started, elapsed: progress.elapsed,
-						inline: v.Model.ToolDisclosure(v.runningGroup).Closed(),
+						inline: inline,
 					}
 					if handoff.toolOnly {
+						originKey := v.runningGroup + ":status"
+						if inline {
+							originKey = v.runningGroup
+						}
+						if r, ok := v.historyRowBounds[originKey]; ok && r.Y > 0 {
+							handoff.originY = r.Y
+							handoff.originScrollY = v.historyScrollY
+						}
 						return items, nil
 					}
 				} else if reasoningOwnsProgress {
@@ -176,6 +189,10 @@ func (v *View) holdSteerMessage(c *n.Context, detail domain.SessionDetail) ([]do
 						shimmerAt: progress.started, elapsed: progress.elapsed,
 					}
 					if handoff.toolOnly {
+						if r, ok := v.historyRowBounds[v.runningReasoning]; ok && r.Y > 0 {
+							handoff.originY = r.Y
+							handoff.originScrollY = v.historyScrollY
+						}
 						return items, nil
 					}
 				}

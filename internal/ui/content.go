@@ -407,7 +407,9 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 		remaining := 1 - h.fraction(c.Now())
 		opacity := remaining
 		if h.toolOnly {
-			opacity = h.outgoingOpacity(c.Now())
+			// Reply footer glides the single live indicator across the steer
+			// bubble from frame 0; keep only the shrinking layout clearance.
+			opacity = 0
 		}
 		n.Column(c).Height(24 * remaining).FillWidth().Clip().Children(func() {
 			if opacity > 0 {
@@ -450,8 +452,8 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 			caption = p.activityCaption(c, "正在思考")
 			phase = p.started
 		}
-		if fh != nil && !fh.Phase.IsZero() {
-			phase = fh.Phase
+		if fh != nil && !fh.VisualPhase.IsZero() {
+			phase = fh.VisualPhase
 		}
 		liveState.caption = caption
 		liveState.phase = phase
@@ -472,6 +474,15 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 		settledIconAlpha = 0
 		settledHeadingAlpha = 0
 	}
+	turnStillActive := false
+	if !liveStatus && hasBody && item.TurnID != "" && v.Model.Connected {
+		for _, turn := range v.Model.Details[v.Model.SessionID].Turns {
+			if turn.ID == item.TurnID && turn.Status.Active() && !v.stoppingTurn(turn.ID) {
+				turnStillActive = true
+				break
+			}
+		}
+	}
 	if c.Preferences().ReduceMotion {
 		button.Jump("reasoning-live", target)
 		button.Jump("reasoning-settled-icon", settledIconAlpha)
@@ -480,10 +491,11 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 		liveProgress = button.AnimateTo("reasoning-live", 1, morphAnim)
 		settledIconAlpha = button.Jump("reasoning-settled-icon", 0)
 		settledHeadingAlpha = button.Jump("reasoning-settled-heading", 0)
-	} else if streaming {
-		// The entire live indicator glides down into the footer below; fade
-		// "💡 思考摘要 ∨" in cleanly behind the departing indicator.
-		button.Jump("reasoning-live", 0)
+	} else if streaming || turnStillActive {
+		// The entire live indicator glides down into the footer below (for both
+		// streaming reasoning and single-packet Final reasoning summaries); vacate
+		// this row's live dot immediately so two green dots never coexist.
+		liveProgress = button.Jump("reasoning-live", 0)
 		settledIconAlpha = button.Jump("reasoning-settled-icon", 1)
 		settledHeadingAlpha = button.AnimateTo("reasoning-settled-heading", 1, motionAnimation(c, 180*time.Millisecond))
 	} else {
@@ -518,28 +530,29 @@ func (v *View) reasoningActivityItem(c *n.Context, t *n.Theme, item domain.Item,
 	if !liveStatus && hasBody {
 		color = textHoverColor(c, button, t.TextMuted)
 	}
-	glidingDown := fh != nil && fh.GlideDeltaY > 0 && liveStatus && !c.Preferences().ReduceMotion
+	glideU := fh.GlideFraction(v.frameTime, c.Preferences().ReduceMotion)
+	glidingDown := fh != nil && fh.Glide != nil && fh.Glide.OriginY > 0 && glideU < 1 && liveStatus && !c.Preferences().ReduceMotion
+	var glideFn func(n.Rect) n.Transform
+	if glidingDown {
+		glideFn = v.indicatorGlideTransformFunc(fh.Glide.OriginY, fh.Glide.OriginScrollY, 0, glideU, false)
+	}
 	button.Children(func() {
 		line := n.Row(c.Key("heading-line")).Height(20).AlignItems(n.Baseline)
-		if streaming && settledHeadingAlpha < 1 {
+		if (streaming || turnStillActive) && settledHeadingAlpha < 1 {
 			line.Opacity(settledHeadingAlpha)
 		}
-		smoothedToolShimmer(c, line, liveState.phase, t.Text, liveProgress, glidingDown)
+		v.smoothedIndicatorShimmer(c, line, liveState.phase, t.Text, liveProgress, glidingDown)
 		line.Children(func() {
 			font := n.Font{Family: c.Theme().Font, Size: transcriptCaptionSize, Weight: 400}
-			dotOffsetY := float32(0)
-			if glidingDown {
-				dotOffsetY = -fh.GlideDeltaY * (1 - n.EaseOut(fhU))
-			}
-			indicatorIconCrossfade(c, activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconAlpha, liveProgress, liveStatus, liveState.phase, dotOffsetY)
+			indicatorIconCrossfade(c, activityIcon("reasoning"), summaryLabel, font, color, t.Success, settledIconAlpha, liveProgress, liveStatus, liveState.phase, glideFn)
 			titleAnim := morphAnim
 			if liveStatus {
 				metaRow := n.Row(c.Key("reasoning-live-meta")).Height(20).AlignItems(n.Baseline)
-				if glidingDown {
-					metaRow.Transform(n.Translation(0, dotOffsetY))
+				if glidingDown && glideFn != nil {
+					metaRow.TransformFunc(glideFn)
 				}
 				metaRow.Children(func() {
-					v.animatedStatusLabelSlot(c, t, "heading-label-box", displayLabel, color, fh)
+					v.animatedStatusLabelSlot(c, t, "heading-label-box", "heading-label", displayLabel, color, 180*time.Millisecond, item.ID, fh, fhU)
 					if liveState.started != nil && !liveState.started.IsZero() {
 						clockSlot := n.Row(c.Key("elapsed-slot")).Height(20).AlignItems(n.Baseline)
 						clockSlot.Children(func() {

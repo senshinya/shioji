@@ -410,6 +410,7 @@ func (s *replyTail) revealEvents(c *ui.Context, state *ui.ListState, rows []mobi
 			continue
 		}
 		if len(skip) > 0 && skip[0] != nil && skip[0](row) {
+			delete(s.freshItems, items[row.First].ID)
 			continue
 		}
 		item := items[row.First]

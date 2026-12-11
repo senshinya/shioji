@@ -872,7 +872,7 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 								content.Transform(n.Translation(0, -4*(1-entry.opacity)))
 							}
 						}
-					} else if entry.opacity < 1 {
+					} else if entry.opacity < 1 && !entry.toolStatus {
 						content.Opacity(entry.opacity)
 					}
 					content.Children(func() {
@@ -880,7 +880,7 @@ func (v *View) sessionWorkDetail(c *n.Context, t *n.Theme, kind string, p *workP
 						case entry.toolTitle:
 							v.childToolGroupTitle(c, t, w, u, entry, row)
 						case entry.toolStatus || entry.liveStatus:
-							v.childLiveProgressLine(c, t, w, entry.opacity)
+							v.childLiveProgressLine(c, t, w, entry)
 						case entry.toolParent != "":
 							v.childToolTimelineItem(c, t, w, entry)
 						default:

@@ -13,8 +13,20 @@ type IndicatorMetrics struct {
 }
 
 // IndicatorDot draws the native baseline-aligned marker and owns its pulse
-// clock. A caller may translate the painted rectangle during a handoff.
-func IndicatorDot(c *ui.Context, font ui.Font, metrics IndicatorMetrics, slot, size, center float32, ink ui.Color, pulse bool, phase time.Time, place func(ui.Rect) ui.Rect, tint func(*ui.Painter, ui.Rect, ui.Color) ui.Color) ui.Element {
+// clock using IndicatorBreathingAlpha. Callers may supply optional place/tint
+// hooks and a background-frame guard (e.g. iOS mobileAppBackgrounded).
+func IndicatorDot(
+	c *ui.Context,
+	font ui.Font,
+	metrics IndicatorMetrics,
+	slot, size, center float32,
+	ink ui.Color,
+	pulse bool,
+	phase time.Time,
+	place func(ui.Rect) ui.Rect,
+	tint func(*ui.Painter, ui.Rect, ui.Color) ui.Color,
+	skipFrameRate ...func() bool,
+) ui.Element {
 	dot := ui.RichText(c, ui.Span{Text: "\uFFFC", ObjectWidth: slot, ObjectHeight: metrics.Ascent, ObjectDescent: metrics.Descent}).
 		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(metrics.LineHeight).
 		SingleLine().Role(ui.RoleNone).Shrink(0)
@@ -22,6 +34,10 @@ func IndicatorDot(c *ui.Context, font ui.Font, metrics IndicatorMetrics, slot, s
 		phase = *ui.Local(dot, "indicator-phase", c.Now)
 	}
 	pulse = pulse && !c.Preferences().ReduceMotion
+	var skipRate func() bool
+	if len(skipFrameRate) > 0 {
+		skipRate = skipFrameRate[0]
+	}
 	return dot.DrawObjects(func(p *ui.Painter, _ int, bounds ui.Rect) {
 		r := ui.Rect{X: bounds.X + (slot-size)/2, Y: bounds.Y + metrics.Ascent + center - size/2, W: size, H: size}
 		if place != nil {
@@ -32,9 +48,10 @@ func IndicatorDot(c *ui.Context, font ui.Font, metrics IndicatorMetrics, slot, s
 			color = tint(p, r, color)
 		}
 		if pulse {
-			wave := p.Now().Sub(phase).Seconds() / 1.4
-			color = color.Alpha(.4 + .6*float32((1-math.Cos(2*math.Pi*wave))/2))
-			p.AnimationFrameRate(30)
+			color = color.Alpha(IndicatorBreathingAlpha(p.Now(), phase, true, false))
+			if skipRate == nil || !skipRate() {
+				p.AnimationFrameRate(30)
+			}
 		}
 		p.Fill(r, color, size/2)
 	})

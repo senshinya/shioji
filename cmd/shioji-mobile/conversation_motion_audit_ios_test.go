@@ -987,8 +987,9 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 		t.Fatalf("expected list to follow end initially")
 	}
 
-	// This short transcript fits in the viewport. Both directions reveal from
-	// the heading and keep bottom-follow active without a return-to-latest pill.
+	// Collapsing and re-expanding the live bottom group while following end must
+	// both animate with fromEnd=true, keep FollowingEnd/AtEnd active, and never
+	// flash the return-to-latest pill.
 	liveKey := tl.runningGroup
 	if liveKey == "" {
 		t.Fatalf("expected live running tool group key")
@@ -998,8 +999,8 @@ func TestAuditMobileToolDisclosureLiveFollowAndClampedReveal(t *testing.T) {
 			t.Fatalf("%s live tool group heading: %v", phase, err)
 		}
 		m := tl.motions[liveKey]
-		if m == nil || m.fromEnd {
-			t.Fatalf("expected short live group %s to reveal from the heading, got %+v", phase, m)
+		if m == nil || !m.fromEnd {
+			t.Fatalf("expected live group %s at bottom to animate with fromEnd=true, got %+v", phase, m)
 		}
 		if tl.pendingReveal != nil {
 			t.Fatalf("expected live bottom-follow %s not to schedule clamped pendingReveal", phase)

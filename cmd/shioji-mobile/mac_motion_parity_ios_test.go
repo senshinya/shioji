@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 )
@@ -19,23 +20,30 @@ func TestMobileToolToProseHandoffReclaimsSlotAfterFade(t *testing.T) {
 	tl := &mobileToolTimeline{
 		runningGroup: "group:1",
 		runningTurn:  "t1",
+		rowBounds: map[any]ui.Rect{
+			"group:1": {X: 16, Y: 120, W: 320, H: 20},
+		},
 	}
+	groups := map[int]mobileclient.ToolGroup{
+		0: {Key: "group:1", Count: 2, Live: true},
+	}
+	foldedOwner := conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerFoldedTool, Key: "group:1"}
 	stage := 0
 	var startedAt time.Time
 	tester := ui.NewTester(func(c *ui.Context) {
 		switch stage {
 		case 0:
-			// Expanded live tool group owns live status (no prose yet).
-			tl.syncProgressHandoff(c, "group:1", "t1", "t1", true, "", false, true)
+			// Folded live tool group owns live status (no prose yet).
+			tl.syncProgressHandoff(c, "group:1", "t1", "t1", foldedOwner, groups, true, "", false, true)
 		case 1:
-			// Assistant prose arrives in the same turn, taking over live status.
+			// Assistant prose arrives in the same turn, gliding live status smoothly downward.
 			if startedAt.IsZero() {
 				startedAt = c.Now()
 			}
 			tl.runningGroup = ""
-			tl.syncProgressHandoff(c, "group:1", "t1", "t1", false, "", true, true)
+			tl.syncProgressHandoff(c, "group:1", "t1", "t1", foldedOwner, groups, false, "", true, true)
 		case 2:
-			tl.syncProgressHandoff(c, "", "t1", "t1", false, "", true, true)
+			tl.syncProgressHandoff(c, "", "t1", "t1", conversationui.IndicatorOwner{}, groups, false, "", true, true)
 		}
 	}, 320, 120)
 
@@ -49,29 +57,20 @@ func TestMobileToolToProseHandoffReclaimsSlotAfterFade(t *testing.T) {
 	if tl.handoff == nil {
 		t.Fatalf("expected tool->prose progress handoff to start")
 	}
-
-	// During the 140ms fade phase: outgoing status fades while its slot stays at 1.0,
-	// and incoming prose footer crossfades in lockstep with fraction.
-	midFade := startedAt.Add(70 * time.Millisecond)
-	if got := tl.handoff.slotExtent(midFade); got != 1 {
-		t.Fatalf("expected slotExtent=1 during fade phase, got %.3f", got)
-	}
-	if got := tl.handoff.fraction(midFade); got <= 0.4 || got >= 0.6 {
-		t.Fatalf("expected midpoint crossfade fraction near 0.5 during fade phase, got %.3f", got)
+	if !tl.handoff.FromFold || tl.handoff.OriginY != 120 || tl.handoff.OriginX <= 0 {
+		t.Fatalf("expected folded origin coordinates captured, got %+v", tl.handoff)
 	}
 
-	// During the 180ms reclaim phase: fade is complete (fraction=1) while outgoing slot shrinks.
-	midReclaim := startedAt.Add(mobileProgressFadeDuration + mobileProgressReclaimDuration/2)
-	slot := tl.handoff.slotExtent(midReclaim)
-	frac := tl.handoff.fraction(midReclaim)
-	if slot <= 0.05 || slot >= 0.95 {
-		t.Fatalf("expected intermediate slotExtent during reclaim phase, got %.3f", slot)
+	// Midpoint of the unified 180ms glide: fraction is ~0.5 and slotExtent is shrinking smoothly.
+	midGlide := startedAt.Add(conversationui.IndicatorGlideDuration / 2)
+	if got := tl.handoff.Fraction(midGlide); got <= 0.4 || got >= 0.6 {
+		t.Fatalf("expected midpoint glide fraction near 0.5, got %.3f", got)
 	}
-	if frac != 1 {
-		t.Fatalf("expected fade fraction=1 during reclaim phase, got %.3f", frac)
+	if got := tl.handoff.SlotExtent(midGlide); got <= 0.05 || got >= 0.95 {
+		t.Fatalf("expected intermediate slotExtent during glide, got %.3f", got)
 	}
 
-	// After fade+reclaim completes, handoff clears cleanly.
+	// After glide completes, handoff clears cleanly.
 	stage = 2
 	tester.Advance(mobileProgressFadeDuration + mobileProgressReclaimDuration + 20*time.Millisecond)
 	if tl.handoff != nil {
@@ -506,7 +505,7 @@ func TestMobileCompactionUnifiedRowStoppingTitle(t *testing.T) {
 
 	tester := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() {
-			a.compactionRow(c.Key("comp"), sess, m.Details["s1"].Items[0], true, m.Details["s1"].Turns[0], true, nil, nil, started, true)
+			a.compactionRow(c.Key("comp"), sess, m.Details["s1"].Items[0], true, m.Details["s1"].Turns[0], &started, true, nil, nil, nil, started, true)
 		})
 	}, 360, 120)
 	tester.Frame()
@@ -525,7 +524,7 @@ func TestMobileLeadingReasoningToolMergeCollapsesContinuouslyWithoutTwoStages(t 
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			for x := b.Min.X; x < min(b.Max.X, b.Min.X+160); x++ {
 				c := img.RGBAAt(x, y)
-				if int(c.G)-max(int(c.R), int(c.B)) >= 15 {
+				if int(c.G) > int(c.R)+35 && int(c.G) > int(c.B)+25 && c.G > 100 {
 					sumY += float64(y)
 					cnt++
 				}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"time"
 
 	n "github.com/egoist/mygo/ui"
@@ -21,14 +22,42 @@ type toolDisclosureMotion struct {
 	ease      func(float32) float32
 }
 
-var toolDisclosureEase = conversationui.ToolDisclosureEase
+func toolDisclosureEase(t float32) float32 {
+	u := 1 - max(0, min(1, t))
+	return 1 - u*u
+}
 
+func toolDisclosureEaseInverse(y float32) float32 {
+	clamped := max(0, min(1, y))
+	return 1 - float32(math.Sqrt(float64(1-clamped)))
+}
+
+// Move through the same uneased position in either direction so collapsing
+// retraces the opening curve, including when interrupted partway through.
 func (m *toolDisclosureMotion) position(now time.Time) (float32, bool) {
-	return conversationui.ToolDisclosurePosition(m.from, m.to, m.start, m.duration, m.ease, now, false)
+	elapsed := now.Sub(m.start)
+	if elapsed >= m.duration {
+		return m.to, false
+	}
+	fraction := float32(max(0, elapsed)) / float32(m.duration)
+	if m.ease != nil {
+		sampled := m.from + (m.to-m.from)*m.ease(fraction)
+		return toolDisclosureEaseInverse(sampled), true
+	}
+	return m.from + (m.to-m.from)*fraction, true
 }
 
 func (m *toolDisclosureMotion) sample(now time.Time) (float32, bool) {
-	return conversationui.ToolDisclosurePosition(m.from, m.to, m.start, m.duration, m.ease, now, true)
+	if m.ease != nil {
+		elapsed := now.Sub(m.start)
+		if elapsed >= m.duration {
+			return m.to, false
+		}
+		fraction := float32(max(0, elapsed)) / float32(m.duration)
+		return m.from + (m.to-m.from)*m.ease(fraction), true
+	}
+	position, active := m.position(now)
+	return toolDisclosureEase(position), active
 }
 
 // All custom native controls share one interruptible, neutral feedback layer.
@@ -195,17 +224,30 @@ func textField(c *n.Context, value *string) n.Element {
 	return fieldFeedback(c, n.TextInputBase(c, value).SelectionColor(editorSelection(t)).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border))
 }
 
+type activityPulseKey struct{}
+
 func statusDot(c *n.Context, label string, font n.Font, color n.Color, pulse bool, phase ...time.Time) n.Element {
 	return statusDotSize(c, label, font, color, 6, pulse, phase...)
 }
 func statusDotSize(c *n.Context, label string, font n.Font, color n.Color, size float32, pulse bool, phase ...time.Time) n.Element {
 	m := inlineFontMetrics(label, font)
-	started := time.Time{}
+	var started time.Time
 	if len(phase) > 0 {
 		started = phase[0]
 	}
-	dot := conversationui.IndicatorDot(c, font, conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
-		size, size, -m.center, color, pulse, started, nil, nil)
+	dot := conversationui.IndicatorDot(
+		c,
+		font,
+		conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: 20},
+		size,
+		size,
+		-m.center,
+		color,
+		pulse,
+		started,
+		nil,
+		nil,
+	)
 	if pulse {
 		dot.Label("进行中状态")
 	} else {

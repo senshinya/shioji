@@ -1,166 +1,246 @@
 package main
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
 	"shioji/internal/conversationui"
 )
 
-type mobileIndicatorSnapshot struct {
-	dot    ui.Point
-	label  string
-	prefix float32
-	valid  bool
+const mobileIndicatorHandoffDuration = conversationui.IndicatorHandoffDuration
+
+// mobileIndicatorHandoff aliases the unified cross-platform conversationui.IndicatorHandoff.
+type mobileIndicatorHandoff = conversationui.IndicatorHandoff
+
+func (t *mobileToolTimeline) activeIndicatorHandoff(c *ui.Context, key any) (*mobileIndicatorHandoff, float32) {
+	if t == nil || t.handoffs == nil || c.Preferences().ReduceMotion {
+		return nil, 1
+	}
+	h := t.handoffs[key]
+	if h == nil || !h.Active(c.Now(), c.Preferences().ReduceMotion) {
+		delete(t.handoffs, key)
+		return nil, 1
+	}
+	c.AnimationFrame()
+	return h, h.LabelFraction(c.Now(), c.Preferences().ReduceMotion)
 }
 
-// One track belongs to the current turn. Keep the last painted origin so a
-// virtualized row can take over even when the previous row was removed.
-type mobileIndicatorMotion struct {
-	turn, owner string
-	painted     mobileIndicatorSnapshot
-	handoff     *conversationui.IndicatorHandoff
-}
-
-func (m *mobileIndicatorMotion) selectOwner(c *ui.Context, turn, owner string, animate bool) {
-	if turn == "" || owner == "" || m.turn != turn || !animate || c.Preferences().ReduceMotion {
-		*m = mobileIndicatorMotion{turn: turn, owner: owner}
+func (t *mobileToolTimeline) recordIndicatorHandoff(key any, snap *mobileIndicatorHandoff) {
+	if t == nil || snap == nil {
 		return
 	}
-	if m.owner != owner {
-		m.handoff = nil
-		if m.painted.valid {
-			m.handoff = &conversationui.IndicatorHandoff{
-				Label: m.painted.label, Origin: m.painted.dot, Prefix: m.painted.prefix,
-				At: c.Now(), Duration: conversationui.IndicatorHandoffDuration,
-			}
-		}
-		m.painted, m.owner = mobileIndicatorSnapshot{}, owner
+	if t.handoffs == nil {
+		t.handoffs = make(map[any]*mobileIndicatorHandoff)
 	}
-	if m.handoff != nil {
-		if m.handoff.Fraction(c.Now(), false) >= 1 {
-			m.handoff = nil
-		} else {
-			c.AnimationFrame()
-		}
+	t.handoffs[key] = snap.Clone()
+}
+
+func (t *mobileToolTimeline) clearIndicatorHandoff(key any) {
+	if t != nil && t.handoffs != nil {
+		delete(t.handoffs, key)
 	}
 }
 
-type mobileIndicatorFrame struct {
-	track              *mobileIndicatorMotion
-	owner              string
-	label              string
-	prefix             float32
-	from               mobileIndicatorSnapshot
-	u, geometryU       float32
-	now, startedAt     time.Time
-	delta              ui.Point
-	disclosure         float32
-	disclosureFromEnd  bool
-	headingY, lineY    float32
-	headingKnown       bool
-	riding             bool
-	interpolatedPrefix bool
+type mobileTextWidthKey struct {
+	font ui.Font
+	text string
 }
 
-func (m *mobileIndicatorMotion) frame(c *ui.Context, owner, label string, prefix float32) *mobileIndicatorFrame {
-	if m == nil || m.owner != owner {
-		return nil
-	}
-	f := &mobileIndicatorFrame{track: m, owner: owner, label: label, prefix: prefix, u: 1, geometryU: 1, now: c.Now()}
-	if h := m.handoff; h != nil {
-		f.u = h.Fraction(c.Now(), false)
-		f.startedAt = h.At
-		f.from = mobileIndicatorSnapshot{label: h.Label, dot: h.Origin, prefix: h.Prefix, valid: true}
-	}
-	return f
-}
+var mobileLabelWidthCache = make(map[mobileTextWidthKey]float32, 32)
 
-func (f *mobileIndicatorFrame) paintDot(bounds ui.Rect) ui.Rect {
-	if f == nil {
-		return bounds
-	}
-	lift := float32(0)
-	if f.headingKnown {
-		lift = conversationui.IndicatorDisclosureLift(f.lineY-f.headingY, f.disclosure, f.disclosureFromEnd)
-	}
-	target := ui.Point{X: bounds.X, Y: bounds.Y + lift}
-	f.geometryU = f.u
-	if f.u < 1 && (f.from.dot.Y-target.Y > 1 || target.Y-f.from.dot.Y > 1) {
-		f.geometryU = conversationui.IndicatorFraction(f.now, f.startedAt, conversationui.IndicatorGlideDuration, false)
-	}
-	f.delta = conversationui.IndicatorGlideOffset(f.from.dot, target, f.geometryU)
-	f.delta.Y += lift
-	bounds.X += f.delta.X
-	bounds.Y += f.delta.Y
-	if f.track != nil && f.track.owner == f.owner {
-		label := f.label
-		if f.u < .35 && f.from.label != "" {
-			label = f.from.label
-		}
-		f.track.painted = mobileIndicatorSnapshot{dot: ui.Point{X: bounds.X, Y: bounds.Y}, label: label, prefix: f.prefix + f.prefixShift(), valid: true}
-	}
-	return bounds
-}
-
-func (f *mobileIndicatorFrame) prefixShift() float32 {
-	if f.interpolatedPrefix {
+func mobileSingleLineTextWidth(text string, font ui.Font) float32 {
+	if text == "" {
 		return 0
 	}
-	return (f.from.prefix - f.prefix) * (1 - ui.EaseOut(f.geometryU))
+	key := mobileTextWidthKey{font: font, text: text}
+	if w, ok := mobileLabelWidthCache[key]; ok {
+		return w
+	}
+	w, _ := ui.ShapeText(text, font, 0).Size()
+	if len(mobileLabelWidthCache) >= 128 {
+		clear(mobileLabelWidthCache)
+	}
+	mobileLabelWidthCache[key] = w
+	return w
 }
 
-func (f *mobileIndicatorFrame) suspended() bool {
-	return f != nil && f.u < 1
+// mobileFitPhaseLabel implements the L1 -> L2 -> L3 narrow-screen phase policy:
+//   - L1: keep full phase label when it fits inside maxWidth
+//   - L2: switch to lossless compact Chinese label (e.g. "正在执行命令" -> "执行中")
+//   - L3: only if even the compact label overflows extreme Dynamic Type widths,
+//     return the compact label and let the container cap its final width cleanly.
+func mobileFitPhaseLabel(label string, font ui.Font, maxWidth float32) string {
+	if maxWidth <= 0 || label == "" {
+		return label
+	}
+	if mobileSingleLineTextWidth(label, font) <= maxWidth {
+		return label
+	}
+	short := conversationui.ShortPhaseLabel(label)
+	if short != "" {
+		return short
+	}
+	return label
 }
 
-func mobileIndicatorSweep(c *ui.Context, row ui.Element, started time.Time, weight float32, moving bool) *mobileToolSweep {
-	gain := conversationui.IndicatorSweepGain(c, row, weight, moving)
-	if gain <= 0 {
+// mobileSmoothedToolSweep suspends iOS's zero-offscreen per-glyph sweep during
+// active motion/disclosure/glide and ramps it smoothly back over 140ms from 0
+// using the shared turn-level IndicatorShimmerGate.
+func mobileSmoothedToolSweep(c *ui.Context, row ui.Element, timeline *mobileToolTimeline, phase time.Time, weight float32, suspend bool) *mobileToolSweep {
+	if c.Preferences().ReduceMotion || weight <= 0 {
 		return nil
 	}
-	sweep := newMobileToolSweep(c, row, started)
-	sweep.strength = gain
+	gain := float32(1)
+	if timeline != nil {
+		var animating bool
+		gain, animating = timeline.indicatorState.Shimmer.Sample(c.Now(), suspend, c.Preferences().ReduceMotion)
+		if animating {
+			c.AnimationFrame()
+		}
+	} else if suspend {
+		gain = 0
+	}
+	effective := weight * gain
+	if effective <= 0.01 {
+		return nil
+	}
+	sweep := newMobileToolSweep(c, row, phase)
+	if sweep != nil {
+		sweep.strength = effective
+	}
 	return sweep
 }
 
-func mobileIndicatorCaption(c *ui.Context, label string, sweep *mobileToolSweep, f *mobileIndicatorFrame) bool {
-	font := mobileStatusFont(c, mobileToolTextSize)
-	origin := ""
-	if f != nil {
-		origin = f.from.label
+// mobileIndicatorGlideTransformFunc returns a post-layout TransformFunc that
+// glides an iOS indicator element from its previously painted row position to
+// its exact Frame 0 laid-out position in list content coordinates.
+func mobileIndicatorGlideTransformFunc(list *ui.ListState, timeline *mobileToolTimeline, originY, originScrollY, originX, u float32, includeX, reduceMotion bool) func(ui.Rect) ui.Transform {
+	if originY <= 0 || u >= 1 || reduceMotion {
+		return nil
 	}
-	return conversationui.StatusCaption(c, label, origin, font, mobileStatusLineHeight(font), mobileToolSummaryGap, func(text *ui.Context, value string, width float32) ui.Element {
-		ink := palette(text).secondary
-		glyphs := ui.Shape(value, font)
-		return mobileInlineText(text, value, font, width, func(p *ui.Painter, r ui.Rect, baseline float32) {
-			sweep.text(p, glyphs, r.X, baseline, ink)
+	var vp ui.Rect
+	if timeline != nil {
+		vp = timeline.viewport
+	}
+	return func(r ui.Rect) ui.Transform {
+		scrollY := originScrollY
+		if list != nil {
+			scrollY, _ = list.ScrollEdges()
+		} else if timeline != nil {
+			scrollY = timeline.scrollY
+		}
+		xOff := float32(0)
+		if includeX {
+			xOff = originX
+		}
+		dx, dy, valid := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, xOff, r.Y, vp.Y, vp.Y+vp.H, u)
+		if !valid {
+			return ui.Transform{}
+		}
+		return ui.Translation(dx, dy)
+	}
+}
+
+// mobileIndicatorCrossfadeBox delegates to the unified cross-platform
+// conversationui.IndicatorCrossfadeBox with iOS per-glyph sweep text rendering.
+func mobileIndicatorCrossfadeBox(c *ui.Context, outLabel string, outW, inW, u float32, size float32, sweep *mobileToolSweep, incoming func()) {
+	font := mobileStatusFont(c, size)
+	lineHeight := mobileStatusLineHeight(font)
+	ink := palette(c).secondary
+	conversationui.IndicatorCrossfadeBox(c, lineHeight, outW, inW, u, incoming, func(outAlpha float32) {
+		if outLabel == "" {
+			return
+		}
+		outGlyphs := ui.Shape(outLabel, font)
+		mobileInlineText(c.Key("handoff-out"), outLabel, font, outW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+			sweep.text(p, outGlyphs, r.X, baseline, ink)
+		}).Absolute().Left(0).Top(0).Opacity(outAlpha)
+	})
+}
+
+func mobileIndicatorCrossfadeLabel(c *ui.Context, outLabel, inLabel string, size, u float32, sweep *mobileToolSweep) {
+	font := mobileStatusFont(c, size)
+	outW := mobileSingleLineTextWidth(outLabel, font)
+	inW := mobileSingleLineTextWidth(inLabel, font)
+	ink := palette(c).secondary
+	inGlyphs := ui.Shape(inLabel, font)
+	mobileIndicatorCrossfadeBox(c, outLabel, outW, inW, u, size, sweep, func() {
+		mobileInlineText(c.Key("in-text"), inLabel, font, inW, func(p *ui.Painter, r ui.Rect, baseline float32) {
+			sweep.text(p, inGlyphs, r.X, baseline, ink)
 		})
 	})
 }
 
-func mobileIndicatorDot(c *ui.Context, title string, font ui.Font, phase time.Time, sweep *mobileToolSweep, f *mobileIndicatorFrame) ui.Element {
+func mobileIndicatorIconCrossfade(c *ui.Context, settledIcon *ui.SVG, label string, font ui.Font, settledAlpha, liveWeight float32, sweep *mobileToolSweep, visualPhase time.Time, glideFn func(ui.Rect) ui.Transform) {
+	lineHeight := mobileStatusLineHeight(font)
+	conversationui.IndicatorIconCrossfadeSlot(
+		c,
+		mobileToolGlyphSlot,
+		lineHeight,
+		0,
+		settledAlpha,
+		0,
+		liveWeight,
+		func(a float32) {
+			mobileToolGlyph(c.Key("summary-icon"), settledIcon, label, font).Opacity(a)
+		},
+		nil,
+		func(a float32) ui.Element {
+			return mobileToolStatusDotAt(c.Key("dot"), label, font, sweep, visualPhase).Opacity(a)
+		},
+		glideFn,
+	)
+}
+
+func mobileBreathingInkAt(p *ui.Painter, ink ui.Color, pulse bool, visualPhase time.Time) ui.Color {
+	if !pulse {
+		return ink
+	}
+	alpha := conversationui.IndicatorBreathingAlpha(p.Now(), visualPhase, pulse, false)
+	if !mobileAppBackgrounded.Load() {
+		p.AnimationFrameRate(30)
+	}
+	return ink.Alpha(alpha)
+}
+
+func mobileToolStatusDotAt(c *ui.Context, title string, font ui.Font, sweep *mobileToolSweep, visualPhase time.Time) ui.Element {
+	const size = 6
+	phase := visualPhase
+	if phase.IsZero() && sweep != nil && !sweep.started.IsZero() {
+		phase = sweep.started
+	}
+	if phase.IsZero() {
+		phase = mobileBreathingEpoch
+	}
 	m := inlineGlyphReference(title, font)
-	return conversationui.IndicatorDot(c, font, conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: mobileStatusLineHeight(font)},
-		transcriptGlyphSlot, 6, m.center, palette(c).active, true, phase, f.paintDot, sweep.color).PassThrough()
+	return conversationui.IndicatorDot(
+		c,
+		font,
+		conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: mobileStatusLineHeight(font)},
+		transcriptGlyphSlot,
+		size,
+		m.center,
+		palette(c).active,
+		true,
+		phase,
+		nil,
+		sweep.color,
+		mobileAppBackgrounded.Load,
+	).PassThrough()
 }
 
-// During a handoff the clock and caption use the same translated baseline as
-// the dot. The clock's natural width and opacity stay independent of the label.
-func mobileIndicatorTextSweep(sweep *mobileToolSweep, f *mobileIndicatorFrame) *mobileToolSweep {
-	if f == nil || !f.suspended() && !f.riding {
-		return sweep
+func mobileToolOutcomeLabel(outcome string) string {
+	switch outcome {
+	case "completed":
+		return "已完成"
+	case "ended":
+		return "调用结束"
+	default:
+		return ""
 	}
-	return &mobileToolSweep{indicator: f}
 }
 
-func mobileIndicatorExtent(c *ui.Context, label string, started *time.Time, font ui.Font) float32 {
-	width, _ := ui.ShapeText(label, font, 0).Size()
-	if started != nil && !started.IsZero() {
-		font.Features = "tnum"
-		clockWidth, _ := ui.ShapeText(conversationui.IndicatorElapsedLabel(c.Now().Sub(*started)), font, 0).Size()
-		width += mobileToolSummaryGap + clockWidth
-	}
-	return width
+func mobileStatusCaptionSettled(shown, target float32) bool {
+	return math.Abs(float64(shown-target)) < .5
 }

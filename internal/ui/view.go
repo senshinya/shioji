@@ -114,6 +114,9 @@ type View struct {
 	finds                                                                                                           map[string]*conversationFind
 	searchResultsQuery                                                                                              string
 	historyRowBounds                                                                                                map[string]n.Rect
+	historyScrollY                                                                                                  float32
+	historyViewport                                                                                                 n.Rect
+	indicatorState                                                                                                  conversationui.IndicatorTurnState
 	historyExit                                                                                                     *historyRestartMotion
 	historyFocus                                                                                                    string
 	historyForked                                                                                                   map[string]bool
@@ -133,7 +136,7 @@ type View struct {
 	recoveries                                                                                                      map[string]*recoveryState
 	paneFocusVersion                                                                                                uint64
 	outline                                                                                                         *conversationOutline
-	toolTitles                                                                                                      *toolTitleCache
+	toolTitles                                                                                                      *conversationui.ToolTitleCache
 	transcriptCache                                                                                                 *transcriptProjection
 	bodyGapCache                                                                                                    bodyMetadataGapCache
 	labelWidthCache                                                                                                 map[textWidthKey]float32
@@ -2033,8 +2036,10 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			})
 		})
 	}).Absolute().Left(0).Right(0).Top(0).Bottom(0).ScrollbarInsets(8, 0, 8, 0).Label("对话记录").Opacity(v.loadingHistoryOpacity()).IgnoreInput(v.loadingBlocksComposer())
-	history.DrawOver(func(_ *n.Painter, _ n.Rect) {
+	history.DrawOver(func(_ *n.Painter, r n.Rect) {
 		v.historyRowBounds = rowBounds
+		v.historyScrollY, _ = state.ScrollEdges()
+		v.historyViewport = r
 	})
 	history.HandleInput(v.historyInput)
 	n.VirtualTextSelection(history, func(key string) (string, bool) {
@@ -2199,7 +2204,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	frame := n.Column(c.Key(frameKey)).Label("回复信息").FillWidth().MinHeight(24)
 	glideStart := n.Local(frame, "glide-start", func() time.Time { return time.Time{} })
 	glideOriginY := n.Local(frame, "glide-origin-y", func() float32 { return 0 })
-	glideFooterY := n.Local(frame, "glide-footer-y", func() float32 { return 0 })
+	glideOriginScrollY := n.Local(frame, "glide-origin-scroll-y", func() float32 { return 0 })
 	glideFromLabel := n.Local(frame, "glide-from-label", func() string { return "" })
 	replySummary := turn.ID != "" && (turn.Status == domain.ExecutionCompleted || turn.Status == domain.ExecutionInterrupted || turn.Status == domain.ExecutionAbandoned)
 	state := string(turn.Status)
@@ -2215,14 +2220,19 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == turn.ID && turn.Status.Active() && !delegated && !waiting {
 		p := h.fraction(c.Now())
 		height := 24 * p
-		opacity := h.incomingOpacity(c.Now())
 		conversationui.SyncAnimatedContentHeight(frame, height, 24)
 		frame.MinHeight(0).Height(height).Children(func() {
-			if opacity > 0 {
-				n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Absolute().Left(0).Right(0).Top(0).Children(func() {
-					replyFooterRow(c, "running").Opacity(opacity).Children(func() { v.runningStatus(c, t, turn) })
+			n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Absolute().Left(0).Right(0).Top(0).Children(func() {
+				replyFooterRow(c, "running").Children(func() {
+					fromLabel := ""
+					if h.tool != nil {
+						fromLabel = h.tool.label
+					} else if h.reasoning != nil {
+						fromLabel = h.reasoning.label
+					}
+					v.runningStatusGlide(c, t, turn, p, h.originY, h.originScrollY, h.originX, fromLabel)
 				})
-			}
+			})
 		})
 		return
 	}
@@ -2236,33 +2246,17 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	// entrance/height animation would clip the new dot and move it on screen.
 	if p := v.runningProgress; !delegated && !standaloneCompaction && !waiting && state == "running" && p != nil && p.turn == turn.ID && p.handoff != nil {
 		conversationui.SyncAnimatedContentHeight(frame, 24, 24)
-		handoffFooterY := n.Local(frame, "handoff-footer-y", func() float32 { return 0 })
-		handoffGroup := n.Local(frame, "handoff-group", func() string { return "" })
-		if *handoffGroup != p.handoff.group {
-			*handoffGroup = p.handoff.group
-			*handoffFooterY = 0
-		}
-		glidingFromFold := p.handoff.fromFold && p.handoff.originY > 0 && !v.reduceMotion
-		var glideU, glideDeltaY float32
-		if glidingFromFold {
-			elapsed := c.Now().Sub(p.handoff.fadeAt)
-			if elapsed < conversationui.IndicatorGlideDuration {
-				glideU = conversationui.IndicatorFraction(c.Now(), p.handoff.fadeAt, conversationui.IndicatorGlideDuration, false)
-				if *handoffFooterY > p.handoff.originY {
-					glideDeltaY = *handoffFooterY - p.handoff.originY
-				} else {
-					glideDeltaY = 28 + float32(v.Model.Preferences.ReplySize)*1.55 + v.bodyMetadataGap()
-				}
-				glideDeltaY = max(20, min(160, glideDeltaY))
-				frame.DrawOver(func(_ *n.Painter, r n.Rect) {
-					*handoffFooterY = r.Y
-				})
+		glidingFromTool := p.handoff.OriginY > 0 && !v.reduceMotion
+		var glideU float32 = 1
+		if glidingFromTool {
+			if p.handoff.Active(c.Now(), v.reduceMotion) {
+				glideU = p.handoff.Fraction(c.Now())
 				c.AnimationFrame()
 			} else {
-				glidingFromFold = false
+				glidingFromTool = false
 			}
 		}
-		if !glidingFromFold {
+		if !glidingFromTool {
 			frame.Clip()
 		}
 		frame.Height(24).Children(func() {
@@ -2272,8 +2266,8 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 				replyFooterRow(c, "running").Transition(n.ElementTransition{
 					Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
 				}).Children(func() {
-					if glidingFromFold {
-						v.runningStatusGlide(c, t, turn, glideU, p.handoff.originX, glideDeltaY, p.handoff.fromLabel)
+					if glidingFromTool {
+						v.runningStatusGlide(c, t, turn, glideU, p.handoff.OriginY, p.handoff.OriginScrollY, p.handoff.OriginX, p.handoff.Label)
 					} else {
 						v.runningStatus(c, t, turn)
 					}
@@ -2337,7 +2331,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		*delegatedOwner = currentDelegatedOwner()
 		*glideStart = time.Time{}
 		*glideOriginY = 0
-		*glideFooterY = 0
+		*glideOriginScrollY = 0
 		frame.Clip()
 		// The replacement summary already reveals its actual height. Give up
 		// the old slot on that same clock, so status ownership alone cannot
@@ -2361,7 +2355,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		*delegatedOwner = currentDelegatedOwner()
 		*glideStart = time.Time{}
 		*glideOriginY = 0
-		*glideFooterY = 0
+		*glideOriginScrollY = 0
 	}
 	duration := 180 * time.Millisecond
 	if interrupted {
@@ -2378,30 +2372,32 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 				if !v.reduceMotion {
 					*glideStart = c.Now()
 					*glideOriginY = v.historyRowBounds[rowKey].Y
-					*glideFooterY = 0
+					*glideOriginScrollY = v.historyScrollY
 					*glideFromLabel = "正在压缩上下文"
 				} else {
 					sameSlotTakeover = true
 				}
 			} else if id, ok := strings.CutPrefix(prevOwner, "reasoning:"); ok {
 				vanished := true
-				streamingBody := false
+				hasBody := false
 				for _, item := range v.Model.Details[v.Model.SessionID].Items {
 					if item.ID == id {
 						if !domain.HistorySpacer(item) {
 							vanished = false
-							streamingBody = !item.Final
+							hasBody = true
 						}
 						break
 					}
 				}
 				if vanished {
 					sameSlotTakeover = true
-				} else if streamingBody {
+				} else if hasBody {
+					// Glide down for both streaming reasoning AND single-packet
+					// Final reasoning summaries while the turn remains active.
 					if !v.reduceMotion {
 						*glideStart = c.Now()
 						*glideOriginY = v.historyRowBounds[id].Y
-						*glideFooterY = 0
+						*glideOriginScrollY = v.historyScrollY
 						*glideFromLabel = "正在思考"
 						if v.toolArrivals != nil && v.toolArrivals.standalone != nil {
 							if snap, ok := v.toolArrivals.standalone[id]; ok && snap.label != "" && snap.wasLive {
@@ -2418,24 +2414,16 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 	if !delegated && !waiting && state == "running" && !glideStart.IsZero() {
 		elapsed := c.Now().Sub(*glideStart)
 		if elapsed < conversationui.IndicatorGlideDuration && !v.reduceMotion {
-			u := conversationui.IndicatorFraction(c.Now(), *glideStart, conversationui.IndicatorGlideDuration, false)
+			u := max(0, min(1, float32(elapsed)/float32(conversationui.IndicatorGlideDuration)))
 			height := 24 * n.EaseOut(u)
-			deltaY := float32(28)
-			if *glideOriginY > 0 && *glideFooterY > *glideOriginY {
-				deltaY = *glideFooterY - *glideOriginY
-			} else if activity.label == "正在回复" {
-				deltaY = 28 + float32(v.Model.Preferences.ReplySize)*1.55 + v.bodyMetadataGap()
-			}
-			deltaY = max(20, min(160, deltaY))
 			conversationui.SyncAnimatedContentHeight(frame, height, 24)
-			frame.DrawOver(func(_ *n.Painter, r n.Rect) {
-				*glideFooterY = r.Y
-			})
 			frame.MinHeight(0).Height(frame.Jump("height", height)).Children(func() {
 				n.Column(c.Key("natural-content")).FillWidth().Shrink(0).Children(func() {
 					replyFooterRow(c, "running").Transition(n.ElementTransition{
 						Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
-					}).Children(func() { v.runningStatusGlide(c, t, turn, u, 0, deltaY, *glideFromLabel) })
+					}).Children(func() {
+						v.runningStatusGlide(c, t, turn, u, *glideOriginY, *glideOriginScrollY, 0, *glideFromLabel)
+					})
 				})
 			})
 			c.AnimationFrame()
@@ -2443,7 +2431,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 		}
 		*glideStart = time.Time{}
 		*glideOriginY = 0
-		*glideFooterY = 0
+		*glideOriginScrollY = 0
 		*glideFromLabel = ""
 		sameSlotTakeover = true
 	}

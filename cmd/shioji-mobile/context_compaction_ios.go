@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 
 	"shioji/internal/app"
-	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 	"shioji/internal/mobileclient"
 	"shioji/internal/protocol"
@@ -380,46 +379,97 @@ func mobileCompactionTitle(item domain.Item, live, recovering, stopping bool) st
 }
 
 func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item domain.Item,
-	live bool, turn domain.Turn, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, sweepPhase time.Time, stopping bool) {
+	live bool, turn domain.Turn, clockStart *time.Time, interactive bool, s *mobileCompaction, timeline *mobileToolTimeline, list *ui.ListState, sweepPhase time.Time, stopping bool) {
 	title := mobileCompactionTitle(item, live, a.connectionPresentation(c).recovering(), stopping)
 	glyph := toolCompactSymbol
 	if item.Status == string(domain.ExecutionCompleted) {
 		glyph = toolCheckSymbol
 	}
+	if clockStart == nil {
+		clockStart = turn.StartedAt
+	}
 	font := mobileStatusFont(c, mobileToolTextSize)
 	lineHeight := mobileStatusLineHeight(font)
+	rowKey := item.ID
+	if s != nil {
+		rowKey = s.rowKey(item.ID)
+	}
+	var fh *mobileIndicatorHandoff
+	var fhU float32 = 1
+	if live && timeline != nil {
+		fh, fhU = timeline.activeIndicatorHandoff(c, rowKey)
+		if fh == nil && rowKey != item.ID {
+			fh, fhU = timeline.activeIndicatorHandoff(c, item.ID)
+		}
+	}
 	heading := ui.Row(c.Key("activity-heading")).MinHeight(lineHeight).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-
+	if !c.Preferences().ReduceMotion && fh == nil {
+		heading.Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Enter: &ui.Motion{Opacity: 0}})
+	}
 	liveState := ui.Local(heading, "compaction-live-state", func() mobileReasoningLiveState { return mobileReasoningLiveState{} })
 	if live {
-		if liveState.phase.IsZero() {
+		if timeline != nil && !timeline.indicatorState.VisualPhase.IsZero() && timeline.indicatorState.TurnID == item.TurnID {
+			liveState.phase = timeline.indicatorState.VisualPhase
+		} else if fh != nil && !fh.VisualPhase.IsZero() {
+			liveState.phase = fh.VisualPhase
+		} else if !sweepPhase.IsZero() {
+			liveState.phase = sweepPhase
+		} else if clockStart != nil && !clockStart.IsZero() {
+			liveState.phase = *clockStart
+		} else if liveState.phase.IsZero() {
 			liveState.phase = c.Now()
 		}
-		if !sweepPhase.IsZero() {
-			liveState.phase = sweepPhase
-		} else if turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-			liveState.phase = *turn.StartedAt
-		}
 		liveState.caption = title
-		liveState.started = turn.StartedAt
+		liveState.started = clockStart
 	}
-	var indicator *mobileIndicatorFrame
-	settledAlpha := float32(1)
+	turnStillActive := !live && item.TurnID != "" && turn.Status.Active() && !stopping && a.presentationConnected(c)
+	target := float32(0)
 	if live {
-		heading.Jump("compaction-settled", 0)
-		if timeline != nil {
-			indicator = timeline.indicator.frame(c, "compaction:"+item.ID, title, 0)
+		target = 1
+	}
+	liveProgress := target
+	clockFade := target
+	settledIconAlpha := float32(1)
+	settledRowAlpha := float32(1)
+	if live {
+		settledIconAlpha = 0
+		settledRowAlpha = 0
+	}
+	if c.Preferences().ReduceMotion {
+		heading.Jump("compaction-live", target)
+		heading.Jump("compaction-clock", target)
+		heading.Jump("compaction-settled-icon", settledIconAlpha)
+		heading.Jump("compaction-settled-row", settledRowAlpha)
+	} else if live {
+		if fh != nil {
+			liveProgress = heading.Jump("compaction-live", 1)
+			clockFade = heading.Jump("compaction-clock", 1)
+		} else {
+			liveProgress = heading.AnimateTo("compaction-live", 1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+			clockFade = heading.AnimateTo("compaction-clock", 1, ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut})
 		}
-	} else if !liveState.phase.IsZero() && !c.Preferences().ReduceMotion {
-		settledAlpha = heading.AnimateTo("compaction-settled", 1, ui.Animation{Duration: conversationui.IndicatorGlideDuration, Ease: ui.EaseOut})
+		settledIconAlpha = heading.Jump("compaction-settled-icon", 0)
+		settledRowAlpha = heading.Jump("compaction-settled-row", 0)
+	} else if turnStillActive {
+		// The next live indicator glides down from this row; vacate the green
+		// dot immediately and fade the settled row in cleanly behind it.
+		liveProgress = heading.Jump("compaction-live", 0)
+		clockFade = heading.Jump("compaction-clock", 0)
+		settledIconAlpha = heading.Jump("compaction-settled-icon", 1)
+		settledRowAlpha = heading.AnimateTo("compaction-settled-row", 1, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+	} else {
+		liveProgress = heading.AnimateTo("compaction-live", 0, ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut})
+		clockFade = heading.AnimateTo("compaction-clock", 0, ui.Animation{Duration: 80 * time.Millisecond, Ease: ui.EaseOut})
+		settledIconAlpha = heading.Jump("compaction-settled-icon", 1-liveProgress)
+		settledRowAlpha = heading.Jump("compaction-settled-row", 1)
 	}
 	if timeline != nil {
 		if timeline.standalone == nil {
 			timeline.standalone = make(map[string]mobileStandaloneReasoning)
 		}
 		phase := liveState.phase
-		if phase.IsZero() && turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-			phase = *turn.StartedAt
+		if phase.IsZero() && clockStart != nil && !clockStart.IsZero() {
+			phase = *clockStart
 		}
 		timeline.standalone[item.ID] = mobileStandaloneReasoning{
 			itemID:      item.ID,
@@ -429,31 +479,44 @@ func (a *mobileApp) compactionRow(c *ui.Context, session domain.Session, item do
 			wasOpen:     false,
 			hasBody:     false,
 			phase:       phase,
-			started:     turn.StartedAt,
+			started:     clockStart,
 			settledIcon: glyph,
 		}
 	}
 	heading.Children(func() {
 		lineKey := c.Key("heading-line")
 		line := ui.Row(lineKey).MinWidth(0).MinHeight(lineHeight).Shrink(1).Gap(mobileToolSummaryGap).AlignItems(ui.Baseline)
-		line.Opacity(settledAlpha)
-		var sweep *mobileToolSweep
-		if live {
-			sweep = mobileIndicatorSweep(lineKey, line, liveState.phase, 1, indicator.suspended())
+		if !live && turnStillActive && settledRowAlpha < 1 {
+			line.Opacity(settledRowAlpha)
 		}
-		textSweep := mobileIndicatorTextSweep(sweep, indicator)
+		var sweep *mobileToolSweep
+		if liveProgress > 0 {
+			sweep = mobileSmoothedToolSweep(lineKey, line, timeline, liveState.phase, liveProgress, false)
+		}
 		line.Children(func() {
-			iconKey := lineKey.Key("icon")
-			ui.Row(iconKey).Width(mobileToolGlyphSlot).Height(lineHeight).AlignItems(ui.Baseline).Children(func() {
-				if live {
-					mobileIndicatorDot(iconKey.Key("dot"), title, font, liveState.phase, sweep, indicator)
-				} else {
-					mobileToolGlyph(iconKey.Key("summary-icon"), glyph, title, font)
+			mobileIndicatorIconCrossfade(lineKey, glyph, title, font, settledIconAlpha, liveProgress, sweep, liveState.phase, nil)
+			fromLabel := fh.FromLabel()
+			if live && fh != nil && fromLabel != "" && fromLabel != title && fhU < 1 {
+				mobileIndicatorCrossfadeLabel(lineKey.Key("heading-label"), fromLabel, title, mobileToolTextSize, fhU, sweep)
+			} else {
+				if fh != nil && fromLabel == title {
+					fh.ClearLabel()
+					if fh.Glide == nil && timeline != nil {
+						timeline.clearIndicatorHandoff(rowKey)
+					}
 				}
-			})
-			mobileIndicatorCaption(lineKey.Key("heading-label"), title, textSweep, indicator)
-			if live && turn.StartedAt != nil && !turn.StartedAt.IsZero() {
-				mobileClock(lineKey.Key("elapsed"), *turn.StartedAt, nil, font, textSweep)
+				transition := ui.Animation{Duration: mobileReplyFade, Ease: ui.EaseOut}
+				sweep.captionSized(lineKey.Key("heading-label"), title, mobileToolTextSize, ui.ContentTransition{Animation: &transition})
+			}
+			effectiveStart := clockStart
+			if !live {
+				effectiveStart = liveState.started
+			}
+			if clockFade > 0 && effectiveStart != nil && !effectiveStart.IsZero() {
+				clockKey := lineKey.Key("elapsed")
+				ui.Row(clockKey).AlignItems(ui.Baseline).Opacity(clockFade).Children(func() {
+					mobileClock(clockKey.Key("value"), *effectiveStart, nil, font, sweep)
+				})
 			}
 		})
 		if !live && interactive && (item.Status == string(domain.ExecutionFailed) || item.Status == string(domain.ExecutionInterrupted)) {

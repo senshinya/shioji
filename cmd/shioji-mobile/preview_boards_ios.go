@@ -256,6 +256,10 @@ func (a *mobileApp) openPreviewBoard(board string) {
 		a.seedArtboardConversation(false)
 		a.seedReplyHeightMotion(review.ID)
 		a.openSession(review.ID)
+	case "indicator-handoff":
+		a.seedArtboardConversation(false)
+		a.seedPreviewIndicatorHandoff(review.ID)
+		a.openSession(review.ID)
 	case "inbox":
 		a.seedArtboardConversation(false)
 	case "connected-device-catalogs", "session-list-opening", "session-list-cached", "session-list-fresh", "session-list-refresh":

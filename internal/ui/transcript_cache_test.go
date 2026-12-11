@@ -183,8 +183,8 @@ func TestToolTitleCacheInvalidationAndIncrementalReuse(t *testing.T) {
 	if fifth["a"].Full() != "读取 output.go" {
 		t.Fatalf("unexpected title after session switch: %q", fifth["a"].Full())
 	}
-	if v.toolTitles.sessionID != "s2" {
-		t.Fatalf("cache sessionID = %q, want s2", v.toolTitles.sessionID)
+	if v.toolTitles.SessionID != "s2" {
+		t.Fatalf("cache SessionID = %q, want s2", v.toolTitles.SessionID)
 	}
 }
 

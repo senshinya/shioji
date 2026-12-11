@@ -265,3 +265,9 @@ privacy (`nehelper` UUID cache) across app upgrades. Covered by
 4096 px per side and maps `OpImage.Src` into the clamped texture instead of
 dropping tall or zoomed diagrams on 3x displays. Covered by
 `ui/svg_oversize_test.go`.
+
+`ui/transform_func.go`, `ui/transform.go`, `ui/element.go`, `ui/paint.go`:
+`Element.TransformFunc` evaluates a post-layout transform callback with the
+element's current-frame border box before commit/paint, letting cross-row
+indicator glides compute exact Frame 0 offsets without 1-frame lag or
+hardcoded height guesses. Covered by `ui/transform_func_test.go`.

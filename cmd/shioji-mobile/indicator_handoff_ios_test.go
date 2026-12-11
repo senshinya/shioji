@@ -1,0 +1,634 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"shioji/internal/app"
+	"shioji/internal/domain"
+)
+
+type mobileRenderedGreenDot struct {
+	yMin, yMax float32
+	yCenter    float32
+	xCenter    float32
+	peakGreen  int
+	pixelCount int
+}
+
+// detectMobileGreenDots2D finds 2D connected components of green indicator
+// pixels inside the viewport box so horizontally adjacent duplicate dots are
+// never merged into a single hit.
+func detectMobileGreenDots2D(img *image.RGBA, xMinPt, xMaxPt, yMinPt, yMaxPt, scale float32) []mobileRenderedGreenDot {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(xMinPt*scale))
+	x1 := min(b.Max.X, int(xMaxPt*scale))
+	y0 := max(b.Min.Y, int(yMinPt*scale))
+	y1 := min(b.Max.Y, int(yMaxPt*scale))
+	if x1 <= x0 || y1 <= y0 {
+		return nil
+	}
+	w, h := x1-x0, y1-y0
+	visited := make([]bool, w*h)
+	isGreen := func(px, py int) (int, bool) {
+		c := img.RGBAAt(px, py)
+		maxRB := max(int(c.R), int(c.B))
+		g := int(c.G) - maxRB
+		return g, g >= 12
+	}
+	radius := max(2, int(math.Ceil(float64(2.5*scale))))
+	type pt struct{ x, y int }
+	var queue []pt
+	var blobs []mobileRenderedGreenDot
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			idx := (py-y0)*w + (px - x0)
+			if visited[idx] {
+				continue
+			}
+			g, ok := isGreen(px, py)
+			if !ok {
+				continue
+			}
+			visited[idx] = true
+			queue = append(queue[:0], pt{px, py})
+			peak := g
+			xSum, ySum, cnt := 0, 0, 0
+			minY, maxY := py, py
+			for head := 0; head < len(queue); head++ {
+				cur := queue[head]
+				cg, _ := isGreen(cur.x, cur.y)
+				if cg > peak {
+					peak = cg
+				}
+				xSum += cur.x
+				ySum += cur.y
+				cnt++
+				if cur.y < minY {
+					minY = cur.y
+				}
+				if cur.y > maxY {
+					maxY = cur.y
+				}
+				for ny := max(y0, cur.y-radius); ny <= min(y1-1, cur.y+radius); ny++ {
+					for nx := max(x0, cur.x-radius); nx <= min(x1-1, cur.x+radius); nx++ {
+						nIdx := (ny-y0)*w + (nx - x0)
+						if visited[nIdx] {
+							continue
+						}
+						if _, nok := isGreen(nx, ny); nok {
+							visited[nIdx] = true
+							queue = append(queue, pt{nx, ny})
+						}
+					}
+				}
+			}
+			blobs = append(blobs, mobileRenderedGreenDot{
+				yMin:       float32(minY) / scale,
+				yMax:       float32(maxY) / scale,
+				yCenter:    float32(ySum) / float32(cnt) / scale,
+				xCenter:    float32(xSum) / float32(cnt) / scale,
+				peakGreen:  peak,
+				pixelCount: cnt,
+			})
+		}
+	}
+	return blobs
+}
+
+func newMobileIndicatorTestApp(collapseLatest bool) (*mobileApp, string, time.Time) {
+	sid := "s-ind"
+	started := time.Now().Add(-3 * time.Second)
+	m := app.NewModel()
+	m.Connected = true
+	m.Preferences.CollapseLatestTools = collapseLatest
+	ws := domain.Workspace{ID: "w1", Name: "Shioji"}
+	sess := domain.Session{ID: sid, WorkspaceID: "w1", ThreadID: "th1", Title: "Indicator parity", Status: domain.ExecutionRunning}
+	m.Snapshot = domain.Snapshot{DeviceID: "dev", Workspaces: []domain.Workspace{ws}, Sessions: []domain.Session{sess}}
+	m.SessionID = sid
+	m.Details[sid] = domain.SessionDetail{
+		Session:       sess,
+		Sequence:      1,
+		HistoryLoaded: true,
+		History:       &domain.HistoryWindow{First: 1, Last: 1},
+		Turns:         []domain.Turn{{ID: "t1", Order: 1, Status: domain.ExecutionRunning, StartedAt: &started}},
+		Items: []domain.Item{
+			{ID: "u1", TurnID: "t1", Order: 1, Kind: "user", Text: "检查双端指示器交接", Status: "sent", SentAt: &started, Final: true},
+		},
+	}
+	a := &mobileApp{mobileShared: newMobileShared(), model: m, history: make(map[string]*ui.ListState)}
+	return a, sid, started
+}
+
+func TestMobileInPlaceIndicatorHandoffsKeepStationarySingleGreenDot(t *testing.T) {
+	const scale = 2
+	const frameStep = time.Second/60 + time.Microsecond
+
+	cases := []struct {
+		name    string
+		setup   func(a *mobileApp, sid string)
+		trigger func(a *mobileApp, sid string)
+	}{
+		{
+			name: "running_to_folded_tool",
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "tool1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "files",
+					Name: "读取 view.go", Status: "running",
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+		},
+		{
+			name: "running_to_empty_reasoning",
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "r1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "reasoning",
+					Name: "思考摘要", Status: "running",
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+		},
+		{
+			name: "running_to_live_compaction",
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "cmp1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "compaction",
+					Status: "running",
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+		},
+		{
+			name: "empty_reasoning_to_settled_empty_footer",
+			setup: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "r1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "reasoning",
+					Name: "思考摘要", Status: "running",
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items[1].Final = true
+				d.Items[1].Status = "completed"
+				a.model.Details[sid] = d
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, dark := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dark=%v", tc.name, dark), func(t *testing.T) {
+				a, sid, _ := newMobileIndicatorTestApp(true)
+				tester := ui.NewTester(func(c *ui.Context) {
+					bg := ui.Hex("#ffffff")
+					if dark {
+						bg = ui.Hex("#111113")
+					}
+					ui.Column(c).Fill().Background(bg).Children(func() {
+						s := a.session()
+						a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+					})
+				}, 390, 640)
+				tester.SetDark(dark)
+				tester.SetScale(scale)
+				tester.Frame()
+				tester.Advance(400 * time.Millisecond)
+
+				if tc.setup != nil {
+					tc.setup(a, sid)
+					tester.Frame()
+					tester.Advance(600 * time.Millisecond)
+				}
+
+				beforeDots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
+				if len(beforeDots) != 1 {
+					t.Fatalf("expected 1 green dot before handoff, got %+v", beforeDots)
+				}
+				baseX, baseY := beforeDots[0].xCenter, beforeDots[0].yCenter
+
+				tc.trigger(a, sid)
+				tester.Frame()
+
+				for f := 0; f <= 18; f++ {
+					if f > 0 {
+						tester.Advance(frameStep)
+					}
+					dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
+					if len(dots) != 1 {
+						t.Fatalf("frame %d (+%dms): expected exactly 1 green dot, got %d (%+v)", f, f*16, len(dots), dots)
+					}
+					if math.Abs(float64(dots[0].xCenter-baseX)) > 1.0 || math.Abs(float64(dots[0].yCenter-baseY)) > 1.0 {
+						t.Fatalf("frame %d (+%dms): green dot shifted during in-place handoff: before=(%.1f,%.1f) now=(%.1f,%.1f)",
+							f, f*16, baseX, baseY, dots[0].xCenter, dots[0].yCenter)
+					}
+				}
+			})
+		}
+	}
+
+	// Verify that when the 200ms running -> folded tool handoff finishes and
+	// hands over to captionSized, "1 次工具调用" never flashes (opacity dip).
+	t.Run("folded_tool_title_no_post_handoff_flash", func(t *testing.T) {
+		a, sid, _ := newMobileIndicatorTestApp(true)
+		tester := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+				s := a.session()
+				a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+			})
+		}, 390, 640)
+		tester.SetScale(scale)
+		tester.Frame()
+		tester.Advance(400 * time.Millisecond)
+
+		d := a.model.Details[sid]
+		d.Sequence++
+		d.Items = append(d.Items, domain.Item{
+			ID: "tool1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "files",
+			Name: "读取 view.go", Status: "running",
+		})
+		d.History.Last = 2
+		a.model.Details[sid] = d
+		tester.Frame()
+
+		tester.Advance(183 * time.Millisecond)
+		titleRect, ok := tester.Find("1 次工具调用")
+		if !ok {
+			t.Fatalf("missing 1 次工具调用 heading at handoff end")
+		}
+		countInk := func(img *image.RGBA, r ui.Rect) int {
+			b := img.Bounds()
+			x0, x1 := max(b.Min.X, int(r.X*scale)), min(b.Max.X, int((r.X+r.W)*scale))
+			y0, y1 := max(b.Min.Y, int(r.Y*scale)), min(b.Max.Y, int((r.Y+r.H)*scale))
+			n := 0
+			for py := y0; py < y1; py++ {
+				for px := x0; px < x1; px++ {
+					c := img.RGBAAt(px, py)
+					if int(c.R)+int(c.G)+int(c.B) < 3*235 {
+						n++
+					}
+				}
+			}
+			return n
+		}
+		baselineInk := countInk(tester.Image(), titleRect)
+		if baselineInk < 40 {
+			t.Fatalf("expected visible title ink before handoff settle, got %d pixels", baselineInk)
+		}
+		for f := 1; f <= 8; f++ {
+			tester.Advance(frameStep)
+			curInk := countInk(tester.Image(), titleRect)
+			if curInk < baselineInk*7/10 {
+				t.Fatalf("post-handoff frame +%d: title flashed/dimmed when handing over to captionSized (baseline=%d now=%d)", f, baselineInk, curInk)
+			}
+		}
+	})
+}
+
+func TestMobileLiveToolDisclosureContinuousGlideNoDeadZone(t *testing.T) {
+	const scale = 2
+	const frameStep = time.Second/60 + time.Microsecond
+
+	for _, dark := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expand_collapse_reverse/dark=%v", dark), func(t *testing.T) {
+			a, sid, _ := newMobileIndicatorTestApp(true)
+			d := a.model.Details[sid]
+			d.Sequence = 2
+			d.Items = append(d.Items,
+				domain.Item{ID: "t1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "files", Name: "读取 a.go", Status: "completed", Final: true},
+				domain.Item{ID: "t2", TurnID: "t1", Order: 3, ActivityOrder: 3, Kind: "tool", Presentation: "files", Name: "读取 b.go", Status: "completed", Final: true},
+				domain.Item{ID: "t3", TurnID: "t1", Order: 4, ActivityOrder: 4, Kind: "tool", Presentation: "command", Name: "go test ./...", Status: "running"},
+			)
+			d.History.Last = 4
+			a.model.Details[sid] = d
+
+			tester := ui.NewTester(func(c *ui.Context) {
+				bg := ui.Hex("#ffffff")
+				if dark {
+					bg = ui.Hex("#111113")
+				}
+				ui.Column(c).Fill().Background(bg).Children(func() {
+					s := a.session()
+					a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+				})
+			}, 390, 640)
+			tester.SetDark(dark)
+			tester.SetScale(scale)
+			tester.Frame()
+			tester.Advance(600 * time.Millisecond)
+
+			beforeDots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
+			if len(beforeDots) != 1 {
+				t.Fatalf("expected 1 green dot before expand, got %+v", beforeDots)
+			}
+			headRect, ok := tester.Find("3 次工具调用")
+			if !ok {
+				t.Fatalf("missing 3 次工具调用 heading")
+			}
+
+			// 1. Expand click: must NEVER hit a 0.25 dead-zone or show 2 dots!
+			tester.ClickAt(headRect.X+20, headRect.Y+headRect.H/2)
+			tester.Frame()
+			prevY := beforeDots[0].yCenter
+			for f := 0; f <= 16; f++ {
+				if f > 0 {
+					tester.Advance(frameStep)
+				}
+				dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
+				if len(dots) != 1 {
+					t.Fatalf("expand frame %d (+%dms): expected exactly 1 green dot (no 0.25 dead-zone), got %d (%+v)", f, f*16, len(dots), dots)
+				}
+				if dots[0].yCenter < prevY-1.0 {
+					t.Fatalf("expand frame %d: dot jumped upward (prev=%.1f now=%.1f)", f, prevY, dots[0].yCenter)
+				}
+				prevY = dots[0].yCenter
+			}
+			if prevY <= beforeDots[0].yCenter+20 {
+				t.Fatalf("expected dot to glide down into trailing status row, start=%.1f end=%.1f", beforeDots[0].yCenter, prevY)
+			}
+
+			// 2. Collapse click, then reverse mid-flight at frame 4!
+			headRect, _ = tester.Find("3 次工具调用")
+			tester.ClickAt(headRect.X+20, headRect.Y+headRect.H/2)
+			tester.Frame()
+			for f := 0; f <= 18; f++ {
+				if f > 0 {
+					tester.Advance(frameStep)
+				}
+				if f == 4 {
+					hr, _ := tester.Find("3 次工具调用")
+					tester.ClickAt(hr.X+20, hr.Y+hr.H/2)
+					tester.Frame()
+				}
+				dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, scale)
+				if len(dots) != 1 {
+					t.Fatalf("reverse frame %d (+%dms): expected exactly 1 green dot, got %d (%+v)", f, f*16, len(dots), dots)
+				}
+			}
+		})
+	}
+}
+
+func TestMobileCrossRowIndicatorGlidesSingleGreenDot(t *testing.T) {
+	const scale = 2
+	const frameStep = time.Second/60 + time.Microsecond
+
+	cases := []struct {
+		name           string
+		collapseLatest bool
+		setup          func(a *mobileApp, sid string)
+		trigger        func(a *mobileApp, sid string)
+		minTravelY     float32
+	}{
+		{
+			name:           "folded_tool_to_tall_multiline_prose",
+			collapseLatest: true,
+			setup: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "tool1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "command",
+					Name: "go test ./...", Status: "completed", Final: true,
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "a1", TurnID: "t1", Order: 3, ActivityOrder: 3, Kind: "assistant",
+					Text: strings.Repeat("移动端 375pt 窄屏下多行正文高度轻松超过 160pt，跨行滑移必须从首帧精准起跳。\n\n", 7),
+				})
+				d.History.Last = 3
+				a.model.Details[sid] = d
+			},
+			minTravelY: 160,
+		},
+		{
+			name:           "expanded_tool_to_prose",
+			collapseLatest: false,
+			setup: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items,
+					domain.Item{ID: "tool1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "tool", Presentation: "files", Name: "读取 a.go", Status: "completed", Final: true},
+					domain.Item{ID: "tool2", TurnID: "t1", Order: 3, ActivityOrder: 3, Kind: "tool", Presentation: "command", Name: "go test", Status: "running"},
+				)
+				d.History.Last = 3
+				a.model.Details[sid] = d
+			},
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items[2].Status = "completed"
+				d.Items[2].Final = true
+				d.Items = append(d.Items, domain.Item{
+					ID: "a1", TurnID: "t1", Order: 4, ActivityOrder: 4, Kind: "assistant",
+					Text: "检查完毕，继续生成说明。",
+				})
+				d.History.Last = 4
+				a.model.Details[sid] = d
+			},
+		},
+		{
+			name:           "empty_reasoning_to_final_summary",
+			collapseLatest: true,
+			setup: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "r1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "reasoning",
+					Name: "思考摘要", Status: "running",
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items[1].Text = "单包直达的完整思考结论。"
+				d.Items[1].Status = "completed"
+				d.Items[1].Final = true
+				a.model.Details[sid] = d
+			},
+		},
+		{
+			name:           "live_compaction_to_footer",
+			collapseLatest: true,
+			setup: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items = append(d.Items, domain.Item{
+					ID: "cmp1", TurnID: "t1", Order: 2, ActivityOrder: 2, Kind: "activity", Presentation: "compaction",
+					Status: "running",
+				})
+				d.History.Last = 2
+				a.model.Details[sid] = d
+			},
+			trigger: func(a *mobileApp, sid string) {
+				d := a.model.Details[sid]
+				d.Sequence++
+				d.Items[1].Status = "completed"
+				d.Items[1].Final = true
+				d.Items[1].Name = "上下文已压缩"
+				a.model.Details[sid] = d
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, dark := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dark=%v", tc.name, dark), func(t *testing.T) {
+				a, sid, _ := newMobileIndicatorTestApp(tc.collapseLatest)
+				tester := ui.NewTester(func(c *ui.Context) {
+					bg := ui.Hex("#ffffff")
+					if dark {
+						bg = ui.Hex("#111113")
+					}
+					ui.Column(c).Fill().Background(bg).Children(func() {
+						s := a.session()
+						a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+					})
+				}, 390, 740)
+				tester.SetDark(dark)
+				tester.SetScale(scale)
+				tester.Frame()
+				tester.Advance(400 * time.Millisecond)
+
+				tc.setup(a, sid)
+				tester.Frame()
+				tester.Advance(600 * time.Millisecond)
+
+				beforeDots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 740, scale)
+				if len(beforeDots) != 1 {
+					t.Fatalf("expected 1 green dot before transition, got %+v", beforeDots)
+				}
+				startY := beforeDots[0].yCenter
+
+				tc.trigger(a, sid)
+				tester.Frame()
+
+				endY := startY
+				for f := 0; f <= 18; f++ {
+					if f > 0 {
+						tester.Advance(frameStep)
+					}
+					dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 740, scale)
+					if len(dots) != 1 {
+						t.Fatalf("frame %d (+%dms): expected exactly 1 green dot, got %d (%+v)", f, f*16, len(dots), dots)
+					}
+					if f == 0 && tc.minTravelY > 0 && math.Abs(float64(dots[0].yCenter-startY)) > 4.0 {
+						t.Fatalf("frame 0: tall glide jumped mid-air (startY=%.1f frame0Y=%.1f)", startY, dots[0].yCenter)
+					}
+					endY = dots[0].yCenter
+				}
+				if tc.minTravelY > 0 && endY-startY < tc.minTravelY {
+					t.Fatalf("expected glide travel >= %.1fpt, got %.1fpt", tc.minTravelY, endY-startY)
+				}
+			})
+		}
+	}
+}
+
+func TestMobileNarrowScreenDynamicTypePhaseLabelFit(t *testing.T) {
+	a, sid, _ := newMobileIndicatorTestApp(true)
+	d := a.model.Details[sid]
+	d.Sequence = 2
+	for i := 0; i < 12; i++ {
+		d.Items = append(d.Items, domain.Item{
+			ID: fmt.Sprintf("tool-%d", i), TurnID: "t1", Order: int64(2 + i), ActivityOrder: int64(2 + i),
+			Kind: "tool", Presentation: "command", Name: fmt.Sprintf("cmd %d", i), Status: "running",
+		})
+	}
+	d.History.Last = 13
+	a.model.Details[sid] = d
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 375, 640)
+	tester.SetScale(2)
+	tester.SetPreferences(ui.Preferences{TextScale: 1.6})
+	tester.Frame()
+	tester.Advance(600 * time.Millisecond)
+
+	// Under 375pt width + 1.6x Dynamic Type, L2 lossless compact label ("执行中")
+	// protects the dot, elapsed clock, and disclosure chevron from clipping.
+	if !tester.HasText("执行中") && !tester.HasText("正在执行命令") {
+		t.Fatalf("expected phase label visible under 1.6x Dynamic Type, got %v", tester.Texts())
+	}
+	dots := detectMobileGreenDots2D(tester.Image(), 0, 375, 0, 640, 2)
+	if len(dots) != 1 {
+		t.Fatalf("expected 1 visible green dot at 375pt + 1.6x Dynamic Type, got %d (%+v)", len(dots), dots)
+	}
+}
+
+func TestMobileLongToolGroupFastPathCachesDisplayRowsDuringDisclosure(t *testing.T) {
+	a, sid, _ := newMobileIndicatorTestApp(true)
+	d := a.model.Details[sid]
+	d.Sequence = 2
+	for i := 0; i < 60; i++ {
+		d.Items = append(d.Items, domain.Item{
+			ID: fmt.Sprintf("tool-%d", i), TurnID: "t1", Order: int64(2 + i), ActivityOrder: int64(2 + i),
+			Kind: "tool", Presentation: "files", Name: fmt.Sprintf("读取 pkg%d/handler.go", i), Status: "running",
+		})
+	}
+	d.History.Last = 61
+	a.model.Details[sid] = d
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
+			s := a.session()
+			a.renderTranscript(c, nil, s, a.model.Details[s.ID], true, nil, nil, nil, ui.Element{}, firstSubmissionView{})
+		})
+	}, 390, 640)
+	tester.SetScale(2)
+	tester.Frame()
+	tester.Advance(500 * time.Millisecond)
+
+	headRect, ok := tester.Find("60 次工具调用")
+	if !ok {
+		t.Fatalf("missing 60 次工具调用 heading")
+	}
+	tester.ClickAt(headRect.X+20, headRect.Y+headRect.H/2)
+	tester.Frame()
+
+	tl := a.toolTimeline(a.session())
+	if !tl.motionDisplayValid {
+		t.Fatalf("expected motionDisplayValid fast path active during 60-tool disclosure")
+	}
+	firstSlicePtr := &tl.motionDisplay[0]
+	for f := 1; f <= 6; f++ {
+		tester.Advance(time.Second / 60)
+		if tl.motionDisplayValid && &tl.motionDisplay[0] != firstSlicePtr {
+			t.Fatalf("frame %d: motionDisplay was reallocated instead of updated in place", f)
+		}
+		dots := detectMobileGreenDots2D(tester.Image(), 0, 390, 0, 640, 2)
+		if len(dots) != 1 {
+			t.Fatalf("frame %d: expected 1 green dot during 60-tool expand, got %d", f, len(dots))
+		}
+	}
+}
