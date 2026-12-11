@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.20.4] - 2026-12-11
+
+[源码](https://github.com/senshinya/shioji/tree/v0.20.4) · [与上一正式版 v0.20.3 比较](https://github.com/senshinya/shioji/compare/v0.20.3...v0.20.4)
+
+### Fixed
+
+- 加快 macOS、iPhone 和 iPad 的 Artideck 安装状态检测。检测失败时保留已知状态并提供重试入口，避免误报为未安装。
+- macOS 的 Artideck 检查器在已有产物或 Hub 正在运行时直接显示产物，省去额外的安装检测。
+- 为远程 Artideck 检测和配置保存留出所需时间，并让远程连接准确报告超时。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发，构建号为 87。要使用更快的状态检测，请更新所属设备的执行服务。本版沿用协议 2.74 和 schema 19。
+
 ## [0.20.3] - 2026-12-11
 
 [源码](https://github.com/senshinya/shioji/tree/v0.20.3) · [与上一正式版 v0.20.2 比较](https://github.com/senshinya/shioji/compare/v0.20.2...v0.20.3)
