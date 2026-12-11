@@ -185,7 +185,7 @@ func (s *Store) completeInput(id string, outcome domain.Delivery, message, turn 
 			return err
 		}
 	}
-	if item.Kind == "user" {
+	if item.Kind == "user" || domain.ContinuationMarker(item) {
 		if turn != "" {
 			item.TurnID = turn
 		}
@@ -204,7 +204,7 @@ func saveInputStatus(tx *sql.Tx, session, id, turn, status string) error {
 	if err != nil {
 		return err
 	}
-	if item.Kind != "user" || item.Status == status && (turn == "" || item.TurnID == turn) {
+	if item.Kind != "user" && !domain.ContinuationMarker(item) || item.Status == status && (turn == "" || item.TurnID == turn) {
 		return nil
 	}
 	if turn != "" {

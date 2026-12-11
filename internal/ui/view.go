@@ -1790,6 +1790,17 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 	v.anchorSentMessage(c, state, rows)
 	v.positionFind(c, state, rows)
 	v.applyPendingToolReveal(c, state, rows)
+	tailRevealing := func(from int) bool {
+		if v.reduceMotion || from < 0 || from >= len(rows) {
+			return false
+		}
+		for k := from; k < len(rows); k++ {
+			if rows[k].opacity >= 1 || rows[k].restarting || v.historySuffixRow(rows[k]) {
+				return false
+			}
+		}
+		return true
+	}
 	rowBounds := map[string]n.Rect{}
 	history := n.List(c.Key("history:"+viewKey), state, historyEndRow+1, func(row int) {
 		if row == 0 {
@@ -1864,6 +1875,9 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			next := rows[row]
 			if next.footer != "" || next.restarting || next.preparing != "" || next.group != "" || next.item.Kind == "request" || next.item.Presentation == "compaction" || domain.ReasoningSummary(next.item) {
 				bottom = v.bodyMetadataGap()
+			} else if !v.reduceMotion && next.opacity < 1 && !v.historySuffixRow(next) &&
+				row+1 < len(rows) && (rows[row+1].footer != "" || rows[row+1].restarting || rows[row+1].preparing != "") {
+				bottom = 8 + (v.bodyMetadataGap()-8)*(1-next.opacity)
 			}
 		}
 		// Waiting is the first output slot. Keep the same user-to-output gap
@@ -1876,11 +1890,25 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		}
 		if entry.footer != "" && row < len(rows) && domain.ContinuationPresentation(rows[row].item.Presentation) {
 			bottom = 8
+			if tailRevealing(row) && entry.opacity > rows[row].opacity {
+				bottom = 8 + 24*(1-rows[row].opacity)
+			}
 		}
 		// A standalone compaction at the end of the transcript has no reply footer to
 		// provide reading clearance above the dock.
 		if row == len(rows) && item.Presentation == "compaction" && entry.toolParent == "" && !entry.toolTitle {
 			bottom = 32
+		}
+		// When a trailing row's 32 DIP dock clearance compresses to 8 DIP because
+		// a new tail row (such as a delegation report, continuation marker, or
+		// turn footer) begins revealing below it, hand off that 24 DIP on the
+		// arriving row's reveal clock so the transcript never jerks upward first.
+		if bottom == 8 && row < len(rows) && entry.toolParent == "" && !hasToolBody && entry.footer == "" && !entry.restarting && entry.preparing == "" &&
+			item.Kind != "user" && item.Kind != "command" && tailRevealing(row) && entry.opacity > rows[row].opacity {
+			_, hasTurn := turns[item.TurnID]
+			if (i >= 0 && !hasTurn) || domain.ContinuationMarker(item) || (item.Presentation == "compaction" && !entry.toolTitle) {
+				bottom = 8 + 24*(1-rows[row].opacity)
+			}
 		}
 		// Inline and trailing live status use the same 24 DIP reading slot.
 		// Keep its extra clearance on the disclosure clock.

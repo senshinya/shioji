@@ -321,7 +321,8 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 	} else {
 		v.indicatorState.PrevOwner = conversationui.IndicatorOwner{Kind: conversationui.IndicatorOwnerTurnFooter, Key: "turn-footer:" + turn.ID}
 	}
-	if p.handoff == nil && previousGroup != "" && previousTurn == turn.ID && row.item.Kind == "assistant" {
+	if p.handoff == nil && previousGroup != "" && previousTurn == turn.ID &&
+		(row.item.Kind == "assistant" || row.item.Kind == "delegation_group" || row.item.Kind == "delegation_batch_report") {
 		fadeAt := c.Now()
 		// The outgoing group keeps the words it actually presented. The new
 		// footer can resolve its own phase without retargeting that snapshot.

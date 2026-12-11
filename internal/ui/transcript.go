@@ -791,6 +791,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 				// abruptly collapsing the transcript mid-turn.
 				newBoundary = false
 			}
+			if next.Kind == "delegation_batch_report" && activeTurn != "" && item.TurnID == activeTurn {
+				// Coalesced reports arriving while the parent turn is still active
+				// must not force-collapse its live tool group mid-turn.
+				newBoundary = false
+			}
 			if item.TurnID != "" && next.TurnID == item.TurnID && next.Kind == "user" && !acceptedReplyInput(next) {
 				// Wait for confirmation before recording a prose boundary so a
 				// rejected dispatching steer cannot lock the open group.

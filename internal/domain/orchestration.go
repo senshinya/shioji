@@ -132,6 +132,17 @@ type DelegationWatch struct {
 	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
+// OrchestrationWakeupOperationPrefix identifies worker-synthesized parent
+// auto-continuation submissions triggered after delegated children settle.
+const OrchestrationWakeupOperationPrefix = "orch-wakeup-"
+
+// IsOrchestrationWakeupQueueItem reports whether a queued entry is an internal
+// orchestration auto-continue wakeup rather than a user-authored queued prompt.
+func IsOrchestrationWakeupQueueItem(item QueueItem) bool {
+	return strings.HasPrefix(item.ID, OrchestrationWakeupOperationPrefix) ||
+		strings.HasPrefix(item.Input.OperationID, OrchestrationWakeupOperationPrefix)
+}
+
 // DelegationGroup renders a compact parent transcript card for dispatched children.
 type DelegationGroup struct {
 	Children []DelegatedChild `json:"children"`

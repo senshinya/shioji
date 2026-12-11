@@ -462,6 +462,18 @@ func (v *View) adoptSendFooter(rows []transcriptRow, turnID, key string) bool {
 				v.toolArrivals.footerKeys = map[string]string{}
 			}
 			v.toolArrivals.footerKeys[turnID] = key
+			// If the preceding continuation marker is still mid-reveal, keep the
+			// adopted footer on that same reveal clock instead of snapping to 1.
+			if i > 0 && domain.ContinuationMarker(rows[i-1].item) && rows[i-1].opacity < 1 {
+				if opID, ok := strings.CutPrefix(key, "home-send-status:"); ok && rows[i-1].key == "input:"+opID {
+					if m := v.toolArrivals.motions[rows[i-1].key]; m != nil {
+						cp := *m
+						v.toolArrivals.motions[row.key] = &cp
+					}
+					rows[i].opacity = rows[i-1].opacity
+					return true
+				}
+			}
 			// The pending status already occupied this output slot.
 			rows[i].opacity = 1
 			delete(v.toolArrivals.motions, row.key)
@@ -518,7 +530,8 @@ func (v *View) startingSessionStatusRows(rows []transcriptRow, detail domain.Ses
 		return rows
 	}
 	last := rows[len(rows)-1]
-	if last.footer != "" || last.preparing != "" || last.restarting || last.item.Kind != "user" || last.item.Status == "failed" {
+	isContinuation := domain.ContinuationMarker(last.item)
+	if last.footer != "" || last.preparing != "" || last.restarting || (last.item.Kind != "user" && !isContinuation) || last.item.Status == "failed" {
 		return rows
 	}
 	for _, req := range detail.Requests {
@@ -546,7 +559,7 @@ func (v *View) startingSessionStatusRows(rows []transcriptRow, detail domain.Ses
 	label := "正在准备会话"
 	if len(detail.Turns) > 0 {
 		label = "正在发送"
-		if last.item.Status == "sent" {
+		if last.item.Status == "sent" || isContinuation {
 			label = "正在准备"
 		}
 	}
@@ -563,7 +576,11 @@ func (v *View) startingSessionStatusRows(rows []transcriptRow, detail domain.Ses
 	if v.toolArrivals != nil {
 		v.toolArrivals.startingStatusKey = key
 	}
-	return append(rows, transcriptRow{key: key, preparing: label, end: -1, opacity: 1})
+	opacity := float32(1)
+	if isContinuation && last.opacity < 1 {
+		opacity = last.opacity
+	}
+	return append(rows, transcriptRow{key: key, preparing: label, end: -1, opacity: opacity})
 }
 
 func (h *homeSendPresentation) pendingLabel() string {

@@ -30,6 +30,9 @@ func (a *mobileApp) queue(c *ui.Context, parent *mygo.Window, session domain.Ses
 	p := palette(c)
 	sid := session.ID
 	workerQueue := a.model.Details[sid].Queue
+	if slices.ContainsFunc(workerQueue.Items, domain.IsOrchestrationWakeupQueueItem) {
+		workerQueue.Items = slices.DeleteFunc(slices.Clone(workerQueue.Items), domain.IsOrchestrationWakeupQueueItem)
+	}
 	motion := &editor.queueMotion
 	a.queueEditRecovery(c, parent, editor, req, workerQueue)
 	arriving := motion.syncArrivals(c, a.model, workerQueue)

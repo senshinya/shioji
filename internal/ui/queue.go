@@ -288,6 +288,9 @@ func (v *View) queueDisclosure(c *n.Context, t *n.Theme) {
 	m := v.Model
 	sid := m.SessionID
 	q := m.Queue()
+	if slices.ContainsFunc(q.Items, domain.IsOrchestrationWakeupQueueItem) {
+		q.Items = slices.DeleteFunc(slices.Clone(q.Items), domain.IsOrchestrationWakeupQueueItem)
+	}
 	edit := m.ActiveQueueEdit(sid)
 	pending := v.pendingQueueCommand(sid)
 	workerQueue := q
