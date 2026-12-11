@@ -714,9 +714,9 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 	}
 
 	rawItems := detail.Items
-	orderedItems := withOrderedGoalContinuationItems(rawItems)
+	orderedItems, absorbedReports := conversationui.MergeDelegationBatchReports(withOrderedGoalContinuationItems(rawItems))
 	detail.Items = orderedItems
-	rows := v.transcriptRows(orderedItems)
+	rows := v.transcriptRows(orderedItems, absorbedReports)
 	rows = v.contextRows(rows)
 	v.syncRunningGroup(c, rows, detail)
 	rows = slices.DeleteFunc(rows, func(row transcriptRow) bool {

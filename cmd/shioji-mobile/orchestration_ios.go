@@ -7,8 +7,136 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
+
+func mobileDelegatedStateColor(p colors, state string) ui.Color {
+	switch state {
+	case domain.DelegatedStateRunning, domain.DelegatedStateStarting, domain.DelegatedStateCompleted, "interim", "progress":
+		return p.active
+	case domain.DelegatedStateApproval, domain.DelegatedStateWaiting, "blocked":
+		return p.warning
+	case domain.DelegatedStateFailed, domain.DelegatedStateCircuitBroken:
+		return p.danger
+	default:
+		return p.secondary
+	}
+}
+
+func (a *mobileApp) mobileResolveDelegatedChild(sid string, ev domain.DelegationReportEntry) (domain.DelegatedChild, bool) {
+	for _, ch := range a.model.DelegatedChildren(sid) {
+		if ch.SessionID == ev.ChildSessionID && (ev.DeviceID == "" || ch.DeviceID == ev.DeviceID) {
+			return ch, true
+		}
+	}
+	return domain.DelegatedChild{}, false
+}
+
+// mobileDelegationReportRow renders a coalesced delegation report (either merged
+// with its auto-continue marker or standalone for an interim milestone) as one
+// compact collapsible disclosure row, never flattening raw multi-line summaries
+// into the main mobile transcript.
+func (a *mobileApp) mobileDelegationReportRow(c *ui.Context, parent *mygo.Window, sid string, item domain.Item, wakesParent bool, list *ui.ListState, rowIndex int) {
+	rep := item.DelegationReport
+	if rep == nil || len(rep.Events) == 0 {
+		if wakesParent {
+			workContinuation(c, item.Name)
+		}
+		return
+	}
+	p := palette(c)
+	key := "delegation-report:" + sid + "/" + item.ID
+	collapsed := true
+	if v, ok := a.model.Collapsed[key]; ok {
+		collapsed = v
+	}
+	summary := conversationui.FormatDelegationReportSummary(rep, wakesParent, item.Name)
+	fullText := summary.FullText()
+	font := mobileStatusFont(c, captionTextSize)
+	lineHeight := mobileStatusLineHeight(font)
+	issueInk := p.secondary
+	switch summary.IssueTone {
+	case "danger":
+		issueInk = p.danger
+	case "warning":
+		issueInk = p.warning
+	}
+
+	ui.Column(c.Key("delegation-report:" + item.ID)).FillWidth().Gap(0).Children(func() {
+		targetAngle := float32(-90)
+		if !collapsed {
+			targetAngle = 0
+		}
+		var toggle ui.Element
+		toggle = mobileButton(c.Key("toggle"), fullText, func() {
+			if list != nil && !list.FollowingEnd() && toggle != nil {
+				list.KeepRowWithinContent(rowIndex, toggle.Bounds().Y-list.Bounds(c).Y)
+			}
+			a.model.Collapsed[key] = !collapsed
+		}).FillWidth().MinHeight(transcriptMetadataHeight).Justify(ui.Start).AlignItems(ui.Baseline).Gap(6)
+		angle := toggle.AnimateTo("chevron-angle", targetAngle, ui.Animation{Duration: mobileToolDisclosureDuration, Ease: ui.EaseOut})
+		ink := p.secondary
+		if !collapsed {
+			ink = p.ink
+		}
+		toggle.Children(func() {
+			transcriptSymbol(c, toolAgentsSymbol, fullText, font, 14, ink)
+			if summary.Issue == "" {
+				oneLine(c, summary.Prefix, captionTextSize, ink).Font(font.Family).FixedLineHeight(lineHeight).Shrink(1).PassThrough()
+			} else {
+				ui.RichText(c,
+					ui.Span{Text: summary.Prefix, Color: ink},
+					ui.Span{Text: summary.Issue, Color: issueInk},
+					ui.Span{Text: summary.Suffix, Color: ink},
+				).Font(font.Family).FontSize(font.Size).FixedLineHeight(lineHeight).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).PassThrough()
+			}
+			transcriptSymbol(c.Key("chev"), downSymbol, fullText, font, 12, p.secondary).Transform(ui.Rotation(angle))
+		})
+
+		bodyFrame := ui.Column(c.Key("body")).FillWidth().Clip()
+		conversationui.AnimatedContentHeight(c, bodyFrame, !collapsed, !collapsed, mobilePanelTransition.Duration, func() float32 {
+			rowFont := mobileStatusFont(c, controlTextSize)
+			rowLineHeight := mobileStatusLineHeight(rowFont)
+			ui.Column(c.Key("rail")).FillWidth().Padding(4, 0, 2, 22).Gap(2).Draw(func(painter *ui.Painter, r ui.Rect) {
+				if r.H > 6 {
+					painter.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 4, W: 1, H: r.H - 6}, p.line, 0)
+				}
+			}).Children(func() {
+				for i, ev := range rep.Events {
+					ev := ev
+					stateColor := mobileDelegatedStateColor(p, ev.State)
+					mobileButton(c.Key(fmt.Sprintf("ev-%d-%s", i, ev.ChildSessionID)), "查看受管子会话："+ev.Title, func() {
+						if ch, ok := a.mobileResolveDelegatedChild(sid, ev); ok {
+							a.openDelegatedChildDetail(parent, ch)
+						} else {
+							a.openActivity(parent, sid)
+						}
+					}).FillWidth().MinHeight(36).Padding(4, 6).Radius(7).AlignItems(ui.Baseline).Gap(7).Children(func() {
+						m := inlineGlyphReference(ev.Title, rowFont)
+						conversationui.IndicatorDot(
+							c,
+							rowFont,
+							conversationui.IndicatorMetrics{Ascent: m.ascent, Descent: m.descent, LineHeight: rowLineHeight},
+							6,
+							6,
+							m.center,
+							stateColor,
+							false,
+							time.Time{},
+							nil,
+							nil,
+						).PassThrough()
+						oneLine(c, ev.Title, controlTextSize, p.ink).FontWeight(500).FixedLineHeight(rowLineHeight).Grow(1).MinWidth(0).PassThrough()
+						oneLine(c, mobileDelegatedStateText(ev.State), captionTextSize, stateColor).FixedLineHeight(rowLineHeight).Shrink(0).PassThrough()
+						transcriptSymbol(c, rightSymbol, ev.Title, rowFont, 11, p.secondary)
+					})
+				}
+			})
+			return 0
+		})
+	})
+}
 
 func mobileDelegatedStateText(state string) string {
 	switch state {

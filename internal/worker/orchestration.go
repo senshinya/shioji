@@ -819,8 +819,17 @@ func (s *Server) flushDelegationBatch(parentID string, entries []domain.Delegati
 		_ = s.store.SettleDelegationWatches(parentID, settledIDs, "settled")
 	}
 
+	remaining, _ := s.store.ActiveWatchesForParent(parentID)
+	willWake := hasNonStopped && (len(remaining) == 0 || needsAttention)
+	if willWake {
+		if parent, err := s.store.SessionRecord(parentID); err != nil || parent.Archived || parent.ExecutionGuard != "" || parent.Status == domain.ExecutionInterrupted {
+			willWake = false
+		}
+	}
+
 	report := domain.DelegationBatchReport{
 		CoalesceWindowMS: windowMS,
+		WakesParent:      willWake,
 		Events:           entries,
 	}
 	var lines []string
@@ -842,13 +851,7 @@ func (s *Server) flushDelegationBatch(parentID string, entries []domain.Delegati
 		DelegationReport: &report,
 	})
 
-	if !hasNonStopped {
-		return
-	}
-	remaining, _ := s.store.ActiveWatchesForParent(parentID)
-	if len(remaining) > 0 && !needsAttention {
-		// Sibling children are still running normally; wait until they all settle
-		// so the parent wakes up once with the complete set of results.
+	if !willWake {
 		return
 	}
 	go s.wakeParentAfterDelegationBatch(parentID, entries, len(remaining))

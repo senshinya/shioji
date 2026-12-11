@@ -170,8 +170,7 @@ func TestOrchestrationTranscriptCardsAndInspectorRender(t *testing.T) {
 
 	for _, want := range []string{
 		"已委派 3 个受管子会话",
-		"已合批接收 1 个子会话汇报",
-		"24 项单测通过",
+		"子会话已完成 · 实现 JWT 刷新",
 		"受管编排子会话（3）",
 		"清理已完成 (1)",
 		"实现 JWT 刷新",
@@ -184,6 +183,9 @@ func TestOrchestrationTranscriptCardsAndInspectorRender(t *testing.T) {
 		if !tester.HasText(want) {
 			t.Fatalf("expected orchestration UI to render %q", want)
 		}
+	}
+	if tester.HasText("2000ms 合批窗口") || tester.HasText("24 项单测通过") {
+		t.Fatalf("compact Option A report must omit coalesce window jargon and inline summary prose")
 	}
 
 	// Switch to a delegated child session and verify the back-to-parent bar renders.

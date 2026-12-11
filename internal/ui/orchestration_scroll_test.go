@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image/png"
 	"net"
 	"os"
 	"path/filepath"
@@ -564,4 +565,407 @@ func (r *orchScrollStubRuntime) Submit(_ context.Context, sess domain.Session, _
 		_ = r.emit(domain.Event{SessionID: sess.ID, Type: "turn", Turn: &domain.Turn{ID: turnID, Status: domain.ExecutionCompleted, StartedAt: &now, CompletedAt: &end}})
 	}()
 	return turnID, nil
+}
+
+func TestDelegationReportOptionADisclosureAndInspectorFocus(t *testing.T) {
+	m, v, tester, order := makeOverflowingOrchestrationTranscript(domain.ExecutionCompleted)
+	defer v.CloseTransient()
+	now := time.Now()
+
+	children := []domain.DelegatedChild{
+		{
+			ID: "ch-1", ParentSessionID: "ses-parent", DeviceID: "dev-1", WorkspaceID: "ws-1",
+			SessionID: "ses-c1", Title: "审查认证链路与边界条件", HarnessID: "codex",
+			Branch: "worktree/auth-audit", State: domain.DelegatedStateCompleted, Phase: "已完成", StartedAt: now,
+		},
+		{
+			ID: "ch-2", ParentSessionID: "ses-parent", DeviceID: "dev-1", WorkspaceID: "ws-1",
+			SessionID: "ses-c2", Title: "构建 iOS 模拟器安装包", HarnessID: "codex",
+			Branch: "worktree/ios-build", State: domain.DelegatedStateFailed, Phase: "失败", StartedAt: now,
+		},
+	}
+
+	d := m.Details["ses-parent"]
+	d.DelegatedChildren = children
+	order++
+	d.Items = append(d.Items, domain.Item{
+		ID:     "delegation-report-optA",
+		Kind:   "delegation_batch_report",
+		Text:   "已合批接收 2 个子会话汇报：\n- 长段原始摘要不应当平铺",
+		Status: "completed",
+		Order:  order,
+		Final:  true,
+		DelegationReport: &domain.DelegationBatchReport{
+			CoalesceWindowMS: 2000,
+			Events: []domain.DelegationReportEntry{
+				{ChildSessionID: "ses-c1", DeviceID: "dev-1", Title: "审查认证链路与边界条件", Branch: "worktree/auth-audit", State: domain.DelegatedStateCompleted, Summary: "600字长汇总不直接展开"},
+				{ChildSessionID: "ses-c2", DeviceID: "dev-1", Title: "构建 iOS 模拟器安装包", Branch: "worktree/ios-build", State: domain.DelegatedStateFailed, Summary: "xcodebuild 退出码 65"},
+			},
+		},
+	})
+	order++
+	d.Items = append(d.Items, domain.Item{
+		ID:           "input:orch-wakeup-optA",
+		TurnID:       "turn-13",
+		Kind:         "activity",
+		Presentation: domain.WorkContinuationPresentation,
+		Name:         "受管子会话进展汇报，自动继续",
+		Status:       "sent",
+		Order:        order,
+		Final:        true,
+		SentAt:       &now,
+	})
+	d.Turns = append(d.Turns, domain.Turn{ID: "turn-13", Order: 13, Status: domain.ExecutionCompleted, StartedAt: &now, CompletedAt: &now})
+	order++
+	d.Items = append(d.Items, domain.Item{
+		ID: "a-13", TurnID: "turn-13", Kind: "assistant",
+		Text: "认证审查已完成，但构建子任务失败。", Order: order, Final: true,
+	})
+	d.History.Last = order
+	m.Sequence++
+	m.Details["ses-parent"] = d
+	tester.Frame()
+	for range 16 {
+		tester.Advance(16 * time.Millisecond)
+	}
+
+	// Default state: merged single line, no legacy jargon, no inline summary prose.
+	if !tester.HasText("2 个子会话回报（") || !tester.HasText("1 项失败") {
+		t.Fatalf("expected merged failure caption, got texts=%v", tester.Texts())
+	}
+	if tester.HasText("已合批接收") || tester.HasText("2000ms 合批窗口") || tester.HasText("600字长汇总不直接展开") {
+		t.Fatalf("legacy card copy or summary prose leaked into Option A row: %v", tester.Texts())
+	}
+	// Child list starts collapsed.
+	toggleBox, ok := tester.Find("2 个子会话回报（1 项失败），自动继续")
+	if !ok || toggleBox.H <= 0 || toggleBox.H > 26 {
+		t.Fatalf("expected compact single-line merged toggle, got ok=%v box=%+v", ok, toggleBox)
+	}
+
+	// Click toggle -> expands indented compact child list smoothly.
+	if err := tester.Click("2 个子会话回报（1 项失败），自动继续"); err != nil {
+		t.Fatalf("click merged toggle failed: %v", err)
+	}
+	for range 16 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	childBox, ok := tester.Find("查看受管子会话：审查认证链路与边界条件")
+	if !ok || childBox.H <= 0 {
+		t.Fatalf("expected expanded child row after clicking toggle, texts=%v", tester.Texts())
+	}
+
+	// Click child row -> opens right inspector on "子 Agent" and activates highlight.
+	if err := tester.Click("查看受管子会话：审查认证链路与边界条件"); err != nil {
+		t.Fatalf("click child row failed: %v", err)
+	}
+	for range 10 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if !m.Inspectors["ses-parent"] {
+		t.Fatalf("expected clicking child row to open right inspector")
+	}
+	if v.delegatedHighlight == nil || v.delegatedHighlight.ChildID != "ch-1" {
+		t.Fatalf("expected clicking child row to highlight ch-1, got %+v", v.delegatedHighlight)
+	}
+
+	// Click toggle again -> collapses smoothly back to single line.
+	if err := tester.Click("2 个子会话回报（1 项失败），自动继续"); err != nil {
+		t.Fatalf("second toggle click failed: %v", err)
+	}
+	for range 16 {
+		tester.Advance(16 * time.Millisecond)
+	}
+	if !v.activityCollapsed("delegation-report:ses-parent/input:orch-wakeup-optA") {
+		t.Fatalf("expected toggle click to collapse report disclosure")
+	}
+}
+
+// TestDelegationReportCompactRecording captures 60Hz native frames (to be
+// encoded at 15fps = exact 0.25x slow-motion) in light and dark themes showing:
+// 1. Live report arrival -> seamless in-place merge with auto-continue wakeup -> streaming reply (zero scroll bounce)
+// 2. Smooth expand -> click child row to open & double-flash inspector -> collapse & rapid reverse toggle
+// 3. Failure-bearing wave arriving as a single semantic-highlighted line and expanding cleanly.
+func TestDelegationReportCompactRecording(t *testing.T) {
+	outRoot := os.Getenv("SHIOJI_DELEGATION_REPORT_RECORDING")
+	if outRoot == "" {
+		t.Skip("set SHIOJI_DELEGATION_REPORT_RECORDING to capture 0.25x native frames")
+	}
+
+	writeFrame := func(dir string, idx int, tester *n.Tester) {
+		f, err := os.Create(filepath.Join(dir, fmt.Sprintf("frame-%04d.png", idx)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, tester.Image()); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+
+	for _, dark := range []bool{false, true} {
+		themeName := "light"
+		if dark {
+			themeName = "dark"
+		}
+		t.Run(themeName, func(t *testing.T) {
+			dir := filepath.Join(outRoot, themeName)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			m := app.NewModel()
+			m.FirstRun = false
+			m.Connected = true
+			m.ActiveConnection = "local"
+			m.Snapshot.DeviceID = "mac-studio"
+			m.Snapshot.Workspaces = []domain.Workspace{{ID: "ws-1", DeviceID: "mac-studio", Name: "shioji", Folders: []string{"/Users/dev/shioji"}}}
+			m.WorkspaceID = "ws-1"
+			m.SessionID = "ses-parent"
+			if dark {
+				m.Preferences.Appearance = "dark"
+			} else {
+				m.Preferences.Appearance = "light"
+			}
+			m.Snapshot.Sessions = []domain.Session{{ID: "ses-parent", WorkspaceID: "ws-1", Title: "重构认证与测试链路", HarnessID: "codex", Status: domain.ExecutionCompleted}}
+
+			now := time.Date(2026, 12, 11, 14, 0, 0, 0, time.UTC)
+			var items []domain.Item
+			var turns []domain.Turn
+			var order int64
+			for r := 1; r <= 8; r++ {
+				tid := fmt.Sprintf("turn-%d", r)
+				turns = append(turns, domain.Turn{ID: tid, Order: int64(r), Status: domain.ExecutionCompleted, StartedAt: &now, CompletedAt: &now})
+				order++
+				uText := fmt.Sprintf("第 %d 轮任务说明：检查并梳理对应模块边界。", r)
+				if r == 8 {
+					uText = "帮我并行审查认证链路并跑一遍回归测试，完成后直接给我结论。"
+				}
+				items = append(items, domain.Item{ID: fmt.Sprintf("u-%d", r), TurnID: tid, Kind: "user", Text: uText, Order: order, Final: true, Status: "sent", SentAt: &now})
+				order++
+				aText := fmt.Sprintf("第 %d 轮处理完成，核心改动已验证并通过相关检查。\n\n继续推进下一阶段任务。", r)
+				if r == 8 {
+					aText = "已派发 2 个受管子会话并行执行认证审查与回归测试，完成后会自动汇总结果。"
+				}
+				items = append(items, domain.Item{ID: fmt.Sprintf("a-%d", r), TurnID: tid, Kind: "assistant", Text: aText, Order: order, Final: true})
+			}
+
+			children := []domain.DelegatedChild{
+				{
+					ID: "ch-1", ParentSessionID: "ses-parent", DeviceID: "mac-studio", WorkspaceID: "ws-1",
+					SessionID: "ses-c1", Title: "审查认证链路与边界条件", HarnessID: "codex",
+					Branch: "worktree/auth-audit", State: domain.DelegatedStateCompleted, Phase: "已完成", StartedAt: now,
+				},
+				{
+					ID: "ch-2", ParentSessionID: "ses-parent", DeviceID: "mac-studio", WorkspaceID: "ws-1",
+					SessionID: "ses-c2", Title: "运行端到端回归测试", HarnessID: "codex",
+					State: domain.DelegatedStateCompleted, Phase: "已完成", StartedAt: now.Add(time.Second),
+				},
+			}
+
+			m.Details["ses-parent"] = domain.SessionDetail{
+				Session:           m.Snapshot.Sessions[0],
+				HistoryLoaded:     true,
+				History:           &domain.HistoryWindow{First: 1, Last: order},
+				DelegatedChildren: children,
+				Turns:             turns,
+				Items:             items,
+			}
+
+			v := New(m, nil, "")
+			defer v.CloseTransient()
+			tester := n.NewTester(macViewWithTrafficLights(v), 1280, 800)
+			tester.SetDark(dark)
+			tester.SetScale(1)
+			tester.Advance(500 * time.Millisecond)
+
+			const fps = 60
+			step := time.Second / fps
+			const totalFrames = 276 // 4.6s UI time -> 18.4s at 15fps (exact 0.25x)
+			var prevAnchorY float32
+			var prevReportY float32
+
+			for frame := 0; frame < totalFrames; frame++ {
+				switch frame {
+				case 20: // 0.33s: delegation_batch_report arrives (worker marks WakesParent=true)
+					d := m.Details["ses-parent"]
+					order++
+					d.Items = append(d.Items, domain.Item{
+						ID:     "delegation-report-rec-1",
+						Kind:   "delegation_batch_report",
+						Text:   "已合批接收 2 个子会话汇报",
+						Status: "completed",
+						Order:  order,
+						Final:  true,
+						DelegationReport: &domain.DelegationBatchReport{
+							CoalesceWindowMS: 2000,
+							WakesParent:      true,
+							Events: []domain.DelegationReportEntry{
+								{ChildSessionID: "ses-c1", DeviceID: "mac-studio", Title: "审查认证链路与边界条件", Branch: "worktree/auth-audit", State: domain.DelegatedStateCompleted, Summary: "已完成全部认证中间件与 Token 刷新路径的并发安全审查。"},
+								{ChildSessionID: "ses-c2", DeviceID: "mac-studio", Title: "运行端到端回归测试", State: domain.DelegatedStateCompleted, Summary: "执行 148 项回归用例全部通过。"},
+							},
+						},
+					})
+					d.History.Last = order
+					m.Sequence++
+					m.Details["ses-parent"] = d
+					tester.Frame()
+
+				case 28: // 0.47s: orch-wakeup-1 arrives -> seamlessly merges in-place with report!
+					d := m.Details["ses-parent"]
+					order++
+					d.Items = append(d.Items, domain.Item{
+						ID:           "input:orch-wakeup-rec-1",
+						Kind:         "activity",
+						Presentation: domain.WorkContinuationPresentation,
+						Name:         "全部受管子会话已完成，自动继续",
+						Status:       "dispatching",
+						Order:        order,
+						Final:        true,
+						SentAt:       &now,
+					})
+					d.Session.Status = domain.ExecutionStarting
+					d.History.Last = order
+					m.Sequence++
+					m.Details["ses-parent"] = d
+					tester.Frame()
+
+				case 42: // 0.70s: turn-9 starts & links TurnID onto wakeup
+					d := m.Details["ses-parent"]
+					d.Session.Status = domain.ExecutionRunning
+					d.Items[len(d.Items)-1].TurnID = "turn-9"
+					d.Items[len(d.Items)-1].Status = "sent"
+					d.Turns = append(d.Turns, domain.Turn{ID: "turn-9", Order: 9, Status: domain.ExecutionRunning, StartedAt: &now})
+					order++
+					d.Items = append(d.Items, domain.Item{
+						ID: "a-9", TurnID: "turn-9", Kind: "assistant",
+						Text: "两个子会话都已结束：认证链路的 2 处刷新竞态已修复并通过单测，", Order: order, Final: false,
+					})
+					d.History.Last = order
+					m.Sequence++
+					m.Details["ses-parent"] = d
+					tester.Frame()
+
+				case 58: // 0.97s: stream second half of reply
+					d := m.Details["ses-parent"]
+					d.Items[len(d.Items)-1].Text = "两个子会话都已结束：认证链路的 2 处刷新竞态已修复并通过单测，148 项回归测试全部绿灯。\n\n接下来直接整理变更说明并等待合并确认。"
+					m.Sequence++
+					m.Details["ses-parent"] = d
+					tester.Frame()
+
+				case 76: // 1.27s: turn-9 completes
+					d := m.Details["ses-parent"]
+					d.Items[len(d.Items)-1].Final = true
+					d.Turns[len(d.Turns)-1].Status = domain.ExecutionCompleted
+					end := now.Add(3600 * time.Millisecond)
+					d.Turns[len(d.Turns)-1].CompletedAt = &end
+					d.Session.Status = domain.ExecutionCompleted
+					m.Sequence++
+					m.Details["ses-parent"] = d
+					tester.Frame()
+
+				case 98: // 1.63s: click merged line to expand compact child list
+					if box, ok := tester.Find("2 个子会话已完成，自动继续"); ok {
+						tester.Move(box.X+28, box.Y+box.H/2)
+					}
+					_ = tester.Click("2 个子会话已完成，自动继续")
+
+				case 126: // 2.10s: hover & click first child row -> opens inspector & double-flashes
+					if box, ok := tester.Find("查看受管子会话：审查认证链路与边界条件"); ok {
+						tester.Move(box.X+32, box.Y+box.H/2)
+					}
+					_ = tester.Click("查看受管子会话：审查认证链路与边界条件")
+
+				case 172: // 2.87s: click merged line to start collapsing
+					_ = tester.Click("2 个子会话已完成，自动继续")
+
+				case 178: // 2.97s: rapid reverse toggle mid-collapse -> re-expands smoothly
+					_ = tester.Click("2 个子会话已完成，自动继续")
+
+				case 198: // 3.30s: collapse cleanly back to single line
+					_ = tester.Click("2 个子会话已完成，自动继续")
+
+				case 218: // 3.63s: second wave with a failure arrives -> semantic red highlight
+					d := m.Details["ses-parent"]
+					d.DelegatedChildren = append(d.DelegatedChildren, domain.DelegatedChild{
+						ID: "ch-3", ParentSessionID: "ses-parent", DeviceID: "mac-studio", WorkspaceID: "ws-1",
+						SessionID: "ses-c3", Title: "构建 iOS 模拟器安装包", HarnessID: "codex",
+						Branch: "worktree/ios-build", State: domain.DelegatedStateFailed, Phase: "失败", StartedAt: now.Add(4 * time.Second),
+					})
+					order++
+					d.Items = append(d.Items, domain.Item{
+						ID:     "delegation-report-rec-2",
+						Kind:   "delegation_batch_report",
+						Text:   "已合批接收 2 个子会话汇报",
+						Status: "completed",
+						Order:  order,
+						Final:  true,
+						DelegationReport: &domain.DelegationBatchReport{
+							CoalesceWindowMS: 2000,
+							WakesParent:      true,
+							Events: []domain.DelegationReportEntry{
+								{ChildSessionID: "ses-c1", DeviceID: "mac-studio", Title: "审查认证链路与边界条件", Branch: "worktree/auth-audit", State: domain.DelegatedStateCompleted},
+								{ChildSessionID: "ses-c3", DeviceID: "mac-studio", Title: "构建 iOS 模拟器安装包", Branch: "worktree/ios-build", State: domain.DelegatedStateFailed},
+							},
+						},
+					})
+					order++
+					d.Items = append(d.Items, domain.Item{
+						ID:           "input:orch-wakeup-rec-2",
+						TurnID:       "turn-10",
+						Kind:         "activity",
+						Presentation: domain.WorkContinuationPresentation,
+						Name:         "受管子会话进展汇报，自动继续",
+						Status:       "sent",
+						Order:        order,
+						Final:        true,
+						SentAt:       &now,
+					})
+					d.Turns = append(d.Turns, domain.Turn{ID: "turn-10", Order: 10, Status: domain.ExecutionCompleted, StartedAt: &now, CompletedAt: &now})
+					order++
+					d.Items = append(d.Items, domain.Item{
+						ID: "a-10", TurnID: "turn-10", Kind: "assistant",
+						Text: "构建子会话因缺少 iphoneos SDK 失败，可改派远程 Mac 或先合并认证修复。", Order: order, Final: true,
+					})
+					d.History.Last = order
+					m.Sequence++
+					m.Details["ses-parent"] = d
+					tester.Frame()
+
+				case 244: // 4.07s: expand failure wave row to inspect red status dot
+					_ = tester.Click("2 个子会话回报（1 项失败），自动继续")
+				}
+
+				// Verify zero backward jump and zero sudden vertical teleport across
+				// report arrival -> wakeup in-place merge -> turn start -> streaming.
+				if frame >= 18 && frame <= 90 {
+					if b, ok := v.historyRowBounds["turn-footer:turn-8"]; ok && b.H > 0 {
+						if prevAnchorY > 0 {
+							if b.Y > prevAnchorY+0.5 {
+								t.Fatalf("[%s frame=%d] anchor turn-footer:turn-8 jumped downward: %.2f -> %.2f", themeName, frame, prevAnchorY, b.Y)
+							}
+							if prevAnchorY-b.Y > 12 {
+								t.Fatalf("[%s frame=%d] anchor turn-footer:turn-8 teleported upward: %.2f -> %.2f (delta=%.2f)", themeName, frame, prevAnchorY, b.Y, prevAnchorY-b.Y)
+							}
+						}
+						prevAnchorY = b.Y
+					}
+					if box, ok := tester.Find("2 个子会话已完成，自动继续"); ok && box.H > 0 {
+						if prevReportY > 0 {
+							if box.Y > prevReportY+0.5 {
+								t.Fatalf("[%s frame=%d] merged report row jumped downward: %.2f -> %.2f", themeName, frame, prevReportY, box.Y)
+							}
+							if prevReportY-box.Y > 12 {
+								t.Fatalf("[%s frame=%d] merged report row teleported upward: %.2f -> %.2f (delta=%.2f)", themeName, frame, prevReportY, box.Y, prevReportY-box.Y)
+							}
+						}
+						prevReportY = box.Y
+					}
+				}
+
+				writeFrame(dir, frame, tester)
+				tester.Advance(step)
+			}
+		})
+	}
 }

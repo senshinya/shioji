@@ -1778,7 +1778,15 @@ func (a *mobileApp) renderTranscript(c *ui.Context, parent *mygo.Window, session
 					return
 				}
 				if item.Presentation == domain.WorkContinuationPresentation {
+					if item.DelegationReport != nil && len(item.DelegationReport.Events) > 0 {
+						a.mobileDelegationReportRow(row, parent, sid, item, true, state, index)
+						return
+					}
 					workContinuation(row, item.Name)
+					return
+				}
+				if item.DelegationReport != nil && len(item.DelegationReport.Events) > 0 {
+					a.mobileDelegationReportRow(row, parent, sid, item, false, state, index)
 					return
 				}
 				if item.Presentation == "compaction" {

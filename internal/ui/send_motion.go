@@ -462,6 +462,18 @@ func (v *View) adoptSendFooter(rows []transcriptRow, turnID, key string) bool {
 				v.toolArrivals.footerKeys = map[string]string{}
 			}
 			v.toolArrivals.footerKeys[turnID] = key
+			// If the preparing status row itself is still mid-reveal (for example when
+			// an auto-continue wakeup merged onto an already-visible batch report),
+			// keep the adopted footer on that same reveal clock instead of snapping.
+			if m := v.toolArrivals.motions[key]; m != nil && !v.reduceMotion {
+				cp := *m
+				if p, active := cp.sample(v.frameTime); active {
+					v.toolArrivals.motions[row.key] = &cp
+					v.toolsAnimating = true
+					rows[i].opacity = p
+					return true
+				}
+			}
 			// If the preceding continuation marker is still mid-reveal, keep the
 			// adopted footer on that same reveal clock instead of snapping to 1.
 			if i > 0 && domain.ContinuationMarker(rows[i-1].item) && rows[i-1].opacity < 1 {
@@ -577,8 +589,21 @@ func (v *View) startingSessionStatusRows(rows []transcriptRow, detail domain.Ses
 		v.toolArrivals.startingStatusKey = key
 	}
 	opacity := float32(1)
-	if isContinuation && last.opacity < 1 {
-		opacity = last.opacity
+	if isContinuation && !v.reduceMotion && v.toolArrivals != nil {
+		if v.toolArrivals.seen != nil {
+			if !v.toolArrivals.seen[key] && v.toolArrivals.motions[key] == nil {
+				v.toolArrivals.motions[key] = &toolDisclosureMotion{to: 1, start: v.frameTime, duration: 200 * time.Millisecond}
+			}
+			v.toolArrivals.seen[key] = true
+		}
+		if motion := v.toolArrivals.motions[key]; motion != nil {
+			if p, active := motion.sample(v.frameTime); active {
+				v.toolsAnimating = true
+				opacity = p
+			} else {
+				delete(v.toolArrivals.motions, key)
+			}
+		}
 	}
 	return append(rows, transcriptRow{key: key, preparing: label, end: -1, opacity: opacity})
 }

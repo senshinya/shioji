@@ -184,6 +184,10 @@ func (v *View) activityCollapsed(key string) bool {
 
 func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleInfo *conversationui.ToolTitleInfo, transcriptAnchor ...bool) {
 	if domain.ContinuationPresentation(item.Presentation) {
+		if item.DelegationReport != nil && len(item.DelegationReport.Events) > 0 {
+			v.delegationReportDisclosure(c, t, item, true, transcriptAnchor...)
+			return
+		}
 		icon := transcriptGoalIcon
 		label := item.Name
 		if item.Presentation == domain.WorkContinuationPresentation {
@@ -220,7 +224,7 @@ func (v *View) activityItemWithTitle(c *n.Context, t *n.Theme, item domain.Item,
 		return
 	}
 	if item.DelegationReport != nil {
-		v.delegationBatchReportCard(c, t, item)
+		v.delegationReportDisclosure(c, t, item, domain.ContinuationMarker(item), transcriptAnchor...)
 		return
 	}
 	if item.Kind == "activity" && item.Presentation == "agents" {

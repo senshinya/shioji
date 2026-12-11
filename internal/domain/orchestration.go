@@ -168,6 +168,7 @@ type DelegationReportEntry struct {
 // the 2s quiet / 8s max coalescing window (never smuggled inside XML prose).
 type DelegationBatchReport struct {
 	CoalesceWindowMS int                     `json:"coalesceWindowMs"`
+	WakesParent      bool                    `json:"wakesParent,omitempty"`
 	Events           []DelegationReportEntry `json:"events"`
 }
 

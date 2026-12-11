@@ -487,6 +487,32 @@ func TestWorkContinuationPrecedesCompactionAndStaysVisible(t *testing.T) {
 	}
 }
 
+func TestConversationItemsMergesDelegationBatchReportIntoContinuation(t *testing.T) {
+	rep := &domain.DelegationBatchReport{
+		CoalesceWindowMS: 2000,
+		Events: []domain.DelegationReportEntry{
+			{ChildSessionID: "c1", Title: "审查认证", State: domain.DelegatedStateCompleted, Summary: "长摘要不平铺"},
+			{ChildSessionID: "c2", Title: "回归测试", State: domain.DelegatedStateFailed, Summary: "退出码 1"},
+		},
+	}
+	detail := domain.SessionDetail{
+		Items: []domain.Item{
+			{ID: "u1", Kind: "user", Text: "并行检查", Final: true},
+			{ID: "grp-1", Kind: "delegation_group", DelegationGroup: &domain.DelegationGroup{}},
+			{ID: "rep-1", Kind: "delegation_batch_report", Text: "已合批接收 2 个子会话汇报：\n- ...", DelegationReport: rep, Final: true},
+			{ID: "input:orch-wakeup-1", Kind: "activity", Presentation: domain.WorkContinuationPresentation, Name: "受管子会话进展汇报，自动继续", Final: true},
+			{ID: "a1", Kind: "assistant", Text: "已汇总结果。", Final: true},
+		},
+	}
+	items := ConversationItems(detail)
+	if len(items) != 3 {
+		t.Fatalf("expected delegation_group hidden and batch report merged into continuation (3 items), got %d: %+v", len(items), items)
+	}
+	if items[1].ID != "input:orch-wakeup-1" || items[1].DelegationReport == nil || len(items[1].DelegationReport.Events) != 2 {
+		t.Fatalf("expected merged continuation item to carry structured DelegationReport, got %+v", items[1])
+	}
+}
+
 func TestWorkTranscriptRowsAndGroupsMatchSessionToolGrouping(t *testing.T) {
 	var timeline ToolTimeline
 	items := []domain.Item{

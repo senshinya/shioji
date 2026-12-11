@@ -58,6 +58,7 @@ type toolArrivalState struct {
 	keepStatus        map[string]bool   // Newly arriving expanded groups that directly inherit the live footer slot.
 	footerKeys        map[string]string // Restart waiting rows retain their native animation state.
 	groupKeys         map[string]string // Tool groups merged from a leading reasoning summary keep its row key.
+	reportKeys        map[string]string // Continuation rows merged from an arriving batch report keep its row key.
 	morphs            map[string]*toolGroupMorph
 	footerHandoffs    map[string]*indicatorHandoff // Same-slot live replacements crossfading in place via indicator_motion.go.
 	standalone        map[string]standaloneReasoningSnapshot
@@ -386,8 +387,13 @@ func withToolUserGaps(rows []transcriptRow) []transcriptRow {
 // Project groups into the outer virtual list so expanded tool history still
 // unmounts normally. A same-turn user insertion preserves the preceding
 // group's disclosure when it becomes a separate reading block.
-func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
-	items = withOrderedGoalContinuationItems(items)
+func (v *View) transcriptRows(items []domain.Item, absorbedReports ...map[string]string) []transcriptRow {
+	var absorbed map[string]string
+	if len(absorbedReports) > 0 {
+		absorbed = absorbedReports[0]
+	} else {
+		items, absorbed = conversationui.MergeDelegationBatchReports(withOrderedGoalContinuationItems(items))
+	}
 	receipts := requestReceipts(v.Model.Details[v.Model.SessionID].Requests)
 	baseline := v.historyBaseline
 	defer func() { v.historyBaseline = false }()
@@ -455,6 +461,9 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		return 1
 	}
 	defer func() {
+		if arrivals.startingStatusKey != "" {
+			seen[arrivals.startingStatusKey] = true
+		}
 		arrivals.nextSeen = arrivals.seen
 		arrivals.seen = seen
 		arrivals.standalone = nextStandalone
@@ -471,6 +480,11 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 		for key := range arrivals.groupKeys {
 			if !seen[key] {
 				delete(arrivals.groupKeys, key)
+			}
+		}
+		for key := range arrivals.reportKeys {
+			if !seen[key] {
+				delete(arrivals.reportKeys, key)
 			}
 		}
 		for key, morph := range arrivals.morphs {
@@ -674,6 +688,23 @@ func (v *View) transcriptRows(items []domain.Item) []transcriptRow {
 			progress := float32(1)
 			if item.Kind == "user" {
 				seen[item.ID] = true
+			}
+			if prevID := absorbed[item.ID]; prevID != "" && arrivals.seen != nil && arrivals.seen[prevID] && !arrivals.seen[item.ID] {
+				arrivals.seen[item.ID] = true
+				if arrivals.reportKeys == nil {
+					arrivals.reportKeys = map[string]string{}
+				}
+				arrivals.reportKeys[item.ID] = prevID
+				if motion := arrivals.motions[prevID]; motion != nil && arrivals.motions[item.ID] == nil {
+					arrivals.motions[item.ID] = motion
+					delete(arrivals.motions, prevID)
+				}
+				oldDiscKey := "delegation-report:" + v.Model.SessionID + "/" + prevID
+				newDiscKey := "delegation-report:" + v.Model.SessionID + "/" + item.ID
+				if collapsed, ok := v.Model.Collapsed[oldDiscKey]; ok {
+					v.Model.Collapsed[newDiscKey] = collapsed
+					delete(v.Model.Collapsed, oldDiscKey)
+				}
 			}
 			liveStandaloneCompaction := domain.ContextCompaction(item) && !item.Final && item.WorkID == "" &&
 				liveCompactionID == item.ID && item.TurnID == activeTurn && nextContent[i+1] == len(items) && latestTool < i

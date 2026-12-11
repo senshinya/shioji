@@ -9,6 +9,7 @@ import (
 
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -394,31 +395,120 @@ func (v *View) delegationGroupCard(c *n.Context, t *n.Theme, item domain.Item) {
 	})
 }
 
-// delegationBatchReportCard renders a 2s/8s coalesced DelegationBatchReport
-// structured item with unified transcript card geometry and first-line dot alignment.
-func (v *View) delegationBatchReportCard(c *n.Context, t *n.Theme, item domain.Item) {
+func (v *View) resolveDelegatedChild(ev domain.DelegationReportEntry) domain.DelegatedChild {
+	for _, ch := range v.Model.DelegatedChildren(v.Model.SessionID) {
+		if ch.SessionID == ev.ChildSessionID && (ev.DeviceID == "" || ch.DeviceID == ev.DeviceID) {
+			return ch
+		}
+	}
+	return domain.DelegatedChild{
+		ParentSessionID: v.Model.SessionID,
+		DeviceID:        ev.DeviceID,
+		DeviceName:      ev.DeviceName,
+		Remote:          ev.Remote,
+		SessionID:       ev.ChildSessionID,
+		Title:           ev.Title,
+		HarnessID:       ev.HarnessID,
+		Branch:          ev.Branch,
+		State:           ev.State,
+	}
+}
+
+// delegationReportDisclosure renders a coalesced delegation report (either merged
+// with its auto-continue marker or standalone for an interim milestone) as one
+// compact, borderless 20 DIP disclosure line. Expanding reveals a lightweight
+// indented child-status timeline without repeating long summary paragraphs.
+func (v *View) delegationReportDisclosure(c *n.Context, t *n.Theme, item domain.Item, wakesParent bool, transcriptAnchor ...bool) {
 	rep := item.DelegationReport
 	if rep == nil || len(rep.Events) == 0 {
 		return
 	}
-	bodyFont := n.Font{Family: t.Font, Size: 12}
-	n.Column(c.Key("delegation-report:"+item.ID)).FillWidth().Radius(requestRadius).Background(raised(t)).Border(1, t.Border).Padding(10, 12).Gap(8).
-		Children(func() {
-		n.Row(c.Key("head")).FillWidth().AlignItems(n.Center).Justify(n.SpaceBetween).Children(func() {
-			n.Text(c, fmt.Sprintf("已合批接收 %d 个子会话汇报", len(rep.Events))).FontSize(12).FontWeight(500).FixedLineHeight(18).TextColor(t.Text)
-			n.Text(c, fmt.Sprintf("%dms 合批窗口", rep.CoalesceWindowMS)).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted)
-		})
-		for i, ev := range rep.Events {
-			n.Row(c.Key(fmt.Sprintf("ev-%d-%s", i, ev.ChildSessionID))).FillWidth().Gap(8).AlignItems(n.Start).Children(func() {
-				statusDot(c, ev.Title, bodyFont, delegatedStatusColor(t, ev.State), false)
-				label := ev.Title
-				if ev.Summary != "" {
-					label += " — " + ev.Summary
-				}
-				n.Text(c, label).FontSize(12).FixedLineHeight(18).TextColor(t.Text).Grow(1).MinWidth(0)
-				n.Text(c, delegatedStateLabel(ev.State)).FontSize(11).FixedLineHeight(18).TextColor(delegatedStatusColor(t, ev.State)).Shrink(0)
-			})
+	key := "delegation-report:" + v.Model.SessionID + "/" + item.ID
+	collapsed := v.activityCollapsed(key)
+	summary := conversationui.FormatDelegationReportSummary(rep, wakesParent, item.Name)
+	fullText := summary.FullText()
+	font := n.Font{Family: t.Font, Size: transcriptCaptionSize, Weight: 400}
+
+	elemID := item.ID
+	if v.toolArrivals != nil && v.toolArrivals.reportKeys[item.ID] != "" {
+		elemID = v.toolArrivals.reportKeys[item.ID]
+	}
+	n.Column(c.Key("delegation-report:" + elemID)).FillWidth().Gap(0).Children(func() {
+		heading := n.ButtonBase(c.Key("toggle")).FillWidth().Justify(n.Start).Cursor(n.CursorPointer).Label(fullText)
+		ink := t.TextMuted
+		if heading.Hovered() || !collapsed {
+			ink = t.Text.Alpha(.84)
 		}
+		issueInk := ink
+		switch summary.IssueTone {
+		case "danger":
+			issueInk = t.Danger
+		case "warning":
+			issueInk = t.Warning
+		}
+		angle := float32(-90)
+		if !collapsed {
+			angle = 0
+		}
+		heading.Children(func() {
+			n.Row(c).Gap(5).AlignItems(n.Baseline).Children(func() {
+				transcriptSymbol(c, transcriptAgentIcon, fullText, font, ink)
+				if summary.Issue == "" {
+					n.Text(c, summary.Prefix).FontSize(font.Size).FixedLineHeight(20).SingleLine().Ellipsis("…").TextColor(ink).
+						ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+				} else {
+					n.RichText(c,
+						n.Span{Text: summary.Prefix, Color: ink},
+						n.Span{Text: summary.Issue, Color: issueInk},
+						n.Span{Text: summary.Suffix, Color: ink},
+					).Font(font.Family).FontSize(font.Size).FixedLineHeight(20).SingleLine().Ellipsis("…").
+						ContentTransition(n.ContentTransition{Animation: animationPointer(c, 180*time.Millisecond)})
+				}
+				inlineSymbol(c.Key("chev"), transcriptChevron, fullText, font, 12, subtle(t), angle).
+					Transition(n.ElementTransition{Position: !c.Preferences().ReduceMotion, Duration: 180 * time.Millisecond, Ease: n.EaseOut})
+			})
+		})
+		if heading.Clicked() {
+			if list := v.lists[v.Model.SessionID]; list != nil && !list.FollowingEnd() && (len(transcriptAnchor) == 0 || transcriptAnchor[0]) {
+				list.KeepRowWithinContent(v.currentTranscriptRow, heading.Bounds().Y-list.Bounds(c).Y)
+			}
+			collapsed = !collapsed
+			v.Model.Collapsed[key] = collapsed
+		}
+
+		bodyFrame := n.Column(c.Key("body")).FillWidth().Clip()
+		v.transcriptContentHeight(c, bodyFrame, !collapsed, !collapsed, 180*time.Millisecond, func() float32 {
+			railX := float32(transcriptGlyphSlot)/2 - 0.5
+			n.Column(c.Key("rail")).FillWidth().Padding(4, 0, 2, transcriptGlyphSlot+6).Gap(2).Draw(func(p *n.Painter, r n.Rect) {
+				if r.H > 6 {
+					p.Fill(n.Rect{X: r.X + railX, Y: r.Y + 4, W: 1, H: r.H - 6}, t.Border, 0)
+				}
+			}).Children(func() {
+				rowFont := n.Font{Family: t.Font, Size: 12, Weight: 500}
+				for i, ev := range rep.Events {
+					ev := ev
+					row := n.Row(c.Key(fmt.Sprintf("ev-%d-%s", i, ev.ChildSessionID))).FillWidth().Padding(3, 6).Radius(5).Gap(7).AlignItems(n.Baseline).Cursor(n.CursorPointer).Label("查看受管子会话：" + ev.Title)
+					bg := n.Transparent
+					if row.Hovered() {
+						bg = t.SurfaceHover
+					}
+					row.Background(row.AnimateColor("ev-hover", bg, motionAnimation(c, 120*time.Millisecond)))
+					row.Children(func() {
+						statusDot(c, ev.Title, rowFont, delegatedStatusColor(t, ev.State), false)
+						n.Text(c, ev.Title).FontSize(12).FontWeight(500).FixedLineHeight(20).TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+						if ev.Branch != "" {
+							n.Text(c, ev.Branch).Font("Menlo").FontSize(11).FixedLineHeight(20).TextColor(subtle(t)).SingleLine().Ellipsis("…").MaxWidth(160).Shrink(1)
+						}
+						n.Text(c, delegatedStateLabel(ev.State)).FontSize(11).FixedLineHeight(20).TextColor(delegatedStatusColor(t, ev.State)).Shrink(0)
+						inlineSymbol(c.Key("go"), transcriptChevron, ev.Title, rowFont, 11, subtle(t), -90)
+					})
+					if row.Clicked() {
+						v.focusDelegatedChildInInspector(c, v.resolveDelegatedChild(ev))
+					}
+				}
+			})
+			return 0
+		})
 	})
 }
 

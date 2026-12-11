@@ -1777,6 +1777,8 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 			}
 		} else if row.toolParent != "" && !row.toolStatus {
 			return "tool-item:" + row.key
+		} else if key := v.toolArrivals.reportKeys[row.key]; key != "" {
+			return key
 		}
 		return row.key
 	}
@@ -1888,7 +1890,7 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 		if entry.footer != "" || entry.restarting || entry.preparing != "" {
 			bottom = 32
 		}
-		if entry.footer != "" && row < len(rows) && domain.ContinuationPresentation(rows[row].item.Presentation) {
+		if entry.footer != "" && row < len(rows) && (domain.ContinuationPresentation(rows[row].item.Presentation) || rows[row].item.DelegationReport != nil) {
 			bottom = 8
 			if tailRevealing(row) && entry.opacity > rows[row].opacity {
 				bottom = 8 + 24*(1-rows[row].opacity)
@@ -2161,7 +2163,7 @@ func (v *View) itemWithTitle(c *n.Context, t *n.Theme, item domain.Item, titleIn
 		return
 	}
 	if item.DelegationReport != nil {
-		v.delegationBatchReportCard(c, t, item)
+		v.delegationReportDisclosure(c, t, item, domain.ContinuationMarker(item), true)
 		return
 	}
 	if item.McpApp != nil && item.Kind != "tool" {

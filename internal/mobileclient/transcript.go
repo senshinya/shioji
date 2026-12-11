@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"shioji/internal/app"
+	"shioji/internal/conversationui"
 	"shioji/internal/domain"
 )
 
@@ -50,7 +51,8 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 		}
 	}
 	if len(markers) == 0 {
-		return items
+		merged, _ := conversationui.MergeDelegationBatchReports(items)
+		return merged
 	}
 	ordered := make([]domain.Item, 0, len(items))
 	for _, item := range items {
@@ -62,7 +64,8 @@ func ConversationItems(detail domain.SessionDetail) []domain.Item {
 			ordered = append(ordered, item)
 		}
 	}
-	return ordered
+	merged, _ := conversationui.MergeDelegationBatchReports(ordered)
+	return merged
 }
 
 func WorkConversationItems(detail domain.WorkDetail, requests []domain.PendingRequest) []domain.Item {
