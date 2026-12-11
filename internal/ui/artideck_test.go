@@ -865,8 +865,7 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	}
 	_ = welcomeJob(t, c, "artideck.status")
 
-	// Also verify the inspector sidebar never flips from a loaded artifact library
-	// to "此设备尚未安装 Artideck" when artideck.status fails after artideck.list succeeds.
+	// Opening the inspector sidebar must NOT eagerly dispatch artideck.status when artideck.list succeeds with artifacts or a live Hub.
 	m2 := layoutModel()
 	m2.DeviceStates["local"] = &app.DeviceState{
 		Connected:       true,
@@ -881,23 +880,19 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	ui2 := n.NewTester(v2.View, 1280, 820)
 	ui2.Advance(time.Second)
 
-	var statusJob, listJob *app.Job
+	var listJob *app.Job
 	for len(c2.Jobs) > 0 {
 		j := <-c2.Jobs
 		switch j.Method {
 		case "artideck.status":
-			jj := j
-			statusJob = &jj
+			t.Fatalf("inspector must not eagerly dispatch artideck.status before artideck.list finishes empty")
 		case "artideck.list":
 			jj := j
 			listJob = &jj
 		}
 	}
-	if statusJob == nil || listJob == nil {
-		t.Fatalf("expected both artideck.status and artideck.list jobs from inspector, got status=%v list=%v", statusJob != nil, listJob != nil)
-	}
-	if q, ok := statusJob.Input.(protocol.ArtideckStatusQuery); !ok || !q.Quick {
-		t.Fatalf("expected inspector artideck.status to use Quick mode, got %#v", statusJob.Input)
+	if listJob == nil {
+		t.Fatal("expected artideck.list job from inspector")
 	}
 	listBody, _ := json.Marshal(protocol.ArtideckListResult{
 		ProjectDir: "/repo",
@@ -914,15 +909,39 @@ func TestArtideckStatusErrorDoesNotMarkUninstalledOrHideCapability(t *testing.T)
 	})
 	listJob.Apply(m2, listBody, nil)
 	ui2.Frame()
-	if !ui2.HasText("Alpha Board") {
-		t.Fatalf("expected inspector library to show loaded artifact before status returns, got %v", ui2.Texts())
+	if !ui2.HasText("Alpha Board") || ui2.HasText("此设备尚未安装 Artideck") {
+		t.Fatalf("expected inspector library to show loaded artifact without status probe, got %v", ui2.Texts())
 	}
-	statusJob.Apply(m2, nil, errors.New("status probe timed out"))
-	ui2.Frame()
-	if ui2.HasText("此设备尚未安装 Artideck") {
-		t.Fatalf("inspector flipped to uninstalled state after artideck.status failure: %v", ui2.Texts())
+	for len(c2.Jobs) > 0 {
+		if j := <-c2.Jobs; j.Method == "artideck.status" {
+			t.Fatal("inspector must not dispatch artideck.status when Hub is running and items exist")
+		}
 	}
-	if !ui2.HasText("Alpha Board") || !v2.hasArtideckCapability("s") {
-		t.Fatalf("inspector lost loaded artifact library after artideck.status failure: %v", ui2.Texts())
+
+	// Only when artideck.list returns empty AND HubRunning=false should the inspector lazily run a quick status check.
+	m3 := layoutModel()
+	m3.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-2",
+		WorkerMinor:     protocol.ArtideckCardMinor,
+	}
+	m3.Inspectors["s"] = true
+	c3 := app.NewController("")
+	v3 := New(m3, c3, "")
+	v3.selectUnifiedInspectorTab("s", "artideck")
+	ui3 := n.NewTester(v3.View, 1280, 820)
+	ui3.Advance(time.Second)
+	emptyListJob := welcomeJob(t, c3, "artideck.list")
+	emptyBody, _ := json.Marshal(protocol.ArtideckListResult{ProjectDir: "/repo", HubRunning: false})
+	emptyListJob.Apply(m3, emptyBody, nil)
+	ui3.Frame()
+	quickJob := welcomeJob(t, c3, "artideck.status")
+	if q, ok := quickJob.Input.(protocol.ArtideckStatusQuery); !ok || !q.Quick {
+		t.Fatalf("expected lazy inspector artideck.status to use Quick mode, got %#v", quickJob.Input)
+	}
+	quickJob.Apply(m3, nil, errors.New("status probe timed out"))
+	ui3.Frame()
+	if ui3.HasText("此设备尚未安装 Artideck") || !v3.hasArtideckCapability("s") {
+		t.Fatalf("failed lazy status check must not hide inspector or claim uninstalled: %v", ui3.Texts())
 	}
 }

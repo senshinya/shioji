@@ -1260,13 +1260,19 @@ func (v *View) closeArtideckWebView() {
 func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string) {
 	key := v.sessionConnectionKey(sessionID)
 	wsID := v.sessionWorkspaceID(sessionID)
-	ad := v.ensureArtideckStatusLoaded(key)
 	stage := v.artideckStageFor()
 	stage.stageActive = false
 	lib := v.artideckLibraryFor()
 
 	if lib.connKey != key || lib.workspaceID != wsID || lib.sessionID != sessionID || lib.epoch != v.deviceState(key).ConnectionEpoch {
 		v.refreshArtideckLibrary(sessionID)
+	}
+
+	// Only probe Artideck installation when the workspace library is empty and no Hub is running;
+	// if artifacts or a live Hub are already present (or a stage is open), skip status probing.
+	ad := v.artideckDeviceFor(key)
+	if stage.showingList && lib.loaded && len(lib.result.Items) == 0 && !lib.result.HubRunning {
+		ad = v.ensureArtideckStatusLoaded(key)
 	}
 
 	// If the user switched to another device/workspace, return the stage to the new workspace library
@@ -1277,8 +1283,8 @@ func (v *View) artideckInspectorBody(c *n.Context, t *n.Theme, sessionID string)
 	}
 
 	n.Column(c.Key("artideck-inspector-body")).FillWidth().FillHeight().Grow(1).MinHeight(0).Children(func() {
-		// Uninstalled fallback inside the inspector.
-		if ad.loaded && !ad.status.Installed {
+		// Uninstalled fallback inside the inspector (only when no live Hub or workspace artifacts exist).
+		if stage.showingList && ad.loaded && !ad.status.Installed && len(lib.result.Items) == 0 && !lib.result.HubRunning {
 			n.Column(c).FillWidth().Padding(20, 16).Gap(10).Children(func() {
 				n.Text(c, "此设备尚未安装 Artideck").FontSize(13).FontWeight(500)
 				n.Text(c, "前往设备设置中的 Artideck 页面一键安装后，即可在此浏览画板、文档与验收报告。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
