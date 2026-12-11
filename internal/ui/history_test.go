@@ -1308,15 +1308,6 @@ func TestHistoryRunningHandoffPreservesPaintAndAnimationPhase(t *testing.T) {
 				ui.Advance(370 * time.Millisecond)
 				ui.Frame() // Paint at Now(), after Advance may stop between display frames.
 				region := func() n.Rect {
-					// A real reply changes the activity label intentionally;
-					// only the retained dot must paint identically then.
-					if replyFirst {
-						r, ok := ui.Find("进行中状态")
-						if !ok {
-							t.Fatal("missing live dot")
-						}
-						return r
-					}
 					r, ok := ui.Find("进行中")
 					if !ok {
 						t.Fatal("missing running footer")
@@ -1325,7 +1316,22 @@ func TestHistoryRunningHandoffPreservesPaintAndAnimationPhase(t *testing.T) {
 					r.W += transcriptGlyphSlot + 6
 					return r
 				}
-				before := contextPixels(ui, region())
+				dot := func() renderedGreenDot {
+					t.Helper()
+					r, _ := ui.Find("对话记录")
+					dots := detectRenderedGreenDots(ui.Image(), 344, 360, r.Y, r.Y+r.H, 1)
+					if len(dots) != 1 {
+						t.Fatalf("expected one live restart indicator, got %+v", dots)
+					}
+					return dots[0]
+				}
+				var origin renderedGreenDot
+				var before []byte
+				if replyFirst {
+					origin = dot()
+				} else {
+					before = contextPixels(ui, region())
+				}
 				turn := domain.Turn{ID: "new-turn", Status: "running"}
 				v.Model.ApplyEvent(domain.Event{Sequence: 3, Type: "turn", SessionID: "s", Turn: &turn})
 				if replyFirst {
@@ -1336,8 +1342,33 @@ func TestHistoryRunningHandoffPreservesPaintAndAnimationPhase(t *testing.T) {
 				}
 				for frame := 0; frame < 3; frame++ {
 					ui.Frame() // Same clock: a metadata handoff must paint identically.
-					if !bytes.Equal(before, contextPixels(ui, region())) {
+					if replyFirst {
+						now := dot()
+						if moved := now.yCenter - origin.yCenter; math.Abs(float64(moved)) > 1 {
+							t.Errorf("first reply moved the live dot by %.1f DIP at the same time", moved)
+						}
+						// The glide suspends the sweep and inserts prose behind the
+						// dot. Compare the green ink directly, allowing raster rounding.
+						if abs(now.peakGreen-origin.peakGreen) > 2 {
+							t.Fatalf("reply handoff changed the dot's green ink from %d to %d at frame %d", origin.peakGreen, now.peakGreen, frame)
+						}
+					} else if !bytes.Equal(before, contextPixels(ui, region())) {
 						t.Fatalf("handoff flashes or restarts pulse/shimmer at frame %d", frame)
+					}
+				}
+				if replyFirst {
+					last := origin.yCenter
+					for frame := 0; frame < 13; frame++ {
+						ui.Advance(time.Second/60 + time.Microsecond)
+						y := dot().yCenter
+						if y < last-1 {
+							t.Fatalf("reply indicator slid backwards: %.1f → %.1f", last, y)
+						}
+						last = y
+					}
+					footer, _ := ui.Find("回复信息")
+					if last <= origin.yCenter+1 || last < footer.Y || last > footer.Y+footer.H {
+						t.Fatalf("indicator did not reach the reply footer: %.1f → %.1f, footer=%+v", origin.yCenter, last, footer)
 					}
 				}
 				if v.historyExit != nil {

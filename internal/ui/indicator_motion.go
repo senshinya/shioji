@@ -122,10 +122,20 @@ func (v *View) smoothedIndicatorShimmer(c *n.Context, line n.Element, started ti
 	}
 }
 
+type closingToolIndicator struct {
+	motion        *toolDisclosureMotion
+	dot, metadata closingToolOffset
+}
+
+type closingToolOffset struct {
+	dx, dy, remaining float32
+	measured          bool
+}
+
 // indicatorGlideTransformFunc returns a post-layout TransformFunc that glides
 // an indicator element from (originX, originY @ originScrollY) to its exact
 // Frame 0 laid-out position with zero 1-frame lag and zero hardcoded clamps.
-func (v *View) indicatorGlideTransformFunc(originY, originScrollY, originX, u float32, includeX bool) func(n.Rect) n.Transform {
+func (v *View) indicatorGlideTransformFunc(originY, originScrollY, originX, u float32, includeX bool, closing ...*closingToolOffset) func(n.Rect) n.Transform {
 	if originY <= 0 || u >= 1 || v.reduceMotion {
 		return nil
 	}
@@ -139,6 +149,20 @@ func (v *View) indicatorGlideTransformFunc(originY, originScrollY, originX, u fl
 		xOff := float32(0)
 		if includeX {
 			xOff = originX
+		}
+		if len(closing) != 0 {
+			offset := closing[0]
+			if !offset.measured {
+				dx, dy, valid := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, xOff, r.Y, vp.Y, vp.Y+vp.H, 0)
+				if !valid {
+					return n.Transform{}
+				}
+				offset.dx, offset.dy, offset.measured = dx, dy, true
+			}
+			// Remove the measured offset at the same rate as the tool body
+			// shrinks. Retargeting against every moving footer makes the dot
+			// overshoot the final footer before it settles.
+			return n.Translation(offset.dx*offset.remaining, offset.dy*offset.remaining)
 		}
 		dx, dy, valid := conversationui.IndicatorGlideOffset(originY, originScrollY, scrollY, xOff, r.Y, vp.Y, vp.Y+vp.H, u)
 		if !valid {

@@ -750,7 +750,7 @@ func (v *View) buildTranscriptProjection(c *n.Context, detail domain.SessionDeta
 		}
 	}
 	rows = v.historyBridgeRows(rows)
-	rows = v.historyRunningRows(rows)
+	rows = v.historyRunningRows(c, rows, turns)
 	rows = v.homeSendRows(rows)
 	rows = v.queuedSendStatusRows(rows)
 	rows = v.startingSessionStatusRows(rows, detail, turns)

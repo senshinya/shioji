@@ -146,6 +146,18 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			if !ok {
 				t.Fatal("missing source tool status")
 			}
+			visibleDot := func(frame int) renderedGreenDot {
+				t.Helper()
+				dots := detectRenderedGreenDots(ui.Image(), source.X, source.X+toolGlyphSlot, 56, 530, 1)
+				if len(dots) != 1 {
+					t.Fatalf("frame %d: expected one live indicator, got %+v", frame, dots)
+				}
+				return dots[0]
+			}
+			var origin, firstStep renderedGreenDot
+			if !tc.prose {
+				origin = visibleDot(-1)
+			}
 			ui.Key(n.Cmd, n.KeyEnter)
 			job := feedbackJob(t, v, "turn.steer")
 			in := job.Input.(protocol.SteerInput).Input
@@ -160,14 +172,22 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			}
 			ui.Frame()
 			capture(1)
-			if outgoing, ok := ui.Find("工具组运行状态"); !ok || math.Abs(float64(outgoing.Y-source.Y)) > 1 {
-				t.Errorf("source dropped or moved in the first frame: before=%+v after=%+v", source, outgoing)
+			if tc.prose {
+				if outgoing, ok := ui.Find("工具组运行状态"); !ok || math.Abs(float64(outgoing.Y-source.Y)) > 1 {
+					t.Errorf("source dropped or moved before the reply handoff: before=%+v after=%+v", source, outgoing)
+				}
+			} else if dot := visibleDot(0); math.Abs(float64(dot.yCenter-origin.yCenter)) > 1 {
+				t.Errorf("source dot moved at the same instant: before=%+v after=%+v", origin, dot)
 			}
 			maxFooterH := float32(0)
 			for frame := 2; frame <= 60; frame++ {
 				ui.Advance(time.Second / 60)
 				capture(frame)
 				if !tc.prose {
+					dot := visibleDot(frame - 1)
+					if frame == 2 {
+						firstStep = dot
+					}
 					footerH := v.historyRowBounds["turn-footer:active"].H
 					if footerH+0.5 < maxFooterH {
 						t.Errorf("frame %d: tool-only steer footer shrank from %g to %g", frame, maxFooterH, footerH)
@@ -180,6 +200,12 @@ func TestToolSteerKeepsSourceBeforeMessageHandoff(t *testing.T) {
 			}
 			if v.historyRowBounds[input.ID].H == 0 || !ui.HasText("正在执行命令") {
 				t.Fatal("message and relocated live status did not settle", ui.Texts())
+			}
+			if !tc.prose {
+				last := visibleDot(60)
+				if first, total := firstStep.yCenter-origin.yCenter, last.yCenter-origin.yCenter; total <= 0 || first <= 0 || first > .4*total {
+					t.Errorf("first 60 Hz frame moved %.1f DIP out of a %.1f DIP glide", first, total)
+				}
 			}
 			if got := ui.HasText("复制回复"); got != tc.prose {
 				t.Errorf("copy action present=%v, want %v", got, tc.prose)

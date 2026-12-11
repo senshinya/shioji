@@ -17,6 +17,7 @@ type historyRestartMotion struct {
 	in              domain.HistoryChange
 	started         time.Time
 	runningShown    time.Time
+	visualPhase     time.Time
 	collapseStarted time.Time
 	handoffStarted  time.Time
 	epoch           string
@@ -151,7 +152,7 @@ func (v *View) historyBridgeRows(rows []transcriptRow) []transcriptRow {
 
 // The local exit precedes worker acceptance and turn creation. Show the same
 // running footer through that gap without manufacturing an authoritative turn.
-func (v *View) historyRunningRows(rows []transcriptRow) []transcriptRow {
+func (v *View) historyRunningRows(c *n.Context, rows []transcriptRow, turns map[string]domain.Turn) []transcriptRow {
 	m := v.historyExit
 	if m == nil || !m.in.Restart || v.Model.SessionID != m.in.SessionID || m.phase == historyExiting {
 		return rows
@@ -160,7 +161,7 @@ func (v *View) historyRunningRows(rows []transcriptRow) []transcriptRow {
 	for _, row := range rows {
 		if row.footer != "" && row.replyBefore == nil {
 			if _, original := m.turns[row.footer]; !original {
-				v.retainHistoryRunningFooter(m, row.footer)
+				v.retainHistoryRunningFooter(c, m, turns[row.footer])
 				return rows
 			}
 		}
@@ -176,7 +177,7 @@ func (v *View) historyRunningRows(rows []transcriptRow) []transcriptRow {
 
 // syncHistoryExit runs before transcript projection. Transfer identity there
 // too, before it retires the local motion and ordinary arrival tracking resumes.
-func (v *View) retainHistoryRunningFooter(m *historyRestartMotion, turn string) {
+func (v *View) retainHistoryRunningFooter(c *n.Context, m *historyRestartMotion, turn domain.Turn) {
 	arrivals := v.toolArrivals
 	if arrivals == nil || arrivals.session != m.in.SessionID {
 		return
@@ -184,9 +185,28 @@ func (v *View) retainHistoryRunningFooter(m *historyRestartMotion, turn string) 
 	if arrivals.footerKeys == nil {
 		arrivals.footerKeys = map[string]string{}
 	}
-	arrivals.footerKeys[turn] = "history-running:" + m.in.OperationID
-	arrivals.seen["turn-footer:"+turn] = true
-	delete(arrivals.motions, "turn-footer:"+turn)
+	key := "history-running:" + m.in.OperationID
+	takingOver := arrivals.footerKeys[turn.ID] != key
+	arrivals.footerKeys[turn.ID] = key
+	arrivals.seen["turn-footer:"+turn.ID] = true
+	delete(arrivals.motions, "turn-footer:"+turn.ID)
+	if !takingOver || !turn.Status.Active() || m.visualPhase.IsZero() {
+		return
+	}
+	// The worker owns elapsed time. Transfer the phase of the dot already
+	// on screen to the new turn so later indicator hosts inherit it too.
+	v.indicatorState.SyncTurn(v.Model.SessionID, v.Model.ConnectionEpoch, turn.ID, &m.visualPhase, c.Now())
+	v.indicatorState.VisualPhase = m.visualPhase
+	progress := v.progressFor(c, turn)
+	origin := v.historyRowBounds[key]
+	if !v.reduceMotion && origin.Y > 0 && slices.ContainsFunc(v.Model.Details[m.in.SessionID].Items, func(item domain.Item) bool {
+		return item.TurnID == turn.ID && item.Kind == "assistant" && !domain.HistorySpacer(item)
+	}) {
+		progress.handoff = &progressHandoff{
+			Turn: turn.ID, FadeAt: c.Now(), OriginY: origin.Y, OriginScrollY: v.historyScrollY,
+			Label: "进行中", FromKind: conversationui.IndicatorOwnerTurnFooter,
+		}
+	}
 }
 
 func (v *View) anchorHistoryRows(c *n.Context, state *n.ListState, rows []transcriptRow) {
@@ -380,7 +400,7 @@ func (v *View) syncHistoryExit(c *n.Context) {
 				}
 				for _, item := range detail.Items {
 					if item.TurnID == turn.ID && !domain.HistorySpacer(item) {
-						v.retainHistoryRunningFooter(motion, turn.ID)
+						v.retainHistoryRunningFooter(c, motion, turn)
 						finished = true
 						break
 					}

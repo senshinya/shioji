@@ -2019,6 +2019,9 @@ func (v *View) conversation(c *n.Context, t *n.Theme, switchPane bool) {
 				if entry.preparing != "" {
 					v.homeSendStatus(c, t, entry.preparing)
 				} else if entry.restarting {
+					if motion := v.historyExit; motion != nil && motion.visualPhase.IsZero() {
+						motion.visualPhase = c.Now()
+					}
 					v.turnFooter(c, t, domain.Turn{Status: "running"})
 				} else if entry.replyBefore != nil {
 					v.replyBeforeInputFooter(c, t, turns[entry.footer], entry.replyBefore)
@@ -2230,7 +2233,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 					} else if h.reasoning != nil {
 						fromLabel = h.reasoning.label
 					}
-					v.runningStatusGlide(c, t, turn, p, h.originY, h.originScrollY, h.originX, fromLabel)
+					v.runningStatusGlide(c, t, turn, h.glideFraction(c.Now()), h.originY, h.originScrollY, h.originX, fromLabel, nil)
 				})
 			})
 		})
@@ -2267,7 +2270,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 					Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
 				}).Children(func() {
 					if glidingFromTool {
-						v.runningStatusGlide(c, t, turn, glideU, p.handoff.OriginY, p.handoff.OriginScrollY, p.handoff.OriginX, p.handoff.Label)
+						v.runningStatusGlide(c, t, turn, glideU, p.handoff.OriginY, p.handoff.OriginScrollY, p.handoff.OriginX, p.handoff.Label, p.handoffCollapse)
 					} else {
 						v.runningStatus(c, t, turn)
 					}
@@ -2422,7 +2425,7 @@ func (v *View) replyFooter(c *n.Context, t *n.Theme, turn domain.Turn, preparing
 					replyFooterRow(c, "running").Transition(n.ElementTransition{
 						Duration: steerFooterDuration, Ease: n.EaseOut, Exit: &n.Motion{Opacity: 0},
 					}).Children(func() {
-						v.runningStatusGlide(c, t, turn, u, *glideOriginY, *glideOriginScrollY, 0, *glideFromLabel)
+						v.runningStatusGlide(c, t, turn, u, *glideOriginY, *glideOriginScrollY, 0, *glideFromLabel, nil)
 					})
 				})
 			})

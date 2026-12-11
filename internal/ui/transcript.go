@@ -1499,7 +1499,7 @@ func (v *View) toolGroupProgress(c *n.Context, t *n.Theme, row transcriptRow) {
 	}
 	if h := v.steerFooterTransition(); h != nil && h.toolOnly && h.turn == row.item.TurnID {
 		p := h.fraction(c.Now())
-		glideFn := v.indicatorGlideTransformFunc(h.originY, h.originScrollY, h.originX, p, false)
+		glideFn := v.indicatorGlideTransformFunc(h.originY, h.originScrollY, h.originX, h.glideFraction(c.Now()), false)
 		n.Column(c).Height(24 * p).FillWidth().Children(func() {
 			wrap := n.Column(c).Absolute().Top(0).Left(0).Right(0)
 			if glideFn != nil {
@@ -1652,7 +1652,7 @@ func (v *View) toolProgressCaption(c *n.Context, t *n.Theme, phase string, start
 		var shownWidth float32
 		conversationui.IndicatorAnimatedLabelSlot(c.Key("phase-slot"), 20, phase, phaseWidth+6, progressReclaimDuration, false, func(_ n.Element, shown float32, _ bool, _ n.ElementTransition) {
 			shownWidth = shown
-			n.Text(c.Key("phase"), phase).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0).Padding(0, 0, 0, 6).MinWidth(phaseWidth+7).
+			n.Text(c.Key("phase"), phase).FontSize(transcriptCaptionSize).FixedLineHeight(20).TextColor(t.TextMuted).SingleLine().Shrink(0).Padding(0, 0, 0, 6).MinWidth(phaseWidth + 7).
 				ContentTransition(n.ContentTransition{Animation: animationPointer(c, progressReclaimDuration)})
 		})
 		_, clockWidth := runningElapsed(c.Key("elapsed"), started, t.TextMuted, true)

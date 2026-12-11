@@ -31,7 +31,12 @@ type steerToolStatus struct {
 }
 
 func (h *steerFooterHandoff) fraction(now time.Time) float32 {
-	return conversationui.SteerTransitionFraction(h.started, now, false)
+	return n.EaseOut(h.glideFraction(now))
+}
+
+// The post-layout glide applies its own easing; send it linear time.
+func (h *steerFooterHandoff) glideFraction(now time.Time) float32 {
+	return min(1, max(0, float32(now.Sub(h.started))/float32(steerFooterDuration)))
 }
 
 func (h *steerFooterHandoff) outgoingOpacity(now time.Time) float32 {

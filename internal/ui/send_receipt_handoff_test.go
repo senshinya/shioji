@@ -155,6 +155,7 @@ func TestHomeConfirmationBeforeHistoryKeepsTheMovingPreview(t *testing.T) {
 		t.Fatal("confirmation removed the preview before history arrived", before, after)
 	}
 	ui.Advance(200 * time.Millisecond)
+	ui.Frame() // Sample both sides of hydration at the same animation time.
 	before, _ = ui.Find("用户消息气泡")
 	item := domain.Item{ID: "input:" + in.OperationID, TurnID: "next-turn", Kind: "user", Text: in.Text, Final: true}
 	v.Model.Details[session.ID] = domain.SessionDetail{Session: session, Items: []domain.Item{item}, Turns: []domain.Turn{{ID: "next-turn", Status: domain.ExecutionRunning}}}

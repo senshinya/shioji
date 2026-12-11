@@ -382,6 +382,14 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 					t.Fatal("tool fixture does not match the requested disclosure state")
 				}
 				header, _ := ui.Find("2 次工具调用")
+				visibleDots := func() []renderedGreenDot {
+					r, _ := ui.Find("对话记录")
+					return detectRenderedGreenDots(ui.Image(), header.X, header.X+toolGlyphSlot, r.Y, r.Y+r.H, 1)
+				}
+				from := visibleDots()
+				if len(from) != 1 {
+					t.Fatalf("expected one live tool dot, got %+v", from)
+				}
 				countX := func(r n.Rect) float32 {
 					r.X += toolGlyphSlot + toolSummaryGap
 					return activityTitleInkX(ui, r, dark)
@@ -401,31 +409,26 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 				v.Model.Details["s"] = d
 				began := ui.Now()
 				ready := 180 * time.Millisecond
-				if expanded {
-					ready = 160 * time.Millisecond
-				}
 				ui.Frame()
 				firstFooterY := float32(-1)
 				settledFooterY := float32(-1)
+				var path []float32
 				for frame := 0; frame < 36; frame++ {
-					ui.Advance(time.Second / 60)
+					if frame > 0 {
+						ui.Advance(time.Second / 60)
+					}
 					header, _ = ui.Find("2 次工具调用")
 					footer, _ := ui.Find("回复信息")
 					elapsed := ui.Now().Sub(began)
 					hasOld := activityGreenIn(ui, header)
 					hasNew := activityGreenIn(ui, footer)
-					if !expanded && elapsed < ready {
-						corridor := n.Rect{X: header.X, Y: header.Y, W: toolGlyphSlot + 8, H: max(header.H, footer.Y+footer.H-header.Y)}
-						if !activityGreenIn(ui, corridor) {
-							t.Fatalf("no visible gliding progress at frame %d", frame)
-						}
-					} else {
-						if !hasOld && !hasNew {
-							t.Fatalf("no visible progress at frame %d", frame)
-						}
-						if hasOld {
-							t.Fatalf("tool progress remains above the new reply at frame %d", frame)
-						}
+					dots := visibleDots()
+					if len(dots) != 1 {
+						t.Fatalf("frame %d: expected one live dot along the glide, got %+v", frame, dots)
+					}
+					path = append(path, dots[0].yCenter)
+					if elapsed >= ready && (hasOld || !hasNew) {
+						t.Fatalf("frame %d: live dot did not settle in the reply footer", frame)
 					}
 					x := countX(header)
 					if math.Abs(float64(x-titleX)) > 1 {
@@ -452,6 +455,15 @@ func TestToolToProseProgressKeepsCoverageAndStableEndpoints(t *testing.T) {
 				}
 				if firstFooterY < 0 || activityGreenIn(ui, header) {
 					t.Fatal("progress never completed its handoff")
+				}
+				if delta := path[0] - from[0].yCenter; math.Abs(float64(delta)) > 1 {
+					t.Fatalf("first frame left the outgoing dot by %.1f DIP", delta)
+				}
+				last := path[len(path)-1]
+				for frame, y := range path {
+					if y < min(from[0].yCenter, last)-1 || y > max(from[0].yCenter, last)+1 {
+						t.Fatalf("frame %d: dot overshot the path from %.1f to %.1f, at %.1f", frame, from[0].yCenter, last, y)
+					}
 				}
 				outcome, ok := ui.Find("已完成")
 				if right := activityLastInkX(ui, header, dark); !ok || outcome.Y != header.Y || right <= outcome.X+outcome.W {

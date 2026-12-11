@@ -152,6 +152,7 @@ type runningProgress struct {
 	label                string
 	started              time.Time
 	handoff              *progressHandoff
+	handoffCollapse      *toolDisclosureMotion
 	captionFilter        conversationui.ActivityCaptionFilter
 }
 
@@ -370,6 +371,10 @@ func (v *View) syncRunningGroup(c *n.Context, rows []transcriptRow, detail domai
 			FromFold:      fromFold,
 			FromKind:      fromKind,
 		}
+		p.handoffCollapse = nil
+		if !fromFold {
+			p.handoffCollapse = v.toolMotions[previousGroup]
+		}
 	}
 	if p.handoff != nil {
 		if p.handoff.Active(c.Now(), c.Preferences().ReduceMotion) {
@@ -422,21 +427,21 @@ func (v *View) runningStatus(c *n.Context, t *n.Theme, turn domain.Turn, immedia
 	v.progressStatus(c, t, a, p, immediate...)
 }
 
-func (v *View) runningStatusGlide(c *n.Context, t *n.Theme, turn domain.Turn, u, originY, originScrollY, originX float32, fromLabel string) {
+func (v *View) runningStatusGlide(c *n.Context, t *n.Theme, turn domain.Turn, u, originY, originScrollY, originX float32, fromLabel string, closing *toolDisclosureMotion) {
 	a := v.runningActivity(turn)
 	if a.waiting && a.sending == "" {
 		return
 	}
 	p := v.progressFor(c, turn)
-	v.progressStatusWithGlide(c, t, a, p, true, u, originY, originScrollY, originX, fromLabel)
+	v.progressStatusWithGlide(c, t, a, p, true, u, originY, originScrollY, originX, fromLabel, closing)
 }
 
 func (v *View) progressStatus(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, immediate ...bool) {
 	skipEntrance := len(immediate) > 0 && immediate[0]
-	v.progressStatusWithGlide(c, t, a, p, skipEntrance, 1, 0, 0, 0, "")
+	v.progressStatusWithGlide(c, t, a, p, skipEntrance, 1, 0, 0, 0, "", nil)
 }
 
-func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, skipEntrance bool, glideU, originY, originScrollY, originX float32, glideFromLabel string) {
+func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivity, p *runningProgress, skipEntrance bool, glideU, originY, originScrollY, originX float32, glideFromLabel string, closing *toolDisclosureMotion) {
 	if a.sending != "" {
 		a.label = a.sending
 	} else if p != nil {
@@ -474,6 +479,21 @@ func (v *View) progressStatusWithGlide(c *n.Context, t *n.Theme, a runningActivi
 	if gliding {
 		dotGlideFn = v.indicatorGlideTransformFunc(originY, originScrollY, 0, glideU, false)
 		metaGlideFn = v.indicatorGlideTransformFunc(originY, originScrollY, originX, glideU, true)
+		if closing != nil {
+			offsets := n.Local(row, "closing-tool-indicator", func() closingToolIndicator { return closingToolIndicator{} })
+			if offsets.motion != closing {
+				*offsets = closingToolIndicator{motion: closing}
+			}
+			startHeight, _ := closing.sample(closing.start)
+			height, _ := closing.sample(c.Now())
+			remaining := float32(0)
+			if startHeight > 0 {
+				remaining = height / startHeight
+			}
+			offsets.dot.remaining, offsets.metadata.remaining = remaining, remaining
+			dotGlideFn = v.indicatorGlideTransformFunc(originY, originScrollY, 0, glideU, false, &offsets.dot)
+			metaGlideFn = v.indicatorGlideTransformFunc(originY, originScrollY, originX, glideU, true, &offsets.metadata)
+		}
 	}
 	// Sweep the entire row that contains the green dot (AGENTS.md), matching
 	// tool groups, reasoning, compaction, and iOS.
