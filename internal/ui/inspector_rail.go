@@ -282,6 +282,18 @@ func (v *View) floatingInspectorRail(c *n.Context, t *n.Theme, openProgress floa
 	}
 }
 
+func unifiedInspectorHeaderMetrics(panelWidth float32, tabCount int) (leftPad, tabGap, actionGap float32) {
+	// Standard spacious rhythm: 10px left + N*(28+2)-2 + 12px gap + 3*28+8 + 12px right.
+	const rightPad = float32(12)
+	const minGroupSep = float32(12)
+	standardTabs := float32(tabCount*inspectorTabSize + max(0, tabCount-1)*2)
+	standardActions := float32(3*toolbarActionSize + 2*4)
+	if panelWidth >= 10+standardTabs+minGroupSep+standardActions+rightPad {
+		return 10, 2, 4
+	}
+	return 8, 0, 0
+}
+
 // inspectorMorphOverlay renders the shared-element flying icons connecting the
 // vertical floating capsule rail (openProgress=0) directly to the horizontal
 // inspector header tab strip (openProgress=1) with zero jump at either endpoint.
@@ -297,9 +309,11 @@ func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, win
 	// Smooth cubic ease on top of the linear-to-eased progress for crisp arc choreography.
 	p := openProgress
 	// Exact start (vertical capsule rail) and end (horizontal inspector header) coordinates.
+	leftPad, tabGap, _ := unifiedInspectorHeaderMetrics(panelWidth, len(views))
+	tabPitch := inspectorTabSize + tabGap
 	startX := windowWidth - float32(mainWindowTopInset) - 38 + 5 // right: mainWindowTopInset (8), railW: 38, innerPadX: 5
 	startBaseY := float32(mainWindowTopInset) + 6
-	endBaseX := windowWidth - panelWidth + 10
+	endBaseX := windowWidth - panelWidth + leftPad
 	endY := float32(mainWindowTopInset)
 
 	layer := n.Box(c.Key("inspector-morph-overlay")).Absolute().Left(0).Top(0).Right(0).Bottom(0).PassThrough().Role(n.RoleNone)
@@ -309,7 +323,7 @@ func (v *View) inspectorMorphOverlay(c *n.Context, t *n.Theme, openProgress, win
 			kind := kind
 			x0 := startX
 			y0 := startBaseY + float32(i)*31
-			x1 := endBaseX + float32(i)*inspectorTabPitch
+			x1 := endBaseX + float32(i)*tabPitch
 			y1 := endY
 
 			// Stagger horizontal/vertical travel subtly by index so the vertical
@@ -383,19 +397,20 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 	panel.Children(func() {
 		// Unified icon-tab header bar aligned to exact mainWindowTopInset (8 DIP) matching
 		// the conversation toolbar top inset so buttons across both columns sit on the same line.
+		leftPad, tabGap, actionGap := unifiedInspectorHeaderMetrics(width, len(views))
 		header := n.Row(c.Key("unified-insp-header")).FillWidth().Height(40).
-			Padding(mainWindowTopInset, 12, 4, 10).Gap(4).AlignItems(n.Center).DragWindow()
+			Padding(mainWindowTopInset, 12, 4, leftPad).Gap(0).AlignItems(n.Center).DragWindow()
 		dragged, over := n.DragOver[inspectorTabDrag](header)
 		dropped, released := n.Drop[inspectorTabDrag](header)
 		displayViews := views
 		reordering := over && dragged.session == id && slices.Contains(views, dragged.kind) && len(views) > 1
 		if reordering {
 			x, _, _ := header.PointerPosition()
-			displayViews = inspectorTabReorder(views, dragged.kind, inspectorTabInsertIndex(x-10, len(views), true))
+			displayViews = inspectorTabReorder(views, dragged.kind, inspectorTabInsertIndex(x-leftPad, len(views), true))
 		}
 		if released && dropped.session == id && slices.Contains(views, dropped.kind) && len(views) > 1 {
 			x, _, _ := header.PointerPosition()
-			idx := inspectorTabInsertIndex(x-10, len(views), true)
+			idx := inspectorTabInsertIndex(x-leftPad, len(views), true)
 			displayViews = inspectorTabReorder(views, dropped.kind, idx)
 			before := inspectorTabBefore(views, dropped.kind, idx)
 			layout := app.ReorderUnifiedInspectorView(views, selectedKind, dropped.kind, before, false)
@@ -411,7 +426,7 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 				kind   string
 				x, y   float32
 			}
-			tabs.List.Gap(2).AlignItems(n.Center).Label("检查器标签").Children(func() {
+			tabs.List.Gap(tabGap).Shrink(0).AlignItems(n.Center).Label("检查器标签").Children(func() {
 				if morphing {
 					tabs.List.Opacity(0)
 				}
@@ -489,9 +504,18 @@ func (v *View) unifiedInspector(c *n.Context, t *n.Theme, drawer bool, width, li
 				}
 			}
 			n.Spacer(c).Grow(1)
-			n.Row(c.Key("insp-header-actions")).Gap(4).AlignItems(n.Center).Opacity(contentOpacity).Children(func() {
+			n.Row(c.Key("insp-header-actions")).Gap(actionGap).Shrink(0).AlignItems(n.Center).Opacity(contentOpacity).Children(func() {
 				if selectedKind == "changes" || selectedKind == "files" {
-					if iconButton(c.Key("insp-refresh"), refreshIcon, "刷新更改").Disabled(!v.Model.Connected).Clicked() {
+					refreshLabel := "刷新更改"
+					if selectedKind == "files" {
+						refreshLabel = "刷新文件树"
+					}
+					if iconButton(c.Key("insp-refresh"), refreshIcon, refreshLabel).Disabled(!v.Model.Connected).Clicked() {
+						if selectedKind == "files" {
+							fb := state.filesBrowser()
+							clear(fb.Dirs)
+							v.loadWorkspaceFilesDir(state, "", true)
+						}
 						v.refreshChanges()
 					}
 				}

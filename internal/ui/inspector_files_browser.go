@@ -266,10 +266,6 @@ func (v *View) workspaceFilesView(c *n.Context, t *n.Theme, state *changesState,
 					Radius(6).Background(t.Surface).Border(1, t.Border).
 					Placeholder("筛选文件名…").Label("筛选工作区文件")
 				fieldFeedback(c, filterInput)
-				if iconButton(c, refreshIcon, "刷新文件树").Size(26, 26).Disabled(!v.Model.Connected).Clicked() {
-					clear(fb.Dirs)
-					v.loadWorkspaceFilesDir(state, "", true)
-				}
 			})
 			if fb.Error != "" {
 				n.Text(c, fb.Error).Padding(8, 12).FontSize(12).TextColor(t.TextMuted)

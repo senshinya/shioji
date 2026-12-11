@@ -219,7 +219,9 @@ func TestInspectorResizeBoundsInListAndFileViews(t *testing.T) {
 
 func TestSidebarAndInspectorMinWidthHeaderButtonsUnclipped(t *testing.T) {
 	m := layoutModel()
-	m.WorkerMinor = protocol.WorkspaceFilesMinor
+	minor := max(protocol.WorkspaceFilesMinor, protocol.ArtideckMinor)
+	m.WorkerMinor = minor
+	m.DeviceStates = map[string]*app.DeviceState{"local": {Connected: true, WorkerMinor: minor}}
 	m.SidebarWidth = sidebarMinWidth
 	m.InspectorWidth = inspectorMinWidth
 	m.Inspectors["s"] = true
@@ -268,13 +270,13 @@ func TestSidebarAndInspectorMinWidthHeaderButtonsUnclipped(t *testing.T) {
 		t.Fatalf("left sidebar rightmost button right edge = %.1f, want %.1f", leftRects[4].X+leftRects[4].W, wantRight)
 	}
 
-	// Right inspector at inspectorMinWidth with all 6 tabs and all 3 action buttons visible:
-	// none of the buttons may be clipped or squeezed.
+	// Right inspector at inspectorMinWidth with all 7 tabs (including Artideck) and all 3 action buttons visible:
+	// none of the buttons may be clipped, squeezed, or pushed into the right edge.
 	panel := mustFind("更改侧栏")
 	if panel.W != inspectorMinWidth {
 		t.Fatalf("inspector width = %.1f, want %d", panel.W, inspectorMinWidth)
 	}
-	inspButtons := []string{"更改", "文件", "Todo", "子 Agent", "后台任务", "终端", "刷新更改", "临时放大宽度", "关闭更改侧栏"}
+	inspButtons := []string{"更改", "文件", "Todo", "子 Agent", "后台任务", "终端", "Artideck", "刷新更改", "临时放大宽度", "关闭更改侧栏"}
 	inspRects := make([]n.Rect, len(inspButtons))
 	for i, label := range inspButtons {
 		r := mustFind(label)
@@ -291,7 +293,24 @@ func TestSidebarAndInspectorMinWidthHeaderButtonsUnclipped(t *testing.T) {
 			t.Fatalf("inspector header buttons %q and %q overlap: %+v vs %+v", inspButtons[i-1], inspButtons[i], inspRects[i-1], inspRects[i])
 		}
 	}
-	if inspRects[6].X-inspRects[5].X-inspRects[5].W < 12 {
-		t.Fatalf("inspector header tab group and action group too close: %+v vs %+v", inspRects[5], inspRects[6])
+	if inspRects[7].X-inspRects[6].X-inspRects[6].W < 12 {
+		t.Fatalf("inspector header tab group and action group too close: %+v vs %+v", inspRects[6], inspRects[7])
+	}
+
+	// Switching to the files tab must reuse the single header refresh button instead of rendering a duplicate one.
+	if err := ui.Click("文件"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	refresh := mustFind("刷新文件树")
+	if _, dup := ui.Find("刷新更改"); dup {
+		t.Fatal("header kept a duplicate 刷新更改 button on the files tab")
+	}
+	filter := mustFind("筛选工作区文件")
+	if refresh.Y >= filter.Y {
+		t.Fatalf("files refresh button should live in the header above the filter input: refresh=%+v filter=%+v", refresh, filter)
+	}
+	if filter.X+filter.W < panel.X+panel.W-16 {
+		t.Fatalf("filter input should span full width without a duplicate refresh button: filter=%+v panel=%+v", filter, panel)
 	}
 }
