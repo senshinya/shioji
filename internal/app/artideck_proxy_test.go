@@ -405,7 +405,7 @@ verify:
 }
 
 func TestArtideckProxyAllowsSandboxedBoardSubresources(t *testing.T) {
-	const capToken = "y5avYzhfz8dxWbotwkNutRQXHvlk3sY4"
+	const capToken = "test-cap-token-0001"
 	var sawKeyOnSubresource atomic.Bool
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
