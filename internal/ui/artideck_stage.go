@@ -958,6 +958,88 @@ func (v *View) openArtideckTarget(sessionID, artifact, kind, title, path, page s
 	}
 }
 
+func (v *View) openArtideckInBrowser(c *n.Context, sessionID, artifact, path, page, cloudURL string) {
+	if cloudURL != "" {
+		if !n.SafeToOpen(cloudURL) {
+			return
+		}
+		c.OpenURLThen(cloudURL, func(err error) {
+			if err != nil {
+				v.persistenceModel().Error = err.Error()
+			}
+		})
+		return
+	}
+	if v.Controller == nil {
+		return
+	}
+	key := v.sessionConnectionKey(sessionID)
+	wsID := v.sessionWorkspaceID(sessionID)
+	ds := v.deviceState(key)
+	if ds == nil || !ds.Connected || ds.WorkerMinor < protocol.ArtideckMinor {
+		return
+	}
+	epoch := ds.ConnectionEpoch
+	services := c.Services()
+	if !v.do(app.Job{
+		ConnectionID: key,
+		Method:       "$artideck.open",
+		Input: app.ArtideckOpenInput{
+			ConnectionID: key,
+			DeviceID:     v.connectionDeviceID(key),
+			WorkspaceID:  wsID,
+			SessionID:    sessionID,
+			Artifact:     artifact,
+			Path:         path,
+			Page:         page,
+		},
+		Apply: func(m *app.Model, body json.RawMessage, err error) {
+			if v.deviceState(key).ConnectionEpoch != epoch {
+				return
+			}
+			if err != nil {
+				m.Error = err.Error()
+				return
+			}
+			var res app.ArtideckOpenResult
+			if json.Unmarshal(body, &res) == nil && res.ProxyURL != "" {
+				ad := v.artideckDeviceFor(key)
+				ad.proxyPort = res.ProxyPort
+				ad.status.HubRunning = true
+				ad.status.HubPort = res.HubPort
+				services.OpenURL(res.ProxyURL)
+			}
+		},
+	}) {
+		v.persistenceModel().Error = "设备操作繁忙，请重试"
+	}
+}
+
+func (v *View) artideckCardContextMenu(c *n.Context, menu *n.Menu, sessionID, artifact, path, page, copyURL string, cloud bool, openInStage func()) {
+	key := v.sessionConnectionKey(sessionID)
+	ds := v.deviceState(key)
+	canOpenBrowser := cloud && n.SafeToOpen(copyURL)
+	if !cloud {
+		canOpenBrowser = v.Controller != nil && ds != nil && ds.Connected && ds.WorkerMinor >= protocol.ArtideckMinor
+	}
+	if menu.Item("在侧栏中打开").Chosen() {
+		openInStage()
+	}
+	if menu.Item("在系统浏览器中打开").Disabled(!canOpenBrowser).Chosen() {
+		cloudURL := ""
+		if cloud {
+			cloudURL = copyURL
+		}
+		v.openArtideckInBrowser(c, sessionID, artifact, path, page, cloudURL)
+	}
+	if copyURL != "" {
+		menu.Separator()
+		if menu.Item("复制链接").Chosen() {
+			c.WriteClipboard(copyURL)
+		}
+	}
+}
+
 func (v *View) openArtideckPreviewForPort(item portforward.Mapping) {
 	sessionID := v.Model.SessionID
 	key := item.ConnectionID
@@ -1367,6 +1449,12 @@ func (v *View) artideckLibraryContent(c *n.Context, t *n.Theme, sessionID string
 		n.List(c.Key("artideck-lib-list"), &lib.list, len(filtered), func(i int) {
 			it := filtered[i]
 			row := control(c.Key("art-row:"+it.Artifact), 6).FillWidth().Padding(8, 8).Label("打开产物：" + it.Title)
+			openLibraryItem := func() {
+				v.openArtideckTarget(sessionID, it.Artifact, it.Type, it.Title, it.Path, "", artideckPrefersWideStage(it.Type))
+			}
+			row.ContextMenu(func(menu *n.Menu) {
+				v.artideckCardContextMenu(c, menu, sessionID, it.Artifact, it.Path, "", "", false, openLibraryItem)
+			})
 			row.Children(func() {
 				n.Column(c).FillWidth().Gap(3).Children(func() {
 					n.Row(c).FillWidth().AlignItems(n.Center).Gap(6).Children(func() {
@@ -1384,7 +1472,7 @@ func (v *View) artideckLibraryContent(c *n.Context, t *n.Theme, sessionID string
 				})
 			})
 			if row.Clicked() {
-				v.openArtideckTarget(sessionID, it.Artifact, it.Type, it.Title, it.Path, "", artideckPrefersWideStage(it.Type))
+				openLibraryItem()
 			}
 		}).FillWidth().Grow(1).MinHeight(0).Label("工作区 Artideck 产物列表")
 	})
@@ -1600,23 +1688,26 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 	if t.Dark {
 		mediaSurface = t.Background
 	}
+	artifactRef := lk.Kind + "/" + lk.ArtifactID
+	if meta != nil && meta.Artifact != "" {
+		artifactRef = meta.Artifact
+	}
 	openCard := func() {
 		if lk.Cloud {
 			v.openArtideckCloudTarget(sessionID, lk, title)
 			return
 		}
-		artifactRef := lk.Kind + "/" + lk.ArtifactID
-		if meta != nil && meta.Artifact != "" {
-			artifactRef = meta.Artifact
-		}
 		v.openArtideckTarget(sessionID, artifactRef, lk.Kind, title, lk.Path, lk.Page, defaultWide)
+	}
+	cardMenu := func(menu *n.Menu) {
+		v.artideckCardContextMenu(c, menu, sessionID, artifactRef, lk.Path, lk.Page, lk.DisplayURL, lk.Cloud, openCard)
 	}
 
 	card := n.Column(c.Key("art-card:"+app.ArtideckLinkKey(lk))).FillWidth().MaxWidth(440).Radius(10).
 		Background(cardSurface).Border(1, t.Border).Clip().Opacity(p).Transform(n.Translation(0, offsetY))
 	card.Children(func() {
 		if showsHero {
-			heroTrigger := control(c.Key("open-main"), 0).FillWidth().Label("打开 " + title)
+			heroTrigger := control(c.Key("open-main"), 0).FillWidth().Label("打开 " + title).ContextMenu(cardMenu)
 			heroTrigger.Children(func() {
 				n.Column(c).FillWidth().Children(func() {
 					n.Box(c.Key("hero-media")).FillWidth().Height(148).Background(mediaSurface).
@@ -1664,7 +1755,7 @@ func (v *View) artideckCardSlot(c *n.Context, t *n.Theme, sessionID, slotKey str
 			return
 		}
 
-		docTrigger := control(c.Key("open-main"), 0).FillWidth().Padding(11, 14).Label("打开 " + title)
+		docTrigger := control(c.Key("open-main"), 0).FillWidth().Padding(11, 14).Label("打开 " + title).ContextMenu(cardMenu)
 		docTrigger.Children(func() {
 			n.Column(c).FillWidth().Gap(4).Children(func() {
 				n.Row(c).FillWidth().AlignItems(n.Baseline).Justify(n.SpaceBetween).Gap(8).Children(func() {

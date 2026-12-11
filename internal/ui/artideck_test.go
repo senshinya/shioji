@@ -745,3 +745,94 @@ func TestArtideckLiveStandalonePromotionKeepsProseStableAndZeroHeroShift(t *test
 		t.Fatalf("promoted artboard card changed height after hydration: before=%.1f after=%.1f", cardBefore.H, cardAfter.H)
 	}
 }
+
+func TestArtideckCardContextMenuOpensInSystemBrowser(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-ctx",
+		WorkerMinor:     protocol.ArtideckCardMinor,
+	}
+	d := m.Details["s"]
+	d.Items = []domain.Item{{
+		ID:    "reply-ctx",
+		Kind:  "assistant",
+		Final: true,
+		Text: strings.Join([]string{
+			"[主画板](http://127.0.0.1:27319/artboard/BOARD1?page=p2&key=secret-key)",
+			"[方案文档](http://127.0.0.1:27319/document/DOC1?key=secret-key)",
+			"[云端链接](https://artideck.dev/a/CLOUD9)",
+		}, "\n"),
+	}}
+	m.Details["s"] = d
+
+	c := app.NewController("")
+	v := New(m, c, "")
+	ad := v.artideckDeviceFor("local")
+	ad.loaded = true
+	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+	ui := n.NewTester(v.View, 1160, 820)
+	ui.Frame()
+
+	// Drain initial card hydration job.
+	for len(c.Jobs) > 0 {
+		<-c.Jobs
+	}
+
+	// 1. Right-click local/remote Artboard card -> "在系统浏览器中打开" opens authenticated loopback proxy URL without opening inspector.
+	if err := ui.RightClick("打开 主画板"); err != nil {
+		t.Fatalf("right click artboard card failed: %v", err)
+	}
+	if err := ui.Click("在系统浏览器中打开"); err != nil {
+		t.Fatalf("click 在系统浏览器中打开 failed: %v", err)
+	}
+	if m.Inspectors["s"] {
+		t.Fatal("opening in system browser should not open the right inspector")
+	}
+	openJob := welcomeJob(t, c, "$artideck.open")
+	in, ok := openJob.Input.(app.ArtideckOpenInput)
+	if !ok || in.Path != "/artboard/BOARD1" || in.Page != "p2" {
+		t.Fatalf("unexpected $artideck.open input: %+v", openJob.Input)
+	}
+	proxyURL := "http://127.0.0.1:52123/_shioji_auth?t=tok&next=%2Fartboard%2FBOARD1%3Fpage%3Dp2"
+	body, _ := json.Marshal(app.ArtideckOpenResult{
+		ConnectionID: "local",
+		ProxyURL:     proxyURL,
+		ProxyPort:    52123,
+		HubPort:      27319,
+		Path:         "/artboard/BOARD1",
+	})
+	openJob.Apply(m, body, nil)
+	if got := ui.OpenedURLs(); len(got) != 1 || got[0] != proxyURL {
+		t.Fatalf("expected system browser to open loopback proxy URL %q, got %v", proxyURL, got)
+	}
+
+	// 2. Right-click Cloud card -> "在系统浏览器中打开" opens Cloud URL directly with zero worker RPC.
+	if err := ui.RightClick("打开 云端链接"); err != nil {
+		t.Fatalf("right click cloud card failed: %v", err)
+	}
+	if err := ui.Click("在系统浏览器中打开"); err != nil {
+		t.Fatalf("click 在系统浏览器中打开 on cloud card failed: %v", err)
+	}
+	for len(c.Jobs) > 0 {
+		if j := <-c.Jobs; j.Method == "$artideck.open" {
+			t.Fatal("cloud card browser open must not dispatch $artideck.open")
+		}
+	}
+	if got := ui.OpenedURLs(); len(got) != 2 || got[1] != "https://artideck.dev/a/CLOUD9" {
+		t.Fatalf("expected cloud URL opened in system browser, got %v", got)
+	}
+
+	// 3. Right-click compact document card -> "复制链接" copies sanitized URL without ?key=.
+	if err := ui.RightClick("打开 方案文档"); err != nil {
+		t.Fatalf("right click document card failed: %v", err)
+	}
+	if err := ui.Click("复制链接"); err != nil {
+		t.Fatalf("click 复制链接 failed: %v", err)
+	}
+	if got := ui.Clipboard(); got != "http://127.0.0.1:27319/document/DOC1" {
+		t.Fatalf("expected sanitized URL in clipboard, got %q", got)
+	}
+}
