@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -74,7 +75,7 @@ type spoilerSim struct {
 }
 
 // ArtideckSpoilerState tracks per-card Telegram-style spoiler and unspoiler
-// animation state inside ui.Local.
+// animation state.
 type ArtideckSpoilerState struct {
 	initialized bool
 	wasSpoiled  bool
@@ -111,8 +112,8 @@ type ArtideckSpoilerFrame struct {
 }
 
 // Sample advances the spoiler/unspoiler state machine and returns the visual
-// parameters for the current frame. Callers should call c.AnimationFrame() when
-// NeedsBuildFrame is true.
+// parameters for the current frame. Callers drive frame updates (e.g. via
+// ui.OnFrame) while NeedsBuildFrame is true.
 func (s *ArtideckSpoilerState) Sample(now time.Time, key string, hasImage, loading, dark, reduced, allowAnimate bool) ArtideckSpoilerFrame {
 	seed := spoilerSeed(key)
 	if !s.initialized {
@@ -285,8 +286,8 @@ func buildUnspoilerHoleMask(wipeT float32) n.RadialGradient {
 	holeOuter := 0.04 + 1.44*eased
 	inner := holeOuter * 0.70
 	outer := holeOuter * 0.95
-	transparent := n.RGBA(255, 255, 255, 0)
-	opaque := n.RGBA(255, 255, 255, 1)
+	transparent := s.RGBA(255, 255, 255, 0)
+	opaque := s.RGBA(255, 255, 255, 1)
 
 	if inner >= 1 {
 		return n.RadialGradient{
@@ -306,7 +307,7 @@ func buildUnspoilerHoleMask(wipeT float32) n.RadialGradient {
 			Stops: []n.GradientStop{
 				{Color: transparent, At: 0},
 				{Color: transparent, At: inner},
-				{Color: n.RGBA(255, 255, 255, edgeAlpha), At: 1},
+				{Color: s.RGBA(255, 255, 255, edgeAlpha), At: 1},
 			},
 		}
 	}
@@ -341,14 +342,14 @@ func (f ArtideckSpoilerFrame) PaintBackdrop(p *n.Painter, r n.Rect) {
 	// Rich neutral frosted canvas base so dense pure-white Telegram micro-snow
 	// always pops cleanly in both dark and light appearances.
 	if f.dark {
-		p.Fill(r, n.RGB(24, 28, 36), 0)
+		p.Fill(r, s.RGB(24, 28, 36), 0)
 	} else {
-		p.Fill(r, n.RGB(178, 186, 198), 0)
+		p.Fill(r, s.RGB(178, 186, 198), 0)
 	}
 
 	type cloudSpec struct {
-		colDark  n.Color
-		colLight n.Color
+		colDark  s.Color
+		colLight s.Color
 		baseX    float32
 		baseY    float32
 		ampX     float32
@@ -359,23 +360,23 @@ func (f ArtideckSpoilerFrame) PaintBackdrop(p *n.Painter, r n.Rect) {
 	}
 	clouds := [5]cloudSpec{
 		{
-			colDark: n.RGBA(74, 96, 134, 0.42), colLight: n.RGBA(120, 138, 168, 0.46),
+			colDark: s.RGBA(74, 96, 134, 0.42), colLight: s.RGBA(120, 138, 168, 0.46),
 			baseX: 0.20, baseY: 0.36, ampX: 0.14, ampY: 0.18, freqX: 0.24, freqY: 0.17, radiusK: 0.62,
 		},
 		{
-			colDark: n.RGBA(104, 88, 142, 0.34), colLight: n.RGBA(146, 136, 174, 0.38),
+			colDark: s.RGBA(104, 88, 142, 0.34), colLight: s.RGBA(146, 136, 174, 0.38),
 			baseX: 0.78, baseY: 0.64, ampX: 0.15, ampY: 0.17, freqX: 0.19, freqY: 0.26, radiusK: 0.58,
 		},
 		{
-			colDark: n.RGBA(56, 102, 118, 0.36), colLight: n.RGBA(102, 138, 158, 0.40),
+			colDark: s.RGBA(56, 102, 118, 0.36), colLight: s.RGBA(102, 138, 158, 0.40),
 			baseX: 0.52, baseY: 0.24, ampX: 0.16, ampY: 0.15, freqX: 0.16, freqY: 0.22, radiusK: 0.54,
 		},
 		{
-			colDark: n.RGBA(142, 152, 174, 0.22), colLight: n.RGBA(232, 237, 246, 0.44),
+			colDark: s.RGBA(142, 152, 174, 0.22), colLight: s.RGBA(232, 237, 246, 0.44),
 			baseX: 0.34, baseY: 0.76, ampX: 0.18, ampY: 0.14, freqX: 0.21, freqY: 0.15, radiusK: 0.50,
 		},
 		{
-			colDark: n.RGBA(88, 102, 124, 0.28), colLight: n.RGBA(112, 124, 146, 0.36),
+			colDark: s.RGBA(88, 102, 124, 0.28), colLight: s.RGBA(112, 124, 146, 0.36),
 			baseX: 0.84, baseY: 0.26, ampX: 0.12, ampY: 0.20, freqX: 0.18, freqY: 0.21, radiusK: 0.52,
 		},
 	}
@@ -397,9 +398,9 @@ func (f ArtideckSpoilerFrame) PaintBackdrop(p *n.Painter, r n.Rect) {
 			Center: n.Point{X: cx, Y: cy},
 			Radius: diag * cl.radiusK,
 			Stops: []n.GradientStop{
-				{Color: n.RGBA(col.R, col.G, col.B, peak), At: 0},
-				{Color: n.RGBA(col.R, col.G, col.B, peak*0.42), At: 0.52},
-				{Color: n.RGBA(col.R, col.G, col.B, 0), At: 1},
+				{Color: s.RGBA(col.R, col.G, col.B, peak), At: 0},
+				{Color: s.RGBA(col.R, col.G, col.B, peak*0.42), At: 0.52},
+				{Color: s.RGBA(col.R, col.G, col.B, 0), At: 1},
 			},
 		}, 0)
 	}
@@ -422,7 +423,7 @@ func (f ArtideckSpoilerFrame) PaintDust(p *n.Painter, r n.Rect) {
 		if f.dark {
 			scrimAlpha = 0.14 * f.BlurredOpacity
 		}
-		p.Fill(r, n.RGBA(14, 18, 26, scrimAlpha), 0)
+		p.Fill(r, s.RGBA(14, 18, 26, scrimAlpha), 0)
 	}
 
 	sim := f.sim
@@ -437,7 +438,7 @@ func (f ArtideckSpoilerFrame) PaintDust(p *n.Painter, r n.Rect) {
 		}
 		d := pt.diameter
 		rad := d * 0.5
-		p.Fill(n.Rect{X: r.X + pt.x - rad, Y: r.Y + pt.y - rad, W: d, H: d}, n.RGBA(255, 255, 255, alpha), rad)
+		p.Fill(n.Rect{X: r.X + pt.x - rad, Y: r.Y + pt.y - rad, W: d, H: d}, s.RGBA(255, 255, 255, alpha), rad)
 	}
 }
 

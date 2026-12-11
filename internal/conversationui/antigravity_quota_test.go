@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 
 	"shioji/internal/domain"
@@ -11,7 +12,8 @@ import (
 
 func TestAntigravityQuotaHistoryRequiresFinalProviderWarning(t *testing.T) {
 	const warning = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits."
-	completed := time.Now().Add(-time.Minute)
+	now := time.Unix(1_000_000, 0)
+	completed := now.Add(-time.Minute)
 	for _, tc := range []struct {
 		name, harness, kind, text, want string
 		final                           bool
@@ -45,12 +47,21 @@ func TestAntigravityQuotaHistoryRequiresFinalProviderWarning(t *testing.T) {
 			if !found || body != "" || turn.UsageLimit == nil || source != item.ID {
 				t.Fatalf("standalone warning was not recognized: %q", body)
 			}
-			tester := n.NewTester(func(c *n.Context) {
-				ComposerNotice(c, turn, source, n.Hex("#f1f1f3"), n.Hex("#18181b"), n.Hex("#66666e"), 1, 52, 0, 44, nil)
-			}, 350, 100)
-			if !tester.HasText(tc.want) || tester.FramePending() {
-				t.Fatalf("expected %q without a pending countdown", tc.want)
+			tester := n.NewTesterWith(func() {
+				ComposerNotice(ComposerNoticeOptions{
+					Warning:     func() (domain.Turn, string) { return turn, source },
+					Surface:     s.Hex("#f1f1f3"),
+					Ink:         s.Hex("#18181b"),
+					Muted:       s.Hex("#66666e"),
+					TideWidth:   52,
+					RetryHeight: func() float32 { return 44 },
+				})
+			}, 350, 100, n.TesterOptions{Now: now})
+			defer tester.Close()
+			if !tester.HasText(tc.want) || tester.FrameRequested() || tester.Timers() > 0 {
+				t.Fatalf("expected %q without a pending countdown (frame=%v timers=%d texts=%v)", tc.want, tester.FrameRequested(), tester.Timers(), tester.Texts())
 			}
+			assertTesterClean(t, tester)
 		})
 	}
 }

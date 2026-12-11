@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -149,28 +150,35 @@ func TestIndicatorPrefixRevealCurvesNeverOpensEmptyGapBeforeText(t *testing.T) {
 }
 
 func TestIndicatorAnimatedLabelSlotSkipsInitialMountEnterAndCrossfadesChanges(t *testing.T) {
-	label := "1 次工具调用"
+	label := n.NewSignal("1 次工具调用")
+	width := n.NewSignal(float32(64))
 	var seenInitial bool
 	var seenEnter bool
-	tester := n.NewTester(func(c *n.Context) {
-		n.Row(c).Size(300, 40).Children(func() {
-			IndicatorAnimatedLabelSlot(c.Key("slot"), 20, label, 64, 180*time.Millisecond, false, func(_ n.Element, _ float32, initialMount bool, tr n.ElementTransition) {
-				seenInitial = initialMount
-				seenEnter = tr.Enter != nil
-				n.Text(c.Key(label), label).FontSize(11).FixedLineHeight(20).Transition(tr)
+	tester := n.NewTester(func() {
+		n.Row().Style(s.Width(300), s.Height(40)).Children(func() {
+			slot, _ := IndicatorAnimatedLabelSlot(20, func() (string, float32) {
+				return label.Get(), width.Get()
+			}, 180*time.Millisecond, false, func(r IndicatorLabelSlotRender) {
+				seenInitial = r.InitialMount
+				seenEnter = r.HasEnter
+				n.Text(r.Label).Style(s.FontSize(11), s.FixedLineHeight(20), r.Transition)
 			})
+			slot.Key("slot")
 		})
 	}, 300, 40)
+	defer tester.Close()
+
 	tester.Frame()
 	if !seenInitial || seenEnter {
 		t.Fatalf("initial mount must skip Enter transition to prevent post-handoff flash: initial=%v hasEnter=%v", seenInitial, seenEnter)
 	}
 	// Real text change must re-enable Enter crossfade.
-	label = "3 次工具调用"
+	label.Set("3 次工具调用")
 	tester.Frame()
 	if seenInitial || !seenEnter {
 		t.Fatalf("subsequent label change must enable Enter transition: initial=%v hasEnter=%v", seenInitial, seenEnter)
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestIndicatorTurnStateResolvePhaseMatchesBoundTurn(t *testing.T) {
@@ -212,4 +220,142 @@ func TestToolToProseHandoffAndClosingMorphSharedMath(t *testing.T) {
 	if got := m.ChevronAngle(t0.Add(160*time.Millisecond), 160*time.Millisecond); got != -90 {
 		t.Fatalf("chevron end angle=%.2f, want -90", got)
 	}
+}
+
+func TestIndicatorAnimatedLabelSlotShrinkDelaysReclamationWithoutSpin(t *testing.T) {
+	label := n.NewSignal("正在压缩上下文")
+	width := n.NewSignal(float32(96))
+	var slotEl n.Element
+	var settled func() bool
+
+	tester := n.NewTester(func() {
+		n.Row().Style(s.Width(300), s.Height(40)).Children(func() {
+			slotEl, settled = IndicatorAnimatedLabelSlot(20, func() (string, float32) {
+				return label.Get(), width.Get()
+			}, 180*time.Millisecond, false, func(r IndicatorLabelSlotRender) {
+				n.Text(r.Label).Style(s.FontSize(11), s.FixedLineHeight(20), r.Transition)
+			})
+		})
+	}, 300, 40)
+	defer tester.Close()
+
+	if w := slotEl.LayoutBounds().W; math.Abs(float64(w-96)) > 0.5 {
+		t.Fatalf("initial slot width = %g, want 96", w)
+	}
+	if !settled() {
+		t.Fatal("initial slot should report settled")
+	}
+
+	// Shrink label: width must stay at 96 during the 180ms reclamation hold.
+	label.Set("进行中")
+	width.Set(40)
+	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	if w := slotEl.LayoutBounds().W; math.Abs(float64(w-96)) > 0.5 {
+		t.Fatalf("slot shrank early during hold window: got %g, want 96", w)
+	}
+
+	// After hold + animation duration, slot settles at 40 with zero pending frames/timers.
+	tester.Advance(350 * time.Millisecond)
+	if w := slotEl.LayoutBounds().W; math.Abs(float64(w-40)) > 0.5 {
+		t.Fatalf("slot did not settle to shrunk width: got %g, want 40", w)
+	}
+	if !settled() || tester.FrameRequested() || tester.Timers() > 0 {
+		t.Fatalf("settled slot left active work: settled=%v frame=%v timers=%d", settled(), tester.FrameRequested(), tester.Timers())
+	}
+	assertTesterClean(t, tester)
+}
+
+func TestIndicatorClockTicksOnSecondBoundariesAndFinishedSchedulesNoTimer(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	start := now.Add(-58 * time.Second)
+	finishedAt := start.Add(12 * time.Second)
+	font := n.Font{Size: 11, Weight: 400}
+	metrics := IndicatorMetrics{Ascent: 10, Descent: 3, LineHeight: 20}
+
+	// Finished clock schedules zero timers.
+	finishedTester := n.NewTesterWith(func() {
+		n.Row().Style(s.Width(200), s.Height(30)).Children(func() {
+			IndicatorClock(start, &finishedAt, IndicatorClockStyle{
+				Font:    font,
+				Metrics: metrics,
+				Ink:     s.Hex("#66666e"),
+				Label:   "耗时",
+			})
+		})
+	}, 200, 30, n.TesterOptions{Now: now})
+	defer finishedTester.Close()
+	if finishedTester.Timers() > 0 || finishedTester.FrameRequested() {
+		t.Fatalf("finished clock scheduled timers=%d frame=%v", finishedTester.Timers(), finishedTester.FrameRequested())
+	}
+	assertTesterClean(t, finishedTester)
+
+	// Live clock schedules second-boundary timer and grows width crossing 59秒 -> 1分0秒.
+	var clockEl n.Element
+	liveTester := n.NewTesterWith(func() {
+		n.Row().Style(s.Width(200), s.Height(30)).Children(func() {
+			clockEl, _ = IndicatorClock(start, nil, IndicatorClockStyle{
+				Font:    font,
+				Metrics: metrics,
+				Ink:     s.Hex("#66666e"),
+				Label:   "运行时长",
+			})
+		})
+	}, 200, 30, n.TesterOptions{Now: now})
+	defer liveTester.Close()
+
+	w58 := clockEl.LayoutBounds().W
+	if liveTester.Timers() == 0 {
+		t.Fatal("live clock did not schedule second-boundary timer")
+	}
+	liveTester.Advance(2500 * time.Millisecond)
+	w60 := clockEl.LayoutBounds().W
+	if w60 <= w58 {
+		t.Fatalf("live clock did not widen crossing minute boundary: 58s=%g 1m0s=%g", w58, w60)
+	}
+	assertTesterClean(t, liveTester)
+}
+
+func TestIndicatorDotAndReactiveChoreographyContainers(t *testing.T) {
+	u := n.NewSignal(float32(0.5))
+	extent := n.NewSignal(float32(0.5))
+	font := n.Font{Size: 11, Weight: 400}
+	metrics := IndicatorMetrics{Ascent: 10, Descent: 3, LineHeight: 20}
+	var leadGap func() float32
+
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(320), s.Height(160), s.Gap(4)).Children(func() {
+			IndicatorCrossfadeBox(20, 80, 40, u.Get, func() {
+				n.Text("进行中").Style(s.FontSize(11))
+			}, func(alpha func() float32) {
+				n.Text("正在压缩上下文").Style(s.FontSize(11), s.Opacity(alpha))
+			})
+			_, leadGap = IndicatorPrefixRevealBox("prefix", 20, 66, 6, u.Get, func(alpha, offsetX func() float32) {
+				n.Text("2 次工具调用").Style(s.FontSize(11), s.Opacity(alpha), s.X(offsetX))
+			})
+			IndicatorDiscloseRideLine(20, 24, 12, u.Get, 6, "工具进度", nil, func() n.Element {
+				return IndicatorDot(font, metrics, 14, 6, -3, s.Hex("#22c55e"), true, time.Time{}, nil, nil)
+			}, func() {
+				n.Text("正在执行命令").Style(s.FontSize(11))
+			})
+			IndicatorStopBadge("stop", 20, 48, extent.Get, func() {
+				n.Text("正在停止").Style(s.FontSize(11))
+			})
+		})
+	}, 320, 160)
+	defer tester.Close()
+
+	if g := leadGap(); g <= 0 || g >= 6 {
+		t.Fatalf("unexpected midpoint leadGap: %g", g)
+	}
+	u.Set(1)
+	extent.Set(0)
+	tester.Frame()
+	if g := leadGap(); math.Abs(float64(g-6)) > 0.01 {
+		t.Fatalf("expected full leadGap 6 at u=1, got %g", g)
+	}
+	if tester.HasText("正在停止") {
+		t.Fatal("stop badge should unmount when extent reaches 0")
+	}
+	assertTesterClean(t, tester)
 }

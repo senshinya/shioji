@@ -4,31 +4,32 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
 func TestAnimatedContentHeightEmptyContentDoesNotSpinForever(t *testing.T) {
-	hasBody := false
+	hasBody := n.NewSignal(false)
 	var measuredH float32
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
-			AnimatedContentHeight(c, frame, true, false, 180*time.Millisecond, func() float32 {
-				if hasBody {
-					n.Box(c.Key("body")).FillWidth().Height(60)
-				}
-				return 0
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			frame := n.Column().Key("panel").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			AnimatedContentHeight(frame, func() bool { return true }, false, 180*time.Millisecond, func() {
+				n.Show(hasBody.Get, func() {
+					n.Box().Key("body").Style(s.Width(s.Fill), s.Height(60))
+				})
 			})
 			frame.DrawOver(func(_ *n.Painter, r n.Rect) { measuredH = r.H })
 		})
 	}, 320, 200)
+	defer tester.Close()
 
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("empty AnimatedContentHeight keeps requesting frames forever")
 	}
 
 	// When content later arrives after settling empty, it must still measure and animate open.
-	hasBody = true
+	hasBody.Set(true)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	if measuredH <= 0 || measuredH >= 60 {
@@ -38,37 +39,36 @@ func TestAnimatedContentHeightEmptyContentDoesNotSpinForever(t *testing.T) {
 	if measuredH < 59.5 || measuredH > 60.5 {
 		t.Fatalf("late content did not settle at 60: end=%g", measuredH)
 	}
-	if tester.FramePending() {
+	if tester.FrameRequested() {
 		t.Fatal("settled AnimatedContentHeight still has a pending frame")
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestAnimatedContentHeightChildDeltaPreservesParentEasing(t *testing.T) {
-	textH := float32(100)
-	childH := float32(50)
-	var childDelta float32
+	textH := n.NewSignal(float32(100))
+	childH := n.NewSignal(float32(50))
+	var parent *ContentHeight
 	var frameH float32
 
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
-			AnimatedContentHeight(c, frame, true, true, 180*time.Millisecond, func() float32 {
-				n.Box(c.Key("text")).FillWidth().Height(textH)
-				n.Box(c.Key("child")).FillWidth().Height(childH)
-				d := childDelta
-				childDelta = 0
-				return d
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			frame := n.Column().Key("panel").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			parent = AnimatedContentHeight(frame, func() bool { return true }, true, 180*time.Millisecond, func() {
+				n.Box().Key("text").Style(s.Width(s.Fill), s.Height(textH))
+				n.Box().Key("child").Style(s.Width(s.Fill), s.Height(childH))
 			})
 			frame.DrawOver(func(_ *n.Painter, r n.Rect) { frameH = r.H })
 		})
 	}, 320, 400)
+	defer tester.Close()
 
 	if frameH < 149.5 || frameH > 150.5 {
 		t.Fatalf("initial baseline height = %g, want 150", frameH)
 	}
 
 	// Start a 180ms parent ease by growing text from 100 -> 200.
-	textH = 200
+	textH.Set(200)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	if frameH <= 150 || frameH >= 250 {
@@ -76,9 +76,9 @@ func TestAnimatedContentHeightChildDeltaPreservesParentEasing(t *testing.T) {
 	}
 
 	// While the parent is easing, a child animates its own height (+10 per step for 3 steps = +30).
-	for i := 0; i < 3; i++ {
-		childH += 10
-		childDelta = 10
+	for range 3 {
+		childH.Update(func(v float32) float32 { return v + 10 })
+		parent.AddChildDelta(10)
 		tester.Frame()
 		tester.Advance(16 * time.Millisecond)
 	}
@@ -89,29 +89,36 @@ func TestAnimatedContentHeightChildDeltaPreservesParentEasing(t *testing.T) {
 	if frameH < 279 {
 		t.Fatalf("child delta interrupted and delayed parent easing: got height %g at 198ms, want ~280", frameH)
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestAnimatedContentHeightSettledReflowsSynchronouslyAndCollapsesFromLiveHeight(t *testing.T) {
-	colWidth := float32(420)
-	visible := true
-	duration := time.Duration(0)
+	colWidth := n.NewSignal(float32(420))
+	visible := n.NewSignal(true)
+	duration := n.NewSignal(time.Duration(0))
 	text := "This settled reply wraps across multiple lines as the conversation column narrows and widens during sidebar transitions without clipping or leaving blank gaps."
 	var frameH, textH float32
 
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			wrap := n.Column(c.Key("wrap")).Width(colWidth)
-			wrap.Children(func() {
-				frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
-				AnimatedContentHeight(c, frame, visible, true, duration, func() float32 {
-					txt := n.Text(c.Key("body"), text).FillWidth().FontSize(14).FixedLineHeight(24)
-					txt.DrawOver(func(_ *n.Painter, r n.Rect) { textH = r.H })
-					return 0
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			n.Column().Key("wrap").Style(s.Width(colWidth)).Children(func() {
+				frame := n.Column().Key("panel").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+				AnimatedContentHeightWith(frame, visible.Get, true, func() *n.Animation {
+					d := duration.Get()
+					if d <= 0 {
+						return nil
+					}
+					a := n.Animation{Duration: d, Ease: n.EaseOut}
+					return &a
+				}, func() {
+					n.Text(text).Key("body").Style(s.Width(s.Fill), s.FontSize(14), s.FixedLineHeight(24)).
+						DrawOver(func(_ *n.Painter, r n.Rect) { textH = r.H })
 				})
 				frame.DrawOver(func(_ *n.Painter, r n.Rect) { frameH = r.H })
 			})
 		})
 	}, 500, 400)
+	defer tester.Close()
 
 	if frameH <= 0 || frameH != textH {
 		t.Fatalf("initial settled height mismatch: frame=%g text=%g", frameH, textH)
@@ -120,7 +127,7 @@ func TestAnimatedContentHeightSettledReflowsSynchronouslyAndCollapsesFromLiveHei
 
 	// Narrow step by step (simulating sidebar open): frame must match wrapped text on the exact same frame.
 	for _, w := range []float32{360, 300, 240, 180} {
-		colWidth = w
+		colWidth.Set(w)
 		tester.Frame()
 		if frameH != textH {
 			t.Fatalf("width=%g clipped or lagged on narrowing: frame=%g text=%g", w, frameH, textH)
@@ -132,7 +139,7 @@ func TestAnimatedContentHeightSettledReflowsSynchronouslyAndCollapsesFromLiveHei
 
 	// Widen back (simulating sidebar close): frame must shrink on the exact same frame with zero blank tail.
 	for _, w := range []float32{240, 300, 360, 420} {
-		colWidth = w
+		colWidth.Set(w)
 		tester.Frame()
 		if frameH != textH {
 			t.Fatalf("width=%g lagged on widening: frame=%g text=%g", w, frameH, textH)
@@ -143,8 +150,8 @@ func TestAnimatedContentHeightSettledReflowsSynchronouslyAndCollapsesFromLiveHei
 	}
 
 	// Transitioning out of natural flow to collapse must animate smoothly from the live height.
-	visible = false
-	duration = 180 * time.Millisecond
+	duration.Set(180 * time.Millisecond)
+	visible.Set(false)
 	tester.Frame()
 	tester.Advance(60 * time.Millisecond)
 	if frameH <= 0 || frameH >= wideH {
@@ -154,78 +161,83 @@ func TestAnimatedContentHeightSettledReflowsSynchronouslyAndCollapsesFromLiveHei
 	if frameH > 0.5 {
 		t.Fatalf("collapse did not settle to zero: end=%g", frameH)
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestAnimatedContentHeightAnimatedWidthReflowJumpsAndRecoversWhenCulled(t *testing.T) {
-	colWidth := float32(360)
-	offsetY := float32(0)
+	colWidth := n.NewSignal(float32(360))
+	offsetY := n.NewSignal(float32(0))
 	text := "Streaming or disclosed content must jump to its reflowed height on width changes instead of easing, and recover even when culled above the viewport."
-	var frameLB, contentLB n.Rect
+	var frameEl, textEl n.Element
 
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Clip().Children(func() {
-			wrap := n.Column(c.Key("wrap")).Absolute().Left(0).Top(offsetY).Width(colWidth)
-			wrap.Children(func() {
-				frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
-				AnimatedContentHeight(c, frame, true, true, 180*time.Millisecond, func() float32 {
-					txt := n.Text(c.Key("body"), text).FillWidth().FontSize(14).FixedLineHeight(24)
-					contentLB = txt.LayoutBounds()
-					return 0
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+			n.Column().Key("wrap").Style(
+				s.Position(s.Absolute),
+				s.Left(0),
+				s.Top(func() s.Length { return s.Offset(offsetY.Get()) }),
+				s.Width(colWidth),
+			).Children(func() {
+				frame := n.Column().Key("panel").Ref(&frameEl).Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+				AnimatedContentHeight(frame, func() bool { return true }, true, 180*time.Millisecond, func() {
+					n.Text(text).Key("body").Ref(&textEl).Style(s.Width(s.Fill), s.FontSize(14), s.FixedLineHeight(24))
 				})
-				frameLB = frame.LayoutBounds()
 			})
 		})
 	}, 500, 200)
+	defer tester.Close()
+
 	tester.Advance(200 * time.Millisecond)
-	wideH := frameLB.H
+	wideH := frameEl.LayoutBounds().H
 	if wideH <= 0 {
 		t.Fatalf("expected positive wide height, got %g", wideH)
 	}
 
 	// Narrow width: height must converge immediately rather than taking 180ms to ease.
-	colWidth = 180
+	colWidth.Set(180)
 	tester.Frame()
 	tester.Frame()
-	narrowH := contentLB.H
+	narrowH := textEl.LayoutBounds().H
 	if narrowH <= wideH {
 		t.Fatalf("expected narrow content taller than wide: wide=%g narrow=%g", wideH, narrowH)
 	}
-	if frameLB.H < narrowH-0.5 || frameLB.H > narrowH+0.5 {
-		t.Fatalf("width reflow started slow ease instead of jumping: frame=%g content=%g", frameLB.H, narrowH)
+	if fh := frameEl.LayoutBounds().H; fh < narrowH-0.5 || fh > narrowH+0.5 {
+		t.Fatalf("width reflow started slow ease instead of jumping: frame=%g content=%g", fh, narrowH)
 	}
 
 	// Push content completely above the viewport so DrawOver is culled, then widen back.
-	offsetY = -narrowH - 200
+	offsetY.Set(-narrowH - 200)
 	tester.Frame()
-	colWidth = 360
+	colWidth.Set(360)
 	tester.Frame()
 	tester.Frame()
-	tester.Frame()
-	if frameLB.H < wideH-0.5 || frameLB.H > wideH+0.5 {
-		t.Fatalf("culled width reflow left stale height: frame=%g want=%g (content=%g)", frameLB.H, wideH, contentLB.H)
+	if fh := frameEl.LayoutBounds().H; fh < wideH-0.5 || fh > wideH+0.5 {
+		t.Fatalf("culled width reflow left stale height: frame=%g want=%g (content=%g)", fh, wideH, textEl.LayoutBounds().H)
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestAnimatedContentHeightWithSpringPreservesContinuityAndHandsOffToNaturalFlow(t *testing.T) {
-	bodyH := float32(48)
-	scrollable := false
+	bodyH := n.NewSignal(float32(48))
+	scrollable := n.NewSignal(false)
 	var frameH float32
 	var lastDelta float32
 
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			frame := n.Column(c.Key("panel")).FillWidth().Shrink(0).Clip()
-			var anim *n.Animation
-			if !scrollable {
-				anim = &TranscriptFollowAnimation
-			}
-			lastDelta = AnimatedContentHeightWith(c, frame, true, true, anim, func() float32 {
-				n.Box(c.Key("body")).FillWidth().Height(bodyH)
-				return 0
-			})
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			frame := n.Column().Key("panel").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			AnimatedContentHeightWith(frame, func() bool { return true }, true, func() *n.Animation {
+				if scrollable.Get() {
+					return nil
+				}
+				return &TranscriptFollowAnimation
+			}, func() {
+				n.Box().Key("body").Style(s.Width(s.Fill), s.Height(bodyH))
+			}).OnDelta(func(d float32) { lastDelta = d })
 			frame.DrawOver(func(_ *n.Painter, r n.Rect) { frameH = r.H })
 		})
 	}, 320, 600)
+	defer tester.Close()
 
 	if frameH < 47.5 || frameH > 48.5 {
 		t.Fatalf("initial baseline height = %g, want 48", frameH)
@@ -235,10 +247,10 @@ func TestAnimatedContentHeightWithSpringPreservesContinuityAndHandsOffToNaturalF
 	// advance monotonically with bounded per-frame steps rather than jumping.
 	prevH := frameH
 	maxStep := float32(0)
-	for chunk := 0; chunk < 4; chunk++ {
-		bodyH += 24
+	for chunk := range 4 {
+		bodyH.Update(func(v float32) float32 { return v + 24 })
 		tester.Frame()
-		for f := 0; f < 10; f++ {
+		for f := range 10 {
 			tester.Advance(time.Second / 60)
 			step := frameH - prevH
 			if step < -0.5 {
@@ -254,96 +266,147 @@ func TestAnimatedContentHeightWithSpringPreservesContinuityAndHandsOffToNaturalF
 		t.Fatalf("unexpected pre-overflow spring step: maxStep=%g finalH=%g", maxStep, frameH)
 	}
 
-	// Once the list becomes scrollable, passing nil animation switches immediately
-	// to natural flow on the same layout pass and returns zero parent delta.
-	scrollable = true
-	bodyH += 48
+	// Once the list becomes scrollable, returning nil animation switches immediately
+	// to natural flow on the same layout pass and emits zero parent delta.
+	lastDelta = 0
+	scrollable.Set(true)
+	bodyH.Update(func(v float32) float32 { return v + 48 })
 	tester.Frame()
-	if frameH < bodyH-0.5 || frameH > bodyH+0.5 {
-		t.Fatalf("natural flow did not match full height synchronously: got=%g want=%g", frameH, bodyH)
+	wantH := bodyH.Peek()
+	if frameH < wantH-0.5 || frameH > wantH+0.5 {
+		t.Fatalf("natural flow did not match full height synchronously: got=%g want=%g", frameH, wantH)
 	}
 	if lastDelta != 0 {
 		t.Fatalf("natural flow without child embeds reported non-zero delta %g", lastDelta)
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestTranscriptScrollableDetectsOverflow(t *testing.T) {
 	if TranscriptScrollable(nil) {
-		t.Fatal("nil list should not be scrollable")
+		t.Fatal("nil scroll state should not be scrollable")
 	}
 
-	count := 2
-	list := n.ListState{FollowEnd: true}
-	tester := n.NewTester(func(c *n.Context) {
-		n.List(c, &list, count, func(i int) {
-			n.Box(c.Key(i)).FillWidth().Height(60)
-		}).Fill()
+	items := n.NewSignalFunc([]int{0, 1}, nil)
+	scroll := n.NewScrollState()
+	var listEl *n.ListElement[int, int]
+
+	tester := n.NewTester(func() {
+		listEl = n.List(items, func(i int) int { return i }, func(i int, _ n.ListRow) {
+			n.Box().Style(s.Width(s.Fill), s.Height(60))
+		}).FollowEnd().Style(s.Width(s.Fill), s.Height(s.Fill))
+		listEl.TrackScroll(scroll)
 	}, 320, 300)
+	defer tester.Close()
 	tester.Frame()
 
-	if TranscriptScrollable(&list) {
+	if TranscriptScrollable(scroll) {
 		t.Fatal("short list fitting inside viewport reported scrollable")
 	}
 
-	count = 12
+	many := make([]int, 12)
+	for i := range many {
+		many[i] = i
+	}
+	items.Set(many)
 	tester.Frame()
-	if !TranscriptScrollable(&list) {
+	if !TranscriptScrollable(scroll) {
 		t.Fatal("overflowing list at end did not report scrollable")
 	}
 
-	list.ScrollTo(0, n.Start)
+	listEl.ScrollTo(0, s.Start)
 	tester.Frame()
-	if !TranscriptScrollable(&list) {
+	if !TranscriptScrollable(scroll) {
 		t.Fatal("overflowing list scrolled to top did not report scrollable")
 	}
+	assertTesterClean(t, tester)
 }
 
 func TestSyncAnimatedContentHeightResetsAllTrackedFields(t *testing.T) {
-	syncNow := false
-	var observed contentHeightState
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			frame := n.Column(c.Key("synced")).FillWidth().Shrink(0).Clip()
-			if syncNow {
-				s := contentHeightLocal(frame)
-				s.childOffset = 18
-				s.phase = contentHeightProbing
-				s.lastWidth = 320
-				SyncAnimatedContentHeight(frame, 80, 100)
-				observed = *s
-				return
-			}
-			AnimatedContentHeight(c, frame, true, false, 200*time.Millisecond, func() float32 {
-				n.Box(c).FillWidth().Height(40)
-				return 12
+	var h *ContentHeight
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			frame := n.Column().Key("synced").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			h = AnimatedContentHeight(frame, func() bool { return true }, false, 200*time.Millisecond, func() {
+				n.Box().Style(s.Width(s.Fill), s.Height(40))
 			})
 		})
 	}, 320, 200)
+	defer tester.Close()
+
 	tester.Frame()
-	syncNow = true
-	tester.Frame()
-	if observed.phase != contentHeightAnimated || observed.natural != 100 || observed.reported != 80 || observed.childOffset != 0 || observed.lastWidth != -1 {
-		t.Fatalf("SyncAnimatedContentHeight left stale state: %+v", observed)
+	h.AddChildDelta(18)
+	h.Sync(80, 100)
+	reported, nat, _, _ := h.CollapseState()
+	if nat != 100 || reported != 80 || h.childOffset.Peek() != 0 || h.lastWidth != -1 {
+		t.Fatalf("Sync left stale state: nat=%g reported=%g childOffset=%g lastWidth=%g", nat, reported, h.childOffset.Peek(), h.lastWidth)
 	}
+	assertTesterClean(t, tester)
 }
 
-func TestContentHeightPendingBeforeMountDoesNotClobberInitiallyVisible(t *testing.T) {
-	var observed contentHeightState
-	tester := n.NewTester(func(c *n.Context) {
-		n.Column(c).Fill().Children(func() {
-			frame := n.Column(c.Key("prechecked")).FillWidth().Shrink(0).Clip()
-			// Mirror streaming.go / reply_stream_ios.go calling ContentHeightPending
-			// before AnimatedContentHeightWith on the element's very first frame.
-			_ = ContentHeightPending(frame)
-			AnimatedContentHeight(c, frame, true, true, 200*time.Millisecond, func() float32 {
-				n.Box(c).FillWidth().Height(64)
-				return 0
+func TestContentHeightPendingNilSafeAndPreservesInitiallyVisible(t *testing.T) {
+	var nilH *ContentHeight
+	if nilH.Pending() {
+		t.Fatal("nil ContentHeight must not report pending")
+	}
+
+	var h *ContentHeight
+	var frameH float32
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			frame := n.Column().Key("prechecked").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			h = AnimatedContentHeight(frame, func() bool { return true }, true, 200*time.Millisecond, func() {
+				n.Box().Style(s.Width(s.Fill), s.Height(64))
 			})
-			observed = *contentHeightLocal(frame)
+			frame.DrawOver(func(_ *n.Painter, r n.Rect) { frameH = r.H })
 		})
 	}, 320, 200)
-	tester.Frame()
-	if observed.baseline != baselineFromNatural {
-		t.Fatalf("ContentHeightPending clobbered initiallyVisible baseline: %+v", observed)
+	defer tester.Close()
+
+	if !h.fromNatural || frameH < 63.5 || frameH > 64.5 {
+		t.Fatalf("initiallyVisible baseline broken: fromNatural=%v frameH=%g", h.fromNatural, frameH)
 	}
+	if h.Pending() {
+		t.Fatal("settled initiallyVisible frame reported pending")
+	}
+	assertTesterClean(t, tester)
+}
+
+func TestAnimatedContentHeightNestedChildAutomaticallyForwardsDelta(t *testing.T) {
+	textH := n.NewSignal(float32(100))
+	childOpen := n.NewSignal(false)
+	var parentH float32
+
+	tester := n.NewTester(func() {
+		n.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			parentFrame := n.Column().Key("parent").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			AnimatedContentHeight(parentFrame, func() bool { return true }, true, 180*time.Millisecond, func() {
+				n.Box().Key("text").Style(s.Width(s.Fill), s.Height(textH))
+				childFrame := n.Column().Key("child").Style(s.Width(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+				AnimatedContentHeight(childFrame, childOpen.Get, false, 120*time.Millisecond, func() {
+					n.Box().Key("child-body").Style(s.Width(s.Fill), s.Height(60))
+				})
+			})
+			parentFrame.DrawOver(func(_ *n.Painter, r n.Rect) { parentH = r.H })
+		})
+	}, 320, 400)
+	defer tester.Close()
+
+	if parentH < 99.5 || parentH > 100.5 {
+		t.Fatalf("initial parent height = %g, want 100", parentH)
+	}
+
+	// Grow parent (100 -> 200) and open nested child (+60) concurrently.
+	textH.Set(200)
+	tester.Frame()
+	tester.Advance(50 * time.Millisecond)
+	childOpen.Set(true)
+	tester.Frame()
+	tester.Advance(150 * time.Millisecond)
+	// Parent started at t=0 (180ms), child opened at t=50ms (120ms, finishes at t=170ms).
+	// At t=200ms both must be settled at 260 without child deltas restarting parent's ease.
+	if parentH < 258 || parentH > 261 {
+		t.Fatalf("nested child height did not settle cleanly with parent: got %g, want 260", parentH)
+	}
+	assertTesterClean(t, tester)
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,49 +13,81 @@ type IndicatorMetrics struct {
 	Ascent, Descent, LineHeight float32
 }
 
+func fontStyleAttr(font ui.Font) s.Attr {
+	var attrs [5]s.Attr
+	n := 0
+	if font.Family != "" {
+		attrs[n] = s.Font(font.Family)
+		n++
+	}
+	if font.Size > 0 {
+		attrs[n] = s.FontSize(font.Size)
+		n++
+	}
+	if font.Weight > 0 {
+		attrs[n] = s.FontWeight(font.Weight)
+		n++
+	}
+	if font.Italic {
+		attrs[n] = s.Italic(true)
+		n++
+	}
+	if font.Features != "" {
+		attrs[n] = s.FontFeatures(font.Features)
+		n++
+	}
+	return s.Of(attrs[:n]...)
+}
+
 // IndicatorDot draws the native baseline-aligned marker and owns its pulse
 // clock using IndicatorBreathingAlpha. Callers may supply optional place/tint
 // hooks and a background-frame guard (e.g. iOS mobileAppBackgrounded).
 func IndicatorDot(
-	c *ui.Context,
 	font ui.Font,
 	metrics IndicatorMetrics,
 	slot, size, center float32,
-	ink ui.Color,
+	ink s.Color,
 	pulse bool,
 	phase time.Time,
 	place func(ui.Rect) ui.Rect,
-	tint func(*ui.Painter, ui.Rect, ui.Color) ui.Color,
+	tint func(*ui.Painter, ui.Rect, s.Color) s.Color,
 	skipFrameRate ...func() bool,
 ) ui.Element {
-	dot := ui.RichText(c, ui.Span{Text: "\uFFFC", ObjectWidth: slot, ObjectHeight: metrics.Ascent, ObjectDescent: metrics.Descent}).
-		Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(metrics.LineHeight).
-		SingleLine().Role(ui.RoleNone).Shrink(0)
 	if phase.IsZero() {
-		phase = *ui.Local(dot, "indicator-phase", c.Now)
+		phase = ui.Current().Now()
 	}
-	pulse = pulse && !c.Preferences().ReduceMotion
 	var skipRate func() bool
 	if len(skipFrameRate) > 0 {
 		skipRate = skipFrameRate[0]
 	}
-	return dot.DrawObjects(func(p *ui.Painter, _ int, bounds ui.Rect) {
-		r := ui.Rect{X: bounds.X + (slot-size)/2, Y: bounds.Y + metrics.Ascent + center - size/2, W: size, H: size}
-		if place != nil {
-			r = place(r)
-		}
-		color := ink
-		if tint != nil {
-			color = tint(p, r, color)
-		}
-		if pulse {
-			color = color.Alpha(IndicatorBreathingAlpha(p.Now(), phase, true, false))
-			if skipRate == nil || !skipRate() {
-				p.AnimationFrameRate(30)
+	return ui.RichText(func() {
+		ui.Box().Style(
+			s.Width(slot),
+			s.Height(metrics.Ascent+metrics.Descent),
+			s.BaselineShift(-metrics.Descent),
+		).Draw(func(p *ui.Painter, bounds ui.Rect) {
+			r := ui.Rect{X: bounds.X + (slot-size)/2, Y: bounds.Y + metrics.Ascent + center - size/2, W: size, H: size}
+			if place != nil {
+				r = place(r)
 			}
-		}
-		p.Fill(r, color, size/2)
-	})
+			color := ink
+			if tint != nil {
+				color = tint(p, r, color)
+			}
+			if pulse && !p.ReduceMotion() {
+				color = color.Alpha(IndicatorBreathingAlpha(p.Now(), phase, true, false))
+				if skipRate == nil || !skipRate() {
+					p.AnimationFrameRate(30)
+				}
+			}
+			p.Fill(r, color, size/2)
+		})
+	}).Style(
+		fontStyleAttr(font),
+		s.FixedLineHeight(metrics.LineHeight),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	).Role(ui.RoleNone)
 }
 
 func IndicatorElapsedLabel(elapsed time.Duration) string {
@@ -68,17 +101,18 @@ func IndicatorElapsedLabel(elapsed time.Duration) string {
 type IndicatorClockStyle struct {
 	Font                ui.Font
 	Metrics             IndicatorMetrics
-	Ink                 ui.Color
+	Ink                 s.Color
 	Label, ReservedText string
 	Inset               float32
 	Place               func() ui.Point
-	Paint               func(*ui.Painter, []ui.Glyph, float32, float32, ui.Color)
+	Paint               func(*ui.Painter, []ui.Glyph, float32, float32, s.Color)
 }
 
-// IndicatorClock shapes on second boundaries and only invalidates layout
+// IndicatorClock shapes on second boundaries and only updates layout width
 // when the measured width changes. Its clock stays independent of the label
 // crossfade and can use the same placement as the marker during a glide.
-func IndicatorClock(c *ui.Context, start time.Time, finish *time.Time, style IndicatorClockStyle) (ui.Element, float32) {
+func IndicatorClock(start time.Time, finish *time.Time, style IndicatorClockStyle) (ui.Element, float32) {
+	c := ui.Current()
 	elapsedAt := func(now time.Time) time.Duration {
 		if finish != nil && !finish.IsZero() {
 			return max(0, finish.Sub(start))
@@ -87,49 +121,83 @@ func IndicatorClock(c *ui.Context, start time.Time, finish *time.Time, style Ind
 	}
 	font := style.Font
 	font.Features = "tnum"
+	fontAttr := fontStyleAttr(font)
 	label := IndicatorElapsedLabel(elapsedAt(c.Now()))
-	widthLabel := label
+	layout := ui.ShapeText(label, fontAttr, 0)
+	width := layout.Width + style.Inset
 	if style.ReservedText != "" {
-		widthLabel = style.ReservedText
+		width = ui.ShapeText(style.ReservedText, fontAttr, 0).Width + style.Inset
 	}
-	width, _ := ui.ShapeText(widthLabel, font, 0).Size()
-	width += style.Inset
-	layout := ui.ShapeText(label, font, 0)
 	var glyphs []ui.Glyph
 	if style.Paint != nil {
 		glyphs = ui.Shape(label, font)
 	}
+
+	widthSig := ui.NewSignal(width)
 	metrics := style.Metrics
-	el := ui.RichText(c, ui.Span{Text: "\uFFFC", ObjectWidth: width, ObjectHeight: metrics.Ascent, ObjectDescent: metrics.Descent}).
-		Font(font.Family).FontSize(font.Size).FontFeatures("tnum").FixedLineHeight(metrics.LineHeight).
-		TextColor(style.Ink).Label(style.Label).SingleLine().Shrink(0)
-	invalidate := c.Services().Invalidate
-	el.DrawObjects(func(p *ui.Painter, _ int, r ui.Rect) {
-		elapsed := elapsedAt(p.Now())
-		if next := IndicatorElapsedLabel(elapsed); next != label {
-			label, layout = next, ui.ShapeText(next, font, 0)
-			if style.Paint != nil {
-				glyphs = ui.Shape(next, font)
+	var box ui.Element
+	el := ui.RichText(func() {
+		ui.Box().Ref(&box).Style(
+			s.Width(widthSig),
+			s.Height(metrics.Ascent+metrics.Descent),
+			s.BaselineShift(-metrics.Descent),
+		).Draw(func(p *ui.Painter, r ui.Rect) {
+			if style.Place != nil {
+				offset := style.Place()
+				r.X += offset.X
+				r.Y += offset.Y
 			}
-			if style.ReservedText == "" {
-				if measured, _ := layout.Size(); math.Abs(float64(measured+style.Inset-width)) > .5 {
-					invalidate()
+			if style.Paint == nil {
+				if len(layout.Lines) > 0 {
+					p.Text(layout, r.X+style.Inset, r.Y+metrics.Ascent-layout.Lines[0].Ascent, style.Ink)
 				}
+			} else {
+				style.Paint(p, glyphs, r.X+style.Inset, r.Y+metrics.Ascent, style.Ink)
 			}
+		})
+	}).Style(
+		fontAttr,
+		s.FixedLineHeight(metrics.LineHeight),
+		s.TextColor(style.Ink),
+		s.SingleLine(true),
+		s.NoShrink(true),
+	)
+	if style.Label != "" {
+		el.Label(style.Label)
+	}
+
+	if finish == nil || finish.IsZero() {
+		var cancel func()
+		var schedule func()
+		schedule = func() {
+			elap := elapsedAt(c.Now())
+			wait := time.Second - elap%time.Second
+			cancel = c.After(wait, func() {
+				cancel = nil
+				nextElapsed := elapsedAt(c.Now())
+				if next := IndicatorElapsedLabel(nextElapsed); next != label {
+					label = next
+					layout = ui.ShapeText(next, fontAttr, 0)
+					if style.Paint != nil {
+						glyphs = ui.Shape(next, font)
+					}
+					if style.ReservedText == "" {
+						if measured := layout.Width + style.Inset; math.Abs(float64(measured-widthSig.Peek())) > .5 {
+							widthSig.Set(measured)
+						}
+					}
+					box.Repaint()
+				}
+				schedule()
+			})
 		}
-		if style.Place != nil {
-			offset := style.Place()
-			r.X += offset.X
-			r.Y += offset.Y
-		}
-		if style.Paint == nil {
-			p.TextLayout(layout, r.X+style.Inset, r.Y+metrics.Ascent-layout.Lines()[0].Ascent, style.Ink)
-		} else {
-			style.Paint(p, glyphs, r.X+style.Inset, r.Y+metrics.Ascent, style.Ink)
-		}
-		if finish == nil || finish.IsZero() {
-			p.After(time.Second - elapsed%time.Second)
-		}
-	})
+		schedule()
+		ui.OnCleanup(func() {
+			if cancel != nil {
+				cancel()
+				cancel = nil
+			}
+		})
+	}
 	return el, width
 }

@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -19,7 +20,7 @@ func roseCurvePoint(progress, detail float64) (float32, float32) {
 }
 
 // PaintSessionLoadingCurve draws the shared Shioji conversation loader.
-func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink n.Color, elapsed time.Duration, reduced bool) {
+func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink s.Color, elapsed time.Duration, reduced bool) {
 	sourceTime := max(0, elapsed.Seconds()) * 5.4 / sessionCurveCycle.Seconds()
 	progress := math.Mod(max(0, elapsed.Seconds())/sessionCurveCycle.Seconds(), 1)
 	detail := .52 + (math.Sin(sourceTime/4.6*math.Pi*2+.55)+1)/2*.48
@@ -28,7 +29,7 @@ func PaintSessionLoadingCurve(p *n.Painter, box n.Rect, ink n.Color, elapsed tim
 		detail, rotation = .76, 0
 	}
 	scale := box.W / 100
-	p.Transform(n.Rotation(rotation), box.X+box.W/2, box.Y+box.H/2, func() {
+	p.Transform(n.Rotation(rotation).Around(box.X+box.W/2, box.Y+box.H/2), func() {
 		var path n.Path
 		for i := 0; i <= 240; i++ {
 			x, y := roseCurvePoint(float64(i)/240, detail)

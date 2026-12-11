@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	n "github.com/egoist/mygo/ui"
 )
 
@@ -66,7 +67,7 @@ func HistoryExitAt(now, start time.Time, restart, reduced bool) HistoryExitFrame
 
 var historyCollapseEase = n.CubicBezier(.4, 0, .2, 1)
 
-func HistoryShatter(progress float32, key string) n.Effect {
+func HistoryShatter(progress float32, key string) n.ElementEffect {
 	seed := uint32(2166136261)
 	for i := range len(key) {
 		seed = (seed ^ uint32(key[i])) * 16777619
@@ -106,7 +107,7 @@ func (fx Shatter) PaintEffect(p *n.Painter, box n.Rect, content *n.Bitmap, inset
 		srcH := min(rh*sy, float32(h)-srcY)
 		return n.Rect{X: srcX, Y: srcY, W: max(0, srcW), H: max(0, srcH)}
 	}
-	opaque := n.ImageOptions{Tint: n.RGBA(255, 255, 255, 1)}
+	opaque := n.ImageOptions{Tint: s.RGBA(255, 255, 255, 1)}
 	// Map the intact canvas 1:1 onto the window's pixel grid so subpixel
 	// element heights do not get stretched by ImageRegion's dst snapping.
 	layerX, layerY := box.X-inset.X/sx, box.Y-inset.Y/sy
@@ -172,7 +173,7 @@ func (fx Shatter) PaintEffect(p *n.Painter, box n.Rect, content *n.Bitmap, inset
 			}
 			src := clampSrc(x, y, gw, gh)
 			dst := n.Rect{X: box.X + x + dx + gw*(1-scale)/2, Y: box.Y + y + dy + gh*(1-scale)/2, W: gw * scale, H: gh * scale}
-			p.ImageRegion(content, src, dst, n.ImageOptions{Tint: n.RGBA(255, 255, 255, alpha)})
+			p.ImageRegion(content, src, dst, n.ImageOptions{Tint: s.RGBA(255, 255, 255, alpha)})
 		}
 	}
 }
