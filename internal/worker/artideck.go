@@ -1250,7 +1250,11 @@ func (s *Server) artideckInstall(in protocol.ArtideckInstallInput) (protocol.Art
 		if bin == "" {
 			return protocol.ArtideckInstallResult{}, errors.New("未找到已安装的 adeck CLI")
 		}
-		args = []string{"update"}
+		projectDir := artideckUpdateProjectDir(env)
+		if !filepath.IsAbs(projectDir) || filepath.Clean(projectDir) == "/" {
+			return protocol.ArtideckInstallResult{}, errors.New("找不到 Artideck 更新所需的本机目录")
+		}
+		args = []string{"update", "--project-dir", projectDir}
 		command = "adeck"
 	} else {
 		bin = artideckLookPath(env, "npx")

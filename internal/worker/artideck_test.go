@@ -482,6 +482,57 @@ exit 5
 	}
 }
 
+func TestArtideckUpdateUsesRegisteredProjectAndReportsPartialFailure(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	artideckHome := filepath.Join(home, ".artideck")
+	serverDir := filepath.Join(artideckHome, "server")
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	registry := fmt.Sprintf(`{"projects":[{"dir":"/","lastUsedAt":3},{"dir":%q,"lastUsedAt":2},{"dir":%q,"lastUsedAt":1}]}`,
+		filepath.Join(home, "removed"), project)
+	if err := os.WriteFile(filepath.Join(serverDir, "projects.json"), []byte(registry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(home, "adeck")
+	script := `#!/bin/sh
+case "$1" in
+  update)
+    printf '%s\n' "$@" >&2
+    echo '{"schema":"ryugi.cli/v1","command":"update","outcome":"partial","data":{"status":"updated","plugins":[{"harness":"agy","status":"failed","error":"Native registration rejected"}],"daemon":{"status":"failed","error":"Download timed out"},"hub":{"status":"failed","error":"Server restart failed"}}}'
+    exit 5
+    ;;
+  --version) echo "artideck 1.146.1" ;;
+esac
+`
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("SHIOJI_ARTIDECK_HOME", artideckHome)
+	t.Setenv("SHIOJI_ARTIDECK_BIN", cli)
+	t.Setenv("RYUGI_SERVER_HOME", "")
+
+	srv := &Server{ctx: t.Context()}
+	res, err := srv.artideckInstall(protocol.ArtideckInstallInput{Update: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Log, "--project-dir\n"+project+"\n") {
+		t.Errorf("expected the registered project in CLI arguments, got %q", res.Log)
+	}
+	for _, reason := range []string{"Native registration rejected", "Download timed out", "Server restart failed"} {
+		if !strings.Contains(res.Error, reason) {
+			t.Errorf("expected %q in update diagnostic, got %q", reason, res.Error)
+		}
+	}
+	if res.Status.CLIVersion != "1.146.1" {
+		t.Errorf("expected installed CLI version after a partial update, got %q", res.Status.CLIVersion)
+	}
+}
+
 func TestParseNodeVersionOK(t *testing.T) {
 	cases := []struct {
 		raw  string

@@ -12,6 +12,43 @@ SCRIPT = Path(__file__).with_name("prepare-lan-preview.py")
 
 
 class LANPreviewTests(unittest.TestCase):
+    def test_prefers_the_managed_viewer_named_by_the_listening_hub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            version = "1.146.1"
+            instance = "--artifacts-server-id=0123456789abcdef"
+            managed = root / "managed with spaces" / "dist" / "viewer"
+            cached = root / "ryugi" / "artifacts" / version / "node_modules" / "artideck" / "dist" / "viewer"
+            state = root / "server"
+            template = '<head><script type="module">crypto.randomUUID()</script></head>'
+            for viewer in (managed, cached):
+                viewer.mkdir(parents=True)
+                (viewer / "index.html").write_text(template)
+            state.mkdir()
+            server = root / "hub.cjs"
+            server.write_text(
+                f"process.title='Artideck hub ({version}) {instance}';"
+                "const s=require('node:http').createServer((q,r)=>r.end('ok'));"
+                "s.listen(0,'127.0.0.1',()=>console.log(s.address().port));"
+            )
+            with subprocess.Popen(["node", str(server)], stdout=subprocess.PIPE, text=True) as process:
+                try:
+                    port = int(process.stdout.readline())
+                    (state / "server-info").write_text(json.dumps({"pid": process.pid, "port": port, "version": version}))
+                    (state / "launch.json").write_text(json.dumps({
+                        "args": [instance], "env": {"RYUGI_VIEWER_DIR": str(managed)},
+                    }))
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--port", str(port)],
+                        env={**os.environ, "XDG_CACHE_HOME": str(root), "RYUGI_SERVER_HOME": str(state)},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("data-shioji-lan-uuid", (managed / "index.html").read_text())
+                    self.assertEqual((cached / "index.html").read_text(), template)
+                finally:
+                    process.terminate()
+
     def test_patches_native_hub_release_without_a_node_server(self):
         for hub, package, version in (
             ("Ryugi", "ryugi-artifacts", "1.102.7"),

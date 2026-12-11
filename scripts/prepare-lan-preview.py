@@ -5,6 +5,7 @@ release. Templates are read per HTTP request, so this needs no server restart.
 """
 from pathlib import Path
 import argparse
+import json
 import os
 import re
 import shlex
@@ -37,13 +38,33 @@ try {
 </script>'''
 
 
+def managed_viewer(port, pid, version, instance):
+    state = Path(os.environ.get("RYUGI_SERVER_HOME") or Path.home() / ".artideck" / "server")
+    try:
+        info = json.loads((state / "server-info").read_text())
+        launch = json.loads((state / "launch.json").read_text())
+        if (info["port"], info["pid"], info["version"]) != (port, int(pid), version):
+            return None
+        if f"--artifacts-server-id={instance}" not in launch["args"]:
+            return None
+        viewer = Path(launch["env"]["RYUGI_VIEWER_DIR"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if viewer.is_absolute() and (viewer / "index.html").is_file():
+        return viewer
+    return None
+
+
 def running_viewer(port):
     pids = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True, check=True).stdout.split()
     for pid in dict.fromkeys(pids):
         command = subprocess.run(["ps", "-ww", "-p", pid, "-o", "command="], capture_output=True, text=True, check=True).stdout.strip()
         # Newer releases overwrite argv with a versioned hub title on macOS.
-        hub = re.match(r"^(Ryugi|Artideck) hub \((\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\) --artifacts-server-id=[\da-f]+", command)
+        hub = re.match(r"^(Ryugi|Artideck) hub \((\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\) --artifacts-server-id=([\da-f]+)", command)
         if hub:
+            viewer = managed_viewer(port, pid, hub[2], hub[3])
+            if viewer is not None:
+                return viewer
             cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
             modules = cache / "ryugi" / "artifacts" / hub[2] / "node_modules"
             # Artideck's daemon title can change before the package name does.
