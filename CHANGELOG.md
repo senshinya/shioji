@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.20.5] - 2026-12-11
+
+[源码](https://github.com/senshinya/shioji/tree/v0.20.5) · [与上一正式版 v0.20.4 比较](https://github.com/senshinya/shioji/compare/v0.20.4...v0.20.5)
+
+### Added
+
+- macOS、iPhone 和 iPad 的 Artideck 视觉卡片在预览图加载前呈现类 Telegram 的微雪 Spoiler 效果，预览图到达后以圆形羽化揭晓（Unspoiler）过渡；支持流式输出和打开会话时提前预取卡片元数据，快路径免占位闪烁，慢速远端底部内容渐隐渐现。
+- 设备设置支持删除和手动添加「系统配置」Agent Profile（Codex、Claude Code、Antigravity），不再在后台静默自动导入已移除的系统 Profile，并保留本机原有登录目录与配置。
+
+### Changed
+
+- macOS 从产物库或对话卡片打开 Artideck 产物时默认使用宽画布最小宽度，点击放大可全幅覆盖会话区，返回产物库或切换检查器标签后恢复原宽度，并对齐画布顶栏图标的光学尺寸。
+
+### Fixed
+
+- 修复 Artideck 沙箱画板经环回代理加载子资源被 403 拒绝的问题。
+- 修复设备端更新 Artideck 后重启本地 Hub 缺少已注册项目目录的问题。
+- 修复流式回复中途追加新卡片时，已显示卡片偶发闪暗重播入场动画的问题。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发，构建号为 88。使用系统 Profile 生命周期管理和设备端 Artideck 改进，请更新所属设备的执行服务。本版使用协议 2.75，沿用 schema 19。
+
 ## [0.20.4] - 2026-12-11
 
 [源码](https://github.com/senshinya/shioji/tree/v0.20.4) · [与上一正式版 v0.20.3 比较](https://github.com/senshinya/shioji/compare/v0.20.3...v0.20.4)
