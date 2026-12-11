@@ -74,6 +74,13 @@ func (h HarnessInfo) HasSystemProfile() bool {
 		h.Installation != nil && h.Installation.Issue == RuntimeAuthenticationExpired
 }
 
+// HasExplicitSystemProfile reports whether h is an explicitly registered system
+// Profile on a worker that supports explicit system Profile lifecycle (no
+// automatic background addition).
+func (h HarnessInfo) HasExplicitSystemProfile() bool {
+	return h.ID != "" && h.Profile == nil && !h.IsCustomProfileProvider() && h.SystemProfile
+}
+
 const (
 	AgentClaude    = "claude"
 	AgentResponses = "responses"
@@ -93,6 +100,7 @@ type AgentProfileMode string
 const (
 	AgentProfileAccount AgentProfileMode = "account"
 	AgentProfileAPI     AgentProfileMode = "api"
+	AgentProfileSystem  AgentProfileMode = "system"
 )
 
 // AgentProfile identifies an isolated configuration on the execution device.

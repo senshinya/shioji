@@ -41,6 +41,7 @@ func (s *Server) loadRuntimeSettings() error {
 	s.runtimeSettings = document.Paths
 	s.runtimeOptions = document.Options
 	s.selectedHarnesses = document.Selected
+	s.runtimeSettingsFilePresent = true
 	for id, path := range document.Paths {
 		if a, ok := s.adapters[id].(harness.InstallationProvider); ok {
 			next, e := a.WithExecutable(path)
@@ -461,10 +462,14 @@ func (s *Server) applyAgentSelection(entries []protocol.RuntimeConfiguration, se
 	if e = writeDeviceFile(s.config.Directory, "runtime-settings.json", data); e != nil {
 		return protocol.AgentSetupResult{}, e
 	}
+	if e = s.registerSelectedSystemAgentProfiles(selected); e != nil {
+		return protocol.AgentSetupResult{}, e
+	}
 	s.runtimeMu.Lock()
 	s.runtimeSettings = paths
 	s.runtimeOptions = options
 	s.selectedHarnesses = selected
+	s.runtimeSettingsFilePresent = true
 	s.runtimeMu.Unlock()
 	committed = true
 	for _, id := range s.adapterIDs() {

@@ -72,12 +72,8 @@ func (s *Server) ResumeService(in supervisor.Control) error {
 	if intent.DeviceID != s.store.DeviceID() {
 		return errors.New("drain intent belongs to another device")
 	}
-	if e = s.migrateSystemAgentProfiles(); e != nil {
+	if e = s.migrateLegacySavedSystemProfiles(); e != nil {
 		return e
-	}
-	if s.needsLegacySystemAgentDiscovery(domain.AgentClaude) {
-		s.wg.Add(1)
-		go s.discoverLegacySystemAgent(domain.AgentClaude)
 	}
 	for _, id := range intent.Queues {
 		q, e := s.store.Queue(id)

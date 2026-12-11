@@ -58,7 +58,7 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 	n.Scroll(c.Key("profile-scroll")).FillWidth().Grow(1).Children(func() {
 		n.Column(c).FillWidth().Padding(configurationSubpageHeaderGap, configurationInset, configurationSectionGap).Children(func() {
 			n.Column(c.Key("profile-form")).FillWidth().Label("Profile 配置").Children(func() {
-				agents := deviceProfileProviders(e)
+				agents := deviceProfileProvidersFor(e, state.WorkerMinor)
 				index := slices.IndexFunc(agents, func(info domain.HarnessInfo) bool { return info.ID == profileChoice(p.draft.HarnessID) })
 				agent := domain.HarnessInfo{Name: p.draft.HarnessID}
 				if index >= 0 {
@@ -67,8 +67,9 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 					agent = e.catalog[source]
 				}
 				locked := p.info.ID != "" || !p.working && p.request.ID != ""
-				keyOnly := agent.Installation != nil && agent.Installation.APIKeyOnly
+				keyOnly := agent.Installation != nil && agent.Installation.APIKeyOnly && p.draft.Mode != domain.AgentProfileSystem
 				custom := domain.IsCustomAgent(p.draft.HarnessID)
+				systemMode := p.draft.Mode == domain.AgentProfileSystem
 				submit := false
 				deviceProfileRow(c, "Agent", func() {
 					if locked {
@@ -106,15 +107,17 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 					return
 				}
 				if !keyOnly {
-					deviceProfileRow(c, "名称", func() {
-						if locked {
-							deviceProfileValue(c, p.draft.Name)
-							return
-						}
-						field := configurationTextField(c.Key("name:"+p.draft.HarnessID), &p.draft.Name).Label("Profile 名称").
-							Placeholder("例如 " + agent.Name + " 工作").Disabled(disabled || busy)
-						submit = field.Submitted() && !field.Composing()
-					})
+					if !systemMode {
+						deviceProfileRow(c, "名称", func() {
+							if locked {
+								deviceProfileValue(c, p.draft.Name)
+								return
+							}
+							field := configurationTextField(c.Key("name:"+p.draft.HarnessID), &p.draft.Name).Label("Profile 名称").
+								Placeholder("例如 " + agent.Name + " 工作").Disabled(disabled || busy)
+							submit = field.Submitted() && !field.Composing()
+						})
+					}
 					if custom {
 						deviceProfileRow(c, "图标", func() {
 							v.profileIconPicker(c, t, key, p.draft.Icon, disabled || busy || locked, func(icon string) {
@@ -142,7 +145,9 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 							}
 						})
 					} else {
-						n.Box(c.Key("access-gap")).Height(configurationSubpageHeaderGap).Shrink(0)
+						if !systemMode {
+							n.Box(c.Key("access-gap")).Height(configurationSubpageHeaderGap).Shrink(0)
+						}
 						deviceProfileRow(c, "接入方式", func() {
 							if locked || len(agent.ProfileModes) <= 1 {
 								deviceProfileValue(c, profileModeLabel(p.draft.Mode))
@@ -159,23 +164,46 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 							}
 						})
 					}
+				} else if len(agent.ProfileModes) > 1 && !locked {
+					deviceProfileRow(c, "接入方式", func() {
+						var options []configurationTabItem
+						for _, mode := range agent.ProfileModes {
+							options = append(options, configurationTabItem{ID: string(mode), Label: profileModeLabel(mode)})
+						}
+						next := domain.AgentProfileMode(configurationTabs(c.Key("mode"), string(p.draft.Mode), options, configurationSegmented, disabled || busy))
+						if next != p.draft.Mode {
+							p.auth = runtimeOptionDraft{}
+							p.draft.Mode, p.error = next, ""
+						}
+					})
 				}
 				api = p.draft.Mode == domain.AgentProfileAPI
+				systemMode = p.draft.Mode == domain.AgentProfileSystem
+				keyOnly = agent.Installation != nil && agent.Installation.APIKeyOnly && !systemMode
+				if systemMode && !locked && state.Connected {
+					v.probeDeviceSystemProfile(key, state, p, p.draft.HarnessID)
+				}
 				if !models {
 					n.Column(c.Key("profile-access:" + p.draft.HarnessID)).FillWidth().Children(func() {
-						modeIndex := 0
-						if api {
-							modeIndex = 1
+						modeIndex := slices.Index(agent.ProfileModes, p.draft.Mode)
+						if modeIndex < 0 {
+							modeIndex = 0
+							if api {
+								modeIndex = 1
+							}
 						}
 						modeID := string(p.draft.Mode)
 						if custom {
 							modeID = p.draft.HarnessID
+							modeIndex = 1
 							if modeID == domain.AgentResponses {
 								modeIndex = 0
 							}
 						}
 						configurationTabPanel(c.Key("method"), modeID, modeIndex, configurationPanelFit, func() {
-							if api {
+							if systemMode {
+								v.profileSystemDetectionStatus(c, t, p, agent, state.Connected)
+							} else if api {
 								if custom {
 									submit = v.customProfileFields(c, t, state, e, p, disabled || busy) || submit
 								} else if keyOnly {
@@ -211,7 +239,7 @@ func (v *View) deviceProfilePage(c *n.Context, t *n.Theme, key, device string, s
 				if domain.IsCustomAgent(p.draft.HarnessID) && !busy && !models && p.needsRuntime(e) {
 					label = "安装并连接"
 				}
-				if !api && !busy && !models && p.autoInstallRuntime(e) && p.needsRuntime(e) {
+				if !api && !systemMode && !busy && !models && p.autoInstallRuntime(e) && p.needsRuntime(e) {
 					label = "安装并登录"
 				}
 				if keyOnly && label == "创建并连接" {
@@ -317,7 +345,75 @@ func (v *View) profileAuthorizationMethod(c *n.Context, t *n.Theme, key string, 
 	})
 }
 
+func (v *View) profileSystemDetectionStatus(c *n.Context, t *n.Theme, p *deviceProfileEditor, agent domain.HarnessInfo, connected bool) {
+	configurationFormControlBlock(c.Key("system-probe"), configurationProfileForm, func() {
+		n.Column(c).FillWidth().Margin(8, 0, 0).Padding(10, 12).Radius(8).Background(t.Surface).Gap(4).Children(func() {
+			if !connected {
+				n.Text(c, "设备未连接，连接后可检测本机系统配置。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+				return
+			}
+			if p.systemProbing {
+				n.Text(c, "正在检测本机系统配置…").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+				return
+			}
+			if p.systemProbeError != "" {
+				n.Text(c, "未能检测本机系统配置："+p.systemProbeError).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+				return
+			}
+			probe := agent
+			if p.systemProbe != nil {
+				probe = *p.systemProbe
+			}
+			ready := probe.State == domain.RuntimeReady || accountAuthenticated(probe.Account)
+			heading := "已检测到本机系统配置"
+			dotColor := t.Success
+			if !ready {
+				dotColor = t.TextMuted
+				if probe.Installation != nil && probe.Installation.Issue == domain.RuntimeMissing {
+					heading = "尚未安装运行环境"
+				} else {
+					heading = "检测到本机 CLI，尚未登录"
+				}
+			}
+			headingFont := n.Font{Family: t.Font, Size: 13, Weight: 500}
+			n.Row(c).FillWidth().Gap(6).AlignItems(n.Baseline).Children(func() {
+				statusDotSize(c, heading, headingFont, dotColor, 6, false)
+				n.Text(c, heading).FontSize(headingFont.Size).FontWeight(headingFont.Weight).FixedLineHeight(18).Grow(1).MinWidth(0)
+				systemProfileBadge(c, domain.HarnessInfo{ID: agent.ID})
+			})
+			var meta []string
+			if probe.Account != nil {
+				if probe.Account.Identity != "" {
+					meta = append(meta, probe.Account.Identity)
+				} else if probe.Account.Label != "" {
+					meta = append(meta, probe.Account.Label)
+				}
+				if probe.Account.Subscription != "" {
+					meta = append(meta, probe.Account.Subscription)
+				}
+			}
+			if len(meta) > 0 {
+				n.Text(c, strings.Join(meta, " · ")).FontSize(12).FixedLineHeight(18).TextColor(t.Text)
+			}
+			hint := "直接使用本机原生目录与账号，无需填写名称；添加后可随时移除，且不会删除本机原生配置。"
+			if !ready {
+				hint = "添加后将打开常规配置页完成登录或运行环境准备，不会改动本机已有其他 Profile。"
+			}
+			n.Text(c, hint).FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+		})
+	})
+}
+
 func deviceProfileAction(p *deviceProfileEditor, op *agentSignInUI) string {
+	if p.draft.Mode == domain.AgentProfileSystem {
+		if p.working {
+			return "正在添加…"
+		}
+		if p.systemProbe != nil && p.systemProbe.State != domain.RuntimeReady && !accountAuthenticated(p.systemProbe.Account) {
+			return "添加并登录"
+		}
+		return "添加系统配置"
+	}
 	models := p.info.Profile != nil && p.info.Profile.Authorized
 	if p.working {
 		if models {

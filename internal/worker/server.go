@@ -110,11 +110,14 @@ type Server struct {
 	runtimeHarnesses       map[string]string
 	runtimeCatalogs        map[string]harness.Runtime
 	runtimeEvents          map[string]*runtimeEventGate
-	adapters               map[string]harness.Adapter
-	adapterOrder           []string
-	agentProfiles          map[string]domain.AgentProfile
-	systemAgentProfiles    map[string]systemAgentProfile
-	profileProviders       map[string]harness.AgentProfileProvider
+	adapters                       map[string]harness.Adapter
+	baseAdapters                   map[string]harness.Adapter
+	adapterOrder                   []string
+	agentProfiles                  map[string]domain.AgentProfile
+	systemAgentProfiles            map[string]systemAgentProfile
+	systemAgentProfilesFilePresent bool
+	runtimeSettingsFilePresent     bool
+	profileProviders               map[string]harness.AgentProfileProvider
 	catalogs               map[string]harness.Runtime
 	catalogErrors          map[string]error
 	catalogGates           map[string]*sync.RWMutex
@@ -342,12 +345,8 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		}
 	}
 	if !config.StartPaused {
-		if err := s.migrateSystemAgentProfiles(); err != nil {
+		if err := s.migrateLegacySavedSystemProfiles(); err != nil {
 			return nil, errors.Join(err, s.Close())
-		}
-		if s.needsLegacySystemAgentDiscovery(domain.AgentClaude) {
-			s.wg.Add(1)
-			go s.discoverLegacySystemAgent(domain.AgentClaude)
 		}
 	}
 
@@ -735,6 +734,18 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.deleteAgentProfile(in)
+	case "runtime.profile.add_system":
+		in, err := decode[protocol.SystemProfileInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.addSystemAgentProfile(in)
+	case "runtime.profile.probe_system":
+		in, err := decode[protocol.SystemProfileInput](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.probeSystemAgentProfile(in)
 	case "runtime.profile.metadata":
 		in, err := decode[protocol.ProfileMetadataInput](body)
 		if err != nil {

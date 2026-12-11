@@ -19,6 +19,7 @@ func (s *Server) configureAdapters() error {
 		adapters = SystemAdapters("", s.config.Directory)
 	}
 	s.adapters = map[string]harness.Adapter{}
+	s.baseAdapters = map[string]harness.Adapter{}
 	s.profileProviders = map[string]harness.AgentProfileProvider{}
 	for _, a := range adapters {
 		d := a.Descriptor()
@@ -29,6 +30,7 @@ func (s *Server) configureAdapters() error {
 			return fmt.Errorf("duplicate harness %q", d.ID)
 		}
 		s.adapters[d.ID] = a
+		s.baseAdapters[d.ID] = a
 		if provider, ok := a.(harness.AgentProfileProvider); ok {
 			s.profileProviders[d.ID] = provider
 		}

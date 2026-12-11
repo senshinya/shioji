@@ -620,13 +620,7 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 			}
 			managedProfiles := m.WorkerMinor >= protocol.AgentProfileMinor
 			if managedProfiles && catalogEpoch == m.ConnectionEpoch {
-				var providers []domain.HarnessInfo
-				for _, info := range catalog {
-					install := info.Installation
-					if len(info.ProfileModes) != 0 && install != nil && (domain.IsCustomAgent(info.ID) || (install.Issue != domain.RuntimeMissing || install.AutoInstall) && install.Issue != domain.RuntimeIncompatible) {
-						providers = append(providers, info)
-					}
-				}
+				providers := mobileDeviceProviders(catalog, m.WorkerMinor)
 				if len(providers) != 0 {
 					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 						action(c, "新增 Profile", func() {
@@ -644,7 +638,7 @@ func (a *mobileApp) openRemoteAgents(parent *mygo.Window) {
 			}
 			profileCount := 0
 			for _, info := range catalog {
-				if info.IsCustomProfileProvider() || managedProfiles && info.Profile == nil && !info.HasSystemProfile() {
+				if info.IsCustomProfileProvider() || managedProfiles && info.Profile == nil && !mobileHasSystemProfile(info, m.WorkerMinor) {
 					continue
 				}
 				agent := a.signedInAgent(info)
@@ -914,11 +908,15 @@ func (a *mobileApp) openAgentSettingsAt(parent *mygo.Window, agent domain.Harnes
 				if current.Error != "" && !authBusy {
 					mobileMessage(c, current.Error)
 				}
-				if current.Profile != nil && a.model.WorkerMinor >= protocol.ProfileDeleteMinor {
+				if mobileCanDeleteProfile(current, a.model.WorkerMinor) {
 					confirmDelete := ui.Local(c.Root(), "delete-profile:"+current.ID, func() bool { return false })
 					mobileSection(c, "管理")
 					if *confirmDelete {
-						mobileMessage(c, "删除后将移除该 Profile 的隔离配置目录，不会删除历史会话记录。")
+						confirmMsg := "删除后将移除该 Profile 的隔离配置目录，不会删除历史会话记录。"
+						if current.Profile == nil {
+							confirmMsg = "移除后将不再在 Shioji 中使用此系统配置，不会删除目标 Mac 上的原生配置目录与历史会话。"
+						}
+						mobileMessage(c, confirmMsg)
 						ui.Row(c.Key("confirm-delete-profile-row")).FillWidth().Gap(8).Children(func() {
 							action(c, "取消", func() { *confirmDelete = false }).Grow(1).Disabled(req.busy)
 							action(c, "确认删除", func() {

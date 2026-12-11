@@ -253,11 +253,6 @@ func (s *Server) runSignIn(ctx context.Context, in protocol.SignInInput, entry *
 	}
 	if err == nil && ctx.Err() == nil && s.signInUsesSavedConfiguration(in) {
 		_, _ = s.recheckRuntime(in.HarnessID)
-		s.dispatchMu.Lock()
-		if s.updateAdmission() == nil {
-			_ = s.migrateSystemAgentProfiles()
-		}
-		s.dispatchMu.Unlock()
 	}
 	s.signInMu.Lock()
 	defer s.signInMu.Unlock()

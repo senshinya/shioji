@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	n "github.com/egoist/mygo/ui"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"shioji/internal/app"
 	"shioji/internal/domain"
 	"shioji/internal/protocol"
@@ -31,7 +34,7 @@ func TestDeviceProfileEmptyStateGuidesFirstConfiguration(t *testing.T) {
 			ui.SetDark(width == 850)
 			ui.Advance(time.Second)
 			saveNativeSkillImage(t, ui, fmt.Sprintf("profile-empty-%d.png", width))
-			if !ui.HasText("为这台设备保存 Agent 的账号授权或 API Key。") || !ui.HasText("还没有 Profile") {
+			if !ui.HasText("为这台设备添加系统配置、账号授权或自定义 API。") || !ui.HasText("还没有 Profile") {
 				t.Fatal("empty Profile page must explain what the first configuration is for", ui.Texts())
 			}
 			state.Connected = false
@@ -876,3 +879,203 @@ func TestSessionBoundToDeletedProfileShowsDeletedStateAndAllowsSwitchingToSingle
 		t.Fatalf("expected session switched to codex draft, pending=%q missing=%v", m.PendingSessionHarness(s.ID), m.SessionHarnessMissing(s.ID))
 	}
 }
+
+func TestSystemProfileExplicitListDeleteAndManualAdd(t *testing.T) {
+	saveVerifyShot := func(ui *n.Tester, name string) {
+		dir := os.Getenv("SHIOJI_SYSPROFILE_VERIFY_DIR")
+		if dir == "" {
+			return
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("create screenshot %s failed: %v", name, err)
+		}
+		defer file.Close()
+		if err := png.Encode(file, ui.Image()); err != nil {
+			t.Fatalf("encode screenshot %s failed: %v", name, err)
+		}
+	}
+
+	codexSystem := domain.HarnessInfo{
+		ID:            "codex",
+		Name:          "Codex",
+		Icon:          "openai",
+		SystemProfile: true,
+		Configured:    true,
+		State:         domain.RuntimeReady,
+		Account:       &domain.RuntimeAccount{Mode: "account", State: "authenticated", Label: "user@example.com", Identity: "user@example.com", Subscription: "Plus"},
+		Installation:  &domain.RuntimeInstallation{Executable: "/opt/homebrew/bin/codex", SignInMethods: []domain.SignInMethod{domain.SignInBrowser}, APISetup: true},
+		ProfileModes:  []domain.AgentProfileMode{domain.AgentProfileAccount, domain.AgentProfileAPI},
+	}
+	// Unadded system Claude Code: native CLI is authenticated, MUST NOT appear in Profiles list on Minor >= 75.
+	claudeUnadded := domain.HarnessInfo{
+		ID:            domain.AgentClaude,
+		Name:          "Claude Code",
+		Icon:          "claude",
+		SystemProfile: false,
+		Configured:    false,
+		State:         domain.RuntimeReady,
+		Account:       &domain.RuntimeAccount{Mode: "account", State: "authenticated", Label: "Claude Code", Identity: "dev@example.com", Subscription: "Claude Pro"},
+		Installation:  &domain.RuntimeInstallation{Executable: "/opt/homebrew/bin/claude", AutoInstall: true, NoReSignIn: true, SignInMethods: []domain.SignInMethod{domain.SignInBrowser}},
+		ProfileModes:  []domain.AgentProfileMode{domain.AgentProfileAccount},
+	}
+	isolatedProfile := domain.HarnessInfo{
+		ID:         "11111111-1111-4111-8111-111111111111",
+		Name:       "Claude 工作",
+		Icon:       "claude",
+		Configured: true,
+		State:      domain.RuntimeReady,
+		Profile: &domain.AgentProfile{
+			ID:         "11111111-1111-4111-8111-111111111111",
+			HarnessID:  domain.AgentClaude,
+			Name:       "Claude 工作",
+			Mode:       domain.AgentProfileAccount,
+			Authorized: true,
+		},
+		Account:      &domain.RuntimeAccount{Mode: "account", State: "authenticated", Label: "work@example.com", Subscription: "Max"},
+		Installation: &domain.RuntimeInstallation{Executable: "/opt/homebrew/bin/claude"},
+	}
+
+	m := deviceUIModel()
+	state := m.DeviceStates["air"]
+	state.ConnectionEpoch = ""
+	state.WorkerMinor = protocol.SystemProfileLifecycleMinor
+	state.Readiness = domain.Readiness{
+		State:     domain.RuntimeReady,
+		HarnessID: "codex",
+		Harnesses: []domain.HarnessInfo{codexSystem, claudeUnadded, isolatedProfile},
+	}
+
+	ctrl := app.NewController("")
+	v := New(m, ctrl, "")
+	v.devices, v.deviceSelected, v.deviceTab = true, "air", "agents"
+
+	ui := n.NewTester(v.View, 1180, 740)
+	ui.Advance(400 * time.Millisecond)
+
+	// 1. Only explicitly registered system Profile ("Codex") and isolated Profile ("Claude 工作") appear;
+	//    unadded native Claude Code MUST NOT appear even though its State == RuntimeReady.
+	if !ui.HasText("Codex") || !ui.HasText("Claude 工作") {
+		t.Fatalf("expected Codex and Claude 工作 in profile list, texts=%v", ui.Texts())
+	}
+	if ui.HasText("打开 Claude Code 配置") {
+		t.Fatalf("unadded system Claude Code must not appear in Profiles list, texts=%v", ui.Texts())
+	}
+	saveVerifyShot(ui, "01-profiles-list-light.png")
+	ui.SetDark(true)
+	ui.Advance(200 * time.Millisecond)
+	saveVerifyShot(ui, "01-profiles-list-dark.png")
+	ui.SetDark(false)
+	ui.Advance(200 * time.Millisecond)
+
+	// 2. Provider modes: Codex (already added) hides AgentProfileSystem; Claude Code (unadded) offers AgentProfileSystem first.
+	editor := agentEditor(state.Readiness.Harnesses)
+	providers := deviceProfileProvidersFor(editor, protocol.SystemProfileLifecycleMinor)
+	var codexModes, claudeModes []domain.AgentProfileMode
+	for _, p := range providers {
+		if p.ID == "codex" {
+			codexModes = p.ProfileModes
+		}
+		if p.ID == domain.AgentClaude {
+			claudeModes = p.ProfileModes
+		}
+	}
+	for _, mode := range codexModes {
+		if mode == domain.AgentProfileSystem {
+			t.Fatalf("already-added system Codex must not offer AgentProfileSystem: %v", codexModes)
+		}
+	}
+	if len(claudeModes) == 0 || claudeModes[0] != domain.AgentProfileSystem {
+		t.Fatalf("unadded system Claude Code must offer AgentProfileSystem first: %v", claudeModes)
+	}
+
+	// 2b. Right-clicking Codex in the Profiles list confirms deletion INLINE without navigating into detail page.
+	if err := ui.RightClick("打开 Codex 配置"); err != nil {
+		t.Fatalf("right-clicking Codex row failed: %v", err)
+	}
+	ui.Frame()
+	if err := ui.Click("删除 Profile"); err != nil {
+		t.Fatalf("choosing 删除 Profile from context menu failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(250 * time.Millisecond)
+	if !ui.HasText("确认删除「Codex」？") || !ui.HasText("仅从 Shioji 移除，不会删除本机原生配置与登录态。") || !ui.HasText("新增 Profile") {
+		t.Fatalf("expected inline delete confirmation inside Profiles list (staying on list page), texts=%v", ui.Texts())
+	}
+	saveVerifyShot(ui, "04-list-inline-delete-light.png")
+	ui.SetDark(true)
+	ui.Advance(200 * time.Millisecond)
+	saveVerifyShot(ui, "04-list-inline-delete-dark.png")
+	ui.SetDark(false)
+	ui.Advance(200 * time.Millisecond)
+	if err := ui.Click("取消"); err != nil {
+		t.Fatalf("canceling inline list delete failed: %v", err)
+	}
+	ui.Advance(200 * time.Millisecond)
+	if ui.HasText("确认删除「Codex」？") || !ui.HasText("打开 Codex 配置") {
+		t.Fatalf("expected Codex row restored after cancel, texts=%v", ui.Texts())
+	}
+
+	// 3. Click Codex system Profile -> General tab shows Delete button + 2-step confirmation with native-directory guarantee.
+	if err := ui.Click("打开 Codex 配置"); err != nil {
+		t.Fatalf("clicking 打开 Codex 配置 failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(400 * time.Millisecond)
+	if !ui.HasText("删除此 Profile") {
+		t.Fatalf("system Profile general tab missing delete action, texts=%v", ui.Texts())
+	}
+	if err := ui.Click("删除此 Profile"); err != nil {
+		t.Fatalf("clicking 删除此 Profile failed: %v", err)
+	}
+	ui.Advance(250 * time.Millisecond)
+	if !ui.HasText("确认删除「Codex」？") || !ui.HasText("仅从 Shioji 移除，不会删除本机原生配置与登录态。") || !ui.HasText("确认删除") {
+		t.Fatalf("missing 2-step system profile delete confirmation copy, texts=%v", ui.Texts())
+	}
+	saveVerifyShot(ui, "02-system-delete-confirm-light.png")
+	ui.SetDark(true)
+	ui.Advance(200 * time.Millisecond)
+	saveVerifyShot(ui, "02-system-delete-confirm-dark.png")
+	ui.SetDark(false)
+	ui.Advance(200 * time.Millisecond)
+
+	// 4. Return to Profiles list, open "新增 Profile", and select unadded Claude Code in "系统配置" mode:
+	//    hides custom name field, displays read-only detected native status, and offers "添加系统配置".
+	if err := ui.Click("返回 Agent 列表"); err != nil {
+		t.Fatalf("returning from Codex page failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(400 * time.Millisecond)
+	if err := ui.Click("新增 Profile"); err != nil {
+		t.Fatalf("clicking 新增 Profile failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Advance(300 * time.Millisecond)
+	if v.deviceProfile == nil {
+		t.Fatal("expected deviceProfile editor to open")
+	}
+	if err := ui.Click("选择 Agent"); err != nil {
+		t.Fatalf("opening Agent picker failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Frame()
+	if err := ui.Click("Claude Code"); err != nil {
+		t.Fatalf("selecting Claude Code failed: %v (texts=%v)", err, ui.Texts())
+	}
+	ui.Frame()
+	v.deviceProfile.systemProbeID = domain.AgentClaude
+	v.deviceProfile.systemProbing = false
+	v.deviceProfile.systemProbe = &claudeUnadded
+	ui.Frame()
+	ui.Advance(400 * time.Millisecond)
+
+	if !ui.HasText("系统配置") || !ui.HasText("已检测到本机系统配置") || !ui.HasText("dev@example.com · Claude Pro") || !ui.HasText("添加系统配置") {
+		t.Fatalf("missing manual system profile addition UI, texts=%v", ui.Texts())
+	}
+	if ui.HasText("Profile 名称") {
+		t.Fatalf("system config mode should not ask for custom profile name, texts=%v", ui.Texts())
+	}
+	saveVerifyShot(ui, "03-add-system-detected-light.png")
+	ui.SetDark(true)
+	ui.Advance(200 * time.Millisecond)
+	saveVerifyShot(ui, "03-add-system-detected-dark.png")
+}
+

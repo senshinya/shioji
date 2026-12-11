@@ -77,7 +77,10 @@ const Major = 2
 // Minor 73 adds owning-device Artideck integration (artideck.status, artideck.list,
 // artideck.hub.ensure, artideck.install, artideck.config, artideck.preview.open).
 // Minor 74 adds session-scoped single-artifact Artideck card hydration (artideck.card).
-const Minor = 74
+// Minor 75 adds explicit system Profile lifecycle (runtime.profile.add_system,
+// read-only runtime.profile.probe_system, deleting system Profiles via
+// runtime.profile.delete, and disabling silent background system Profile auto-addition).
+const Minor = 75
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -109,6 +112,7 @@ const ProfileDeleteMinor = 72
 const DeviceTeamSkillsMinor = 72
 const ArtideckMinor = 73
 const ArtideckCardMinor = 74
+const SystemProfileLifecycleMinor = 75
 
 type ArtideckStatusQuery struct {
 	Quick bool `json:"quick,omitempty"`
@@ -275,6 +279,10 @@ type ArtideckCardResult struct {
 
 type ProfileDeleteInput struct {
 	ID string `json:"id"`
+}
+
+type SystemProfileInput struct {
+	HarnessID string `json:"harnessId"`
 }
 
 type QuotaQuery struct {

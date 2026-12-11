@@ -4,7 +4,6 @@ import (
 	n "github.com/egoist/mygo/ui"
 	"shioji/internal/app"
 	"shioji/internal/domain"
-	"shioji/internal/protocol"
 	"slices"
 	"strconv"
 	"strings"
@@ -220,13 +219,17 @@ func (v *View) agentConfigurationContent(c *n.Context, t *n.Theme, key string, c
 							return 0
 						})
 					}
-					if info.Profile != nil && !e.setup && minor >= protocol.ProfileDeleteMinor {
+					if canDeleteDeviceProfile(info, minor) && !e.setup {
 						n.Column(c.Key("profile-delete-section")).FillWidth().Margin(16, 0, 0).Padding(12, 0, 0).BorderWidth(.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
 							n.Row(c).FillWidth().MinHeight(configurationControlHeight).Gap(8).AlignItems(n.Center).Children(func() {
 								if e.deletingProfileID == info.ID {
 									label := "确认删除「" + info.Name + "」？"
-									n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").
-										Transform(n.Translation(0, inlineCenterOffset(label, n.Font{Family: t.Font, Size: configurationLabelSize, Weight: 400})))
+									n.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+										n.Text(c, label).FontSize(configurationLabelSize).FixedLineHeight(configurationTextLine).SingleLine().Ellipsis("…")
+										if info.Profile == nil {
+											n.Text(c, "仅从 Shioji 移除，不会删除本机原生配置与登录态。").FontSize(12).FixedLineHeight(18).TextColor(t.TextMuted)
+										}
+									})
 									if configurationAction(c.Key("cancel-delete-profile"), "取消").Disabled(e.busy).Clicked() {
 										e.deletingProfileID = ""
 									}

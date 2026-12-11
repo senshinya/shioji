@@ -92,11 +92,27 @@ func (v *View) deviceAgents(c *n.Context, t *n.Theme, key string, state *app.Dev
 	})
 }
 
+func hasDeviceSystemProfile(info domain.HarnessInfo, workerMinor int) bool {
+	if workerMinor >= protocol.SystemProfileLifecycleMinor {
+		return info.HasExplicitSystemProfile()
+	}
+	return info.HasSystemProfile()
+}
+
+func canDeleteDeviceProfile(info domain.HarnessInfo, workerMinor int) bool {
+	if info.Profile != nil {
+		return workerMinor >= protocol.ProfileDeleteMinor
+	}
+	return info.HasExplicitSystemProfile() && workerMinor >= protocol.SystemProfileLifecycleMinor
+}
+
 func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected bool, e *deviceAgentEditor) {
 	font := n.Font{Family: t.Font, Size: 14, Weight: 500}
+	workerMinor := v.deviceState(key).WorkerMinor
+	e.workerMinor = workerMinor
 	count := 0
 	for _, info := range e.catalog {
-		if info.Profile == nil && !info.HasSystemProfile() {
+		if info.Profile == nil && !hasDeviceSystemProfile(info, workerMinor) {
 			continue
 		}
 		count++
@@ -124,6 +140,34 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 				detail += " · " + runtimeSetupLabel(info, connected)
 			}
 		}
+		if e.deletingProfileID == info.ID && canDeleteDeviceProfile(info, workerMinor) {
+			confirmHint := "将移除此 Profile 的隔离配置目录，历史会话保留。"
+			if info.Profile == nil {
+				confirmHint = "仅从 Shioji 移除，不会删除本机原生配置与登录态。"
+			}
+			n.Row(c.Key("delete-"+info.ID)).FillWidth().Height(56).PaddingX(configurationHoverInset).
+				Gap(8).AlignItems(n.Center).Children(func() {
+				n.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(n.Center).Children(func() {
+					if strings.HasPrefix(info.Icon, domain.ProfilePNGPrefix) {
+						profileIconView(c, info.Icon, 22, t.TextMuted)
+					} else {
+						renderColoredHarnessIcon(c, t, info.Icon, 22)
+					}
+					n.Column(c).Grow(1).MinWidth(0).Children(func() {
+						n.Text(c, "确认删除「"+name+"」？").FontSize(font.Size).FontWeight(font.Weight).FixedLineHeight(20).SingleLine().Ellipsis("…")
+						n.Text(c, confirmHint).FontSize(12).FixedLineHeight(16).SingleLine().Ellipsis("…").TextColor(t.TextMuted).TooltipWhenTruncated(confirmHint)
+					})
+				})
+				if configurationAction(c.Key("cancel-delete-profile"), "取消").Disabled(e.busy).Clicked() || !e.busy && c.Shortcut(0, n.KeyEscape) {
+					e.deletingProfileID = ""
+				}
+				if configurationAction(c.Key("confirm-delete-profile"), "确认删除").MarginEnd(-configurationHoverInset).Label("确认删除 Profile").TextColor(t.Danger).Disabled(!connected || e.busy).Clicked() {
+					v.deleteDeviceProfile(key, v.deviceState(key), e, info, nil)
+				}
+			})
+			deviceDivider(c)
+			continue
+		}
 		button := control(c.Key(info.ID), 6).FillWidth().Height(56).PaddingX(configurationHoverInset).
 			Gap(8).AlignItems(n.Center).Label("打开 " + name + " 配置")
 		button.Children(func() {
@@ -149,29 +193,18 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 			e.revealProfile = false
 			button.Focus().ScrollIntoView()
 		}
-		if info.Profile != nil && v.deviceState(key).WorkerMinor >= protocol.ProfileDeleteMinor {
+		if canDeleteDeviceProfile(info, workerMinor) {
 			profileInfo := info
 			button.ContextMenu(func(menu *n.Menu) {
 				if menu.Item("删除 Profile").Disabled(!connected || e.busy).Chosen() {
 					e.profileAnchor = ""
-					if v.canContinueDeviceProfile(key, profileInfo) {
-						v.openDeviceProfile(key, &profileInfo)
-						if v.deviceProfile != nil {
-							v.deviceProfile.confirmDelete = true
-						}
-					} else {
-						if e.openID != profileInfo.ID {
-							e.edit(profileInfo)
-						}
-						e.tab = "常规"
-						e.pageID = profileInfo.ID
-						e.deletingProfileID = profileInfo.ID
-					}
+					e.deletingProfileID = profileInfo.ID
 				}
 			})
 		}
 		if button.Clicked() {
 			e.profileAnchor = ""
+			e.deletingProfileID = ""
 			if v.canContinueDeviceProfile(key, info) {
 				v.openDeviceProfile(key, &info)
 			} else {
@@ -196,7 +229,7 @@ func (v *View) deviceProfileRows(c *n.Context, t *n.Theme, key string, connected
 }
 
 func deviceProfileEmpty(c *n.Context, t *n.Theme, connected bool, e *deviceAgentEditor) {
-	title, hint := "还没有 Profile", "为这台设备保存 Agent 的账号授权或 API Key。"
+	title, hint := "还没有 Profile", "为这台设备添加系统配置、账号授权或自定义 API。"
 	switch {
 	case !connected:
 		title, hint = "设备未连接", "连接后查看这台设备的 Profile。"

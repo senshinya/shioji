@@ -32,17 +32,29 @@ type deviceProfileEditor struct {
 	installRequested                           bool
 	confirmDelete                              bool
 	seenSignIn                                 string
+	systemProbeID                              string
+	systemProbing                              bool
+	systemProbe                                *domain.HarnessInfo
+	systemProbeError                           string
 	error                                      string
 }
 
 func profileModeLabel(mode domain.AgentProfileMode) string {
-	if mode == domain.AgentProfileAPI {
+	switch mode {
+	case domain.AgentProfileSystem:
+		return "系统配置"
+	case domain.AgentProfileAPI:
 		return "自定义 API"
+	default:
+		return "账号授权"
 	}
-	return "账号授权"
 }
 
 func deviceProfileProviders(e *deviceAgentEditor) []domain.HarnessInfo {
+	return deviceProfileProvidersFor(e, e.workerMinor)
+}
+
+func deviceProfileProvidersFor(e *deviceAgentEditor, workerMinor int) []domain.HarnessInfo {
 	var agents []domain.HarnessInfo
 	custom := false
 	for _, info := range e.catalog {
@@ -51,10 +63,13 @@ func deviceProfileProviders(e *deviceAgentEditor) []domain.HarnessInfo {
 			custom = custom || slices.Contains(info.ProfileModes, domain.AgentProfileAPI)
 			continue
 		}
-		if len(info.ProfileModes) == 0 || install == nil || install.Issue == domain.RuntimeMissing && !install.AutoInstall || install.Issue == domain.RuntimeIncompatible {
+		if info.Profile != nil || install == nil || install.Issue == domain.RuntimeMissing && !install.AutoInstall || install.Issue == domain.RuntimeIncompatible {
 			continue
 		}
 		var modes []domain.AgentProfileMode
+		if workerMinor >= protocol.SystemProfileLifecycleMinor && !info.SystemProfile {
+			modes = append(modes, domain.AgentProfileSystem)
+		}
 		for _, mode := range info.ProfileModes {
 			if mode == domain.AgentProfileAPI && install.APISetup || mode == domain.AgentProfileAccount && len(profileSignInMethods(info)) != 0 {
 				modes = append(modes, mode)
@@ -111,6 +126,10 @@ func (p *deviceProfileEditor) selectAgent(info domain.HarnessInfo) {
 	p.modelRequest++
 	p.loadingModels = false
 	p.modelError = ""
+	p.systemProbeID = ""
+	p.systemProbing = false
+	p.systemProbe = nil
+	p.systemProbeError = ""
 	p.draft = domain.AgentProfile{HarnessID: info.ID, Mode: info.ProfileModes[0]}
 	if info.ID == customProfileChoice {
 		p.draft.HarnessID, p.draft.Icon = domain.AgentResponses, assets.DefaultProfileIcon
@@ -225,7 +244,7 @@ func (v *View) deviceProfileEntry(c *n.Context, key string, state *app.DeviceSta
 	if state.WorkerMinor < protocol.AgentProfileMinor {
 		return
 	}
-	agents := deviceProfileProviders(e)
+	agents := deviceProfileProvidersFor(e, state.WorkerMinor)
 	if len(agents) == 0 {
 		return
 	}
@@ -241,8 +260,111 @@ func (v *View) deviceProfileEntry(c *n.Context, key string, state *app.DeviceSta
 	}
 }
 
+func (v *View) probeDeviceSystemProfile(key string, state *app.DeviceState, p *deviceProfileEditor, harnessID string) {
+	if p == nil || harnessID == "" || !state.Connected || state.WorkerMinor < protocol.SystemProfileLifecycleMinor || v.Controller == nil {
+		return
+	}
+	if p.systemProbeID == harnessID {
+		return
+	}
+	p.systemProbeID = harnessID
+	p.systemProbing = true
+	p.systemProbe = nil
+	p.systemProbeError = ""
+	epoch := state.ConnectionEpoch
+	if !v.do(app.Job{
+		ConnectionID: key,
+		Method:       "runtime.profile.probe_system",
+		Input:        protocol.SystemProfileInput{HarnessID: harnessID},
+		Apply: func(m *app.Model, data json.RawMessage, err error) {
+			if p.systemProbeID != harnessID {
+				return
+			}
+			p.systemProbing = false
+			current := m.DeviceStates[key]
+			if current == nil || current.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != p.device {
+				return
+			}
+			if err != nil {
+				p.systemProbeError = err.Error()
+				return
+			}
+			var info domain.HarnessInfo
+			if err := json.Unmarshal(data, &info); err != nil {
+				p.systemProbeError = "设备返回的检测结果无效"
+				return
+			}
+			p.systemProbe = &info
+		},
+	}) {
+		p.systemProbing = false
+	}
+}
+
+func (v *View) addDeviceSystemProfile(key string, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor) {
+	harnessID, epoch := strings.TrimSpace(p.draft.HarnessID), state.ConnectionEpoch
+	if harnessID == "" {
+		p.error = "请先选择 Agent"
+		return
+	}
+	p.working = true
+	p.error = ""
+	if !v.do(app.Job{
+		ConnectionID: key,
+		Method:       "runtime.profile.add_system",
+		Input:        protocol.SystemProfileInput{HarnessID: harnessID},
+		Apply: func(m *app.Model, data json.RawMessage, err error) {
+			p.working = false
+			current := m.DeviceStates[key]
+			if current == nil || current.ConnectionEpoch != epoch || m.ConnectionDeviceID(key) != p.device {
+				p.error = "添加结果待确认，连接恢复后可重试"
+				return
+			}
+			var result protocol.AgentSetupResult
+			if err == nil {
+				err = json.Unmarshal(data, &result)
+			}
+			if err != nil {
+				p.error = err.Error()
+				return
+			}
+			if !result.Ready {
+				p.error = result.Error
+				return
+			}
+			e.applyDeviceProfileCatalog(m, current, result)
+			idx := slices.IndexFunc(result.Catalog, func(info domain.HarnessInfo) bool {
+				return info.ID == harnessID && info.HasExplicitSystemProfile()
+			})
+			if idx < 0 {
+				p.error = "设备未返回已添加的系统配置"
+				return
+			}
+			added := result.Catalog[idx]
+			if added.State == domain.RuntimeReady {
+				v.pathNotice = devicePathNotice{text: "Profile「" + added.Name + "」已就绪", at: v.frameTime}
+				e.profileAnchor, e.revealProfile = added.ID, true
+				v.closeDeviceProfile(p)
+				return
+			}
+			// Native CLI still needs sign-in or setup: open its general configuration page.
+			v.closeDeviceProfile(p)
+			e.edit(added)
+			e.tab = "常规"
+			e.pageID = added.ID
+		},
+	}) {
+		p.working = false
+		p.error = "设备操作繁忙，请重试"
+	}
+}
+
 func (v *View) submitDeviceProfile(key string, state *app.DeviceState, e *deviceAgentEditor, p *deviceProfileEditor) {
 	p.error = ""
+	if p.draft.Mode == domain.AgentProfileSystem {
+		v.addDeviceSystemProfile(key, state, e, p)
+		return
+	}
 	if p.info.CanRepairRuntime() {
 		p.installRequested = true
 		v.beginAgentSignIn(key, nil, protocol.SignInInput{HarnessID: p.info.ID, Method: domain.SignInAPI,

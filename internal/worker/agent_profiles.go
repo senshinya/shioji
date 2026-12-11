@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -171,7 +172,9 @@ func (s *Server) deleteAgentProfile(in protocol.ProfileDeleteInput) (protocol.Ag
 	if err := s.updateAdmission(); err != nil {
 		return protocol.AgentSetupResult{}, err
 	}
-	if _, ok := s.agentProfile(id); !ok {
+	_, managed := s.agentProfile(id)
+	_, isSystem := s.systemAgentProfile(id)
+	if !managed && !isSystem {
 		return protocol.AgentSetupResult{}, errors.New("未找到指定的 Agent Profile")
 	}
 	s.signInMu.Lock()
@@ -194,6 +197,9 @@ func (s *Server) deleteAgentProfile(in protocol.ProfileDeleteInput) (protocol.Ag
 	if gate := s.catalogGate(id); gate != nil {
 		gate.Lock()
 		defer gate.Unlock()
+	}
+	if isSystem {
+		return s.deleteSystemAgentProfileLocked(id)
 	}
 	if err := s.writeAgentProfilesWithout(id); err != nil {
 		return protocol.AgentSetupResult{}, err
@@ -226,6 +232,102 @@ func (s *Server) deleteAgentProfile(in protocol.ProfileDeleteInput) (protocol.Ag
 	if agentProfileID.MatchString(id) {
 		_ = os.RemoveAll(s.agentProfileHome(id))
 	}
+	return s.agentSetupResult(), nil
+}
+
+// deleteSystemAgentProfileLocked removes a registered system Profile from Shioji
+// without touching its native home directory or removing the underlying provider.
+// Caller holds dispatchMu and catalogGate(id).
+func (s *Server) deleteSystemAgentProfileLocked(id string) (protocol.AgentSetupResult, error) {
+	s.runtimeMu.RLock()
+	nextSystem := maps.Clone(s.systemAgentProfiles)
+	delete(nextSystem, id)
+	paths := maps.Clone(s.runtimeSettings)
+	delete(paths, id)
+	options := cloneRuntimeOptions(s.runtimeOptions)
+	delete(options, id)
+	// Always write a non-nil selected slice so restarting never falls back to
+	// enabling every built-in Agent.
+	nextSelected := make([]string, 0, len(nextSystem))
+	if s.selectedHarnesses != nil {
+		for _, selectedID := range s.selectedHarnesses {
+			if selectedID != id {
+				nextSelected = append(nextSelected, selectedID)
+			}
+		}
+	} else {
+		for _, candidate := range s.adapterOrder {
+			if candidate == id {
+				continue
+			}
+			if _, exists := nextSystem[candidate]; exists {
+				nextSelected = append(nextSelected, candidate)
+			}
+		}
+	}
+	baseAdapter := s.baseAdapters[id]
+	s.runtimeMu.RUnlock()
+
+	if paths == nil {
+		paths = map[string]string{}
+	}
+	settingsData, err := json.Marshal(runtimeSettingsDocument{Version: 1, Paths: paths, Selected: nextSelected, Options: options})
+	if err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	if err := writeDeviceFile(s.config.Directory, "runtime-settings.json", settingsData); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+	if err := s.writeSystemAgentProfiles(nextSystem); err != nil {
+		return protocol.AgentSetupResult{}, err
+	}
+
+	s.runtimeMu.Lock()
+	oldCatalog := s.catalogs[id]
+	if id == s.config.DefaultHarnessID && s.runtime == oldCatalog {
+		s.runtime = nil
+	}
+	s.systemAgentProfiles = nextSystem
+	s.systemAgentProfilesFilePresent = true
+	s.selectedHarnesses = nextSelected
+	s.runtimeSettings = paths
+	s.runtimeOptions = options
+	s.runtimeSettingsFilePresent = true
+	if baseAdapter != nil {
+		s.adapters[id] = baseAdapter
+	}
+	delete(s.catalogs, id)
+	delete(s.catalogStates, id)
+	delete(s.catalogErrors, id)
+	delete(s.runtimeSettingErrors, id)
+	s.runtimeMu.Unlock()
+
+	s.signInMu.Lock()
+	delete(s.signIns, id)
+	s.signInMu.Unlock()
+	s.quotaMu.Lock()
+	delete(s.quotaEntries, id)
+	if s.quotaWake != nil {
+		close(s.quotaWake)
+		s.quotaWake = make(chan struct{})
+	}
+	s.quotaMu.Unlock()
+
+	if oldCatalog != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = oldCatalog.Close(ctx)
+		cancel()
+	}
+	_ = os.Remove(filepath.Join(s.catalogDirectory(id), "runtime-process.json"))
+
+	// Keep installation metadata up to date so "新增 Profile" can still detect
+	// and manually re-add this built-in Agent later.
+	if currentAdapter := s.adapter(id); currentAdapter != nil {
+		s.refreshInstallation(id, currentAdapter)
+	}
+	s.wakeQueue()
+	s.recoveryRefresh.Add(1)
+	s.wakeRecovery()
 	return s.agentSetupResult(), nil
 }
 

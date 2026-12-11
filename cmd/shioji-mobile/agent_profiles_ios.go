@@ -18,10 +18,57 @@ import (
 const mobileCustomProfile = "custom-profile"
 
 func mobileProfileModeLabel(mode domain.AgentProfileMode) string {
-	if mode == domain.AgentProfileAPI {
+	switch mode {
+	case domain.AgentProfileSystem:
+		return "系统配置"
+	case domain.AgentProfileAPI:
 		return "自定义 API"
+	default:
+		return "账号授权"
 	}
-	return "账号授权"
+}
+
+func mobileHasSystemProfile(info domain.HarnessInfo, workerMinor int) bool {
+	if workerMinor >= protocol.SystemProfileLifecycleMinor {
+		return info.HasExplicitSystemProfile()
+	}
+	return info.HasSystemProfile()
+}
+
+func mobileCanDeleteProfile(info domain.HarnessInfo, workerMinor int) bool {
+	if info.Profile != nil {
+		return workerMinor >= protocol.ProfileDeleteMinor
+	}
+	return info.HasExplicitSystemProfile() && workerMinor >= protocol.SystemProfileLifecycleMinor
+}
+
+func mobileDeviceProviders(catalog []domain.HarnessInfo, workerMinor int) []domain.HarnessInfo {
+	var providers []domain.HarnessInfo
+	for _, info := range catalog {
+		install := info.Installation
+		if install == nil {
+			continue
+		}
+		if info.IsCustomProfileProvider() {
+			if len(info.ProfileModes) != 0 {
+				providers = append(providers, info)
+			}
+			continue
+		}
+		if info.Profile != nil || (install.Issue == domain.RuntimeMissing && !install.AutoInstall) || install.Issue == domain.RuntimeIncompatible {
+			continue
+		}
+		var modes []domain.AgentProfileMode
+		if workerMinor >= protocol.SystemProfileLifecycleMinor && !info.SystemProfile {
+			modes = append(modes, domain.AgentProfileSystem)
+		}
+		modes = append(modes, info.ProfileModes...)
+		if len(modes) != 0 {
+			info.ProfileModes = modes
+			providers = append(providers, info)
+		}
+	}
+	return providers
 }
 
 func mobileCustomAPILabel(id string) string {
@@ -116,10 +163,14 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 	}
 	var models []domain.Model
 	modelEndpoint, modelKey, modelAPI := "", "", ""
+	probeRequest := mobileRequest{}
+	probedID := ""
+	var probedInfo *domain.HarnessInfo
 	var w *mygo.Window
 	w = a.page(pageTitle, func(c *ui.Context) {
 		custom := provider.ID == mobileCustomProfile
-		keyOnly := provider.Installation != nil && provider.Installation.APIKeyOnly
+		systemMode := !custom && mode == domain.AgentProfileSystem
+		keyOnly := !systemMode && provider.Installation != nil && provider.Installation.APIKeyOnly
 		repair := saved.CanRepairRuntime()
 		attempt := a.agentSignIns[saved.ID]
 		authBusy := custom && attempt != nil && attempt.status.Phase.Active()
@@ -138,6 +189,19 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 		}
 		busy := request.busy || authBusy
 		locked := busy || saved.ID != ""
+		if systemMode && !locked && provider.ID != "" && probedID != provider.ID && a.model.Connected && a.model.WorkerMinor >= protocol.SystemProfileLifecycleMinor {
+			targetID := provider.ID
+			probedID = targetID
+			probedInfo = nil
+			probeRequest.err = ""
+			a.pageJob(w, &probeRequest, "runtime.profile.probe_system", protocol.SystemProfileInput{HarnessID: targetID}, decodePage(func(info domain.HarnessInfo) error {
+				if probedID == targetID {
+					copied := info
+					probedInfo = &copied
+				}
+				return nil
+			}))
+		}
 		api := apiDraft(selectedAPI)
 		installation := customProviders[selectedAPI].Installation
 		if saved.Installation != nil {
@@ -167,10 +231,61 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 						drafts = map[string]*domain.APIConfiguration{}
 						models = nil
 						modelRequest.err = ""
+						probedID = ""
+						probedInfo = nil
+						probeRequest.err = ""
 					})
 				}
 			}).Disabled(locked)
 			if provider.ID == "" {
+				return
+			}
+			if !custom && len(provider.ProfileModes) > 1 {
+				profileFormChoice(c, "接入方式", mobileProfileModeLabel(mode), func(menu *ui.Menu) {
+					for _, choice := range provider.ProfileModes {
+						menuChoice(menu, mobileProfileModeLabel(choice), choice == mode, func() { mode = choice })
+					}
+				}).Disabled(locked)
+			}
+			systemMode = !custom && mode == domain.AgentProfileSystem
+			keyOnly = !systemMode && provider.Installation != nil && provider.Installation.APIKeyOnly
+			if systemMode {
+				if probeRequest.busy {
+					mobileMessage(c, "正在检测目标 Mac 上的系统配置…")
+				} else if probeRequest.err != "" {
+					mobileMessage(c, "未能检测系统配置："+probeRequest.err)
+				} else {
+					detected := provider
+					if probedInfo != nil {
+						detected = *probedInfo
+					}
+					ready := detected.State == domain.RuntimeReady ||
+						detected.Account != nil && (detected.Account.Mode == "api" || detected.Account.State == "authenticated" || detected.Account.State == "configured")
+					summary := "已检测到目标 Mac 系统配置"
+					if !ready {
+						if detected.Installation != nil && detected.Installation.Issue == domain.RuntimeMissing {
+							summary = "目标 Mac 尚未安装运行环境"
+						} else {
+							summary = "检测到目标 Mac 原生 CLI，尚未登录"
+						}
+					}
+					if detected.Account != nil {
+						var detail []string
+						if detected.Account.Identity != "" {
+							detail = append(detail, detected.Account.Identity)
+						} else if detected.Account.Label != "" {
+							detail = append(detail, detected.Account.Label)
+						}
+						if detected.Account.Subscription != "" {
+							detail = append(detail, detected.Account.Subscription)
+						}
+						if len(detail) > 0 {
+							summary += " · " + strings.Join(detail, " · ")
+						}
+					}
+					mobileMessage(c, summary)
+					mobileMessage(c, "直接使用目标 Mac 上的原生配置与账号，无需填写名称；添加后可随时移除，且不会删除目标 Mac 原生目录。")
+				}
 				return
 			}
 			if keyOnly {
@@ -193,12 +308,10 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 				})
 			}
 			if !custom {
-				ui.Box(c.Key("connection-gap")).Height(8).Shrink(0)
-				profileFormChoice(c, "登录方式", mobileProfileModeLabel(mode), func(menu *ui.Menu) {
-					for _, choice := range provider.ProfileModes {
-						menuChoice(menu, mobileProfileModeLabel(choice), choice == mode, func() { mode = choice })
-					}
-				}).Disabled(locked || len(provider.ProfileModes) == 1)
+				if len(provider.ProfileModes) == 1 {
+					ui.Box(c.Key("connection-gap")).Height(8).Shrink(0)
+					profileFormChoice(c, "接入方式", mobileProfileModeLabel(mode), func(menu *ui.Menu) {}).Disabled(true)
+				}
 				return
 			}
 			profileFormChoice(c, "API 类型", mobileCustomAPILabel(selectedAPI), func(menu *ui.Menu) {
@@ -258,10 +371,17 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 				return
 			}
 			caption := "创建"
+			if systemMode {
+				caption = "添加系统配置"
+				if probedInfo != nil && probedInfo.State != domain.RuntimeReady &&
+					!(probedInfo.Account != nil && (probedInfo.Account.Mode == "api" || probedInfo.Account.State == "authenticated" || probedInfo.Account.State == "configured")) {
+					caption = "添加并登录"
+				}
+			}
 			if keyOnly || custom {
 				caption = "创建并连接"
 			}
-			if !custom && !keyOnly && provider.Installation != nil && provider.Installation.AutoInstall && provider.Installation.Issue == domain.RuntimeMissing {
+			if !custom && !systemMode && !keyOnly && provider.Installation != nil && provider.Installation.AutoInstall && provider.Installation.Issue == domain.RuntimeMissing {
 				caption = "安装并登录"
 			}
 			if missing {
@@ -315,6 +435,21 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 				}).AlignSelf(ui.Start).Disabled(busy || !a.model.Connected)
 			}
 			primaryAction(c, caption, func() {
+				if systemMode {
+					targetID := provider.ID
+					a.pageJob(w, &request, "runtime.profile.add_system", protocol.SystemProfileInput{HarnessID: targetID}, decodePage(func(result protocol.AgentSetupResult) error {
+						index := slices.IndexFunc(result.Catalog, func(info domain.HarnessInfo) bool {
+							return info.ID == targetID && info.HasExplicitSystemProfile()
+						})
+						if !result.Ready || index < 0 {
+							return errors.New("设备未确认已添加的系统配置")
+						}
+						apply(result)
+						w.Pop()
+						return nil
+					}))
+					return
+				}
 				if repair {
 					if !a.startAgentSignIn(saved, domain.SignInAPI, &domain.APIConfiguration{InstallRuntime: true}) {
 						request.err = "未能开始安装，请重试"
@@ -369,9 +504,9 @@ func (a *mobileApp) openCreateAgentProfile(parent *mygo.Window, providers []doma
 					w.Pop()
 					return nil
 				}))
-			}).Disabled(busy || !a.model.Connected || keyOnly && strings.TrimSpace(credential) == "" ||
+			}).Disabled(busy || !a.model.Connected || (!systemMode && (keyOnly && strings.TrimSpace(credential) == "" ||
 				!keyOnly && strings.TrimSpace(name) == "" || custom && !repair &&
-				(strings.TrimSpace(api.Endpoint) == "" || strings.TrimSpace(api.Credential) == "" || strings.TrimSpace(api.Model) == ""))
+				(strings.TrimSpace(api.Endpoint) == "" || strings.TrimSpace(api.Credential) == "" || strings.TrimSpace(api.Model) == ""))))
 		})
 	})
 	a.pushNative(parent, w)

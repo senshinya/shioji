@@ -453,10 +453,10 @@ func TestDeleteAgentProfileRemovesConfigDirectoryAndBlocksActiveSessions(t *test
 		t.Fatalf("expected profile home created: %v", err)
 	}
 
-	// Built-in agent cannot be deleted via runtime.profile.delete.
+	// Unregistered built-in agent cannot be deleted via runtime.profile.delete.
 	builtInBody, _ := json.Marshal(protocol.ProfileDeleteInput{ID: "codex"})
 	if _, err := server.handle("runtime.profile.delete", builtInBody); err == nil {
-		t.Fatal("expected deleting built-in agent to fail")
+		t.Fatal("expected deleting unregistered built-in agent to fail")
 	}
 
 	// Active session using this Profile blocks deletion.
@@ -493,3 +493,131 @@ func TestDeleteAgentProfileRemovesConfigDirectoryAndBlocksActiveSessions(t *test
 		t.Fatal("deleted profile still registered in server.agentProfiles")
 	}
 }
+
+func TestSystemProfileExplicitAddProbeDeleteAndReAdd(t *testing.T) {
+	dir, err := os.MkdirTemp("", "shioji-sysprofile-lifecycle-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	nativeMarker := filepath.Join(dir, "native-home-untouched.txt")
+	if err := os.WriteFile(nativeMarker, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	adapters := []harness.Adapter{
+		profileTestHarness{memoryHarness{id: "codex"}},
+		profileTestHarness{memoryHarness{id: domain.AgentClaude}},
+	}
+	server, err := New(context.Background(), Config{Directory: dir, DefaultHarnessID: "codex", Harnesses: adapters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+
+	// Fresh device does NOT auto-register system profiles into system-agent-profiles.json.
+	if _, err := os.Stat(filepath.Join(dir, systemAgentProfilesFile)); !os.IsNotExist(err) {
+		t.Fatalf("fresh device should not auto-create system-agent-profiles.json, err=%v", err)
+	}
+
+	// Read-only probe detects system Agent without registering it.
+	addCodexBody, _ := json.Marshal(protocol.SystemProfileInput{HarnessID: "codex"})
+	probedAny, err := server.handle("runtime.profile.probe_system", addCodexBody)
+	if err != nil {
+		t.Fatalf("probe_system failed: %v", err)
+	}
+	probed, ok := probedAny.(domain.HarnessInfo)
+	if !ok || probed.ID != "codex" || probed.SystemProfile {
+		t.Fatalf("unexpected probe_system output: %+v", probedAny)
+	}
+
+	// Explicitly add codex system Profile.
+	addResAny, err := server.handle("runtime.profile.add_system", addCodexBody)
+	if err != nil {
+		t.Fatalf("add_system failed: %v", err)
+	}
+	addRes := addResAny.(protocol.AgentSetupResult)
+	if !addRes.Ready {
+		t.Fatalf("expected add_system ready, got %+v", addRes)
+	}
+	if _, exists := server.systemAgentProfile("codex"); !exists || !server.agentEnabled("codex") {
+		t.Fatal("expected codex registered and enabled after add_system")
+	}
+	if server.agentEnabled(domain.AgentClaude) {
+		t.Fatal("unadded claude must not be enabled when explicitly adding codex")
+	}
+
+	// Active session using codex blocks system Profile deletion.
+	repoDir := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	w, err := server.store.CreateWorkspace("ws", []string{repoDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := server.store.AcceptForHarness(domain.Submission{OperationID: "sys-sub-1", WorkspaceID: w.ID, Text: "hi"}, "codex", domain.LaunchContext{CWD: w.Folders[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delCodexBody, _ := json.Marshal(protocol.ProfileDeleteInput{ID: "codex"})
+	if _, err := server.handle("runtime.profile.delete", delCodexBody); err == nil {
+		t.Fatal("expected active session to block system profile delete")
+	}
+
+	// Completing the turn allows deleting the system Profile cleanly.
+	if _, err := server.store.Apply(op.SessionID, domain.Event{Type: "turn", Turn: &domain.Turn{ID: "t1", Status: domain.ExecutionCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	delResAny, err := server.handle("runtime.profile.delete", delCodexBody)
+	if err != nil {
+		t.Fatalf("deleting system profile failed: %v", err)
+	}
+	delRes := delResAny.(protocol.AgentSetupResult)
+	for _, h := range delRes.Readiness.Harnesses {
+		if h.ID == "codex" {
+			t.Fatalf("deleted system profile codex must not remain in readiness: %+v", delRes.Readiness.Harnesses)
+		}
+	}
+	foundProviderInCatalog := false
+	for _, h := range delRes.Catalog {
+		if h.ID == "codex" {
+			foundProviderInCatalog = true
+			if h.SystemProfile || h.Configured {
+				t.Fatalf("deleted system profile codex must be unconfigured and SystemProfile=false in catalog: %+v", h)
+			}
+		}
+	}
+	if !foundProviderInCatalog {
+		t.Fatal("deleted system profile must retain its underlying built-in provider in catalog")
+	}
+	if _, err := os.Stat(nativeMarker); err != nil {
+		t.Fatalf("deleting system profile must never touch native files: %v", err)
+	}
+
+	// Restarting worker MUST NOT auto-add or re-enable deleted system profile.
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(context.Background(), Config{Directory: dir, DefaultHarnessID: "codex", Harnesses: adapters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restarted.Close() })
+	if restarted.agentEnabled("codex") {
+		t.Fatal("deleted system profile was re-enabled after worker restart")
+	}
+	if _, exists := restarted.systemAgentProfile("codex"); exists {
+		t.Fatal("deleted system profile reappeared in systemAgentProfiles after restart")
+	}
+
+	// Re-adding manually restores codex cleanly.
+	reAddAny, err := restarted.handle("runtime.profile.add_system", addCodexBody)
+	if err != nil {
+		t.Fatalf("re-adding system profile failed: %v", err)
+	}
+	if !reAddAny.(protocol.AgentSetupResult).Ready || !restarted.agentEnabled("codex") {
+		t.Fatal("expected re-added system profile to be enabled and ready")
+	}
+}
+

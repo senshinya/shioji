@@ -119,7 +119,7 @@ func (a claudeSubscriptionTestHarness) Quota(context.Context, *managedexec.Scope
 	return a.quotaSnap, nil
 }
 
-func TestLegacyRuntimeSettingsAutoDiscoversAuthenticatedClaude(t *testing.T) {
+func TestLegacyRuntimeSettingsDoesNotAutoAddAuthenticatedClaude(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "shioji-w-*")
 	if err != nil {
 		t.Fatal(err)
@@ -152,29 +152,42 @@ func TestLegacyRuntimeSettingsAutoDiscoversAuthenticatedClaude(t *testing.T) {
 	}
 	defer s.Close()
 
-	deadline := time.Now().Add(3 * time.Second)
-	for !s.agentEnabled(domain.AgentClaude) && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	if s.agentEnabled(domain.AgentClaude) {
+		t.Fatal("authenticated system claude must NOT be auto-enabled without explicit user addition")
+	}
+	if _, exists := s.systemAgentProfile(domain.AgentClaude); exists {
+		t.Fatal("authenticated system claude must NOT be auto-registered in system-agent-profiles.json")
+	}
+
+	// Read-only probe detects native authentication without registering or enabling claude.
+	probeBody, _ := json.Marshal(protocol.SystemProfileInput{HarnessID: domain.AgentClaude})
+	probeAny, err := s.handle("runtime.profile.probe_system", probeBody)
+	if err != nil {
+		t.Fatalf("probe_system failed: %v", err)
+	}
+	probed, ok := probeAny.(domain.HarnessInfo)
+	if !ok || probed.Account == nil || probed.Account.Identity != "user@example.com" {
+		t.Fatalf("expected read-only probe to detect native account, got %+v", probeAny)
+	}
+	if s.agentEnabled(domain.AgentClaude) || probed.SystemProfile {
+		t.Fatal("read-only probe must not enable or register claude")
+	}
+
+	// Explicit manual addition registers claude and enables it.
+	addAny, err := s.handle("runtime.profile.add_system", probeBody)
+	if err != nil {
+		t.Fatalf("add_system failed: %v", err)
+	}
+	addRes, ok := addAny.(protocol.AgentSetupResult)
+	if !ok || !addRes.Ready {
+		t.Fatalf("unexpected add_system result: %+v", addAny)
 	}
 	if !s.agentEnabled(domain.AgentClaude) {
-		t.Fatal("authenticated system claude was not auto-enabled for legacy runtime-settings.json")
+		t.Fatal("expected claude enabled after explicit add_system")
 	}
-	sysRaw, err := os.ReadFile(filepath.Join(dir, systemAgentProfilesFile))
-	if err != nil {
-		t.Fatalf("expected system-agent-profiles.json: %v", err)
-	}
-	var sysProfiles []systemAgentProfile
-	if err := json.Unmarshal(sysRaw, &sysProfiles); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, p := range sysProfiles {
-		if p.ID == domain.AgentClaude {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("claude missing from system-agent-profiles.json: %+v", sysProfiles)
+	if _, exists := s.systemAgentProfile(domain.AgentClaude); !exists {
+		t.Fatal("expected claude registered in systemAgentProfiles after explicit add_system")
 	}
 }
 
