@@ -94,7 +94,9 @@ func codexArtideckConfigured() bool {
 type artideckReport struct {
 	Schema  string
 	Command string
+	Error   struct{ Message string }
 	Data    struct {
+		URL     string
 		Checks  []struct{ Component, Status string }
 		Targets []struct{ Harness, Status, Error string }
 	}
@@ -136,6 +138,9 @@ func (r artideckReport) failure(output string, err error) string {
 	}
 	if len(reasons) != 0 {
 		return truncateSummary(strings.Join(reasons, " / "), 600)
+	}
+	if r.Error.Message != "" {
+		return truncateSummary(r.Error.Message, 600)
 	}
 	if r.Schema == "" && output != "" {
 		lines := strings.Split(output, "\n")

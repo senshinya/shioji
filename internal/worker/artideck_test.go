@@ -311,6 +311,71 @@ func TestArtideckSecurityBoundariesAndWorktreeScope(t *testing.T) {
 	}
 }
 
+func TestArtideckHubEnsurePreservesRunningListener(t *testing.T) {
+	home := t.TempDir()
+	project := t.TempDir()
+	port := startFakeArtideckListener(t)
+	serverDir := filepath.Join(home, "server")
+	if err := os.Mkdir(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := json.Marshal(artideckServerInfo{PID: os.Getpid(), Port: port, Host: "0.0.0.0", URLHost: "192.168.1.8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(serverDir, "server-info"), info, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  stop) touch "$SHIOJI_ARTIDECK_HOME/restarted"; exit 0 ;;
+  start)
+    if echo " $* " | grep -q -- ' --host 127.0.0.1 ' ||
+       { [ -e "$SHIOJI_ARTIDECK_HOME/restarted" ] &&
+         ! echo " $* " | grep -q -- ' --host 0.0.0.0 --url-host 192.168.1.8 '; }; then
+      printf '%%s\n' 'Start · failed' 'E_COMMAND_FAILED: opening the board replaced the LAN listener' >&2
+      exit 1
+    fi
+    printf '%%s\n' '{"schema":"ryugi.cli/v1","command":"start","outcome":"success","data":{"url":"http://192.168.1.8:%d/artboard/ABC123"}}'
+    ;;
+esac
+`, port)
+	cli := filepath.Join(t.TempDir(), "adeck")
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIOJI_ARTIDECK_BIN", cli)
+	t.Setenv("SHIOJI_ARTIDECK_HOME", home)
+	worker, ws := newArtideckTestServer(t, project)
+	for _, restart := range []bool{false, true} {
+		res, err := worker.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID, Artifact: "artboard/example", Restart: restart})
+		if err != nil || res.HubHost != "0.0.0.0" || res.HubURLHost != "192.168.1.8" || res.Path != "/artboard/ABC123" {
+			t.Fatalf("restart=%t: got %+v, %v", restart, res, err)
+		}
+	}
+}
+
+func TestArtideckHubEnsureReturnsCLIErrorDetails(t *testing.T) {
+	cli := filepath.Join(t.TempDir(), "adeck")
+	script := `#!/bin/sh
+case " $* " in
+  *" --json "*) printf '%s\n' '{"schema":"ryugi.cli/v1","command":"start","outcome":"error","error":{"code":"E_COMMAND_FAILED","message":"Project cannot be registered"}}' ;;
+  *) printf '%s\n' 'Start · failed' 'E_COMMAND_FAILED: Project cannot be registered' ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHIOJI_ARTIDECK_HOME", t.TempDir())
+	t.Setenv("SHIOJI_ARTIDECK_BIN", cli)
+	worker, ws := newArtideckTestServer(t, t.TempDir())
+	_, err := worker.artideckEnsureHub(protocol.ArtideckHubInput{WorkspaceID: ws.ID})
+	if err == nil || !strings.Contains(err.Error(), "Project cannot be registered") {
+		t.Fatalf("missing CLI cause: %v", err)
+	}
+}
+
 func TestArtideckInstallSelectsAvailableHarnessesAndPreservesExistingPlugin(t *testing.T) {
 	for _, tc := range []struct {
 		name, want                 string

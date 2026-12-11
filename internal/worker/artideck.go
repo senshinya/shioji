@@ -512,8 +512,9 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 	ctx, cancel := context.WithTimeout(s.ctx, 25*time.Second)
 	defer cancel()
 
+	info, key, alive := readArtideckServerInfo()
+	prevInfo, prevAlive := info, alive
 	if in.Restart {
-		prevInfo, _, prevAlive := readArtideckServerInfo()
 		stopOut, stopErr := runArtideckCmd(ctx, projectDir, cli, "stop")
 		s.artideckRegisteredDirs = nil
 		s.artideckHubPID = 0
@@ -530,29 +531,42 @@ func (s *Server) artideckEnsureHub(in protocol.ArtideckHubInput) (protocol.Artid
 				return protocol.ArtideckHubResult{}, fmt.Errorf("停止 Artideck Hub 失败：%s", firstNonEmptyLine(stopOut, stopErr.Error()))
 			}
 		}
+		info, key, alive = readArtideckServerInfo()
 	}
-
-	info, key, alive := readArtideckServerInfo()
 	alreadyRegistered := projectDir == "" || (alive && info.PID == s.artideckHubPID && info.Port == s.artideckHubPort && s.artideckRegisteredDirs[projectDir])
 	needStart := !alive || info.Port <= 0 || in.Restart || artifactRef != "" || !alreadyRegistered
 	var openURL string
 	if needStart {
-		args := []string{"start", "--background", "--no-open", "--host", "127.0.0.1"}
+		args := []string{"start", "--background", "--no-open", "--json"}
+		// With no address flags the CLI inherits the running Hub's listener.
+		// An explicit restart must carry those settings across the stop.
+		if in.Restart && prevAlive {
+			if prevInfo.Host != "" {
+				args = append(args, "--host", prevInfo.Host)
+			}
+			if prevInfo.URLHost != "" {
+				args = append(args, "--url-host", prevInfo.URLHost)
+			}
+		} else if !alive {
+			args = append(args, "--host", "127.0.0.1")
+		}
 		if projectDir != "" {
 			args = append(args, "--project-dir", projectDir)
 		}
 		if artifactRef != "" {
 			args = append(args, "--artifact", artifactRef)
 		}
-		out, err := runArtideckCmd(ctx, projectDir, cli, args...)
+		report, output, err := runArtideckReport(ctx, cli, args...)
 		if err != nil {
-			return protocol.ArtideckHubResult{}, fmt.Errorf("启动 Artideck Hub 失败：%s", firstNonEmptyLine(out, err.Error()))
+			return protocol.ArtideckHubResult{}, fmt.Errorf("启动 Artideck Hub 失败：%s", report.failure(output, err))
 		}
-		for _, line := range strings.Split(out, "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "Open:") {
-				openURL = strings.TrimSpace(strings.TrimPrefix(line, "Open:"))
-				break
+		openURL = report.Data.URL
+		if openURL == "" {
+			for _, line := range strings.Split(output, "\n") {
+				if link, found := strings.CutPrefix(strings.TrimSpace(line), "Open:"); found {
+					openURL = strings.TrimSpace(link)
+					break
+				}
 			}
 		}
 		info, key, alive = readArtideckServerInfo()

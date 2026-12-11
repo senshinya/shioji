@@ -16,6 +16,7 @@ class LANPreviewTests(unittest.TestCase):
         for hub, package, version in (
             ("Ryugi", "ryugi-artifacts", "1.102.7"),
             ("Artideck", "artideck", "1.123.0"),
+            ("Artideck", "ryugi-artifacts", "1.139.1"),
         ):
             with self.subTest(hub=hub), tempfile.TemporaryDirectory() as tmp:
                 cache = Path(tmp)

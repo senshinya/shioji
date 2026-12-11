@@ -45,11 +45,12 @@ def running_viewer(port):
         hub = re.match(r"^(Ryugi|Artideck) hub \((\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\) --artifacts-server-id=[\da-f]+", command)
         if hub:
             cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-            package = "artideck" if hub[1] == "Artideck" else "ryugi-artifacts"
-            dist = cache / "ryugi" / "artifacts" / hub[2] / "node_modules" / package / "dist"
-            # The native daemon no longer ships server.cjs.
-            if (dist / "viewer" / "index.html").is_file():
-                return dist / "viewer"
+            modules = cache / "ryugi" / "artifacts" / hub[2] / "node_modules"
+            # Artideck's daemon title can change before the package name does.
+            for package in ("artideck", "ryugi-artifacts"):
+                viewer = modules / package / "dist" / "viewer"
+                if (viewer / "index.html").is_file():
+                    return viewer
         for argument in shlex.split(command):
             server = Path(argument)
             if server.name == "server.cjs" and server.parent.parent.name == "ryugi-artifacts":
