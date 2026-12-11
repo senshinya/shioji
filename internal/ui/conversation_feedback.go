@@ -37,40 +37,63 @@ type conversationMessage struct {
 	waiting, dismissed, details bool
 	inline                      bool
 }
-type feedbackWait struct {
-	since           time.Time
-	source          feedbackSource
-	title           string
-	view            *View
-	attachmentToken string
-}
 type conversationFeedback struct {
-	messages     []conversationMessage
-	clearing     []conversationMessage
-	clearStarted time.Time
-	waits        map[feedbackSource]feedbackWait
-	open         bool
-	replaying    string
-	focusRecent  bool
-	toastPaused  bool
+	messages          []conversationMessage
+	clearing          []conversationMessage
+	clearStarted      time.Time
+	open              bool
+	replaying         string
+	focusRecent       bool
+	toastPaused       bool
+	copiedActionKey   string
+	copiedActionUntil time.Time
 }
 
 func (v *View) feedbackState() *conversationFeedback {
 	root := v.splitRoot()
 	if root.feedback == nil {
-		root.feedback = &conversationFeedback{waits: map[feedbackSource]feedbackWait{}}
+		root.feedback = &conversationFeedback{}
 	}
 	return root.feedback
 }
+
+func (v *View) markActionCopied(key string, now time.Time) {
+	s := v.feedbackState()
+	s.copiedActionKey = key
+	s.copiedActionUntil = now.Add(1800 * time.Millisecond)
+}
+
+func (v *View) actionCopied(c *n.Context, key string) bool {
+	s := v.feedbackState()
+	if s.copiedActionKey != key || s.copiedActionUntil.IsZero() {
+		return false
+	}
+	remaining := s.copiedActionUntil.Sub(c.Now())
+	if remaining <= 0 {
+		s.copiedActionKey = ""
+		s.copiedActionUntil = time.Time{}
+		return false
+	}
+	c.After(remaining)
+	return true
+}
+
 func sameFeedback(a, b app.Feedback) bool {
 	return a.ID == b.ID && a.ConnectionID == b.ConnectionID && a.WorkspaceID == b.WorkspaceID && a.SessionID == b.SessionID
 }
-func feedbackLifetime(kind app.FeedbackKind) time.Duration {
-	switch kind {
+func feedbackLifetime(f app.Feedback) time.Duration {
+	switch f.Kind {
 	case app.FeedbackSuccess:
 		return 4 * time.Second
 	case app.FeedbackInformation:
+		if f.Ephemeral {
+			return 2 * time.Second
+		}
 		return 6 * time.Second
+	case app.FeedbackFailure:
+		if f.AutoDismiss {
+			return 7 * time.Second
+		}
 	}
 	return 0
 }
@@ -78,7 +101,7 @@ func (s *conversationFeedback) put(f app.Feedback, now time.Time, waiting bool) 
 	f.Details = feedbackDetails(f.Details)
 	lifetime := time.Duration(0)
 	if !waiting {
-		lifetime = feedbackLifetime(f.Kind)
+		lifetime = feedbackLifetime(f)
 	}
 	for i := range s.messages {
 		if sameFeedback(s.messages[i].Feedback, f) {
@@ -99,20 +122,13 @@ func (s *conversationFeedback) put(f app.Feedback, now time.Time, waiting bool) 
 func (s *conversationFeedback) replay(key string, now time.Time) {
 	for i := range s.messages {
 		entry := &s.messages[i]
-		if entry.waiting || feedbackKey(entry.Feedback) != key {
+		if entry.waiting || entry.Ephemeral || feedbackKey(entry.Feedback) != key {
 			continue
 		}
 		entry.dismissed, entry.details = false, false
-		entry.remaining, entry.tick = feedbackLifetime(entry.Kind), now
+		entry.remaining, entry.tick = feedbackLifetime(entry.Feedback), now
 		s.replaying, s.open, s.focusRecent = key, false, false
 		return
-	}
-}
-func (s *conversationFeedback) endWait(id, connection string) {
-	for i := len(s.messages) - 1; i >= 0; i-- {
-		if s.messages[i].waiting && s.messages[i].ID == id && s.messages[i].ConnectionID == connection {
-			s.messages = append(s.messages[:i], s.messages[i+1:]...)
-		}
 	}
 }
 func (v *View) reportFeedback(f app.Feedback) {
@@ -229,16 +245,6 @@ func (v *View) syncConversationFeedback(c *n.Context) {
 	s := v.feedbackState()
 	source := v.feedbackSource()
 	now := c.Now()
-	for source, wait := range s.waits {
-		active := false
-		if wait.view != nil {
-			active = wait.attachmentToken != "" && wait.view.attachmentPreparing[wait.attachmentToken] > 0
-		}
-		if !active {
-			s.endWait("prepare:"+source.workspace+":"+source.session, source.connection)
-			delete(s.waits, source)
-		}
-	}
 	for _, f := range m.Feedbacks {
 		s.put(f, now, f.Kind == app.FeedbackSubmissionUncertain)
 		sameSource := f.ConnectionID == source.connection && f.WorkspaceID == source.workspace && f.SessionID == source.session
@@ -268,28 +274,6 @@ func (v *View) syncConversationFeedback(c *n.Context) {
 		v.feedbackObservedError = m.Error
 		if m.Error != "" && !isFeedbackTimeout(m.Error) && m.Error != app.ModelUnavailableMessage && m.Error != v.splitRoot().draftSaveError && !v.conversationErrorHasState() {
 			v.reportFeedback(app.Feedback{Details: m.Error})
-		}
-	}
-	waitTitle := ""
-	if v.attachmentPreparing[v.attachmentPreparationKey(m.DraftKey())] > 0 {
-		waitTitle = "正在准备附件"
-	}
-	wait, hasWait := s.waits[source]
-	if waitTitle == "" {
-		if hasWait {
-			s.endWait("prepare:"+source.workspace+":"+source.session, source.connection)
-			delete(s.waits, source)
-		}
-	} else {
-		if !hasWait || wait.title != waitTitle {
-			wait = feedbackWait{since: now, source: source, title: waitTitle, view: v}
-			wait.attachmentToken = v.attachmentPreparationKey(m.DraftKey())
-			s.waits[source] = wait
-		}
-		if elapsed := now.Sub(wait.since); elapsed >= 400*time.Millisecond {
-			s.put(app.Feedback{ID: "prepare:" + source.workspace + ":" + source.session, ConnectionID: source.connection, WorkspaceID: source.workspace, SessionID: source.session, Title: waitTitle, Body: "完成后可再次发送，草稿保持可编辑。"}, now, true)
-		} else {
-			c.After(400*time.Millisecond - elapsed)
 		}
 	}
 }
@@ -355,10 +339,14 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 	var out []conversationStatus
 	device := statusAction{label: "设备详情", run: func(*n.Context) { v.showFeedbackDevice() }}
 	if v.splitRoot().draftSaveError != "" {
-		out = append(out, conversationStatus{id: "save", title: "草稿尚未保存", body: "本次修改仍保留在当前窗口，请重试保存，或先复制草稿。", details: v.splitRoot().draftSaveError, icon: fileAttachmentIcon, priority: 0, actions: []statusAction{{label: "重试保存", disabled: v.splitRoot().Saver == nil, run: func(*n.Context) { root := v.splitRoot(); root.lastQueued = nil; root.queueState() }}, {label: "复制草稿", run: func(c *n.Context) {
+		copyLabel := "复制草稿"
+		if v.actionCopied(c, "save-draft") {
+			copyLabel = "已复制"
+		}
+		out = append(out, conversationStatus{id: "save", title: "草稿尚未保存", body: "本次修改仍保留在当前窗口，请重试保存，或先复制草稿。", details: v.splitRoot().draftSaveError, icon: fileAttachmentIcon, priority: 0, actions: []statusAction{{label: "重试保存", disabled: v.splitRoot().Saver == nil, run: func(*n.Context) { root := v.splitRoot(); root.lastQueued = nil; root.queueState() }}, {label: copyLabel, accessibilityLabel: "复制草稿", run: func(c *n.Context) {
 			v.collectBindings()
 			c.WriteClipboard(referencePlainText(referenceDocumentText(v.composerContent(m.DraftKey()))))
-			v.reportFeedback(app.Feedback{Title: "草稿已复制", Kind: app.FeedbackSuccess})
+			v.markActionCopied("save-draft", c.Now())
 		}}}})
 	}
 	ids := []string{}
@@ -396,7 +384,7 @@ func (v *View) conversationStatuses(c *n.Context) []conversationStatus {
 	if status := v.stopConversationStatus(); status != nil {
 		out = append(out, *status)
 	}
-	if status := v.historyConversationStatus(); status != nil {
+	if status := v.historyConversationStatus(c); status != nil {
 		out = append(out, *status)
 	}
 	if status := v.importedConversationStatus(); status != nil {
@@ -763,10 +751,10 @@ func (v *View) feedbackButton(c *n.Context, t *n.Theme) {
 		panel.Width(360).MaxWidth(360).Padding(4).Radius(10).Border(1, t.Border).Background(raised(t)).Children(func() {
 			n.Row(c).FillWidth().Height(28).PaddingStart(8).AlignItems(n.Center).Children(func() {
 				n.Text(c, "最近消息").FontSize(13).FixedLineHeight(20).Grow(1)
-				empty := !slices.ContainsFunc(state.messages, func(message conversationMessage) bool { return !message.waiting })
+				empty := !slices.ContainsFunc(state.messages, func(message conversationMessage) bool { return !message.waiting && !message.Ephemeral })
 				if iconButton(c, feedbackTrash, "清空所有消息").Disabled(empty).Clicked() {
 					if !c.Preferences().ReduceMotion {
-						state.clearing = slices.DeleteFunc(slices.Clone(state.messages), func(message conversationMessage) bool { return message.waiting })
+						state.clearing = slices.DeleteFunc(slices.Clone(state.messages), func(message conversationMessage) bool { return message.waiting || message.Ephemeral })
 						state.clearStarted = c.Now()
 					}
 					state.messages = slices.DeleteFunc(state.messages, func(message conversationMessage) bool { return !message.waiting })
@@ -784,7 +772,7 @@ func (v *View) feedbackButton(c *n.Context, t *n.Theme) {
 			}
 			count := 0
 			for _, message := range messages {
-				if !message.waiting {
+				if !message.waiting && !message.Ephemeral {
 					count++
 				}
 			}
@@ -798,7 +786,7 @@ func (v *View) feedbackButton(c *n.Context, t *n.Theme) {
 					empty := true
 					for i := len(messages) - 1; i >= 0; i-- {
 						message := messages[i]
-						if message.waiting {
+						if message.waiting || message.Ephemeral {
 							continue
 						}
 						key := feedbackKey(message.Feedback)
@@ -867,6 +855,9 @@ func (v *View) conversationMessageOverlay(c *n.Context, t *n.Theme) {
 func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversationFeedback, windowLabel string) {
 	now := c.Now()
 	n.Overlay(c.Key("conversation-feedback"), func() {
+		state.messages = slices.DeleteFunc(state.messages, func(entry conversationMessage) bool {
+			return entry.Ephemeral && entry.dismissed
+		})
 		active := -1
 		for i := len(state.messages) - 1; i >= 0; i-- {
 			if !state.messages[i].dismissed && (!state.messages[i].inline || feedbackKey(state.messages[i].Feedback) == state.replaying) {
@@ -891,8 +882,9 @@ func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversatio
 		paused := state.open || state.toastPaused
 		for i := range state.messages {
 			entry := &state.messages[i]
-			if !entry.waiting && (entry.Kind == app.FeedbackSuccess || entry.Kind == app.FeedbackInformation) && !entry.dismissed {
-				if i == active && !paused && !entry.tick.IsZero() {
+			if !entry.waiting && !entry.dismissed && feedbackLifetime(entry.Feedback) > 0 {
+				shouldTick := !state.open && (i != active || !paused)
+				if shouldTick && !entry.tick.IsZero() {
 					entry.remaining -= now.Sub(entry.tick)
 				}
 				if entry.remaining <= 0 {
@@ -903,6 +895,9 @@ func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversatio
 		}
 		if message.dismissed || state.open {
 			state.toastPaused = false
+			state.messages = slices.DeleteFunc(state.messages, func(entry conversationMessage) bool {
+				return entry.Ephemeral && entry.dismissed
+			})
 			return
 		}
 		width, _ := c.Size()
@@ -921,7 +916,7 @@ func (v *View) renderMessageOverlay(c *n.Context, t *n.Theme, state *conversatio
 			toast.Top(toast.AnimateTo("toast-top", top, motionAnimation(c, 160*time.Millisecond)))
 		}
 		state.toastPaused = toast.Hovered() || toast.FocusWithin()
-		if !state.toastPaused && !message.waiting && (message.Kind == app.FeedbackSuccess || message.Kind == app.FeedbackInformation) {
+		if !state.toastPaused && !message.waiting && feedbackLifetime(message.Feedback) > 0 {
 			c.After(max(time.Millisecond, message.remaining))
 		}
 		toast.Children(func() {

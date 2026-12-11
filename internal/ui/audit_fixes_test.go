@@ -169,12 +169,17 @@ func TestReviewEmptyAttentionShortcutShowsFeedbackAndKeepsDraft(t *testing.T) {
 	if _, ok := ui.Find("弹出消息"); !ok {
 		t.Fatal("empty shortcut did not use the shared feedback overlay")
 	}
-	ui.Advance(7 * time.Second)
+	ui.Move(0, 0)
+	ui.Advance(3 * time.Second)
+	if ui.HasText("无待处理会话") {
+		t.Fatal("ephemeral empty attention hint did not dismiss quickly")
+	}
 	if err := ui.Click("最近消息"); err != nil {
 		t.Fatal(err)
 	}
-	if !ui.HasText("无待处理会话") {
-		t.Fatal("empty shortcut feedback is missing from recent messages")
+	ui.Advance(200 * time.Millisecond)
+	if ui.HasText("无待处理会话") {
+		t.Fatal("ephemeral empty shortcut feedback should not pollute recent messages")
 	}
 }
 

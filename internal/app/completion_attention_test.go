@@ -315,8 +315,8 @@ func TestCompletionReadReceiptKeepsNewerReplyAndFailureRestoresAttention(t *test
 		t.Fatal("opening did not consume local attention")
 	}
 	job.Apply(m, nil, errors.New("offline"))
-	if !m.HasCompletedReply("s") || m.Error == "" {
-		t.Fatal("failed acknowledgement silently lost attention")
+	if !m.HasCompletedReply("s") || m.Error != "" {
+		t.Fatal("failed acknowledgement should restore attention without polluting global error")
 	}
 	job, _ = m.CompletionReadJob("s")
 	newer := completionSession(t, "second", time.Now().Add(2*time.Second), true)

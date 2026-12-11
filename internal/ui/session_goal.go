@@ -303,7 +303,7 @@ func (v *View) controlGoal(key app.WorkKey, session domain.Session, action domai
 				}
 			}
 		}
-		m.ReportFeedback(app.Feedback{ID: in.OperationID, ConnectionID: connection, WorkspaceID: session.WorkspaceID, SessionID: session.ID, Title: "目标操作未完成", Body: message})
+		m.ReportFeedback(app.Feedback{ID: in.OperationID, ConnectionID: connection, WorkspaceID: session.WorkspaceID, SessionID: session.ID, AutoDismiss: true, Title: "目标操作未完成", Body: message})
 	}}) {
 		delete(root.goalActions, key)
 	}

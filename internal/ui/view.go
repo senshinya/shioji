@@ -552,7 +552,7 @@ func (v *View) View(c *n.Context) {
 	}
 	if c.Shortcut(n.Cmd|n.Shift, n.KeyJ) {
 		if !v.nextAttention() {
-			v.reportFeedback(app.Feedback{Title: "无待处理会话", Kind: app.FeedbackInformation})
+			v.reportFeedback(app.Feedback{ID: "attention-empty", Title: "无待处理会话", Kind: app.FeedbackInformation, Ephemeral: true})
 		}
 	}
 	if c.Shortcut(n.Cmd|n.Shift, n.KeyH) {
@@ -783,7 +783,7 @@ func ghost(c *n.Context, label string, radius ...float32) n.Element {
 func (v *View) exportMarkdownTableCSV(csv string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		v.reportFeedback(app.Feedback{Title: "无法确定下载目录", Kind: app.FeedbackFailure})
+		v.reportFeedback(app.Feedback{ID: "export-csv", Title: "无法确定下载目录", Kind: app.FeedbackFailure, AutoDismiss: true})
 		return
 	}
 	dir := filepath.Join(home, "Downloads")
@@ -791,10 +791,10 @@ func (v *View) exportMarkdownTableCSV(csv string) {
 	name := "shioji-table-" + time.Now().Format("20060102-150405") + ".csv"
 	target := filepath.Join(dir, name)
 	if err := os.WriteFile(target, []byte(csv), 0o644); err != nil {
-		v.reportFeedback(app.Feedback{Title: "导出 CSV 失败", Body: err.Error(), Kind: app.FeedbackFailure})
+		v.reportFeedback(app.Feedback{ID: "export-csv", Title: "导出 CSV 失败", Body: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
 		return
 	}
-	v.reportFeedback(app.Feedback{Title: "已导出 " + name, Body: target, Kind: app.FeedbackInformation})
+	v.reportFeedback(app.Feedback{ID: "export-csv", Title: "已导出 " + name, Body: target, Kind: app.FeedbackInformation})
 }
 
 func (v *View) toolbar(c *n.Context, t *n.Theme, switchPane bool) {

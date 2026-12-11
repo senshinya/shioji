@@ -308,9 +308,11 @@ func (v *View) launchOpenIn(target openInTarget, req openInRequest) {
 				msg = runErr.Error()
 			}
 			v.reportFeedback(app.Feedback{
-				Title: fmt.Sprintf("无法在 %s 中打开", target.Name),
-				Body:  msg,
-				Kind:  app.FeedbackFailure,
+				ID:          "open-in:" + target.ID,
+				Title:       fmt.Sprintf("无法在 %s 中打开", target.Name),
+				Body:        msg,
+				Kind:        app.FeedbackFailure,
+				AutoDismiss: true,
 			})
 		}
 	}()

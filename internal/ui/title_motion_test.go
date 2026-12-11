@@ -93,7 +93,7 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 		t.Fatal("spinner disappeared while worker is still generating title")
 	}
 
-	// Worker completes with new title -> spinner clears and success toast appears.
+	// Worker completes with new title -> spinner clears and title updates in place without an extra success toast.
 	done := accepted
 	done.Title = "指示器交接与侧栏按钮优化"
 	done.SourceTitle = done.Title
@@ -107,11 +107,11 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	if v.sessionTitleGenerating(done) {
 		t.Fatal("expected titleGenerating cleared after session.title event")
 	}
-	if !ui.HasText("已更新会话标题") || !ui.HasText("指示器交接与侧栏按钮优化") {
-		t.Fatalf("missing completion feedback toast after title regeneration: texts=%v", ui.Texts())
+	if !ui.HasText("指示器交接与侧栏按钮优化") || ui.HasText("已更新会话标题") {
+		t.Fatalf("expected updated title without redundant success toast: texts=%v", ui.Texts())
 	}
 
-	// Worker failure reports explicit warning toast.
+	// Worker failure reports explicit warning toast that auto-dismisses while remaining in recent history.
 	v.regenerateSessionTitle(done)
 	ui.Frame()
 	job2 := historyJob(t, v, "session.regenerate-title")
@@ -123,5 +123,10 @@ func TestRegenerateTitleShowsGeneratingSpinnerAndOutcomeFeedback(t *testing.T) {
 	}
 	if !ui.HasText("重新生成标题失败") || !ui.HasText("当前 Agent 未就绪") {
 		t.Fatalf("missing error feedback toast on regeneration failure: texts=%v", ui.Texts())
+	}
+	ui.Move(0, 0)
+	ui.Advance(8 * time.Second)
+	if ui.HasText("重新生成标题失败") {
+		t.Fatal("title regeneration failure toast did not auto-dismiss")
 	}
 }

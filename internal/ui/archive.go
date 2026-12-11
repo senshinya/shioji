@@ -55,6 +55,7 @@ type archiveDeleteUI struct {
 	workspaces bool
 	targets    []archiveDeleteTarget
 	failed     []archiveDeleteTarget
+	warnings   []string
 	next       int
 }
 
@@ -711,7 +712,7 @@ func (v *View) deleteArchive(d *archiveDeleteUI) {
 		}
 		m.ApplyArchiveDeletion(deletion)
 		if deletion.Warning != "" {
-			m.ReportFeedback(app.Feedback{Title: "归档已删除", Body: deletion.Warning})
+			m.ReportFeedback(app.Feedback{ID: "archive-delete-warning", Title: "归档已删除", Body: deletion.Warning, Kind: app.FeedbackInformation})
 		}
 		d.open = false
 	}}) {
@@ -770,7 +771,7 @@ func (v *View) deleteNextArchive(d *archiveDeleteUI) {
 			} else {
 				m.ApplyArchiveDeletion(deletion)
 				if deletion.Warning != "" {
-					m.ReportFeedback(app.Feedback{Title: "归档已删除", Body: deletion.Warning})
+					d.warnings = append(d.warnings, deletion.Warning)
 				}
 			}
 			v.deleteNextArchive(d)
@@ -781,6 +782,14 @@ func (v *View) deleteNextArchive(d *archiveDeleteUI) {
 		return
 	}
 	d.busy = false
+	if len(d.warnings) > 0 {
+		body := d.warnings[0]
+		if len(d.warnings) > 1 {
+			body = fmt.Sprintf("共有 %d 项附带清理提醒：%s", len(d.warnings), d.warnings[0])
+		}
+		v.reportFeedback(app.Feedback{ID: "archive-delete-warning", Title: "归档已删除", Body: body, Kind: app.FeedbackInformation})
+		d.warnings = nil
+	}
 	if len(d.failed) > 0 {
 		d.error = fmt.Sprintf("%d 项未删除。%s", len(d.failed), d.error)
 		d.targets = d.failed

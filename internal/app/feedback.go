@@ -8,6 +8,8 @@ type Feedback struct {
 	ID, ConnectionID, WorkspaceID, SessionID string
 	Title, Body, Details                     string
 	Kind                                     FeedbackKind
+	AutoDismiss                              bool
+	Ephemeral                                bool
 }
 type FeedbackKind uint8
 

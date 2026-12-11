@@ -41,25 +41,24 @@ func TestConversationFeedbackLateJobKeepsOriginalSession(t *testing.T) {
 	}
 }
 
-func TestConversationFeedbackBackgroundWaitEndsAfterSessionSwitch(t *testing.T) {
+func TestConversationFeedbackBackgroundWaitStaysInlineWithoutToast(t *testing.T) {
 	m := layoutModel()
 	v := New(m, nil, "")
 	token := v.attachmentPreparationKey(m.DraftKey())
 	v.attachmentPreparing = map[string]int{token: 1}
 	ui := n.NewTester(v.View, 1100, 820)
 	ui.Advance(time.Second)
-	if !ui.HasText("正在准备附件") {
-		t.Fatal("no preparation feedback")
+	if !ui.HasText("准备附件…") {
+		t.Fatal("expected inline preparation indicator in composer attachment strip")
 	}
-	other := domain.Session{ID: "other", WorkspaceID: "w", Status: "completed"}
-	m.Snapshot.Sessions = append(m.Snapshot.Sessions, other)
-	m.Details["other"] = domain.SessionDetail{Session: other}
-	m.SessionID = "other"
+	if ui.HasText("正在准备附件") || ui.HasText("弹出消息") {
+		t.Fatal("attachment preparation should stay inline instead of popping an upper-right toast")
+	}
 	v.attachmentPreparing[token] = 0
 	ui.Frame()
 	ui.Advance(time.Second)
-	if ui.HasText("正在准备附件") {
-		t.Fatal("completed background wait remained visible")
+	if ui.HasText("准备附件…") {
+		t.Fatal("completed inline preparation indicator remained visible")
 	}
 }
 
@@ -540,5 +539,104 @@ func TestConversationFeedbackActionTextSharesBodyColumn(t *testing.T) {
 		if delta := inkLeft(action) - inkLeft(body); math.Abs(float64(delta)) > 1 {
 			t.Fatal("action text adds a second left inset", dark, delta)
 		}
+	}
+}
+
+func TestConversationFeedbackCoveredToastExpiresWithoutReplay(t *testing.T) {
+	m := layoutModel()
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 820)
+	m.ReportFeedback(app.Feedback{ID: "first", Title: "第一条提示", Kind: app.FeedbackSuccess})
+	ui.Frame()
+	ui.Move(0, 0)
+	ui.Advance(1 * time.Second)
+	m.ReportFeedback(app.Feedback{ID: "second", Title: "第二条提示", Kind: app.FeedbackInformation})
+	ui.Frame()
+	// Advance past the first toast's remaining lifetime while covered by the second.
+	ui.Advance(4 * time.Second)
+	if !ui.HasText("第二条提示") || ui.HasText("第一条提示") {
+		t.Fatal("expected only second toast visible while first aged out underneath")
+	}
+	// Dismissing the second toast must not resurrect the already-expired first toast.
+	if err := ui.Click("关闭消息"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if ui.HasText("第一条提示") || ui.HasText("第二条提示") {
+		t.Fatal("expired covered toast replayed after newer toast dismissed")
+	}
+}
+
+func TestConversationFeedbackAutoDismissFailureRetainsRecentHistory(t *testing.T) {
+	m := layoutModel()
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 820)
+	m.ReportFeedback(app.Feedback{ID: "light-err", Title: "无法在编辑器中打开", Body: "应用未安装", Kind: app.FeedbackFailure, AutoDismiss: true})
+	ui.Frame()
+	ui.Move(0, 0)
+	ui.Advance(500 * time.Millisecond)
+	if !ui.HasText("无法在编辑器中打开") {
+		t.Fatal("auto-dismiss failure toast did not appear")
+	}
+	ui.Advance(8 * time.Second)
+	if ui.HasText("无法在编辑器中打开") {
+		t.Fatal("auto-dismiss failure toast stayed on screen")
+	}
+	if err := ui.Click("最近消息"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(300 * time.Millisecond)
+	if !ui.HasText("无法在编辑器中打开") {
+		t.Fatal("auto-dismiss failure was lost from recent messages")
+	}
+}
+
+func TestConversationFeedbackEphemeralOmittedFromRecentHistory(t *testing.T) {
+	m := layoutModel()
+	v := New(m, nil, "")
+	ui := n.NewTester(v.View, 1100, 820)
+	m.ReportFeedback(app.Feedback{ID: "transient", Title: "临时状态提示", Kind: app.FeedbackInformation, Ephemeral: true})
+	ui.Frame()
+	ui.Move(0, 0)
+	ui.Advance(500 * time.Millisecond)
+	if !ui.HasText("临时状态提示") {
+		t.Fatal("ephemeral toast did not show")
+	}
+	if err := ui.Click("最近消息"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(200 * time.Millisecond)
+	if ui.HasText("临时状态提示") || !ui.HasText("暂无消息") {
+		t.Fatal("ephemeral toast appeared in recent messages")
+	}
+	if err := ui.Click("最近消息"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(3 * time.Second)
+	if ui.HasText("临时状态提示") || len(v.feedbackState().messages) != 0 {
+		t.Fatal("expired ephemeral toast was not cleaned up")
+	}
+}
+
+func TestConversationFeedbackCopyActionUsesInlineCheckWithoutToast(t *testing.T) {
+	m := layoutModel()
+	m.Drafts[m.DraftKey()] = "待复制草稿"
+	v := New(m, nil, "")
+	v.draftSaveError = "disk full"
+	ui := n.NewTester(v.View, 1100, 820)
+	ui.Advance(time.Second)
+	if err := ui.Click("复制草稿"); err != nil {
+		t.Fatal(err)
+	}
+	ui.Advance(100 * time.Millisecond)
+	if ui.Clipboard() != "待复制草稿" {
+		t.Fatalf("unexpected clipboard: %q", ui.Clipboard())
+	}
+	if !ui.HasText("已复制") || ui.HasText("草稿已复制") || len(v.feedbackState().messages) != 0 {
+		t.Fatalf("expected inline copied state without upper-right toast: texts=%v messages=%v", ui.Texts(), v.feedbackState().messages)
+	}
+	ui.Advance(2 * time.Second)
+	if !ui.HasText("复制草稿") {
+		t.Fatal("copy button did not restore its label")
 	}
 }

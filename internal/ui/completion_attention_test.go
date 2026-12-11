@@ -101,12 +101,12 @@ func TestVisibleCompletionAcknowledgesWorkerOnceAndKeepsPendingRequests(t *testi
 	if len(jobs) != 1 || jobs[0].ConnectionID != "local" || jobs[0].Input.(protocol.CompletionReadInput).CompletionID != "first" || m.HasCompletedReply("s") {
 		t.Fatalf("visible completion was not acknowledged exactly once: jobs=%v unread=%v", jobs, m.HasCompletedReply("s"))
 	}
-	// Failed read synchronization restores attention without a per-frame retry loop.
+	// Failed read synchronization restores attention without a per-frame retry loop or error toast.
 	c.Updates <- func(m *app.Model) { jobs[0].Apply(m, nil, errors.New("offline")) }
 	ui.Frame()
 	ui.Frame()
-	if !m.HasCompletedReply("s") || m.Error == "" || len(reads()) != 0 {
-		t.Fatal("failed acknowledgement lost attention or retried every frame")
+	if !m.HasCompletedReply("s") || m.Error != "" || len(reads()) != 0 || len(v.feedbackState().messages) != 0 {
+		t.Fatal("failed acknowledgement lost attention, retried every frame, or popped an error toast")
 	}
 	s.Revision = 2
 	s.Completion = &domain.ReplyCompletion{ID: "second", TurnID: "done-2", Order: 2, CompletedAt: time.Now().Add(2 * time.Second), Unread: true}

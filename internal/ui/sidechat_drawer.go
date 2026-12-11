@@ -210,9 +210,11 @@ func (v *View) forkFromSideChat(entry sideChatEntry) {
 		v.pendingSideChatFork = nil
 		v.bringSideChatToComposer(entry)
 		v.reportFeedback(app.Feedback{
-			Title: "当前会话正在执行，暂不能分叉",
-			Body:  "已将旁路追问结论带入主输入框，等待本轮结束后即可分叉或发送",
-			Kind:  app.FeedbackInformation,
+			ID:        "sidechat-fork-busy",
+			Title:     "当前会话正在执行，暂不能分叉",
+			Body:      "已将旁路追问结论带入主输入框，等待本轮结束后即可分叉或发送",
+			Kind:      app.FeedbackInformation,
+			Ephemeral: true,
 		})
 	}
 }

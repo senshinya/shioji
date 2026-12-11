@@ -2,10 +2,9 @@ package ui
 
 import (
 	n "github.com/egoist/mygo/ui"
-	"shioji/internal/app"
 )
 
-func (v *View) historyConversationStatus() *conversationStatus {
+func (v *View) historyConversationStatus(c *n.Context) *conversationStatus {
 	m := v.Model
 	sid := m.SessionID
 	if v.historyInFlight[sid] {
@@ -28,9 +27,14 @@ func (v *View) historyConversationStatus() *conversationStatus {
 	edit := m.HistoryEdits[sid]
 	if edit.ItemID != "" && edit.OperationID == "" {
 		key := m.HistoryDraftKey()
-		return &conversationStatus{id: "history-draft:" + edit.ItemID, title: "修改稿已保留", body: "原消息已被替换，修改稿已保留。", icon: fileAttachmentIcon, priority: 7, actions: []statusAction{{label: "复制修改稿", run: func(c *n.Context) {
+		copyKey := "history-draft:" + edit.ItemID
+		copyLabel := "复制修改稿"
+		if v.actionCopied(c, copyKey) {
+			copyLabel = "已复制"
+		}
+		return &conversationStatus{id: "history-draft:" + edit.ItemID, title: "修改稿已保留", body: "原消息已被替换，修改稿已保留。", icon: fileAttachmentIcon, priority: 7, actions: []statusAction{{label: copyLabel, accessibilityLabel: "复制修改稿", run: func(c *n.Context) {
 			c.WriteClipboard(referencePlainText(referenceDocumentText(v.composerContent(key))))
-			v.reportFeedback(app.Feedback{Title: "修改稿已复制", Kind: app.FeedbackSuccess})
+			v.markActionCopied(copyKey, c.Now())
 		}}, {label: "放弃编辑", accessibilityLabel: "放弃历史编辑", run: func(*n.Context) {
 			delete(m.Drafts, key)
 			delete(m.Attachments, key)

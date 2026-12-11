@@ -343,6 +343,7 @@ func (v *View) regenerateSessionTitle(s domain.Session) {
 					WorkspaceID:  s.WorkspaceID,
 					SessionID:    s.ID,
 					Kind:         app.FeedbackFailure,
+					AutoDismiss:  true,
 					Title:        "重新生成标题失败",
 					Body:         err.Error(),
 				})
@@ -387,18 +388,9 @@ func (v *View) syncTitleRegenFeedback() {
 					WorkspaceID:  st.workspace,
 					SessionID:    id,
 					Kind:         app.FeedbackFailure,
+					AutoDismiss:  true,
 					Title:        "重新生成标题失败",
 					Body:         s.TitleError,
-				})
-			} else {
-				root.reportFeedback(app.Feedback{
-					ID:           "title-regen:" + id,
-					ConnectionID: st.connection,
-					WorkspaceID:  st.workspace,
-					SessionID:    id,
-					Kind:         app.FeedbackSuccess,
-					Title:        "已更新会话标题",
-					Body:         s.Title,
 				})
 			}
 			continue
@@ -411,6 +403,7 @@ func (v *View) syncTitleRegenFeedback() {
 				WorkspaceID:  st.workspace,
 				SessionID:    id,
 				Kind:         app.FeedbackFailure,
+				AutoDismiss:  true,
 				Title:        "重新生成标题超时",
 				Body:         "未收到新的标题结果，请稍后重试",
 			})

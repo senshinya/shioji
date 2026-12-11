@@ -209,13 +209,6 @@ func (v *View) deleteDeviceProfile(key string, state *app.DeviceState, e *device
 			}
 			current.Readiness = result.Readiness
 			m.RefreshDevices()
-			v.reportFeedback(app.Feedback{
-				ID:           "profile-delete:" + info.ID,
-				ConnectionID: key,
-				Kind:         app.FeedbackSuccess,
-				Title:        "已删除 Profile",
-				Body:         info.Name,
-			})
 		},
 	}) {
 		e.busy = false

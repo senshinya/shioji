@@ -99,12 +99,12 @@ func (v *View) sendSessionReload(s domain.Session, pending *sessionReloadUI, que
 			if errors.As(err, &remote) && (remote.Code == "notSent" || query && remote.Code == "notFound") {
 				delete(root.sessionReloads, s.ID)
 			}
-			m.ReportFeedback(app.Feedback{ID: pending.in.OperationID, ConnectionID: key, SessionID: s.ID, Kind: app.FeedbackFailure, Title: "重新加载未完成", Body: err.Error()})
+			m.ReportFeedback(app.Feedback{ID: pending.in.OperationID, ConnectionID: key, SessionID: s.ID, Kind: app.FeedbackFailure, AutoDismiss: true, Title: "重新加载未完成", Body: err.Error()})
 			return
 		}
 		var result domain.SessionReloadResult
 		if json.Unmarshal(b, &result) != nil || result.Operation.Input != pending.in || result.Session.ID != s.ID || result.Session.ThreadID != s.ThreadID || result.Session.WorkspaceID != s.WorkspaceID {
-			m.ReportFeedback(app.Feedback{ID: pending.in.OperationID, ConnectionID: key, SessionID: s.ID, Kind: app.FeedbackFailure, Title: "重新加载结果待核对"})
+			m.ReportFeedback(app.Feedback{ID: pending.in.OperationID, ConnectionID: key, SessionID: s.ID, Kind: app.FeedbackFailure, AutoDismiss: true, Title: "重新加载结果待核对"})
 			return
 		}
 		if result.Operation.State == "running" {
@@ -120,11 +120,9 @@ func (v *View) sendSessionReload(s domain.Session, pending *sessionReloadUI, que
 			d.Session = result.Session
 			m.Details[s.ID] = d
 		}
-		kind, title, body := app.FeedbackSuccess, "会话已重新加载", ""
 		if result.Operation.State != "completed" {
-			kind, title, body = app.FeedbackFailure, "重新加载失败", result.Operation.Error
+			m.ReportFeedback(app.Feedback{ID: pending.in.OperationID, ConnectionID: key, SessionID: s.ID, Kind: app.FeedbackFailure, AutoDismiss: true, Title: "重新加载失败", Body: result.Operation.Error})
 		}
-		m.ReportFeedback(app.Feedback{ID: pending.in.OperationID, ConnectionID: key, SessionID: s.ID, Kind: kind, Title: title, Body: body})
 	}}) {
 		pending.busy = false
 		pending.queryAfter = time.Now().Add(3 * time.Second)

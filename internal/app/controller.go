@@ -1145,7 +1145,6 @@ func (c *Controller) Run(ctx context.Context) {
 				var remote *protocol.RemoteError
 				if errors.As(err, &remote) {
 					history[id] = history[id].failed()
-					c.post(func(m *Model) { m.Error = err.Error() })
 					continue
 				}
 				return err

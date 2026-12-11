@@ -231,9 +231,11 @@ func (v *View) locateQuotedItem(itemID string, ref app.DraftAttachment) {
 	}
 	if target == nil {
 		v.reportFeedback(app.Feedback{
-			Title: "未找到引用来源消息",
-			Body:  "原消息可能已被历史修改替换或位于未加载的更早历史中",
-			Kind:  app.FeedbackInformation,
+			ID:        "quote-missing",
+			Title:     "未找到引用来源消息",
+			Body:      "原消息可能已被历史修改替换或位于未加载的更早历史中",
+			Kind:      app.FeedbackInformation,
+			Ephemeral: true,
 		})
 		return
 	}

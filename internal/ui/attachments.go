@@ -340,11 +340,6 @@ func (v *View) pasteAttachments(key, text string) bool {
 					return
 				}
 				v.appendAttachments(key, []app.DraftAttachment{{Attachment: a}})
-				v.reportFeedback(app.Feedback{
-					Title: "长文本已转为附件（粘贴文本.txt）",
-					Body:  "按 Cmd+Shift+V 可直接粘贴纯文本",
-					Kind:  app.FeedbackInformation,
-				})
 			}
 		})
 		return true
@@ -459,7 +454,7 @@ func (v *View) draftAttachmentStripFor(c *n.Context, t *n.Theme, key string, gap
 	removeID := ""
 	// Include the containing column's gap in the same continuous collapse.
 	strip.Height(76*presence).Margin(0, 9, -gap*(1-presence), 9).Clip().Hidden(presence == 0)
-	n.Inert(strip, regular == 0)
+	n.Inert(strip, regular == 0 && !preparing)
 	strip.Children(func() {
 		n.Row(c).Gap(8).AlignItems(n.Center).Children(func() {
 			for i, a := range drafts {
@@ -484,7 +479,11 @@ func (v *View) draftAttachmentStripFor(c *n.Context, t *n.Theme, key string, gap
 					} else if !ready {
 						label = "准备中…"
 					}
-					button := control(c).Fill().Padding(7).Label("预览附件：" + a.Attachment.Name).Tooltip(a.Attachment.Name).Children(func() {
+					tooltip := a.Attachment.Name
+					if a.Attachment.Name == "粘贴文本.txt" {
+						tooltip = "粘贴文本.txt（按 Cmd+Shift+V 可直接粘贴纯文本）"
+					}
+					button := control(c).Fill().Padding(7).Label("预览附件：" + a.Attachment.Name).Tooltip(tooltip).Children(func() {
 						source = v.draftAttachmentContents(c, t, a.Attachment, m.WorkspaceID, label).Bounds()
 					})
 					if button.Clicked() {

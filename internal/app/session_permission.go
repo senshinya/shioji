@@ -49,8 +49,8 @@ func (m *Model) SelectPermission(key string, ready domain.Readiness, config doma
 			}
 			connected, minor, epoch := m.permissionConnection(connection)
 			failure := func(model *Model, message string) {
-				model.ReportFeedback(Feedback{ConnectionID: connection, SessionID: id, WorkspaceID: s.WorkspaceID,
-					Kind: FeedbackFailure, Title: "权限更改未完成", Body: message})
+				model.ReportFeedback(Feedback{ID: "permission:" + id, ConnectionID: connection, SessionID: id, WorkspaceID: s.WorkspaceID,
+					Kind: FeedbackFailure, AutoDismiss: true, Title: "权限更改未完成", Body: message})
 			}
 			if connection == "" || !connected || minor < protocol.LivePermissionMinor {
 				failure(m, "请连接支持实时权限更改的执行服务")

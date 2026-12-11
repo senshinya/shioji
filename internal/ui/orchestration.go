@@ -429,14 +429,16 @@ type orchExitingChild struct {
 }
 
 type orchArrivalTracker struct {
-	session    string
-	arrivals   map[string]time.Time
-	heights    map[string]float32
-	prevOrder  []domain.DelegatedChild
-	exiting    map[string]*orchExitingChild
-	headerExit time.Time
-	headerH    float32
-	clearing   bool
+	session     string
+	arrivals    map[string]time.Time
+	heights     map[string]float32
+	prevOrder   []domain.DelegatedChild
+	exiting     map[string]*orchExitingChild
+	headerExit  time.Time
+	headerH     float32
+	clearing    bool
+	notice      string
+	noticeUntil time.Time
 }
 
 const orchRowExitDuration = 180 * time.Millisecond
@@ -459,6 +461,8 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 		tracker.exiting = make(map[string]*orchExitingChild)
 		tracker.headerExit = time.Time{}
 		tracker.clearing = false
+		tracker.notice = ""
+		tracker.noticeUntil = time.Time{}
 		for _, ch := range children {
 			tracker.arrivals[ch.ID] = time.Time{} // Baseline: no entrance replay.
 		}
@@ -611,17 +615,28 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 						}
 						if ghost(c.Key("clear-finished"), btnLabel).Height(22).FontSize(11).Disabled(tracker.clearing).Transition(fadeMotion(c, 180*time.Millisecond)).Clicked() {
 							tracker.clearing = true
-							v.do(v.Model.ClearFinishedDelegatedChildrenJob(connID, v.Model.SessionID, func(res domain.OrchestrationClearFinishedResult, err error) {
+							sid := v.Model.SessionID
+							v.do(v.Model.ClearFinishedDelegatedChildrenJob(connID, sid, func(res domain.OrchestrationClearFinishedResult, err error) {
 								tracker.clearing = false
 								if err != nil {
-									v.reportFeedback(app.Feedback{Title: "清理已完成子会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+									v.reportFeedback(app.Feedback{ID: "orch-clear:" + sid, Title: "清理已完成子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
 								} else if res.Message != "" {
-									v.reportFeedback(app.Feedback{Title: res.Message, Kind: app.FeedbackInformation})
+									tracker.notice = res.Message
+									tracker.noticeUntil = v.frameTime.Add(4 * time.Second)
 								}
 							}))
 						}
 					}
 				})
+				if tracker.notice != "" {
+					if remaining := tracker.noticeUntil.Sub(now); remaining <= 0 {
+						tracker.notice = ""
+						tracker.noticeUntil = time.Time{}
+					} else {
+						c.After(remaining)
+						n.Text(c.Key("orch-inline-notice"), tracker.notice).FontSize(11).FixedLineHeight(16).TextColor(t.TextMuted).Padding(4, 0, 0, 0).Transition(fadeMotion(c, 180*time.Millisecond))
+					}
+				}
 			})
 
 			for idx, item := range display {
@@ -641,7 +656,7 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 					totalH := (ex.height + rowGap) * remain
 					slot := n.Column(c.Key("orch-exit:"+ch.ID)).FillWidth().Height(totalH).Clip().Opacity(remain).Transform(n.Translation(0, -4*p)).IgnoreInput(true)
 					slot.Children(func() {
-						v.delegatedChildCard(c, t, ch, titleFont, connID, false, nil)
+						v.delegatedChildCard(c, t, ch, titleFont, connID, false, nil, nil)
 					})
 					continue
 				}
@@ -662,6 +677,9 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 						if h > 0 {
 							tracker.heights[ch.ID] = h
 						}
+					}, func(msg string) {
+						tracker.notice = msg
+						tracker.noticeUntil = v.frameTime.Add(4 * time.Second)
 					})
 				})
 			}
@@ -670,7 +688,7 @@ func (v *View) orchestratedChildrenSection(c *n.Context, t *n.Theme, children []
 	return true
 }
 
-func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedChild, titleFont n.Font, connID string, interactive bool, onMeasure func(float32)) n.Element {
+func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedChild, titleFont n.Font, connID string, interactive bool, onMeasure func(float32), onNotice func(string)) n.Element {
 	_, connected := v.Model.DirectConnectionForDevice(ch.DeviceID)
 	card := n.Column(c.Key("orch-row:"+ch.ID)).FillWidth().Radius(7).Padding(8, 10).Gap(5).Label("受管子会话：" + ch.Title)
 	strength := float32(0)
@@ -732,14 +750,14 @@ func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedC
 				if orchActionButton(c.Key("reset:"+ch.ID), t, "重试", true, false).Clicked() && interactive {
 					v.do(v.Model.ResetDelegatedBreakerJob(connID, ch.ParentSessionID, ch.SessionID, false, func(_ domain.DelegatedChild, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{Title: "重置熔断失败", Details: err.Error(), Kind: app.FeedbackFailure})
+							v.reportFeedback(app.Feedback{ID: "orch-reset:" + ch.ID, Title: "重置熔断失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
 						}
 					}))
 				}
 				if orchActionButton(c.Key("abandon:"+ch.ID), t, "放弃", false, true).Clicked() && interactive {
 					v.do(v.Model.ResetDelegatedBreakerJob(connID, ch.ParentSessionID, ch.SessionID, true, func(_ domain.DelegatedChild, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{Title: "放弃子会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+							v.reportFeedback(app.Feedback{ID: "orch-abandon:" + ch.ID, Title: "放弃子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
 						}
 					}))
 				}
@@ -748,7 +766,7 @@ func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedC
 				if orchActionButton(c.Key("stop:"+ch.ID), t, "停止", false, true).Clicked() && interactive {
 					v.do(v.Model.StopDelegatedChildJob(connID, ch.ParentSessionID, ch.SessionID, false, func(err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{Title: "停止子会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
+							v.reportFeedback(app.Feedback{ID: "orch-stop:" + ch.ID, Title: "停止子会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
 						}
 					}))
 				}
@@ -757,9 +775,7 @@ func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedC
 				if orchActionButton(c.Key("detach:"+ch.ID), t, "提升独立", false, false).Clicked() && interactive {
 					if job, err := v.Model.DetachDelegatedSessionJob(ch, 0, func(_ domain.Session, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{Title: "提升为独立会话失败", Details: err.Error(), Kind: app.FeedbackFailure})
-						} else {
-							v.reportFeedback(app.Feedback{Title: "已提升为独立会话", Kind: app.FeedbackInformation})
+							v.reportFeedback(app.Feedback{ID: "orch-detach:" + ch.ID, Title: "提升为独立会话失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
 						}
 					}); err == nil {
 						v.do(job)
@@ -770,18 +786,18 @@ func (v *View) delegatedChildCard(c *n.Context, t *n.Theme, ch domain.DelegatedC
 				if orchActionButton(c.Key("merge:"+ch.ID), t, "合并", true, false).Clicked() && interactive {
 					v.do(v.Model.MergeDelegatedWorktreeJob(connID, ch.ParentSessionID, ch.SessionID, "merge", func(res domain.OrchestrationWorktreeActionResult, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{Title: "合并分支失败", Details: err.Error(), Kind: app.FeedbackFailure})
-						} else if res.Message != "" {
-							v.reportFeedback(app.Feedback{Title: res.Message, Kind: app.FeedbackInformation})
+							v.reportFeedback(app.Feedback{ID: "orch-merge:" + ch.ID, Title: "合并分支失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+						} else if res.Message != "" && onNotice != nil {
+							onNotice(res.Message)
 						}
 					}))
 				}
 				if orchActionButton(c.Key("discard:"+ch.ID), t, "丢弃", false, false).Clicked() && interactive {
 					v.do(v.Model.DiscardDelegatedWorktreeJob(connID, ch.ParentSessionID, ch.SessionID, func(res domain.OrchestrationWorktreeActionResult, err error) {
 						if err != nil {
-							v.reportFeedback(app.Feedback{Title: "丢弃 Worktree 失败", Details: err.Error(), Kind: app.FeedbackFailure})
-						} else if res.Message != "" {
-							v.reportFeedback(app.Feedback{Title: res.Message, Kind: app.FeedbackInformation})
+							v.reportFeedback(app.Feedback{ID: "orch-discard:" + ch.ID, Title: "丢弃 Worktree 失败", Details: err.Error(), Kind: app.FeedbackFailure, AutoDismiss: true})
+						} else if res.Message != "" && onNotice != nil {
+							onNotice(res.Message)
 						}
 					}))
 				}

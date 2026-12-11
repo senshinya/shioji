@@ -227,9 +227,6 @@ func (m *Model) CompletionReadJob(id string) (Job, bool) {
 						p.projectCompletion(current, p.completionCutoff())
 					}
 				}
-				if err != nil {
-					p.Error = "无法同步会话处理状态：" + err.Error()
-				}
 			}
 			if root.DeviceStates[key] != nil {
 				root.ApplyDeviceUpdate(key, apply)

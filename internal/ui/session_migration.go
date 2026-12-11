@@ -69,9 +69,11 @@ func (v *View) canMigrateSession(s domain.Session) bool {
 func (v *View) openSessionMigrationDialog(s domain.Session) {
 	if !v.canMigrateSession(s) {
 		v.reportFeedback(app.Feedback{
-			Title: "当前会话无法迁移",
-			Body:  "仅空闲、无待处理请求与后台任务的会话可迁移到其他工作区",
-			Kind:  app.FeedbackInformation,
+			ID:        "session-migrate-blocked:" + s.ID,
+			Title:     "当前会话无法迁移",
+			Body:      "仅空闲、无待处理请求与后台任务的会话可迁移到其他工作区",
+			Kind:      app.FeedbackInformation,
+			Ephemeral: true,
 		})
 		return
 	}
@@ -132,11 +134,6 @@ func (v *View) executeSessionMigration(modal *sessionMigrationModalState) {
 				}
 				v.migrationModal = nil
 				v.navigateSession(migrated.ID, migrated.WorkspaceID)
-				v.reportFeedback(app.Feedback{
-					Title: "会话已迁移到新工作区",
-					Body:  fmt.Sprintf("已保留原会话 ID（%s）和全部历史记录", migrated.Title),
-					Kind:  app.FeedbackSuccess,
-				})
 			}
 		}
 
@@ -159,11 +156,6 @@ func (v *View) executeSessionMigration(modal *sessionMigrationModalState) {
 			}
 			v.migrationModal = nil
 			v.navigateSession(imported.ID, imported.WorkspaceID)
-			v.reportFeedback(app.Feedback{
-				Title: "跨设备会话交接完成",
-				Body:  fmt.Sprintf("已在目标工作区创建交接会话「%s」", imported.Title),
-				Kind:  app.FeedbackSuccess,
-			})
 		}
 	})
 }
