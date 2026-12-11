@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.20.3] - 2026-12-11
+
+[源码](https://github.com/senshinya/shioji/tree/v0.20.3) · [与上一正式版 v0.20.2 比较](https://github.com/senshinya/shioji/compare/v0.20.2...v0.20.3)
+
+### Changed
+
+- macOS、iPhone 和 iPad 将受管子会话的批量回报收在可展开的一行里，显示失败、阻塞和主会话自动继续等状态。后台自动继续的条目从待发队列界面移除。
+- Artideck 卡片加载预览时保持布局稳定。macOS 可从卡片菜单在系统浏览器打开产物或复制链接。更新所属设备的执行服务后，卡片可一次读取产物信息和预览。
+
+### Fixed
+
+- 修复 macOS 在子会话回报及自动继续时的滚动回跳。新会话沿用最近使用的模型和权限时排除受管子会话。
+- 修复执行服务找不到登录 Shell 或 nvm 安装的 Node.js 时无法启动 Artideck 的问题。
+- 减少 macOS 对话右上角的提示，整理检查器标签和文件刷新入口。
+
+GitHub Release 分发 Apple Silicon macOS 安装包，可在 Shioji 菜单或「设置 → 关于」检查更新。iPhone／iPad 通过 TestFlight 分发，构建号为 86。本版使用协议 2.74，沿用 schema 19。
+
 ## [0.20.2] - 2026-12-11
 
 [源码](https://github.com/senshinya/shioji/tree/v0.20.2) · [与上一正式版 v0.20.0 比较](https://github.com/senshinya/shioji/compare/v0.20.0...v0.20.2)
