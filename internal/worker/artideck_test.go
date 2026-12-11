@@ -771,3 +771,118 @@ func TestArtideckEnvInheritsLoginShellPath(t *testing.T) {
 		t.Fatalf("artideckLookPath(node) = %q, want %q", gotNode, wantNode)
 	}
 }
+
+func TestArtideckCardSessionScopeSingleArtifactAndSingleThemePreview(t *testing.T) {
+	mainDir := t.TempDir()
+	otherWorktree := t.TempDir()
+
+	// Main workspace has an artboard and a document.
+	boardDir := filepath.Join(mainDir, ".artideck", "artifacts", "artboard", "home-board")
+	if err := os.MkdirAll(boardDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(boardDir, ".artifact-id"), []byte("BOARD1"), 0o644)
+	_ = os.WriteFile(filepath.Join(boardDir, "canvas.json"), []byte(`{"title":"Home Artboard","pages":[{"id":"p1","name":"Main"}],"boards":{"b1":{"type":"html"}},"groups":{"g1":{"choose":true}}}`), 0o644)
+
+	docDir := filepath.Join(mainDir, ".artideck", "artifacts", "document", "spec-doc")
+	if err := os.MkdirAll(docDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(docDir, ".artifact-id"), []byte("DOC1"), 0o644)
+	_ = os.WriteFile(filepath.Join(docDir, "doc.xml"), []byte(`<doc><h1>Android Plan</h1><p>Summary body</p></doc>`), 0o644)
+
+	// Another worktree has a separate artboard ID that must NOT be leaked through mainDir's workspace query.
+	otherDir := filepath.Join(otherWorktree, ".artideck", "artifacts", "artboard", "secret-board")
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(otherDir, ".artifact-id"), []byte("OTHER99"), 0o644)
+	_ = os.WriteFile(filepath.Join(otherDir, "canvas.json"), []byte(`{"title":"Other Worktree Board"}`), 0o644)
+
+	var hubHits []string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubHits = append(hubHits, r.URL.Path)
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 360"><style>:root{--bg:#f3f2ee;--paper:#ffffff}@media (prefers-color-scheme: dark){:root{--bg:#191917;--paper:#252522}}</style><rect width="600" height="360" fill="var(--bg)"/><rect x="40" y="40" width="240" height="160" rx="12" fill="var(--paper)"/></svg>`))
+	}))
+	defer hub.Close()
+
+	artHome := t.TempDir()
+	serverDir := filepath.Join(artHome, "server")
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	infoBytes, _ := json.Marshal(artideckServerInfo{
+		Port:    hub.Listener.Addr().(*net.TCPAddr).Port,
+		PID:     os.Getpid(),
+		Version: "1.144.0",
+	})
+	_ = os.WriteFile(filepath.Join(serverDir, "server-info"), infoBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(serverDir, "key"), []byte("card-secret"), 0o600)
+	t.Setenv("SHIOJI_ARTIDECK_HOME", artHome)
+
+	srv, ws := newArtideckTestServer(t, mainDir)
+
+	// 1. Out-of-scope artifact ID must NOT return metadata AND must NOT hit the device-wide Hub.
+	outOfScope, err := srv.artideckCard(protocol.ArtideckCardQuery{
+		WorkspaceID:    ws.ID,
+		Path:           "/artboard/OTHER99",
+		Theme:          "dark",
+		IncludePreview: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for out-of-scope lookup: %v", err)
+	}
+	if outOfScope.Meta != nil || outOfScope.PreviewJPEG != "" || len(hubHits) != 0 {
+		t.Fatalf("out-of-scope artifact leaked or hit Hub: res=%+v hubHits=%v", outOfScope, hubHits)
+	}
+
+	// 2. Document card with IncludePreview=false returns fresh metadata without hitting Hub.
+	docCard, err := srv.artideckCard(protocol.ArtideckCardQuery{
+		WorkspaceID:    ws.ID,
+		Path:           "/document/DOC1",
+		IncludePreview: false,
+	})
+	if err != nil {
+		t.Fatalf("doc artideckCard failed: %v", err)
+	}
+	if docCard.Meta == nil || docCard.Meta.Title != "Android Plan" || docCard.PreviewJPEG != "" || len(hubHits) != 0 {
+		t.Fatalf("unexpected docCard=%+v hubHits=%v", docCard, hubHits)
+	}
+
+	// 3. Visual artboard card with IncludePreview=true returns metadata + single active-theme preview.
+	darkCard, err := srv.artideckCard(protocol.ArtideckCardQuery{
+		WorkspaceID:    ws.ID,
+		Path:           "/artboard/BOARD1",
+		Theme:          "dark",
+		IncludePreview: true,
+	})
+	if err != nil {
+		t.Fatalf("dark artideckCard failed: %v", err)
+	}
+	if darkCard.Meta == nil || darkCard.Meta.Title != "Home Artboard" || darkCard.Meta.PendingChoices != 1 || darkCard.PreviewJPEG == "" || darkCard.Theme != "dark" {
+		t.Fatalf("unexpected darkCard: meta=%+v theme=%q jpegLen=%d", darkCard.Meta, darkCard.Theme, len(darkCard.PreviewJPEG))
+	}
+	lightCard, err := srv.artideckCard(protocol.ArtideckCardQuery{
+		WorkspaceID:    ws.ID,
+		Path:           "/artboard/BOARD1",
+		Theme:          "light",
+		IncludePreview: true,
+	})
+	if err != nil {
+		t.Fatalf("light artideckCard failed: %v", err)
+	}
+	if lightCard.PreviewJPEG == "" || lightCard.PreviewJPEG == darkCard.PreviewJPEG {
+		t.Fatalf("expected distinct light and dark card previews")
+	}
+
+	// 4. Mismatched slug and path ID must be rejected as unresolved inside the validated root.
+	mismatch, err := srv.artideckCard(protocol.ArtideckCardQuery{
+		WorkspaceID: ws.ID,
+		Artifact:    "artboard/home-board",
+		Path:        "/artboard/OTHER99",
+	})
+	if err != nil || mismatch.Meta != nil {
+		t.Fatalf("expected mismatched slug/id to resolve empty, got res=%+v err=%v", mismatch, err)
+	}
+}

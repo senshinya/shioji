@@ -69,6 +69,31 @@ type ArtideckLinkMatch struct {
 	Page       string
 	Cloud      bool
 	DisplayURL string
+	Label      string // Optional plain-text label captured from Markdown [label](url).
+}
+
+// ArtideckLinkKey returns a stable deduplication and UI identity key for a
+// recognized Artideck link, distinguishing explicit page targets.
+func ArtideckLinkKey(m ArtideckLinkMatch) string {
+	key := m.Kind + ":" + m.ArtifactID
+	if m.Page != "" {
+		key += ":" + m.Page
+	}
+	return key
+}
+
+// ArtideckCardShowsHero reports whether a card kind reserves a fixed-height
+// visual preview hero from frame 1 so image hydration never shifts layout height.
+// Document, verify, preview, and Cloud links stay compact 2-row cards.
+func ArtideckCardShowsHero(kind string, cloud bool) bool {
+	if cloud {
+		return false
+	}
+	switch kind {
+	case "artboard", "whiteboard", "slides", "report", "storyboard", "html":
+		return true
+	}
+	return false
 }
 
 var artideckPathKinds = map[string]bool{

@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,10 +44,17 @@ func TestArtideckReplyCardsHaveMoreRoomThanParagraphs(t *testing.T) {
 	}
 	first := bounds("第一段正文")
 	second := bounds("第二段正文")
-	inline := bounds("打开 artboard/BOARD1")
+	inline := bounds("打开 画板")
 	resumed := bounds("请看文档。")
 	last := bounds("最后一段正文")
-	trailing := bounds("打开 document/DOC1")
+	trailing := bounds("打开 文档")
+
+	if inline.H < 180 {
+		t.Errorf("artboard card should reserve fixed hero height from frame 1, got %.1f DIP", inline.H)
+	}
+	if trailing.H >= 120 {
+		t.Errorf("document card should stay compact 2-row height, got %.1f DIP", trailing.H)
+	}
 
 	paragraphGap := second.Y - first.Y - first.H
 	for _, edge := range []struct {
@@ -485,5 +493,255 @@ func TestArtideckEpochReconnectUnlocksInstallAndStaleCallbacksDoNotPollute(t *te
 	}, "Cloud Board")
 	if stage.kind != "cloud" || stage.proxyURL != "https://artideck.dev/a/pub-42" || stage.loading {
 		t.Fatalf("unexpected cloud stage state: %+v", stage)
+	}
+}
+
+func TestArtideckCardFixedHeightBoundedHydrationRetryAndV73Fallback(t *testing.T) {
+	// Tiny valid JPEG payload for preview assertions.
+	tinyJPEG := "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+
+	m := layoutModel()
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-1",
+		WorkerMinor:     protocol.ArtideckCardMinor,
+	}
+	d := m.Details["s"]
+	d.Items = []domain.Item{{
+		ID:    "reply-1",
+		Kind:  "assistant",
+		Final: true,
+		Text: strings.Join([]string{
+			"先看两个产物：",
+			"[主画板](http://127.0.0.1:27319/artboard/BOARD1?key=k)",
+			"[方案文档](http://127.0.0.1:27319/document/DOC1?key=k)",
+			"[云端链接](https://artideck.dev/a/CLOUD9)",
+		}, "\n"),
+	}}
+	m.Details["s"] = d
+
+	c := app.NewController("")
+	v := New(m, c, "")
+	ad := v.artideckDeviceFor("local")
+	ad.loaded = true
+	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+	ui := n.NewTester(v.View, 1160, 820)
+	ui.SetDark(true)
+	ui.Frame()
+
+	// 1. Frame 1: artboard already has full Hero height (>= 180 DIP), document & cloud are compact (< 100 DIP),
+	//    and only 1 artideck.card request is in-flight at a time (bounded serialization).
+	boardBefore, ok := ui.Find("打开 主画板")
+	if !ok || boardBefore.H < 180 {
+		t.Fatalf("expected fixed hero height on frame 1 for artboard, ok=%v rect=%+v", ok, boardBefore)
+	}
+	docBefore, ok := ui.Find("打开 方案文档")
+	if !ok || docBefore.H >= 100 {
+		t.Fatalf("expected compact 2-row height on frame 1 for document, ok=%v rect=%+v", ok, docBefore)
+	}
+	cloudBefore, ok := ui.Find("打开 云端链接")
+	if !ok || cloudBefore.H >= 100 {
+		t.Fatalf("expected compact 2-row height on frame 1 for cloud link, ok=%v rect=%+v", ok, cloudBefore)
+	}
+
+	firstJob := welcomeJob(t, c, "artideck.card")
+	// Queue must not dispatch a second concurrent artideck.* read while first is in flight.
+	for len(c.Jobs) > 0 {
+		extra := <-c.Jobs
+		if strings.HasPrefix(extra.Method, "artideck.") {
+			t.Fatalf("expected at most 1 artideck.card in flight per connection, got extra %q", extra.Method)
+		}
+	}
+
+	// 2. Transient notSent failure on first card must NOT permanently lock it; reconnecting retries and succeeds.
+	firstJob.Apply(m, nil, &protocol.RemoteError{Code: "notSent", Message: "queue busy"})
+	// Second queued card (document) pumps immediately after first finishes.
+	docJob := welcomeJob(t, c, "artideck.card")
+	docQuery, ok := docJob.Input.(protocol.ArtideckCardQuery)
+	if !ok || docQuery.Path != "/document/DOC1" || docQuery.IncludePreview {
+		t.Fatalf("expected document artideck.card with IncludePreview=false, got %+v", docJob.Input)
+	}
+	docResp, _ := json.Marshal(protocol.ArtideckCardResult{
+		Path: "/document/DOC1",
+		Meta: &protocol.ArtideckArtifact{
+			Artifact:   "document/android-plan",
+			Type:       "document",
+			Slug:       "android-plan",
+			ArtifactID: "DOC1",
+			Title:      "Shioji Android 方案",
+			Path:       "/document/DOC1",
+			CheckState: "clean",
+		},
+	})
+	docJob.Apply(m, docResp, nil)
+	ui.Frame()
+
+	// Cloud card must never have queued a worker RPC.
+	for len(c.Jobs) > 0 {
+		extra := <-c.Jobs
+		if strings.HasPrefix(extra.Method, "artideck.") {
+			t.Fatalf("unexpected RPC after local cards drained (cloud must not query worker): %q", extra.Method)
+		}
+	}
+
+	// Document card updated its title in place with ZERO height change!
+	docAfter, ok := ui.Find("打开 Shioji Android 方案")
+	if !ok {
+		t.Fatalf("expected updated document title, got texts: %v", ui.Texts())
+	}
+	if diff := docAfter.H - docBefore.H; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("document card height shifted on metadata arrival: before=%.1f after=%.1f", docBefore.H, docAfter.H)
+	}
+
+	// 3. Reconnect (epoch change) clears backoff and retries the previously failed artboard card.
+	m.DeviceStates["local"].ConnectionEpoch = "ep-2"
+	ui.Frame()
+	retryJob := welcomeJob(t, c, "artideck.card")
+	boardQuery, ok := retryJob.Input.(protocol.ArtideckCardQuery)
+	if !ok || boardQuery.Path != "/artboard/BOARD1" || !boardQuery.IncludePreview || boardQuery.Theme != "dark" {
+		t.Fatalf("expected artboard retry with IncludePreview=true Theme=dark, got %+v", retryJob.Input)
+	}
+	boardResp, _ := json.Marshal(protocol.ArtideckCardResult{
+		Path: "/artboard/BOARD1",
+		Meta: &protocol.ArtideckArtifact{
+			Artifact:       "artboard/home",
+			Type:           "artboard",
+			Slug:           "home",
+			ArtifactID:     "BOARD1",
+			Title:          "首页视觉画板",
+			Path:           "/artboard/BOARD1",
+			BoardCount:     4,
+			PendingChoices: 1,
+		},
+		PreviewJPEG: tinyJPEG,
+		Theme:       "dark",
+	})
+	retryJob.Apply(m, boardResp, nil)
+	ui.Advance(250 * time.Millisecond)
+
+	// Artboard card updated title + preview image with ZERO height shift from Frame 1!
+	boardAfter, ok := ui.Find("打开 首页视觉画板")
+	if !ok {
+		t.Fatalf("expected updated artboard title, got texts: %v", ui.Texts())
+	}
+	if diff := boardAfter.H - boardBefore.H; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("artboard hero height shifted after preview arrival: before=%.1f after=%.1f", boardBefore.H, boardAfter.H)
+	}
+
+	// 4. Legacy v73 worker must NOT call artideck.card and instead uses artideck.list + artideck.thumbnail.
+	m73 := layoutModel()
+	m73.WorkerMinor = protocol.ArtideckMinor
+	m73.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-73",
+		WorkerMinor:     protocol.ArtideckMinor,
+	}
+	d73 := m73.Details["s"]
+	d73.Items = []domain.Item{{
+		ID:    "reply-73",
+		Kind:  "assistant",
+		Final: true,
+		Text:  "[旧端画板](http://127.0.0.1:27319/artboard/OLD73?key=k)",
+	}}
+	m73.Details["s"] = d73
+	c73 := app.NewController("")
+	v73 := New(m73, c73, "")
+	ad73 := v73.artideckDeviceFor("local")
+	ad73.loaded = true
+	ad73.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+	ui73 := n.NewTester(v73.View, 1160, 820)
+	ui73.Frame()
+
+	sawList, sawThumb := false, false
+	for len(c73.Jobs) > 0 {
+		j := <-c73.Jobs
+		if j.Method == "artideck.card" {
+			t.Fatal("v73 worker must not receive artideck.card RPC")
+		}
+		if j.Method == "artideck.list" {
+			sawList = true
+		}
+		if j.Method == "artideck.thumbnail" {
+			sawThumb = true
+		}
+	}
+	if !sawList || !sawThumb {
+		t.Fatalf("expected v73 fallback to dispatch artideck.list and artideck.thumbnail, got list=%v thumb=%v", sawList, sawThumb)
+	}
+}
+
+func TestArtideckLiveStandalonePromotionKeepsProseStableAndZeroHeroShift(t *testing.T) {
+	m := layoutModel()
+	m.WorkerMinor = protocol.ArtideckCardMinor
+	m.DeviceStates["local"] = &app.DeviceState{
+		Connected:       true,
+		ConnectionEpoch: "ep-live",
+		WorkerMinor:     protocol.ArtideckCardMinor,
+	}
+	d := m.Details["s"]
+	d.Items = []domain.Item{{
+		ID:    "live-reply",
+		Kind:  "assistant",
+		Final: false,
+		Text:  "第一段正文\n\nhttp://127.0.0.1:27319/artboard/LIVE1",
+	}}
+	m.Details["s"] = d
+
+	c := app.NewController("")
+	v := New(m, c, "")
+	ad := v.artideckDeviceFor("local")
+	ad.loaded = true
+	ad.status = protocol.ArtideckStatus{Installed: true, HubRunning: true, HubPort: 27319}
+
+	ui := n.NewTester(v.View, 1160, 820)
+	ui.SetPreferences(n.Preferences{ReduceMotion: true})
+	ui.Frame()
+
+	proseBefore, ok := ui.Find("第一段正文")
+	if !ok {
+		t.Fatalf("missing initial prose in %v", ui.Texts())
+	}
+
+	// Stream closes the standalone URL line and appends following prose.
+	d.Items[0].Text = "第一段正文\n\nhttp://127.0.0.1:27319/artboard/LIVE1?key=k\n\n后续正文"
+	m.Details["s"] = d
+	ui.Frame()
+
+	proseAfter, ok := ui.Find("第一段正文")
+	if !ok {
+		t.Fatalf("missing prose after promotion in %v", ui.Texts())
+	}
+	if diff := proseAfter.Y - proseBefore.Y; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("preceding prose shifted on link promotion: before=%.1f after=%.1f", proseBefore.Y, proseAfter.Y)
+	}
+	cardBefore, ok := ui.Find("打开 画板")
+	if !ok || cardBefore.H < 180 {
+		t.Fatalf("promoted artboard card did not reserve hero height immediately: ok=%v rect=%+v", ok, cardBefore)
+	}
+
+	cardJob := welcomeJob(t, c, "artideck.card")
+	resp, _ := json.Marshal(protocol.ArtideckCardResult{
+		Path: "/artboard/LIVE1",
+		Meta: &protocol.ArtideckArtifact{
+			Artifact:   "artboard/live-board",
+			Type:       "artboard",
+			Slug:       "live-board",
+			ArtifactID: "LIVE1",
+			Title:      "实时画板",
+			Path:       "/artboard/LIVE1",
+			BoardCount: 3,
+		},
+	})
+	cardJob.Apply(m, resp, nil)
+	ui.Frame()
+
+	cardAfter, ok := ui.Find("打开 实时画板")
+	if !ok {
+		t.Fatalf("expected hydrated title after artideck.card, got texts: %v", ui.Texts())
+	}
+	if diff := cardAfter.H - cardBefore.H; diff < -0.5 || diff > 0.5 {
+		t.Fatalf("promoted artboard card changed height after hydration: before=%.1f after=%.1f", cardBefore.H, cardAfter.H)
 	}
 }

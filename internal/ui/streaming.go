@@ -26,6 +26,7 @@ type replyStream struct {
 	stopping     bool
 	seen         uint64
 	presentedLen int
+	seenCards    map[string]bool
 }
 
 // A replacement can arrive before the row's first mount. Retain that fact
@@ -55,6 +56,19 @@ func (s *replyStream) live() bool          { return s.phase == replyFresh || s.p
 func (s *replyStream) fresh() bool         { return s.phase == replyFresh || s.phase == replyReplacedFresh }
 func (s *replyStream) mount()              { s.phase = replyPhaseFor(s.live(), false) }
 func (s *replyStream) replace(prefix bool) { s.phase = replyPhaseFor(prefix, s.fresh()) }
+func (s *replyStream) claimCardEntrance(slotKey string) bool {
+	if s == nil || !s.live() {
+		return false
+	}
+	if s.seenCards == nil {
+		s.seenCards = map[string]bool{}
+	}
+	if s.seenCards[slotKey] {
+		return false
+	}
+	s.seenCards[slotKey] = true
+	return true
+}
 
 type reasoningStreamEntry struct {
 	fresh           bool
@@ -346,29 +360,43 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 		var extraDelta float32
 		mdDelta := v.markdownHeightDelta(func() {
 			blocks, trailingLinks, hasInPlaceArtideck := v.splitArtideckReplyBlocks(v.Model.SessionID, text, item.Final)
-			liveArrival := stream != nil
-			if hasInPlaceArtideck {
+			renderSingleMD := !hasInPlaceArtideck && (text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0))
+			if hasInPlaceArtideck || renderSingleMD {
+				// Keep the same container ("reply-blocks") and stable segment keys ("body:<offset>")
+				// from the very first frame so promoting a standalone Artideck link never remounts
+				// preceding prose.
 				n.Column(c.Key("reply-blocks")).FillWidth().Gap(artideckReplyCardGap).Children(func() {
-					for bi, blk := range blocks {
-						if blk.Link != nil {
-							extraDelta += v.artideckCardSlot(c, t, v.Model.SessionID, fmt.Sprintf("%s:%s:%s", item.ID, blk.Link.Kind, blk.Link.ArtifactID), *blk.Link, liveArrival, true)
-							continue
+					if hasInPlaceArtideck {
+						for bi, blk := range blocks {
+							if blk.Link != nil {
+								slotKey := item.ID + ":" + app.ArtideckLinkKey(*blk.Link)
+								v.artideckCardSlot(c, t, v.Model.SessionID, slotKey, *blk.Link, stream.claimCardEntrance(slotKey))
+								continue
+							}
+							segMD := v.md
+							segMD.DecorateRange = v.findDecorationFor(item, blk.Markdown, t.Dark)
+							if segMD.Reveal != nil && initialShown > 0 {
+								rel := min(max(0, initialShown-blk.StartOffset), len(blk.Markdown))
+								rev := *segMD.Reveal
+								rev.InitialShown = rel
+								segMD.Reveal = &rev
+							}
+							segKey := fmt.Sprintf("body:%d", blk.StartOffset)
+							isLastBlock := bi == len(blocks)-1
+							if streaming && isLastBlock {
+								markdown.Stream(c.Key(segKey), blk.Markdown, &segMD).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+							} else {
+								markdown.View(c.Key(segKey), blk.Markdown, &segMD).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
+							}
 						}
-						v.md.DecorateRange = v.findDecorationFor(item, blk.Markdown, t.Dark)
-						isLastBlock := bi == len(blocks)-1
-						if streaming && isLastBlock {
-							markdown.Stream(c.Key(fmt.Sprintf("body:%d", bi)), blk.Markdown, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
-						} else {
-							markdown.View(c.Key(fmt.Sprintf("body:%d", bi)), blk.Markdown, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
-						}
+						return
+					}
+					if streaming {
+						markdown.Stream(c.Key("body:0"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
+					} else {
+						markdown.View(c.Key("body:0"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
 					}
 				})
-			} else if text != "" || (text == item.Text && len(item.Parts) == 0 && len(item.Attachments) == 0 && len(item.Questions) == 0) {
-				if streaming {
-					markdown.Stream(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize))
-				} else {
-					markdown.View(c.Key("body"), text, &v.md).FillWidth().FontSize(float32(v.Model.Preferences.ReplySize)).Opacity(opacity)
-				}
 			} else if v.md.OnRevealState != nil {
 				v.md.OnRevealState(false)
 			}
@@ -399,7 +427,7 @@ func (v *View) assistantReply(c *n.Context, item domain.Item) {
 				})
 			}
 			if len(trailingLinks) > 0 {
-				extraDelta += v.artideckTrailingCards(c, t, v.Model.SessionID, item.ID, trailingLinks, liveArrival)
+				v.artideckTrailingCards(c, t, v.Model.SessionID, item.ID, trailingLinks, stream)
 			}
 		})
 		childDelta = mdDelta + extraDelta

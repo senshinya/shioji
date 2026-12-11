@@ -76,7 +76,8 @@ const Major = 2
 // harness-independent device Team Skills management (runtime.skills.* with empty harnessId).
 // Minor 73 adds owning-device Artideck integration (artideck.status, artideck.list,
 // artideck.hub.ensure, artideck.install, artideck.config, artideck.preview.open).
-const Minor = 73
+// Minor 74 adds session-scoped single-artifact Artideck card hydration (artideck.card).
+const Minor = 74
 
 const CatalogMinor = 53
 const SubmissionReceiptMinor = 55
@@ -107,6 +108,7 @@ const OrchestrationMinor = 71
 const ProfileDeleteMinor = 72
 const DeviceTeamSkillsMinor = 72
 const ArtideckMinor = 73
+const ArtideckCardMinor = 74
 
 type ArtideckStatus struct {
 	Installed        bool                    `json:"installed"`
@@ -248,6 +250,23 @@ type ArtideckThumbResult struct {
 	Path      string `json:"path,omitempty"`
 	LightJPEG string `json:"lightJpeg,omitempty"`
 	DarkJPEG  string `json:"darkJpeg,omitempty"`
+}
+
+type ArtideckCardQuery struct {
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	SessionID      string `json:"sessionId,omitempty"`
+	ProjectDir     string `json:"projectDir,omitempty"`
+	Artifact       string `json:"artifact,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Theme          string `json:"theme,omitempty"` // "light" or "dark"
+	IncludePreview bool   `json:"includePreview,omitempty"`
+}
+
+type ArtideckCardResult struct {
+	Path        string            `json:"path,omitempty"`
+	Meta        *ArtideckArtifact `json:"meta,omitempty"`
+	PreviewJPEG string            `json:"previewJpeg,omitempty"`
+	Theme       string            `json:"theme,omitempty"` // "light" or "dark"
 }
 
 type ProfileDeleteInput struct {

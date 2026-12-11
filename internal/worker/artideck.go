@@ -1468,6 +1468,195 @@ func rasterizeSVGToJPEG(ctx context.Context, svgText string, maxWidth int) strin
 	return encodeArtideckPreviewJPEGFromRoot(root, "thumb.png", maxWidth)
 }
 
+func resolveArtideckArtifactInRoot(artifactsRoot *os.Root, typ, id, slug string) (string, string, bool) {
+	if artifactsRoot == nil || !isValidArtideckType(typ) {
+		return "", "", false
+	}
+	if slug != "" {
+		if !isValidArtideckSlug(slug) {
+			return "", "", false
+		}
+		fi, err := artifactsRoot.Lstat(filepath.Join(typ, slug))
+		if err != nil || !fi.IsDir() {
+			return "", "", false
+		}
+		aid := readArtideckArtifactID(artifactsRoot, typ, slug)
+		if id != "" && aid != id {
+			return "", "", false
+		}
+		return slug, aid, true
+	}
+	if id == "" || !artideckIDPattern.MatchString(id) {
+		return "", "", false
+	}
+	typeDirFile, err := artifactsRoot.Open(typ)
+	if err != nil {
+		return "", "", false
+	}
+	entries, err := typeDirFile.ReadDir(maxArtideckListLimit + 1)
+	_ = typeDirFile.Close()
+	if err != nil {
+		return "", "", false
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") || !isValidArtideckSlug(ent.Name()) {
+			continue
+		}
+		if readArtideckArtifactID(artifactsRoot, typ, ent.Name()) == id {
+			return ent.Name(), id, true
+		}
+	}
+	return "", "", false
+}
+
+func fetchArtideckHubSVG(ctx context.Context, typ, id string, httpTimeout time.Duration) string {
+	info, key, alive := readArtideckServerInfo()
+	if !alive || info.Port <= 0 || typ == "" || id == "" {
+		return ""
+	}
+	u := &url.URL{
+		Scheme: "http",
+		Host:   fmt.Sprintf("127.0.0.1:%d", info.Port),
+		Path:   "/api/thumbnail/" + typ + "/" + id + ".svg",
+	}
+	if key != "" {
+		qv := url.Values{}
+		qv.Set("key", key)
+		u.RawQuery = qv.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return ""
+	}
+	client := &http.Client{
+		Timeout: httpTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil || !strings.Contains(string(raw), "<svg") {
+		return ""
+	}
+	return string(raw)
+}
+
+func (s *Server) artideckCard(q protocol.ArtideckCardQuery) (protocol.ArtideckCardResult, error) {
+	projectDir, err := s.resolveArtideckProjectDir(q.WorkspaceID, q.SessionID, q.ProjectDir)
+	if err != nil {
+		return protocol.ArtideckCardResult{}, err
+	}
+
+	var typ, id string
+	if rawPath := strings.TrimSpace(q.Path); rawPath != "" {
+		var ok bool
+		typ, id, ok = parseArtideckPath(rawPath)
+		if !ok {
+			return protocol.ArtideckCardResult{}, errors.New("产物路径无效")
+		}
+	}
+	var artTyp, artSlug string
+	if rawArt := strings.TrimSpace(q.Artifact); rawArt != "" {
+		var ok bool
+		artTyp, artSlug, ok = parseArtideckArtifactRef(rawArt)
+		if !ok {
+			return protocol.ArtideckCardResult{}, errors.New("产物标识格式无效")
+		}
+		if typ != "" && typ != artTyp {
+			return protocol.ArtideckCardResult{}, errors.New("产物类型与路径不一致")
+		}
+		if typ == "" {
+			typ = artTyp
+		}
+	}
+	if typ == "" || projectDir == "" {
+		return protocol.ArtideckCardResult{}, nil
+	}
+
+	artifactsRoot, err := os.OpenRoot(filepath.Join(projectDir, ".artideck", "artifacts"))
+	if err != nil {
+		return protocol.ArtideckCardResult{}, nil
+	}
+	defer artifactsRoot.Close()
+
+	resolvedSlug, resolvedID, ok := resolveArtideckArtifactInRoot(artifactsRoot, typ, id, artSlug)
+	if !ok {
+		return protocol.ArtideckCardResult{}, nil
+	}
+
+	scanned := scanArtideckArtifactUnderRoot(artifactsRoot, typ, resolvedSlug)
+	meta := scanned.item
+	if resolvedID != "" {
+		meta.ArtifactID = resolvedID
+		meta.Path = "/" + typ + "/" + resolvedID
+	}
+	res := protocol.ArtideckCardResult{
+		Path: meta.Path,
+		Meta: &meta,
+	}
+	if !q.IncludePreview {
+		return res, nil
+	}
+
+	dark := strings.EqualFold(strings.TrimSpace(q.Theme), "dark")
+	theme := "light"
+	if dark {
+		theme = "dark"
+	}
+	res.Theme = theme
+
+	cacheKey := "card|" + projectDir + "|" + meta.Artifact + "|" + meta.Path + "|" + theme + "|" + meta.ModifiedAt
+	s.artideckThumbMu.Lock()
+	if cached, hit := s.artideckThumbCache[cacheKey]; hit && time.Since(cached.at) < 30*time.Second {
+		s.artideckThumbMu.Unlock()
+		if dark {
+			res.PreviewJPEG = cached.res.DarkJPEG
+		} else {
+			res.PreviewJPEG = cached.res.LightJPEG
+		}
+		return res, nil
+	}
+	s.artideckThumbMu.Unlock()
+
+	if resolvedID != "" {
+		// Short bounded budget so a slow/stalled Hub never holds back metadata or disk preview.
+		ctx, cancel := context.WithTimeout(s.ctx, 4500*time.Millisecond)
+		defer cancel()
+		if svgStr := fetchArtideckHubSVG(ctx, typ, resolvedID, 3500*time.Millisecond); svgStr != "" {
+			res.PreviewJPEG = rasterizeSVGToJPEG(ctx, resolveArtideckThumbnailSVG(svgStr, dark), 560)
+		}
+	}
+	if res.PreviewJPEG == "" && scanned.previewRelInRoot != "" {
+		res.PreviewJPEG = encodeArtideckPreviewJPEGFromRoot(artifactsRoot, scanned.previewRelInRoot, 560)
+	}
+	if res.PreviewJPEG != "" {
+		var entry protocol.ArtideckThumbResult
+		if dark {
+			entry.DarkJPEG = res.PreviewJPEG
+		} else {
+			entry.LightJPEG = res.PreviewJPEG
+		}
+		s.artideckThumbMu.Lock()
+		if s.artideckThumbCache == nil {
+			s.artideckThumbCache = map[string]artideckCachedThumb{}
+		}
+		if len(s.artideckThumbCache) >= maxArtideckThumbCacheItems {
+			clear(s.artideckThumbCache)
+		}
+		s.artideckThumbCache[cacheKey] = artideckCachedThumb{at: time.Now(), res: entry}
+		s.artideckThumbMu.Unlock()
+	}
+	return res, nil
+}
+
 func (s *Server) artideckThumbnail(q protocol.ArtideckThumbQuery) (protocol.ArtideckThumbResult, error) {
 	projectDir, err := s.resolveArtideckProjectDir(q.WorkspaceID, q.SessionID, q.ProjectDir)
 	if err != nil {

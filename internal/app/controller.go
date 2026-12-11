@@ -298,6 +298,9 @@ func executeJob(ctx context.Context, client *protocol.Client, job Job) (json.Raw
 	if strings.HasPrefix(job.Method, "artideck.") && client.Minor < protocol.ArtideckMinor {
 		return nil, &protocol.RemoteError{Code: "notSent", Message: "更新设备执行服务后才能使用 Artideck"}
 	}
+	if job.Method == "artideck.card" && client.Minor < protocol.ArtideckCardMinor {
+		return nil, &protocol.RemoteError{Code: "notSent", Message: "当前设备执行服务版本不支持单产物卡片聚合查询"}
+	}
 	if job.Prepare != nil {
 		if err := job.Prepare(); err != nil {
 			return nil, &protocol.RemoteError{Code: "notSent", Message: "无法保存草稿，操作未发送：" + err.Error()}

@@ -36,13 +36,45 @@ func TestSplitArtideckReplyInPlaceAndStreamingSafety(t *testing.T) {
 		t.Fatalf("fenced code URL must not be promoted to card or trailingInline: blocks=%+v trailing=%+v", blocks, trailing)
 	}
 
-	// 4. Standalone markdown link `[查看画板](url)` promotes in-place; mid-sentence link goes to trailingInline.
+	// 4. Standalone markdown link `[查看画板](url)` promotes in-place and preserves Label; mid-sentence link goes to trailingInline with Label.
 	mixed := "已整理好：\n[打开整合画板](http://127.0.0.1:27319/artboard/AAA111?key=k)\n另外细节写在 [规格文档](http://127.0.0.1:27319/document/BBB222?key=k) 第 2 节。"
 	blocks, trailing = SplitArtideckReply(mixed, true, st)
-	if len(blocks) != 3 || blocks[1].Link == nil || blocks[1].Link.ArtifactID != "AAA111" {
-		t.Fatalf("expected standalone markdown link promoted in-place, got %+v", blocks)
+	if len(blocks) != 3 || blocks[1].Link == nil || blocks[1].Link.ArtifactID != "AAA111" || blocks[1].Link.Label != "打开整合画板" {
+		t.Fatalf("expected standalone markdown link promoted in-place with label, got %+v", blocks)
 	}
-	if len(trailing) != 1 || trailing[0].ArtifactID != "BBB222" {
-		t.Fatalf("expected mid-sentence link in trailingInline, got %+v", trailing)
+	if blocks[0].StartOffset != 0 || blocks[2].StartOffset <= blocks[1].StartOffset {
+		t.Fatalf("expected monotonic StartOffset values, got %+v", blocks)
+	}
+	if len(trailing) != 1 || trailing[0].ArtifactID != "BBB222" || trailing[0].Label != "规格文档" {
+		t.Fatalf("expected mid-sentence link with label in trailingInline, got %+v", trailing)
+	}
+
+	// 5. Distinct ?page= targets on the same artboard are NOT collapsed together.
+	pages := "页面 A：\nhttp://127.0.0.1:27319/artboard/AAA111?page=p1&key=k\n页面 B：\nhttp://127.0.0.1:27319/artboard/AAA111?page=p2&key=k\n"
+	blocks, trailing = SplitArtideckReply(pages, true, st)
+	if len(blocks) != 4 || blocks[1].Link == nil || blocks[3].Link == nil || blocks[1].Link.Page != "p1" || blocks[3].Link.Page != "p2" {
+		t.Fatalf("expected distinct page targets to remain distinct cards, got %+v", blocks)
+	}
+
+	// 6. Indented code, mismatched fences, inline code spans, and image destinations must NOT become cards.
+	codeOnly := "说明：\n    http://127.0.0.1:27319/artboard/INDENT1?key=k\n`http://127.0.0.1:27319/document/INLINE1?key=k` 与 ![预览](http://127.0.0.1:27319/artboard/IMG1?key=k)\n````\n```\nhttp://127.0.0.1:27319/artboard/FENCE1?key=k\n````"
+	blocks, trailing = SplitArtideckReply(codeOnly, true, st)
+	if len(blocks) != 1 || blocks[0].Link != nil || len(trailing) != 0 {
+		t.Fatalf("code/image URLs must not become cards: blocks=%+v trailing=%+v", blocks, trailing)
+	}
+
+	// 7. Hero classification: visual kinds reserve hero, document/verify/preview/cloud stay compact.
+	for _, kind := range []string{"artboard", "whiteboard", "slides", "report", "storyboard", "html"} {
+		if !ArtideckCardShowsHero(kind, false) {
+			t.Fatalf("expected %q to show hero", kind)
+		}
+		if ArtideckCardShowsHero(kind, true) {
+			t.Fatalf("expected cloud %q to stay compact", kind)
+		}
+	}
+	for _, kind := range []string{"document", "verify", "preview", "cloud"} {
+		if ArtideckCardShowsHero(kind, false) {
+			t.Fatalf("expected %q to stay compact", kind)
+		}
 	}
 }

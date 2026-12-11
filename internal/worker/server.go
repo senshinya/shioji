@@ -839,6 +839,12 @@ func (s *Server) handleWithHistory(method string, body []byte, history *store.Hi
 			return nil, err
 		}
 		return s.artideckThumbnail(q)
+	case "artideck.card":
+		q, err := decode[protocol.ArtideckCardQuery](body)
+		if err != nil {
+			return nil, err
+		}
+		return s.artideckCard(q)
 	case "workspace.files.read":
 		q, err := decode[protocol.WorkspaceFileReadQuery](body)
 		if err != nil {

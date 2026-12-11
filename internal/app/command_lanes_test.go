@@ -33,7 +33,7 @@ func TestArtideckInstallUsesDedicatedLaneAndAllowsWorkerDeadline(t *testing.T) {
 	if got := commandTimeout("artideck.preview.open"); got < 50*time.Second {
 		t.Fatalf("artideck.preview.open timeout %s too short for worker 40s budget", got)
 	}
-	for _, m := range []string{"artideck.list", "artideck.thumbnail"} {
+	for _, m := range []string{"artideck.list", "artideck.thumbnail", "artideck.card"} {
 		if commandLane(Job{Method: m}) == "" || !readOnlyPathQuery(m) {
 			t.Fatalf("%s must use a dedicated read lane and be marked read-only", m)
 		}
@@ -41,12 +41,17 @@ func TestArtideckInstallUsesDedicatedLaneAndAllowsWorkerDeadline(t *testing.T) {
 	if commandLane(Job{Method: "artideck.hub.ensure"}) == "" || readOnlyPathQuery("artideck.hub.ensure") {
 		t.Fatal("artideck.hub.ensure must use a dedicated non-readonly runtime lane")
 	}
-	// executeJob must gate artideck.* calls on protocol.ArtideckMinor.
+	// executeJob must gate artideck.* calls on protocol.ArtideckMinor and artideck.card on protocol.ArtideckCardMinor.
 	oldClient := &protocol.Client{Epoch: "e1", Minor: protocol.ArtideckMinor - 1}
 	_, err := executeJob(context.Background(), oldClient, Job{Method: "artideck.status", epoch: "e1"})
 	var remote *protocol.RemoteError
 	if !errors.As(err, &remote) || remote.Code != "notSent" {
 		t.Fatalf("expected notSent error for artideck.* on old worker minor, got %v", err)
+	}
+	v73Client := &protocol.Client{Epoch: "e1", Minor: protocol.ArtideckMinor}
+	_, err = executeJob(context.Background(), v73Client, Job{Method: "artideck.card", epoch: "e1"})
+	if !errors.As(err, &remote) || remote.Code != "notSent" {
+		t.Fatalf("expected notSent error for artideck.card on v73 worker, got %v", err)
 	}
 }
 

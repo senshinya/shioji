@@ -18,7 +18,7 @@ func commandLane(job Job) string {
 		return "artideck:configuration"
 	case "artideck.hub.ensure", "artideck.preview.open":
 		return "artideck:runtime"
-	case "artideck.list", "artideck.thumbnail":
+	case "artideck.list", "artideck.thumbnail", "artideck.card":
 		return "artideck:read"
 	case "conversation.list", "conversation.preview":
 		return "conversation:read"
@@ -86,6 +86,8 @@ func commandTimeout(method string) time.Duration {
 		return 20 * time.Second
 	case "artideck.thumbnail":
 		return 15 * time.Second
+	case "artideck.card":
+		return 12 * time.Second
 	case "conversation.list", "conversation.preview":
 		// Allow the worker's 20-second read plus probe cleanup and transport time.
 		return 35 * time.Second
