@@ -1032,6 +1032,8 @@ func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
 		branch, head, changed := session.GitBranch, session.GitHead, session.ContextChanged
 		archived, override, sourceTitle, titleRevision := session.Archived, session.TitleOverride, session.SourceTitle, session.TitleRevision
 		archivedAt := session.ArchivedAt
+		lineage := session.Lineage
+		orchestrationEnabled := session.OrchestrationEnabled
 		goal := session.Goal
 		if session.ThreadID != e.Session.ThreadID {
 			goal = nil
@@ -1043,6 +1045,8 @@ func (s *Store) applyLocked(sid string, e domain.Event) (domain.Event, error) {
 			contextUsage = nil
 		}
 		session = *e.Session
+		session.Lineage = lineage
+		session.OrchestrationEnabled = orchestrationEnabled
 		session.Completion = completion
 		session.Goal = goal
 		session.ContextAction = contextAction

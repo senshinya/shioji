@@ -188,6 +188,13 @@ func (m *Model) HarnessID() string {
 	return m.Readiness.HarnessID
 }
 
+// Delegated child sessions are spawned by an agent (often with narrower
+// permissions or a task-specific harness/model) and must not pollute the
+// user's recent harness, model, or permission defaults.
+func sessionContributesRecentConfig(s domain.Session) bool {
+	return !s.Lineage.IsDelegated()
+}
+
 // Snapshots retain the worker's insertion order; metadata updates replace a
 // session in place. Sidebar order and local edits to old sessions are separate.
 func (m *Model) latestDeviceSession() (domain.Session, bool) {
@@ -202,7 +209,14 @@ func (m *Model) latestDeviceSession() (domain.Session, bool) {
 		}
 	}
 	for i := len(m.Snapshot.Sessions) - 1; i >= 0; i-- {
-		if s := m.Snapshot.Sessions[i]; workspaces[s.WorkspaceID] {
+		s := m.Snapshot.Sessions[i]
+		if !workspaces[s.WorkspaceID] {
+			continue
+		}
+		if d, ok := m.Details[s.ID]; ok && d.Session.ID == s.ID && d.Session.Revision > s.Revision {
+			s = d.Session
+		}
+		if sessionContributesRecentConfig(s) {
 			return s, true
 		}
 	}
@@ -301,7 +315,7 @@ func (m *Model) latestDeviceSessionForHarness(workspaceID, harnessID string) (do
 		if d, ok := m.Details[s.ID]; ok && d.Session.ID == s.ID && d.Session.Revision > s.Revision {
 			s = d.Session
 		}
-		if m.effectiveSessionHarness(s) != harnessID || s.Config == (domain.RunConfig{}) {
+		if !sessionContributesRecentConfig(s) || m.effectiveSessionHarness(s) != harnessID || s.Config == (domain.RunConfig{}) {
 			continue
 		}
 		at := m.SessionUpdatedAt(s)
@@ -327,18 +341,25 @@ func (m *Model) recordRecentHarnessConfig(workspaceID, harnessID string, config 
 }
 
 func (m *Model) noteSessionConfigUpdate(prev domain.Session, existed bool, next domain.Session, live bool) {
+	prevEligible := existed && sessionContributesRecentConfig(prev)
+	if !sessionContributesRecentConfig(next) {
+		if prevEligible && prev.Config != (domain.RunConfig{}) {
+			m.recordRecentHarnessConfig(prev.WorkspaceID, m.effectiveSessionHarness(prev), prev.Config, m.SessionUpdatedAt(prev))
+		}
+		return
+	}
 	nextHarness := m.effectiveSessionHarness(next)
 	prevHarness := ""
-	if existed {
+	if prevEligible {
 		prevHarness = m.effectiveSessionHarness(prev)
 	}
-	if existed && prevHarness != nextHarness && prev.Config != (domain.RunConfig{}) {
+	if prevEligible && prevHarness != nextHarness && prev.Config != (domain.RunConfig{}) {
 		m.recordRecentHarnessConfig(prev.WorkspaceID, prevHarness, prev.Config, m.SessionUpdatedAt(prev))
 	}
-	if !existed || prevHarness != nextHarness || prev.Config != next.Config {
+	if !existed || (prevEligible && (prevHarness != nextHarness || prev.Config != next.Config)) {
 		if next.Config != (domain.RunConfig{}) {
 			at := m.SessionUpdatedAt(next)
-			if live && existed && prevHarness == nextHarness && prev.Config != next.Config {
+			if live && prevEligible && prevHarness == nextHarness && prev.Config != next.Config {
 				if latest, latestAt, ok := m.latestDeviceSessionForHarness(next.WorkspaceID, nextHarness); ok && latest.ID != next.ID && !at.After(latestAt) {
 					if latestAt.IsZero() {
 						at = time.Unix(0, 1).UTC()
@@ -370,16 +391,18 @@ func (m *Model) reconcileRecentHarnessConfigsFromSnapshot(snapshot domain.Snapsh
 	}
 	for _, next := range snapshot.Sessions {
 		prev, existed := old[next.ID]
+		prevEligible := existed && sessionContributesRecentConfig(prev)
+		nextEligible := sessionContributesRecentConfig(next)
 		nextHarness := m.effectiveSessionHarness(next)
-		if existed {
+		if prevEligible {
 			prevHarness := m.effectiveSessionHarness(prev)
-			if prevHarness != nextHarness && prev.Config != (domain.RunConfig{}) {
+			if (!nextEligible || prevHarness != nextHarness) && prev.Config != (domain.RunConfig{}) {
 				m.recordRecentHarnessConfig(prev.WorkspaceID, prevHarness, prev.Config, m.SessionUpdatedAt(prev))
 			}
-			if prevHarness != nextHarness || prev.Config != next.Config {
+			if nextEligible && (prevHarness != nextHarness || prev.Config != next.Config) {
 				m.clearStaleHomeHarnessConfigs(next.WorkspaceID, nextHarness)
 			}
-		} else {
+		} else if !existed && nextEligible {
 			m.clearStaleHomeHarnessConfigs(next.WorkspaceID, nextHarness)
 		}
 	}

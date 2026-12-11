@@ -742,7 +742,7 @@ func (m *Model) applyEventMode(e domain.Event, live, coalesced bool) error {
 		}
 		m.Snapshot.SessionInputTimes[e.SessionID] = item.SentAt.UTC()
 		if live {
-			if s, ok := m.sessionByID(e.SessionID); ok {
+			if s, ok := m.sessionByID(e.SessionID); ok && sessionContributesRecentConfig(s) {
 				m.clearStaleHomeHarnessConfigs(s.WorkspaceID, m.effectiveSessionHarness(s))
 			}
 		}

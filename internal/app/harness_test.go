@@ -582,3 +582,145 @@ func TestSwitchAwayRetainsProviderRecentConfigAcrossRestartAndLivePermissionUpda
 		t.Fatalf("newer beta turn did not supersede older live permission change: got %+v", got)
 	}
 }
+
+func TestHarnessSwitchIgnoresDelegatedChildSessionsAndOrdinarySubagents(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	t3 := t1.Add(10 * time.Minute)
+	t4 := t1.Add(15 * time.Minute)
+
+	m := recentSessionModel()
+	m.WorkerMinor = protocol.SessionHarnessSwitchMinor
+	m.Readiness.Harnesses[0].Capabilities.AcceptsHandoff = true
+	m.Readiness.Harnesses[1].Capabilities.AcceptsHandoff = true
+	m.Readiness.Harnesses[0].Permissions = []string{"limited", "yolo"}
+	m.Readiness.Harnesses[0].Plan = true
+
+	userAlpha := domain.Session{
+		ID:          "user-alpha",
+		WorkspaceID: "w",
+		HarnessID:   "alpha",
+		Status:      domain.ExecutionCompleted,
+		Config:      domain.RunConfig{Model: "a-plus", Effort: "high", Permission: "yolo", Plan: true},
+		Revision:    1,
+	}
+	userBeta := domain.Session{
+		ID:          "user-beta",
+		WorkspaceID: "w",
+		HarnessID:   "beta",
+		Status:      domain.ExecutionCompleted,
+		Config:      domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo", Plan: true, Fast: true},
+		Revision:    1,
+	}
+	delegatedAlpha := domain.Session{
+		ID:          "child-alpha",
+		WorkspaceID: "w",
+		HarnessID:   "alpha",
+		Status:      domain.ExecutionCompleted,
+		Config:      domain.RunConfig{Model: "a", Effort: "medium", Permission: "limited"},
+		Lineage:     &domain.SessionLineage{ParentSessionID: userBeta.ID, RootSessionID: userBeta.ID, Depth: 1},
+		Revision:    1,
+	}
+	m.Snapshot.Sessions = []domain.Session{userAlpha, userBeta, delegatedAlpha}
+	m.Snapshot.SessionInputTimes = map[string]time.Time{
+		userAlpha.ID:      t1,
+		userBeta.ID:       t2,
+		delegatedAlpha.ID: t3,
+	}
+
+	// Home starts on userBeta and switching to alpha ignores delegatedAlpha even though delegatedAlpha is newer.
+	if got := m.Config(); m.HarnessID() != "beta" || got != userBeta.Config {
+		t.Fatalf("unexpected initial home config: harness=%q cfg=%+v", m.HarnessID(), got)
+	}
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != userAlpha.Config {
+		t.Fatalf("home harness switch inherited delegated child config: got %+v want %+v", got, userAlpha.Config)
+	}
+
+	// Preserve manual home override for alpha while a delegated alpha child receives live updates and prompts.
+	manualAlpha := domain.RunConfig{Model: "a", Effort: "medium", Permission: "yolo"}
+	m.SetConfig("home", manualAlpha)
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	m.Sequence = 0
+	delegatedLive := delegatedAlpha
+	delegatedLive.Config.Permission = "limited"
+	delegatedLive.Config.Model = "a"
+	delegatedLive.Revision = 2
+	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "session", Session: &delegatedLive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ApplyEvent(domain.Event{Sequence: 2, Type: "submission", SessionID: delegatedAlpha.ID, Item: &domain.Item{ID: "u-child", Kind: "user", SentAt: &t4}}); err != nil {
+		t.Fatal(err)
+	}
+	// Snapshot arrival with another delegated alpha child must also not clear manualAlpha or record RecentHarnessConfigs.
+	snap := m.Snapshot
+	snap.Sequence = 3
+	snap.Sessions = append(append([]domain.Session(nil), m.Snapshot.Sessions...), domain.Session{
+		ID:          "child-alpha-2",
+		WorkspaceID: "w",
+		HarnessID:   "alpha",
+		Config:      domain.RunConfig{Model: "a", Permission: "limited"},
+		Lineage:     &domain.SessionLineage{ParentSessionID: userBeta.ID, RootSessionID: userBeta.ID, Depth: 1},
+		Revision:    1,
+	})
+	m.ApplySnapshot(snap)
+	if len(m.RecentHarnessConfigs) != 0 {
+		t.Fatalf("delegated child events polluted RecentHarnessConfigs: %+v", m.RecentHarnessConfigs)
+	}
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != manualAlpha {
+		t.Fatalf("delegated child cleared manual home harness config: got %+v want %+v", got, manualAlpha)
+	}
+
+	// Mid-session switch from userBeta to alpha also ignores delegatedAlpha.
+	m.SessionID = userBeta.ID
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != userAlpha.Config {
+		t.Fatalf("mid-session harness switch inherited delegated child config: got %+v want %+v", got, userAlpha.Config)
+	}
+
+	// Detaching delegatedAlpha without changing its config does not fabricate a live config update over a newer recorded config.
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	t5 := t4.Add(time.Minute)
+	m.recordRecentHarnessConfig(userAlpha.WorkspaceID, "alpha", userAlpha.Config, t5)
+	detached := delegatedLive
+	detached.Lineage = &domain.SessionLineage{DetachedFrom: userBeta.ID}
+	detached.Revision = 3
+	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "session", Session: &detached}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != userAlpha.Config {
+		t.Fatalf("detaching child without user edits overwrote recent alpha config: got %+v want %+v", got, userAlpha.Config)
+	}
+
+	// Once the user explicitly updates config on the now-detached standalone session, it does count.
+	if err := m.SelectHarness("beta"); err != nil {
+		t.Fatal(err)
+	}
+	detachedEdited := detached
+	detachedEdited.Config = domain.RunConfig{Model: "a", Effort: "medium", Permission: "yolo"}
+	detachedEdited.Revision = 4
+	if err := m.ApplyEvent(domain.Event{Sequence: m.Sequence + 1, Type: "session", Session: &detachedEdited}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SelectHarness("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Config(); got != detachedEdited.Config {
+		t.Fatalf("explicit config edit on detached session was not recorded: got %+v want %+v", got, detachedEdited.Config)
+	}
+}
+

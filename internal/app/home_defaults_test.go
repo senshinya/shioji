@@ -197,3 +197,69 @@ func TestHomeDefaultsAfterRestartRefreshOnlyAnEmptyDraft(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeDefaultsIgnoreDelegatedChildSessionsAndOrdinarySubagents(t *testing.T) {
+	m := recentSessionModel()
+	parent := m.Snapshot.Sessions[1] // a-latest: beta / b-pro / high / yolo / Plan / Fast
+	child := domain.Session{
+		ID:          "delegated-newest",
+		WorkspaceID: "w",
+		HarnessID:   "alpha",
+		Config:      domain.RunConfig{Model: "a", Effort: "medium", Permission: "limited"},
+		Lineage:     &domain.SessionLineage{ParentSessionID: parent.ID, RootSessionID: parent.ID, Depth: 1},
+		Revision:    1,
+	}
+	m.Snapshot.Sessions = append(m.Snapshot.Sessions, child)
+
+	want := domain.RunConfig{Model: "b-pro", Effort: "high", Permission: "yolo", Plan: true, Fast: true}
+	if got := m.Config(); m.HarnessID() != "beta" || got != want {
+		t.Fatalf("home defaults inherited delegated child session: harness=%q got=%+v want=%+v", m.HarnessID(), got, want)
+	}
+
+	// Live delegated child creation, config update, and user prompt must not pollute RecentHarnessConfigs or Home defaults.
+	m.Sequence = 0
+	liveChild := domain.Session{
+		ID:          "delegated-live",
+		WorkspaceID: "w",
+		HarnessID:   "beta",
+		Config:      domain.RunConfig{Model: "b", Effort: "low", Permission: "ask"},
+		Lineage:     &domain.SessionLineage{ParentSessionID: parent.ID, RootSessionID: parent.ID, Depth: 1},
+		Revision:    1,
+	}
+	if err := m.ApplyEvent(domain.Event{Sequence: 1, Type: "session", Session: &liveChild}); err != nil {
+		t.Fatal(err)
+	}
+	liveChildUpdated := liveChild
+	liveChildUpdated.Config.Model = "b-pro"
+	liveChildUpdated.Config.Permission = "ask"
+	liveChildUpdated.Revision = 2
+	if err := m.ApplyEvent(domain.Event{Sequence: 2, Type: "session", Session: &liveChildUpdated}); err != nil {
+		t.Fatal(err)
+	}
+	// Ordinary subagent work events on the parent must also not affect defaults or RecentHarnessConfigs.
+	if err := m.ApplyEvent(domain.Event{
+		Sequence:  3,
+		SessionID: parent.ID,
+		Type:      "work.upsert",
+		Work:      &domain.WorkActivity{ID: "sub-1", Kind: "agent", TurnID: "t1", Title: "ordinary subagent", Model: "b", Effort: "low", State: "running"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ApplyEvent(domain.Event{
+		Sequence:  4,
+		SessionID: parent.ID,
+		Type:      "work.item",
+		WorkID:    "sub-1",
+		WorkItem:  &domain.Item{ID: "wi-1", Kind: "user", Text: "follow-up to ordinary subagent", Final: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.RecentHarnessConfigs) != 0 {
+		t.Fatalf("delegated child or ordinary subagent wrote RecentHarnessConfigs: %+v", m.RecentHarnessConfigs)
+	}
+
+	m.PrepareNewSession()
+	if got := m.Config(); m.HarnessID() != "beta" || got != want {
+		t.Fatalf("reopening home after delegated child & subagent activity changed defaults: harness=%q got=%+v want=%+v", m.HarnessID(), got, want)
+	}
+}

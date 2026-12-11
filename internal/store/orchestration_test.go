@@ -238,3 +238,52 @@ func TestEnqueueCoalescesUnreservedOrchWakeupsAndPreservesPrefix(t *testing.T) {
 		t.Fatalf("expected queued wakeup dispatch OperationID to preserve orch-wakeup- prefix, got %q", q.Items[1].Input.OperationID)
 	}
 }
+
+func TestApplySessionEventPreservesLineageAndOrchestrationEnabled(t *testing.T) {
+	st, ws, parent := openOrchestrationTestStore(t)
+	if _, err := st.SetSessionOrchestrationEnabled(parent.ID, true); err != nil {
+		t.Fatalf("enable orchestration: %v", err)
+	}
+	op, err := st.Accept(domain.Submission{
+		OperationID: "child-op-lineage",
+		WorkspaceID: ws.ID,
+		HarnessID:   "codex",
+		Title:       "Delegated child",
+		Lineage: &domain.SessionLineage{
+			ParentSessionID: parent.ID,
+			RootSessionID:   parent.ID,
+			Depth:           1,
+		},
+		Text:   "run subtask",
+		Config: domain.RunConfig{Model: "gpt-5", Permission: "read-only"},
+	})
+	if err != nil {
+		t.Fatalf("accept delegated child: %v", err)
+	}
+	if _, err := st.SetSessionOrchestrationEnabled(op.SessionID, true); err != nil {
+		t.Fatalf("enable child orchestration: %v", err)
+	}
+
+	// A runtime session event that omits Lineage and OrchestrationEnabled must not strip them.
+	stripped := domain.Session{
+		ID:          op.SessionID,
+		WorkspaceID: ws.ID,
+		HarnessID:   "codex",
+		Status:      domain.ExecutionRunning,
+		Config:      domain.RunConfig{Model: "gpt-5", Permission: "read-only"},
+	}
+	if _, err := st.Apply(op.SessionID, domain.Event{Type: "session", Session: &stripped}); err != nil {
+		t.Fatalf("apply session event: %v", err)
+	}
+	got, err := st.SessionRecord(op.SessionID)
+	if err != nil {
+		t.Fatalf("read session record: %v", err)
+	}
+	if got.Lineage == nil || !got.Lineage.IsDelegated() || got.Lineage.ParentSessionID != parent.ID {
+		t.Fatalf("session event stripped delegated lineage: %+v", got.Lineage)
+	}
+	if !got.OrchestrationEnabled {
+		t.Fatalf("session event stripped OrchestrationEnabled")
+	}
+}
+
