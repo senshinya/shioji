@@ -35,11 +35,11 @@ func isValidArtideckInstallHarness(id string) bool {
 	return false
 }
 
-func artideckInstallTargets(ctx context.Context) []protocol.ArtideckInstallTarget {
+func artideckInstallTargets(ctx context.Context, env []string) []protocol.ArtideckInstallTarget {
 	found := make([]bool, len(artideckHarnesses))
 	var wg sync.WaitGroup
 	for i, target := range artideckHarnesses {
-		bin := lookPathExpanded(target.binary)
+		bin := artideckLookPath(env, target.binary)
 		if bin == "" || (target.id == "codex" && codexArtideckConfigured()) {
 			continue
 		}
@@ -47,7 +47,7 @@ func artideckInstallTargets(ctx context.Context) []protocol.ArtideckInstallTarge
 		go func(idx int, binPath string) {
 			defer wg.Done()
 			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-			_, err := runArtideckCmd(probe, "", binPath, "--version")
+			_, err := runArtideckCmd(probe, env, "", binPath, "--version")
 			cancel()
 			if err == nil {
 				found[idx] = true
@@ -103,8 +103,8 @@ type artideckReport struct {
 	Warnings []struct{ Severity, Message string }
 }
 
-func runArtideckReport(ctx context.Context, bin string, args ...string) (artideckReport, string, error) {
-	cmd := artideckCommand(ctx, "", bin, args...)
+func runArtideckReport(ctx context.Context, env []string, bin string, args ...string) (artideckReport, string, error) {
+	cmd := artideckCommand(ctx, env, "", bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()
@@ -151,8 +151,8 @@ func (r artideckReport) failure(output string, err error) string {
 	return err.Error()
 }
 
-func inspectArtideckCallbacks(ctx context.Context, cli string, status *protocol.ArtideckStatus) {
-	report, _, _ := runArtideckReport(ctx, cli, "doctor", "--json")
+func inspectArtideckCallbacks(ctx context.Context, env []string, cli string, status *protocol.ArtideckStatus) {
+	report, _, _ := runArtideckReport(ctx, env, cli, "doctor", "--json")
 	status.CallbacksChecked = report.Command == "doctor" && report.Data.Checks != nil
 	checks := make(map[string]string, len(report.Data.Checks))
 	for _, check := range report.Data.Checks {

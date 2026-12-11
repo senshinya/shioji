@@ -546,3 +546,228 @@ func TestArtideckThumbnailFetchesAndRasterizesLightAndDarkSVG(t *testing.T) {
 		t.Fatalf("expected valid JPEG bytes, err=%v len=%d", err, len(raw))
 	}
 }
+
+func TestNVMNodeBinDirResolution(t *testing.T) {
+	writeFakeNode := func(t *testing.T, nvmDir, version string) string {
+		t.Helper()
+		binDir := filepath.Join(nvmDir, "versions", "node", version, "bin")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "node"), []byte("#!/bin/sh\necho "+version+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return binDir
+	}
+
+	writeAlias := func(t *testing.T, nvmDir, rel, value string) {
+		t.Helper()
+		p := filepath.Join(nvmDir, "alias", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		name             string
+		aliases          map[string]string
+		wantVersion      string
+		wantPreferSystem bool
+	}{
+		{
+			name:        "default node resolves highest semver",
+			aliases:     map[string]string{"default": "node"},
+			wantVersion: "v26.7.0",
+		},
+		{
+			name:        "default major prefix picks highest matching major",
+			aliases:     map[string]string{"default": "22"},
+			wantVersion: "v22.14.0",
+		},
+		{
+			name:        "default chained lts alias resolves through lts/*",
+			aliases:     map[string]string{"default": "lts/*", "lts/*": "lts/jod", "lts/jod": "v22.14.0"},
+			wantVersion: "v22.14.0",
+		},
+		{
+			name:        "default exact version",
+			aliases:     map[string]string{"default": "v20.12.0"},
+			wantVersion: "v20.12.0",
+		},
+		{
+			name:             "default system prefers system PATH with nvm fallback",
+			aliases:          map[string]string{"default": "system"},
+			wantVersion:      "v26.7.0",
+			wantPreferSystem: true,
+		},
+		{
+			name:        "missing default falls back to highest installed",
+			aliases:     nil,
+			wantVersion: "v26.7.0",
+		},
+		{
+			name:        "cyclic alias falls back safely to highest installed",
+			aliases:     map[string]string{"default": "loop-a", "loop-a": "loop-b", "loop-b": "loop-a"},
+			wantVersion: "v26.7.0",
+		},
+		{
+			name:        "traversal alias is ignored and falls back safely",
+			aliases:     map[string]string{"default": "../outside"},
+			wantVersion: "v26.7.0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nvmDir := t.TempDir()
+			bins := map[string]string{
+				"v18.20.8": writeFakeNode(t, nvmDir, "v18.20.8"),
+				"v20.12.0": writeFakeNode(t, nvmDir, "v20.12.0"),
+				"v22.11.0": writeFakeNode(t, nvmDir, "v22.11.0"),
+				"v22.14.0": writeFakeNode(t, nvmDir, "v22.14.0"),
+				"v26.7.0":  writeFakeNode(t, nvmDir, "v26.7.0"),
+			}
+			// Incomplete version without bin/node must be ignored.
+			if err := os.MkdirAll(filepath.Join(nvmDir, "versions", "node", "v99.0.0", "bin"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for rel, val := range tc.aliases {
+				writeAlias(t, nvmDir, rel, val)
+			}
+			gotBin, gotPreferSystem := nvmNodeBinDir(nvmDir)
+			if gotBin != bins[tc.wantVersion] || gotPreferSystem != tc.wantPreferSystem {
+				t.Fatalf("nvmNodeBinDir() = (%q, %v), want (%q, %v)", gotBin, gotPreferSystem, bins[tc.wantVersion], tc.wantPreferSystem)
+			}
+		})
+	}
+}
+
+func TestArtideckStatusAndUpdateResolveNodeFromNVM(t *testing.T) {
+	home := t.TempDir()
+	// Use a clean fake login shell that does not export nvm into PATH
+	// (simulating lazy-loaded nvm or a minimal LaunchAgent environment).
+	fakeShell := filepath.Join(home, "clean-shell")
+	if err := os.WriteFile(fakeShell, []byte("#!/bin/sh\nexport PATH=/usr/bin:/bin\nexec /bin/sh -c \"$2\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Install an older and newer Node under $HOME/.nvm with alias/default=node.
+	for _, ver := range []string{"v18.20.8", "v22.14.0"} {
+		nodeBinDir := filepath.Join(home, ".nvm", "versions", "node", ver, "bin")
+		if err := os.MkdirAll(nodeBinDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		nodeScript := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "%s"
+  exit 0
+fi
+script="$1"
+shift
+exec /bin/sh "$script" "$@"
+`, ver)
+		if err := os.WriteFile(filepath.Join(nodeBinDir, "node"), []byte(nodeScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".nvm", "alias"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".nvm", "alias", "default"), []byte("node\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Install adeck in $HOME/.local/bin with #!/usr/bin/env node just like the real launcher.
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	adeckScript := `#!/usr/bin/env node
+case "$1" in
+  --version)
+    echo "1.140.0"
+    ;;
+  config)
+    echo '{"schema":"ryugi.cli/v1","data":{"autoPublish":"off","effective":"off"}}'
+    ;;
+  doctor)
+    echo '{"schema":"ryugi.cli/v1","command":"doctor","data":{"checks":[{"component":"codex","status":"ok"},{"component":"codex hook","status":"ok"}]}}'
+    ;;
+  update)
+    echo '{"schema":"ryugi.cli/v1","command":"update","outcome":"success","data":{}}'
+    ;;
+  *)
+    echo "ok"
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(localBin, "adeck"), []byte(adeckScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	t.Setenv("SHELL", fakeShell)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("NVM_DIR", "")
+	t.Setenv("NVM_BIN", "")
+	t.Setenv("SHIOJI_ARTIDECK_HOME", filepath.Join(home, ".artideck"))
+	t.Setenv("SHIOJI_ARTIDECK_BIN", "")
+
+	srv := &Server{ctx: t.Context()}
+
+	st, err := srv.artideckStatus()
+	if err != nil {
+		t.Fatalf("artideckStatus failed: %v", err)
+	}
+	if !st.NodeOK || st.NodeVersion != "v22.14.0" {
+		t.Fatalf("expected nvm default Node v22.14.0, got NodeVersion=%q NodeOK=%v", st.NodeVersion, st.NodeOK)
+	}
+	if !st.Installed || st.CLIVersion != "1.140.0" {
+		t.Fatalf("expected adeck launched via #!/usr/bin/env node, got %+v", st)
+	}
+	if !st.CallbacksChecked || strings.Join(st.HookHarnesses, ",") != "Codex" {
+		t.Fatalf("expected doctor callback check to pass via nvm node, got %+v", st)
+	}
+
+	res, err := srv.artideckInstall(protocol.ArtideckInstallInput{Update: true})
+	if err != nil || res.Error != "" {
+		t.Fatalf("artideck update failed: err=%v res=%+v", err, res)
+	}
+	if !res.Status.NodeOK || res.Status.CLIVersion != "1.140.0" {
+		t.Fatalf("unexpected post-update status: %+v", res.Status)
+	}
+}
+
+func TestArtideckEnvInheritsLoginShellPath(t *testing.T) {
+	home := t.TempDir()
+	customNodeDir := filepath.Join(home, "custom-fnm-node", "bin")
+	if err := os.MkdirAll(customNodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customNodeDir, "node"), []byte("#!/bin/sh\necho v24.1.0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeShell := filepath.Join(home, "login-shell")
+	shellScript := fmt.Sprintf("#!/bin/sh\nexport PATH=%q:/usr/bin:/bin\nexec /bin/sh -c \"$2\"\n", customNodeDir)
+	if err := os.WriteFile(fakeShell, []byte(shellScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	t.Setenv("SHELL", fakeShell)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("NVM_DIR", "")
+	t.Setenv("NVM_BIN", "")
+
+	env := artideckEnv(t.Context())
+	gotNode := artideckLookPath(env, "node")
+	wantNode := filepath.Join(customNodeDir, "node")
+	if gotNode != wantNode {
+		t.Fatalf("artideckLookPath(node) = %q, want %q", gotNode, wantNode)
+	}
+}
