@@ -1,6 +1,6 @@
 # Shioji 发布
 
-当前正式版为 `v0.20.1`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
+当前正式版为 `v0.20.2`，最近的 macOS Beta 为 `v0.8.1`。`VERSION` 保存不带 `v` 的数字构建版本，macOS App 和 Runtime bundle 的版本均由构建脚本写入。iOS 与 iPadOS 的版本号和构建号记录在 `cmd/shioji-mobile/mygo.json`。
 
 ## 变更记录与发布说明
 
@@ -8,7 +8,9 @@
 
 使用 `Added`、`Changed`、`Deprecated`、`Removed`、`Fixed`、`Security` 分类，只保留有内容的分类；版本标题包含数字版本、UTC 发布日期和源码／比较链接。说明用户影响，排除本地产物、内部重构和纯测试调整。GitHub Release 正文复用对应版本条目，并补充该版安装与更新方式。修改历史说明保留原发布日期，不移动标签或替换已发布二进制。
 
-v0.20.1 改善 macOS、iPhone 和 iPad 的对话运行状态衔接，修复移动端 Artideck 产物导航，并加强产物访问、预览与评论回调的权限核验。打开产物或重启 Hub 时保留现有局域网监听设置。Artideck 的设备端修复需要更新所属设备的执行服务。本版沿用协议 2.73 和 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发。
+v0.20.2 改善三端对话运行状态的衔接，修复 macOS 历史重开、工具组转正文和插入消息时的绿点过渡，并包含 v0.20.1 的 Artideck 修复。Artideck 的设备端修复需要更新所属设备的执行服务。本版沿用协议 2.73 和 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发，构建号为 85。
+
+v0.20.1 为 TestFlight 内部构建 84。改善对话运行状态衔接，修复移动端 Artideck 产物导航，加强产物访问、预览与评论回调的权限核验，并保留 Hub 的局域网监听设置。
 
 v0.20.0 在 macOS、iPhone 和 iPad 接入 Artideck 产物预览，Mac 新增工作区产物库和端口转发实时预览。设备设置新增 Team Skills 管理和自定义 Agent Profile 删除，改善会话标题重新生成及 Mac 工具组和侧栏动效。Artideck 和设备管理功能需要更新客户端和所属设备的执行服务。本版使用协议 2.73，沿用 schema 19。GitHub Release 分发 Apple Silicon macOS 安装包，移动端通过 TestFlight 分发。
 
